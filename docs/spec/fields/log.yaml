@@ -724,6 +724,37 @@ Feed:
     from the page a row's change reruns, from a page read again for it (Reread), or from Seeded.
   from: [Cursor, Rendered, Shown, fields/disclosure.Capability, runtime/limits/transactions.Query]
 
+Owed:
+  rule: >-
+    A device is owed a row while the log holds it and does not show it (Shown); nothing records
+    it on the deployment. The device keeps, per field and writer, the last row a push answered
+    deferred, under the replica that wrote it: the push answer that places the deferred row
+    writes it, over the one before, and only an answer that the row is shown, `owed`'s or the
+    feed's delivery of it, for a feed delivers only rows it shows (Unshown), or the refusal of it
+    (Flipped), ends it; a row the device lets go, its page dropped or its field unfollowed, keeps
+    its key, for the deployment may still not show it, so a key whose page was dropped before its
+    tail lasts until the next barrier's watch answers it shown: about one watch round trip for
+    each eight hundred such keys, the rows one answer reads within the index ranges Convex allows
+    short of its warning line. A deferred row that
+    answers no replica of the store is corrupt. `embedded:pull` `owed` names such rows, each by its field, its
+    replica and its counter, and answers those still owed: per row it reads the log by its dot,
+    the replica hashed to its writer as `own` is (fields/ids.yaml, Owner), so a caller reads only
+    its own rows, and if the log holds it, whether the field shows it, by the reads a feed makes.
+    It reads a row only while the transaction holds back that row's reads at most, its log row
+    and a flagged row each a whole document, past Convex's warning line, and answers owed every
+    row from the first it leaves unread, so a watch's answer stays within Convex's bytes read and
+    the next answer reads on once the earlier rows are shown. A
+    row the log no longer holds, collected or reclaimed below the root, or of a field the schema no
+    longer declares, which no run can read, is not owed; a flipped row
+    is shown once a fold passes it, and a rendering or Head row at once, by its flag. Of the
+    fields of the rows it read and holds owed it reads each control, which names the field's
+    table and name, and a failure the first such row's control records it answers as `wedged`
+    (Wedged). A
+    row shown stays shown (Unshown), so no later answer undoes one, and nothing grows with
+    history: a key lives from a push answer to its tail or its first answer of shown; a row
+    collected or reclaimed ends it by that answer, for the log no longer holds it.
+  from: [Shown, Unshown, Deferred, Flipped, Collected, Wedged, principles.Cost, principles.Events]
+
 Reread:
   rule: >-
     A fold can pass a device's rows and write no row: rows that cancel in one slice, a key left as
@@ -1057,8 +1088,14 @@ Wedged:
     its call's limits is such a failure. The wedge costs readers no value it shows: a row a fold
     cannot pass and did not flip is shown, every shown row is in the application's row already
     (Rendered) and a feed delivers it, for neither reads the fold's cursor; only a row past it no
-    push rendered stays out of the row and the feed until then.
-  from: [Control, Settled, principles.Typed]
+    push rendered stays out of the row and the feed until then. A device's call waiting at its
+    barrier for the field to be folded waits on nothing that ends it: `embedded:pull` `owed`
+    answers the control's failure as `wedged`, and the call,
+    forwarded or plain, is refused `EMBEDDED_INVARIANT` with it, never sent, and the pushes past its
+    barrier go on (mutations/online.yaml, Barrier); a watch the deployment fails refuses it the
+    same way, with the code its failure carries, `EMBEDDED_INVARIANT` when it carries none. A call made while it stands wedged is refused
+    the same way, and once a wake folds the rows, the next goes.
+  from: [Control, Settled, principles.Typed, principles.NoLoss]
   source:
     - name: Convex limits
       what: >-

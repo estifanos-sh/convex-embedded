@@ -101,10 +101,13 @@ impl Replication {
     }
 
     /// docs/spec/mutations/online.yaml, Barrier
-    pub(crate) fn landing(&self) -> bool {
-        self.pending
-            .as_ref()
-            .is_none_or(|pending| pending.settlements > 0)
+    pub(crate) fn owed(&self) -> bool {
+        self.pending.as_ref().is_none_or(|pending| pending.owed)
+    }
+
+    /// docs/spec/fields/log.yaml, Wedged
+    pub(crate) fn wedged(&self) -> Option<&remote::Wedged> {
+        self.pending.as_ref()?.wedged.as_deref()
     }
 
     fn held(&self) -> Option<&Failure> {
@@ -426,8 +429,7 @@ impl Core {
                     _ => {}
                 }
             }
-            let landed = tick.pending.as_ref().is_some_and(|p| p.settlements == 0);
-            if tick.placed > 0 || landed {
+            if tick.placed > 0 || !tick.pending.as_ref().is_none_or(RemotePending::holds) {
                 self.hosted.settled();
             }
             if tick.reconnected {

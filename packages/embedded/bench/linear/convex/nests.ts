@@ -2,6 +2,7 @@ import { makeFunctionReference } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated, revisions } from "./_embedded/nests";
+import type { Barrier } from "../../../../../docs/spec/mutations/online.yaml";
 import type {
   Dangling,
   Seated,
@@ -380,6 +381,17 @@ export const touch = replicated.mutation({
   handler: async (ctx, { id }) => {
     if ((await ctx.db.get(id)) === null) throw new ConvexError("not found");
     await ctx.db.patch(id, { body: "touched" });
+    return null;
+  },
+});
+
+/** {@link Barrier}: `id`'s body as the run read it, written to `into`, a row its device never held. */
+export const echo = replicated.mutation({
+  args: { id: v.id("nests"), into: v.id("nests") },
+  handler: async (ctx, { id, into }) => {
+    if ((await ctx.db.get(into)) === null) throw new ConvexError("not held");
+    const row = await ctx.db.get(id);
+    await ctx.db.patch(into, { spent: { read: row?.body ?? null } });
     return null;
   },
 });

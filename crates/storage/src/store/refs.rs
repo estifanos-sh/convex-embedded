@@ -352,6 +352,7 @@ impl Txn<'_> {
         let runtime = self.store().runtime(row.table)?;
         let fielded = !runtime.merged.is_empty();
         let identity = self.identity_key.read();
+        let mut owed = false;
         let rekeyed = self.driver.keys(&mut |keys| {
             if !keys.id_mapping_rekey(&identity, row.table, row.minted, row.hosted)? {
                 return Ok(None);
@@ -363,11 +364,14 @@ impl Txn<'_> {
             }
             keys.revisions_rekey(&identity, row.table, row.minted, row.hosted)?;
             if fielded {
-                keys.fields_rekey(&identity, row.table, row.minted, row.hosted)?;
+                owed = keys.fields_rekey(&identity, row.table, row.minted, row.hosted)?;
             }
             keys.refs_rehold(&identity, row.table, row.minted, row.hosted)?;
             Ok(Some(doc))
         })?;
+        if owed {
+            self.fields_owed_changed();
+        }
         let Some(doc) = rekeyed else {
             return Ok(None);
         };

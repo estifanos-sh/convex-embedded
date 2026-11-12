@@ -336,6 +336,31 @@ impl Deferred {
     }
 }
 
+/// docs/spec/fields/log.yaml, Owed
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Owed {
+    pub(crate) replica: String,
+    pub(crate) counter: u64,
+}
+
+impl Owed {
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut out = Bytes::new();
+        out.u64(self.counter);
+        out.raw(self.replica.as_bytes());
+        out.finish()
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+        let mut reader = Reader::new(bytes);
+        let counter = reader.u64()?;
+        let replica = std::str::from_utf8(reader.rest())
+            .map_err(|_| reader.refusal_at(reader.at(), "a replica in UTF-8"))?
+            .to_owned();
+        Ok(Self { replica, counter })
+    }
+}
+
 impl Logged {
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::new();
@@ -408,6 +433,16 @@ impl Replica {
             reclaimed,
         })
     }
+}
+
+/// docs/spec/fields/log.yaml, Owed: a row as `embedded:pull` `owed` names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unshown {
+    pub field: String,
+    pub replica: String,
+    pub counter: u64,
+    pub(crate) place: crate::keyspace::fields::FieldPlace,
+    pub(crate) writer: Writer,
 }
 
 /// A followed field as the driver subscribes to it.

@@ -26,13 +26,14 @@ import {
 import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Echo, Watch } from "../../../../docs/spec/sync/pages.yaml";
+import type { Owed, Wedged } from "../../../../docs/spec/fields/log.yaml";
 import type {
   Epoch,
   Refused,
   Identity as ResetIdentity,
 } from "../../../../docs/spec/sync/reset.md";
 
-/** {@link Watch}, {@link Split}, {@link Diverged}, {@link Echo} */
+/** {@link Watch}, {@link Split}, {@link Diverged}, {@link Echo}, {@link Owed} */
 const pullRequestValidator = v.union(
   v.object({
     kind: v.literal("identity"),
@@ -43,6 +44,10 @@ const pullRequestValidator = v.union(
     kind: v.literal("resolve"),
     runtime: runtimeRequestValidator,
     rows: v.array(v.object({ table: v.string(), lineage: v.string() })),
+  }),
+  v.object({
+    kind: v.literal("owed"),
+    rows: v.array(v.object({ field: v.string(), replica: v.string(), counter: v.number() })),
   }),
   rowsRequestValidator,
   openValidator,
@@ -76,6 +81,7 @@ const pullReturnsValidator = v.union(
     }),
   }),
   v.object({ named: v.array(v.union(v.string(), v.null())) }),
+  v.object({ owed: v.array(v.number()), wedged: v.optional(v.string()) }),
   rowsAnsweredValidator,
   readValidator,
 );
@@ -139,7 +145,26 @@ export class Pull {
     }
     if (args.kind === "rows") return await this.#page.rows(ctx, args);
     if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);
+    if (args.kind === "owed") return await this.owed(ctx, args.rows);
     currentRuntime(args.runtime);
     return { named: await ctx.runQuery(component.fields.named, { rows: args.rows }) };
+  }
+
+  /** {@link Owed}, {@link Wedged} */
+  private async owed(
+    ctx: GenericQueryCtx<GenericDataModel>,
+    rows: { field: string; replica: string; counter: number }[],
+  ): Promise<{ owed: number[]; wedged?: string }> {
+    const answer = await ctx.runQuery(this.installation.component.fields.owed, { rows });
+    const controls = new Map(answer.controls.map((control) => [control.field, control]));
+    const owed = answer.owed.filter((at) => {
+      const control = controls.get(rows[at]?.field ?? "");
+      return (
+        control === undefined ||
+        this.installation.kinds.get(control.table)?.has(control.name) === true
+      );
+    });
+    const first = owed[0] === undefined ? undefined : controls.get(rows[owed[0]]?.field ?? "");
+    return first?.failure === undefined ? { owed } : { owed, wedged: first.failure };
   }
 }

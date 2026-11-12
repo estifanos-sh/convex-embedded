@@ -12,19 +12,31 @@ Deployment:
 
 Barrier:
   rule: >-
-    The call is a barrier in the push queue, not the run queue: sent once earlier pushes settle and
-    their records are placed and every row of the device they logged is folded: a field a page
-    watches lands it (fields/sequencer.yaml, Lag), and a field none watches, whose bound will not
-    move, reads its feed for the wait alone until `shown` passes it (fields/log.yaml, Reread). So
-    the deployment's run reads every earlier write of the device as Convex runs a client's mutations
-    in order, later pushes sent once it is answered, while later mutations still run and resolve on
-    the device. It does not wait for a row the device no longer holds, for no fold of a deleted row
-    is shown (fields/log.yaml, Collected), and it waits for a row of a writer the store has since
-    retired as for any (sync/reclaim.yaml, Rotate). The one write it cannot wait for is a field whose
-    capability the deployment no longer takes (fields/feeds.yaml, Unrevoked): no page lists it and
-    no feed reads it, so the run goes without it, as a hosted run reads a settle still scheduled.
-  from: [Deployment, principles.NoLoss, principles.Convex, sync/push.Settles, fields/sequencer.Lag]
-  checked: [unlanded, landed]
+    The call is a barrier in the push queue, not the run queue: sent once earlier pushes settle,
+    their records are placed and the store holds no row the deployment may not show yet
+    (fields/log.yaml, Owed). While a call waits and such rows are held, the device watches
+    `embedded:pull` `owed` naming them, the first in key order, as many as Convex's index ranges a
+    query reads allow, and the next once those are answered; an answer at a transition reaching
+    every push the deployment answered ends the rows it does not name, and the call goes when none
+    is left. A call made while none is held goes at once, in the round trip of the call alone, the
+    first after a restart too, for the rows are the store's; the device reports itself owed only
+    while a call waits, so a row held with none waiting moves no count. So the deployment's run reads every
+    earlier write of the device as Convex runs a client's mutations in order, later pushes sent
+    once it is answered, while later mutations still run and resolve on the device. A device's
+    call of a mutation the deployment alone runs is the same barrier, for Convex orders every
+    mutation of one client: out of reach it waits rather than run on the device. A wedged field
+    answers `wedged`, and a call ready but for it is refused `EMBEDDED_INVARIANT`, as is one
+    whose watch the deployment fails, with the failure's code (fields/log.yaml, Wedged).
+  from:
+    [
+      Deployment,
+      principles.NoLoss,
+      principles.Convex,
+      sync/push.Settles,
+      fields/log.Owed,
+      principles.Typed,
+    ]
+  checked: [unlanded, landed, nested]
 
 Offline:
   rule: >-

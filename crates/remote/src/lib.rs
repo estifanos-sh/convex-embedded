@@ -38,7 +38,7 @@ pub use push::RuntimeWireIdentity;
 pub use sync::AuthenticationToken;
 pub use tick::{
     ChangedRow, QueryRefusal, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
-    RemotePending, RemoteTick, TickEvent,
+    RemotePending, RemoteTick, TickEvent, Wedged,
 };
 
 pub(crate) type ConvexArgs = ::value::Object;

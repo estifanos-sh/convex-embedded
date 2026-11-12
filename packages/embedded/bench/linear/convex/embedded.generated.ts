@@ -210,6 +210,7 @@ export const embeddedManifest = {
     dangling: { kind: "mutation", placement: "replicated", visibility: "public" },
     draw: { kind: "mutation", placement: "replicated", visibility: "internal" },
     drawn: { kind: "mutation", placement: "replicated", visibility: "public" },
+    echo: { kind: "mutation", placement: "replicated", visibility: "public" },
     fan: { kind: "mutation", placement: "replicated", visibility: "public" },
     fifo: { kind: "mutation", placement: "replicated", visibility: "public" },
     floating: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -491,7 +492,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "5d8b1877b698e902dcd55d18708703d82884a85807cfb250d652427bbe68ad4c";
+export const moduleGraphHash = "0586bdf859f6d6567b2c14998c77eac9b0bda74636b221930a35df56bcbb4027";
 
 export const schemaHash = "5e707e5cce4d1f89b5b169e9d1cf95f16b93658ec60a370ed2253ad1747f9507";
 

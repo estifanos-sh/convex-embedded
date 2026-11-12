@@ -38,8 +38,6 @@ pub(crate) struct Feeds {
     /// docs/spec/fields/sequencer.yaml, Lag
     landing: BTreeSet<String>,
     passed: BTreeSet<String>,
-    forwarding: BTreeSet<String>,
-    barred: bool,
 }
 
 impl Feeds {
@@ -123,15 +121,11 @@ impl Feeds {
         for (follow, owed) in changed.into_iter().zip(owed) {
             let name = follow.name.clone();
             if owed {
-                if self.barred {
-                    self.forwarding.insert(name.clone());
-                }
                 if self.landing.insert(name.clone()) {
                     owing.push(place(&follow));
                 }
             } else {
                 self.landing.remove(&name);
-                self.forwarding.remove(&name);
             }
             let bare = follow.cap.is_none();
             let at = place(&follow);
@@ -209,62 +203,23 @@ impl Feeds {
                 self.landing.insert(name);
             } else {
                 self.landing.remove(&name);
-                self.forwarding.remove(&name);
-            }
-        }
-        Ok(())
-    }
-
-    /// docs/spec/mutations/online.yaml, Barrier
-    pub(crate) fn forward(&mut self, session: &Session) -> RemoteResult<()> {
-        let barred = session
-            .store
-            .read(|store| Ok(store.remote().envelope().barrier()))?
-            .is_some();
-        if barred == self.barred {
-            return Ok(());
-        }
-        self.barred = barred;
-        if !barred {
-            self.forwarding.clear();
-            return Ok(());
-        }
-        let deferred = session.store.read(|store| Ok(store.fields().deferred()?))?;
-        for name in deferred {
-            if self.held.contains_key(&name) && !self.landing.contains(&name) {
-                self.forwarding.insert(name);
             }
         }
         Ok(())
     }
 
     /// docs/spec/fields/log.yaml, Reread
-    pub(crate) fn shown(
-        &mut self,
-        session: &Session,
-        at: &Place,
-        shown: u64,
-        more: bool,
-    ) -> RemoteResult<()> {
+    pub(crate) fn shown(&mut self, at: &Place, shown: u64, more: bool) {
         let name = storage::reference(&at.0, &at.1, &at.2);
         let Some(held) = self.held.get_mut(&name) else {
-            return Ok(());
+            return;
         };
         held.shown = shown;
-        if self.forwarding.contains(&name) {
-            let through = session
-                .store
-                .read(|store| Ok(store.fields().through(at)?))?;
-            if through.is_none_or(|last| last <= shown) {
-                self.forwarding.remove(&name);
-            }
-        }
         let at = Some((shown, held.follow.up_to));
         if !more && held.passed != at {
             held.passed = at;
             self.passed.insert(name);
         }
-        Ok(())
     }
 
     pub(crate) fn unbound(
@@ -319,7 +274,6 @@ impl Feeds {
     fn gone(&mut self, name: &str) -> Option<Follow> {
         self.landing.remove(name);
         self.passed.remove(name);
-        self.forwarding.remove(name);
         self.held.remove(name).map(|held| held.follow)
     }
 
@@ -369,8 +323,6 @@ impl Feeds {
         self.held.clear();
         self.landing.clear();
         self.passed.clear();
-        self.forwarding.clear();
-        self.barred = false;
         self.restored = false;
     }
 
@@ -404,7 +356,7 @@ impl Feeds {
     }
 
     pub(crate) fn landing(&self) -> usize {
-        self.landing.len() + self.forwarding.len()
+        self.landing.len()
     }
 
     /// docs/spec/fields/log.yaml, Seeded

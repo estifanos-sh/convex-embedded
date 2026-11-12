@@ -5,6 +5,7 @@ import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { type FunctionReference, makeFunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
+import { Lineage } from "../src/component/sequenced/lineage";
 import { LIMITS } from "../src/lib/limits";
 import { record } from "../src/lib/record";
 import { Calls } from "./linear/convex/calls";
@@ -17,6 +18,7 @@ import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Load, Nested } from "../../../docs/spec/runtime/meta.yaml";
 import type { Seated, Serial, Staged } from "../../../docs/spec/mutations/nested.yaml";
+import type { Barrier } from "../../../docs/spec/mutations/online.yaml";
 import type { Made } from "../../../docs/spec/mutations/revisions.yaml";
 import type { Held } from "../../../docs/spec/sync/pages.yaml";
 import type {
@@ -33,6 +35,8 @@ const spread = makeFunctionReference<"mutation">("nests:spread");
 const saves = makeFunctionReference<"mutation">("nests:saves");
 const chained = makeFunctionReference<"mutation">("nests:chained");
 const floating = makeFunctionReference<"mutation">("nests:floating");
+const echo = makeFunctionReference<"mutation">("nests:echo");
+const touch = makeFunctionReference<"mutation">("nests:touch");
 const fifo = makeFunctionReference<"mutation">("nests:fifo");
 const siblings = makeFunctionReference<"mutation">("nests:siblings");
 const keeps = makeFunctionReference<"mutation">("nests:keeps");
@@ -42,7 +46,8 @@ const peek = makeFunctionReference<"mutation">("nests:peek");
 const get = makeFunctionReference<"query">("nests:get");
 const stored = makeFunctionReference<"query">("local/nests:held");
 
-type Nest = { n: number; body: string; spent?: Record<string, number> };
+type Nest = { _id: string; n: number; body: string; spent?: Record<string, number> };
+type Echoed = { spent?: { read?: string | null } };
 
 /** The nested calls of the smaller scale; the larger makes ten times as many. */
 const CALLS = Number(process.env.EMBEDDED_NESTED_CALLS ?? 4);
@@ -111,6 +116,9 @@ type Called = { target: string; args: number; result: number; bytes: number };
  *    handler never awaits, fails the run as Convex fails it on the unhandled rejection: the record
  *    is refused and its caller's write never lands. `fifo`: a deployment's run of a nested query made
  *    before its caller's insert runs it first, in Convex's syscall order, seeing none of the rows.
+ *    `barrier`: a device drops the page holding a row once its write's push is answered, then runs
+ *    `nests:echo`, which goes to the deployment: the call reads the written body, and the check
+ *    reports whether the device watched what the deployment owes it of that row first ({@link Barrier}).
  * 4. `large`: `ROWS` texts of `TEXT` characters each, which a device holds and whose run reads
  *    them all, writes `WRITTEN` of them and then calls a nested mutation: the record is refused
  *    `limitExceeded`, typed, writing nothing, where Convex's own reads cross its 16 MiB, never
@@ -136,13 +144,29 @@ export class NestedCheck {
     let stage = "start";
     const verdict = new Verdict(out, scale, "nested");
     const guard = setTimeout(
-      () => verdict.fail(`the check stalled past its guard at ${stage}`),
+      () =>
+        void device.stall().then(
+          (said) => verdict.fail(`the check stalled past its guard at ${stage}: ${said}`),
+          (error: unknown) =>
+            verdict.fail(`the check stalled past its guard at ${stage}: ${String(error)}`),
+        ),
       guardMs,
     );
     const hosted = new ConvexHttpClient(url);
     const failures: string[] = [];
     const started = performance.now();
-    const device = new Replica(join(stores, `nested-${crypto.randomUUID().slice(0, 8)}.db`), url);
+    const wire = { sent: 0, owed: 0, echo: 0, named: "" };
+    const device = new Replica(join(stores, `nested-${crypto.randomUUID().slice(0, 8)}.db`), url, {
+      taps: {
+        sent: (text) => {
+          wire.sent += 1;
+          if (wire.named !== "" && text.includes('"kind":"owed"') && text.includes(wire.named))
+            wire.owed ||= wire.sent;
+          if (text.includes('"type":"Mutation"') && /nests[^"]*:echo"/.test(text))
+            wire.echo ||= wire.sent;
+        },
+      },
+    });
     await device.open(true);
     const settled = async <T>(
       run: string,
@@ -521,6 +545,50 @@ export class NestedCheck {
     )
       failures.push(
         `chained: the deployment holds ${chainedAt.deployment} of the chain's 2 writes, the device ${chainedAt.device}, refused ${String(refusal)}`,
+      );
+
+    stage = "barrier";
+    const echoed = `barrier-${crypto.randomUUID().slice(0, 8)}`;
+    await hosted.mutation(seed, { run: echoed, from: 0, count: 1, body: "a" });
+    await hosted.mutation(seed, { run: `${echoed}-away`, from: 0, count: 1, body: "a" });
+    const [mine]: Nest[] = await hosted.query(list, { run: echoed });
+    const [away]: Nest[] = await hosted.query(list, { run: `${echoed}-away` });
+    const echoStop = await held(list, { run: echoed });
+    await device.until<Nest[]>(list, { run: echoed }, (rows) => rows?.length === 1);
+    let echoAt: {
+      answered: boolean;
+      read?: unknown;
+      error?: string;
+      left?: boolean;
+      watched?: boolean;
+    } = { answered: false };
+    if (mine === undefined || away === undefined) failures.push("barrier: the seed wrote no rows");
+    else {
+      await device.mutation(touch, { id: mine._id });
+      await Promise.race([device.idle(), new Promise((resolve) => setTimeout(resolve, settleMs))]);
+      echoStop();
+      await Promise.race([device.idle(), new Promise((resolve) => setTimeout(resolve, settleMs))]);
+      const left = !(await device.holds("nests", mine._id));
+      wire.owed = 0;
+      wire.echo = 0;
+      wire.named = Lineage.ref("nests", mine._id, "body");
+      const answered = await Promise.race([
+        device.mutation(echo, { id: mine._id, into: away._id }).then(
+          () => ({ answered: true }),
+          (error: unknown) => ({ answered: true, error: String(error).slice(0, 400) }),
+        ),
+        new Promise<{ answered: false }>((resolve) =>
+          setTimeout(() => resolve({ answered: false }), settleMs),
+        ),
+      ]);
+      const [there]: Echoed[] = await hosted.query(list, { run: `${echoed}-away` });
+      const watched = wire.owed > 0 && (wire.echo === 0 || wire.owed < wire.echo);
+      echoAt = { ...answered, read: there?.spent?.read, left, watched };
+    }
+    console.log(`nested: barrier ${JSON.stringify(echoAt)}`);
+    if (!echoAt.answered || echoAt.read !== "touched" || echoAt.left !== true)
+      failures.push(
+        `barrier: a call deferred past a write whose row its device let go once the push was answered read ${JSON.stringify(echoAt)}, not its device's "touched"`,
       );
 
     stage = "floating";

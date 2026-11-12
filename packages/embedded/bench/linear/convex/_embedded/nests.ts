@@ -17,6 +17,7 @@ export const { replicated, revisions } = new Module({
       dangling: "mutation",
       draw: "mutation",
       drawn: "mutation",
+      echo: "mutation",
       fan: "mutation",
       fifo: "mutation",
       floating: "mutation",

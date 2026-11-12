@@ -101,8 +101,7 @@ CapabilityRefused:
 Unrevoked:
   rule: >-
     The device reports such a refusal, drops the capability until a page discloses the field under
-    another, and stays online, the deployment being reachable; a device owed rows of the field no
-    longer waits on them (mutations/online.yaml, Barrier), so a page handing back the refused
+    another, and stays online, the deployment being reachable; a page handing back the refused
     capability costs one refused `open` per handing, never a loop of reads.
   from: [CapabilityRefused, principles.Events]
 

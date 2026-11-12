@@ -44,6 +44,7 @@ mod feeds;
 mod front;
 mod hosted;
 mod ops;
+mod owed;
 pub(crate) mod rows;
 mod scope;
 pub(crate) mod session;
@@ -59,6 +60,7 @@ use downloads::Downloads;
 use hosted::Hosted;
 use ops::{Completion, Host, OpId, Retry, Waiter};
 pub use ops::{Lent, Operations};
+use owed::Owed;
 use rows::RowsLane;
 pub use session::AcceptedIdentity;
 use session::{Received, Session};
@@ -375,6 +377,7 @@ pub struct RemoteDriver {
     uploads: Uploads,
     downloads: Downloads,
     hosted: Hosted,
+    owed: Owed,
     /// Scope writes that wait for the rows lane to finish its pass, and whether a pull asked for a
     /// reconcile behind them.
     scopes: VecDeque<RemoteScope>,
@@ -431,6 +434,7 @@ impl RemoteDriver {
             uploads: Uploads::default(),
             downloads: Downloads::default(),
             hosted: Hosted::default(),
+            owed: Owed::default(),
             scopes: VecDeque::new(),
             reconcile: false,
             pulled: Vec::new(),
@@ -1448,7 +1452,6 @@ impl RemoteDriver {
 
     /// Takes up what the store reported of followed fields (docs/spec/sync/pages.yaml, Closing).
     fn fields_turn(&mut self) -> RemoteResult<bool> {
-        self.pulls.feeds.forward(&self.session)?;
         let rows = &self.rows;
         let through = self
             .session
@@ -1481,7 +1484,7 @@ impl RemoteDriver {
             .feeds
             .relist(&self.session, &relisted, &|page| rows.awake(page))?;
         for (at, shown, more) in self.rows.tails.shown() {
-            self.pulls.feeds.shown(&self.session, &at, shown, more)?;
+            self.pulls.feeds.shown(&at, shown, more);
         }
         self.reread()?;
         Ok(moved)
@@ -1656,6 +1659,8 @@ impl RemoteDriver {
                 + self.pulls.writes.pending.len()
                 + self.rows.owing(&self.session),
             settlements: self.pulls.feeds.landing(),
+            owed: self.owed.owes(&self.session)?,
+            wedged: self.owed.wedged(&self.session),
             uploads: durable.uploads,
         })
     }
@@ -1768,7 +1773,8 @@ impl RemoteDriver {
         if !self.fenced {
             tick.merge(self.pushes.dispatch(&mut self.session)?);
         }
-        Ok(())
+        let reached = self.rows.reaches(&self.session);
+        self.owed.turn(&mut self.session, reached)
     }
 
     /// The tick a landed page write reports, and a file it left waiting is read.

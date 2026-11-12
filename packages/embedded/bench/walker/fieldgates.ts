@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 
 import { canonicalJson } from "../../src/lib/hash";
 import { Minted } from "../../src/lib/minted";
+import { record } from "../../src/lib/record";
 import { Frontier as Seen, Row } from "../../src/sequence/fold/row";
 import { Kinds } from "../../src/server/kinds";
 import schema from "../linear/convex/schema";
@@ -21,6 +22,7 @@ import type {
   Asked,
   Highest,
   Listed,
+  Owed,
   Root,
   Settled,
   Snapshot,
@@ -39,6 +41,7 @@ const hold = makeFunctionReference<"mutation">("fieldlog:hold");
 const release = makeFunctionReference<"mutation">("fieldlog:release");
 const seedKinds = makeFunctionReference<"mutation">("kinds:seed");
 const outside = makeFunctionReference<"mutation">("fieldlog:outside");
+const pull = makeFunctionReference<"query">("embedded:pull");
 const viewed = makeFunctionReference<
   "query",
   { field: string; kind: unknown; after: ArrayBuffer; tail?: Tailed },
@@ -101,6 +104,7 @@ export class FieldGates {
         () => gates.reach(),
       ],
       ["unhosted: 64 ids appended to a hosted list of 256 to 7,168", () => gates.unhosted()],
+      ["owed: one writer's 30 and 300 deferred pushes, owed until they settle", () => gates.owed()],
       [
         "unhosted: replica-minted ids reordered and appended by hosted writes",
         async () => {
@@ -109,6 +113,35 @@ export class FieldGates {
         },
       ],
     ];
+  }
+
+  /** {@link Owed} */
+  async owed(): Promise<void> {
+    const { gate } = this;
+    for (const pushes of [30, 300]) {
+      const a = await gate.note();
+      const answers: string[] = [];
+      for (let at = 0; at < pushes; at += 1)
+        for (const { outcome } of await a.send([
+          a.edits([{ path: [], change: { kind: "insert", rank: at, text: "q" } }]),
+        ]))
+          answers.push(outcome);
+      const named = { field: a.ref, replica: a.replicaId, counter: a.counter };
+      const owes = async (): Promise<boolean> => {
+        const owed = record(
+          await gate.hosted.query(pull, { request: { kind: "owed", rows: [named] } }),
+        )?.owed;
+        return Array.isArray(owed) && owed.length > 0;
+      };
+      const pushed = await owes();
+      await gate.idle();
+      const settled = await owes();
+      print(
+        `  owed ${pushes}: ${new Set(answers).size === 1 ? answers[0] : answers.join(",")}; owed once pushed ${String(pushed)}, once settled ${String(settled)}`,
+      );
+      gate.check(pushed === true, `owed ${pushes}: a pushed, unsettled row is not owed`);
+      gate.check(settled === false, `owed ${pushes}: a settled writer is still owed`);
+    }
   }
 
   async #nested(label: string): Promise<{ id: string; make: () => Promise<Author> }> {

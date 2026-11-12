@@ -278,8 +278,9 @@ impl Core {
     }
 
     /// A mutation of the deployment's: its arguments, a Convex object, wait for a session to carry
-    /// them (`hosted.rs`). A replay of one its client's receipt holds is answered from it
-    /// (docs/spec/runtime/tabs.yaml, Hosted).
+    /// them behind the pushes queued before it, as a deferred mutation's do (`hosted.rs`;
+    /// docs/spec/mutations/online.yaml, Barrier). A replay of one its client's receipt holds is
+    /// answered from it (docs/spec/runtime/tabs.yaml, Hosted).
     fn hosted_mutation(&mut self, call: u32, request: CallRequest) {
         let Ok(args @ Value::Object(_)) = Value::decode(&request.args) else {
             return self.outbox.settle(call, not_object());
@@ -298,10 +299,23 @@ impl Core {
                 .outbox
                 .settle(call, answer_of(crate::handlers::answered(record))),
             Ok(None) => {
+                let barrier = match self.store.remote().envelope().span() {
+                    Ok((_, high)) => high,
+                    Err(error) => {
+                        return self.outbox.settle(
+                            call,
+                            CoreAnswer::Failed {
+                                failure: binding::Failure::from(error),
+                            },
+                        )
+                    }
+                };
                 let provider = crate::provider_of(&request.stand);
                 let receipt = request.replay.as_ref().map(crate::hosted::kept);
                 self.hosted
-                    .mutate(call, request.name, args, provider, receipt);
+                    .mutate(call, request.name, args, provider, receipt, barrier);
+                self.store.remote().envelope().hold(self.hosted.barrier());
+                self.replication.owe();
             }
             Err(error) => self.outbox.settle(
                 call,

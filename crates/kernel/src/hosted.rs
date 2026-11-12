@@ -196,14 +196,20 @@ impl Hosted {
         barrier: i64,
         receipt: Option<(String, String)>,
     ) {
-        let asked = Asked {
-            forward: true,
-            receipt,
-            ..Asked::new(call, path, args, provider)
-        };
+        self.bar(
+            Asked {
+                forward: true,
+                receipt,
+                ..Asked::new(call, path, args, provider)
+            },
+            barrier,
+        );
+    }
+
+    fn bar(&mut self, asked: Asked, barrier: i64) {
+        self.barriers.push_back((asked.call, barrier));
+        self.barred.insert(asked.call);
         self.deferred.push((asked, barrier));
-        self.barriers.push_back((call, barrier));
-        self.barred.insert(call);
         self.stirred = true;
     }
 
@@ -297,8 +303,8 @@ impl Hosted {
         }
     }
 
-    /// Takes the deployment's mutation: one a client may replay keeps, as that client's receipt,
-    /// that the session took it.
+    /// Takes the deployment's mutation, which waits at `barrier` as a deferred one does: one a
+    /// client may replay keeps, as that client's receipt, that the session took it.
     pub(crate) fn mutate(
         &mut self,
         call: u32,
@@ -306,18 +312,15 @@ impl Hosted {
         args: Value,
         provider: Option<u32>,
         receipt: Option<(String, String)>,
+        barrier: i64,
     ) {
-        self.mutations.push(Asked {
-            call,
-            path,
-            args,
-            provider,
-            mapped: false,
-            request: None,
-            receipt,
-            forward: false,
-        });
-        self.stirred = true;
+        self.bar(
+            Asked {
+                receipt,
+                ..Asked::new(call, path, args, provider)
+            },
+            barrier,
+        );
     }
 
     /// The mutations a session ended before sending go on the next, ahead of those that came
@@ -476,7 +479,7 @@ impl Core {
         let deployed = self.deployed(now);
         if stirred {
             self.send_actions(open, deployed);
-            self.send_deferred(open);
+            self.send_deferred(open, deployed);
             self.send_mutations(open, deployed);
         }
         self.send_queries(open, deployed);
@@ -529,12 +532,14 @@ impl Core {
     }
 
     /// Hands each deferred mutation to the deployment's once every push up to its barrier has
-    /// settled and every record those pushes carried is placed, in order, so its run reads each
-    /// earlier write of the device (docs/spec/mutations/online.yaml, Barrier). Out of reach before
-    /// that, it runs on the device again, its store then the device's whole truth; a closing
-    /// store's calls refused it. A sent one waits for the deployment's answer as any of its
-    /// mutations does, and nothing waits behind it but the pushes past its barrier.
-    fn send_deferred(&mut self, open: bool) {
+    /// settled, every record those pushes carried is placed and the driver holds its writers owed
+    /// no row, in order, so its run reads each earlier write of the device
+    /// (docs/spec/mutations/online.yaml, Barrier). Out of reach before that, a replicated one runs
+    /// on the device again, its store then the device's whole truth, and a plain one waits; a
+    /// closing store's calls refused it; one ready but for a wedged field is refused with the
+    /// wedge (docs/spec/fields/log.yaml, Wedged). A sent one waits for the deployment's answer as
+    /// any of its mutations does, and nothing waits behind it but the pushes past its barrier.
+    fn send_deferred(&mut self, open: bool, deployed: Deployed) {
         if !open {
             self.hosted.anchors.clear();
             self.hosted.placing.clear();
@@ -543,17 +548,22 @@ impl Core {
             return;
         }
         if !open || !self.reaches() {
-            let calls: Vec<u32> = std::mem::take(&mut self.hosted.deferred)
-                .iter()
-                .map(|(asked, _)| asked.call)
-                .collect();
+            let unsendable = !open || matches!(deployed, Deployed::None | Deployed::Refused);
+            let (forwarded, plain): (Vec<_>, Vec<_>) = std::mem::take(&mut self.hosted.deferred)
+                .into_iter()
+                .partition(|(asked, _)| asked.forward);
+            let calls: Vec<u32> = forwarded.iter().map(|(asked, _)| asked.call).collect();
             if open {
                 self.calls.recall(&calls);
             }
+            if unsendable {
+                self.hosted
+                    .mutations
+                    .extend(plain.into_iter().map(|(asked, _)| asked));
+            } else {
+                self.hosted.deferred = plain;
+            }
             self.unbar(&calls);
-            return;
-        }
-        if self.replication.landing() {
             return;
         }
         let low = match self.store.remote().envelope().span() {
@@ -579,6 +589,22 @@ impl Core {
             .count();
         if ready == 0 {
             return;
+        }
+        if self.replication.owed() {
+            let Some(wedged) = self.replication.wedged() else {
+                return;
+            };
+            let answer = crate::failed(&Failure {
+                refusal: wedged.refusal.clone(),
+                ..Failure::coded(&wedged.code, wedged.message.clone())
+            });
+            let calls: Vec<u32> = self
+                .hosted
+                .deferred
+                .drain(..ready)
+                .map(|(asked, _)| asked.call)
+                .collect();
+            return self.refuse_unsent(&calls, &answer);
         }
         let mut sent: Vec<Asked> = self
             .hosted
@@ -681,14 +707,21 @@ impl Core {
         self.failure.get_or_insert(failure);
     }
 
-    /// The carried deferred mutations wait for an install to place them, and none is underway:
-    /// each is refused as a call made before the pack was installed is.
+    /// The carried deferred mutations wait for an install to place them, and none is underway: a
+    /// forwarded one is refused as a call made before the pack was installed is, and a plain one,
+    /// which needs no pack, is placed among the pushes the store holds, as one called now is
+    /// (docs/spec/sync/reset.md, Carried).
     fn unplaced(&mut self) {
-        let unsent: Vec<u32> = std::mem::take(&mut self.hosted.placing)
-            .into_keys()
-            .collect();
+        let mut forwarded = Vec::new();
+        self.hosted.placing.retain(|call, asked| {
+            if asked.forward {
+                forwarded.push(*call);
+            }
+            !asked.forward
+        });
         let answer = crate::dispatch::answer_of(crate::handlers::Ran::unready().done);
-        self.refuse_unsent(&unsent, &answer);
+        self.refuse_unsent(&forwarded, &answer);
+        self.place();
     }
 
     /// Refuses the deferred mutations `calls`, none sent, with `answer`: none waits to be sent,

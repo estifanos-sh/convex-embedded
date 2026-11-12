@@ -1,7 +1,7 @@
 use sequence::Writer;
 
 use super::scoped;
-use crate::fields::{Fed, Follow, Followed, Tail};
+use crate::fields::{Fed, Follow, Followed, Tail, Unshown};
 use crate::keyspace::fields::FieldPlace;
 use crate::store::StorageError;
 use crate::types::{CommitResult, RetainedRevision};
@@ -108,6 +108,25 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_hosted(table, row))
     }
 
+    /// docs/spec/mutations/online.yaml, Barrier: the first `limit` rows the deployment may not
+    /// show yet, in key order.
+    pub fn unshown(&self, limit: usize) -> Result<Vec<Unshown>, StorageError> {
+        self.store.read(|txn| txn.fields_unshown(limit))
+    }
+
+    /// docs/spec/mutations/online.yaml, Barrier: a count that moves whenever [`Self::unshown`]
+    /// may answer otherwise.
+    pub fn owed_changes(&self) -> Result<u64, StorageError> {
+        self.store
+            .read(|txn| Ok::<_, StorageError>(txn.fields_owed_changes()))
+    }
+
+    /// docs/spec/mutations/online.yaml, Barrier: the deployment shows `rows`.
+    pub fn confirmed(&self, rows: &[Unshown]) -> Result<(), StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.fields_confirmed(rows)))
+    }
+
     pub fn owed(&self, place: &FieldPlace) -> Result<Option<u64>, StorageError> {
         self.store.read(|txn| txn.fields_owed(place))
     }
@@ -171,18 +190,6 @@ impl Fields<'_> {
     )]
     pub fn own(&self) -> Result<Option<String>, StorageError> {
         self.store.read(|txn| txn.fields_own())
-    }
-
-    pub fn through(&self, place: &FieldPlace) -> Result<Option<u64>, StorageError> {
-        self.store.read(|txn| txn.fields_through(place))
-    }
-
-    #[expect(
-        clippy::redundant_closure_for_method_calls,
-        reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
-    )]
-    pub fn deferred(&self) -> Result<Vec<String>, StorageError> {
-        self.store.read(|txn| txn.fields_deferred())
     }
 
     /// docs/spec/sync/reclaim.yaml, Refused

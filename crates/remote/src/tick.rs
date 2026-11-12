@@ -9,7 +9,27 @@ pub struct RemotePending {
     pub refused: usize,
     pub scope: usize,
     pub settlements: usize,
+    /// docs/spec/mutations/online.yaml, Barrier
+    pub owed: bool,
+    /// docs/spec/fields/log.yaml, Wedged
+    pub wedged: Option<Box<Wedged>>,
     pub uploads: usize,
+}
+
+impl RemotePending {
+    /// docs/spec/mutations/online.yaml, Barrier
+    #[must_use]
+    pub const fn holds(&self) -> bool {
+        self.owed && self.wedged.is_none()
+    }
+}
+
+/// docs/spec/fields/log.yaml, Wedged: the typed failure a call waiting at the barrier is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wedged {
+    pub code: String,
+    pub refusal: Option<String>,
+    pub message: String,
 }
 
 /// A record's terminal meaning that is safe to surface outside the remote driver: a rejected one

@@ -15,7 +15,7 @@ import type {
 
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
-import type { Born, Settled, Snapshot } from "../../../../docs/spec/fields/log.yaml";
+import type { Born, Owed, Settled, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Started } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -112,6 +112,17 @@ export class Meter {
    * `run_udf` upgrades its error to a system error), so none starts without it ({@link guard}).
    */
   static readonly CALL: Partial<Usage> = { databaseQueries: LIMITS.callIndexRanges };
+
+  /**
+   * {@link Owed}: what `embedded:pull` `owed` reads of one named row at most: its log row and a
+   * flagged row, each as large as a document may be, the field's live and shown marks, and its
+   * field's control.
+   */
+  static readonly OWED: Partial<Usage> = {
+    databaseQueries: 5,
+    documentsRead: 5,
+    bytesRead: 2 * LIMITS.documentBytes + 3 * LIMITS.componentRowBytes,
+  };
 
   /** {@link Started}, of a record whose lookup names `looked` minted ids. */
   static record(this: void, looked: number): Partial<Usage> {

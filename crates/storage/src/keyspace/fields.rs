@@ -5,6 +5,7 @@
 //! - held: `[FieldPending]…[writer][counter]` → the ordinal of a row the log has not answered;
 //! - grant: `[FieldCaps]…` → the capability and bound a page's row carried;
 //! - kept: `[FieldKept]…` → a grant a page handed over a pending row, with the base it came with;
+//! - owed: `[FieldOwed]…[writer]` → a row the deployment may not show yet (docs/spec/fields/log.yaml, Owed);
 //!
 //! and per identity, the replica, `[FieldReplica]`.
 
@@ -16,7 +17,7 @@ use super::names::Kind;
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
-use crate::fields::{Deferred, Grant, Kept, Logged, Meta, Names, Replica, Typed};
+use crate::fields::{Deferred, Grant, Kept, Logged, Meta, Names, Owed, Replica, Typed};
 
 /// Where a field's rows sit: its identity, table, row and field.
 #[derive(Clone, Copy)]
@@ -417,6 +418,79 @@ impl Keys<'_> {
         Ok(())
     }
 
+    /// Answers whether the key changed.
+    pub(crate) fn field_owed_write(
+        &mut self,
+        place: Place<'_>,
+        writer: &Writer,
+        replica: &str,
+        counter: u64,
+    ) -> Result<bool, StorageError> {
+        let key = self.place(Table::FieldOwed, place)?.fixed(&writer.0);
+        let value = Owed {
+            replica: replica.to_owned(),
+            counter,
+        }
+        .encode();
+        if self.read(key.clone())?.as_deref() == Some(value.as_slice()) {
+            return Ok(false);
+        }
+        self.write(key, value);
+        Ok(true)
+    }
+
+    /// Ends `place`'s key for `writer` once a row at or past the one it names is shown; answers
+    /// whether it ended.
+    pub(crate) fn field_owed_delete(
+        &mut self,
+        place: Place<'_>,
+        writer: &Writer,
+        counter: u64,
+    ) -> Result<bool, StorageError> {
+        let key = self.place(Table::FieldOwed, place)?.fixed(&writer.0);
+        let Some(value) = self.read(key.clone())? else {
+            return Ok(false);
+        };
+        let owed = Owed::decode(&value).map_err(|refusal| corrupt("an owed key", &refusal))?;
+        if owed.counter > counter {
+            return Ok(false);
+        }
+        self.delete(key);
+        Ok(true)
+    }
+
+    pub(crate) fn field_owed_list(
+        &self,
+        identity: &str,
+        limit: usize,
+    ) -> Result<Vec<(FieldPlace, Writer, Owed)>, StorageError> {
+        let mut out = Vec::new();
+        let prefix = self.scoped(Table::FieldOwed, identity)?;
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            limit,
+            &mut |mut key, value| {
+                let table = self.named(Kind::Table, key.ordinal()?)?;
+                let id = read_id(&mut key, &table)?;
+                let field = self.named(Kind::Field, key.ordinal()?)?;
+                let bytes = key.fixed(sequence::WRITER)?;
+                let writer = <[u8; sequence::WRITER]>::try_from(bytes).map_err(|_| {
+                    corrupt(
+                        "an owed key's writer",
+                        &value::Reader::new(bytes).refusal_at(0, "a writer"),
+                    )
+                })?;
+                let owed =
+                    Owed::decode(value).map_err(|refusal| corrupt("an owed key", &refusal))?;
+                out.push(((table, id, field), Writer(writer), owed));
+                Ok(true)
+            },
+        )?;
+        Ok(out)
+    }
+
     /// docs/spec/mutations/revisions.yaml, Shown
     pub(crate) fn field_shown_write(
         &mut self,
@@ -731,14 +805,15 @@ impl Keys<'_> {
     }
 
     /// Files every field of `table`'s row `from` under `to`, each key keeping its tail. Answers
-    /// the fields it moved.
+    /// whether it moved an owed key.
     pub(crate) fn fields_rekey(
         &mut self,
         identity: &str,
         table: &str,
         from: &str,
         to: &str,
-    ) -> Result<(), StorageError> {
+    ) -> Result<bool, StorageError> {
+        let mut owed = false;
         for space in [
             Table::FieldMeta,
             Table::FieldRows,
@@ -746,6 +821,7 @@ impl Keys<'_> {
             Table::FieldCaps,
             Table::FieldDeferred,
             Table::FieldKept,
+            Table::FieldOwed,
         ] {
             let row = |keys: &Self, id: &str| -> Result<Key, StorageError> {
                 Ok(id_field(
@@ -755,9 +831,12 @@ impl Keys<'_> {
                 ))
             };
             let (old, new) = (row(self, from)?, row(self, to)?);
+            if space == Table::FieldOwed {
+                owed = self.held(&old)?;
+            }
             self.moved(&old, &new, &mut |_, value| Ok(value))?;
         }
-        Ok(())
+        Ok(owed)
     }
 
     pub(crate) fn field_replica_read(&self, identity: &str) -> Result<Replica, StorageError> {

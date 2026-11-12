@@ -202,13 +202,16 @@ The reopen ends no call, as a reconnect fails no pending mutation in Convex: eve
 application's not yet run when the instance began to end, made while it ends, or waiting on a watch
 of the core's own runs on the reopened instance, in the order the calls arrived, and every action
 and mutation of the deployment's not answered goes on its session, a mutation under the request id
-it was numbered with. A replicated mutation the deployment answers keeps its place among the
+it was numbered with. A replicated mutation the deployment answers, and a mutation of the
+deployment's waiting at its barrier (mutations/online.yaml, Barrier), keeps its place among the
 device's writes: the pushes its device made before it settle before it is sent, and those after it
 wait for its answer, as the reopened store's outbox replays them, and it stands before every such
 mutation called on the reopened instance. One the store cannot place, its barrier unnamed or
-unplaced by a store failure, is refused with that failure before it is sent, and one the reopened
-instance installs no pack to place is refused as a call made before the pack was installed: none
-waits for the close. A call naming a scheduled job
+unplaced by a store failure, is refused with that failure before it is sent. One the reopened
+instance installs no pack to place, its store replaying none of its writes, is refused as a call
+made before the pack was installed when it was forwarded; a plain one, which needs no pack, stands
+past every push the store then holds, as one called on the reopened instance does: none waits for
+the close. A call naming a scheduled job
 (`job`) is not run: the emptying took its job's row, and Convex runs no job whose row is gone; it
 answers `EMBEDDED_STORE_ENDED`. The ending instance closes in one unit, so no call of the host's
 meets it closing. A host's close ends them as it ends every other call, and a reopen that fails ends

@@ -230,6 +230,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<string | null>,
         Name
       >;
+      owed: FunctionReference<
+        "query",
+        "internal",
+        { rows: Array<{ counter: number; field: string; replica: string }> },
+        {
+          controls: Array<{
+            failure?: string;
+            field: string;
+            name: string;
+            table: string;
+          }>;
+          owed: Array<number>;
+        },
+        Name
+      >;
       pairs: FunctionReference<
         "query",
         "internal",

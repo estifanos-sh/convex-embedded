@@ -3,7 +3,7 @@ use storage::{CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
 use crate::{
     config::RemoteFunction,
     sync::{ConvexError, Value},
-    ConvexArgs, RemoteResult,
+    ConvexArgs, RemoteError, RemoteResult,
 };
 
 pub(crate) fn pull_function() -> RemoteResult<RemoteFunction> {
@@ -42,6 +42,27 @@ pub(crate) fn identity_args(
         );
     }
     ::value::Object::from([("request".to_owned(), Value::Object(request))])
+}
+
+/// docs/spec/fields/log.yaml, Owed
+pub(crate) fn owed_args(rows: &[storage::Unshown]) -> RemoteResult<ConvexArgs> {
+    let rows = rows
+        .iter()
+        .map(|row| {
+            let counter = i64::try_from(row.counter)
+                .map_err(|_| RemoteError::protocol("an owed row's counter is past an i64"))?;
+            Ok(crate::codec::Object::default()
+                .text("field", &row.field)
+                .text("replica", &row.replica)
+                .number("counter", counter)
+                .finish())
+        })
+        .collect::<RemoteResult<Vec<_>>>()?;
+    let request = crate::codec::Object::default()
+        .text("kind", "owed")
+        .value("rows", Value::Array(rows))
+        .finish();
+    Ok(::value::Object::from([("request".to_owned(), request)]))
 }
 
 /// Whether a refusal is the deployment's state being reset to the contract this build speaks

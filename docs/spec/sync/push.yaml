@@ -120,7 +120,8 @@ Forward:
   rule: >-
     A replicated mutation the deployment decides (mutations/online.yaml, Deployment) goes as one
     `embedded:push` `forward` call naming its function, its arguments, its replica and root, and is
-    sent and answered as a hosted mutation is, under its request id: the deployment runs it as the
+    sent at its barrier (mutations/online.yaml, Barrier) and answered as a hosted mutation is, under
+    its request id: the deployment runs it as the
     application's own call (fields/hosted.yaml, Write), its value held to the function's return
     validator, its failure the call's, and answers its value.
-  from: [Batch, principles.Authorization, principles.Convex]
+  from: [Batch, principles.Authorization, principles.Convex, mutations/online.Barrier]

@@ -62,6 +62,7 @@ import type {
   Fence,
   Hosted,
   Idle,
+  Owed,
   Seeded,
   Shown,
   Slice,
@@ -1028,4 +1029,57 @@ export const named = query({
   args: { rows: v.array(v.object({ table: v.string(), lineage: v.string() })) },
   returns: v.array(v.union(v.string(), v.null())),
   handler: async (ctx, { rows }) => await new Lineage(ctx.db).hosted(rows),
+});
+
+/** {@link Owed}, {@link Wedged} */
+export const owed = query({
+  args: {
+    rows: v.array(v.object({ field: v.string(), replica: v.string(), counter: v.number() })),
+  },
+  returns: v.object({
+    owed: v.array(v.number()),
+    controls: v.array(
+      v.object({
+        field: v.string(),
+        table: v.string(),
+        name: v.string(),
+        failure: v.optional(v.string()),
+      }),
+    ),
+  }),
+  handler: async (ctx, { rows }) => {
+    const showing = new Map<string, Showing>();
+    const owed: number[] = [];
+    const meter = new Meter(ctx);
+    const each = Meter.plus(Meter.LINE, Meter.OWED);
+    let read = rows.length;
+    for (const [at, { field, replica, counter }] of rows.entries()) {
+      if (!(await meter.reserve(each))) {
+        read = at;
+        for (let unread = at; unread < rows.length; unread += 1) owed.push(unread);
+        break;
+      }
+      const { hex } = Writer.replica(replica);
+      const doc = await ctx.db
+        .query("fieldLog")
+        .withIndex("by_dot", (q) => q.eq("field", field).eq("writer", hex).eq("counter", counter))
+        .first();
+      if (doc === null) continue;
+      const shows = showing.get(field) ?? new Showing(ctx.db, field);
+      showing.set(field, shows);
+      if (!(await shows.knows(doc))) owed.push(at);
+    }
+    const controls = [];
+    for (const field of new Set(owed.filter((at) => at < read).map((at) => rows[at]?.field))) {
+      if (field === undefined) continue;
+      const control = await ctx.db
+        .query("fieldControl")
+        .withIndex("by_field", (q) => q.eq("field", field))
+        .unique();
+      if (control === null) continue;
+      const { table, name, failure } = control;
+      controls.push({ field, table, name, ...(failure ? { failure: failure.message } : {}) });
+    }
+    return { owed, controls };
+  },
 });

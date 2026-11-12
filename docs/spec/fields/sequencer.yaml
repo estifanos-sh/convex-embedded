@@ -18,8 +18,16 @@ Lag:
     leaves the last of them, that page's landing being the event, nor does a row the
     device no longer holds, whose log the deployment collects and whose rows it never shows
     (fields/log.yaml, Collected), and only an answered row is owed: one still queued waits on its
-    own push. A push does not render into the row,
+    own push. Until the fold its row is owed to its writer, which the deployment answers for any
+    row its device names, watched or not (fields/log.yaml, Owed). A push does not render into the row,
     which every push of the field would contend for, and its snapshot precedes its own commit (fields/log.yaml, Exit). A
     wake folds rather than an action since a fold in a mutation is one transaction with its row.
   from:
-    [fields/log.Exit, fields/log.Deferred, fields/log.Settled, fields/log.Reread, sync/push.Settles]
+    [
+      fields/log.Exit,
+      fields/log.Deferred,
+      fields/log.Settled,
+      fields/log.Reread,
+      fields/log.Owed,
+      sync/push.Settles,
+    ]

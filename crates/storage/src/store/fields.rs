@@ -13,7 +13,7 @@ use super::Txn;
 use crate::error::StorageError;
 use crate::fields::{
     engine, Deferred, Fed, Follow, Followed, Grant, Kept, Logged, Meta, Names, Refused, Renames,
-    Tail, Typed, Unlanded,
+    Tail, Typed, Unlanded, Unshown,
 };
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::keyspace::Keys;
@@ -272,6 +272,45 @@ fn known_covers(known: &Frontier, row: &Row) -> bool {
 }
 
 impl Txn<'_> {
+    /// docs/spec/fields/log.yaml, Owed
+    fn fields_deferred(
+        &self,
+        at: Place<'_>,
+        writer: &Writer,
+        counter: u64,
+        deferred: &Deferred,
+    ) -> Result<(), StorageError> {
+        let replica = if self.fields_replica()?.writer == Some(*writer) {
+            Hex::encode(&self.replica_id()?)
+        } else {
+            let identity = self.identity_key.read();
+            self.driver
+                .keys(&mut |keys| keys.retired(&identity, usize::MAX))?
+                .iter()
+                .map(|retired| Hex::encode(retired))
+                .find(|retired| Writer::replica(retired) == *writer)
+                .ok_or_else(|| corrupt("a deferred row's writer is no replica of the store"))?
+        };
+        let changed = self.driver.keys(&mut |keys| {
+            keys.field_deferred_write(at, writer, counter, deferred)?;
+            keys.field_owed_write(at, writer, &replica, counter)
+        })?;
+        if changed {
+            self.fields_owed_changed();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn fields_owed_changed(&self) {
+        self.store()
+            .owed
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn fields_owed_changes(&self) -> u64 {
+        self.store().owed.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn fields_identity(&self) -> String {
         self.identity_key.read().as_ref().to_owned()
     }
@@ -1859,6 +1898,42 @@ impl Txn<'_> {
         }))
     }
 
+    pub(crate) fn fields_unshown(&self, limit: usize) -> Result<Vec<Unshown>, StorageError> {
+        let identity = self.fields_identity();
+        let owed = self
+            .driver
+            .keys(&mut |keys| keys.field_owed_list(&identity, limit))?;
+        Ok(owed
+            .into_iter()
+            .map(|(place, writer, owed)| Unshown {
+                field: super::reference(&place.0, &place.1, &place.2),
+                replica: owed.replica,
+                counter: owed.counter,
+                place,
+                writer,
+            })
+            .collect())
+    }
+
+    pub(crate) fn fields_confirmed(&self, rows: &[Unshown]) -> Result<(), StorageError> {
+        let identity = self.fields_identity();
+        let changed = self.driver.keys(&mut |keys| {
+            let mut changed = false;
+            for row in rows {
+                changed |= keys.field_owed_delete(
+                    at_place(&identity, &row.place),
+                    &row.writer,
+                    row.counter,
+                )?;
+            }
+            Ok(changed)
+        })?;
+        if changed {
+            self.fields_owed_changed();
+        }
+        Ok(())
+    }
+
     /// docs/spec/fields/sequencer.yaml, Lag
     /// docs/spec/fields/log.yaml, Reread
     pub(crate) fn fields_owed(&self, place: &FieldPlace) -> Result<Option<u64>, StorageError> {
@@ -1892,29 +1967,6 @@ impl Txn<'_> {
             Some(_) if self.doc_before(&place.0, &place.1)?.is_none() => None,
             owed => owed,
         })
-    }
-
-    /// docs/spec/mutations/online.yaml, Barrier
-    pub(crate) fn fields_through(&self, place: &FieldPlace) -> Result<Option<u64>, StorageError> {
-        let Some(writer) = self.fields_replica()?.writer else {
-            return Ok(None);
-        };
-        let identity = self.fields_identity();
-        let last = self
-            .driver
-            .keys(&mut |keys| keys.field_deferred_last(at_place(&identity, place), &writer))?;
-        self.fields_standing(place, last)
-    }
-
-    pub(crate) fn fields_deferred(&self) -> Result<Vec<String>, StorageError> {
-        let identity = self.fields_identity();
-        let places = self
-            .driver
-            .keys(&mut |keys| keys.field_deferred_places(&identity))?;
-        Ok(places
-            .iter()
-            .map(|place| super::reference(&place.0, &place.1, &place.2))
-            .collect())
     }
 
     /// docs/spec/fields/log.yaml, Reread
@@ -2369,12 +2421,16 @@ impl Txn<'_> {
         } else {
             Logged::Settled(row.clone())
         };
-        self.driver.keys(&mut |keys| {
+        let changed = self.driver.keys(&mut |keys| {
             keys.field_row_write(at, ordinal, &logged)?;
             keys.field_own_delete(at, &writer, counter)?;
             keys.field_shown_delete(at, &writer, counter)?;
-            keys.field_deferred_delete(at, &writer, counter)
+            keys.field_deferred_delete(at, &writer, counter)?;
+            keys.field_owed_delete(at, &writer, counter)
         })?;
+        if changed {
+            self.fields_owed_changed();
+        }
         if self.fields_resident(at)? {
             self.fields_fold(place, kind, &mut |fold| {
                 if refused {
@@ -3154,13 +3210,11 @@ impl Txn<'_> {
             };
             match named {
                 Ok(None) => {
-                    self.driver
-                        .keys(&mut |keys| keys.field_deferred_write(at, &writer, dot, &deferred))?;
+                    self.fields_deferred(at, &writer, dot, &deferred)?;
                 }
                 Ok(Some(bytes)) => {
                     let head = Row::decode(bytes).map_err(|_| corrupt("an answer's row"))?;
-                    self.driver
-                        .keys(&mut |keys| keys.field_deferred_write(at, &writer, dot, &deferred))?;
+                    self.fields_deferred(at, &writer, dot, &deferred)?;
                     if known_covers(&meta.known, &head) {
                         let mine = self
                             .driver
@@ -3400,8 +3454,7 @@ impl Txn<'_> {
         let (writer, counter) = (head.writer, head.counter);
         let holds = self.fields_fold(place, &kind, &mut |fold| Ok(fold.holds(&writer, counter)))?;
         if !holds && known_covers(&meta.known, &head) {
-            self.driver
-                .keys(&mut |keys| keys.field_deferred_write(at, &writer, counter, deferred))?;
+            self.fields_deferred(at, &writer, counter, deferred)?;
             self.fields_below(
                 place,
                 &kind,
