@@ -133,8 +133,14 @@ enum Failed {
     None,
     /// The records through `through` go in calls of at most `carries`.
     Halved { through: u64, carries: usize },
-    /// The record at `counter`, whose call alone failed with `reason`, goes as its stub.
-    Refuse { counter: u64, reason: String },
+    /// The record at `counter`, whose call alone failed with `reason`, goes as its stub, and the
+    /// records past it through `through` then in calls of at most `carries`.
+    Refuse {
+        counter: u64,
+        reason: String,
+        through: u64,
+        carries: usize,
+    },
 }
 
 impl Failed {
@@ -156,9 +162,9 @@ impl Failed {
 
     fn entry<'a>(&'a self, envelope: &'a PushEnvelope) -> Json<'a> {
         match self {
-            Self::Refuse { counter, reason } if *counter == envelope.counter => {
-                envelope.failed(reason)
-            }
+            Self::Refuse {
+                counter, reason, ..
+            } if *counter == envelope.counter => envelope.failed(reason),
             Self::None | Self::Halved { .. } | Self::Refuse { .. } => envelope.pushed(),
         }
     }
@@ -175,9 +181,18 @@ impl Failed {
     fn failed(&mut self, sent: &VecDeque<Arc<PushEnvelope>>, reason: String) {
         match sent.front() {
             Some(front) if sent.len() == 1 => {
+                let (through, carries) = match self {
+                    Self::None => (front.counter, 1),
+                    Self::Halved { through, carries }
+                    | Self::Refuse {
+                        through, carries, ..
+                    } => ((*through).max(front.counter), *carries),
+                };
                 *self = Self::Refuse {
                     counter: front.counter,
                     reason,
+                    through,
+                    carries,
                 };
             }
             _ => self.halve(sent),
@@ -190,8 +205,10 @@ impl Failed {
             return;
         };
         let through = match self {
-            Self::Halved { through, .. } => back.counter.max(*through),
-            Self::None | Self::Refuse { .. } => back.counter,
+            Self::Halved { through, .. } | Self::Refuse { through, .. } => {
+                back.counter.max(*through)
+            }
+            Self::None => back.counter,
         };
         *self = Self::Halved {
             through,
@@ -201,10 +218,20 @@ impl Failed {
 
     fn settled(&mut self, counter: u64) {
         match self {
-            Self::Halved { through, .. } if counter >= *through => *self = Self::None,
+            Self::Halved { through, .. } | Self::Refuse { through, .. } if counter >= *through => {
+                *self = Self::None;
+            }
             Self::Refuse {
-                counter: refused, ..
-            } if *refused == counter => *self = Self::None,
+                counter: refused,
+                through,
+                carries,
+                ..
+            } if *refused == counter => {
+                *self = Self::Halved {
+                    through: *through,
+                    carries: *carries,
+                };
+            }
             Self::None | Self::Halved { .. } | Self::Refuse { .. } => {}
         }
     }
@@ -512,11 +539,14 @@ impl PushLane {
         let Some(call) = self.call.as_mut() else {
             return Ok(false);
         };
+        if self.failure.spent(&call.sent) {
+            return Err(function_result_error(WIRE_ENDPOINT_PUSH, &failed));
+        }
         let message = match failed {
             FunctionResult::ErrorMessage(message) => message,
             thrown => {
                 let error = function_result_error(WIRE_ENDPOINT_PUSH, &thrown);
-                if !matches!(error, RemoteError::Protocol(_)) || self.failure.spent(&call.sent) {
+                if !matches!(error, RemoteError::Protocol(_)) {
                     return Err(error);
                 }
                 Self::stated(&thrown, &error)
