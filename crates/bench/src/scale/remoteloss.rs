@@ -885,26 +885,27 @@ fn conflicts(dir: &Path, n: usize) -> Result<bool, String> {
         "= n",
         (small.applied, large.applied) == sizes,
     );
+    let log = |n: u64| u64::from(n.ilog2()) + 1;
     line(
-        "calls closed on a conflict, one each time the window opened",
+        "calls closed on a conflict, every halving of more than one record",
         "calls",
         (small.closed, large.closed),
-        "= 2",
-        (small.closed, large.closed) == (2, 2),
+        "< n",
+        small.closed < sizes.0 && large.closed < sizes.1,
     );
     line(
-        "records a closed call carried, each then sent alone",
+        "records a closed call carried, each then sent in halves",
         "records",
         (small.rolled, large.rolled),
-        "= n",
-        (small.rolled, large.rolled) == sizes,
+        "<= n log2 n",
+        small.rolled <= sizes.0 * log(sizes.0) && large.rolled <= sizes.1 * log(sizes.1),
     );
     line(
         "calls",
         "calls",
         (small.calls, large.calls),
-        "= n + 2",
-        (small.calls, large.calls) == (sizes.0 + 2, sizes.1 + 2),
+        "< 2n",
+        small.calls < 2 * sizes.0 && large.calls < 2 * sizes.1,
     );
     line(
         "replication ended",
@@ -1207,7 +1208,8 @@ fn throws(dir: &Path, n: usize) -> Result<bool, String> {
         large.refused,
     );
     let per_start = |thrown: &Thrown| thrown.calls / thrown.starts.max(1);
-    let bounded = per_start(&small) <= 3 && per_start(&large) <= 3;
+    let halvings = |n: usize| u64::from(n.ilog2()) + 3;
+    let bounded = per_start(&small) <= halvings(n) && per_start(&large) <= halvings(10 * n);
     println!(
         "{}",
         super::gate(
@@ -1216,7 +1218,7 @@ fn throws(dir: &Path, n: usize) -> Result<bool, String> {
             "calls",
             (n as u64, 10 * n as u64),
             (per_start(&small), per_start(&large)),
-            "<= 3",
+            "<= log2(n) + 3",
             bounded
         )
     );

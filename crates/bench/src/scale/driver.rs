@@ -1187,6 +1187,12 @@ impl Deployment {
 
     /// The socket lost and opened again, as the deployment's queries start over on it.
     pub(super) fn reconnect(&mut self) -> Result<(), String> {
+        self.reopen()?;
+        self.drain()
+    }
+
+    /// As [`Self::reconnect`], leaving what the driver sends on the new socket unread.
+    pub(super) fn reopen(&mut self) -> Result<(), String> {
         self.driver.input(
             value::Time::ZERO,
             Input::Closed {
@@ -1212,7 +1218,19 @@ impl Deployment {
             socket: self.socket,
             result: Ok(()),
         });
-        self.drain()
+        Ok(())
+    }
+
+    /// The reconnect clock fires, if the driver waits on it.
+    pub(super) fn retry(&mut self) {
+        if let Some(now) = self
+            .driver
+            .wake()
+            .filter(|wake| wake.cause == remote::Cause::Reconnect)
+            .and_then(|wake| value::Time::decode(wake.at, wake.at))
+        {
+            self.driver.due(now);
+        }
     }
 
     /// Answers every push on the wire with `record`, committed at the next transition's time.
@@ -3089,7 +3107,7 @@ pub(crate) fn run() -> ExitCode {
         let kept = super::remoteloss::run(&dir)?;
         let blind = super::blind::run(&dir)?;
         let adopted = super::adopted::run(&dir)?;
-        let batched = super::batching::run(&dir)?;
+        let batched = super::batching::run(&dir)? & super::alone::run(&dir)?;
         Ok(authenticated(&dir, 100)?
             && sharing(&dir)?
             && held
