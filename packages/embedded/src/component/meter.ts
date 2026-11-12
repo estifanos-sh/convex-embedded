@@ -16,7 +16,7 @@ import type {
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import type { Born, Owed, Settled, Snapshot } from "../../../../docs/spec/fields/log.yaml";
-import type { Started } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Started, System } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
@@ -28,6 +28,11 @@ export const readValidator = v.object({
   bytesRead: v.number(),
 });
 export type Read = Infer<typeof readValidator>;
+
+/** {@link System} */
+export interface Opened {
+  count: number;
+}
 
 /**
  * Convex's `FUNCTION_LIMIT_WARNING_RATIO` (convex-backend `crates/common/src/knobs.rs`, 0.8 at
@@ -258,9 +263,9 @@ export class Meter {
    * `ctx` whose nested calls each start only while the transaction holds {@link CALL} back, and
    * are refused `limitExceeded` otherwise, typed and catchable, naming the limit they would cross.
    */
-  static guard(this: void, ctx: Ctx): Ctx;
-  static guard(this: void, ctx: Reader): Reader;
-  static guard(this: void, ctx: Ctx | Reader): Ctx | Reader {
+  static guard(this: void, ctx: Ctx, opened?: Opened): Ctx;
+  static guard(this: void, ctx: Reader, opened?: Opened): Reader;
+  static guard(this: void, ctx: Ctx | Reader, opened?: Opened): Ctx | Reader {
     const meter = new Meter(ctx);
     const runQuery = async <
       Query extends
@@ -271,6 +276,7 @@ export class Meter {
       ...args: ArgsAndOptions<Query, AdvancedRunQueryOptions>
     ): Promise<FunctionReturnType<Query>> => {
       await meter.#call();
+      if (opened !== undefined) opened.count += 1;
       return await ctx.runQuery(query, ...args);
     };
     if (!("runMutation" in ctx)) return { ...ctx, runQuery };
@@ -283,6 +289,7 @@ export class Meter {
       ...args: ArgsAndOptions<Mutation, { transactionLimits?: TransactionLimits }>
     ): Promise<FunctionReturnType<Mutation>> => {
       await meter.#call();
+      if (opened !== undefined) opened.count += 1;
       return await ctx.runMutation(mutation, ...args);
     };
     return { ...ctx, runQuery, runMutation };

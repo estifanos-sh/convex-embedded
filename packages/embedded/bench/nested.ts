@@ -6,6 +6,7 @@ import { type FunctionReference, makeFunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
 import { Lineage } from "../src/component/sequenced/lineage";
+import { Limit } from "../src/lib/limit";
 import { LIMITS } from "../src/lib/limits";
 import { record } from "../src/lib/record";
 import { Calls } from "./linear/convex/calls";
@@ -23,9 +24,9 @@ import type { Made } from "../../../docs/spec/mutations/revisions.yaml";
 import type { Held } from "../../../docs/spec/sync/pages.yaml";
 import type {
   Convex,
-  Guarded,
   Predicted,
   Replay,
+  System,
 } from "../../../docs/spec/runtime/limits/transactions.yaml";
 
 const seed = makeFunctionReference<"mutation">("nests:seed");
@@ -54,13 +55,10 @@ const CALLS = Number(process.env.EMBEDDED_NESTED_CALLS ?? 4);
 /** `saves`' smaller scale, ten times which stays under the device's ceiling that `REFUSED` crosses. */
 const SAVES = Number(process.env.EMBEDDED_NESTED_SAVES ?? 3);
 /**
- * Past the device's ceiling of `saves` calls: each call charges at least its seat's read, its
- * text's view and hold, and its revision's lineage lookup, whatever the record's fixed part.
+ * Past the device's ceiling of `saves` rows: each row opens two nested calls, its write and its
+ * revision's `rev.create`, of the handlers' share of a push's nested calls ({@link System}).
  */
-const REFUSED = Math.ceil(
-  LIMITS.indexRanges /
-    (1 + LIMITS.viewIndexRanges + LIMITS.bornIndexRanges + LIMITS.addressIndexRanges),
-);
+const REFUSED = Math.floor((LIMITS.pushContexts - LIMITS.replayContexts) / 2) + 1;
 /** Convex keeps a function execution's first 256 log lines. */
 const LINES = 256;
 /** What the deployment's run spends, counted as Convex counts it, at each scale. */
@@ -110,7 +108,7 @@ type Called = { target: string; args: number; result: number; bytes: number; vie
  *    at `SAVES` and ten times as many: every nested call's write lands, counted on the rows, `fan`'s
  *    spend grows at most `LINEAR` times and a nested call's argument and answer bytes, over the
  *    calls the capped log holds, a tenth of it, taken at the same call index at both scales and along the larger run. `nests:saves` at `REFUSED` calls crosses the device's
- *    ceiling and is refused `limitExceeded`, typed, writing nothing ({@link Predicted}, {@link Guarded}).
+ *    ceiling of nested calls and is refused `limitExceeded`, typed, writing nothing ({@link Predicted}, {@link System}).
  * 3. `chained`: a nested call chained off an un-awaited one lands, or the record is refused
  *    `EMBEDDED_UNSUPPORTED` writing neither. `floating`: a nested call that throws, which the
  *    handler never awaits, fails the run as Convex fails it on the unhandled rejection: the record
@@ -416,7 +414,7 @@ export class NestedCheck {
           const typed =
             Reflect.get(Object(error), "code") === "EMBEDDED_INADMISSIBLE" &&
             Reflect.get(Object(error), "refusal") === "limitExceeded" &&
-            String(error).includes("Too many");
+            String(error).includes(Limit.contexts());
           if (!ceiling || !typed)
             failures.push(
               `scale ${name} ${calls}: the device's run threw ${String(error).slice(0, 400)}`,

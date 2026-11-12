@@ -47,7 +47,7 @@ import type { Begin, Pushed } from "../../../../docs/spec/sync/reset.md";
 import type { Admitted, Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Carried, Forward } from "../../../../docs/spec/sync/push.yaml";
 import type { Partitioned } from "../../../../docs/spec/mutations/admission.yaml";
-import type { Line, Started } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Line, Started, System } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /** {@link Seeded}, {@link Begin}, {@link Forward} */
 const pushRequestValidator = v.union(
@@ -159,7 +159,7 @@ export class Push {
 
   /**
    * {@link Run}, {@link Pushed}, {@link Admitted}, {@link Line}, {@link Reclaimed}, {@link Delta},
-   * {@link Born}, {@link Started}
+   * {@link Born}, {@link Started}, {@link System}
    */
   private async batch(ctx: Ctx, request: Batch): Promise<BatchAnswer> {
     const { manifest } = this.installation;
@@ -198,7 +198,10 @@ export class Push {
       result.largest = Math.max(result.largest, bytes);
       answers.push(held);
     };
+    let opened = 0;
+    let costliest = 0;
     const refuse = async (pushed: Batch["records"][number], error: Refused): Promise<void> => {
+      opened += 1;
       const { admitted, ...refused } = await ctx.runMutation(
         this.installation.component.receipts.refuse,
         {
@@ -238,7 +241,11 @@ export class Push {
         await refuse(pushed, Push.#limited("a record its replica already answered"));
         continue;
       }
-      if (at > 0 && result.bytes + result.largest > LIMITS.functionResultBytes) {
+      if (
+        at > 0 &&
+        (result.bytes + result.largest > LIMITS.functionResultBytes ||
+          opened + costliest > LIMITS.pushContexts)
+      ) {
         cut = true;
         break;
       }
@@ -335,8 +342,11 @@ export class Push {
           named: known,
           numbers,
           unmetered: snapshot,
+          contexts,
           ...replied
         } = replayed;
+        opened += contexts;
+        costliest = Math.max(costliest, contexts);
         unmetered = Meter.more(unmetered, snapshot);
         lineages.hand(known, numbers);
         const named = Push.#refs(await lineages.bindFields(pushed.fields));
@@ -351,6 +361,7 @@ export class Push {
           folds = Meter.plus(folds, rows);
         answer(replied);
       } catch (error) {
+        opened += 1;
         const limit = await Push.#limit(meter, error);
         if (limit !== undefined && at > 0) {
           cut = true;
@@ -367,7 +378,10 @@ export class Push {
     }
     const room = cut
       ? 0
-      : await Push.#room(meter, most, ran, Meter.plus(folds, hold), lookedMost, result);
+      : Math.min(
+          await Push.#room(meter, most, ran, Meter.plus(folds, hold), lookedMost, result),
+          Math.max(1, Math.floor(LIMITS.pushContexts / Math.max(1, costliest))),
+        );
     if (born.size > 0) await this.#born(ctx, meter, born);
     return { answers, room };
   }

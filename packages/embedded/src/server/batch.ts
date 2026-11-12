@@ -111,7 +111,11 @@ const leftValidator = {
   unmetered: readValidator,
 };
 
-export const replayedValidator = v.object({ ...recordAnswerValidator.fields, ...leftValidator });
+export const replayedValidator = v.object({
+  ...recordAnswerValidator.fields,
+  ...leftValidator,
+  contexts: v.number(),
+});
 export type Replayed = Infer<typeof replayedValidator>;
 
 /** {@link Carried} */
@@ -143,7 +147,7 @@ export type Replay = Infer<typeof replayValidator>;
 /**
  * How far a joined run has gone: the order its rows and values were first written in, and how many
  * rows it inserted, in all and of each table, functions it scheduled, upload URLs it made, files it
- * stored and revisions it named.
+ * stored and revisions it named, and the nested calls its handlers and the whole tree opened.
  */
 export const countersValidator = v.object({
   order: v.number(),
@@ -153,6 +157,8 @@ export const countersValidator = v.object({
   files: v.number(),
   named: v.number(),
   tables: v.record(v.string(), v.number()),
+  calls: v.number(),
+  contexts: v.number(),
 });
 export type Counters = Infer<typeof countersValidator>;
 

@@ -10,6 +10,7 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import { Meter } from "../src/component/meter";
+import { Limit } from "../src/lib/limit";
 import { LIMITS } from "../src/lib/limits";
 import type {
   Guarded,
@@ -118,7 +119,8 @@ type Verdicts = {
  * the device: the most calls the device runs, whose push the deployment must apply, against the
  * most its replay could, by the room its handler's end left past the load its last call holds
  * back ({@link Guarded}) over what each call cost it, and no more than the fields a push starts a
- * record of ({@link Started}), each call writing one. A dry
+ * record of ({@link Started}), each call writing one, unless the device's ceiling is the
+ * nested calls a push opens ({@link System}), which the deployment's replay holds alike. A dry
  * run the device admits throws, so the deployment decides it as a hosted run
  * (mutations/online.yaml, Deployment): only a refusal is the device's.
  *
@@ -239,6 +241,7 @@ export class CeilingCheck {
         const [, read] = /fits (\d+) /.exec(text) ?? [];
         if (read !== undefined) return Number(read) === calls ? "fits" : `read ${read}`;
         console.log(`ceiling: nested refused ${calls}: ${text.slice(0, 400)}`);
+        if (text.includes(Limit.contexts())) return "contexts";
         return /Too many|limitExceeded/.test(text) ? "limit" : text.slice(0, 300);
       }
     };
@@ -257,7 +260,7 @@ export class CeilingCheck {
       const outcome = Settled.outcome(settled);
       return { calls, checkpoints, outcome, predicted, replay: first?.spent };
     };
-    let [admitted, refused] = [0, NESTED];
+    let [admitted, refused, bound] = [0, NESTED, "limit"];
     if ((await ran(NESTED)) === "fits") {
       failures.push(`nested: the device ran ${NESTED} calls, past every limit`);
       admitted = NESTED;
@@ -266,7 +269,7 @@ export class CeilingCheck {
       const middle = Math.floor((admitted + refused) / 2);
       const outcome = await ran(middle);
       if (outcome === "fits") admitted = middle;
-      else if (outcome === "limit") refused = middle;
+      else if (outcome === "limit" || outcome === "contexts") [refused, bound] = [middle, outcome];
       else {
         failures.push(`nested: a dry run of ${middle} calls threw ${outcome}`);
         break;
@@ -281,7 +284,7 @@ export class CeilingCheck {
     if (at.outcome === UNTYPED) untyped.push(`nested: ${admitted} calls`);
     else if (at.outcome !== "applied")
       failures.push(`nested: the device ran ${admitted} calls, which the deployment ${at.outcome}`);
-    if (over !== "limit")
+    if (over !== bound)
       failures.push(`nested: past the device's ceiling the device answered ${over}`);
     if (at.outcome === UNTYPED || below.outcome === UNTYPED) {
       if (below.outcome === UNTYPED) untyped.push(`nested: ${admitted - 1} calls`);
@@ -296,7 +299,8 @@ export class CeilingCheck {
       let started = admitted;
       while (Start.of(started + 1)) started++;
       nested.deployment = Math.min(admitted + Math.floor(room / call), started);
-      if (nested.deployment >= admitted + PAGE)
+      if (bound === "contexts") nested.deployment = Math.min(nested.deployment, admitted);
+      else if (nested.deployment >= admitted + PAGE)
         failures.push(
           `nested: the replay of ${admitted} calls left ${room} index ranges at ${call} a call and a push starts a record of ${started} fields, so it applies ${nested.deployment}, which the device refused`,
         );

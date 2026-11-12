@@ -34,10 +34,29 @@ System:
     limit no transaction metric counts and the device cannot predict, since it is elapsed time.
     Convex raises it as a bad request, the class of error it holds deterministic, carrying no error
     data, so it reaches a client untyped: a Server Error naming no code, whose message only a
-    production deployment redacts, and plain Convex answers the same mutation with it. A record past it is
-    isolated and refused `EMBEDDED_REJECTED`, its device keeping a `rejected` revision
-    (sync/push.yaml, Untyped).
-  from: [Convex, sync/push.Untyped, principles.Events, principles.NoLoss]
+    production deployment redacts, and plain Convex answers the same mutation with it. The budget is
+    spent mostly in the nested contexts a call tree opens, and Convex counts none of them, so the
+    push counts them, never times them: a call opens at most `pushContexts` (64) after its first
+    record, each record's transport, every component call and application query its run makes,
+    each nested call of its handlers and each refusal's settle one; a record that would pass it,
+    counted as costly as the costliest the call ran, ends the call at its boundary and runs first in
+    the next, and the room the call answers is what a fresh call holds at that cost. A record's
+    handlers, their nested calls of every depth together, open at most `pushContexts` less the
+    `replayContexts` (3) every replay opens itself (its transport, its view and its push): the next
+    is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, the run failing whole whatever a handler
+    caught, on the device first, whose run counts the same calls (Predicted). A first record past
+    the budget otherwise is isolated and refused `EMBEDDED_REJECTED`, its device keeping a `rejected`
+    revision (sync/push.yaml, Untyped).
+  from:
+    [
+      Convex,
+      Line,
+      Predicted,
+      sync/push.Untyped,
+      principles.Events,
+      principles.NoLoss,
+      principles.OnePath,
+    ]
   checked: [ceiling]
   source:
     - name: Convex isolate termination
@@ -49,13 +68,19 @@ System:
     - name: Convex sync worker
       what: the mutation response carrying that payload
       url: https://github.com/get-convex/convex-backend/blob/d26741f4bfc42bf175f409e9bf1cba6a8e052c29/crates/sync/src/worker.rs
+    - name: Convex system timeout
+      what: the paused time of database syscalls, module loads and context starts over the call tree, counted as time alone
+      url: https://github.com/get-convex/convex-backend/blob/e3ad7c42bf06a51686c558ff350005899e6d4fb5/crates/isolate/src/timeout.rs
+    - name: Convex knobs
+      what: the 15 s system budget, with Convex's own arithmetic of queries a function makes against it
+      url: https://github.com/get-convex/convex-backend/blob/e3ad7c42bf06a51686c558ff350005899e6d4fb5/crates/common/src/knobs.rs
 
 Predicted:
   rule: >-
     A device's run of a mutation it will push, nested calls included, holds its reads, writes,
     schedules (functions, argument bytes) and files (stored and read, a stored file's replay
-    reading its upload row) plus a prediction of the replay's to Convex's limits, counted as Convex
-    counts, so a write the replay would carry past one is refused `EMBEDDED_INADMISSIBLE`
+    reading its upload row) and its nested calls (System) plus a prediction of the replay's to
+    Convex's limits, counted as Convex counts, so a write the replay would carry past one is refused `EMBEDDED_INADMISSIBLE`
     `limitExceeded` with Convex's text on the device and lands nothing.
   from: [Convex, principles.NoLoss]
   checked: [ceiling]

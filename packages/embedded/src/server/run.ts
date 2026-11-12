@@ -8,7 +8,7 @@ import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
 import { Allocations } from "./allocation";
-import { Meter, type Read } from "../component/meter";
+import { Meter, type Opened, type Read } from "../component/meter";
 import { Bases } from "./bases";
 import type { Counters, Filed, Join, Joined, JoinReplay, Replay } from "./batch";
 import { Capture } from "./capture";
@@ -26,7 +26,7 @@ import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.y
 import type { Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Framed, Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
-import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Guarded, System } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
@@ -52,6 +52,9 @@ export class Run {
   /** {@link Snapshot} */
   readonly #before: Read;
   #calls: Read = Meter.UNREAD;
+  /** {@link System}: the nested calls the record's handlers made, a device's replay alone bounded. */
+  #opens = 0;
+  readonly #bounded: boolean;
   #settling = false;
   #late: Error | undefined;
   #joined = false;
@@ -65,7 +68,9 @@ export class Run {
     private readonly installation: Installation,
     private readonly replayed: Replayed | undefined,
     joining?: Join,
+    private readonly opened: Opened = { count: 0 },
   ) {
+    this.#bounded = replayed !== undefined || joining?.replay !== undefined;
     const joined = joining?.replay;
     this.#replay =
       joined === undefined
@@ -138,6 +143,8 @@ export class Run {
       uploads: this.uploads.count,
       files: this.files.count,
       ...this.revisions.counters,
+      calls: this.#opens,
+      contexts: this.opened.count,
     };
   }
 
@@ -208,6 +215,8 @@ export class Run {
 
   /** {@link Guarded}: a call of the handler's starts only while its metrics hold a call's load back. */
   async #guard(): Promise<void> {
+    if (this.#bounded && ++this.#opens + LIMITS.replayContexts > LIMITS.pushContexts)
+      throw (this.#late ??= inadmissible("limitExceeded", Limit.contexts()));
     const metrics = await this.ctx.meta.getTransactionMetrics();
     Meter.held(Meter.spent(metrics, this.#standing), Meter.CALL);
   }
@@ -236,6 +245,8 @@ export class Run {
     this.uploads.hold(counters.uploads);
     this.files.hold(counters.files);
     this.revisions.hold(counters);
+    this.#opens = counters.calls;
+    this.opened.count = counters.contexts;
   }
 
   /** The run's mutation context, whose `ctx.storage.delete` forgets the bound upload ({@link Provenance}, {@link Elsewhere}). */

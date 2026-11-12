@@ -17,7 +17,7 @@ import type {
   RegisteredMutation,
 } from "convex/server";
 
-import { Meter } from "../component/meter";
+import { Meter, type Opened } from "../component/meter";
 import { Cuts, type Cut } from "../component/sequenced/cut";
 import { Handed } from "../component/sequenced/handed";
 import { Tail, type Tailed } from "../component/sequenced/tail";
@@ -122,8 +122,9 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
         ...authored
       }: Record<string, unknown> & { [Transport.FIELD]: MutationTransport },
     ): Promise<Replayed | Joined | Forwarded> => {
-      const guarded = Transport.ctx(Meter.guard(ctx), replayable ? "public" : "internal");
-      if ("join" in transport) return await run.joined(guarded, authored, transport.join);
+      const opened: Opened = { count: 0 };
+      const guarded = Transport.ctx(Meter.guard(ctx, opened), replayable ? "public" : "internal");
+      if ("join" in transport) return await run.joined(guarded, authored, transport.join, opened);
       const { name } = await guarded.meta.getFunctionMetadata();
       // A device calls only public functions, so its record names no internal one.
       if (!replayable)
@@ -132,7 +133,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
           `Embedded mutation replication cannot invoke internal mutation ${name}.`,
         );
       if ("forward" in transport) return await run.forwarded(guarded, authored);
-      return await run.replay(guarded, name, authored, transport.replay);
+      return await run.replay(guarded, name, authored, transport.replay, opened);
     },
   });
   return Object.assign(registered, {
@@ -212,8 +213,13 @@ export class Mutation {
     }
   }
 
-  async joined(ctx: Ctx, authored: Record<string, unknown>, join: Join): Promise<Joined> {
-    const run = new Run(ctx, this.installation, undefined, join);
+  async joined(
+    ctx: Ctx,
+    authored: Record<string, unknown>,
+    join: Join,
+    opened: Opened,
+  ): Promise<Joined> {
+    const run = new Run(ctx, this.installation, undefined, join, opened);
     const handled = await run.handle(this.handler, authored);
     const value = handled === undefined ? null : handled;
     // Convex checks a nested call's return value after its subtransaction commits, so a value its
@@ -250,6 +256,7 @@ export class Mutation {
     functionName: string,
     authored: Record<string, unknown>,
     replay: Replay,
+    opened: Opened,
   ): Promise<Replayed> {
     const { component } = this.installation;
     const { pushed } = replay;
@@ -269,7 +276,7 @@ export class Mutation {
       frame,
       file: carried[at] ?? null,
     }));
-    const run = new Run(ctx, this.installation, { replay, files });
+    const run = new Run(ctx, this.installation, { replay, files }, undefined, opened);
     await Tagged.run(pushed.randomSeed, async () => {
       await run.handle(this.handler, authored);
       await run.settle();
@@ -382,6 +389,7 @@ export class Mutation {
       named: capture.lineages.known(),
       numbers: capture.lineages.numbers,
       unmetered: run.unmetered,
+      contexts: 1 + opened.count,
     };
   }
 

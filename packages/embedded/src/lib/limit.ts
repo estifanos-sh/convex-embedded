@@ -1,6 +1,7 @@
 import type { TransactionMetrics } from "convex/server";
 
 import { LIMITS } from "./limits";
+import type { System } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /**
  * A limit Convex sets one transaction, under the name `ctx.meta.getTransactionMetrics` reports it
@@ -120,6 +121,11 @@ export class Limit {
    */
   static result(functionName: string, bytes: number): string {
     return `Function ${functionName} return value is too large (actual: ${Limit.#sized(bytes)}, limit: ${Limit.#sized(LIMITS.functionResultBytes)})`;
+  }
+
+  /** {@link System} */
+  static contexts(this: void): string {
+    return `A record's replay opens at most ${LIMITS.pushContexts} nested calls, ${LIMITS.replayContexts} of them its own`;
   }
 
   /** A size as `humansize`'s `BINARY` writes it. */
