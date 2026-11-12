@@ -91,7 +91,7 @@ class Fenwick {
 const NONE = -1;
 
 /** The longest strictly increasing run of `keys`, as indices (the earliest tail kept on ties). */
-function lis(keys: readonly number[]): number[] {
+export function lis(keys: readonly number[]): number[] {
   const tails: number[] = [];
   const before = new Int32Array(keys.length).fill(NONE);
   keys.forEach((value, at) => {

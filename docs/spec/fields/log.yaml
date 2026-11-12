@@ -32,16 +32,27 @@ Spliced:
   rule: >-
     A list's or tree's cut is the splices between its renderings at the two frontiers, never the
     whole list: items keyed by their own value without their children (a map item's carries its
-    `_id`), the items the shortest edit script keeps stay, each run of the rest is one splice by
-    index, and a kept node's children are cut the same way at its index path, so a cut places the
-    items that changed. Applied to a row holding the rendering at the first frontier it gives the
-    rendering at the second whichever of two equal items it kept, for equal items host to equal
-    ids; its bytes and the ids it places are what changed, its CPU `O((N + M) D)`.
+    `_id`), the items whose key occurs once in each rendering anchor it, the longest run of them in
+    one order staying, between two anchors the items whose keys both sides hold stay as the shortest
+    edit script between them keeps, each run of the rest is one splice by index, and a kept node's
+    children are cut the same way at its index path, so a cut places the items that changed. Applied
+    to a row holding the rendering at the first frontier it gives the rendering at the second
+    whichever of two equal items it kept, for equal items host to equal ids; its bytes and the ids
+    it places are what changed, the fewest where every key occurs once or none does, and more only
+    where an item that occurs once moved across items that repeat. Its memory is `O(N + M)`; its
+    CPU is `O((N + M) log (N + M))` and, over the `R` items between anchors whose keys repeat,
+    `O(R D)` for the `D` of them its scripts move, `R` at most twice Convex's 8,192 items an array.
   from: [Rendered, principles.Cost]
   source:
     - name: Myers diff
-      what: the shortest edit script between two sequences in O((N + M) D), by its greedy furthest-reaching paths
+      what: the shortest edit script between two sequences in O((N + M) D) time and linear space, by the middle snake of its furthest-reaching paths from both ends
       url: https://doi.org/10.1007/BF01840446
+    - name: Patience diff
+      what: the items unique to both sequences anchor the diff, their longest increasing run kept, and each gap between anchors is diffed alone
+      url: https://bramcohen.livejournal.com/73318.html
+    - name: Longest increasing subsequence
+      what: the longest increasing run of a sequence in O(N log N), by a binary search over the smallest tail of each length
+      url: https://doi.org/10.1016/0012-365X(75)90103-X
 
 Deferred:
   rule: >-

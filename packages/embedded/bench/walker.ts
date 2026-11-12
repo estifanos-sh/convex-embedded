@@ -42,6 +42,8 @@
  *   spends, as `walker/failover.ts` does;
  * - `ingress` counts the input buffers and text moves `n` and `10n` turns of one frame each
  *   spend, as `walker/ingress.ts` does (H3, H10);
+ * - `cuts [n]` counts what a list's cut allocates, removes and places between two renderings of
+ *   `n` and `10n` items, as `walker/cuts.ts` does;
  * - `block <dir>` writes the inputs `Block.encode` packs, which `crates/bench/src/scale/block.rs`
  *   unpacks as a device does (`walker/block.ts`);
  * - `frames` prints the wire fixtures, as `crates/bench/src/derive/frames.rs` does;
@@ -72,6 +74,7 @@ import { CarryCost } from "./walker/carry";
 import { FailoverCost } from "./walker/failover";
 import { IngressCost } from "./walker/ingress";
 import { BlockCases } from "./walker/block";
+import { CutCost } from "./walker/cuts";
 import { KnownCost } from "./walker/known";
 import { SplitCost } from "./walker/split";
 import { Scale } from "./walker/scale";
@@ -170,6 +173,10 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
   process.exit(flat ? 0 : 1);
 } else if (command === "ingress") {
   const { lines, flat } = await IngressCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "cuts") {
+  const { lines, flat } = CutCost.lines(Number(rest[0] ?? 800));
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "block" && rest[0] !== undefined) {

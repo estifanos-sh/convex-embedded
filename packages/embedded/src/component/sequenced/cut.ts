@@ -6,6 +6,7 @@ import type { Path } from "../../sequence/op";
 import { type Kind, Schema } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import { Scalars } from "./fragment";
+import { Kept } from "./kept";
 import { Same } from "./same";
 import type { Removed, Rendered, Spliced } from "../../../../../docs/spec/fields/log.yaml";
 
@@ -88,7 +89,7 @@ export class Cuts {
   ): Cut[] {
     const from = Array.isArray(before) ? before : [];
     const to = Array.isArray(after) ? after : [];
-    const kept = Cuts.#kept(from.map(own), to.map(own));
+    const kept = new Kept(from.map(own), to.map(own)).pairs;
     const out: Cut[] = [];
     for (const [i, j] of kept) {
       const [held, next] = [children(from[i]), children(to[j])];
@@ -109,44 +110,6 @@ export class Cuts {
       [i0, j0] = [i1, j1];
     }
     return [...out, ...hunks.reverse()];
-  }
-
-  /** {@link Spliced} */
-  static #kept(this: void, a: readonly string[], b: readonly string[]): [number, number][] {
-    const [n, m] = [a.length, b.length];
-    const max = n + m;
-    const v = new Int32Array(2 * max + 2);
-    const trace: Int32Array[] = [];
-    const back = (held: Int32Array, d: number, k: number): number =>
-      k === -d || (k !== d && (held[max + k - 1] ?? 0) < (held[max + k + 1] ?? 0)) ? k + 1 : k - 1;
-    let end = -1;
-    for (let d = 0; d <= max && end < 0; d += 1) {
-      trace.push(v.slice());
-      for (let k = -d; k <= d; k += 2) {
-        let x = (v[max + back(v, d, k)] ?? 0) + (back(v, d, k) === k + 1 ? 0 : 1);
-        let y = x - k;
-        while (x < n && y < m && a[x] === b[y]) [x, y] = [x + 1, y + 1];
-        v[max + k] = x;
-        if (x >= n && y >= m) {
-          end = d;
-          break;
-        }
-      }
-    }
-    const kept: [number, number][] = [];
-    let [x, y] = [n, m];
-    for (let d = end; d >= 0; d -= 1) {
-      const k = x - y;
-      const step = d === 0 ? 0 : back(trace[d] ?? v, d, k);
-      const px = d === 0 ? 0 : (trace[d]?.[max + step] ?? 0);
-      const py = px - step;
-      while (x > px && y > py) {
-        kept.push([x - 1, y - 1]);
-        [x, y] = [x - 1, y - 1];
-      }
-      [x, y] = [px, py];
-    }
-    return kept.reverse();
   }
 
   static steps(this: void, path: Path): string[] {
