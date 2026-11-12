@@ -161,22 +161,8 @@ pub enum Command {
     /// brings its pages in line with the scope, and its uploads when local work may have queued
     /// one. Answered at once with what remains pending.
     Pull { local_progress: bool },
-    /// The identity the deployment accepts for the session's token.
-    Identity,
-    /// Authenticates the session under `provider` on the socket it holds, as Convex's `setAuth`
-    /// does (convex-js `AuthenticationManager.setConfig`): the connection, its query set and its
-    /// reconnect state carry on. Answered as `Identity` is, for the new provider's token; an
-    /// identity read of the provider it replaces answers that the read closed. Until an identity
-    /// read answers, the session is paused as convex-js pauses its socket: it dispatches no push,
-    /// walks no upload or download, writes no page, row or field, and holds the answers its lanes'
-    /// round trips receive. The lanes' mutations already sent are answered on the socket that took
-    /// them, and a new connection sends none of them again. An identity that keeps the store in
-    /// the partition the session is bound to takes the answers up and sends again what a new
-    /// connection passed by; one that moves the store ends the driver, closed, with them dropped,
-    /// the writes left queued in the partition they were made in. The host's mutations and
-    /// actions asked for meanwhile go only after the new token's `Authenticate`, and a socket that
-    /// drops during the pause leaves the read waiting for the next (docs/spec/sync/auth/switch.yaml,
-    /// Dropped).
+    /// docs/spec/sync/auth/switch.yaml, `InPlace`: answered by the identity the deployment
+    /// accepts; an identity read of the provider it replaces answers that the read closed.
     Authenticate { provider: Option<u32> },
     /// A change to the scope.
     Scope(RemoteScope),
@@ -396,10 +382,11 @@ pub struct RemoteDriver {
     /// Set while a page write lost to a crash leaves replay fenced: until the scope is written
     /// and every held query's page has landed again.
     fenced: bool,
-    /// From `Command::Authenticate` until an identity read answers: the lanes are paused, and the
-    /// answers their round trips receive are `held`, in order.
+    /// docs/spec/sync/auth/switch.yaml, Paused
     authenticating: bool,
     held: Vec<(Waiter, FunctionResult, Option<Timestamp>)>,
+    /// The host's call the session's identity reads answer.
+    reader: u64,
     /// The deployment refused the reset this session sent, which nothing it wrote can answer:
     /// it is sent again on the identity read's next answer or the next connect
     /// (docs/spec/sync/reset.md, Begin).
@@ -446,6 +433,7 @@ impl RemoteDriver {
             fenced: false,
             authenticating: false,
             held: Vec::new(),
+            reader: 0,
             reset_refused: false,
             reset_answered: false,
             settled_waiting: true,
@@ -779,6 +767,7 @@ impl RemoteDriver {
                             self.hosted.transitioned(&mut self.session);
                         }
                     }
+                    Received::Refused => self.refreshed()?,
                     Received::Nothing => {}
                 }
                 // A refusal of a reset while no identity read is outstanding means the stamp moved
@@ -972,13 +961,10 @@ impl RemoteDriver {
                 // commit: this turn reports it, unchanged or not.
                 self.last_observed_pending = None;
             }
-            Command::Identity => self.session.identity(call)?,
             Command::Authenticate { provider } => {
-                self.authenticating = true;
-                self.pushes.rebind();
-                let lanes = self.session.ops.lanes().collect::<Vec<_>>();
-                self.session.base.withhold(lanes);
+                self.pause();
                 self.session.base.pause();
+                self.reader = call;
                 for replaced in self.session.authenticate(call, provider)? {
                     self.answer(replaced, Err(RemoteError::Closed));
                 }
@@ -1040,6 +1026,23 @@ impl RemoteDriver {
                 self.closing.push(call);
                 self.finish(Ok(()));
             }
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/auth/switch.yaml, Paused
+    fn pause(&mut self) {
+        self.authenticating = true;
+        self.pushes.rebind();
+        let lanes = self.session.ops.lanes().collect::<Vec<_>>();
+        self.session.base.withhold(lanes);
+    }
+
+    /// docs/spec/sync/auth/switch.yaml, Refreshed
+    fn refreshed(&mut self) -> RemoteResult<()> {
+        self.pause();
+        if !self.session.ops.identifying() {
+            self.session.identity_read(self.reader)?;
         }
         Ok(())
     }
@@ -1240,7 +1243,7 @@ impl RemoteDriver {
     /// Takes up each query round trip whose result a transition brought.
     fn ready(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         while self.ended.is_none() {
-            let pages = self.rows.reaches(&self.session);
+            let pages = !self.authenticating && self.rows.reaches(&self.session);
             let results = self.session.base.latest_results();
             let (subscriber, waiter, parked) = match self.session.ops.unparked(results) {
                 Some((subscriber, waiter)) => (subscriber, waiter, true),
@@ -1298,7 +1301,7 @@ impl RemoteDriver {
                 && !self.session.ops.watching()
                 && self.session.epoch()? == Some(Epoch::Before);
             // docs/spec/sync/pages.yaml, Standing
-            if matches!(waiter, Waiter::Page | Waiter::Open { .. }) && !self.authenticating {
+            if matches!(waiter, Waiter::Page | Waiter::Open { .. }) {
                 let failed = results
                     .get(&subscriber)
                     .filter(|result| !matches!(result, FunctionResult::Value(_)))
@@ -1325,7 +1328,7 @@ impl RemoteDriver {
                     self.rows.released(subscriber.query());
                 }
                 match waiter {
-                    Waiter::Open { open } if !self.authenticating && self.rows.asks_open(open) => {
+                    Waiter::Open { open } if self.rows.asks_open(open) => {
                         self.session.base.lift(subscriber)
                     }
                     _ => self.session.base.take(subscriber),
@@ -1347,14 +1350,7 @@ impl RemoteDriver {
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
         if self.authenticating
-            && matches!(
-                waiter,
-                Waiter::Push
-                    | Waiter::Page
-                    | Waiter::Open { .. }
-                    | Waiter::Seed { .. }
-                    | Waiter::Upload
-            )
+            && matches!(waiter, Waiter::Push | Waiter::Seed { .. } | Waiter::Upload)
         {
             self.held.push((waiter, result, at));
             return Ok(());
@@ -1432,7 +1428,9 @@ impl RemoteDriver {
                 self.answer(call, answer.map(Answered::Identity));
                 if authenticated {
                     self.authenticating = false;
-                    self.session.base.resume();
+                    if !self.session.refused() {
+                        self.session.base.resume();
+                    }
                     for (waiter, result, at) in std::mem::take(&mut self.held) {
                         self.continued(waiter, result, at, tick)?;
                     }
@@ -1498,7 +1496,7 @@ impl RemoteDriver {
         self.require_attempts_resolved()?;
         let fenced = self.fenced;
         let mismatched = self.session.ops.mismatched;
-        if !self.authenticating && !mismatched {
+        if !mismatched {
             self.lanes(tick)?;
         }
         // docs/spec/sync/push.yaml, Serial
@@ -1529,11 +1527,14 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// The lanes' part of a turn, which an in-place authentication pauses.
+    /// docs/spec/sync/auth/switch.yaml, Paused
     fn lanes(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
-        self.settle_and_dispatch(tick)?;
-        if !self.scopes.is_empty() && self.fields_turn()? {
+        let paused = self.authenticating;
+        if !paused {
             self.settle_and_dispatch(tick)?;
+            if !self.scopes.is_empty() && self.fields_turn()? {
+                self.settle_and_dispatch(tick)?;
+            }
         }
         // The reconcile a pull asked for waits behind the scope writes made before it, as the host
         // made them.
@@ -1542,7 +1543,14 @@ impl RemoteDriver {
         }
         if self.reconcile && self.scopes.is_empty() {
             self.reconcile = false;
-            tick.merge(self.rows.sync(&mut self.session, &mut self.pulls)?);
+            tick.merge(self.rows.sync(&mut self.session, &mut self.pulls, paused)?);
+        }
+        if paused {
+            tick.merge(
+                self.rows
+                    .advance(&mut self.session, &mut self.pulls, true)?,
+            );
+            return Ok(());
         }
         // A replica the push lane took on (a reclaim) has none of its predecessor's pages, and no
         // host pull follows it: the rows lane opens them again under it now.
@@ -1551,7 +1559,7 @@ impl RemoteDriver {
             .replica()
             .is_some_and(|replica| self.rows.retiring(replica.as_str()))
         {
-            tick.merge(self.rows.sync(&mut self.session, &mut self.pulls)?);
+            tick.merge(self.rows.sync(&mut self.session, &mut self.pulls, false)?);
             self.rows_fence_release();
         }
         tick.merge(self.queue_changed_results()?);
@@ -1577,7 +1585,7 @@ impl RemoteDriver {
     fn queue_changed_results(&mut self) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         loop {
-            match self.rows.advance(&mut self.session, &mut self.pulls) {
+            match self.rows.advance(&mut self.session, &mut self.pulls, false) {
                 Ok(advanced) => tick.merge(advanced),
                 Err(error) if error.is_transient() => {}
                 Err(error) => return Err(error),

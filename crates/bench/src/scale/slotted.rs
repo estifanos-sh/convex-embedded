@@ -81,6 +81,7 @@ impl Slots {
                     format!(r#"{{"pages":[{}],"spans":[{{"at":0}}]}}"#, self.page()?)
                 }
                 Some("rows") => super::driver::fetched(&self.page()?, request)?,
+                Some("identity") => super::driver::signed_out(),
                 _ => continue,
             };
             updates.push(format!(

@@ -18,8 +18,14 @@ fn called(driven: &mut Driven, name: &str, args: Object) -> Result<(), String> {
 
 fn queued(db: &Path) -> Result<Vec<Push>, String> {
     let error = |error: storage::StorageError| error.to_string();
-    let store =
-        EmbeddedStore::open(&db.to_string_lossy(), "", "", [9; 32], now(1)).map_err(error)?;
+    let store = EmbeddedStore::open(
+        &db.to_string_lossy(),
+        "",
+        super::device::SIGNED_OUT,
+        [9; 32],
+        now(1),
+    )
+    .map_err(error)?;
     let mut pushes = Vec::new();
     let mut after: Option<(i64, String)> = None;
     while let Some(queued) = store

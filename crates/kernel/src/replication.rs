@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use binding::{CoreAnswer, CoreEffect, Failure, RemoteOptions, ReplicationPhase, Stand, Status};
+use binding::{CoreAnswer, CoreEffect, Failure, RemoteOptions, ReplicationPhase, Status};
 use remote::push::RejectionCode;
 use remote::{
     Ending, RemoteConfig, RemoteError, RemoteMutationOutcome, RemoteMutationSettlement,
@@ -30,8 +30,6 @@ pub(crate) struct Replication {
     /// The provider the session takes its tokens from, and which of its sources.
     holder: Option<(u32, u32)>,
     attach: Attach,
-    /// An identity read of the attached session in flight.
-    reading: Reading,
     /// The store's partition moves as the session attached; a later move restarts it.
     moves: Option<u32>,
     /// A pull owed to the client, and whether local writes wait for it.
@@ -54,17 +52,8 @@ pub(crate) struct Replication {
     status: Option<Status>,
     /// docs/spec/mutations/online.yaml, Offline
     missed: bool,
-}
-
-/// An identity read of the session in flight: none, one of a provider the store does not yet
-/// serve, or one of a provider it authenticated with in place, whose answer the session takes up
-/// in the partition it is bound to or, where it moves the store, ends on.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-enum Reading {
-    #[default]
-    Idle,
-    Identity,
-    Authenticate,
+    #[cfg(feature = "bench")]
+    sessions: u64,
 }
 
 /// Where the client's session stands with the deployment: none running, reading the identity
@@ -84,6 +73,11 @@ impl Replication {
         self.owed = true;
         self.progress = true;
         self.pending = None;
+    }
+
+    #[cfg(feature = "bench")]
+    pub(crate) const fn sessions(&self) -> u64 {
+        self.sessions
     }
 
     fn ended(&self) -> Option<&Failure> {
@@ -185,8 +179,8 @@ impl Core {
 
     /// Judges the provider the session takes its tokens from where a client arrived, set its
     /// source, was admitted or withdrawn, or left. A new holder, or a new source of it,
-    /// authenticates the running session in place; with none left, a session under a provider
-    /// ends, and the next starts only where the store is signed out.
+    /// authenticates the running session; with none left, a session under a provider ends, and
+    /// the next starts only where the store is signed out.
     pub(crate) fn hold(&mut self) {
         if !self.identity.moved() {
             return;
@@ -202,27 +196,13 @@ impl Core {
                 provider: holder.map(|(provider, _)| provider),
             });
         }
-        match holder {
-            Some(holder) => self.authenticate(holder),
-            None if before.is_some() => self.restart(),
-            None => {}
+        match (holder, &mut self.client) {
+            (Some(_), ClientState::Active(client)) if client.running() => {
+                client.authenticate(holder);
+            }
+            (None, _) if before.is_some() => self.restart(),
+            _ => {}
         }
-    }
-
-    /// The session authenticates as `holder` on the socket it holds, as Convex's `setAuth` does
-    /// (convex-js `AuthenticationManager.setConfig`, `WebSocketManager.pause` and `resume`): the
-    /// connection count and the reconnect clock carry on. The session stays only while the store
-    /// stays in its partition: an identity that moves it ends the session
-    /// (`Command::Authenticate`), and the next one starts in the partition it moved to.
-    fn authenticate(&mut self, holder: (u32, u32)) {
-        let ClientState::Active(client) = &mut self.client else {
-            return;
-        };
-        if !client.running() {
-            return;
-        }
-        client.authenticate(holder);
-        self.replication.reading = Reading::Authenticate;
     }
 
     /// Ends the running client, which the next turn lets go of and starts again.
@@ -287,15 +267,6 @@ impl Core {
             return;
         }
         replication.owed = false;
-        // A provider whose identity the store does not yet serve is negotiated in this session.
-        if let Some((provider, _)) = replication.holder {
-            if replication.reading == Reading::Idle
-                && !self.calls.serves(&Stand::Provider { provider })
-            {
-                replication.reading = Reading::Identity;
-                client.identify();
-            }
-        }
         let progress = replication.progress && client.connected();
         if progress {
             replication.progress = false;
@@ -324,9 +295,13 @@ impl Core {
                 for input in self.posted.drain(..) {
                     client.give(input);
                 }
-                client.identify();
+                client.authenticate(holder);
                 self.client = ClientState::Active(client);
                 self.replication.attach = Attach::Reading;
+                #[cfg(feature = "bench")]
+                {
+                    self.replication.sessions += 1;
+                }
                 self.watches.started();
                 self.hosted.started();
             }
@@ -349,7 +324,6 @@ impl Core {
         }
         let replication = &mut self.replication;
         replication.attach = Attach::Detached;
-        replication.reading = Reading::Idle;
         replication.moves = None;
         replication.diagnostic = None;
         replication.failing = None;
@@ -495,18 +469,13 @@ impl Core {
 
     /// docs/spec/sync/replication.yaml, Failing
     fn identified(&mut self, negotiation: Negotiation) {
-        let Negotiation {
-            provider,
-            authenticated,
-            answer,
-        } = negotiation;
+        let Negotiation { provider, answer } = negotiation;
         let error = match answer {
             Read::Failing(failure) => {
                 self.replication.failing = Some(failure);
                 return;
             }
             Read::Accepted(accepted) => {
-                self.read_ended(authenticated);
                 self.negotiated(provider, std::slice::from_ref(&accepted));
                 if self.replication.mismatched.take().is_some() {
                     self.hosted.stir();
@@ -525,7 +494,6 @@ impl Core {
             }
             Read::Ended(error) => error,
         };
-        self.read_ended(authenticated);
         if matches!(error, RemoteError::Exited(_) | RemoteError::Closed) {
             // The driver's end answers the read too, and is reported on its own.
             return;
@@ -538,22 +506,11 @@ impl Core {
             if self.replication.terminal.is_none() {
                 self.end(failure);
             }
-        } else if self.replication.attach == Attach::Reading {
-            self.replication.fail(failure);
-            self.restart();
-        } else if authenticated {
-            self.restart();
-        }
-    }
-
-    fn read_ended(&mut self, authenticated: bool) {
-        let read = if authenticated {
-            Reading::Authenticate
         } else {
-            Reading::Identity
-        };
-        if self.replication.reading == read {
-            self.replication.reading = Reading::Idle;
+            if self.replication.attach == Attach::Reading {
+                self.replication.fail(failure);
+            }
+            self.restart();
         }
     }
 

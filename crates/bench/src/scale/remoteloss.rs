@@ -385,7 +385,9 @@ impl Device {
             value::Time::ZERO,
             Input::Call {
                 call: 1,
-                command: remote::Command::Identity,
+                command: remote::Command::Pull {
+                    local_progress: false,
+                },
             },
         );
         let fences = store.wal().fences().map_err(|error| error.to_string())?;

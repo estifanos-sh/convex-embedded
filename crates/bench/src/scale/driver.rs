@@ -146,7 +146,9 @@ fn sessions(dir: &Path, n: usize) -> Result<(usize, i64, u64, usize), String> {
         value::Time::ZERO,
         Input::Call {
             call: 1,
-            command: Command::Identity,
+            command: Command::Pull {
+                local_progress: false,
+            },
         },
     );
     let mut socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
@@ -339,7 +341,9 @@ pub(super) fn scoped(
         value::Time::ZERO,
         Input::Call {
             call: 1,
-            command: Command::Identity,
+            command: Command::Pull {
+                local_progress: false,
+            },
         },
     );
     let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
@@ -444,7 +448,9 @@ fn bound(dir: &Path, k: usize) -> Result<u64, String> {
         value::Time::ZERO,
         Input::Call {
             call: 1,
-            command: Command::Identity,
+            command: Command::Pull {
+                local_progress: false,
+            },
         },
     );
     let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
@@ -531,7 +537,9 @@ fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String>
         value::Time::ZERO,
         Input::Call {
             call: 1,
-            command: Command::Identity,
+            command: Command::Pull {
+                local_progress: false,
+            },
         },
     );
     let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
@@ -1784,6 +1792,15 @@ fn authenticate(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> {
     Ok((taken[0], taken[1], taken[2]))
 }
 
+/// What `embedded:pull identity` answers a session that names no one.
+#[cfg(feature = "device")]
+pub(super) fn signed_out() -> String {
+    format!(
+        r#"{{"contractId":"{}","identityKey":"","identity":null,"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
+        storage::CURRENT_WIRE_CONTRACT_ID
+    )
+}
+
 /// The mutation frames among `effects`.
 fn moved_identity(query: u64, version: u64, moves: bool) -> String {
     let (key, named) = if moves {
@@ -1993,8 +2010,8 @@ fn ordered(dir: &Path) -> Result<(usize, bool), String> {
 /// docs/spec/sync/auth/switch.yaml, Ends: an identity read, in place or not, answering another
 /// partition while the store's write of it fails transiently: whether the driver ended with the
 /// failure, the store stayed in its partition, and the next session waits on the reconnect clock.
-fn unadopted(dir: &Path, in_place: bool) -> Result<(bool, bool, bool), String> {
-    let (store, entropy) = store(dir, &format!("unadopted-{in_place}"))?;
+fn unadopted(dir: &Path) -> Result<(bool, bool, bool), String> {
+    let (store, entropy) = store(dir, "unadopted")?;
     (|| {
         prepare(&store, &schema())?;
         store.identity().write("unauthenticated", None)
@@ -2003,11 +2020,7 @@ fn unadopted(dir: &Path, in_place: bool) -> Result<(bool, bool, bool), String> {
     let (mut driver, socket) = linked(Arc::clone(&store), entropy)?;
     let mut effects = driver.effects();
     let now = value::Time::ZERO;
-    let command = if in_place {
-        Command::Authenticate { provider: None }
-    } else {
-        Command::Identity
-    };
+    let command = Command::Authenticate { provider: None };
     driver.input(now, Input::Call { call: 3, command });
     effects.append(&mut driver.effects());
     let (query, version) = identity_read(&effects).ok_or("the session read no identity")?;
@@ -2168,7 +2181,9 @@ fn owners(dir: &Path, n: usize) -> Result<(usize, i64, usize), String> {
             value::Time::ZERO,
             Input::Call {
                 call: 1,
-                command: Command::Identity,
+                command: Command::Pull {
+                    local_progress: false,
+                },
             },
         );
         let socket =
@@ -2498,7 +2513,9 @@ fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
         value::Time::ZERO,
         Input::Call {
             call: 1,
-            command: Command::Identity,
+            command: Command::Pull {
+                local_progress: false,
+            },
         },
     );
     let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
@@ -2567,7 +2584,9 @@ fn pending(dir: &Path, n: usize) -> Result<(u64, u64), String> {
         value::Time::ZERO,
         Input::Call {
             call: 1,
-            command: Command::Identity,
+            command: Command::Pull {
+                local_progress: false,
+            },
         },
     );
     let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
@@ -2804,18 +2823,16 @@ fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
         "none (then after Authenticate)",
         early == 0 && after,
     );
-    for in_place in [false, true] {
-        let (failed, stayed, waits) = unadopted(dir, in_place)?;
-        held &= report(
-            &format!("identity: a move whose store write fails, in place {in_place}"),
-            "sessions started without the reconnect clock",
-            1,
-            i64::from(!waits),
-            i64::from(!waits),
-            &format!("none, ended transient {failed}, store stayed {stayed}"),
-            failed && stayed && waits,
-        );
-    }
+    let (failed, stayed, waits) = unadopted(dir)?;
+    held &= report(
+        "identity: a move whose store write fails",
+        "sessions started without the reconnect clock",
+        1,
+        i64::from(!waits),
+        i64::from(!waits),
+        &format!("none, ended transient {failed}, store stayed {stayed}"),
+        failed && stayed && waits,
+    );
     Ok(held)
 }
 

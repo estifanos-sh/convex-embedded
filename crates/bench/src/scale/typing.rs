@@ -181,6 +181,7 @@ impl Deployment {
                             self.served.keep(&value);
                             value
                         }
+                        Some("identity") => super::driver::signed_out(),
                         _ => match self.served.answer(query, request) {
                             Some(answer) => answer?,
                             None => continue,

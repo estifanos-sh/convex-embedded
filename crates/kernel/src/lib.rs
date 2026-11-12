@@ -802,6 +802,13 @@ impl Core {
         self.hosted.visits()
     }
 
+    /// The sessions the supervisor has started, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn sessions(&self) -> u64 {
+        self.replication.sessions()
+    }
+
     #[cfg(feature = "bench")]
     #[must_use]
     pub fn store_held(&self) -> u64 {

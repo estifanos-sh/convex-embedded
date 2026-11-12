@@ -79,6 +79,12 @@ impl Rewriting {
                 continue;
             }
             let request = &add["args"][0]["request"];
+            if request["kind"] == "identity" {
+                updates.push(format!(
+                    r#"{{"type":"QueryUpdated","queryId":{query},"value":{},"logLines":[]}}"#,
+                    super::driver::signed_out()
+                ));
+            }
             if request["kind"] == "open" {
                 updates.push(format!(
                     r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"spans":[{{"at":0}}]}},"logLines":[]}}"#,

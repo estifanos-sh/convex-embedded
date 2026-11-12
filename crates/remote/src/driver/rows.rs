@@ -2032,9 +2032,10 @@ impl RowsLane {
         &mut self,
         session: &mut Session,
         pulls: &mut PullLane,
+        paused: bool,
     ) -> RemoteResult<RemoteTick> {
         self.owed = true;
-        self.drive(session, pulls)
+        self.drive(session, pulls, paused)
     }
 
     /// Takes up the next batch the watches answered, one at a time: a page is re-run only once every
@@ -2044,18 +2045,27 @@ impl RowsLane {
         &mut self,
         session: &mut Session,
         pulls: &mut PullLane,
+        paused: bool,
     ) -> RemoteResult<RemoteTick> {
         if self.idle() && !self.owed {
             self.pass = Pass::Advance(None);
         }
-        self.drive(session, pulls)
+        self.drive(session, pulls, paused)
     }
 
     /// Runs the lane's pass until a page request goes on the wire or the pass ends, the entries
-    /// whose page an application waits on opened beside it.
-    fn drive(&mut self, session: &mut Session, pulls: &mut PullLane) -> RemoteResult<RemoteTick> {
+    /// whose page an application waits on opened beside it
+    /// (docs/spec/sync/auth/switch.yaml, Paused).
+    fn drive(
+        &mut self,
+        session: &mut Session,
+        pulls: &mut PullLane,
+        paused: bool,
+    ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        self.recover(session, pulls, &mut tick)?;
+        if !paused {
+            self.recover(session, pulls, &mut tick)?;
+        }
         loop {
             // A pass owed begins first: it takes up the store and the replica the opens go under.
             if !(matches!(self.pass, Pass::Idle) && self.owed) {
@@ -2080,10 +2090,17 @@ impl RowsLane {
                     }
                     self.pass = Pass::Reconcile(Stage::Retire(replica));
                 }
-                Pass::Reconcile(stage) => self.reconcile(session, pulls, &mut tick, stage)?,
+                Pass::Reconcile(stage) => {
+                    if !self.reconcile(session, pulls, &mut tick, stage, paused)? {
+                        break;
+                    }
+                }
                 Pass::Advance(work) => {
                     let work = if let Some(work) = work {
                         work
+                    } else if paused {
+                        self.advanced(session)?;
+                        continue;
                     } else if let Some(work) = self.take(session, pulls, &mut tick)? {
                         work
                     } else {
@@ -2114,14 +2131,15 @@ impl RowsLane {
     }
 
     /// One step of a reconcile: retired replicas are removed, entries without a page open one, and
-    /// the watches are taken up, until nothing rebased or reopened.
+    /// the watches are taken up, until nothing rebased or reopened. Whether the pass goes on.
     fn reconcile(
         &mut self,
         session: &mut Session,
         pulls: &mut PullLane,
         tick: &mut RemoteTick,
         stage: Stage,
-    ) -> RemoteResult<()> {
+        paused: bool,
+    ) -> RemoteResult<bool> {
         match stage {
             Stage::Retire(replica) => {
                 if self.retiring.as_deref() != Some(replica.as_str()) {
@@ -2129,14 +2147,15 @@ impl RowsLane {
                 }
                 if self.pages.is_empty() && pulls.scope.is_empty() {
                     self.settle(pulls);
-                    return Ok(());
+                    return Ok(true);
                 }
                 self.opens_all(session)?;
             }
             Stage::Open(mut opening) => {
-                if !self.open_step(session, pulls, &mut opening)? {
+                let opened = self.open_step(session, pulls, &mut opening)?;
+                if !opened || paused {
                     self.pass = Pass::Reconcile(Stage::Open(opening));
-                    return Ok(());
+                    return Ok(!opened);
                 }
                 match self.take(session, pulls, tick)? {
                     Some(work) => self.pass = Pass::Reconcile(Stage::Take(work)),
@@ -2148,7 +2167,7 @@ impl RowsLane {
                 None => self.looped(session, pulls)?,
             },
         }
-        Ok(())
+        Ok(true)
     }
 
     /// A reconcile's take ended: one that rebased or reopened opens again, and one that did not

@@ -41,9 +41,7 @@ pub(crate) struct Client {
     /// The token provider the session authenticates with, and which of its sources.
     provider: Option<(u32, u32)>,
     /// The sources the `Authenticate` inputs waiting for the driver authenticate with, in order.
-    authenticates: VecDeque<(u32, u32)>,
-    /// Whether the identity read in flight is an in-place `Authenticate`'s.
-    authenticating: bool,
+    authenticates: VecDeque<Option<(u32, u32)>>,
     /// The path of each action the session runs, by its call: an error it ends with names it.
     actions: BTreeMap<u32, (String, Option<u32>)>,
     /// Each mutation the session runs, by its call, kept whole: one the session ends before its
@@ -86,11 +84,10 @@ pub(crate) enum Owner {
 }
 
 /// An answer of the session's identity read: the provider the session authenticated with when it
-/// came, whether it answers an in-place `Authenticate`, and what the deployment accepted. Every
-/// answer is kept, since the driver wrote the store's identity before it reported one.
+/// came, and what the deployment accepted. Every answer is kept, since the driver wrote the
+/// store's identity before it reported one.
 pub(crate) struct Negotiation {
     pub(crate) provider: Option<(u32, u32)>,
-    pub(crate) authenticated: bool,
     pub(crate) answer: Read,
 }
 
@@ -161,7 +158,6 @@ impl Client {
             state: State::Running,
             provider,
             authenticates: VecDeque::new(),
-            authenticating: false,
             actions: BTreeMap::new(),
             mutations: BTreeMap::new(),
             queries: BTreeMap::new(),
@@ -391,23 +387,14 @@ impl Client {
         self.pull(false);
     }
 
-    /// Authenticates the session under `provider`'s source on the socket it holds, and reads the
-    /// identity the deployment accepts for its token.
-    pub(crate) fn authenticate(&mut self, provider: (u32, u32)) {
+    /// docs/spec/sync/auth/switch.yaml, `InPlace`
+    pub(crate) fn authenticate(&mut self, provider: Option<(u32, u32)>) {
         self.authenticates.push_back(provider);
         self.wait(Input::Call {
             call: IDENTITY,
             command: Command::Authenticate {
-                provider: Some(provider.0),
+                provider: provider.map(|(provider, _)| provider),
             },
-        });
-    }
-
-    /// Reads the identity the deployment accepts for the session.
-    pub(crate) fn identify(&mut self) {
-        self.wait(Input::Call {
-            call: IDENTITY,
-            command: Command::Identity,
         });
     }
 
@@ -521,19 +508,12 @@ impl Client {
         };
         // The session is the new provider's from the input that moves it on: an identity the run
         // read before it answered the provider it replaced.
-        match &input {
-            Input::Call {
-                command: Command::Authenticate { .. },
-                ..
-            } => {
-                self.provider = self.authenticates.pop_front();
-                self.authenticating = true;
-            }
-            Input::Call {
-                command: Command::Identity,
-                ..
-            } => self.authenticating = false,
-            _ => {}
+        if let Input::Call {
+            command: Command::Authenticate { .. },
+            ..
+        } = &input
+        {
+            self.provider = self.authenticates.pop_front().flatten();
         }
         if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.driver.input(now, input))) {
             self.driver
@@ -644,7 +624,6 @@ impl Client {
                 };
                 self.report.identities.push(Negotiation {
                     provider: self.provider,
-                    authenticated: self.authenticating,
                     answer,
                 });
                 return;

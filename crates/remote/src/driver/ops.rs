@@ -470,6 +470,19 @@ impl Operations {
                 .any(|(_, waiter)| matches!(waiter, Waiter::Identity { .. } | Waiter::Stamp))
     }
 
+    /// Whether an identity read that answers the host is outstanding.
+    pub(crate) fn identifying(&self) -> bool {
+        self.host
+            .values()
+            .any(|host| matches!(host, Host::Identity { .. }))
+            || self
+                .queries
+                .iter()
+                .map(|(_, waiter)| waiter)
+                .chain(self.parked.iter().map(|(_, waiter, _)| waiter))
+                .any(|waiter| matches!(waiter, Waiter::Identity { .. }))
+    }
+
     pub(crate) fn watching(&self) -> bool {
         self.parked
             .iter()

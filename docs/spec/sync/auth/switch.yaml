@@ -2,20 +2,34 @@
 
 InPlace:
   rule: >-
-    The running session sends `Authenticate` with the new token on its socket and reads the identity
-    the deployment accepts; connection, queries and reconnect state carry on, counting no connection
-    or failure, and a socket still opening reopens under the new token. An identity that keeps the
-    store's partition keeps what each page's watch follows, so a field's tail that watch answers
-    lands the writes waiting on it (fields/feeds.yaml, Tail).
-  from: [principles.Convex, fields/feeds.Tail, principles.NoLoss]
+    A session authenticates one way, at its start, at a new holder or source of its provider and at
+    a token read again (Refreshed): it sends `Authenticate` with the token on its socket, nothing for
+    a session that names no one, and reads the identity the deployment accepts; connection, queries
+    and reconnect state carry on, counting no connection or failure, and a socket still opening
+    reopens under the new token. An identity that keeps the store's partition keeps what each page's
+    watch follows, so a field's tail that watch answers lands the writes waiting on it
+    (fields/feeds.yaml, Tail).
+  from: [principles.Convex, fields/feeds.Tail, principles.NoLoss, principles.Authorization]
 
 Paused:
   rule: >-
-    Until that identity answers, the session sends no push, walks no transfer and takes up no answer,
-    holding them, and mutations and actions asked meanwhile go after the new `Authenticate`, in order;
-    the pause ends only on the identity's answer, the provider failing to give a token, `stop` or
-    another change.
+    Until that identity answers, the session asks and takes nothing up: it writes its scope and
+    subscribes its pages at once, beside the identity read, so a start costs the one round trip, but
+    it sends no push, walks no transfer, files no page, watch, push or upload answer and writes no
+    row, and mutations and actions asked meanwhile go after the new `Authenticate`, in order. A
+    page's answer is read only once the identity has answered, as the newest transition holds it, so
+    as the identity that transition names. The pause ends only on the identity's answer, the
+    provider failing to give a token, `stop` or another change.
   from: [InPlace, principles.Authorization, principles.Events]
+
+Refreshed:
+  rule: >-
+    A token the deployment refuses (`AuthError`) pauses the session as a new source does: its socket
+    reopens under the token its provider reads again, forced, or under none once its tokens are
+    refused for good (Refused), and the identity read on that socket ends the pause as Ends states,
+    so a token that comes to name another user, or no one, files nothing into the partition the
+    session is bound to.
+  from: [Paused, Ends, Reconnect, principles.Authorization]
 
 Ends:
   rule: >-

@@ -159,6 +159,8 @@ pub(crate) enum Received {
     Answered(Answered),
     /// A transition: query results may hold a round trip's answer.
     Transition,
+    /// docs/spec/sync/auth/switch.yaml, Refreshed
+    Refused,
 }
 
 /// The hosted session: the sync client, the link it speaks over, and the local store its traffic
@@ -602,6 +604,7 @@ impl Session {
         };
         tick.received += 1;
         let transition = matches!(message, ServerMessage::Transition { .. });
+        let refused = matches!(message, ServerMessage::AuthError { .. });
         match &message {
             ServerMessage::Transition {
                 start_version,
@@ -651,7 +654,11 @@ impl Session {
             Err(reason) => {
                 self.restart(reason, Close::Client, End::Failed);
                 tick.connected = Some(false);
-                Received::Nothing
+                if refused {
+                    Received::Refused
+                } else {
+                    Received::Nothing
+                }
             }
         }
     }
@@ -808,7 +815,7 @@ impl Session {
         self.identity_read(call)
     }
 
-    fn identity_read(&mut self, call: u64) -> RemoteResult<()> {
+    pub(crate) fn identity_read(&mut self, call: u64) -> RemoteResult<()> {
         self.read(Waiter::Identity { call })
     }
 

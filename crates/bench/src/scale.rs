@@ -43,6 +43,9 @@
 //!   `device` feature).
 //! - `typing <pack> [dir]`: what a keystroke into a row of a long list costs while every page of
 //!   the list is watched (`typing.rs`, the `device` feature).
+//! - `entered <pack> [dir]`: what a session files into the partition it is bound to before its
+//!   identity answers, from the core's own start, a refused token and a kept one (`entered.rs`,
+//!   the `device` feature).
 //! - `failover [dir]`: what a leader change costs the new leader's core with `n` workers and `k`
 //!   mutations in flight, and the walk of its races (`failover.rs`, the `device` feature).
 //! - `carry <pack> [dir]`: a page's writes across its leader's death at every step of a carry,
@@ -88,6 +91,8 @@ mod driver;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 pub(crate) mod edited;
 mod engine;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod entered;
 #[cfg(not(target_arch = "wasm32"))]
 mod exited;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
@@ -475,6 +480,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("stand") => stand::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("entered") => entered::run(&args[1..]),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("tick") => tick::run(),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("host") => host::run(),
@@ -484,7 +491,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("meter") => meter(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | fielded [dir] | stays [dir] | fold <dir> | search [dir] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | dormant <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | typing <pack> [dir] | stand <pack> [dir] | meter"
+                "usage: bench scale store [dir] [--reverse] | fielded [dir] | stays [dir] | fold <dir> | search [dir] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | dormant <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | typing <pack> [dir] | stand <pack> [dir] | entered <pack> [dir] | meter"
             );
             ExitCode::FAILURE
         }

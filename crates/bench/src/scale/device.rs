@@ -83,6 +83,21 @@ fn placing(pack: &str, manifest: Option<&Path>, to: &Path) -> Result<kernel::Pla
     kernel::place(&origin, &to.to_string_lossy()).map_err(|failure| failure.message)
 }
 
+/// The store schema the placed pack lays out.
+pub(super) fn schema(placed: &kernel::Placed) -> Result<storage::StoreSchema, String> {
+    let mut reader = value::Reader::new(&placed.store);
+    binding::Schema::decode(&mut reader)
+        .map_err(|refusal| binding::Failure::from(refusal).message)
+        .and_then(|schema| {
+            schema
+                .try_into()
+                .map_err(|failure: binding::Failure| failure.message)
+        })
+}
+
+/// The partition a deployment's signed-out identity answer names, which the harness stores open in.
+pub(super) const SIGNED_OUT: &str = "unauthenticated";
+
 pub(super) const WALL_MS: f64 = 1_792_238_400_000.0;
 
 pub(super) struct Driven {
@@ -97,6 +112,9 @@ pub(super) struct Driven {
     /// The publications the core released, each with the subscribers it named, kept only for a
     /// gate that reads them.
     pub(super) published: Option<Vec<Publication>>,
+    /// The token reads, closes, ticks and moves the core answered with, kept only for a gate that
+    /// reads them.
+    pub(super) heard: Option<Vec<CoreEffect>>,
     held: BTreeMap<u32, Vec<u8>>,
     pub(super) logged: BTreeMap<Option<u32>, u64>,
 }
@@ -161,15 +179,8 @@ impl Driven {
         let db = path.join("device.db").to_string_lossy().into_owned();
         // The store laid out for the pack's schema before the core opens it, as a host does.
         {
-            let mut reader = value::Reader::new(&placed.store);
-            let schema: storage::StoreSchema = binding::Schema::decode(&mut reader)
-                .map_err(|refusal| binding::Failure::from(refusal).message)
-                .and_then(|schema| {
-                    schema
-                        .try_into()
-                        .map_err(|failure: binding::Failure| failure.message)
-                })?;
-            let store = storage::EmbeddedStore::open(&db, "", "", [9; 32], now(1))
+            let schema = schema(&placed)?;
+            let store = storage::EmbeddedStore::open(&db, "", SIGNED_OUT, [9; 32], now(1))
                 .map_err(|error| error.to_string())?;
             store
                 .migration()
@@ -216,8 +227,8 @@ impl Driven {
     }
 
     pub(super) fn after(db: &str, plays: bool, seed: u8, step: u32) -> Result<Self, String> {
-        let core =
-            Core::open(db, "", "", [seed; 32], now(step)).map_err(|error| error.to_string())?;
+        let core = Core::open(db, "", SIGNED_OUT, [seed; 32], now(step))
+            .map_err(|error| error.to_string())?;
         Ok(Self {
             core,
             step,
@@ -226,6 +237,7 @@ impl Driven {
             wire: Vec::new(),
             plays,
             published: None,
+            heard: None,
             held: BTreeMap::new(),
             logged: BTreeMap::new(),
         })
@@ -280,6 +292,7 @@ impl Driven {
         let answers = &mut self.answers;
         let wire = &mut self.wire;
         let published = &mut self.published;
+        let heard = &mut self.heard;
         let held = &mut self.held;
         let logged = &mut self.logged;
         let plays = self.plays;
@@ -296,6 +309,14 @@ impl Driven {
                     }
                     effect @ (CoreEffect::Connect { .. } | CoreEffect::Send { .. }) if plays => {
                         wire.push(effect);
+                    }
+                    effect @ (CoreEffect::Auth { .. }
+                    | CoreEffect::Close { .. }
+                    | CoreEffect::Tick { .. }
+                    | CoreEffect::Moved { .. }) => {
+                        if let Some(heard) = heard.as_mut() {
+                            heard.push(effect);
+                        }
                     }
                     CoreEffect::Publish {
                         watch,
@@ -1116,6 +1137,12 @@ impl Played {
                 for add in frame["modifications"].as_array().into_iter().flatten() {
                     let query = add["queryId"].as_u64().unwrap_or(0);
                     let request = &add["args"][0]["request"];
+                    if add["type"] == "Add" && request["kind"] == "identity" {
+                        updates.push(format!(
+                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{},"logLines":[]}}"#,
+                            super::driver::signed_out()
+                        ));
+                    }
                     if add["type"] == "Add" && request["kind"] == "open" {
                         self.opens += 1;
                         updates.push(format!(

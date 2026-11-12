@@ -2194,22 +2194,18 @@ fn unlisted_gate(dir: &Path) -> Result<bool, String> {
 
 /// docs/spec/sync/auth/switch.yaml, `InPlace`, `Ends`: an identity the deployment accepts in the
 /// store's partition while a write of a held page's field waits unlanded.
-fn identified(dir: &Path, command: Command) -> Result<(usize, usize, usize, usize), String> {
+fn identified(dir: &Path) -> Result<(usize, usize, usize, usize), String> {
     let setup = Setup {
         answers: Answers::Withheld,
         pushes: Pushes::Merged,
         pages: 1,
         ..Setup::default()
     };
-    let name = match command {
-        Command::Authenticate { .. } => "identified-authenticate",
-        _ => "identified-identity",
-    };
-    let (mut played, reader) = Played::open(dir, name, setup, &["notes:get"])?;
+    let (mut played, reader) = Played::open(dir, "identified", setup, &["notes:get"])?;
     let logged = played.log.len();
     let value = format!("{}y", played.body());
     written(&mut played, &reader, "m1", &value)?;
-    played.call(20, command);
+    played.call(20, Command::Authenticate { provider: None });
     played.drain()?;
     played.accepted("")?;
     played.release()?;
@@ -2242,7 +2238,7 @@ fn identified_away(dir: &Path) -> Result<(usize, Ended, usize, u64), String> {
     let value = format!("{}y", played.body());
     written(&mut played, &reader, "m1", &value)?;
     let opened = played.opened;
-    played.call(20, Command::Identity);
+    played.call(20, Command::Authenticate { provider: None });
     played.drain()?;
     played.accepted(MOVED)?;
     let (opened, ended) = (played.opened - opened, played.ended.clone());
@@ -2269,33 +2265,20 @@ fn replaced(
 }
 
 fn identified_gate(dir: &Path) -> Result<bool, String> {
-    let mut pass = true;
-    for (command, name) in [
-        (
-            Command::Identity,
-            "identified: the identity read again in the partition, a write of a held page waiting",
-        ),
-        (
-            Command::Authenticate { provider: None },
+    let (waiting, pushed, fielded, followed) = identified(dir)?;
+    let pass = waiting == 0 && pushed == 1 && fielded == 1 && followed == 1;
+    println!(
+        "{}",
+        super::gate(
+            "H1",
             "identified: authenticated in place in the partition, a write of a held page waiting",
-        ),
-    ] {
-        let (waiting, pushed, fielded, followed) = identified(dir, command)?;
-        let held = waiting == 0 && pushed == 1 && fielded == 1 && followed == 1;
-        println!(
-            "{}",
-            super::gate(
-                "H1",
-                name,
-                "field rows pushed",
-                (1, 1),
-                (fielded, fielded),
-                &format!("= 1, {pushed} pushed, {waiting} waiting, {followed} watches following"),
-                held
-            )
-        );
-        pass &= held;
-    }
+            "field rows pushed",
+            (1, 1),
+            (fielded, fielded),
+            &format!("= 1, {pushed} pushed, {waiting} waiting, {followed} watches following"),
+            pass
+        )
+    );
     let (opened, ended, pushed, queued) = identified_away(dir)?;
     let closed = matches!(ended, Some(Ok(())));
     let held = opened == 0 && closed && pushed == 0 && queued == 1;
@@ -2419,7 +2402,7 @@ fn plain(dir: &Path, case: Plain) -> Result<Planed, String> {
                 Played::restarted(played, &reader, &mut entropy, setup, shown)?
             }
             Plain::Identity => {
-                played.call(20, Command::Identity);
+                played.call(20, Command::Authenticate { provider: None });
                 played.drain()?;
                 played.accepted("")?;
                 played
@@ -2486,7 +2469,7 @@ fn plain_moved(dir: &Path) -> Result<(usize, usize, Ended, usize, u64), String> 
     played.scoped(11, scope(&[], &["notes:get"]))?;
     let lingering = played.followed();
     let opened = played.opened;
-    played.call(20, Command::Identity);
+    played.call(20, Command::Authenticate { provider: None });
     played.drain()?;
     played.accepted(MOVED)?;
     let (opened, ended) = (played.opened - opened, played.ended.clone());
@@ -2614,7 +2597,7 @@ fn partitioned(
 fn moved_away(deployment: &mut Deployment) -> Result<(), String> {
     deployment.input(Input::Call {
         call: 40,
-        command: Command::Identity,
+        command: Command::Authenticate { provider: None },
     });
     deployment.drain()?;
     let identity = deployment.identity.ok_or("the session read no identity")?;
@@ -3109,7 +3092,7 @@ fn rotated(dir: &Path) -> Result<(usize, Ended), String> {
     let (mut played, _) = Played::over(reader, &mut entropy, setup, &["notes:get"])?;
     played.call(3, pull());
     played.drain()?;
-    played.call(4, Command::Identity);
+    played.call(4, Command::Authenticate { provider: None });
     played.drain()?;
     Ok((played.refusals, played.ended))
 }

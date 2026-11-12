@@ -412,10 +412,7 @@ impl Deployment {
                             self.windows.push((query, request.clone()));
                             self.window(request)
                         }
-                        Some("identity") if self.identified => format!(
-                            r#"{{"contractId":"{}","identityKey":"","identity":null,"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
-                            storage::CURRENT_WIRE_CONTRACT_ID
-                        ),
+                        Some("identity") => super::driver::signed_out(),
                         Some("resolve") => self.resolve(request),
                         Some("open") => {
                             let mut pinned = request.clone();
@@ -454,7 +451,7 @@ impl Deployment {
                 self.seen = self.version;
                 Ok(Some(text))
             }
-            Some("Mutation") => {
+            Some("Mutation") if self.identified => {
                 let request = &frame["args"][0]["request"];
                 let answers: Vec<String> = request["records"]
                     .as_array()
@@ -888,8 +885,7 @@ fn opened(pack: &str, dir: &Path, count: u32) -> Result<(Driven, Deployment, Str
     identified(pack, dir, count, false)
 }
 
-/// [`opened`], its deployment answering the device's identity read when `identified`, which
-/// a push waits for.
+/// [`opened`], its deployment answering the device's pushes when `identified`.
 fn identified(
     pack: &str,
     dir: &Path,
