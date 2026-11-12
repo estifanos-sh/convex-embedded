@@ -159,6 +159,8 @@ struct Played {
     fielded: usize,
     /// The bytes of every frame the driver sent.
     sent: usize,
+    /// Each added `rows` read's `follows`.
+    follows: Vec<serde_json::Value>,
 }
 
 #[derive(Default)]
@@ -580,6 +582,7 @@ impl Played {
                     }
                     if request["kind"] == "rows" {
                         self.watches += 1;
+                        self.follows.push(request["follows"].clone());
                     }
                     if request["kind"] == "rows"
                         && (self.answers == Answers::Refused || self.gone || self.split.is_some())
@@ -1161,6 +1164,7 @@ impl Played {
             plain: setup.plain,
             fielded: 0,
             sent: 0,
+            follows: Vec::new(),
         };
         played.drain()?;
         Ok((played, reader))
@@ -3850,6 +3854,74 @@ fn reran(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> {
     Ok((carried, moved, played.reads - reads))
 }
 
+/// docs/spec/fields/feeds.yaml, Tail: edits whose rerun answer moves the row and its tail; the
+/// reads subscribed after, and how many named the cursor of the read before them.
+fn subscribed(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> {
+    let setup = Setup {
+        pages: 1,
+        ..Setup::default()
+    };
+    let (mut played, reader) =
+        Played::open(dir, &format!("subscribed-{n}"), setup, &["notes:get"])?;
+    played.calls = Some(Calls::default());
+    written(&mut played, &reader, "m0", "xa")?;
+    played.tails()?;
+    let (watches, asked) = (played.watches, played.follows.len());
+    let mut answered = 0;
+    for counter in 1..=n {
+        played.other_at("y", u64::try_from(counter).unwrap_or(0))?;
+        let queries = played.feeds.keys().copied().collect::<Vec<_>>();
+        let mut updates = Vec::with_capacity(queries.len());
+        for query in queries {
+            let request = played.feeds[&query].0.clone();
+            let page = serde_json::from_str(&played.page(request["query"].as_str().unwrap_or("")))
+                .map_err(|error: serde_json::Error| error.to_string())?;
+            played.served.repage(&request, page);
+            if let Some(answer) = played.served.answer(query, &request) {
+                let answer = answer?;
+                if let Some((_, held)) = played.feeds.get_mut(&query) {
+                    *held = answer;
+                }
+            }
+            updates.push(played.tail(query, true));
+        }
+        answered += updates.len();
+        played.transition(&updates);
+        played.drain()?;
+    }
+    let repeated = played.follows[asked.saturating_sub(1)..]
+        .windows(2)
+        .filter(|pair| pair[0] == pair[1])
+        .count();
+    Ok((played.watches - watches, answered, repeated))
+}
+
+fn subscribed_gate(dir: &Path) -> Result<bool, String> {
+    const N: usize = 8;
+    let (small, large) = (subscribed(dir, N)?, subscribed(dir, 10 * N)?);
+    println!(
+        "H1 subscribed: {} answers, {} rows reads subscribed, {} naming the cursor before them; {} answers, {}, {}",
+        small.1, small.0, small.2, large.1, large.0, large.2
+    );
+    let pass = small.0 == small.1 && large.0 == large.1 && small.2 == 0 && large.2 == 0;
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "subscribed: rows reads an answer moving its row and tail",
+            "rows reads",
+            (
+                u64::try_from(small.1).unwrap_or(0),
+                u64::try_from(large.1).unwrap_or(0)
+            ),
+            (small.0, large.0),
+            "= 1 an answer, none naming the cursor it replaces",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
 fn reran_gate(dir: &Path) -> Result<bool, String> {
     const N: usize = 8;
     let (small, large) = (reran(dir, N)?, reran(dir, 10 * N)?);
@@ -3932,6 +4004,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let mut held = frontier_gate(dir)?;
     held &= overlap_gate(dir)?;
     held &= reran_gate(dir)?;
+    held &= subscribed_gate(dir)?;
     held &= walked_gate(dir)?;
     held &= copied_gate(dir)?;
     held &= rotations_gate(dir)?;

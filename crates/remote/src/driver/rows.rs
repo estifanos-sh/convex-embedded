@@ -3014,7 +3014,25 @@ impl RowsLane {
 
     /// Watches each page held since and stops watching each page no longer held; whether any
     /// changed. It costs the pages that came and went, never every page held.
+    /// docs/spec/fields/feeds.yaml, Tail
     fn watched(&mut self, session: &mut Session) -> RemoteResult<bool> {
+        let mut filing = Vec::new();
+        for page_id in &self.retail {
+            if self.fresh.contains(page_id) && self.unwatched.remove(page_id) {
+                filing.push((Arc::clone(page_id), self.unheld.remove(page_id)));
+            }
+        }
+        let changed = self.rewatched(session);
+        for (page_id, unheld) in filing {
+            if unheld {
+                self.unheld.insert(Arc::clone(&page_id));
+            }
+            self.unwatched.insert(page_id);
+        }
+        changed
+    }
+
+    fn rewatched(&mut self, session: &mut Session) -> RemoteResult<bool> {
         let mut changed = false;
         let mut replaced = BTreeMap::new();
         for page_id in std::mem::take(&mut self.unheld) {
