@@ -130,8 +130,8 @@ export class WithheldCheck {
     phase = "alone";
     const over = `${run}-over`;
     const small = [`${run}-s0`, `${run}-s1`];
-    await hosted.mutation(seed, { run: over, count: 9, size: 1_000_000 });
-    await hosted.mutation(seed, { run: over, count: 8, from: 9, size: 1_000_000 });
+    for (let n = 0; n < 17; n += 1)
+      await hosted.mutation(seed, { run: over, count: 1, from: n, size: 1_000_000 });
     for (const name of small) await hosted.mutation(seed, { run: name, count: 3 });
     taken();
     const aloneErrors: {
