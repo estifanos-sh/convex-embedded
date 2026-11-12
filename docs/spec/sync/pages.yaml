@@ -354,7 +354,7 @@ Closing:
     (fields/log.yaml, Followed). Followed on through those, it stops once they
     end; its feed rides its pages' watches (fields/feeds.yaml, Tail), so a page of such a field
     keeps its watch, and a dormant page holding a row whose field a write follows anew is watched
-    again, each until a push answer leaves no record of the field unanswered or owed; a lingering page
+    again, from the store's reopen where no session ran the write (the store offline), each until a push answer leaves no record of the field unanswered or owed; a lingering page
     keeps the fields it names that are still unanswered or owed, exactly: a field moving (a settled
     record's, a local write's, a landed or let-go one, each reported by the store while any page
     names it, a refused capability included) is read once and joins or leaves the set of every
@@ -373,7 +373,7 @@ Closing:
     again; the leave reads its own pages' fields and their disclosers and what ended a wait reads
     that field's, never every field followed. A closing watch keeps its result.
   from: [Held, CatchUp, fields/log.Followed, principles.Cost]
-  checked: [converge, failover]
+  checked: [converge, failover, drain-text]
 
 Release:
   rule: >-

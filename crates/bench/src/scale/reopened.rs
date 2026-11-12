@@ -2504,6 +2504,49 @@ fn moved_gate(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
+/// docs/spec/sync/pages.yaml, Closing: a left page's row written offline (drain-text).
+fn plain_away(dir: &Path) -> Result<(usize, usize, usize, usize), String> {
+    let setup = Setup {
+        pushes: Pushes::Merged,
+        pages: 1,
+        plain: true,
+        ..Setup::default()
+    };
+    let (store, mut entropy) = fresh(dir, "plain-away", setup)?;
+    let (mut played, reader) = Played::over(store, &mut entropy, setup, &["notes:get"])?;
+    let value = format!("{}y", played.body());
+    played.scoped(11, leave("notes:get"))?;
+    super::lacked::put(&reader, "m1", ROW, &value)?;
+    let mut played = Played::restarted(played, &reader, &mut entropy, setup, false)?;
+    played.drain()?;
+    let waiting = reader
+        .fields()
+        .followed()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|follow| follow.unlanded && !follow.landed)
+        .count();
+    Ok((waiting, played.watches, played.pushed, played.fielded))
+}
+
+fn away_gate(dir: &Path) -> Result<bool, String> {
+    let (waiting, watches, pushed, fielded) = plain_away(dir)?;
+    let held = waiting == 0 && watches > 0 && pushed == 1 && fielded == 1;
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "plain: a left query's row written offline, its page watched once the store reopens",
+            "field rows pushed",
+            (1, 1),
+            (fielded, fielded),
+            &format!("= 1, {waiting} waiting, {watches} watches, {pushed} pushed"),
+            held
+        )
+    );
+    Ok(held)
+}
+
 fn plain_gate(dir: &Path) -> Result<bool, String> {
     let mut pass = true;
     for (case, name) in [
@@ -3729,7 +3772,8 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         & crossed_gate(dir)?
         & identified_gate(dir)?
         & plain_gate(dir)?
-        & moved_gate(dir)?;
+        & moved_gate(dir)?
+        & away_gate(dir)?;
     held &= rotated_gate(dir)? & unrevoked_gate(dir)?;
     let ([manifest, opened, closed, reopened], [landed, again], whole) = reopen(dir)?;
     println!(
