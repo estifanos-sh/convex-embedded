@@ -54,6 +54,12 @@ pub(super) fn lock_key(path: &str) -> String {
     path.to_owned()
 }
 
+#[cold]
+#[inline(never)]
+fn nested() -> StorageError {
+    StorageError::Invariant("a held write ran inside another transaction".to_owned())
+}
+
 /// Whether `error` says the store holds what this build cannot read: another layout's bytes,
 /// none an engine store holds, or bytes a checksum or structure check refused. The outbox's own
 /// refusal is not one: it never reaches the store.
@@ -644,24 +650,41 @@ impl Txn<'_> {
         if self.depth.get() > 0 || self.pinned() {
             return write();
         }
+        self.transact(write, |_| true)
+    }
+
+    /// docs/spec/sync/pages.yaml, Untaken: a write answering `None` is rolled back.
+    pub(super) fn whole<T>(
+        &self,
+        write: impl FnOnce() -> Result<Option<T>, StorageError>,
+    ) -> Result<Option<T>, StorageError> {
+        if self.depth.get() > 0 || self.pinned() {
+            return Err(nested());
+        }
+        self.transact(write, Option::is_some)
+    }
+
+    fn transact<T>(
+        &self,
+        write: impl FnOnce() -> Result<T, StorageError>,
+        lands: fn(&T) -> bool,
+    ) -> Result<T, StorageError> {
         self.transaction_begin()?;
         self.depth.set(1);
         let written = write();
         self.depth.set(0);
-        match written {
-            Ok(value) => match self.transaction_commit() {
-                Ok(()) => Ok(value),
-                Err(error) => {
-                    let rolled = self.rollback();
-                    self.rolled_back();
-                    Err(error.with_rollback(rolled))
-                }
+        let failed = match written {
+            Ok(value) if lands(&value) => match self.transaction_commit() {
+                Ok(()) => return Ok(value),
+                Err(error) => Err(error),
             },
-            Err(error) => {
-                let rolled = self.rollback();
-                self.rolled_back();
-                Err(error.with_rollback(rolled))
-            }
+            written => written,
+        };
+        let rolled = self.rollback();
+        self.rolled_back();
+        match failed {
+            Ok(value) => rolled.map(|()| value),
+            Err(error) => Err(error.with_rollback(rolled)),
         }
     }
 

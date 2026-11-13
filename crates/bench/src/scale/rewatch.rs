@@ -25,16 +25,16 @@
 //! `piece`: a split's later piece the store refuses is read again whole, once
 //! (docs/spec/queries/watches.yaml, `StoreRefused`).
 //!
-//! `torn`: a crash between the write that carries a split's parts and the discard of a piece the
-//! store refused leaves the piece's part cleared and the piece to be read again.
+//! `torn`: the pages of an entry answered together are one write, so a piece the store refuses
+//! leaves none of them landed and no part naming a row its page never held; each is read again.
 //!
 //! `untaken`: a `rows` answer read before a delete whose settlement arrives first, which the store
 //! takes nothing of, then the next; the page lands whole, held once, in the session and reopened
 //! (docs/spec/sync/pages.yaml, Untaken).
 //!
-//! `carried`: two pages of an entry answered in one turn, one read before such a delete: the
-//! write carrying the other's part goes stale, so neither part is confirmed live before it lands,
-//! and both land once re-run.
+//! `carried`: two pages of an entry answered in one turn, one read before such a delete, or one
+//! the store refuses: the store takes nothing of either, so neither part is confirmed live before
+//! it lands, the driver names each as the store holds it, and both land once re-run.
 //!
 //! `left`: `n` watched queries left, then held again: no page closes or opens, each watch stops
 //! and runs once again, and the fields their pages disclose stop being followed until they are
@@ -600,56 +600,40 @@ fn torn_part(record: &storage::RemoteHeldPage, at: usize, table: &str) -> storag
     )
 }
 
-type Torn = (storage::RemoteHeldPage, storage::RemotePageWrite);
-
-/// docs/spec/queries/watches.yaml, `StoreRefused`
-fn torn(dir: &Path) -> Result<(Vec<String>, Vec<String>), String> {
+/// docs/spec/sync/pages.yaml, Untaken
+fn torn(dir: &Path) -> Result<(Option<usize>, usize, usize), String> {
     let (store, _) = super::driver::store(dir, "torn")?;
-    let receipt = |record: &storage::RemoteHeldPage| storage::RemotePageReceipt {
-        page_id: value::Hex::encode(&value::Domain::PAGE_ID.hash(record.subscription.as_bytes())),
-    };
-    let write = |(record, page): &Torn,
-                 carried: &[storage::RemoteHeldPage],
-                 results: Vec<storage::ResultEntry>| {
-        let own = receipt(record);
-        let carried = carried
-            .iter()
-            .map(|other| (other.clone(), receipt(other)))
-            .collect::<Vec<_>>();
-        let attempt = store.remote().page().attempt();
-        attempt.write(&record.subscription, &own.page_id)?;
-        let mut page = page.clone();
-        page.results = results;
-        let written = store.remote().held().write(page, &own, record, &carried);
-        if written.is_err() {
-            attempt.resolve(&record.subscription)?;
-        }
-        written
-    };
-    (|| {
+    let refused = (|| {
         super::driver::prepare(&store, &crate::fixture::device::schema())?;
         let pages = [
-            ("", 1, "notes"),
-            ("0001", 10_001, "foreign"),
             ("0002", 20_001, "notes"),
+            ("0001", 10_001, "foreign"),
+            ("", 1, "notes"),
         ];
-        let [first, piece, last] =
-            pages.map(|(position, at, table)| torn_page(position, at, table));
-        let mut own = last.0.clone();
-        own.part = None;
-        write(&(own, last.1.clone()), &[], Vec::new())?;
-        if write(&piece, &[], Vec::new()).is_ok() {
-            return Err(storage::StorageError::Invariant(
-                "the store took a piece naming a foreign table".to_owned(),
-            ));
+        let mut unit = Vec::with_capacity(pages.len());
+        let mut parts = Vec::with_capacity(pages.len());
+        for (position, at, table) in pages {
+            let (record, page) = torn_page(position, at, table);
+            let receipt = storage::RemotePageReceipt {
+                page_id: value::Hex::encode(
+                    &value::Domain::PAGE_ID.hash(record.subscription.as_bytes()),
+                ),
+            };
+            parts.push(torn_part(&record, at, table));
+            unit.push(storage::RemoteHeldWrite {
+                page,
+                receipt,
+                record,
+            });
         }
-        let parts = [&first, &piece, &last]
-            .into_iter()
-            .zip(pages)
-            .map(|((record, _), (_, at, table))| torn_part(record, at, table))
-            .collect();
-        write(&first, &[piece.0, last.0], parts)?;
-        Ok(())
+        parts.reverse();
+        if let Some(last) = unit.last_mut() {
+            last.page.results = parts;
+        }
+        Ok(match store.remote().held().write(unit)? {
+            storage::HeldWritten::Refused { at, .. } => Some(at),
+            storage::HeldWritten::Landed(_) | storage::HeldWritten::Stale => None,
+        })
     })()
     .map_err(|error: storage::StorageError| error.to_string())?;
     let held = store
@@ -657,20 +641,7 @@ fn torn(dir: &Path) -> Result<(Vec<String>, Vec<String>), String> {
         .held()
         .list()
         .map_err(|error| error.to_string())?;
-    let unheld = rows(&store, "notes:list:1")?
-        .into_iter()
-        .filter(|row| {
-            !held
-                .iter()
-                .any(|page| page.answered && page.last.as_deref() == Some(row.as_str()))
-        })
-        .collect();
-    let unanswered = held
-        .into_iter()
-        .filter(|page| !page.answered && page.part.is_none())
-        .map(|page| page.subscription)
-        .collect();
-    Ok((unheld, unanswered))
+    Ok((refused, held.len(), rows(&store, "notes:list:1")?.len()))
 }
 
 fn restored(dir: &Path) -> Result<Vec<String>, String> {
@@ -699,25 +670,24 @@ fn restored(dir: &Path) -> Result<Vec<String>, String> {
 }
 
 fn torn_gate(dir: &Path) -> Result<bool, String> {
-    let (unheld, unanswered) = torn(dir)?;
+    let (refused, pages, listed) = torn(dir)?;
     let landed = restored(dir)?;
     println!(
-        "torn: result rows of no held page [{}]; pages read again at restore [{}]; landed after a relaunch [{}]",
-        unheld.join(","),
-        unanswered.join(","),
+        "torn: the store refused the page at {} of 3 written together, holding {pages} of them and {listed} rows of their result; landed after a relaunch [{}]",
+        refused.map_or_else(|| "none".to_owned(), |at| at.to_string()),
         landed.join(",")
     );
     let whole = landed == ["r1", "r10001", "r20001"];
-    let held = unheld.is_empty() && unanswered == ["page:10001"] && whole;
+    let held = refused == Some(1) && pages + listed == 0 && whole;
     println!(
         "{}",
         super::gate(
             "H4",
-            "torn: a crash before a refused piece's discard leaves it to be read again",
-            "result rows of no held page, pages read again at restore",
+            "torn: pages written together land together or not at all",
+            "pages and result rows the store holds of a write it refused a page of",
             (0, 1),
-            (small(unheld.len()), small(unanswered.len())),
-            "= 0, 1, whole after a relaunch",
+            (small(pages + listed), small(usize::from(whole))),
+            "= 0, whole after a relaunch",
             held
         )
     );
@@ -1001,28 +971,50 @@ fn lacking(store: &EmbeddedStore) -> Result<usize, String> {
             continue;
         };
         for row in entry.rows {
-            let deleted = match value::RowId::decode(&row.row_id) {
-                Some(id) => store
-                    .id()
-                    .mapping(&row.table, id)
-                    .map_err(|error| error.to_string())?
-                    .is_some_and(|mapping| {
-                        matches!(mapping.mapping, storage::IdMappingContent::Deleted { .. })
-                    }),
-                None => false,
+            let mapping = match value::RowId::decode(&row.row_id) {
+                Some(id) => Some(
+                    store
+                        .id()
+                        .mapping(&row.table, id)
+                        .map_err(|error| error.to_string())?
+                        .map(|mapping| mapping.mapping),
+                ),
+                None => None,
             };
-            if !deleted
-                && store
-                    .doc()
-                    .image(&row.table, &row.row_id)
-                    .map_err(|error| error.to_string())?
-                    .is_none()
+            let deleted = matches!(
+                mapping,
+                Some(Some(storage::IdMappingContent::Deleted { .. }))
+            );
+            let unmapped = matches!(mapping, Some(None | Some(storage::IdMappingContent::Local)));
+            if unmapped
+                || (!deleted
+                    && store
+                        .doc()
+                        .image(&row.table, &row.row_id)
+                        .map_err(|error| error.to_string())?
+                        .is_none())
             {
                 lacked.insert((row.table, row.row_id));
             }
         }
     }
     Ok(lacked.len())
+}
+
+fn stalled(deployment: &Deployment) -> Result<Vec<String>, String> {
+    let stall = deployment.stall();
+    let pages = stall
+        .split(" | ")
+        .find_map(|part| part.strip_prefix("rows: "))
+        .ok_or("the stall prints no rows")?
+        .split("; ")
+        .filter(|line| line.contains(" part="))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if pages.len() < 2 {
+        return Err(format!("the stall names {} pages of 2", pages.len()));
+    }
+    Ok(pages)
 }
 
 /// The held pages whose part the driver and the store's record name differently.
@@ -1033,25 +1025,20 @@ fn misnamed(deployment: &Deployment) -> Result<usize, String> {
         .held()
         .list()
         .map_err(|error| error.to_string())?;
-    let stall = deployment.stall();
-    let pages = stall
-        .split(" | ")
-        .find_map(|part| part.strip_prefix("rows: "))
-        .unwrap_or("");
-    Ok(pages
-        .split("; ")
-        .filter_map(|line| {
-            let page = line.split(' ').next()?;
-            let part = line
-                .split(' ')
-                .find_map(|field| field.strip_prefix("part="))?;
-            let record = records
-                .iter()
-                .find(|record| record.subscription.ends_with(page))?;
-            Some(record.part.as_deref().unwrap_or("-") != part)
-        })
-        .filter(|differs| *differs)
-        .count())
+    let mut apart = 0;
+    for line in stalled(deployment)? {
+        let page = line.split(' ').next().unwrap_or_default();
+        let part = line
+            .split(' ')
+            .find_map(|field| field.strip_prefix("part="))
+            .ok_or("a stalled page prints no part")?;
+        let record = records
+            .iter()
+            .find(|record| record.subscription.ends_with(page))
+            .ok_or_else(|| format!("the store holds no record of {page}"))?;
+        apart += usize::from(record.part.as_deref().unwrap_or("-") != part);
+    }
+    Ok(apart)
 }
 
 /// The held pages, those confirmed live when `live`, whose record in the store holds no part.
@@ -1062,13 +1049,8 @@ fn unpartitioned(deployment: &Deployment, live: bool) -> Result<usize, String> {
         .held()
         .list()
         .map_err(|error| error.to_string())?;
-    let stall = deployment.stall();
-    let pages = stall
-        .split(" | ")
-        .find_map(|part| part.strip_prefix("rows: "))
-        .unwrap_or("");
-    Ok(pages
-        .split("; ")
+    Ok(stalled(deployment)?
+        .iter()
         .filter(|line| !live || line.contains(" live=true"))
         .filter_map(|line| line.split(' ').next())
         .filter(|page| {
@@ -1077,6 +1059,156 @@ fn unpartitioned(deployment: &Deployment, live: bool) -> Result<usize, String> {
                 .any(|record| record.subscription.ends_with(page) && record.part.is_none())
         })
         .count())
+}
+
+struct Beside {
+    apart: usize,
+    bare: usize,
+    kept: bool,
+    landed: bool,
+    whole: usize,
+    refusals: usize,
+    quiet: bool,
+}
+
+/// docs/spec/queries/watches.yaml, `StoreRefused`
+fn beside(dir: &Path, first: bool) -> Result<Beside, String> {
+    let three = super::store::convex_id(900_003);
+    let name = format!("carried-refused-{first}");
+    let mut deployment = split(dir, &name, 1, None, 0..1, 1)?;
+    let query_set = deployment.version.0;
+    let records = |deployment: &Deployment| {
+        deployment
+            .store
+            .remote()
+            .held()
+            .list()
+            .map_err(|error| error.to_string())
+    };
+    let before = records(&deployment)?;
+    let opened = before
+        .iter()
+        .min_by(|a, b| a.subscription.cmp(&b.subscription))
+        .is_some_and(|record| record.position.is_empty());
+    let refused = if opened == first { 0 } else { 10_000 };
+    let other = 10_000 - refused;
+    let (Some(query), Some(sibling)) = (
+        deployment.watch(&format!("pg{refused}")),
+        deployment.watch(&format!("pg{other}")),
+    ) else {
+        return Err("the pages are not watched".to_owned());
+    };
+    let foreign = format!(
+        r#"{{"pageId":"pg0","removed":[],"changes":[{{"table":"foreign","rowId":"f0","fields":{{"body":"a"}}}}],"files":[],"result":{{"page":[null,null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{refused}"}},{{"path":"/page/1","table":"foreign","rowId":"f0"}}],"resultHash":"f"}}"#
+    );
+    let row = format!("r{other}");
+    deployment.refusals = 0;
+    deployment.transition(
+        query_set,
+        &[
+            (query, foreign),
+            (sibling, change(&[&row, &three], &[], &[&row, &three], "s")),
+        ],
+    );
+    deployment.drain()?;
+    let apart = misnamed(&deployment)?;
+    let after = records(&deployment)?;
+    let bare = after
+        .iter()
+        .filter(|record| record.answered && record.part.is_none())
+        .count();
+    let held = |records: &[storage::RemoteHeldPage]| {
+        records
+            .iter()
+            .find(|record| record.position.is_empty() == (other == 0))
+            .map(|record| (record.answered, record.part.clone()))
+    };
+    let kept = held(&after) == held(&before) && held(&after).is_some_and(|(answered, _)| answered);
+    deployment.whole = 0;
+    deployment.serving = true;
+    deployment.unpark()?;
+    deployment.transition(deployment.version.0, &[]);
+    deployment.drain()?;
+    let reruns = deployment.reruns;
+    deployment.transition(deployment.version.0, &[]);
+    deployment.drain()?;
+    let landed = deployment
+        .store
+        .doc()
+        .image("notes", &three)
+        .map_err(|error| error.to_string())?
+        .is_some()
+        && held(&records(&deployment)?) == Some((true, Some("s".to_owned())));
+    Ok(Beside {
+        apart,
+        bare,
+        kept,
+        landed,
+        whole: deployment.whole,
+        refusals: deployment.refusals,
+        quiet: deployment.reruns == reruns,
+    })
+}
+
+/// docs/spec/sync/pages.yaml, Untaken
+fn replaced(dir: &Path) -> Result<(usize, usize), String> {
+    let hosted = super::store::convex_id(900_003);
+    let mut deployment = split(dir, "carried-replaced", 1, None, 0..1, 1)?;
+    queue(&deployment.store, "pushed", None).map_err(|error| error.to_string())?;
+    deployment.input(Input::Call {
+        call: 3,
+        command: Command::Pull {
+            local_progress: true,
+        },
+    });
+    deployment.drain()?;
+    if deployment.pushes.is_empty() {
+        return Err("the driver sent no push".to_owned());
+    }
+    deployment
+        .mints
+        .insert(crate::fixture::minted("notes", 0), hosted.clone());
+    deployment.resolves = Some(Vec::new());
+    let last = deployment
+        .store
+        .remote()
+        .held()
+        .list()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|record| record.subscription)
+        .min()
+        .and_then(|key| key.strip_prefix("page:").map(str::to_owned))
+        .ok_or("the store holds no page")?;
+    let (Some(query), Some(sibling)) = (deployment.watch("pg0"), deployment.watch("pg10000"))
+    else {
+        return Err("the pages are not watched".to_owned());
+    };
+    deployment.transition(
+        deployment.version.0,
+        &[
+            (query, change(&["r0", &hosted], &[], &["r0", &hosted], "a")),
+            (sibling, change(&["r10000"], &[], &["r10000"], "s")),
+        ],
+    );
+    deployment.drain()?;
+    let resolves = deployment
+        .resolves
+        .take()
+        .filter(|held| !held.is_empty())
+        .ok_or("the staged write asked no resolve")?;
+    deployment.discard(&last)?;
+    deployment.transition(deployment.version.0, &resolves);
+    deployment.drain()?;
+    deployment.serving = true;
+    deployment.unpark()?;
+    deployment.transition(deployment.version.0, &[]);
+    deployment.drain()?;
+    let staged = stalled(&deployment)?
+        .iter()
+        .filter(|line| line.contains(" fresh=true"))
+        .count();
+    Ok((staged, misnamed(&deployment)?))
 }
 
 fn carried_gate(dir: &Path) -> Result<bool, String> {
@@ -1146,7 +1278,72 @@ fn carried_gate(dir: &Path) -> Result<bool, String> {
             named
         )
     );
-    Ok(held && whole && named)
+    Ok(held && whole && named && refused_gate(dir)?)
+}
+
+fn refused_gate(dir: &Path) -> Result<bool, String> {
+    let (first, second) = (beside(dir, true)?, beside(dir, false)?);
+    let line = |beside: &Beside| {
+        format!(
+            "{} pages whose part the driver and the store name apart, {} answered pages whose record holds no part, the other kept as the store held it {}, landed once re-run {}, {} read whole, {} refusals reported, no re-run after {}",
+            beside.apart, beside.bare, beside.kept, beside.landed, beside.whole, beside.refusals, beside.quiet
+        )
+    };
+    println!(
+        "carried: the answer taken up first one the store refuses: {}; the second: {}",
+        line(&first),
+        line(&second)
+    );
+    let lands = |beside: &Beside| beside.apart + beside.bare == 0 && beside.landed;
+    let beside = lands(&first) && lands(&second);
+    println!(
+        "{}",
+        super::gate(
+            "H4",
+            "carried: a page answered beside one the store refuses is named as the store holds it",
+            "pages named apart and answered pages whose record holds no part",
+            (1, 1),
+            (
+                small(first.apart + first.bare),
+                small(second.apart + second.bare)
+            ),
+            "= 0, the other landed once re-run",
+            beside
+        )
+    );
+    let ended =
+        |beside: &Beside| beside.kept && beside.whole == 1 && beside.refusals == 1 && beside.quiet;
+    let innocent = ended(&first) && ended(&second);
+    println!(
+        "{}",
+        super::gate(
+            "H4",
+            "carried: a refusal reads whole the page refused alone, which fails at its second",
+            "pages read whole",
+            (1, 1),
+            (small(first.whole), small(second.whole)),
+            "= 1, the other kept, 1 refusal reported, no re-run after",
+            innocent
+        )
+    );
+    let (staged, apart) = replaced(dir)?;
+    println!(
+        "carried: a write replaced in the queue: {staged} pages left staged, {apart} named apart"
+    );
+    let replaced = staged + apart == 0;
+    println!(
+        "{}",
+        super::gate(
+            "H4",
+            "carried: a write replaced before it is applied leaves no page staged",
+            "pages left staged, pages named apart once re-run",
+            (1, 1),
+            (small(staged), small(apart)),
+            "= 0",
+            replaced
+        )
+    );
+    Ok(beside && innocent && replaced)
 }
 
 struct Left {

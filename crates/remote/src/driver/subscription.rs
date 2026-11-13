@@ -2,6 +2,7 @@
 //! applied one at a time.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use storage::AuthoritativeRow;
 
@@ -22,15 +23,16 @@ use crate::{
 };
 
 pub(crate) struct PendingRemoteWrite {
-    pub pull_changes: usize,
-    /// The deployment time the page it writes was read at, when it writes an answered page.
-    pub read_at: Option<Timestamp>,
     pub subscription: String,
     pub write: RemoteWrite,
 }
 
 pub(crate) enum RemoteWrite {
-    Held(Box<HeldWrite>),
+    /// docs/spec/sync/pages.yaml, Untaken
+    Held {
+        writes: Vec<storage::RemoteHeldWrite>,
+        pages: Vec<Settling>,
+    },
     /// A retained result written with no page behind it: rows it no longer names leave the store
     /// unless a page or another retained result still names them.
     Result(Box<storage::RemotePageWrite>),
@@ -43,46 +45,56 @@ pub(crate) enum RemoteWrite {
 }
 
 impl RemoteWrite {
-    const fn page(&self) -> Option<&storage::RemotePageWrite> {
-        match self {
-            Self::Held(held) => Some(&held.page),
-            Self::Result(page) => Some(page),
-            Self::SubscriptionDelete | Self::Supersede { .. } => None,
+    fn each<'a>(
+        &'a self,
+        row: &mut dyn FnMut(&'a AuthoritativeRow) -> RemoteResult<bool>,
+    ) -> RemoteResult<()> {
+        let pages: &mut dyn Iterator<Item = &'a storage::RemotePageWrite> = match self {
+            Self::Held { writes, .. } => &mut writes.iter().map(|held| &held.page),
+            Self::Result(page) => &mut std::iter::once(&**page),
+            Self::SubscriptionDelete | Self::Supersede { .. } => return Ok(()),
+        };
+        for projection in pages.flat_map(|page| &page.projections) {
+            if !row(projection)? {
+                break;
+            }
         }
+        Ok(())
     }
 
-    const fn page_mut(&mut self) -> Option<&mut storage::RemotePageWrite> {
-        match self {
-            Self::Held(held) => Some(&mut held.page),
-            Self::Result(page) => Some(page),
-            Self::SubscriptionDelete | Self::Supersede { .. } => None,
+    fn name(&mut self, named: &BTreeMap<String, String>) {
+        let pages: &mut dyn Iterator<Item = &mut storage::RemotePageWrite> = match self {
+            Self::Held { writes, .. } => &mut writes.iter_mut().map(|held| &mut held.page),
+            Self::Result(page) => &mut std::iter::once(&mut **page),
+            Self::SubscriptionDelete | Self::Supersede { .. } => return,
+        };
+        for row in pages.flat_map(|page| &mut page.projections) {
+            row.local_document_id = named.get(&row.server_document_id).cloned();
         }
     }
 }
 
-/// A row-sync page's write, and the record a restarted replica knows the page by.
-pub(crate) struct HeldWrite {
-    pub page: storage::RemotePageWrite,
-    pub receipt: storage::RemotePageReceipt,
-    pub record: storage::RemoteHeldPage,
-    /// The records of the other pages whose parts this write lands, each at the base it holds
-    /// once its part does, beside the receipt of that page's own write.
-    pub carried: Vec<(storage::RemoteHeldPage, storage::RemotePageReceipt)>,
-}
-
-/// A page write the store applied: what it answered, and what its completion settles on the
-/// driver.
-pub(crate) struct Applied {
-    pub result: Result<storage::RemotePageWriteResult, storage::StorageError>,
+pub(crate) struct Settling {
+    pub page_id: Arc<str>,
     pub pull_changes: usize,
+    /// The deployment time the page was read at.
     pub read_at: Option<Timestamp>,
-    pub subscription: String,
-    /// The generation it was staged as.
-    pub generation: u64,
     /// The write keeps what its page holds (`storage::RemotePageWrite::kept`).
     pub kept: bool,
-    /// The subscriptions of the other pages whose parts it carried, and those parts.
-    pub carried: Vec<(String, Option<String>)>,
+}
+
+pub(crate) enum Written {
+    Held {
+        pages: Vec<Settling>,
+        result: Result<storage::HeldWritten, storage::StorageError>,
+    },
+    Other(Result<storage::RemotePageWriteResult, storage::StorageError>),
+}
+
+/// A staged write the store applied, and the generation it was staged as.
+pub(crate) struct Applied {
+    pub written: Written,
+    pub generation: u64,
 }
 
 /// The page writes a turn owes the store, queued per subscription and applied one at a time.
@@ -106,16 +118,22 @@ impl WriteQueue {
         }
     }
 
-    /// Stages `pending` behind every write already queued, its own earlier one included, so writes
-    /// staged in turn are applied in that order; answers the generation it is staged as.
-    pub(crate) fn stage_last(&mut self, pending: PendingRemoteWrite) -> u64 {
+    /// Stages `pending` behind every write already queued, so writes staged in turn are applied
+    /// in that order; answers the write under its key it replaces, with its generation.
+    pub(crate) fn stage_last(
+        &mut self,
+        pending: PendingRemoteWrite,
+    ) -> Option<(u64, PendingRemoteWrite)> {
         self.generation += 1;
         self.order
             .push_back((pending.subscription.clone(), self.generation));
-        // A write this one supersedes is dropped.
         self.pending
-            .insert(pending.subscription.clone(), (self.generation, pending));
-        self.generation
+            .insert(pending.subscription.clone(), (self.generation, pending))
+    }
+
+    #[must_use]
+    pub(crate) const fn upcoming(&self) -> u64 {
+        self.generation + 1
     }
 
     /// Whether a write under a key starting with `prefix` is queued: one ordered lookup, however
@@ -177,13 +195,11 @@ pub(crate) struct PullLane {
 }
 
 impl PullLane {
-    /// The store write a pulled page becomes under `subscription` and how many rows it changes,
-    /// landing the result parts `results`.
+    /// The store write a pulled page becomes under `subscription` and how many rows it changes.
     pub(crate) fn prepare_page(
         session: &Session,
         page: pull::PullPage,
         subscription: &str,
-        results: Vec<storage::ResultEntry>,
     ) -> (storage::RemotePageWrite, usize) {
         let rows = |members: &[pull::PullMember]| {
             members
@@ -254,7 +270,7 @@ impl PullLane {
             holdings,
             files: page.files,
             received_time: pulled_at,
-            results,
+            results: Vec::new(),
             kept: false,
             stands: false,
             observed: session.observed(),
@@ -300,7 +316,7 @@ impl PullLane {
     fn unknown(
         resolve: &mut Resolve,
         session: &Session,
-        page: &storage::RemotePageWrite,
+        write: &RemoteWrite,
         echo: Echo<'_>,
     ) -> RemoteResult<Vec<(String, String)>> {
         if !echo.fenced() {
@@ -323,11 +339,11 @@ impl PullLane {
                 Ok(minted)
             })?);
         }
-        let tables: BTreeSet<&str> = page
-            .projections
-            .iter()
-            .map(|row| row.table.as_str())
-            .collect();
+        let mut tables = BTreeSet::new();
+        write.each(&mut |row| {
+            tables.insert(row.table.as_str());
+            Ok(true)
+        })?;
         let minted: BTreeSet<(String, String)> = echo
             .minted()
             .chain(resolve.queued.iter().flatten())
@@ -338,15 +354,18 @@ impl PullLane {
             return Ok(Vec::new());
         }
         session.store.read(|store| {
-            for row in &page.projections {
-                let Some(id) = value::RowId::decode(&row.server_document_id) else {
-                    continue;
-                };
-                if store.id().mapping(&row.table, id)?.is_none() {
-                    return Ok(minted.into_iter().collect());
+            let mut unmapped = false;
+            write.each(&mut |row| {
+                if let Some(id) = value::RowId::decode(&row.server_document_id) {
+                    unmapped = store.id().mapping(&row.table, id)?.is_none();
                 }
-            }
-            Ok(Vec::new())
+                Ok(!unmapped)
+            })?;
+            Ok(if unmapped {
+                minted.into_iter().collect()
+            } else {
+                Vec::new()
+            })
         })
     }
 
@@ -441,10 +460,7 @@ impl PullLane {
         if self.resolve.asked.is_some() {
             return Ok(None);
         }
-        let minted = match front.write.page() {
-            Some(page) => Self::unknown(&mut self.resolve, session, page, echo)?,
-            None => Vec::new(),
-        };
+        let minted = Self::unknown(&mut self.resolve, session, &front.write, echo)?;
         let resolving = !minted.is_empty();
         if resolving && !self.resolved(session, generation, minted)? {
             return Ok(None);
@@ -452,86 +468,57 @@ impl PullLane {
         let Some((generation, mut pending)) = self.writes.next() else {
             return Ok(None);
         };
-        if let (true, Some((_, named)), Some(page)) =
-            (resolving, &self.resolve.answered, pending.write.page_mut())
-        {
-            for row in &mut page.projections {
-                row.local_document_id = named.get(&row.server_document_id).cloned();
-            }
+        if let (true, Some((_, named))) = (resolving, &self.resolve.answered) {
+            pending.write.name(named);
         }
-        let subscription = pending.subscription.clone();
-        let kept = matches!(&pending.write, RemoteWrite::Held(held) if held.page.kept);
-        let carried = match &pending.write {
-            RemoteWrite::Held(held) => held
-                .carried
-                .iter()
-                .map(|(record, _)| (record.subscription.clone(), record.part.clone()))
-                .collect(),
-            _ => Vec::new(),
-        };
-        let result = match pending.write {
-            RemoteWrite::Held(held) => session.store.apply(move |store| {
-                let HeldWrite {
-                    page,
-                    receipt,
-                    record,
-                    carried,
-                } = *held;
-                let key = page.subscription.clone();
-                store
-                    .remote()
-                    .page()
-                    .attempt()
-                    .write(&key, &receipt.page_id)?;
-                let written = store
-                    .remote()
-                    .held()
-                    .write(page, &receipt, &record, &carried);
-                // A write the store refused rolled back whole, so its attempt is known not
-                // applied: left unresolved, it would refuse every later write of the page.
-                if written.as_ref().is_err_and(storage::StorageError::refuses) {
-                    store.remote().page().attempt().resolve(&key)?;
-                }
-                written
-            }),
-            RemoteWrite::Result(page) => session
-                .store
-                .apply(move |store| store.remote().page().write(*page)),
-            RemoteWrite::SubscriptionDelete => session
-                .store
-                .apply(move |store| store.remote().subscription().delete(&subscription)),
-            RemoteWrite::Supersede { subscription } => session
-                .store
-                .apply(move |store| store.remote().held().supersede(&subscription)),
+        let subscription = pending.subscription;
+        let written = match pending.write {
+            RemoteWrite::Held { writes, pages } => {
+                let result = session
+                    .store
+                    .apply(move |store| store.remote().held().write(writes));
+                Written::Held { pages, result }
+            }
+            RemoteWrite::Result(page) => Written::Other(
+                session
+                    .store
+                    .apply(move |store| store.remote().page().write(*page)),
+            ),
+            RemoteWrite::SubscriptionDelete => Written::Other(
+                session
+                    .store
+                    .apply(move |store| store.remote().subscription().delete(&subscription)),
+            ),
+            RemoteWrite::Supersede { subscription } => Written::Other(
+                session
+                    .store
+                    .apply(move |store| store.remote().held().supersede(&subscription)),
+            ),
         };
         Ok(Some(Applied {
-            result,
-            pull_changes: pending.pull_changes,
-            read_at: pending.read_at,
-            subscription: pending.subscription,
+            written,
             generation,
-            kept,
-            carried,
         }))
     }
 
-    /// The tick a page write's completion reports.
-    pub(crate) fn complete_write(applied: Applied) -> RemoteResult<RemoteTick> {
-        let active = applied;
-        let apply = match active.result {
-            Ok(apply) => apply,
-            // The store refused this write and rolled it back: a diagnostic on this tick, so the
-            // other pages, the settlements, and the push lane keep their turn.
-            Err(error) if error.refuses() => {
-                let mut tick = RemoteTick::default();
-                tick.diagnostic(RemoteError::from(error).cause());
-                return Ok(tick);
-            }
-            Err(error) => return Err(error.into()),
-        };
+    /// The tick of a write, no held page's, that failed: one the store refused rolled back and is
+    /// a diagnostic, so the pages, the settlements and the push lane keep their turn.
+    pub(crate) fn refused(error: storage::StorageError) -> RemoteResult<RemoteTick> {
+        if !error.refuses() {
+            return Err(error.into());
+        }
+        let mut tick = RemoteTick::default();
+        tick.diagnostic(RemoteError::from(error).cause());
+        Ok(tick)
+    }
+
+    pub(crate) fn written(
+        apply: storage::RemotePageWriteResult,
+        pull_changes: usize,
+    ) -> RemoteTick {
         let mut tick = RemoteTick::default();
         tick.pull_snapshots += 1;
-        tick.pull_changes_applied += active.pull_changes;
+        tick.pull_changes_applied += pull_changes;
         tick.projected(&apply.projection, apply.result_changed.is_some());
         tick.revisions(apply.projection.reroots);
         for id in apply.files {
@@ -558,6 +545,6 @@ impl PullLane {
         for commit in &apply.tailed {
             tick.committed(commit);
         }
-        Ok(tick)
+        tick
     }
 }

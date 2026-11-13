@@ -230,21 +230,25 @@ Unchanged:
     order: an answer is matched to them in any order, and a page's write puts and deletes only the
     fingerprints it changes, never the page's: a `rows` answer's from those it named its rows
     against, as its membership changes, reading none; an open's or a re-run's from those the store
-    holds. A write landing another page's part leaves that page's fingerprints to its own write.
+    holds.
   from: [Watch, principles.Cost]
 
 Untaken:
   rule: >-
-    A page write the store takes nothing of, its answer read before a delete this replica has
-    settled since, leaves the page, and each other page of its entry whose part it carried and
-    that still holds that part, named by what the store holds: its fingerprints and part go
-    back to the store's, a carried page's part to none, and its re-run, and its watch held again
-    before that lands, name its rows against them, so the deployment carries every row the store
-    lacks and no write enters a row the store does not hold; until the re-run lands, the page's
-    part is not live (queries/pagination.yaml, Complete). A write that lands, carrying the part of
-    a page whose own write the store took nothing of, leaves that page's record and part as the
-    store holds them, so no part names a row its page's write never landed
-    (queries/watches.yaml, StoreRefused).
+    The pages of one entry answered together (the watches' answers one turn takes up, an open's
+    pages, a re-run's page and the pieces its split left) are one write: each page's rows, record
+    and part land in one store transaction, or the store takes nothing of any of them. A write the
+    store takes nothing of, an answer of it read before a delete this replica has settled since,
+    leaves each of its pages as the store holds it: the page the answer replaced is held again
+    whole, a page the answer opened is let go of, an entry left with no page opening again, and
+    each is re-run; the re-run, and the watch held again before it lands, name the page's rows
+    against what the store holds, so the deployment carries every row the store lacks and no write
+    enters a row the store does not hold; until the re-run lands, the page's part is not live
+    (queries/pagination.yaml, Complete). So no part names a row its page's write never landed, and
+    no record holds a part the store does not; a page the store refuses takes its write with it
+    (queries/watches.yaml, StoreRefused). A write another replaces in the queue before it is
+    applied is one the store took nothing of. No answer is taken up while a page write is queued,
+    so the page an answer replaces is always the page as the store holds it.
   from: [Unchanged, Watch, principles.Deterministic]
 
 Attempt:

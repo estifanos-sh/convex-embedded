@@ -38,40 +38,40 @@ fn held(
         seam: Some(Value::Object(Object::new())),
         closing: false,
     };
-    store
-        .remote()
-        .page()
-        .attempt()
-        .write(subscription, page_id)?;
     let holdings = (0..=n).map(super::store::held_row).collect::<Vec<_>>();
-    store.remote().held().write(
-        RemotePageWrite {
-            withheld: Vec::new(),
-            subscription: subscription.to_owned(),
-            members: storage::Membership::Whole(
-                holdings
-                    .iter()
-                    .map(|holding| holding.member.clone())
-                    .collect(),
-            ),
-            projections: holdings.iter().map(disclosing).collect(),
-            holdings,
-            files: Vec::new(),
-            received_time: 1,
-            results: Vec::new(),
-            kept: false,
-            stands: false,
-            observed: None,
-            read_at: None,
-            tails: Vec::new(),
-        },
-        &RemotePageReceipt {
-            page_id: page_id.to_owned(),
-        },
-        &record,
-        &[],
-    )?;
-    Ok(())
+    let page = RemotePageWrite {
+        withheld: Vec::new(),
+        subscription: subscription.to_owned(),
+        members: storage::Membership::Whole(
+            holdings
+                .iter()
+                .map(|holding| holding.member.clone())
+                .collect(),
+        ),
+        projections: holdings.iter().map(disclosing).collect(),
+        holdings,
+        files: Vec::new(),
+        received_time: 1,
+        results: Vec::new(),
+        kept: false,
+        stands: false,
+        observed: None,
+        read_at: None,
+        tails: Vec::new(),
+    };
+    let receipt = RemotePageReceipt {
+        page_id: page_id.to_owned(),
+    };
+    match store.remote().held().write(vec![storage::RemoteHeldWrite {
+        page,
+        receipt,
+        record,
+    }])? {
+        storage::HeldWritten::Landed(_) => Ok(()),
+        storage::HeldWritten::Stale | storage::HeldWritten::Refused { .. } => Err(
+            storage::StorageError::Invariant("the store took nothing of a held page".to_owned()),
+        ),
+    }
 }
 
 fn launched(dir: &Path, n: usize) -> Result<(u64, u64), String> {

@@ -146,11 +146,6 @@ impl ResultEntry {
         }
     }
 
-    /// docs/spec/queries/watches.yaml, `StoreRefused`
-    pub(crate) fn pending(key: String, position: String) -> Self {
-        Self::new(key, position, value::Value::Null, Vec::new(), None)
-    }
-
     #[inline(never)]
     fn digest(skeleton: &value::Value, rows: &[ResultRow]) -> Digest {
         let mut hash = value::Hasher::new(value::Domain::SKELETON);
@@ -564,8 +559,7 @@ pub struct RemoteHeldPage {
     pub result_key: String,
     /// docs/spec/sync/pages.yaml, Fingerprint: each row the page holds, by fingerprint.
     pub prints: std::sync::Arc<[RemotePrint]>,
-    /// The digest of the page's part as the store holds it; None while another page's write
-    /// lands it.
+    /// The digest of the page's part as the store holds it.
     pub part: Option<String>,
     /// docs/spec/sync/pages.yaml, Owed
     pub owed: bool,
@@ -574,19 +568,23 @@ pub struct RemoteHeldPage {
     pub closing: bool,
 }
 
-impl RemoteHeldPage {
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteHeldWrite {
+    pub page: RemotePageWrite,
+    pub receipt: RemotePageReceipt,
+    pub record: RemoteHeldPage,
+}
+
+/// docs/spec/sync/pages.yaml, Untaken
+#[derive(Debug)]
+pub enum HeldWritten {
+    Landed(Vec<RemotePageWriteResult>),
+    Stale,
     /// docs/spec/queries/watches.yaml, `StoreRefused`
-    pub(crate) fn pending(&self) -> Self {
-        Self {
-            answered: false,
-            cursor: None,
-            last: None,
-            prints: std::sync::Arc::from([]),
-            part: None,
-            owed: false,
-            ..self.clone()
-        }
-    }
+    Refused {
+        at: usize,
+        error: StorageError,
+    },
 }
 
 /// docs/spec/sync/pages.yaml, Fingerprint: one row a held page holds.

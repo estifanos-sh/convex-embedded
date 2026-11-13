@@ -1080,6 +1080,12 @@ impl Deployment {
         self.driver.stall()
     }
 
+    pub(super) fn discard(&mut self, page_id: &str) -> Result<(), String> {
+        self.driver
+            .discard(page_id)
+            .map_err(|error| error.to_string())
+    }
+
     /// The store and the pages as they read now, the driver closed, for a store opened again.
     pub(super) fn close(self) -> (Arc<EmbeddedStore>, Pages) {
         (self.store, self.pages)

@@ -312,13 +312,13 @@ StoreRefused:
     protocol does not allow, a row it names that the device does not hold), an open's, a re-run's
     or a `rows` answer's alike, drops the page, and its entry reads it whole once: an entry's only
     page opens again, and a page beside others (a piece of a split) is held pending, its part
-    cleared so its query loads, and re-run naming no row it holds. The write that lands a split's
-    parts stores, in its transaction, the part of each page the store holds no record of (its own
-    write refused, or taken nothing of) cleared and that page held pending, so a store closed before
-    the page's discard lands splices in no row the page never held and reads the page again on
-    reopening; a page whose record the store holds but whose own write of that turn it did not take
-    (its receipt not the one the store holds: taken nothing of, or replaced before it was applied)
-    keeps the record and part the store holds (sync/pages.yaml, Untaken). An answer of any kind not in the wire's shape is a protocol error
+    cleared so its query loads, and re-run naming no row it holds. The store refuses a page with the
+    write it is part of, which lands nothing (sync/pages.yaml, Untaken): each other page of that
+    write is left as the store holds it and re-run, as a page of a write taken nothing of is, but
+    for one the answer opened or gave another span, which no earlier page stands for: it is held
+    pending beside the refused page, their parts cleared by one write, and read whole, so a store
+    closed at any point splices in no row a page never held and reads those pages again on
+    reopening. An answer of any kind not in the wire's shape is a protocol error
     (sync/replication.yaml, Terminal). A page the store
     refuses after that whole re-read stays held with its part cleared, so its query loads, keeping
     its rows, files and fields, and its watch reports the refusal once, since no change of the store

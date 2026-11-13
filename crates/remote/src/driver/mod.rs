@@ -64,7 +64,7 @@ use owed::Owed;
 use rows::RowsLane;
 pub use session::AcceptedIdentity;
 use session::{Received, Session};
-use subscription::{Applied, PullLane};
+use subscription::{Applied, PullLane, Written};
 use uploads::Uploads;
 
 /// Settled rows one turn reads to release, so a turn's store job stays bounded.
@@ -452,6 +452,13 @@ impl RemoteDriver {
     /// The effects the inputs so far asked for, in order.
     pub fn effects(&mut self) -> Vec<Effect> {
         std::mem::take(&mut self.session.effects)
+    }
+
+    /// As a page write a lost commit left unapplied is read again.
+    #[cfg(feature = "bench")]
+    pub fn discard(&mut self, page_id: &str) -> RemoteResult<()> {
+        self.rows
+            .discard(&mut self.session, &mut self.pulls, page_id)
     }
 
     /// The driver's next identity adoption fails transiently.
@@ -1796,44 +1803,76 @@ impl RemoteDriver {
         self.owed.turn(&mut self.session, reached)
     }
 
-    /// The tick a landed page write reports, and a file it left waiting is read.
-    fn complete_write(&mut self, mut applied: Applied) -> RemoteResult<RemoteTick> {
-        let subscription = applied.subscription.clone();
-        let read_at = applied.read_at;
+    /// docs/spec/sync/pages.yaml, Untaken
+    fn complete_write(&mut self, applied: Applied) -> RemoteResult<RemoteTick> {
         let generation = applied.generation;
-        let carried = std::mem::take(&mut applied.carried);
-        let committed = applied.result.as_ref().is_ok_and(|result| !result.stale);
-        let rewritten = applied
-            .result
-            .as_ref()
-            .is_ok_and(|result| !result.projection.committed.is_empty());
-        let downloads = applied.result.as_ref().is_ok_and(|result| result.downloads);
-        let stale = applied.result.as_ref().is_ok_and(|result| result.stale);
         if matches!(
-            &applied.result,
-            Err(storage::StorageError::CommitIndeterminate(_))
+            &applied.written,
+            Written::Other(Err(storage::StorageError::CommitIndeterminate(_)))
+                | Written::Held {
+                    result: Err(storage::StorageError::CommitIndeterminate(_)),
+                    ..
+                }
         ) {
             self.attempts_checked = false;
         }
-        if let Some(page_id) = RowsLane::page_id(&subscription) {
-            if let Err(error) = applied.result {
+        let (pages, written) = match applied.written {
+            Written::Other(Ok(written)) => {
+                let tick = self.written(written, 0)?.0;
+                self.rows_fence_release();
+                return Ok(tick);
+            }
+            Written::Other(Err(error)) => return PullLane::refused(error),
+            Written::Held { pages, result } => (pages, result?),
+        };
+        let mut tick = RemoteTick::default();
+        match written {
+            storage::HeldWritten::Landed(results) => {
+                for (page, result) in pages.into_iter().zip(results) {
+                    let rewritten = !result.projection.committed.is_empty();
+                    let (landed, stood) = self.written(result, page.pull_changes)?;
+                    tick.merge(landed);
+                    self.rows
+                        .landed(&page.page_id, page.read_at, generation, stood);
+                    if rewritten {
+                        self.rows.rewritten(&page.page_id);
+                    }
+                }
+                self.rows_fence_release();
+            }
+            storage::HeldWritten::Stale => {
+                for page in pages {
+                    self.rows.untaken(&page.page_id, generation);
+                }
+            }
+            storage::HeldWritten::Refused { at, error } => {
                 // docs/spec/queries/watches.yaml, StoreRefused
-                if applied.kept || !error.refuses() {
+                if pages.get(at).is_none_or(|page| page.kept) {
                     return Err(error.into());
                 }
                 let error = RemoteError::from(error);
-                let mut tick = RemoteTick::default();
                 tick.diagnostic(error.cause());
-                self.rows
-                    .refuse(&mut self.session, &mut self.pulls, page_id, &error)?;
-                return Ok(tick);
+                let pages = pages.iter().map(|page| &*page.page_id).collect::<Vec<_>>();
+                self.rows.refuse(
+                    &mut self.session,
+                    &mut self.pulls,
+                    (&pages, at, generation),
+                    &error,
+                )?;
             }
         }
-        let fed = applied
-            .result
-            .as_mut()
-            .map_or_else(|_| Vec::new(), |result| std::mem::take(&mut result.fed));
-        let mut tick = PullLane::complete_write(applied)?;
+        Ok(tick)
+    }
+
+    /// The tick a landed write reports, and whether a tail it filed waits.
+    fn written(
+        &mut self,
+        mut written: storage::RemotePageWriteResult,
+        pull_changes: usize,
+    ) -> RemoteResult<(RemoteTick, bool)> {
+        let downloads = written.downloads;
+        let fed = std::mem::take(&mut written.fed);
+        let mut tick = PullLane::written(written, pull_changes);
         let stood = fed.iter().any(|(_, fed)| {
             matches!(
                 fed,
@@ -1863,17 +1902,7 @@ impl RemoteDriver {
         if downloads {
             self.downloads.owe();
         }
-        if committed {
-            self.rows.landed(&subscription, read_at, generation);
-            self.rows.tailed(&subscription, stood);
-            if rewritten {
-                self.rows.rewritten(&subscription);
-            }
-            self.rows_fence_release();
-        } else if stale {
-            self.rows.stale(&subscription, generation, &carried);
-        }
-        Ok(tick)
+        Ok((tick, stood))
     }
 
     /// Whether the observer must see this tick: one that changed only `pending` too, since its
