@@ -41,6 +41,8 @@ struct Played {
     capacity: usize,
     fits: usize,
     failed: usize,
+    closes: usize,
+    closed: bool,
     culprits: BTreeSet<String>,
     calls: Vec<usize>,
     stubs: usize,
@@ -58,6 +60,11 @@ impl Played {
             .as_array()
             .unwrap_or(&empty);
         self.calls.push(records.len());
+        if self.closes > 0 {
+            self.closes -= 1;
+            self.closed = true;
+            return true;
+        }
         let ran = records.iter().take(self.capacity).collect::<Vec<_>>();
         if self.always
             || ran.len() > self.fits
@@ -113,6 +120,9 @@ impl Played {
                 }
             }
             deployment.reply(&rest)?;
+            if std::mem::take(&mut self.closed) {
+                deployment.reopen()?;
+            }
         }
     }
 }
@@ -153,6 +163,8 @@ fn calls(
         capacity: n,
         fits: usize::MAX,
         failed: 0,
+        closes: 0,
+        closed: false,
         culprits: match failing {
             Failing::Record => BTreeSet::from([format!("a{}", n / 2)]),
             Failing::Alternate => (0..carried).step_by(2).map(|at| format!("a{at}")).collect(),
@@ -215,9 +227,15 @@ fn calls(
     }
 }
 
-/// The failed and answered calls of a drain whose calls past `fits` fail and the rest answer room.
-fn drained(dir: &Path, records: usize, fits: usize) -> Result<(usize, usize), String> {
-    let (store, entropy) = store(dir, &format!("alone-drained-{records}-{fits}"))?;
+/// The failed and answered calls of a drain whose calls past `fits` fail, whose first `closes`
+/// calls close their socket, and whose other calls answer room.
+fn drained(
+    dir: &Path,
+    records: usize,
+    fits: usize,
+    closes: usize,
+) -> Result<(usize, usize), String> {
+    let (store, entropy) = store(dir, &format!("alone-drained-{records}-{fits}-{closes}"))?;
     prepare(&store, &schema()).map_err(|error| error.to_string())?;
     let mut deployment = entered(store, entropy, 1)?;
     deployment.drain()?;
@@ -225,6 +243,8 @@ fn drained(dir: &Path, records: usize, fits: usize) -> Result<(usize, usize), St
         capacity: value::Limits::ARRAY_ITEMS,
         fits,
         failed: 0,
+        closes,
+        closed: false,
         culprits: BTreeSet::new(),
         calls: Vec::new(),
         stubs: 0,
@@ -236,7 +256,7 @@ fn drained(dir: &Path, records: usize, fits: usize) -> Result<(usize, usize), St
         deployment.retry();
         played.drain(&mut deployment)?;
         if played.calls.len() == calls || played.calls.len() > records + 64 {
-            return Ok((played.failed, played.calls.len() - played.failed));
+            return Ok((played.failed, played.calls.len() - played.failed - closes));
         }
     }
 }
@@ -342,9 +362,10 @@ fn overlong(dir: &Path) -> Result<bool, String> {
     let log = |k: usize| usize::try_from(k.next_power_of_two().ilog2()).unwrap_or(usize::MAX);
     let fits = 400;
     let records = 10_000;
-    let (failed, answered) = drained(dir, records, fits)?;
-    let (failed_large, answered_large) = drained(dir, 10 * records, fits)?;
+    let (failed, answered) = drained(dir, records, fits, 0)?;
+    let (failed_large, answered_large) = drained(dir, 10 * records, fits, 0)?;
     let halvings = log(value::Limits::ARRAY_ITEMS.div_ceil(fits));
+    let calls = |records: usize| (2 * records).div_ceil(fits) + halvings;
     println!(
         "alone (calls past c = {fits} fail): failed / answered calls, {records} records {failed} / {answered}; {} records {failed_large} / {answered_large}",
         10 * records
@@ -357,6 +378,31 @@ fn overlong(dir: &Path) -> Result<bool, String> {
         i64::try_from(failed_large).unwrap_or(i64::MAX),
         &format!("<= ceil(log2(8192 / c)) = {halvings} at both sizes"),
         failed <= halvings && failed_large <= halvings,
+    ) & report(
+        &format!("alone: answered push calls of a drain whose calls past c = {fits} records fail"),
+        "answered calls",
+        records,
+        i64::try_from(answered).unwrap_or(i64::MAX),
+        i64::try_from(answered_large).unwrap_or(i64::MAX),
+        "<= ceil(2N / c) + ceil(log2(8192 / c))",
+        answered <= calls(records) && answered_large <= calls(10 * records),
     );
-    Ok(held)
+    let closes = log(value::Limits::ARRAY_ITEMS) + 1;
+    let (_, resumed) = drained(dir, records, usize::MAX, closes)?;
+    let (_, resumed_large) = drained(dir, 10 * records, usize::MAX, closes)?;
+    let batches = |records: usize| 2 * closes + records.div_ceil(value::Limits::ARRAY_ITEMS);
+    println!(
+        "alone ({closes} closes): answered calls, {records} records {resumed}; {} records {resumed_large}",
+        10 * records
+    );
+    Ok(held
+        & report(
+            &format!("alone: answered push calls of a drain whose first {closes} calls close"),
+            "answered calls",
+            records,
+            i64::try_from(resumed).unwrap_or(i64::MAX),
+            i64::try_from(resumed_large).unwrap_or(i64::MAX),
+            "<= 2 (log2 8192 + 1) + ceil(N / 8192)",
+            resumed <= batches(records) && resumed_large <= batches(10 * records),
+        ))
 }

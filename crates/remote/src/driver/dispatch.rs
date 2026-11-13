@@ -132,11 +132,13 @@ enum Failed {
     #[default]
     None,
     /// The records through `through` go in calls of at most `carries`, halved by a failure, and
-    /// doubled by an answer once a stub's refusal named the record that failed (`doubles`).
+    /// doubled by an answer after a close or a stub's refusal (`doubles`); `answered` is the
+    /// largest call answered since the last failure.
     Halved {
         through: u64,
         carries: usize,
         doubles: bool,
+        answered: usize,
     },
     /// The record at `counter`, whose call alone failed with `reason`, goes as its stub, and the
     /// records past it through `through` then in calls of at most `carries`.
@@ -202,12 +204,12 @@ impl Failed {
                     carries,
                 };
             }
-            _ => self.halve(sent),
+            _ => self.halve(sent, false),
         }
     }
 
     /// docs/spec/sync/push.yaml, Closed
-    fn halve(&mut self, sent: &VecDeque<Arc<PushEnvelope>>) {
+    fn halve(&mut self, sent: &VecDeque<Arc<PushEnvelope>>, doubles: bool) {
         let Some(back) = sent.back() else {
             return;
         };
@@ -220,31 +222,37 @@ impl Failed {
         *self = Self::Halved {
             through,
             carries: sent.len().div_ceil(2),
-            doubles: false,
+            doubles,
+            answered: 0,
         };
     }
 
     /// docs/spec/sync/push.yaml, Untyped
-    fn answered(&mut self) {
+    fn answered(&mut self, ran: usize) {
         if let Self::Halved {
             carries,
-            doubles: true,
+            doubles,
+            answered,
             ..
         } = self
         {
-            *carries = carries.saturating_mul(2).min(Limits::ARRAY_ITEMS);
+            *answered = (*answered).max(ran);
+            if *doubles {
+                *carries = carries.saturating_mul(2).min(Limits::ARRAY_ITEMS);
+            }
         }
     }
 
-    /// The size a failure proved, once its last record is answered with no refusal since.
-    fn settled(&mut self, counter: u64) -> Option<usize> {
+    /// The largest call answered since an untyped failure, once its last record is answered.
+    fn settled(&mut self, counter: u64, ran: usize) -> Option<usize> {
         match self {
             Self::Halved {
                 through,
-                carries,
                 doubles,
+                answered,
+                ..
             } if counter >= *through => {
-                let proved = (!*doubles).then_some(*carries);
+                let proved = (!*doubles).then_some((*answered).max(ran));
                 *self = Self::None;
                 proved
             }
@@ -262,10 +270,31 @@ impl Failed {
                     through: *through,
                     carries: *carries,
                     doubles: true,
+                    answered: 0,
                 };
                 None
             }
             Self::None | Self::Halved { .. } | Self::Refuse { .. } => None,
+        }
+    }
+}
+
+/// docs/spec/sync/push.yaml, Untyped
+#[derive(Default)]
+struct Failure {
+    state: Failed,
+    fits: Option<usize>,
+}
+
+impl Failure {
+    fn carries(&self) -> usize {
+        let carries = self.state.carries();
+        self.fits.map_or(carries, |fits| carries.min(fits))
+    }
+
+    fn settled(&mut self, counter: u64, ran: usize) {
+        if let Some(proved) = self.state.settled(counter, ran) {
+            self.fits = Some(self.fits.map_or(proved, |fits| fits.min(proved)));
         }
     }
 }
@@ -319,9 +348,7 @@ pub(crate) struct PushLane {
     /// reconnect clock.
     retry: Retry,
     /// What that failure leaves the next call to carry.
-    failure: Failed,
-    /// docs/spec/sync/push.yaml, Untyped
-    fits: Option<usize>,
+    failure: Failure,
     /// docs/spec/sync/push.yaml, Carried
     window: Option<usize>,
     /// What a settle that failed had settled, durably, for the host to see before the driver
@@ -419,7 +446,7 @@ impl PushLane {
         };
         session.base.forget(call.request);
         session.ops.answered(call.request);
-        self.failure.halve(&call.sent);
+        self.failure.state.halve(&call.sent, true);
     }
 
     /// The records the call on the wire carries.
@@ -454,7 +481,8 @@ impl PushLane {
         let mut reclaimed = None;
         let mut stopped = false;
         let mut first = true;
-        let halved = matches!(self.failure, Failed::Halved { .. });
+        let halved = matches!(self.failure.state, Failed::Halved { .. });
+        let mut ran = 0;
         while let Some(answer) = call.answers.as_mut().and_then(VecDeque::pop_front) {
             let Some(sent) = call.sent.front() else {
                 break;
@@ -517,15 +545,14 @@ impl PushLane {
             }
             reclaimed = reclaimed.max(Self::through(&answer));
             first = false;
-            if let Some(proved) = self.failure.settled(wire) {
-                self.fits = Some(self.fits.map_or(proved, |fits| fits.min(proved)));
-            }
+            ran += 1;
+            self.failure.settled(wire, ran);
             self.crossed.take_if(|crossed| wire >= crossed.counter);
             self.answers.settled(fences, wire);
             call.sent.pop_front();
         }
         if halved && !first {
-            self.failure.answered();
+            self.failure.state.answered(ran);
         }
         // A call that answered fewer records than it carried ran those its transaction held: a
         // split at a record boundary.
@@ -580,7 +607,7 @@ impl PushLane {
         let Some(call) = self.call.as_mut() else {
             return Ok(false);
         };
-        if self.failure.spent(&call.sent) {
+        if self.failure.state.spent(&call.sent) {
             return Err(function_result_error(WIRE_ENDPOINT_PUSH, &failed));
         }
         let message = match failed {
@@ -595,7 +622,7 @@ impl PushLane {
         };
         let reason = crate::tick::bounded_cause(&message);
         tick.push_error(format!("{WIRE_ENDPOINT_PUSH} failed: {reason}"));
-        self.failure.failed(&call.sent, reason);
+        self.failure.state.failed(&call.sent, reason);
         self.call = None;
         self.retry = Retry::Waiting;
         Ok(false)
@@ -662,8 +689,7 @@ impl PushLane {
             Ok(true)
         })?;
         if rotated {
-            self.failure = Failed::None;
-            self.fits = None;
+            self.failure = Failure::default();
             self.crossed = None;
             self.window = None;
             self.reclaimed = None;
@@ -680,8 +706,7 @@ impl PushLane {
         if self.replica.as_ref() == Some(&replica) {
             return Ok(());
         }
-        self.failure = Failed::None;
-        self.fits = None;
+        self.failure = Failure::default();
         self.crossed = None;
         self.window = None;
         let (reclaimed, answered, fences) = session.store.read(|store| {
@@ -749,7 +774,7 @@ impl PushLane {
             .mutations
             > 0;
         if !self.remainder && !queued {
-            self.fits = None;
+            self.failure = Failure::default();
             return Ok(tick);
         }
         session.need()?;
@@ -762,10 +787,9 @@ impl PushLane {
         let partition = self.partition(session)?;
         let writer = Writer::replica(replica.as_str());
         let current = session.config.runtime.clone();
-        let failed = self.failure.clone();
-        let carries = failed.carries();
+        let failed = self.failure.state.clone();
+        let carries = self.failure.carries();
         let carries = self.window.map_or(carries, |window| carries.min(window));
-        let carries = self.fits.map_or(carries, |fits| carries.min(fits));
         let frame = Batch {
             deployment: session.config.deployment_url.origin(),
             epoch: &epoch,
@@ -791,8 +815,7 @@ impl PushLane {
             Next::Hold => return Ok(tick),
             Next::Drained => {
                 self.remainder = false;
-                self.failure = Failed::None;
-                self.fits = None;
+                self.failure = Failure::default();
                 self.crossed = None;
                 return Ok(tick);
             }

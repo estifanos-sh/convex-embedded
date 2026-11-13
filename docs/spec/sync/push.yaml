@@ -102,11 +102,13 @@ Untyped:
     answered one keeps it, until the last of them is answered: a size is never doubled to one at
     which a call failed since, as what Convex ends a call at (its user time, its memory) is fixed
     and no transaction metric counts the time. A stub's refusal names the record the failed calls
-    held, so after it an answered call doubles the size, at most a full call, until one fails
-    again. Once the last of them is answered with no refusal since the last failure, the size
-    bounds every call until the queue drains or the store takes a fresh replica, and holds across
-    a reconnect, which changes neither the records nor Convex's limits; after a refusal, and once
-    the queue drains, calls carry batches again. A record that fails alone goes as its stub
+    held, and a close (Closed) says nothing of a size, so after either an answered call doubles
+    the size, at most a full call, until one fails again. Once the last of them is answered with
+    no close or refusal since the last failure, the largest call answered since bounds every call
+    until the queue drains or the store takes a fresh replica, and holds across a reconnect, which
+    changes neither the records nor Convex's limits: one untyped failure, whatever ended its call,
+    halves every later call of the queue, and a call at that bound failing so halves it again for
+    the rest of the drain. After a refusal, and once the queue drains, calls carry batches again. A record that fails alone goes as its stub
     naming the failure, which the deployment refuses `EMBEDDED_REJECTED` unrun, the device keeping
     a `rejected` revision. A failure answering the stub, typed or not (Convex answers a mutation
     untyped only for a deterministic error, closing the socket on any other), or a call of no
@@ -120,7 +122,8 @@ Untyped:
     replication after at most ⌈log2 k⌉ + 2, each on the reconnect clock; none failing again
     costs 2, the records past where the failed transaction cut (Carried) going in batches, never
     one a call; and a deployment failing every call past c records fails at most ⌈log2(k/c)⌉
-    calls of a drain however long, each later call at most the size that answered, more than c/2.
+    calls of a drain per refusal however long, each later call at most the largest that answered,
+    so N records are answered in at most ⌈2N/c⌉ + ⌈log2(k/c)⌉ calls.
   from: [Stub, Carried, sync/replication.Terminal, principles.NoLoss, principles.Typed]
   checked: [untyped, thrown]
   source:
@@ -136,8 +139,10 @@ Closed:
     again as it was: Convex fails a mutation past its retries, a conflict on every one among them,
     by closing the socket, and its client sends each mutation it holds again on the next, so a
     batch would run again whole, longer than before, against what failed it. Its records go as
-    an untyped failure's do, in calls a failure halves, in order, until the last of them is
-    answered (Untyped), from its receipt if the call ran (Lost). A call of one record goes again as it was,
+    an untyped failure's do, in calls a failure halves and an answer doubles, in order, until the
+    last of them is answered (Untyped), from its receipt if the call ran (Lost), and a close
+    bounds no later call: Convex closes for a conflict or its load, and a network drop sends
+    nothing, so a close says nothing of a size. A call of one record goes again as it was,
     as Convex's client sends its own, and a close refuses no record.
   from: [Batch, Serial, Lost, Untyped, principles.Convex, principles.OnePath, principles.NoLoss]
   source:
