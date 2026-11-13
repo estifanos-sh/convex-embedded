@@ -21,3 +21,10 @@ Grown:
     ran, a third of operations doing one step reading .33. A counter past 3x beneath that floor is
     reported as `floored`, never silent, with both its sizes.
   from: [principles.Cost]
+
+Compared:
+  rule: >-
+    A pass over a value makes no call to its host once an item, for on Convex each such call is an
+    operation of its own. Two values are compared in place, an array item by item and an object by
+    its present fields, which is how their encodings compare.
+  from: [principles.Cost]
