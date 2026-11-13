@@ -1,12 +1,13 @@
 import { getFunctionName } from "convex/server";
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
-import type { GenericId, Value } from "convex/values";
+import type { GenericId, Value as ConvexValue } from "convex/values";
 
 import { EntropyStream, withEntropy } from "../lib/entropy";
 import { hostedError, inadmissible } from "../lib/error";
 import { Limit } from "../lib/limit";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
+import { Value } from "../client/value";
 import { Allocations } from "./allocation";
 import { Meter, type Opened, type Read } from "../component/meter";
 import { Bases } from "./bases";
@@ -24,7 +25,7 @@ import { Stored } from "./stored";
 import { Transport } from "./transport";
 import type { Collected, Deferred, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
-import type { Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Owned, Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Framed, Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Guarded, System } from "../../../../docs/spec/runtime/limits/transactions.yaml";
@@ -92,9 +93,9 @@ export class Run {
             installation,
             Bases.named(replay.pushed.fields),
             replay.written,
-            async (table: string, field: string, value: Value) =>
+            async (table: string, field: string, value: ConvexValue) =>
               await this.capture.lineages.hosted(table, field, value),
-            (table: string, field: string, value: Value) =>
+            (table: string, field: string, value: ConvexValue) =>
               this.capture.lineages.placed(table, field, value),
             (pairs) => this.capture.lineages.hand(pairs, []),
             async (table: string, rowId: string) => await this.capture.base(table, rowId),
@@ -159,9 +160,9 @@ export class Run {
     };
   }
 
-  /** Runs `handler` on `authored` with the run's `ctx`, a replay's on its device's clock and draws. */
+  /** Runs `handler` on `authored` with the run's `ctx`, a replay's on its device's clock and draws ({@link Owned}). */
   async handle(handler: MutationHandler, authored: Record<string, unknown>): Promise<unknown> {
-    const args = await this.capture.lineages.bind(authored);
+    const args = await this.capture.lineages.bind(Value.clone(authored));
     const run = () => handler(this.#context(), args);
     if (this.#time === undefined || this.#stream === undefined) return await run();
     return await withEntropy(this.#time, this.#stream, run);

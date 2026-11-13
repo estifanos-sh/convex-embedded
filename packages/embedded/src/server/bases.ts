@@ -37,7 +37,7 @@ import type {
   Unplaced,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
-import type { Calls } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Calls, Owned } from "../../../../docs/spec/mutations/replay.yaml";
 
 type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery" | "runMutation">;
 
@@ -84,6 +84,7 @@ export class Bases {
   readonly #fresh = new Map<string, Handed>();
   readonly #viewed = new Map<string, Viewed>();
   readonly #rendered = new Map<string, Cut[]>();
+  readonly #digests = new Map<string, { value: Value | undefined; digest: string }>();
   #asked: Promise<void> | undefined;
   #snapped: Promise<ReadonlyMap<string, GenericDocument | null>> | undefined;
   #entered = false;
@@ -184,11 +185,21 @@ export class Bases {
       if (row === null) continue;
       const { value } = await this.based(table, rowId, field, row);
       const held = Bases.#value(row, field);
-      if (hashValue(Domain.PLAIN, value ?? null) !== hashValue(Domain.PLAIN, held ?? null))
+      const ref = Lineage.ref(table, rowId, field);
+      if (hashValue(Domain.PLAIN, value ?? null) !== this.digest(ref, held))
         out.push({ table, rowId, field, value });
     }
     this.#seated = true;
     return out;
+  }
+
+  /** `value`'s digest, hashed once while `ref`'s row holds that same value ({@link Owned}). */
+  digest(ref: string, value: Value | undefined): string {
+    const held = this.#digests.get(ref);
+    if (held !== undefined && held.value === value) return held.digest;
+    const digest = hashValue(Domain.PLAIN, value ?? null);
+    this.#digests.set(ref, { value, digest });
+    return digest;
   }
 
   #take(ref: string, delta: Tailed): Tailed {
@@ -410,7 +421,7 @@ export class Bases {
           kind: this.installation.kinds.get(table)?.get(field),
           after,
           holds: {
-            digest: hashValue(Domain.PLAIN, value ?? null),
+            digest: this.digest(ref, value),
             ...(entered
               ? {
                   carried: {

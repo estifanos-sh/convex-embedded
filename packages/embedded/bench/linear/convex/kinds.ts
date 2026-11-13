@@ -4,6 +4,7 @@ import { type GenericId, type Value, v } from "convex/values";
 import { Apps } from "../../walker/apps";
 import { replicated, revisions } from "./_embedded/kinds";
 import type { Rollback } from "../../../../../docs/spec/mutations/nested.yaml";
+import type { Owned } from "../../../../../docs/spec/mutations/replay.yaml";
 
 /**
  * The `kinds` product check (`bench/checks.ts`): `crates/bench/src/merge/apps.rs`'s edit mix, each
@@ -17,6 +18,13 @@ import type { Rollback } from "../../../../../docs/spec/mutations/nested.yaml";
 const NESTED = { list: "list", tree: "tree", cell: "cell" } as const;
 
 const history = revisions("kinds");
+
+/** {@link Owned}: changes a value the handler read or wrote in place, which stores and answers nothing. */
+const scribble = (held: unknown): void => {
+  if (Array.isArray(held)) held.push(null);
+  else if (typeof held === "object" && held !== null && !(held instanceof ArrayBuffer))
+    Reflect.set(held, "scribbled", null);
+};
 
 /** The run's one row of every kind, empty. */
 export const seed = replicated.mutation({
@@ -44,6 +52,7 @@ export const write = replicated.internalMutation({
   args: { id: v.id("kinds"), field: v.string(), value: v.any() },
   handler: async (ctx, { id, field, value }) => {
     await ctx.db.patch(id, { [field]: value } as never);
+    scribble(value);
   },
 });
 
@@ -336,6 +345,7 @@ export const edit = replicated.mutation({
         field: "nested",
         value: { ...row.nested, ids },
       });
+      scribble(row.nested);
       return await ctx.db.get(row._id);
     }
     if (kind in NESTED) {
@@ -347,6 +357,7 @@ export const edit = replicated.mutation({
         field: "nested",
         value: { ...row.nested, [key]: next },
       });
+      scribble(row.nested);
       return await ctx.db.get(row._id);
     }
     const field = kind === "doc" ? "page" : kind;
@@ -354,6 +365,7 @@ export const edit = replicated.mutation({
       throw new Error(`unknown kind ${kind}`);
     const held = row[field as "text"] as Value;
     await ctx.runMutation(written, { id: row._id, field, value: Apps.mutate(kind, held, numbers) });
+    scribble(held);
     return await ctx.db.get(row._id);
   },
 });

@@ -46,7 +46,8 @@ import {
   replayedValidator,
   type Replay,
 } from "./batch";
-import type { Capture } from "./capture";
+import type { Bases } from "./bases";
+import type { Capture, Render } from "./capture";
 import type { Installation } from "./installation";
 import { Inserts } from "./inserts";
 import type { MutationCtx } from "./replicated";
@@ -82,6 +83,7 @@ interface Merged {
   readonly value: Value | undefined;
   readonly digest: string;
   readonly unmoved: boolean;
+  readonly held: Value | undefined;
 }
 
 type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
@@ -355,7 +357,7 @@ export class Mutation {
               started.has(verdict.ref),
               verdict.verdict === "head" ? await author.hosting(verdict) : undefined,
               cuts,
-              rendering ? await this.#held(capture, verdict, cuts, merged) : undefined,
+              rendering ? await this.#held(capture, run.source, verdict, cuts, merged) : undefined,
             );
           }),
         ),
@@ -472,6 +474,7 @@ export class Mutation {
   /** {@link Rendered}, {@link Calls} */
   async #held(
     capture: Capture,
+    source: Bases | undefined,
     verdict: Verdict,
     cuts: readonly Cut[] | undefined,
     merged: Map<string, Merged>,
@@ -485,8 +488,9 @@ export class Mutation {
     if (cuts === undefined) return value === undefined ? {} : { value };
     const rendered = await this.#rendered(capture, row, verdict.table, verdict.field, cuts);
     const digest = hashValue(Domain.PLAIN, rendered ?? null);
-    const unmoved = digest === hashValue(Domain.PLAIN, value ?? null);
-    merged.set(verdict.ref, { value: rendered, digest, unmoved });
+    const unmoved =
+      digest === (source?.digest(verdict.ref, value) ?? hashValue(Domain.PLAIN, value ?? null));
+    merged.set(verdict.ref, { value: rendered, digest, unmoved, held: value });
     return { digest, unmoved };
   }
 
@@ -549,7 +553,7 @@ export class Mutation {
   ): Promise<{ log: string; digest: string; raises: boolean }[]> {
     const held = new Map(rendered.map((entry) => [entry.field, entry]));
     const writes: { log: string; digest: string; raises: boolean }[] = [];
-    const renders: { table: string; rowId: string; field: string; value: unknown }[] = [];
+    const renders: Render[] = [];
     for (const verdict of verdicts) {
       if (verdict.verdict === "refused" || verdict.inserted) continue;
       const { table, rowId, field, ref } = verdict;
@@ -561,13 +565,12 @@ export class Mutation {
         kept === undefined
           ? await this.#rendered(capture, row, table, field, entry?.cuts ?? [])
           : kept.value;
-      renders.push({ table, rowId, field, value });
       const digest = kept?.digest ?? hashValue(Domain.PLAIN, value ?? null);
       digests.set(ref, digest);
+      const before = kept === undefined ? fieldValue(row, field) : kept.held;
       const moved =
-        kept === undefined
-          ? digest !== hashValue(Domain.PLAIN, fieldValue(row, field) ?? null)
-          : !kept.unmoved;
+        kept === undefined ? digest !== hashValue(Domain.PLAIN, before ?? null) : !kept.unmoved;
+      renders.push({ table, rowId, field, value, compared: { held: before, unmoved: !moved } });
       if (entry !== undefined && entry.digest !== digest)
         writes.push({ log: entry.log, digest, raises: !moved && entry.passed });
     }

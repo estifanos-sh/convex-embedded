@@ -110,6 +110,15 @@ Run:
     conflict past retries) leaves a call untyped.
   from: [Alone, principles.Typed, principles.NoLoss]
 
+Owned:
+  rule: >-
+    A run's handler owns what it reads and writes, as Convex's `ctx.db` hands it: its arguments, each
+    row a read answers and each value a write names are copies, the write's taken as it is made, so
+    changing any of them in place afterwards stores and answers nothing; every value the run holds is
+    its own, never changed in place, so a value read again is the same value and keeps its digest.
+  from: [principles.Convex, Run]
+  checked: [kinds]
+
 Budget:
   rule: >-
     A later record the call's budget cannot hold, or that crosses a Convex limit, ends the call, which

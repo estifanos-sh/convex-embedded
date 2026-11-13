@@ -42,6 +42,7 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
+import type { Owned } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 
@@ -190,8 +191,9 @@ export class Capture implements HostedWriter {
     return number === undefined ? LIMITS.shortestId : TableNumber.length(number);
   }
 
-  async insert<T extends string>(table: T, value: GenericDocument): Promise<GenericId<T>> {
+  async insert<T extends string>(table: T, handed: GenericDocument): Promise<GenericId<T>> {
     assertReplicatedTable(this.installation.tableNames, table);
+    const value = owned(handed);
     bounded(value, this.idLength(table, value));
     const id = await this.turn.after(async () => await this.writer().insert(table, value));
     this.ledger.insert(table, id);
@@ -313,24 +315,30 @@ export class Capture implements HostedWriter {
    * {@link Rendered}: stores each of `writes` as its push rendered it, one patch a row of the fields
    * whose value differs from what the row holds ({@link Seated}).
    */
-  async render(
-    writes: readonly { table: string; rowId: string; field: string; value: unknown }[],
-  ): Promise<void> {
+  async render(writes: readonly Render[]): Promise<void> {
     const rows: Rows = new Map();
-    for (const { table, rowId, field, value } of writes) {
+    const compared = new Map<string, Compared>();
+    for (const { table, rowId, field, value, compared: known } of writes) {
       const id = this.real.normalizeId(table, rowId);
       if (id === null) continue;
-      this.#stored.add(`${memberKey(table, id)}\u0000${field}`);
+      const at = `${memberKey(table, id)}\u0000${field}`;
+      this.#stored.add(at);
       fieldsOf(rows, table, id).set(field, value);
+      if (known === undefined) compared.delete(at);
+      else compared.set(at, known);
     }
-    await this.#put(rows, false);
+    await this.#put(rows, false, compared);
   }
 
   /**
    * One patch of each row of `rows`, of the top fields whose value differs from what the row
    * holds, none where nothing differs; first keeping, when `holding`, what each field held.
    */
-  async #put(rows: Rows, holding: boolean): Promise<number> {
+  async #put(
+    rows: Rows,
+    holding: boolean,
+    compared: ReadonlyMap<string, Compared> = new Map(),
+  ): Promise<number> {
     let put = 0;
     for (const { table, id: rowId, fields } of rows.values()) {
       const id = this.real.normalizeId(table, rowId);
@@ -344,7 +352,12 @@ export class Capture implements HostedWriter {
       for (const [field, value] of fields) {
         const before = fieldValue(current, field);
         if (holding && !held.has(field)) held.set(field, before);
-        if (hashValue(Domain.PLAIN, before ?? null) === hashValue(Domain.PLAIN, value ?? null))
+        const known = compared.get(`${key}\u0000${field}`);
+        if (
+          known !== undefined && known.held === before
+            ? known.unmoved
+            : hashValue(Domain.PLAIN, before ?? null) === hashValue(Domain.PLAIN, value ?? null)
+        )
           continue;
         assignField(stored, field, value === undefined ? DELETE_FIELD : value);
         tops.add(root(field));
@@ -521,18 +534,18 @@ export class Capture implements HostedWriter {
     return await this.#held(table, await this.known(table, id));
   }
 
-  /** The row as the deployment holds it, read once per transaction until this capture writes it. */
+  /** {@link Owned}: the row as the deployment holds it, read once per transaction until this capture writes it. */
   async row(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
     const key = memberKey(table, id);
     const cached = this.#rows.get(key);
-    if (cached !== undefined) return cached === null ? null : Value.clone(cached);
+    if (cached !== undefined) return cached;
     const { row: current, stale } =
       this.source?.names(table, id) === true
         ? await this.source.read(table, id)
         : { row: await this.real.get(table, id), stale: false };
     (stale ? this.#snapshot : this.#transaction).add(key);
     this.#rows.set(key, current);
-    return current === null ? null : Value.clone(current);
+    return current;
   }
 
   async #held(table: string, row: GenericDocument | null): Promise<GenericDocument | null> {
@@ -556,7 +569,7 @@ export class Capture implements HostedWriter {
   ): Promise<GenericDocument[]> {
     const declared = this.installation.mergeFields.get(table);
     if (declared === undefined && this.writes === undefined && this.reads === undefined)
-      return values;
+      return queried ? values : values.map((value) => Value.clone(value));
     const out: GenericDocument[] = [];
     for (const value of values) {
       const rowId = typeof value._id === "string" ? value._id : "";
@@ -574,11 +587,11 @@ export class Capture implements HostedWriter {
       if (this.writes !== undefined) {
         if (queried) this.#transaction.add(key);
         if (queried && (!this.#rows.has(key) || this.#snapshot.has(key))) {
-          this.#rows.set(key, Value.clone(value));
+          this.#rows.set(key, value);
           this.#snapshot.delete(key);
         }
         this.#read.add(key);
-        out.push(row);
+        out.push(Value.clone(row));
         continue;
       }
       if (!this.captured.has(key) && !this.nested.has(key)) this.#members.push(key);
@@ -750,9 +763,9 @@ export class Capture implements HostedWriter {
     if (typeof idOrValue === "string") {
       if (maybeValue === undefined)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A table write needs the document value.");
-      return [tableOrId, idOrValue, maybeValue];
+      return [tableOrId, idOrValue, owned(maybeValue)];
     }
-    return [...this.located(tableOrId), idOrValue];
+    return [...this.located(tableOrId), owned(idOrValue)];
   }
 
   /**
@@ -842,6 +855,14 @@ export function bounded(row: Record<string, unknown>, id: number): void {
   if (oversized !== undefined) throw inadmissible("limitExceeded", oversized);
 }
 
+/** {@link Owned}: a write's value as the run keeps it, a patch's removed fields kept as `undefined`. */
+function owned<V extends PatchValue<GenericDocument>>(value: V): V {
+  const copy: V = { ...value };
+  for (const [field, held] of Object.entries(value))
+    if (held !== undefined) assignField(copy, field, Value.clone(held));
+  return copy;
+}
+
 function assignField(value: Record<string, unknown>, field: string, written: unknown): void {
   if (written === DELETE_FIELD) delete value[field];
   else
@@ -851,6 +872,20 @@ function assignField(value: Record<string, unknown>, field: string, written: unk
       enumerable: true,
       configurable: true,
     });
+}
+
+/** Whether a render's value equals `held`, which a put finding the field holding `held` trusts. */
+export interface Compared {
+  readonly held: unknown;
+  readonly unmoved: boolean;
+}
+
+export interface Render {
+  readonly table: string;
+  readonly rowId: string;
+  readonly field: string;
+  readonly value: unknown;
+  readonly compared?: Compared;
 }
 
 /** Values to write, by row and field, in the order first named. */
