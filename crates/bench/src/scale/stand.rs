@@ -2,7 +2,8 @@
 //! page's stand and its sealed cursor, against a deployment whose pages spend their read on
 //! filtered rows (docs/spec/sync/pages.yaml, Stand; docs/spec/queries/pagination.yaml, Short,
 //! Reloaded, Complete, Taken, Refused): no row listed twice, missed or out of order, and no early
-//! `done`.
+//! `done`; and the pages read back after the store reopens offline, each from the copy it retained
+//! (docs/spec/queries/watches.yaml, Online).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
@@ -294,7 +295,7 @@ impl Deployment {
             }
         }
         format!(
-            r#"{{"members":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":{},"splitCursor":{}}},"resultRows":[{}],{}"resultHash":"{}:{}:{}"}}"#,
+            r#"{{"members":[{}],"changes":[{}],"files":[],"result":{{"page":[{}],"isDone":{},"continueCursor":"{}","pageStatus":{},"splitCursor":{}}},"resultRows":[{}],{}"resultHash":"{}:{}:{}:{}"}}"#,
             members.join(","),
             changes.join(","),
             skeleton.join(","),
@@ -311,6 +312,11 @@ impl Deployment {
             ended.read.first().copied().unwrap_or(self.count),
             ended.cursor,
             self.moved.len(),
+            order
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join("."),
         )
     }
 
@@ -1146,6 +1152,246 @@ fn taken(pack: &str, dir: &Path, count: u32) -> Result<(u64, u64, u64), String> 
         }
     }
     Ok(checked(&listed(&driven, pages)?, &held))
+}
+
+struct Reread {
+    pages: u64,
+    rows: u64,
+    changed: u64,
+    loading: u64,
+    traced: u64,
+    operations: u64,
+    listed: Listed,
+}
+
+/// The page `watch` last published, or `None` while its last publication is not a value.
+fn published(driven: &Driven, watch: u32) -> Option<Vec<Value>> {
+    let publication = driven
+        .published
+        .iter()
+        .flatten()
+        .rev()
+        .find(|publication| publication.subscribers.contains(&watch))?;
+    match &publication.answer {
+        Some(CoreAnswer::Returned { value }) => Value::decode(value)
+            .ok()?
+            .get("page")
+            .and_then(Value::as_array)
+            .map(<[Value]>::to_vec),
+        _ => None,
+    }
+}
+
+fn insert(driven: &mut Driven, deployment: &mut Deployment, at: u32) -> Result<(), String> {
+    deployment.inserts.push_back(at);
+    driven.call(
+        CallKind::Mutation,
+        "watch:seed",
+        &object(vec![
+            ("run", Value::String(RUN.to_owned())),
+            ("count", Value::Float64(1.0)),
+            ("bytes", Value::Float64(0.0)),
+            ("from", Value::Float64(f64::from(at))),
+        ]),
+    )?;
+    deployment.answer(driven)?;
+    if !deployment.inserts.is_empty() || deployment.mints.is_empty() {
+        return Err("the device's insert never settled".to_owned());
+    }
+    Ok(())
+}
+
+fn halve(
+    driven: &mut Driven,
+    deployment: &mut Deployment,
+    asks: &mut Vec<(u32, Vec<(&str, Value)>)>,
+    pages: u32,
+) -> Result<(), String> {
+    let at = (1..=pages)
+        .find(|page| {
+            answered(driven, *page)
+                .and_then(|answer| answer.get("splitCursor").cloned())
+                .is_some_and(|half| matches!(half, Value::String(_)))
+        })
+        .ok_or("the deployment split no page")?;
+    let split = answered(driven, at).ok_or("the split page answered nothing")?;
+    let half = split
+        .get("splitCursor")
+        .cloned()
+        .ok_or("the split page has no half")?;
+    let end = continued(&split)?.ok_or("the split page is done")?;
+    let place = usize::try_from(at - 1).unwrap_or(usize::MAX);
+    let start = asks
+        .get(place)
+        .and_then(|(_, options)| options.first())
+        .map(|(_, cursor)| cursor.clone())
+        .ok_or("the split page was never asked")?;
+    let halves = [
+        (
+            pages + 1,
+            vec![("cursor", start), ("endCursor", half.clone())],
+        ),
+        (pages + 2, vec![("cursor", half), ("endCursor", end)]),
+    ];
+    for (watch, options) in &halves {
+        asked(driven, deployment, *watch, options.clone())?;
+    }
+    driven.drive(vec![CoreInput::Unwatch { watch: at }])?;
+    deployment.answer(driven)?;
+    asks.splice(place..=place, halves);
+    Ok(())
+}
+
+/// docs/spec/queries/watches.yaml, Online: a list held over several pages, one of them split, a
+/// row this device inserted and the deployment answered, and a row the deployment deleted, read
+/// again after the store reopens offline, each page answered by the copy it retained.
+fn reread(pack: &str, dir: &Path, count: u32) -> Result<Reread, String> {
+    let (mut driven, mut deployment, root) = identified(pack, dir, count, true)?;
+    deployment.split = deployment.halving();
+    let ends = deployment.ends();
+    let mut open =
+        (0..count).filter(|at| !hidden(*at) && !ends.contains(at) && Some(*at) != deployment.split);
+    let (Some(own), Some(gone)) = (open.next(), open.nth(3)) else {
+        return Err("too few rows to insert one and delete another".to_owned());
+    };
+    insert(&mut driven, &mut deployment, own)?;
+    let pages = through(&mut driven, &mut deployment, count)?;
+    let mut asks: Vec<(u32, Vec<(&str, Value)>)> = Vec::new();
+    let mut cursor = Value::Null;
+    for page in 1..=pages {
+        asks.push((page, vec![("cursor", cursor.clone())]));
+        let answer = answered(&driven, page).ok_or("a page answered nothing")?;
+        if let Some(next) = continued(&answer)? {
+            cursor = next;
+        }
+    }
+    halve(&mut driven, &mut deployment, &mut asks, pages)?;
+    let updates = deployment.delete(&[gone])?;
+    deployment.transition(&mut driven, &updates)?;
+    let mut held = Vec::new();
+    for (watch, _) in &asks {
+        held.push(published(&driven, *watch).ok_or("a held page answers nothing")?);
+    }
+    let step = driven.step;
+    driven
+        .core
+        .close(super::device::now(step + 1))
+        .map_err(|error| error.to_string())?;
+    drop(driven);
+    let db = dir.join("device.db").to_string_lossy().into_owned();
+    let mut driven = Driven::after(&db, true, 8, step + 2)?;
+    started(&mut driven, &root, false)?;
+    deployment.answer(&mut driven)?;
+    driven.published = Some(Vec::new());
+    driven.heard = Some(Vec::new());
+    let before = driven.core.store_operations();
+    let inputs = asks
+        .iter()
+        .map(|(watch, options)| CoreInput::Watch {
+            watch: *watch,
+            provider: 0,
+            request: request(
+                CallKind::Query,
+                deployment.items.query(),
+                &paginated(options.clone()),
+            ),
+            hosted: true,
+        })
+        .collect();
+    driven.drive(inputs)?;
+    let operations = driven.core.store_operations() - before;
+    let (mut changed, mut loading, mut listed) = (0, 0, Vec::new());
+    for ((watch, _), held) in asks.iter().zip(&held) {
+        let Some(page) = published(&driven, *watch) else {
+            loading += 1;
+            continue;
+        };
+        changed += held
+            .iter()
+            .zip(&page)
+            .filter(|(held, page)| held != page)
+            .count()
+            + held.len().abs_diff(page.len());
+        listed.extend(page.iter().filter_map(|row| match row.get("n") {
+            Some(Value::Float64(n)) => Some(*n),
+            _ => None,
+        }));
+    }
+    let traced = driven
+        .heard
+        .iter()
+        .flatten()
+        .filter(|effect| matches!(effect, CoreEffect::Trace { .. }))
+        .count();
+    let mut expected = shown(count);
+    expected.retain(|n| n.to_bits() != f64::from(gone).to_bits());
+    let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
+    Ok(Reread {
+        pages: count(asks.len()),
+        rows: count(held.iter().map(Vec::len).sum()),
+        changed: count(changed),
+        loading,
+        traced: count(traced),
+        operations,
+        listed: checked(&listed, &expected),
+    })
+}
+
+/// docs/spec/queries/watches.yaml, Online
+fn rereads(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let (few, many) = (
+        reread(pack, &dir.join("reread-n"), n)?,
+        reread(pack, &dir.join("reread-10n"), 10 * n)?,
+    );
+    let each = |reread: &Reread| reread.operations / reread.pages.max(1);
+    println!(
+        "stand {n} and {} rows: {} and {} pages holding {} and {} rows reopened offline, read back in {} and {} store operations ({} and {} a page)",
+        10 * n,
+        few.pages,
+        many.pages,
+        few.rows,
+        many.rows,
+        few.operations,
+        many.operations,
+        each(&few),
+        each(&many)
+    );
+    let item = "Online";
+    let venue = "pages reopened offline over a split, an own insert and a deleted row";
+    let mut pass = listing(item, venue, n, few.listed, many.listed);
+    for (name, unit, small, large) in [
+        (
+            "rows answered other than held",
+            "rows",
+            few.changed,
+            many.changed,
+        ),
+        (
+            "held pages answering nothing",
+            "pages",
+            few.loading,
+            many.loading,
+        ),
+        ("store refusals traced", "traces", few.traced, many.traced),
+    ] {
+        pass &= super::none(
+            item,
+            &format!("{name}, {venue}"),
+            unit,
+            u64::from(n),
+            small,
+            large,
+        );
+    }
+    pass &= super::flat(
+        item,
+        &format!("store operations a page, {venue}"),
+        "operations",
+        u64::from(n),
+        each(&few),
+        each(&many),
+    );
+    Ok(pass)
 }
 
 fn through(driven: &mut Driven, deployment: &mut Deployment, count: u32) -> Result<u32, String> {
@@ -3355,6 +3601,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         taken(pack, &dir.join("taken-n"), n)?,
         taken(pack, &dir.join("taken-10n"), 10 * n)?,
     );
+    pass &= rereads(pack, dir, n)?;
     Ok(pass)
 }
 

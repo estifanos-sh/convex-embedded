@@ -110,8 +110,8 @@ pub(super) struct Driven {
     /// The publications the core released, each with the subscribers it named, kept only for a
     /// gate that reads them.
     pub(super) published: Option<Vec<Publication>>,
-    /// The token reads, closes, ticks and moves the core answered with, kept only for a gate that
-    /// reads them.
+    /// The token reads, closes, ticks, moves and traces the core answered with, kept only for a
+    /// gate that reads them.
     pub(super) heard: Option<Vec<CoreEffect>>,
     held: BTreeMap<u32, Vec<u8>>,
     pub(super) logged: BTreeMap<Option<u32>, u64>,
@@ -311,7 +311,8 @@ impl Driven {
                     effect @ (CoreEffect::Auth { .. }
                     | CoreEffect::Close { .. }
                     | CoreEffect::Tick { .. }
-                    | CoreEffect::Moved { .. }) => {
+                    | CoreEffect::Moved { .. }
+                    | CoreEffect::Trace { .. }) => {
                         if let Some(heard) = heard.as_mut() {
                             heard.push(effect);
                         }
