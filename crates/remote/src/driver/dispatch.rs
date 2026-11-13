@@ -131,9 +131,13 @@ enum Next {
 enum Failed {
     #[default]
     None,
-    /// The records through `through` go in calls of at most `carries`, halved by a failure and
-    /// doubled by an answer.
-    Halved { through: u64, carries: usize },
+    /// The records through `through` go in calls of at most `carries`, halved by a failure, and
+    /// doubled by an answer once a stub's refusal named the record that failed (`doubles`).
+    Halved {
+        through: u64,
+        carries: usize,
+        doubles: bool,
+    },
     /// The record at `counter`, whose call alone failed with `reason`, goes as its stub, and the
     /// records past it through `through` then in calls of at most `carries`.
     Refuse {
@@ -184,7 +188,9 @@ impl Failed {
             Some(front) if sent.len() == 1 => {
                 let (through, carries) = match self {
                     Self::None => (front.counter, 1),
-                    Self::Halved { through, carries }
+                    Self::Halved {
+                        through, carries, ..
+                    }
                     | Self::Refuse {
                         through, carries, ..
                     } => ((*through).max(front.counter), *carries),
@@ -214,19 +220,37 @@ impl Failed {
         *self = Self::Halved {
             through,
             carries: sent.len().div_ceil(2),
+            doubles: false,
         };
     }
 
+    /// docs/spec/sync/push.yaml, Untyped
     fn answered(&mut self) {
-        if let Self::Halved { carries, .. } = self {
+        if let Self::Halved {
+            carries,
+            doubles: true,
+            ..
+        } = self
+        {
             *carries = carries.saturating_mul(2).min(Limits::ARRAY_ITEMS);
         }
     }
 
-    fn settled(&mut self, counter: u64) {
+    /// The size a failure proved, once its last record is answered with no refusal since.
+    fn settled(&mut self, counter: u64) -> Option<usize> {
         match self {
-            Self::Halved { through, .. } | Self::Refuse { through, .. } if counter >= *through => {
+            Self::Halved {
+                through,
+                carries,
+                doubles,
+            } if counter >= *through => {
+                let proved = (!*doubles).then_some(*carries);
                 *self = Self::None;
+                proved
+            }
+            Self::Refuse { through, .. } if counter >= *through => {
+                *self = Self::None;
+                None
             }
             Self::Refuse {
                 counter: refused,
@@ -237,9 +261,11 @@ impl Failed {
                 *self = Self::Halved {
                     through: *through,
                     carries: *carries,
+                    doubles: true,
                 };
+                None
             }
-            Self::None | Self::Halved { .. } | Self::Refuse { .. } => {}
+            Self::None | Self::Halved { .. } | Self::Refuse { .. } => None,
         }
     }
 }
@@ -294,6 +320,8 @@ pub(crate) struct PushLane {
     retry: Retry,
     /// What that failure leaves the next call to carry.
     failure: Failed,
+    /// docs/spec/sync/push.yaml, Untyped
+    fits: Option<usize>,
     /// docs/spec/sync/push.yaml, Carried
     window: Option<usize>,
     /// What a settle that failed had settled, durably, for the host to see before the driver
@@ -489,7 +517,9 @@ impl PushLane {
             }
             reclaimed = reclaimed.max(Self::through(&answer));
             first = false;
-            self.failure.settled(wire);
+            if let Some(proved) = self.failure.settled(wire) {
+                self.fits = Some(self.fits.map_or(proved, |fits| fits.min(proved)));
+            }
             self.crossed.take_if(|crossed| wire >= crossed.counter);
             self.answers.settled(fences, wire);
             call.sent.pop_front();
@@ -633,6 +663,7 @@ impl PushLane {
         })?;
         if rotated {
             self.failure = Failed::None;
+            self.fits = None;
             self.crossed = None;
             self.window = None;
             self.reclaimed = None;
@@ -650,6 +681,7 @@ impl PushLane {
             return Ok(());
         }
         self.failure = Failed::None;
+        self.fits = None;
         self.crossed = None;
         self.window = None;
         let (reclaimed, answered, fences) = session.store.read(|store| {
@@ -717,6 +749,7 @@ impl PushLane {
             .mutations
             > 0;
         if !self.remainder && !queued {
+            self.fits = None;
             return Ok(tick);
         }
         session.need()?;
@@ -732,6 +765,7 @@ impl PushLane {
         let failed = self.failure.clone();
         let carries = failed.carries();
         let carries = self.window.map_or(carries, |window| carries.min(window));
+        let carries = self.fits.map_or(carries, |fits| carries.min(fits));
         let frame = Batch {
             deployment: session.config.deployment_url.origin(),
             epoch: &epoch,
@@ -758,6 +792,7 @@ impl PushLane {
             Next::Drained => {
                 self.remainder = false;
                 self.failure = Failed::None;
+                self.fits = None;
                 self.crossed = None;
                 return Ok(tick);
             }

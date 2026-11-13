@@ -1,6 +1,7 @@
 //! `alone`: the push calls of a record stream once a call failed, untyped, by its socket closing,
 //! or by the runs of one, every other or every record, or every call, against a deployment whose
-//! transaction runs `n` records a call (docs/spec/sync/push.yaml, Untyped, Closed, Carried).
+//! transaction runs `n` records a call (docs/spec/sync/push.yaml, Untyped, Closed, Carried); and
+//! a drain's failed calls when every call past `c` records fails, as Convex's user time ends one.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -38,6 +39,8 @@ impl Failing {
 
 struct Played {
     capacity: usize,
+    fits: usize,
+    failed: usize,
     culprits: BTreeSet<String>,
     calls: Vec<usize>,
     stubs: usize,
@@ -57,6 +60,7 @@ impl Played {
         self.calls.push(records.len());
         let ran = records.iter().take(self.capacity).collect::<Vec<_>>();
         if self.always
+            || ran.len() > self.fits
             || ran.iter().any(|record| {
                 record.get("failed").is_none()
                     && record["randomSeed"]
@@ -67,6 +71,7 @@ impl Played {
             deployment.feed(&format!(
                 r#"{{"type":"MutationResponse","requestId":{request},"success":false,"result":"Server Error"}}"#
             ));
+            self.failed += 1;
             return true;
         }
         let answers = ran
@@ -146,6 +151,8 @@ fn calls(
     deployment.drain()?;
     let mut played = Played {
         capacity: n,
+        fits: usize::MAX,
+        failed: 0,
         culprits: match failing {
             Failing::Record => BTreeSet::from([format!("a{}", n / 2)]),
             Failing::Alternate => (0..carried).step_by(2).map(|at| format!("a{at}")).collect(),
@@ -204,6 +211,32 @@ fn calls(
         }
         if played.calls.len() > (carried + n) * (carried + n) + 64 {
             return Ok((played.calls, played.stubs));
+        }
+    }
+}
+
+/// The failed and answered calls of a drain whose calls past `fits` fail and the rest answer room.
+fn drained(dir: &Path, records: usize, fits: usize) -> Result<(usize, usize), String> {
+    let (store, entropy) = store(dir, &format!("alone-drained-{records}-{fits}"))?;
+    prepare(&store, &schema()).map_err(|error| error.to_string())?;
+    let mut deployment = entered(store, entropy, 1)?;
+    deployment.drain()?;
+    let mut played = Played {
+        capacity: value::Limits::ARRAY_ITEMS,
+        fits,
+        failed: 0,
+        culprits: BTreeSet::new(),
+        calls: Vec::new(),
+        stubs: 0,
+        always: false,
+    };
+    queued(&mut played, &mut deployment, "a", records)?;
+    loop {
+        let calls = played.calls.len();
+        deployment.retry();
+        played.drain(&mut deployment)?;
+        if played.calls.len() == calls || played.calls.len() > records + 64 {
+            return Ok((played.failed, played.calls.len() - played.failed));
         }
     }
 }
@@ -302,5 +335,28 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
             );
         }
     }
+    Ok(held & overlong(dir)?)
+}
+
+fn overlong(dir: &Path) -> Result<bool, String> {
+    let log = |k: usize| usize::try_from(k.next_power_of_two().ilog2()).unwrap_or(usize::MAX);
+    let fits = 400;
+    let records = 10_000;
+    let (failed, answered) = drained(dir, records, fits)?;
+    let (failed_large, answered_large) = drained(dir, 10 * records, fits)?;
+    let halvings = log(value::Limits::ARRAY_ITEMS.div_ceil(fits));
+    println!(
+        "alone (calls past c = {fits} fail): failed / answered calls, {records} records {failed} / {answered}; {} records {failed_large} / {answered_large}",
+        10 * records
+    );
+    let held = report(
+        &format!("alone: failed push calls of a drain whose calls past c = {fits} records fail"),
+        "failed calls",
+        records,
+        i64::try_from(failed).unwrap_or(i64::MAX),
+        i64::try_from(failed_large).unwrap_or(i64::MAX),
+        &format!("<= ceil(log2(8192 / c)) = {halvings} at both sizes"),
+        failed <= halvings && failed_large <= halvings,
+    );
     Ok(held)
 }
