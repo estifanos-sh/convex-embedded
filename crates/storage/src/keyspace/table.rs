@@ -98,6 +98,7 @@ pub(crate) enum Table {
     FieldKept = 108,
     RefsByHolder = 109,
     FieldOwed = 110,
+    DirtyHeadsByCommit = 111,
 }
 
 impl Table {
@@ -111,12 +112,13 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 54] = [
+    pub(crate) const GENERATION: [Self; 55] = [
         Self::Meta,
         Self::Mutations,
         Self::Revs,
         Self::DirtyHeads,
         Self::DirtyHeadsBySeq,
+        Self::DirtyHeadsByCommit,
         Self::Memberships,
         Self::MembershipsByRow,
         Self::Withheld,

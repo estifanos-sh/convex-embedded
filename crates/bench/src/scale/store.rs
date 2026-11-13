@@ -678,6 +678,11 @@ fn rewritten(dir: &Path, n: usize) -> Result<u64, StorageError> {
 /// `crates/value/src/id_v6.rs`): base32 of the table number's varint, sixteen bytes and their
 /// Fletcher-16 checksum, so the store packs it as it packs every id a deployment hands it.
 pub(super) fn convex_id(at: usize) -> String {
+    numbered_id(10_001, at)
+}
+
+/// A Convex id of the row `at` of the table numbered `number`, from 128 to 16,383.
+pub(super) fn numbered_id(number: u16, at: usize) -> String {
     let digit = |value: u32| {
         let at = usize::try_from(value & 31).unwrap_or(0);
         char::from(
@@ -687,7 +692,8 @@ pub(super) fn convex_id(at: usize) -> String {
                 .unwrap_or(b'0'),
         )
     };
-    let mut bytes = vec![0x91, 0x4e];
+    let [low_byte, high_byte] = number.to_le_bytes();
+    let mut bytes = vec![0x80 | (low_byte & 0x7f), (high_byte << 1) | (low_byte >> 7)];
     bytes.extend_from_slice(&u128::try_from(at).unwrap_or(u128::MAX).to_be_bytes());
     let (mut low, mut high) = (0u8, 0u8);
     for byte in &bytes {

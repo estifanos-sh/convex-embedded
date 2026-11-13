@@ -1429,6 +1429,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["core page keystroke", bench, ["scale", "typing", pack, join(stores, "typing")]],
     ["core list after delete", bench, ["scale", "deleted", pack, join(stores, "deleted")]],
     ["core dormant page", bench, ["scale", "dormant", pack, join(stores, "dormant")]],
+    ["core withheld revision", bench, ["scale", "revised", pack, join(stores, "revised")]],
     ["core sealed pages", bench, ["scale", "stand", pack, join(stores, "stand")]],
     ["core identity pause", bench, ["scale", "entered", pack, join(stores, "entered")]],
     // After parity scale, whose traces its overrides gate reads.

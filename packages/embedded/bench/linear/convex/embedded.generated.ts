@@ -492,6 +492,8 @@ export const embeddedManifest = {
     paged: { kind: "query", placement: "replicated", visibility: "public" },
     points: { kind: "query", placement: "replicated", visibility: "public" },
     reversed: { kind: "query", placement: "replicated", visibility: "public" },
+    save: { kind: "mutation", placement: "replicated", visibility: "public" },
+    saves: { kind: "query", placement: "replicated", visibility: "public" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
     shown: { kind: "query", placement: "replicated", visibility: "public" },
     window: { kind: "query", placement: "replicated", visibility: "public" },
@@ -499,7 +501,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "747f278f346a9aa5dd40417afea983c4968f3d3653be7a8ca8ef362b4a9f614d";
+export const moduleGraphHash = "6c546eeed431253d7e1d8c043b47bc1e8a2dd562500a5f813f6139d3f17885a5";
 
 export const schemaHash = "5e707e5cce4d1f89b5b169e9d1cf95f16b93658ec60a370ed2253ad1747f9507";
 

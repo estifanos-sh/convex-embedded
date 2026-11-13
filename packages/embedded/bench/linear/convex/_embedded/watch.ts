@@ -23,6 +23,8 @@ export const { replicated, revisions } = new Module({
       paged: "query",
       points: "query",
       reversed: "query",
+      save: "mutation",
+      saves: "query",
       seed: "mutation",
       shown: "query",
       window: "query",

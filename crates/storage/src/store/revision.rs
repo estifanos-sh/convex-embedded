@@ -459,9 +459,9 @@ impl Txn<'_> {
 
     /// Settles this device's own writes of revisions that the push at `commit_seq` carried. A
     /// pulled copy waits beneath such a write while the push is queued. Once it settles, a refused
-    /// push leaves the deployment's last copy; an applied one leaves the copy read at or after its
-    /// commit, and until a page delivers one the device's own write stands, so a page read before
-    /// the commit never takes it back.
+    /// push leaves the deployment's last copy; an applied one is released as any row its write
+    /// wrote is (docs/spec/sync/pages.yaml, Applied), so a page read before the commit never takes
+    /// it back.
     #[cold]
     #[inline(never)]
     pub(super) fn rev_settle(
@@ -481,7 +481,14 @@ impl Txn<'_> {
                 let fresh = head.as_ref().zip(*committed_at);
                 match committed_at {
                     Some(at) if fresh.is_none_or(|(head, at)| head.logical_clock < at) => {
-                        self.rev_await(row, *at, now_ms)?;
+                        if !self.remote_settle_unanswered(
+                            REVISIONS,
+                            &row.document_id,
+                            commit_seq,
+                            *at,
+                        )? {
+                            self.rev_await(row, *at, now_ms)?;
+                        }
                         continue;
                     }
                     Some(_) => {}
@@ -524,8 +531,8 @@ impl Txn<'_> {
         Ok(committed)
     }
 
-    /// Keeps a settled write of a revision pending until a page read at or after `committed_at`
-    /// discloses the deployment's copy: its head moves off every queued sequence, to `SETTLED`.
+    /// Keeps a settled write of a revision the device holds no hosted id for pending until it is
+    /// released: its head moves off every queued sequence, to `SETTLED`, filed by `committed_at`.
     fn rev_await(&self, row: &RowKey, committed_at: i64, now_ms: i64) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
@@ -546,7 +553,7 @@ impl Txn<'_> {
 
     /// Lands a pulled copy of a revision beneath this device's own write of it, and answers
     /// whether that write still stands: until the push carrying it settles, and once it settled
-    /// applied, until a page read at or after its commit lands.
+    /// applied, until a page read at or after its commit lands or it is released.
     pub(super) fn rev_beneath(
         &self,
         record: &AuthoritativeRow,
@@ -570,6 +577,43 @@ impl Txn<'_> {
             self.write_projection_head(record, local_id, existing, current_rev_id)?;
         }
         Ok(true)
+    }
+
+    /// Releases at most `limit` of the revisions [`Self::rev_await`] keeps for a deployment time
+    /// at or before `through`: one a page has since given a hosted id is released as a settled row
+    /// is, and one still without leaves the device, as no held query returned it
+    /// (docs/spec/mutations/revisions.yaml, Replicas).
+    pub(super) fn rev_release(
+        &self,
+        through: i64,
+        limit: usize,
+        projection: &mut crate::types::AuthoritativeApplyResult,
+    ) -> Result<bool, StorageError> {
+        let identity = self.identity_key.read();
+        let rows = self
+            .driver
+            .keys(&mut |keys| keys.dirty_committed_through(&identity, through, limit))?;
+        let now_ms = self.store().clock.lock().reading.now_ms();
+        for row in &rows {
+            self.clear_pending_row(&row.table, &row.document_id)?;
+            match self.remote_doc_read(&row.table, &row.document_id)? {
+                Some(head) => self.remote_settled_member(
+                    &crate::types::RemoteMember {
+                        table: row.table.clone(),
+                        server_document_id: head.server_document_id,
+                    },
+                    projection,
+                )?,
+                None => projection.committed.push(self.adopt_accepted_row(
+                    &row.table,
+                    &row.document_id,
+                    None,
+                    now_ms,
+                )?),
+            }
+        }
+        self.driver
+            .keys(&mut |keys| keys.dirty_committed_any(&identity))
     }
 
     #[inline(never)]

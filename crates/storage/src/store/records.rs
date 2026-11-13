@@ -1019,6 +1019,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::ResultDigests
         | Table::ResultsLive
         | Table::DirtyHeadsBySeq
+        | Table::DirtyHeadsByCommit
         | Table::MembershipsByRow
         | Table::WithheldByRow
         | Table::RefsByHolder

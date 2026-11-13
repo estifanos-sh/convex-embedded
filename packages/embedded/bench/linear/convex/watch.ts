@@ -1,7 +1,9 @@
 import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
-import { replicated } from "./_embedded/watch";
+import { replicated, revisions } from "./_embedded/watch";
+
+const history = revisions("watch");
 
 /** `count` rows of `run` from `from` (0 unless named), each body `bytes` long. */
 export const seed = replicated.mutation({
@@ -23,6 +25,33 @@ export const bump = replicated.mutation({
       .unique();
     if (row !== null) await ctx.db.patch(row._id, { body });
     return null;
+  },
+});
+
+/** A savepoint of row `n` of `run`; answers its `revId`. */
+export const save = replicated.mutation({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    const row = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+    if (row === null) throw new ConvexError({ code: "EMBEDDED_INVALID_ARGUMENT" });
+    return (await history.create(ctx, row._id)).revId;
+  },
+});
+
+/** Each revision of row `n` of `run` as its `revId` and status alone, holding none whole. */
+export const saves = replicated.query({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    const row = await ctx.db
+      .query("watch")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .unique();
+    if (row === null) return [];
+    const listed = await history.list(ctx, row._id, { numItems: 16, cursor: null });
+    return listed.page.map(({ revId, status }) => ({ revId, status }));
   },
 });
 

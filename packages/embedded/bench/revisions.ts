@@ -58,6 +58,7 @@ const save = makeFunctionReference<"mutation">("history:save");
 const restore = makeFunctionReference<"mutation">("history:restore");
 const drop = makeFunctionReference<"mutation">("history:drop");
 const get = makeFunctionReference<"query">("history:get");
+const whole = makeFunctionReference<"query">("notes:whole");
 const revisions = makeFunctionReference<"query">("history:list");
 
 const DEVICES = 3;
@@ -142,6 +143,12 @@ async function device(index: number): Promise<void> {
   replica.watch<Note | null>(get, { id }, (note) => (shown = note?.text ?? ""));
   // The device holds the note's revisions as it holds its rows: through a page that reads them.
   replica.watch<Listed[]>(revisions, { id }, () => {});
+  // `get` and `list` return parts of the note: its writes run on the device only once a query
+  // returns it whole (docs/spec/mutations/online.yaml, Unheld).
+  await me.within(
+    () => "the note to be held whole",
+    replica.hold<unknown>(whole, { id }, (note) => note !== null),
+  );
   await me.within(
     () => `the note's text to land (it shows ${Array.from(shown).length} of ${scale} characters)`,
     replica.until<Note | null>(
@@ -200,7 +207,10 @@ async function device(index: number): Promise<void> {
   process.on("message", (order: Order) => {
     void (async () => {
       if (order.go === "save") {
-        const saved = (await replica.mutation(save, { id })) as Note & { revId: string };
+        const saved = (await me.within(
+          () => "the savepoint to resolve",
+          replica.mutation(save, { id }),
+        )) as Note & { revId: string };
         send({
           done: "saved",
           revId: saved.revId,

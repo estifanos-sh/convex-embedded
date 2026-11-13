@@ -130,8 +130,11 @@ Replicas:
   rule: >-
     A deployment revision replicates like a row, whoever wrote it: a page reading a row's revisions
     (`list`, `get`) holds each it returns whole and withholds the rest (sync/pages.yaml, Unreturned),
-    and re-runs on every change to them.
-  from: [principles.Authorization, sync/pages.Watch, sync/pages.Unreturned]
+    and re-runs on every change to them. A device's own applied write of a revision is released as
+    any row its write wrote is (sync/pages.yaml, Applied): it stays while a held query lists it, and
+    one no held page returned, whose hosted id the device never learned, leaves the device then, its
+    write resolved.
+  from: [principles.Authorization, sync/pages.Watch, sync/pages.Unreturned, sync/pages.Applied]
 
 Restore:
   rule: >-

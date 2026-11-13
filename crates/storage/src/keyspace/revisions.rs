@@ -3,7 +3,8 @@
 //! - revs: `[Revs][identity][table][row][rev]` → the snapshot, frontier, lifecycle and times;
 //! - dirty heads: `[DirtyHeads][identity][table][row]` → the pending change, with
 //!   `[DirtyHeadsBySeq][identity][updated sequence][table][row]` ordering them by the commit
-//!   that last touched them.
+//!   that last touched them, and `[DirtyHeadsByCommit][identity][committed at][table][row]` a
+//!   queue of those a settled write keeps, by the deployment time each waits for.
 
 use super::key::Key;
 use super::record::{Record, Values};
@@ -133,6 +134,45 @@ impl Keys<'_> {
             .into_bytes())
     }
 
+    fn committed(&self, identity: &str) -> Result<super::fronts::Queue, StorageError> {
+        Ok(self.queue(self.scoped(Table::DirtyHeadsByCommit, identity)?))
+    }
+
+    fn dirty_commit_key(
+        &self,
+        identity: &str,
+        dirty: &Dirty,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let Some(at) = dirty.committed_at else {
+            return Ok(None);
+        };
+        let key = self.scoped(Table::DirtyHeadsByCommit, identity)?.int(at);
+        Ok(Some(
+            self.row_named(key, &dirty.row.table, &dirty.row.document_id)?
+                .into_bytes(),
+        ))
+    }
+
+    fn dirty_index(&mut self, identity: &str, dirty: &Dirty) -> Result<(), StorageError> {
+        let index = self.dirty_seq_key(identity, dirty)?;
+        self.write(index, Vec::new());
+        if let Some(key) = self.dirty_commit_key(identity, dirty)? {
+            let queue = self.committed(identity)?;
+            self.queue_write(&queue, key, Vec::new())?;
+        }
+        Ok(())
+    }
+
+    fn dirty_unindex(&mut self, identity: &str, dirty: &Dirty) -> Result<(), StorageError> {
+        let index = self.dirty_seq_key(identity, dirty)?;
+        self.delete(index);
+        if let Some(key) = self.dirty_commit_key(identity, dirty)? {
+            let queue = self.committed(identity)?;
+            self.queue_delete(&queue, key)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn dirty_read(
         &mut self,
         identity: &str,
@@ -163,8 +203,7 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let held = self.dirty_read(identity, row)?;
         if let Some(held) = &held {
-            let index = self.dirty_seq_key(identity, held)?;
-            self.delete(index);
+            self.dirty_unindex(identity, held)?;
         }
         let mut dirty = held.unwrap_or_else(|| Dirty {
             row: row.clone(),
@@ -185,8 +224,7 @@ impl Keys<'_> {
             dirty.server_document_id = base.server_document_id;
             dirty.base_projection_hash = base.projection_hash;
         }
-        let index = self.dirty_seq_key(identity, &dirty)?;
-        self.write(index, Vec::new());
+        self.dirty_index(identity, &dirty)?;
         let key = self.dirty_key(identity, row)?.into_bytes();
         self.write(key, dirty.encode());
         Ok(())
@@ -198,8 +236,7 @@ impl Keys<'_> {
         row: &RowKey,
     ) -> Result<(), StorageError> {
         if let Some(held) = self.dirty_read(identity, row)? {
-            let index = self.dirty_seq_key(identity, &held)?;
-            self.delete(index);
+            self.dirty_unindex(identity, &held)?;
             let key = self.dirty_key(identity, row)?.into_bytes();
             self.delete(key);
         }
@@ -226,8 +263,7 @@ impl Keys<'_> {
         };
         self.dirty_delete(identity, &row)?;
         to.clone_into(&mut dirty.row.document_id);
-        let index = self.dirty_seq_key(identity, &dirty)?;
-        self.write(index, Vec::new());
+        self.dirty_index(identity, &dirty)?;
         let key = self.dirty_key(identity, &dirty.row)?.into_bytes();
         self.write(key, dirty.encode());
         Ok(())
@@ -256,6 +292,40 @@ impl Keys<'_> {
             },
         )?;
         Ok(rows)
+    }
+
+    /// The rows a settled write keeps for a deployment time at or before `through`, oldest first,
+    /// at most `limit` of them.
+    pub(crate) fn dirty_committed_through(
+        &mut self,
+        identity: &str,
+        through: i64,
+        limit: usize,
+    ) -> Result<Vec<RowKey>, StorageError> {
+        let queue = self.committed(identity)?;
+        let keys = &*self;
+        let mut rows = Vec::new();
+        self.queue_range(
+            &queue,
+            None,
+            lsm::Order::Asc,
+            limit,
+            &mut |mut fields, _| {
+                if fields.int()? > through {
+                    return Ok(false);
+                }
+                let (table, document_id) = keys.row_of(&mut fields)?;
+                rows.push(RowKey { table, document_id });
+                Ok(true)
+            },
+        )?;
+        Ok(rows)
+    }
+
+    /// Whether a settled write of `identity` keeps any row for a deployment time.
+    pub(crate) fn dirty_committed_any(&mut self, identity: &str) -> Result<bool, StorageError> {
+        let queue = self.committed(identity)?;
+        self.queue_held(&queue)
     }
 
     /// The highest commit sequence a pending change of `identity` holds, or 0.

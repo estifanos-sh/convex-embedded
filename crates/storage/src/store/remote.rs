@@ -706,7 +706,7 @@ impl Txn<'_> {
     }
 
     /// The accepted row stays in its origin record for `remote_settled_restore`.
-    fn remote_settle_unanswered(
+    pub(super) fn remote_settle_unanswered(
         &self,
         table: &str,
         local_id: &str,
@@ -978,7 +978,7 @@ impl Txn<'_> {
         })
     }
 
-    fn adopt_accepted_row(
+    pub(super) fn adopt_accepted_row(
         &self,
         table: &str,
         local_id: &str,
@@ -1590,8 +1590,9 @@ impl Txn<'_> {
 
     /// Releases the settled rows written at or before `through`, the deployment time every held
     /// page has answered at or after: one a held query lists, or the device's own pending write
-    /// still holds, stays; every other leaves the device. A release reads at most `limit` of
-    /// them; whether any wait still is returned beside what it changed.
+    /// still holds, stays; every other leaves the device. The device's own revisions it holds no
+    /// hosted id for wait beside them ([`Self::rev_release`]). A release reads at most `limit`
+    /// of them; whether any wait still is returned beside what it changed.
     pub(super) fn remote_settled_release(
         &self,
         through: i64,
@@ -1610,20 +1611,33 @@ impl Txn<'_> {
             if newer {
                 continue;
             }
-            let member = RemoteMember {
-                table: table.clone(),
-                server_document_id: hosted.clone(),
-            };
-            if !self.membership_row_has_edge(&member)?
-                && !self.result_member_disclosed(&member, &[])?
-            {
-                self.membership_projection_delete(&member, &mut projection)?;
-            } else {
-                self.remote_settled_restore(&member, &mut projection)?;
-            }
+            self.remote_settled_member(
+                &RemoteMember {
+                    table: table.clone(),
+                    server_document_id: hosted.clone(),
+                },
+                &mut projection,
+            )?;
         }
-        let remaining = self.driver.keys(&mut |keys| keys.settled_any(&identity))?;
-        Ok((projection, remaining))
+        let settled = self.driver.keys(&mut |keys| keys.settled_any(&identity))?;
+        let awaited =
+            self.rev_release(through, limit.saturating_sub(due.len()), &mut projection)?;
+        Ok((projection, settled || awaited))
+    }
+
+    /// Lets a released row leave the device unless a held query lists it, which it then takes
+    /// as the deployment last answered it.
+    pub(super) fn remote_settled_member(
+        &self,
+        member: &RemoteMember,
+        projection: &mut AuthoritativeApplyResult,
+    ) -> Result<(), StorageError> {
+        if !self.membership_row_has_edge(member)? && !self.result_member_disclosed(member, &[])? {
+            self.membership_projection_delete(member, projection)?;
+            Ok(())
+        } else {
+            self.remote_settled_restore(member, projection)
+        }
     }
 
     pub(super) fn remote_settled_holds(
