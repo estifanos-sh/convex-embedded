@@ -5,6 +5,13 @@ import { Transport } from "@estifanos-sh/convex-embedded/internal/replicated";
 
 import * as $app from "../../history.js";
 
-const $transports = Transport.of($app, "history", ["drop", "get", "list", "restore", "save"]);
+const $transports = Transport.of($app, "history", [
+  "drop",
+  "get",
+  "list",
+  "restore",
+  "save",
+  "whole",
+]);
 
-export const { drop, get, list, restore, save } = $transports;
+export const { drop, get, list, restore, save, whole } = $transports;

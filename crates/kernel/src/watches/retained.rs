@@ -342,27 +342,29 @@ impl Edits {
     }
 
     /// How the device holds the rows `docs` names: an edit if any is, else applied at the newest
-    /// commit of the applied writes holding any (docs/spec/queries/watches.yaml, `OwnWrites`).
+    /// commit of the applied writes holding any (docs/spec/queries/watches.yaml, `OwnWrites`),
+    /// and whether any is archived.
     pub(super) fn read(
         &mut self,
         store: &EmbeddedStore,
         docs: &[ReadDocs],
-    ) -> Result<Hold, StorageError> {
-        let mut held = Hold::Free;
+    ) -> Result<(Hold, bool), StorageError> {
+        let (mut held, mut archived) = (Hold::Free, false);
         for read in docs {
             for id in &read.ids {
                 match self.held(store, id, false)? {
-                    Hold::Edit => return Ok(Hold::Edit),
+                    Hold::Edit => return Ok((Hold::Edit, archived)),
                     Hold::Applied(at) => {
                         if !matches!(held, Hold::Applied(newest) if newest >= at) {
                             held = Hold::Applied(at);
                         }
                     }
+                    Hold::Archived => archived = true,
                     Hold::Free => {}
                 }
             }
         }
-        Ok(held)
+        Ok((held, archived))
     }
 
     /// Whether the run returned the row `id`.
@@ -666,6 +668,8 @@ pub(super) enum Hold {
     /// An applied write committed at this deployment time holds it until its row is released
     /// (docs/spec/sync/pages.yaml, Applied).
     Applied(i64),
+    /// docs/spec/mutations/revisions.yaml, Listed
+    Archived,
     Edit,
 }
 
@@ -688,12 +692,14 @@ fn hold(store: &EmbeddedStore, id: &str) -> Result<Hold, StorageError> {
     }
     // A hosted id no mapping names is a row the device does not hold, which it never wrote.
     match store.id().resolve(table, row)? {
-        Filing::Unbound { .. } => Ok(if matches!(row, value::RowId::Minted { .. }) {
-            Hold::Edit
-        } else {
-            Hold::Free
-        }),
-        Filing::Minted { hosted: None, .. } => Ok(Hold::Edit),
+        Filing::Unbound { .. } if !matches!(row, value::RowId::Minted { .. }) => Ok(Hold::Free),
+        filing @ (Filing::Unbound { .. } | Filing::Minted { hosted: None, .. }) => {
+            Ok(if store.id().pending(table, &filing)? {
+                Hold::Edit
+            } else {
+                Hold::Archived
+            })
+        }
         filing => {
             if store.remote().doc().changed(table, filing.id())? {
                 return Ok(Hold::Edit);

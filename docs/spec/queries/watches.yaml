@@ -346,6 +346,15 @@ StoreRefused:
   from: [Refused, sync/pages.Applied, sync/replication.Terminal, principles.Events]
   checked: [refused]
 
+Rerun:
+  rule: >-
+    A commit reaches the watches that read what it moved, by each row it wrote: the watches that read
+    the row, its table whole, or a window or point of an index its keys fall in. A system table the
+    commit's effects write without a row of it (scheduled jobs, id mappings, the tables a file read
+    watches) reaches every watch that read that table. So a write runs again the watches that read
+    what it moved, never every reader of its table.
+  from: [principles.Cost, principles.Deterministic]
+
 Fan:
   rule: >-
     The core runs one watch per provider and query request on every host, whatever its subscribers,

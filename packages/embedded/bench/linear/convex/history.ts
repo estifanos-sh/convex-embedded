@@ -72,3 +72,18 @@ export const list = replicated.query({
     return held;
   },
 });
+
+/** Every revision of the note, newest first, each whole as `history.list` hands it. */
+export const whole = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const held = [];
+    for (let cursor: string | null = null, done = false; !done;) {
+      const listed = await history.list(ctx, id, { numItems: 256, cursor });
+      held.push(...listed.page);
+      cursor = listed.continueCursor;
+      done = listed.isDone;
+    }
+    return held;
+  },
+});

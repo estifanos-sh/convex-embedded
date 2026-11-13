@@ -164,6 +164,7 @@ const entries = {
     list: { kind: "query", placement: "replicated", visibility: "public" },
     restore: { kind: "mutation", placement: "replicated", visibility: "public" },
     save: { kind: "mutation", placement: "replicated", visibility: "public" },
+    whole: { kind: "query", placement: "replicated", visibility: "public" },
   },
   joined: {
     counted: { kind: "query", placement: "replicated", visibility: "public" },
@@ -513,7 +514,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);
 
-export const moduleGraphHash = "fedfb88aebb819da3e64e7ea17c2983343cc860bf7af58ed21c9b091a49b6baa";
+export const moduleGraphHash = "3ba4792d2d5a0c5b1983b7bee2cc8664613155433a9bf6f8944c693819e5b2b0";
 
 export const schemaHash = "5e707e5cce4d1f89b5b169e9d1cf95f16b93658ec60a370ed2253ad1747f9507";
 

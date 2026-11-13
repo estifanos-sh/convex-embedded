@@ -1198,7 +1198,7 @@ impl Handlers {
     }
 }
 
-/// What a commit changed, as the watches hear it: each row, and the system tables it touched.
+/// What a commit changed, as the watches hear it (docs/spec/queries/watches.yaml, Rerun).
 fn watch_change(rows: Vec<storage::RunChange>, tables: Vec<String>) -> WatchChange {
     let mut change = WatchChange {
         tables: Vec::new(),
@@ -1217,7 +1217,10 @@ fn watch_change(rows: Vec<storage::RunChange>, tables: Vec<String>) -> WatchChan
         });
     }
     for table in tables {
-        if table.starts_with('_') && !change.tables.contains(&table) {
+        if table.starts_with('_')
+            && !change.tables.contains(&table)
+            && !change.rows.iter().any(|row| row.table == table)
+        {
             change.tables.push(table);
         }
     }

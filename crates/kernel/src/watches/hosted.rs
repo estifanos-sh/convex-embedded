@@ -1330,11 +1330,16 @@ impl Watches {
         }
         if scoped {
             let key = self.scoping(watch, lens);
-            let own = !reads.waiting && self.own(watch, reads, (key.as_deref(), lens))?;
+            let (own, archived) = if reads.waiting {
+                (false, false)
+            } else {
+                self.own(watch, reads, (key.as_deref(), lens))?
+            };
+            let mut withheld = false;
             if let Some(key) = key.as_deref().filter(|_| !reads.waiting) {
-                self.unreturned(watch, (key, lens), own)?;
+                withheld = self.unreturned(watch, (key, lens), own)?;
             }
-            if own && !reads.unpinned() {
+            if (own || archived && !withheld) && !reads.unpinned() {
                 return Ok(Ok(Served {
                     cache: None,
                     complete: true,
@@ -1351,14 +1356,15 @@ impl Watches {
     }
 
     /// Whether the device's own commit answers the run (docs/spec/queries/watches.yaml, Overlay,
-    /// `OwnWrites`, Refused). Each row is asked of the store once, then again only once a write of
-    /// this device reaches it, or while it is an edit.
+    /// `OwnWrites`, Refused), and whether it read an archived row
+    /// (docs/spec/mutations/revisions.yaml, Listed). Each row is asked of the store once, then
+    /// again only once a write of this device reaches it, or while it is an edit.
     fn own(
         &mut self,
         watch: Watch,
         reads: &Reads,
         (key, lens): (Option<&str>, &Lens<'_>),
-    ) -> Result<bool, StorageError> {
+    ) -> Result<(bool, bool), StorageError> {
         let store = Arc::clone(&self.store);
         let online = self.online();
         let spans = (!online).then_some(self.hosts.turns);
@@ -1368,7 +1374,7 @@ impl Watches {
             .and_then(|key| self.hosts.refusals.get(key))
             .map(|refusal| refusal.at);
         let Some(entry) = self.watched.get_mut(&watch) else {
-            return Ok(false);
+            return Ok((false, false));
         };
         let view = &mut entry.view;
         let Inbox { moved, withheld } = std::mem::take(&mut view.inbox);
@@ -1383,15 +1389,17 @@ impl Watches {
         {
             reading.touch(entry, &store, (&moved, &withheld))?;
         }
-        Ok(match view.edits.read(&store, &reads.set.docs)? {
+        let (held, archived) = view.edits.read(&store, &reads.set.docs)?;
+        let own = match held {
             Hold::Edit => true,
             Hold::Applied(commit) => match (refused, current) {
                 (Some(at), _) => at.is_some_and(|at| at < commit),
                 (None, Some(key)) => kept(&store, view, key, spans)?,
                 (None, None) => false,
             },
-            Hold::Free => false,
-        })
+            Hold::Archived | Hold::Free => false,
+        };
+        Ok((own, archived))
     }
 
     /// docs/spec/queries/watches.yaml, Unreturned
@@ -1549,7 +1557,7 @@ impl Watches {
         let Some(key) = self.scoping(watch, lens) else {
             return Ok(Ok(Landed::Run(true)));
         };
-        let own = self.own(watch, reads, (Some(&key), lens))?;
+        let (own, _) = self.own(watch, reads, (Some(&key), lens))?;
         let withheld = self.unreturned(watch, (&key, lens), own)?;
         if own && !reads.unpinned() {
             return Ok(Ok(Landed::Run(true)));

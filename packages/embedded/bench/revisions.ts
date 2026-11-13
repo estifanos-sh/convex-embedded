@@ -12,7 +12,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import { Device } from "./device";
 import { Verdict } from "./verdict";
-import type { Restore } from "../../../docs/spec/mutations/revisions.yaml";
+import type { Listed, Restore } from "../../../docs/spec/mutations/revisions.yaml";
 
 /**
  * The `revisions` product check: {@link Restore} on three
@@ -32,9 +32,12 @@ import type { Restore } from "../../../docs/spec/mutations/revisions.yaml";
  *    restores the newest, the note is that after-image, and the deployment holds no `rejected`
  *    revision.
  *
- * After each step every device's note equals the deployment's, `_id`s included, and at the end
- * every device lists the deployment's revisions (`revId`, origin, status and value), the first
- * device its own refused ones beside them. Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS`
+ * After each step every device's note equals the deployment's, `_id`s included, and every device
+ * lists the deployment's revisions (`revId`, origin, status and value) through `history:list`,
+ * which withholds them; until it has typed, a device holds that page alone, so the edit step's
+ * refused writes and every keystroke after them resolve over a page that withholds the
+ * revisions. Once it has typed each device also holds `history:whole`, which returns them whole,
+ * and both list the first device's own refused ones beside the deployment's ({@link Listed}). Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS`
  * and the run by `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.revisions.json` and
  * exits 1 when red.
  */
@@ -60,6 +63,7 @@ const drop = makeFunctionReference<"mutation">("history:drop");
 const get = makeFunctionReference<"query">("history:get");
 const whole = makeFunctionReference<"query">("notes:whole");
 const revisions = makeFunctionReference<"query">("history:list");
+const revised = makeFunctionReference<"query">("history:whole");
 
 const DEVICES = 3;
 /** The first marker; device d's keystroke k of step s types `MARKS + (s * DEVICES + d) * operations + k`. */
@@ -76,7 +80,7 @@ interface Note {
   items: Item[];
   plain: string;
 }
-interface Listed {
+interface Entry {
   revId: string;
   origin: string;
   status: string;
@@ -84,6 +88,22 @@ interface Listed {
   text: string | null;
   items: Item[] | null;
 }
+interface Whole {
+  revId: string;
+  origin: string;
+  status: string;
+  deleted: boolean;
+  value?: { body: { text: string }; doc: { items?: Item[] } };
+}
+const listing = (whole: Whole[]): Entry[] =>
+  whole.map(({ revId, origin, status, deleted, value }) => ({
+    revId,
+    origin,
+    status,
+    deleted,
+    text: value?.body.text ?? null,
+    items: value?.doc.items ?? null,
+  }));
 
 type Order =
   | { go: "save" }
@@ -103,7 +123,13 @@ type Report =
   | { done: "appended"; errors: string[] }
   | { done: "restored"; revId: string; note: Note | null; errors: string[] }
   | { done: "settled"; idle: boolean; fault?: string | undefined }
-  | { done: "read"; note: Note | null; revisions: Listed[]; errors: string[] }
+  | {
+      done: "read";
+      note: Note | null;
+      revisions: Entry[];
+      projected: Entry[];
+      errors: string[];
+    }
   | { done: "closed" }
   /** The device could not go on: what it was doing, and why it is not replicating. */
   | { done: "failed"; error: string };
@@ -142,7 +168,8 @@ async function device(index: number): Promise<void> {
   let shown = "";
   replica.watch<Note | null>(get, { id }, (note) => (shown = note?.text ?? ""));
   // The device holds the note's revisions as it holds its rows: through a page that reads them.
-  replica.watch<Listed[]>(revisions, { id }, () => {});
+  replica.watch<Entry[]>(revisions, { id }, () => {});
+  let typed = false;
   // `get` and `list` return parts of the note: its writes run on the device only once a query
   // returns it whole (docs/spec/mutations/online.yaml, Unheld).
   await me.within(
@@ -217,10 +244,10 @@ async function device(index: number): Promise<void> {
           note: { text: saved.text, items: saved.items, plain: saved.plain },
         });
       } else if (order.go === "type") {
-        send({
-          done: "typed",
-          ...(await typeAll(order.step, order.count, order.fail, order.back)),
-        });
+        const report = await typeAll(order.step, order.count, order.fail, order.back);
+        if (!typed) replica.watch<Whole[]>(revised, { id }, () => {});
+        typed = true;
+        send({ done: "typed", ...report });
       } else if (order.go === "drop") {
         send({
           done: "dropped",
@@ -232,7 +259,7 @@ async function device(index: number): Promise<void> {
       } else if (order.go === "restore" || order.go === "refused") {
         let revId = order.go === "restore" ? order.revId : "";
         if (order.go === "refused") {
-          const listed = (await replica.query(revisions, { id })) as Listed[];
+          const listed = listing((await replica.query(revised, { id })) as Whole[]);
           revId = listed.find((revision) => revision.origin === "rejected")?.revId ?? "";
         }
         let note: Note | null = null;
@@ -248,12 +275,14 @@ async function device(index: number): Promise<void> {
         send({ done: "settled", idle, ...(idle ? {} : { fault: me.reason }) });
       } else if (order.go === "read") {
         let note: Note | null = null;
-        let listed: Listed[] = [];
+        let listed: Entry[] = [];
+        let projected: Entry[] = [];
         const errors = await attempt(async () => {
           note = (await replica.query(get, { id })) as Note | null;
-          listed = (await replica.query(revisions, { id })) as Listed[];
+          projected = (await replica.query(revisions, { id })) as Entry[];
+          listed = typed ? listing((await replica.query(revised, { id })) as Whole[]) : projected;
         });
-        send({ done: "read", note, revisions: listed, errors });
+        send({ done: "read", note, revisions: listed, projected, errors });
       } else if (order.go === "close") {
         await replica.destroy();
         send({ done: "closed" }, () => process.exit(0));
@@ -357,7 +386,7 @@ async function parent(): Promise<void> {
   };
   const deployed = async () => ({
     note: (await hosted.query(get, { id: id! })) as Note | null,
-    revisions: (await hosted.query(revisions, { id: id! })) as Listed[],
+    revisions: (await hosted.query(revisions, { id: id! })) as Entry[],
   });
   const steps: Record<string, number> = {};
   const busy = new Set<number>();
@@ -379,22 +408,32 @@ async function parent(): Promise<void> {
       }
     let read: Extract<Report, { done: "read" }>[] = [];
     let target = await deployed();
-    const shown = (listed: Listed[]) =>
+    const shown = (listed: Entry[]) =>
       listed.map(({ revId, origin, status }) => `${origin}:${status}:${revId.slice(0, 8)}`);
     const parted = () =>
       read.flatMap((held, index) => {
         const listed = held.revisions.filter((revision) => revision.origin !== "rejected");
         return [
           ...(same(held.note, target.note) ? [] : [{ index, what: "note", detail: "" }]),
-          ...(same(listed, target.revisions)
-            ? []
-            : [
-                {
-                  index,
-                  what: "revisions",
-                  detail: `: ${JSON.stringify(shown(listed))} against ${JSON.stringify(shown(target.revisions))}`,
-                },
-              ]),
+          ...(
+            [
+              { what: "revisions", from: listed },
+              {
+                what: "listed revisions",
+                from: held.projected.filter((revision) => revision.origin !== "rejected"),
+              },
+            ] satisfies { what: string; from: Entry[] }[]
+          ).flatMap(({ what, from }) =>
+            same(from, target.revisions)
+              ? []
+              : [
+                  {
+                    index,
+                    what,
+                    detail: `: ${JSON.stringify(shown(from))} against ${JSON.stringify(shown(target.revisions))}`,
+                  },
+                ],
+          ),
         ];
       });
     while (now() - started < settleMs) {

@@ -361,6 +361,11 @@ impl Driven {
         .map_err(|failure| failure.message)
     }
 
+    /// The value the core last published for `watch`.
+    pub(super) fn shown(&self, watch: u32) -> Option<&[u8]> {
+        self.held.get(&watch).map(Vec::as_slice)
+    }
+
     /// What the core answered `call`, once it settled.
     pub(super) fn settled(&mut self, call: u32) -> Option<CoreAnswer> {
         let at = self
