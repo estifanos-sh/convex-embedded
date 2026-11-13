@@ -1,7 +1,6 @@
 import { v } from "convex/values";
 
 import { replicated } from "./_embedded/logs";
-import "./calls";
 
 /** `run`'s rows, printing which watch's arguments ran it. */
 export const watched = replicated.query({

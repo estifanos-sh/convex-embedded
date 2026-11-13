@@ -13,7 +13,10 @@ import type { Analysis } from "../../../../docs/engineering/size.yaml";
 
 const SOURCE_EXTENSION = /\.([mc]?)(?:tsx?|jsx?)$/;
 const SETTLE = "_settle";
-/** {@link Analysis}: a module id no Convex module takes, since the CLI deploys no `schema.ts`. */
+/**
+ * {@link Analysis}: the module id of `_embedded/schema.ts`, which only a `schema.tsx`, `.mjs`,
+ * `.cjs` or `.jsx` takes, since the CLI deploys no `schema.ts` or `schema.js`.
+ */
 const ANALYSIS = "schema";
 
 /** What the generated contract names of one bundle: its manifest, device-only modules and hash. */
@@ -74,13 +77,21 @@ export class Generated {
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
       .map(([moduleId, { file }]) => `  ${key(moduleId)}: "${this.specifier(file)}",`)
       .join("\n");
+    const stamped = this.#replicated().length > 0;
+    const manifest = `${literal(graph.manifest)} as const`;
     return `${HEADER}
-import { defineLocal } from "@estifanos-sh/convex-embedded/internal/local";
-import schema from "${this.specifier(this.project.schemaPath)}";
+import { defineLocal${stamped ? ", stampManifest" : ""} } from "@estifanos-sh/convex-embedded/internal/local";
+${stamped ? `\nimport { analysis } from "${this.specifier(this.project.buildersPath(ANALYSIS))}";\n` : ""}import schema from "${this.specifier(this.project.schemaPath)}";
 
 export { schema };
 
-export const embeddedManifest = ${literal(graph.manifest)} as const;
+${
+  stamped
+    ? `const entries = ${manifest};
+
+export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);`
+    : `export const embeddedManifest = ${manifest};`
+}
 
 export const moduleGraphHash = ${JSON.stringify(graph.moduleGraphHash)};
 

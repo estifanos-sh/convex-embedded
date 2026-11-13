@@ -1,7 +1,6 @@
 import { v } from "convex/values";
 
 import { replicated } from "./_embedded/lates";
-import "./calls";
 
 /** Late note `n`, with no note; answers its id. */
 export const seed = replicated.mutation({

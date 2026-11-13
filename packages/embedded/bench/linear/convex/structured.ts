@@ -2,7 +2,6 @@ import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
 import { replicated } from "./_embedded/structured";
-import "./calls";
 
 // The `plain`, `structured` and `refile` product checks (`bench/plain.ts`, `bench/structured.ts`,
 // `bench/refile.ts`): every write names the run's one sheet and its blocks by position, so a device

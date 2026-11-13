@@ -124,6 +124,14 @@ Analysis:
     `convex/embedded.ts` reads the schema it hands `defineEmbedded`.
   from: [Deployment, principles.Cost]
 
+Drift:
+  rule: >-
+    The generated `embeddedManifest` carries the JSON of the analysis the builders read, and
+    `defineEmbedded` refuses `EMBEDDED_DEFINITION` when the schema it is handed analyzes to other
+    JSON, so a `schema.ts` deployed without regenerating fails as Convex analyzes `embedded.ts`
+    rather than splitting the deployment's two readers of one schema.
+  from: [Analysis, principles.OnePath]
+
 Component:
   rule: >-
     The component's modules are held to the same bar, Convex evaluating a module's graph for each

@@ -1,7 +1,6 @@
 import { ConvexError, v } from "convex/values";
 
 import { replicated } from "./_embedded/refs";
-import "./calls";
 
 /** Row `n` of `run`, naming nothing. */
 export const insert = replicated.mutation({

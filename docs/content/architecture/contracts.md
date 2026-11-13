@@ -104,7 +104,9 @@ does not check Convex's own `_generated` output or the application files.
 For each application, the bundler writes four things into its `convex/` directory:
 
 - **`embedded.generated.ts`**: the schema, the device manifest, the module graph's hash, which
-  modules are device-only, and the `local` builders.
+  modules are device-only, and the `local` builders. The manifest carries the builders' analysis,
+  and `defineEmbedded` refuses `EMBEDDED_DEFINITION` when the schema it is handed analyzes
+  otherwise, so a `schema.ts` deployed without regenerating fails at deploy.
 - **`_embedded/transport/<module>.ts`**: one module per application module with replicated
   functions, exporting each function's transport, which a device's records replay through; a
   deploy of an application module it was not generated from fails as Convex analyzes it.

@@ -2,7 +2,6 @@ import { makeFunctionReference, paginationOptsValidator } from "convex/server";
 import { type GenericId, v } from "convex/values";
 
 import { replicated, revisions } from "./_embedded/titles";
-import "./calls";
 
 const edited = makeFunctionReference<
   "mutation",

@@ -1,7 +1,6 @@
 import { v } from "convex/values";
 
 import { replicated } from "./_embedded/cards";
-import "./calls";
 
 /** Card `n`, holding `note` when one is given; answers its id. */
 export const seed = replicated.mutation({

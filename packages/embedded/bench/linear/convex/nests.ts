@@ -2,7 +2,6 @@ import { makeFunctionReference } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated, revisions } from "./_embedded/nests";
-import "./calls";
 import type { Barrier } from "../../../../../docs/spec/mutations/online.yaml";
 import type {
   Dangling,

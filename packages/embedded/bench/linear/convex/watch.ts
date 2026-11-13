@@ -2,7 +2,6 @@ import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
 import { replicated, revisions } from "./_embedded/watch";
-import "./calls";
 
 const history = revisions("watch");
 

@@ -1,7 +1,6 @@
 import { v } from "convex/values";
 
 import { replicated } from "./_embedded/folders";
-import "./calls";
 import type { Unreturned } from "../../../../../docs/spec/sync/pages.yaml";
 
 const folder = {

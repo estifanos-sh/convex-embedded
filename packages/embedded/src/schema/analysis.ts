@@ -1,0 +1,289 @@
+import type { JSONValue, ObjectFieldType, ValidatorJSON } from "convex/values";
+
+import { record, text } from "../lib/record";
+import type { ColumnDef, IndexDef, MergeFieldDef, TableDef } from "../storage/types";
+import type {
+  EmbeddedIndexPlacements,
+  EmbeddedSchemaAnalysis,
+  EmbeddedSchemaPlacements,
+} from "./define";
+import type { EmbeddedMergeMeta } from "./meta";
+
+/** The analysis `_embedded/schema.ts` carries, read back from its JSON, or `undefined`. */
+export function decodeAnalysis(value: unknown): EmbeddedSchemaAnalysis | undefined {
+  const analysis = record(value);
+  const placements = decodePlacements(analysis?.placements);
+  const tables = whole(array(record(analysis?.storeSchema)?.tables)?.map(decodeTable));
+  const names = strings(analysis?.tables);
+  return placements === undefined || tables === undefined || names === undefined
+    ? undefined
+    : { placements, storeSchema: { tables }, tables: names };
+}
+
+function decodePlacements(value: unknown): EmbeddedSchemaPlacements | undefined {
+  const placements = record(value);
+  const replicatedTables = strings(placements?.replicatedTables);
+  const remoteTables = strings(placements?.remoteTables);
+  const localTables = strings(placements?.localTables);
+  const merge = record(placements?.merge);
+  const indexes = record(placements?.indexes);
+  if (
+    replicatedTables === undefined ||
+    remoteTables === undefined ||
+    localTables === undefined ||
+    merge === undefined ||
+    indexes === undefined
+  )
+    return undefined;
+  const placed: EmbeddedSchemaPlacements = {
+    replicatedTables,
+    remoteTables,
+    localTables,
+    merge: {},
+    indexes: {},
+  };
+  for (const [table, fields] of Object.entries(merge)) {
+    const named = strings(fields);
+    if (named === undefined) return undefined;
+    placed.merge[table] = named;
+  }
+  for (const [table, held] of Object.entries(indexes)) {
+    const index = decodeIndexPlacements(held);
+    if (index === undefined) return undefined;
+    placed.indexes[table] = index;
+  }
+  return placed;
+}
+
+function decodeIndexPlacements(value: unknown): EmbeddedIndexPlacements | undefined {
+  const indexes = record(value);
+  const replicated = strings(indexes?.replicated);
+  const remote = strings(indexes?.remote);
+  const local = strings(indexes?.local);
+  return replicated === undefined || remote === undefined || local === undefined
+    ? undefined
+    : { replicated, remote, local };
+}
+
+function decodeTable(value: unknown): TableDef | undefined {
+  const table = record(value);
+  const name = text(table?.name);
+  const placement = table?.placement;
+  const columns = whole(array(table?.columns)?.map(decodeColumn));
+  const indexes = whole(array(table?.indexes)?.map(decodeIndex));
+  if (
+    table === undefined ||
+    name === undefined ||
+    (placement !== "replicated" && placement !== "device") ||
+    columns === undefined ||
+    indexes === undefined
+  )
+    return undefined;
+  const decoded: TableDef = { name, placement, columns, indexes };
+  if (table.mergeFields !== undefined) {
+    const mergeFields = whole(array(table.mergeFields)?.map(decodeMergeField));
+    if (mergeFields === undefined) return undefined;
+    decoded.mergeFields = mergeFields;
+  }
+  if (table.document !== undefined) {
+    const document = decodeValidator(table.document);
+    if (document === undefined) return undefined;
+    decoded.document = document;
+  }
+  if (table.searchIndexes !== undefined) {
+    const searchIndexes = whole(array(table.searchIndexes)?.map(decodeIndex));
+    if (searchIndexes === undefined) return undefined;
+    decoded.searchIndexes = searchIndexes;
+  }
+  return decoded;
+}
+
+function decodeColumn(value: unknown): ColumnDef | undefined {
+  const column = record(value);
+  const name = text(column?.name);
+  const field = column?.field;
+  if (name === undefined) return undefined;
+  if (field === undefined) return { name };
+  return typeof field === "string" ? { name, field } : undefined;
+}
+
+function decodeIndex(value: unknown): IndexDef | undefined {
+  const index = record(value);
+  const name = text(index?.name);
+  const fields = strings(index?.fields);
+  if (name === undefined || fields === undefined) return undefined;
+  if (index?.columns === undefined) return { name, fields };
+  const columns = strings(index.columns);
+  return columns === undefined ? undefined : { name, fields, columns };
+}
+
+function decodeMergeField(value: unknown): MergeFieldDef | undefined {
+  const merge = record(value);
+  const field = text(merge?.field);
+  const meta = decodeMerge(merge);
+  if (field === undefined || meta === undefined) return undefined;
+  if (merge?.optional === undefined) return { ...meta, field };
+  return merge.optional === true ? { ...meta, field, optional: true } : undefined;
+}
+
+function decodeMerge(merge: Record<string, unknown> | undefined): EmbeddedMergeMeta | undefined {
+  switch (merge?.kind) {
+    case "text":
+      if (merge.marks === undefined) return { kind: "text" };
+      return merge.marks === true ? { kind: "text", marks: true } : undefined;
+    case "count":
+      return { kind: "count" };
+    case "set": {
+      const member = decodeValidator(merge.member);
+      return member === undefined ? undefined : { kind: "set", member };
+    }
+    case "doc": {
+      const projection = decodeValidator(merge.projection);
+      if (projection === undefined) return undefined;
+      if (merge.shape === undefined) return { kind: "doc", projection };
+      const shape = record(merge.shape);
+      const keys = record(shape?.keys);
+      return shape?.kind === "map" && keys !== undefined
+        ? { kind: "doc", projection, shape: { kind: "map", keys } }
+        : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+function decodeValidator(value: unknown): ValidatorJSON | undefined {
+  const validator = record(value);
+  const type = validator?.type;
+  switch (type) {
+    case "null":
+    case "number":
+    case "bigint":
+    case "commitTs":
+    case "boolean":
+    case "string":
+    case "bytes":
+    case "any":
+      return { type };
+    case "literal": {
+      const literal = decodeJson(validator?.value);
+      return literal === undefined ? undefined : { type, value: literal };
+    }
+    case "id": {
+      const tableName = text(validator?.tableName);
+      return tableName === undefined ? undefined : { type, tableName };
+    }
+    case "array": {
+      const element = decodeValidator(validator?.value);
+      return element === undefined ? undefined : { type, value: element };
+    }
+    case "union": {
+      const members = whole(array(validator?.value)?.map(decodeValidator));
+      return members === undefined ? undefined : { type, value: members };
+    }
+    case "object": {
+      const fields = record(validator?.value);
+      if (fields === undefined) return undefined;
+      const decoded: Record<string, ObjectFieldType> = {};
+      for (const [name, field] of Object.entries(fields)) {
+        const held = decodeField(field);
+        if (held === undefined) return undefined;
+        decoded[name] = held;
+      }
+      return { type, value: decoded };
+    }
+    case "record": {
+      const keys = decodeKeys(validator?.keys);
+      const values = decodeField(validator?.values);
+      return keys === undefined || values === undefined || values.optional
+        ? undefined
+        : { type, keys, values: { fieldType: values.fieldType, optional: false } };
+    }
+    case "function": {
+      const fnType = validator?.fnType;
+      const args = validator?.args === undefined ? undefined : decodeValidator(validator.args);
+      const returns =
+        validator?.returns === undefined ? undefined : decodeValidator(validator.returns);
+      if (
+        (fnType !== undefined &&
+          fnType !== "query" &&
+          fnType !== "mutation" &&
+          fnType !== "action") ||
+        (validator?.args !== undefined && args === undefined) ||
+        (validator?.returns !== undefined && returns === undefined)
+      )
+        return undefined;
+      return {
+        type,
+        ...(fnType === undefined ? {} : { fnType }),
+        ...(args === undefined ? {} : { args }),
+        ...(returns === undefined ? {} : { returns }),
+      };
+    }
+    default:
+      return undefined;
+  }
+}
+
+function decodeField(value: unknown): ObjectFieldType | undefined {
+  const field = record(value);
+  const fieldType = decodeValidator(field?.fieldType);
+  const optional = field?.optional;
+  return fieldType === undefined || typeof optional !== "boolean"
+    ? undefined
+    : { fieldType, optional };
+}
+
+function decodeKeys(
+  value: unknown,
+): Extract<ValidatorJSON, { type: "record" }>["keys"] | undefined {
+  const keys = record(value);
+  switch (keys?.type) {
+    case "string":
+      return { type: "string" };
+    case "id": {
+      const tableName = text(keys.tableName);
+      return tableName === undefined ? undefined : { type: "id", tableName };
+    }
+    case "union": {
+      const members = whole(array(keys.value)?.map(decodeKeys));
+      return members === undefined ? undefined : { type: "union", value: members };
+    }
+    default:
+      return undefined;
+  }
+}
+
+function decodeJson(value: unknown): JSONValue | undefined {
+  if (value === null || typeof value === "boolean" || typeof value === "number") return value;
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return whole(value.map(decodeJson));
+  const fields = record(value);
+  if (fields === undefined) return undefined;
+  const decoded: Record<string, JSONValue> = {};
+  for (const [name, field] of Object.entries(fields)) {
+    const held = decodeJson(field);
+    if (held === undefined) return undefined;
+    decoded[name] = held;
+  }
+  return decoded;
+}
+
+function array(value: unknown): readonly unknown[] | undefined {
+  return Array.isArray(value) ? value : undefined;
+}
+
+function strings(value: unknown): string[] | undefined {
+  return whole(array(value)?.map(text));
+}
+
+/** `items` when every one decoded, else `undefined`. */
+function whole<T>(items: readonly (T | undefined)[] | undefined): T[] | undefined {
+  if (items === undefined) return undefined;
+  const decoded: T[] = [];
+  for (const item of items) {
+    if (item === undefined) return undefined;
+    decoded.push(item);
+  }
+  return decoded;
+}

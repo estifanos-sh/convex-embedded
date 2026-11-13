@@ -2,7 +2,6 @@ import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
 import { replicated } from "./_embedded/ties";
-import "./calls";
 
 /** Row `n` of `run`, one transaction each, so each row's creation time is its own. */
 export const insert = replicated.mutation({

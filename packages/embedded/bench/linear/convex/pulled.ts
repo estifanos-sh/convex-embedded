@@ -2,7 +2,6 @@ import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
 import { replicated } from "./_embedded/pulled";
-import "./calls";
 
 export const seed = replicated.mutation({
   args: { run: v.string(), from: v.number(), count: v.number(), bytes: v.number() },

@@ -3,7 +3,6 @@ import { type GenericId, type Value, v } from "convex/values";
 
 import { Apps } from "../../walker/apps";
 import { replicated, revisions } from "./_embedded/kinds";
-import "./calls";
 import type { Rollback } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Owned } from "../../../../../docs/spec/mutations/replay.yaml";
 

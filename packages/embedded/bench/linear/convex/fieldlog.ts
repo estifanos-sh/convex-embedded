@@ -10,7 +10,7 @@ import {
 } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
-import { components } from "../../../../../demos/notes/convex/_generated/api";
+import { components } from "./mount";
 import { Seal } from "../../../src/lib/digest";
 import { LIMITS } from "../../../src/lib/limits";
 import schema from "./schema";

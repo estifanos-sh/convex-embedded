@@ -2,7 +2,6 @@ import { makeFunctionReference } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated } from "./_embedded/attachments";
-import "./calls";
 import type { Unreturned } from "../../../../../docs/spec/sync/pages.yaml";
 
 /** Row `n` of `run`, naming `file` when it is given. */

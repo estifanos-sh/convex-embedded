@@ -2,7 +2,6 @@ import { makeFunctionReference } from "convex/server";
 import { type GenericId, v } from "convex/values";
 
 import { replicated } from "./_embedded/borns";
-import "./calls";
 
 const VALUES = { text: "seed", doc: { items: [{ n: 0 }] }, count: 1 };
 

@@ -1,11 +1,14 @@
 import type { ComponentApi } from "../component/_generated/component";
+import { EmbeddedDefinitionError } from "../lib/error";
 import type { EmbeddedSchema, MergeField } from "../schema/define";
+import { decodeStamp } from "../schema/stamp";
 import { Deployment } from "./deployment";
 import { Installation } from "./installation";
 import { Pull } from "./pull";
 import { Push } from "./push";
 import type { FunctionManifest } from "./query";
 import { Surface } from "./surface";
+import type { Drift } from "../../../../docs/engineering/size.yaml";
 
 export type EmbeddedComponent = ComponentApi<string | undefined>;
 export type MergeFields = ReadonlyMap<string, ReadonlyMap<string, MergeField>>;
@@ -42,7 +45,13 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
    * `convex/embedded.ts` as `push`.
    */
   readonly push: Push["mutation"];
+  /** @throws `EMBEDDED_DEFINITION` when the schema is not the one the builders were generated from ({@link Drift}). */
   constructor(options: DefineEmbeddedOptions<Schema>) {
+    const written = decodeStamp(options.manifest);
+    if (written !== undefined && written !== JSON.stringify(options.schema.analysis))
+      throw new EmbeddedDefinitionError(
+        "convex/schema.ts changed since the bundler wrote convex/embedded.generated.ts and convex/_embedded/: rebuild to regenerate them.",
+      );
     const installation = new Installation(options);
     super(installation, new Deployment());
     this.pull = new Pull(installation).query;

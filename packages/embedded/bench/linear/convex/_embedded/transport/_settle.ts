@@ -3,7 +3,7 @@
 
 import { Settle } from "@estifanos-sh/convex-embedded/internal/replicated";
 
-import { components } from "../../../../../../../demos/notes/convex/_generated/api";
+import { components } from "../../mount";
 import { analysis } from "../schema.js";
 
 export const { run, fold, rows, driving } = new Settle({
