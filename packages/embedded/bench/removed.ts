@@ -62,6 +62,7 @@ export class RemovedCheck {
     const failures: string[] = [];
     const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
+    const emptied = { settled: 0, heads: 0 };
     const a = new Replica(join(stores, `removed-${run}-a`, "store.db"), url);
     const b = new Replica(join(stores, `removed-${run}-b`, "store.db"), url);
     await a.open(true);
@@ -212,8 +213,16 @@ export class RemovedCheck {
           if (answer?.count === VALUES.count.last) resolve();
         });
       });
+      const before = a.settled.length;
       await a.mutation(clear, { id: unstated });
       await agreed(unstated, "text", "");
+      const settlements = a.settled.slice(before);
+      emptied.settled = settlements.length;
+      emptied.heads = settlements.filter(
+        ({ revisions }) => Array.isArray(revisions) && revisions.length > 0,
+      ).length;
+      if (emptied.settled === 0 || emptied.heads !== 0)
+        failures.push(`${stage}: ${emptied.heads} of ${emptied.settled} settlements Head'ed`);
       stage = "required";
       const [note] = (await hosted.mutation(seedNotes, { run, count: 1 })) as string[];
       if (note === undefined) throw new EmbeddedError("EMBEDDED_INVARIANT", "no note");
@@ -266,9 +275,10 @@ export class RemovedCheck {
         root: "not exposed by the product",
         lost: 0,
         intended: { heads: 0, rejected: 0 },
-        happened: { heads: 0, rejected: 0 },
+        happened: { heads: emptied.heads, rejected: 0 },
         cascade: { count: 0, records: 0, fraction: 0 },
         devices: [{ device: 0, idle: true, valuesMatch: failures.length === 0 }],
+        emptied,
       },
     };
     console.info(`check removed: ${JSON.stringify(report.check)}`);

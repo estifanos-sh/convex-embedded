@@ -222,17 +222,20 @@ impl Base for View<'_> {
     }
 
     fn unreached(&self, path: &[Step]) -> bool {
-        let Some((Step::Key(key), parent)) = path.split_last() else {
-            return false;
-        };
         let mut work = self.work.borrow_mut();
-        let assigned = matches!(
-            self.containers.get(parent),
-            Some(Container::Map(map)) if map
-                .0
-                .get(key)
-                .is_some_and(|held| held.value(self.rows, self.seen, &mut work).is_some())
-        );
+        let register = match path.split_last() {
+            None => match self.containers.get(Step::presence().as_slice()) {
+                Some(Container::Cell(presence)) => Some(presence),
+                _ => None,
+            },
+            Some((Step::Key(key), parent)) => match self.containers.get(parent) {
+                Some(Container::Map(map)) => map.0.get(key),
+                _ => None,
+            },
+            Some(_) => return false,
+        };
+        let assigned =
+            register.is_some_and(|held| held.value(self.rows, self.seen, &mut work).is_some());
         !assigned && !self.renders(path, Kind::at(self.kind, path), &mut work)
     }
 

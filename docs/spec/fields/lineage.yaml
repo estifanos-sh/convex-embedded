@@ -91,12 +91,12 @@ Unhosted:
     alone, reading none of its texts, for no text is typed `v.id`; only another id costs its
     insertion's index range, which a hosted run's stale query reads and a Head's push reads in its
     transaction; finding none on the stale snapshot stands only where that snapshot is the
-    transaction's, and is read again in the transaction otherwise, for an older snapshot may predate the insertion (runtime/meta.yaml,
-    Stale), while a pair or a position `B` holds, found on any snapshot, stands: a row's insertion
-    is written once, by the transaction that inserts the row, and never changed or deleted. A row
-    the transaction inserted is a hosted row, its own lineage, or a pair the run knows (Shared). So
-    an append to a list of hosted ids reads no insertion, and its call carries the list once each
-    way it writes.
+    transaction's, and is read again in the transaction otherwise, for an older snapshot may
+    predate the insertion (runtime/meta.yaml, Stale), while a pair or a position `B` holds, found
+    on any snapshot, stands: a row's insertion is written once, by the transaction that inserts the
+    row, and never changed or deleted. A row the transaction inserted is a hosted row, its own
+    lineage, or a pair the run knows (Shared). So an append to a list of hosted ids reads no
+    insertion, and its call carries the list once each way it writes.
   from: [Rendered, Shared, principles.Cost, runtime/meta.Stale]
   checked: [owners]
 

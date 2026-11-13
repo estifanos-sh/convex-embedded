@@ -165,11 +165,16 @@ export class View implements Base {
 
   unreached(path: Path): boolean {
     const last = path.at(-1);
-    if (last === undefined || !("key" in last)) return false;
-    const parent = this.#container(path.slice(0, -1));
-    const assigned =
-      parent?.kind === "map" &&
-      parent.map.keys.get(last.key)?.value(this.#rows, this.#seen, this.#work) !== undefined;
+    if (last !== undefined && !("key" in last)) return false;
+    const held = last === undefined ? this.#container(Schema.presence) : undefined;
+    const parent = last === undefined ? undefined : this.#container(path.slice(0, -1));
+    const register =
+      held?.kind === "cell"
+        ? held.cell
+        : last !== undefined && parent?.kind === "map"
+          ? parent.map.keys.get(last.key)
+          : undefined;
+    const assigned = register?.value(this.#rows, this.#seen, this.#work) !== undefined;
     return !assigned && !this.#renders(path, Schema.at(this.kind, path));
   }
 

@@ -21,7 +21,6 @@ import { Same } from "../component/sequenced/same";
 import { View } from "../component/sequenced/view";
 import { fieldValue } from "../schema/field";
 import { Row } from "../sequence/fold/row";
-import { Schema } from "../sequence/schema";
 import type { Installation } from "./installation";
 import type { Viewed } from "../component/viewed";
 import { Settle } from "./settle";
@@ -362,12 +361,7 @@ export class Bases {
     if (kind === undefined || named === undefined) return false;
     const { through: lineaged, below } =
       row === null ? await this.#absent(named) : await this.based(table, rowId, field, row);
-    const through =
-      lineaged !== undefined
-        ? await this.hosting(table, field, lineaged)
-        : row === null && expected !== undefined
-          ? Schema.empty(kind)
-          : undefined;
+    const through = lineaged === undefined ? undefined : await this.hosting(table, field, lineaged);
     return below !== true && Same.present(kind, through, expected);
   }
 

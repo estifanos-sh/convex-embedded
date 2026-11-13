@@ -674,7 +674,11 @@ export class Diff {
       if (!removed) diff.#push(Schema.presence, { kind: "clear" });
     } else {
       diff.#container([], written, false);
-      if (removed && empty !== undefined && Values.equal(written, empty))
+      if (
+        empty !== undefined &&
+        Values.equal(written, empty) &&
+        (removed || base.unreached?.([]) === true)
+      )
         diff.#push(Schema.presence, { kind: "cell", value: null });
     }
     return diff.edits;

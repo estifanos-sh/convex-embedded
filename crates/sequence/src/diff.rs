@@ -603,7 +603,9 @@ impl<'a> Diff<'a> {
             }
             _ => {
                 diff.container(&[], written, false)?;
-                if base.removed() && empty.is_some_and(|empty| Values::same(written, &empty)) {
+                if empty.is_some_and(|empty| Values::same(written, &empty))
+                    && (base.removed() || base.unreached(&[]))
+                {
                     diff.push(&Step::presence(), Change::Cell { value: Value::Null });
                 }
             }
