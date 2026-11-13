@@ -40,8 +40,9 @@ fn released(dir: &Path, n: usize) -> Result<(bool, usize), String> {
             .store
             .remote()
             .settled()
-            .holds("notes", &hosted)
+            .at("notes", &hosted)
             .map_err(|error| error.to_string())
+            .map(|at| at.is_some())
     };
     if !holds(&deployment)? {
         return Err("the applied write's row was released before any page answered".to_owned());

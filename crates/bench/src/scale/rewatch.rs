@@ -1565,8 +1565,9 @@ fn reasked(dir: &Path, n: usize) -> Result<(u64, usize, bool, usize, usize), Str
     let released = !store
         .remote()
         .settled()
-        .holds("notes", &hosted)
-        .map_err(|error| error.to_string())?;
+        .at("notes", &hosted)
+        .map_err(|error| error.to_string())
+        .map(|at| at.is_some())?;
     Ok((wrote, lines, released, reported, reason))
 }
 
@@ -1660,8 +1661,9 @@ fn reopened_refused(dir: &Path, n: usize) -> Result<bool, String> {
     let released = !store
         .remote()
         .settled()
-        .holds("notes", &hosted)
-        .map_err(|error| error.to_string())?;
+        .at("notes", &hosted)
+        .map_err(|error| error.to_string())
+        .map(|at| at.is_some())?;
     Ok(released)
 }
 

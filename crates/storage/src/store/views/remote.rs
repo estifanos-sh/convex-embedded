@@ -946,12 +946,12 @@ impl Settled<'_> {
             .read(|txn| txn.atomic(|| txn.remote_settled_release(through, limit)))
     }
 
-    /// Whether an applied write of this device holds the row `hosted` until every held page has
-    /// answered at or after its commit (docs/spec/sync/pages.yaml, Applied).
-    pub fn holds(&self, table: &str, hosted: &str) -> Result<bool, StorageError> {
+    /// The commit of the newest applied write of this device holding the row `hosted`
+    /// (docs/spec/sync/pages.yaml, Applied).
+    pub fn at(&self, table: &str, hosted: &str) -> Result<Option<i64>, StorageError> {
         self.store.read(|txn| {
             Ident::decode(table)?;
-            txn.remote_settled_holds(table, hosted)
+            txn.remote_settled_at(table, hosted)
         })
     }
 }

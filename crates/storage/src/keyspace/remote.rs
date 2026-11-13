@@ -644,15 +644,15 @@ impl Keys<'_> {
             .transpose()
     }
 
-    /// Whether an applied settlement's write of the row `hosted` waits to be released.
-    pub(crate) fn settled_holds(
+    /// The commit of the newest applied settlement's write of the row `hosted` awaiting release.
+    pub(crate) fn settled_at(
         &mut self,
         identity: &str,
         table: &str,
         hosted: &str,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<Option<i64>, StorageError> {
         let row = self.settled_row_key(identity, table, hosted)?.into_bytes();
-        Ok(self.settled_row(&row)?.is_some())
+        self.settled_row(&row)
     }
 
     /// The settled rows written at or before `through`, oldest first, at most `limit` of them.

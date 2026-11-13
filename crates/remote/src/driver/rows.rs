@@ -42,13 +42,15 @@ const SEGMENT: usize = 4;
 const FIRST: &str = "0000";
 
 /// Why an entry's query is refused: its text, and the Embedded code and refusal the deployment
-/// typed the refusal with, or the `ConvexError` data the application threw, when it did.
-#[derive(Clone, PartialEq)]
+/// typed the refusal with, or the `ConvexError` data the application threw, when it did, and the
+/// deployment time it was first answered at, which no later answer of the same reason moves (Owed).
+#[derive(Clone)]
 struct Refused {
     message: String,
     code: Option<String>,
     refusal: Option<String>,
     data: Option<Value>,
+    at: Option<Timestamp>,
 }
 
 impl Refused {
@@ -56,22 +58,28 @@ impl Refused {
     /// else a protocol failure naming its text.
     fn answered(
         refused: &str,
-        code: Option<String>,
-        refusal: Option<String>,
-        data: Option<Value>,
+        (code, refusal, data): (Option<String>, Option<String>, Option<Value>),
+        at: Option<Timestamp>,
     ) -> Self {
         if code.is_none() && data.is_none() {
             let endpoint = storage::WIRE_ENDPOINT_PULL;
-            return RemoteError::Protocol(format!("{endpoint} refused: {refused}"))
+            let cause: Self = RemoteError::Protocol(format!("{endpoint} refused: {refused}"))
                 .cause()
                 .into();
+            return Self { at, ..cause };
         }
         Self {
             message: crate::tick::bounded_cause(refused),
             code,
             refusal,
             data,
+            at,
         }
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        (&self.message, &self.code, &self.refusal, &self.data)
+            == (&other.message, &other.code, &other.refusal, &other.data)
     }
 }
 
@@ -82,6 +90,7 @@ impl From<RemoteMutationCause> for Refused {
             code: cause.code,
             refusal: None,
             data: None,
+            at: None,
         }
     }
 }
@@ -2645,7 +2654,7 @@ impl RowsLane {
                 return self.rerun(session, pulls, &page_id, vec![answer]);
             }
             Then::Open { open, .. } => {
-                let why = Refused::answered(&refused, code, refusal, data);
+                let why = Refused::answered(&refused, (code, refusal, data), session.results_ts);
                 self.withhold(Arc::clone(&open.scope), why.clone());
                 self.said.insert(Arc::clone(&open.scope), why);
                 if let Some((subscriber, stamp)) = standing {
@@ -2725,7 +2734,8 @@ impl RowsLane {
                     }
                     failing.stamp = stamp;
                     let (refused, code, refusal, data) = failure_parts(result);
-                    let why = Refused::answered(&refused, code, refusal, data);
+                    let why =
+                        Refused::answered(&refused, (code, refusal, data), session.results_ts);
                     self.report_refused(scope, why);
                 }
                 None => {}
@@ -2777,7 +2787,7 @@ impl RowsLane {
             .collect::<Vec<_>>();
         match then {
             Then::Open { open, .. } => {
-                let owned = self.opened(*open, answers);
+                let owned = self.opened(*open, answers, snapshot);
                 self.standing = owned
                     .iter()
                     .map(|(answer, _)| Arc::from(answer.page_id()))
@@ -2799,14 +2809,19 @@ impl RowsLane {
         }
     }
 
-    fn opened(&mut self, held: HeldPage, answers: Vec<PageAnswer>) -> Vec<(PageAnswer, HeldPage)> {
+    fn opened(
+        &mut self,
+        held: HeldPage,
+        answers: Vec<PageAnswer>,
+        at: Option<Timestamp>,
+    ) -> Vec<(PageAnswer, HeldPage)> {
         if let Some(PageAnswer::Withheld {
             refused,
             code,
             refusal,
         }) = answers.first()
         {
-            let why = Refused::answered(refused, Some(code.clone()), refusal.clone(), None);
+            let why = Refused::answered(refused, (Some(code.clone()), refusal.clone(), None), at);
             self.withhold(held.scope, why);
             return Vec::new();
         }
@@ -2905,18 +2920,21 @@ impl RowsLane {
                         code: None,
                         refusal: None,
                         data: None,
+                        at: None,
                     },
                     Some(Refused {
                         message,
                         code,
                         refusal,
                         data,
+                        at,
                     }) => QueryRefusal {
                         result_cache_key,
                         message: Some(message),
                         code,
                         refusal,
                         data,
+                        at: at.map(i64::from),
                     },
                 })
             })
@@ -3593,7 +3611,7 @@ impl RowsLane {
         }
         if self.refused_again(held, &answer) {
             self.refusing.remove(&**page_id);
-            self.report_again(page_id, *answer);
+            self.report_again(page_id, *answer, session.results_ts);
             self.held(session, page_id, latest);
             self.drifted(page_id, lists);
             settled.push(subscriber_id);
@@ -3850,7 +3868,7 @@ impl RowsLane {
         self.standings.get(key).and_then(|standing| standing.back)
     }
 
-    fn report_again(&mut self, page_id: &str, answer: PageAnswer) {
+    fn report_again(&mut self, page_id: &str, answer: PageAnswer, at: Option<Timestamp>) {
         let Some(scope) = self
             .pages
             .get(page_id)
@@ -3867,7 +3885,8 @@ impl RowsLane {
             ..
         } = answer
         {
-            self.report_refused(scope, Refused::answered(&refused, code, refusal, data));
+            let why = Refused::answered(&refused, (code, refusal, data), at);
+            self.report_refused(scope, why);
         }
     }
 
@@ -3875,19 +3894,20 @@ impl RowsLane {
         &mut self,
         scope: &Arc<str>,
         refused: &str,
-        (code, refusal, data): (Option<String>, Option<String>, Option<Value>),
+        typed: (Option<String>, Option<String>, Option<Value>),
+        at: Option<Timestamp>,
     ) {
         if self.mark(scope, Mark::Refused, true) {
             self.said.remove(scope);
         }
         if self.back(scope) == Some(Mark::Refused) {
-            let why = Refused::answered(refused, code, refusal, data);
+            let why = Refused::answered(refused, typed, at);
             self.report_refused(Arc::clone(scope), why);
         }
     }
 
     fn report_refused(&mut self, scope: Arc<str>, why: Refused) {
-        if self.said.get(&scope) != Some(&why) {
+        if !self.said.get(&scope).is_some_and(|said| said.same(&why)) {
             self.said.insert(Arc::clone(&scope), why.clone());
             self.refusals.insert(scope, Some(why));
         }
@@ -4139,7 +4159,12 @@ impl RowsLane {
                         self.resetting(&page_id, held);
                         continue;
                     }
-                    self.refuses(&held.scope, &refused, (code, refusal, data));
+                    self.refuses(
+                        &held.scope,
+                        &refused,
+                        (code, refusal, data),
+                        session.results_ts,
+                    );
                     // The page stays held, its part holding no page, so its query loads while the
                     // rows, files and fields it held stay in the store. Nothing asks for it again:
                     // its watch answers anew when Convex runs it again, once what the run read

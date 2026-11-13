@@ -341,8 +341,8 @@ impl Edits {
         Ok(self.held(store, id, output)? != Hold::Free)
     }
 
-    /// How the device holds the rows `docs` names: an edit if any is, else applied if any an
-    /// applied write holds (docs/spec/queries/watches.yaml, `OwnWrites`).
+    /// How the device holds the rows `docs` names: an edit if any is, else applied at the newest
+    /// commit of the applied writes holding any (docs/spec/queries/watches.yaml, `OwnWrites`).
     pub(super) fn read(
         &mut self,
         store: &EmbeddedStore,
@@ -353,7 +353,11 @@ impl Edits {
             for id in &read.ids {
                 match self.held(store, id, false)? {
                     Hold::Edit => return Ok(Hold::Edit),
-                    Hold::Applied => held = Hold::Applied,
+                    Hold::Applied(at) => {
+                        if !matches!(held, Hold::Applied(newest) if newest >= at) {
+                            held = Hold::Applied(at);
+                        }
+                    }
                     Hold::Free => {}
                 }
             }
@@ -659,8 +663,9 @@ fn replicated(store: &EmbeddedStore, table: &str) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Hold {
     Free,
-    /// An applied write holds it until its row is released (docs/spec/sync/pages.yaml, Applied).
-    Applied,
+    /// An applied write committed at this deployment time holds it until its row is released
+    /// (docs/spec/sync/pages.yaml, Applied).
+    Applied(i64),
     Edit,
 }
 
@@ -694,10 +699,10 @@ fn hold(store: &EmbeddedStore, id: &str) -> Result<Hold, StorageError> {
                 return Ok(Hold::Edit);
             }
             let applied = match filing.hosted() {
-                Some(hosted) => store.remote().settled().holds(table, &hosted)?,
-                None => false,
+                Some(hosted) => store.remote().settled().at(table, &hosted)?,
+                None => None,
             };
-            Ok(if applied { Hold::Applied } else { Hold::Free })
+            Ok(applied.map_or(Hold::Free, Hold::Applied))
         }
     }
 }

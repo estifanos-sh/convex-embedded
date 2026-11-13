@@ -2,9 +2,11 @@
 //! row its run reads (docs/spec/queries/watches.yaml, `OwnWrites`, Refused, Settled):
 //!
 //! - while the write is pending its own run answers over the refusal;
-//! - once the deployment applied it, the refusal from before its write answers no more;
+//! - once the deployment applied it, until results reach its commit, its own run still answers;
+//! - results at its commit answering nothing new, the refusal from before it answers, as Convex's
+//!   unchanged error does once a mutation is reflected;
 //! - the deployment refusing the page again after the commit, the refusal answers;
-//! - and a turn later, as the write's row is released, the refusal still answers.
+//! - and a turn later the refusal still answers.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -60,6 +62,7 @@ struct Deployment {
     opens: Vec<u64>,
     mints: BTreeMap<String, String>,
     pushed: bool,
+    applied: Option<Answer>,
 }
 
 impl Deployment {
@@ -159,6 +162,7 @@ impl Deployment {
 
     fn answer(&mut self, driven: &mut Driven) -> Result<(), String> {
         loop {
+            let pushed = self.pushed;
             let mut replies = Vec::new();
             for effect in std::mem::take(&mut driven.wire) {
                 match effect {
@@ -185,6 +189,9 @@ impl Deployment {
                 return Ok(());
             }
             driven.drive(replies)?;
+            if self.pushed && !pushed {
+                self.applied = Some(answered(driven));
+            }
         }
     }
 
@@ -289,17 +296,17 @@ fn cases(pack: &str, dir: &Path) -> Result<bool, String> {
     }])?;
     let pending = answered(&driven);
     deployment.answer(&mut driven)?;
-    deployment.turn(&mut driven, None)?;
-    let applied = answered(&driven);
     if !deployment.pushed {
         return Err("the device pushed no insert".to_owned());
     }
+    let applied = deployment.applied.take().unwrap_or(Answer::Nothing);
+    deployment.turn(&mut driven, None)?;
+    let reflected = answered(&driven);
     deployment.turn(&mut driven, Some(REFUSED))?;
     let again = answered(&driven);
     deployment.turn(&mut driven, None)?;
     let after = answered(&driven);
-    let mut pass = true;
-    for (name, held, what) in [
+    Ok(report(&[
         (
             "the refused page's watch answers the refusal",
             refused == Answer::Refused,
@@ -311,9 +318,14 @@ fn cases(pack: &str, dir: &Path) -> Result<bool, String> {
             &pending,
         ),
         (
-            "the write applied, the refusal from before it answers no more",
-            applied != Answer::Refused,
+            "the write applied, before results reach its commit, its own run answers",
+            applied == Answer::Rows(1),
             &applied,
+        ),
+        (
+            "results at its commit answering nothing new, the refusal answers",
+            reflected == Answer::Refused,
+            &reflected,
         ),
         (
             "the page refused again after the write's commit answers the refusal",
@@ -325,8 +337,13 @@ fn cases(pack: &str, dir: &Path) -> Result<bool, String> {
             after == Answer::Refused,
             &after,
         ),
-    ] {
-        let count = u64::from(held);
+    ]))
+}
+
+fn report(cases: &[(&str, bool, &Answer)]) -> bool {
+    let mut pass = true;
+    for (name, held, what) in cases {
+        let count = u64::from(*held);
         println!(
             "{}",
             gate(
@@ -336,7 +353,7 @@ fn cases(pack: &str, dir: &Path) -> Result<bool, String> {
                 (1, 1),
                 (count, count),
                 "= 1",
-                held
+                *held
             )
         );
         if !held {
@@ -344,5 +361,5 @@ fn cases(pack: &str, dir: &Path) -> Result<bool, String> {
         }
         pass &= held;
     }
-    Ok(pass)
+    pass
 }

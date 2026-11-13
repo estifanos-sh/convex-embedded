@@ -57,8 +57,9 @@ fn released(dir: &Path, n: usize) -> Result<(bool, bool), String> {
             .store
             .remote()
             .settled()
-            .holds("notes", &hosted)
+            .at("notes", &hosted)
             .map_err(|error| error.to_string())
+            .map(|at| at.is_some())
     };
     deployment.transition_to(deployment.version.0, &[], FIRST + 1);
     deployment.drain()?;

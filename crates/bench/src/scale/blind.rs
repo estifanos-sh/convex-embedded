@@ -192,8 +192,9 @@ fn twice(dir: &Path, n: usize) -> Result<(Option<String>, Option<String>), Strin
         .store
         .remote()
         .settled()
-        .holds("notes", "r0")
-        .map_err(|error| error.to_string())?;
+        .at("notes", "r0")
+        .map_err(|error| error.to_string())
+        .map(|at| at.is_some())?;
     Ok((
         kept,
         (!holds)

@@ -1351,11 +1351,8 @@ impl Watches {
     }
 
     /// Whether the device's own commit answers the run (docs/spec/queries/watches.yaml, Overlay,
-    /// `OwnWrites`): a write not yet applied answers over the deployment's copy and refusal, and an
-    /// applied one only over a copy the watch holds, which a refused page is not. A refusal the
-    /// deployment gave before the write refused what the write since changed, so it is dropped.
-    /// Each row is asked of the store once, then again only once a write of this device reaches
-    /// it, or while it is an edit.
+    /// `OwnWrites`, Refused). Each row is asked of the store once, then again only once a write of
+    /// this device reaches it, or while it is an edit.
     fn own(
         &mut self,
         watch: Watch,
@@ -1365,9 +1362,11 @@ impl Watches {
         let store = Arc::clone(&self.store);
         let online = self.online();
         let spans = (!online).then_some(self.hosts.turns);
-        let current = key.filter(|key| {
-            !online || (self.hosts.scope.landed(key) && !self.hosts.refusals.contains_key(*key))
-        });
+        let current = key.filter(|key| !online || self.hosts.scope.landed(key));
+        let refused = key
+            .filter(|_| online)
+            .and_then(|key| self.hosts.refusals.get(key))
+            .map(|refusal| refusal.at);
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(false);
         };
@@ -1384,25 +1383,15 @@ impl Watches {
         {
             reading.touch(entry, &store, (&moved, &withheld))?;
         }
-        let own = match view.edits.read(&store, &reads.set.docs)? {
+        Ok(match view.edits.read(&store, &reads.set.docs)? {
             Hold::Edit => true,
-            Hold::Applied => match current {
-                Some(key) => kept(&store, view, key, spans)?,
-                None => false,
+            Hold::Applied(commit) => match (refused, current) {
+                (Some(at), _) => at.is_some_and(|at| at < commit),
+                (None, Some(key)) => kept(&store, view, key, spans)?,
+                (None, None) => false,
             },
             Hold::Free => false,
-        };
-        if !own {
-            return Ok(false);
-        }
-        if let Some(held) = view
-            .described
-            .as_ref()
-            .and_then(|described| described.held.as_ref())
-        {
-            self.hosts.refusals.remove(held.key());
-        }
-        Ok(true)
+        })
     }
 
     /// docs/spec/queries/watches.yaml, Unreturned

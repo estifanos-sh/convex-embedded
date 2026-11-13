@@ -1606,9 +1606,9 @@ impl Txn<'_> {
         for (at, table, hosted) in &due {
             let newer = self.driver.keys(&mut |keys| {
                 keys.settled_delete(&identity, *at, table, hosted)?;
-                keys.settled_holds(&identity, table, hosted)
+                keys.settled_at(&identity, table, hosted)
             })?;
-            if newer {
+            if newer.is_some() {
                 continue;
             }
             self.remote_settled_member(
@@ -1640,14 +1640,14 @@ impl Txn<'_> {
         }
     }
 
-    pub(super) fn remote_settled_holds(
+    pub(super) fn remote_settled_at(
         &self,
         table: &str,
         hosted: &str,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<Option<i64>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(&mut |keys| keys.settled_holds(&identity, table, hosted))
+            .keys(&mut |keys| keys.settled_at(&identity, table, hosted))
     }
 
     pub(super) fn membership_projection_delete(

@@ -149,6 +149,8 @@ pub struct QueryRefusal {
     pub refusal: Option<String>,
     /// The `ConvexError` data the application's handler threw, which its watch's error carries.
     pub data: Option<crate::sync::Value>,
+    /// The deployment time the refusal answered at, when a page's answer gave it.
+    pub at: Option<i64>,
 }
 
 /// A row one turn changed: the whole row when `fields` is empty, else only those collaborative
