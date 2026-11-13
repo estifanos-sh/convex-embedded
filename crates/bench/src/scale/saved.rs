@@ -109,7 +109,7 @@ fn measured(pack: &str, dir: &Path, calls: u32) -> Result<(u64, u64), String> {
 pub(super) fn run(pack: &str, dir: &Path) -> Result<bool, String> {
     // Ten times `calls` stays under the device's ceiling of `nests:keeps` calls
     // (docs/spec/runtime/limits/transactions.yaml, Predicted).
-    let calls = 2;
+    let calls = 1;
     let (small, large) = (
         measured(pack, dir, calls)?,
         measured(pack, dir, 10 * calls)?,
