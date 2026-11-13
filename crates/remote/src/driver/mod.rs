@@ -1299,6 +1299,9 @@ impl RemoteDriver {
                     let stamp = results.stamp(&subscriber).unwrap_or_default();
                     self.session.ops.park(subscriber, waiter, stamp);
                     self.session.ops.mismatched = true;
+                    self.held
+                        .retain(|(waiter, ..)| !matches!(waiter, Waiter::Push));
+                    self.pushes.forget(&mut self.session);
                     self.answer(call, Err(mismatch));
                     continue;
                 }
@@ -1564,6 +1567,9 @@ impl RemoteDriver {
                 self.rows
                     .advance(&mut self.session, &mut self.pulls, true)?,
             );
+            if !self.fenced {
+                tick.merge(self.pushes.dispatch(&mut self.session)?);
+            }
             return Ok(());
         }
         // A replica the push lane took on (a reclaim) has none of its predecessor's pages, and no

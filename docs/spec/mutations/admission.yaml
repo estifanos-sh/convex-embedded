@@ -23,7 +23,8 @@ Bound:
     filed under, which owns every id prefix its records insert under (fields/lineage.yaml, Carried);
     a record of it pushed under another identity, or naming another root, is answered `unbound`,
     writing nothing and spending no counter, its run rolled back (mutations/replay.yaml, Admitted), so
-    no identity spends another's counters. A field's hosted writer has no root and is bound to none.
+    no identity spends another's counters: its handler runs as the identity that pushed it, reading
+    only what that identity's own authorization allows. A field's hosted writer has no root and is bound to none.
   from: [Writer, sync/auth/partitions.Partition, sync/reclaim.Rotate, principles.Authorization]
 
 Partitioned:

@@ -655,7 +655,8 @@ impl Core {
             || self.hosted.owes(self.calls.changes()) && (self.is_open() || !self.carrying())
             || matches!(&self.client, ClientState::Active(client) if client.owed() || !client.ended()
                 && self.watches.unwritten())
-            || self.startable(now);
+            || self.startable(now)
+            || self.pulling();
         match self.advance(now) {
             Ok(Step::Idle { .. }) if unwritten => Step::Busy,
             Ok(Step::Idle { .. }) if self.phase == Phase::Open => match self.wake(now) {

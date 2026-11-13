@@ -216,6 +216,13 @@ impl Core {
             && (self.replication.holder.is_some() || self.calls.standing().identity.is_none())
     }
 
+    /// Whether the running session is owed a pull, which the next run hands it.
+    pub(crate) fn pulling(&self) -> bool {
+        self.replication.owed
+            && self.replication.attach != Attach::Detached
+            && matches!(&self.client, ClientState::Active(client) if client.running())
+    }
+
     /// Whether the host asked to replicate with a deployment.
     pub(crate) const fn configured(&self) -> bool {
         self.replication.options.is_some()
@@ -240,7 +247,7 @@ impl Core {
 
     /// Before the client's run: lets an ended client go, starts one when replication is wanted
     /// and the reconnect clock lets it, restarts one the store moved partition under, and hands
-    /// the attached session the pull it owes.
+    /// the session the pull it owes, from its start (docs/spec/sync/auth/switch.yaml, Paused).
     pub(crate) fn supervise(&mut self, now: Time) {
         self.retire();
         if self.startable(now) {
@@ -251,7 +258,7 @@ impl Core {
         let ClientState::Active(client) = &mut self.client else {
             return;
         };
-        if !client.running() || replication.attach != Attach::Attached {
+        if !client.running() || replication.attach == Attach::Detached {
             return;
         }
         if replication.moves.is_some_and(|attached| attached != moves) {

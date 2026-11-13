@@ -2374,7 +2374,7 @@ fn followed(dir: &Path, n: usize) -> Result<u64, String> {
         })
         .collect();
     store.fields().grant_all(&grants).map_err(failed)?;
-    let (mut driver, socket) = super::driver::scoped(store, entropy, Vec::new())?;
+    let (mut driver, socket, _) = super::driver::scoped(store, entropy, Vec::new())?;
     let ping = |driver: &mut remote::RemoteDriver| {
         driver.input(
             value::Time::ZERO,

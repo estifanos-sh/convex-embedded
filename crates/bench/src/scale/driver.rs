@@ -136,7 +136,7 @@ pub(super) fn open(
 
 /// Connects the socket `driver` opened for: the socket, and the frame that answers its opening
 /// identity read signed out.
-fn connecting(driver: &mut RemoteDriver) -> Result<(u32, String), String> {
+fn connecting(driver: &mut RemoteDriver) -> Result<(u32, String, Vec<Effect>), String> {
     let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
     driver.input(
         value::Time::ZERO,
@@ -145,14 +145,15 @@ fn connecting(driver: &mut RemoteDriver) -> Result<(u32, String), String> {
             result: Ok(()),
         },
     );
-    let (query, version) =
-        identity_read(&driver.effects()).ok_or("the session read no identity")?;
-    Ok((socket, moved_identity(query, version, false)))
+    let flight = driver.effects();
+    let (query, version) = identity_read(&flight).ok_or("the session read no identity")?;
+    Ok((socket, moved_identity(query, version, false), flight))
 }
 
-/// [`connecting`], the identity answered: the session attached, as a core's start leaves it.
-fn attached(driver: &mut RemoteDriver) -> Result<u32, String> {
-    let (socket, identity) = connecting(driver)?;
+/// [`connecting`], the identity answered: the session attached, as a core's start leaves it,
+/// and every effect since the socket opened, its first flight among them.
+fn attached(driver: &mut RemoteDriver) -> Result<(u32, Vec<Effect>), String> {
+    let (socket, identity, mut effects) = connecting(driver)?;
     driver.input(
         value::Time::ZERO,
         Input::Frame {
@@ -160,13 +161,14 @@ fn attached(driver: &mut RemoteDriver) -> Result<u32, String> {
             text: &identity,
         },
     );
-    Ok(socket)
+    effects.extend(driver.effects());
+    Ok((socket, effects))
 }
 
 /// [`attached`], its socket then lost: the socket the driver opens next, not yet connected, on
 /// which it sends again what the lost one left unanswered.
 fn reconnecting(driver: &mut RemoteDriver) -> Result<u32, String> {
-    let socket = attached(driver)?;
+    let (socket, _) = attached(driver)?;
     driver.input(
         value::Time::ZERO,
         Input::Closed {
@@ -349,7 +351,7 @@ pub(super) fn queue(
 pub(super) fn linked(
     store: Arc<EmbeddedStore>,
     entropy: value::Entropy,
-) -> Result<(RemoteDriver, u32), String> {
+) -> Result<(RemoteDriver, u32, Vec<Effect>), String> {
     scoped(store, entropy, Vec::new())
 }
 
@@ -368,7 +370,7 @@ pub(super) fn scoped(
     store: Arc<EmbeddedStore>,
     mut entropy: value::Entropy,
     hold: Vec<Arc<RemoteSubscription>>,
-) -> Result<(RemoteDriver, u32), String> {
+) -> Result<(RemoteDriver, u32, Vec<Effect>), String> {
     let mut driver = open(
         store,
         value::Entropy::new(entropy.read()),
@@ -387,8 +389,8 @@ pub(super) fn scoped(
             },
         );
     }
-    let socket = attached(&mut driver)?;
-    Ok((driver, socket))
+    let (socket, effects) = attached(&mut driver)?;
+    Ok((driver, socket, effects))
 }
 
 /// The row a page holds as `holding`, which names one field of it.
@@ -1893,8 +1895,8 @@ fn resent(dir: &Path, moves: bool) -> Result<(usize, usize, usize), String> {
         queue(&store, "pushed", None)
     })()
     .map_err(|error| error.to_string())?;
-    let (mut driver, socket) = linked(store, entropy)?;
-    if mutations(&driver.effects()) == 0 {
+    let (mut driver, socket, flight) = linked(store, entropy)?;
+    if mutations(&flight) == 0 {
         return Err("the driver sent no push before it authenticated".to_owned());
     }
     let now = value::Time::ZERO;
@@ -2009,8 +2011,7 @@ fn ordered(dir: &Path) -> Result<(usize, bool), String> {
         store.identity().write("unauthenticated", None)
     })()
     .map_err(|error| error.to_string())?;
-    let (mut driver, _) = linked(store, entropy)?;
-    driver.effects();
+    let (mut driver, _, _) = linked(store, entropy)?;
     let now = value::Time::ZERO;
     driver.input(
         now,
@@ -2503,8 +2504,8 @@ fn granted(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageError>
 fn settled(dir: &Path, n: usize) -> Result<u64, String> {
     let (store, entropy) = crowded(dir, &format!("drain-{n}"), 1)?;
     granted(&store, n).map_err(|error| error.to_string())?;
-    let (mut driver, socket) = linked(store, entropy)?;
-    let request = requested(&driver.effects()).ok_or("the driver sent no push")?;
+    let (mut driver, socket, flight) = linked(store, entropy)?;
+    let request = requested(&flight).ok_or("the driver sent no push")?;
     let text = response(request, NONE);
     let (usage, ()) = HEAP.measure(|| {
         driver.input(
@@ -2521,8 +2522,8 @@ fn settled(dir: &Path, n: usize) -> Result<u64, String> {
 
 fn rejecting(dir: &Path, data: usize) -> Result<u64, String> {
     let (store, entropy) = crowded(dir, &format!("reject-{data}"), 1)?;
-    let (mut driver, socket) = linked(store, entropy)?;
-    let request = requested(&driver.effects()).ok_or("the driver sent no push")?;
+    let (mut driver, socket, flight) = linked(store, entropy)?;
+    let request = requested(&flight).ok_or("the driver sent no push")?;
     let text = response(
         request,
         &format!(
@@ -2592,8 +2593,8 @@ fn dispatched(dir: &Path, n: usize) -> Result<u64, String> {
 
 fn answered(dir: &Path, n: usize) -> Result<u64, String> {
     let (store, entropy) = crowded(dir, &format!("settle-{n}"), 1)?;
-    let (mut driver, socket) = linked(store, entropy)?;
-    let request = requested(&driver.effects()).ok_or("the driver sent no push")?;
+    let (mut driver, socket, flight) = linked(store, entropy)?;
+    let request = requested(&flight).ok_or("the driver sent no push")?;
     let rows = (0..n)
         .map(|at| {
             format!(
@@ -2656,7 +2657,7 @@ fn pending(dir: &Path, n: usize) -> Result<(u64, u64), String> {
 
 fn framed(dir: &Path, n: usize) -> Result<u64, String> {
     let (store, entropy) = crowded(dir, &format!("frame-{n}"), 0)?;
-    let (mut driver, socket) = linked(store, entropy)?;
+    let (mut driver, socket, _) = linked(store, entropy)?;
     let mut text = "{\"type\":\"Ping\"}".to_owned();
     text.extend(std::iter::repeat_n(' ', n));
     let mut writer = value::Writer::new();

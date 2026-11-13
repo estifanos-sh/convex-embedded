@@ -6,7 +6,11 @@
 //! trial then names `b`, no one, or `a` again, at a start or at a refused token. Then the
 //! mutations of the deployment's own a session sends (docs/spec/mutations/online.yaml, Barrier):
 //! one called after a release-apart identity answer (E4), and two called while every token
-//! fetch fails, in call order once one answers (E5).
+//! fetch fails, in call order once one answers (E5). Last, a relaunch of a store holding one write
+//! of `a` it never pushed, under a token naming `b`: the push goes before the identity answers,
+//! is answered `unbound` and files nothing, and lands once `a` signs in again (E6); and against a
+//! deployment of another contract answering that push after the identity read, it lands once a
+//! deploy accepts, on the same socket (E7).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -85,6 +89,8 @@ impl User {
     }
 }
 
+const FLIGHT: u32 = 201;
+
 fn id(at: u32) -> String {
     super::store::convex_id(usize::try_from(at).unwrap_or(usize::MAX))
 }
@@ -96,6 +102,17 @@ enum Fault {
     Apart,
     /// Every token the core asks for fails, as a provider's fetch does.
     Tokens,
+    /// docs/spec/sync/replication.yaml, Waiting: a deployment of another wire contract, whose
+    /// identity answer names it and which refuses each push typed.
+    Foreign,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pushing {
+    Not,
+    InOrder,
+    /// Each push answer reaches the device in a frame after the transition of its round.
+    Late,
 }
 
 struct Deployment {
@@ -122,6 +139,14 @@ struct Deployment {
     /// A mutation resent under its request id is the one first sent.
     requests: Vec<u64>,
     mutations: Vec<String>,
+    /// docs/spec/mutations/admission.yaml, Partitioned
+    pushing: Pushing,
+    responses: Vec<String>,
+    early: u64,
+    unbound: u64,
+    admitted: u64,
+    refused: u64,
+    connects: u64,
 }
 
 impl Deployment {
@@ -149,7 +174,62 @@ impl Deployment {
             fault: Fault::None,
             requests: Vec::new(),
             mutations: Vec::new(),
+            pushing: Pushing::Not,
+            responses: Vec::new(),
+            early: 0,
+            unbound: 0,
+            admitted: 0,
+            refused: 0,
+            connects: 0,
         }
+    }
+
+    fn push(&mut self, frame: &serde_json::Value) {
+        let request = &frame["args"][0]["request"];
+        if self.pushing == Pushing::Not || request["kind"] != "batch" {
+            return;
+        }
+        self.early += u64::from(self.holding);
+        if self.fault == Fault::Foreign {
+            self.refused += 1;
+            self.responses.push(format!(
+                r#"{{"type":"MutationResponse","requestId":{},"success":false,"result":"mismatch","errorData":{{"code":"EMBEDDED_PROTOCOL_MISMATCH","message":"mismatch"}}}}"#,
+                frame["requestId"].as_u64().unwrap_or(0)
+            ));
+            self.dirty = true;
+            return;
+        }
+        let named = request["partition"]
+            .as_str()
+            .map_or_else(|| User::A.partition(), str::to_owned);
+        let mut answers = Vec::new();
+        for record in request["records"].as_array().into_iter().flatten() {
+            let counter = record["counter"].as_i64().unwrap_or(-1);
+            if named != self.user.partition() {
+                self.unbound += 1;
+                answers.push(format!(
+                    r#"{{"outcome":"unbound","readyThrough":{},"rows":[]}}"#,
+                    counter - 1
+                ));
+                continue;
+            }
+            self.admitted += 1;
+            let row = record["inserts"][0]["localId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+
+            answers.push(format!(
+                r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"op":"put","table":"watch","rowId":"{row}","fields":{{"_id":"{row}","_creationTime":1,"run":"{RUN}","n":{FLIGHT},"body":"{FLIGHT}:"}},"plainHash":"h"}}],"effects":{{"inserts":[{{"ordinal":0,"table":"watch","id":"{row}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+            ));
+        }
+        self.responses.push(format!(
+            r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192}},"ts":"{}"}}"#,
+            frame["requestId"].as_u64().unwrap_or(0),
+            answers.join(","),
+            super::driver::timestamp(self.clock + 1),
+        ));
+        self.dirty = true;
     }
 
     fn rows(&self, user: User) -> std::ops::Range<u32> {
@@ -202,7 +282,13 @@ impl Deployment {
                     ));
                     return Ok(());
                 }
-                self.user.identity()
+                if self.fault == Fault::Foreign {
+                    self.user
+                        .identity()
+                        .replace(storage::CURRENT_WIRE_CONTRACT_ID, &"0".repeat(64))
+                } else {
+                    self.user.identity()
+                }
             }
             Some("open") => {
                 self.page_round.get_or_insert(self.round);
@@ -248,6 +334,7 @@ impl Deployment {
                     self.mutations
                         .push(frame["udfPath"].as_str().unwrap_or_default().to_owned());
                 }
+                self.push(&frame);
             }
             Some("ModifyQuerySet") => {
                 self.next.0 = frame["newVersion"].as_u64().unwrap_or(0);
@@ -327,6 +414,7 @@ impl Deployment {
             for effect in std::mem::take(&mut driven.wire) {
                 match effect {
                     CoreEffect::Connect { socket, .. } => {
+                        self.connects += 1;
                         self.socket = socket;
                         self.version = (0, 0, 0);
                         self.next = (0, 0);
@@ -349,7 +437,26 @@ impl Deployment {
                     _ => {}
                 }
             }
-            replies.extend(self.transition());
+            let socket = self.socket;
+            let responses = self
+                .responses
+                .drain(..)
+                .map(|text| CoreInput::Frame {
+                    socket,
+                    text: text.into(),
+                })
+                .collect::<Vec<_>>();
+            if self.pushing == Pushing::Late {
+                replies.extend(self.transition());
+                if !replies.is_empty() && !responses.is_empty() {
+                    driven.drive(std::mem::take(&mut replies))?;
+                }
+                self.dirty |= !responses.is_empty();
+                replies.extend(responses);
+            } else {
+                replies.extend(responses);
+                replies.extend(self.transition());
+            }
             if replies.is_empty() {
                 return Ok(());
             }
@@ -365,6 +472,19 @@ impl Deployment {
             .ok_or("the session reads no identity")?;
         self.updates
             .push(Self::update(query, &self.user.identity()));
+        self.settle(driven)
+    }
+
+    /// A deploy bringing the deployment to the device's contract: the identity read answers anew
+    /// on the open socket.
+    fn deploy(&mut self, driven: &mut Driven) -> Result<(), String> {
+        self.fault = Fault::None;
+        for (query, request) in self.queries.clone() {
+            if request["kind"] == "identity" {
+                self.answer(query, &request)?;
+            }
+        }
+        self.dirty = true;
         self.settle(driven)
     }
 
@@ -695,6 +815,257 @@ fn ordered(pack: &str, path: &Path) -> Result<Vec<String>, String> {
     Ok(deployment.mutations)
 }
 
+struct Flight {
+    early: u64,
+    unbound: u64,
+    settled: u64,
+    moved: String,
+    sessions: u64,
+    returned: u64,
+    landed: u64,
+    queued: u64,
+    foreign: u64,
+    steps: u64,
+}
+
+fn settlements(driven: &mut Driven) -> u64 {
+    driven
+        .heard
+        .take()
+        .unwrap_or_default()
+        .iter()
+        .map(|effect| match effect {
+            CoreEffect::Tick { tick } => tick
+                .events
+                .iter()
+                .filter(|event| matches!(event, TickEvent::Settlement { .. }))
+                .count() as u64,
+            _ => 0,
+        })
+        .sum()
+}
+
+/// A store of `a`'s holding one write it never pushed.
+fn unpushed(pack: &str, dir: &Path) -> Result<Established, String> {
+    let established = established(pack, dir)?;
+    {
+        let mut driven = Driven::after(&established.db, true, 8, 1000)?;
+        let provider = client(&mut driven, &established.root)?;
+        let seed = Value::Object(
+            [
+                ("run", Value::String(RUN.to_owned())),
+                ("count", Value::Float64(1.0)),
+                ("bytes", Value::Float64(4.0)),
+                ("from", Value::Float64(f64::from(FLIGHT))),
+            ]
+            .into_iter()
+            .fold(Object::new(), |mut object, (name, value)| {
+                object.insert(name, value);
+                object
+            }),
+        );
+        let source = source(&mut driven, provider);
+        let call = driven.next_call();
+        driven.drive(vec![
+            source,
+            CoreInput::Call {
+                call,
+                request: request(CallKind::Mutation, "watch:seed", &seed),
+            },
+        ])?;
+    }
+    Ok(established)
+}
+
+/// docs/spec/sync/auth/switch.yaml, Paused, Ends; docs/spec/mutations/admission.yaml, Unbound:
+/// a store of `a`'s holding one write it never pushed is relaunched under a token naming `b`, the
+/// identity read held back, then relaunched under `a` again.
+fn flight(pack: &str, dir: &Path) -> Result<Flight, String> {
+    let Established {
+        db, root, schema, ..
+    } = unpushed(pack, dir)?;
+    let mut driven = Driven::after(&db, true, 9, 2000)?;
+    let provider = client(&mut driven, &root)?;
+    let mut deployment = Deployment::new(User::B);
+    deployment.pushing = Pushing::InOrder;
+    deployment.holding = true;
+    let mut inputs = vec![window(1, provider), source(&mut driven, provider)];
+    inputs.extend(start(&mut driven, &root)?);
+    let sessions = driven.core.sessions();
+    driven.drive(inputs)?;
+    deployment.settle(&mut driven)?;
+    let early = deployment.early;
+    deployment.identify(&mut driven)?;
+    let settled = settlements(&mut driven);
+    let unbound = deployment.unbound;
+    let sessions = driven.core.sessions() - sessions;
+    drop(driven);
+    let moved = EmbeddedStore::open(&db, "", super::driver::SIGNED_OUT, [9; 32], now(1))
+        .map_err(|error| error.to_string())?
+        .identity()
+        .key();
+    let mut driven = Driven::after(&db, true, 10, 3000)?;
+    let provider = client(&mut driven, &root)?;
+    let mut deployment = Deployment::new(User::A);
+    deployment.pushing = Pushing::InOrder;
+    let mut inputs = vec![window(1, provider), source(&mut driven, provider)];
+    inputs.extend(start(&mut driven, &root)?);
+    driven.drive(inputs)?;
+    deployment.settle(&mut driven)?;
+    let steps = admitted(&mut deployment, &mut driven)?;
+    let landed = settlements(&mut driven);
+    drop(driven);
+    let after = held(&db, &schema)?;
+    let queued = queued(&db, &schema)?;
+
+    Ok(Flight {
+        early,
+        unbound,
+        settled,
+        moved,
+        sessions,
+        returned: deployment.admitted,
+        landed,
+        queued,
+        foreign: after.foreign,
+        steps,
+    })
+}
+
+/// The reconnect clock's minutes stepped until the deployment admits a record, each one a wait
+/// the session made on elapsed time.
+fn admitted(deployment: &mut Deployment, driven: &mut Driven) -> Result<u64, String> {
+    let mut steps = 0;
+    while deployment.admitted == 0 && steps < 8 {
+        steps += 1;
+        driven.step += 60_000;
+        driven.drive(Vec::new())?;
+        deployment.settle(driven)?;
+    }
+    Ok(steps)
+}
+
+fn queued(db: &str, schema: &storage::StoreSchema) -> Result<u64, String> {
+    let failed = |error: storage::StorageError| error.to_string();
+    let store =
+        EmbeddedStore::open(db, "", super::driver::SIGNED_OUT, [9; 32], now(1)).map_err(failed)?;
+    store.migration().prepare(schema).map_err(failed)?;
+    Ok(store.remote().pending().read().map_err(failed)?.mutations as u64)
+}
+
+struct Crossed {
+    refused: u64,
+    settled: u64,
+    connects: u64,
+    steps: u64,
+    admitted: u64,
+    landed: u64,
+    queued: u64,
+}
+
+/// docs/spec/sync/replication.yaml, Waiting: a store of `a`'s holding one write it never pushed
+/// relaunches against a deployment of another contract, whose refusal of the push reaches the
+/// device after the identity read's, then the deployment comes to the device's contract on that
+/// socket.
+fn crossed(pack: &str, dir: &Path) -> Result<Crossed, String> {
+    let Established {
+        db, root, schema, ..
+    } = unpushed(pack, dir)?;
+    let mut driven = Driven::after(&db, true, 9, 2000)?;
+    let provider = client(&mut driven, &root)?;
+    let mut deployment = Deployment::new(User::A);
+    deployment.pushing = Pushing::Late;
+    deployment.fault = Fault::Foreign;
+    let mut inputs = vec![window(1, provider), source(&mut driven, provider)];
+    inputs.extend(start(&mut driven, &root)?);
+    driven.drive(inputs)?;
+    deployment.settle(&mut driven)?;
+    let settled = settlements(&mut driven);
+    deployment.deploy(&mut driven)?;
+    let steps = admitted(&mut deployment, &mut driven)?;
+    let landed = settlements(&mut driven);
+    drop(driven);
+    Ok(Crossed {
+        refused: deployment.refused,
+        settled,
+        connects: deployment.connects,
+        steps,
+        admitted: deployment.admitted,
+        landed,
+        queued: queued(&db, &schema)?,
+    })
+}
+
+fn refuted(pack: &str, dir: &Path) -> Result<bool, String> {
+    let crossed = crossed(pack, dir)?;
+    let held = crossed.refused == 1
+        && crossed.settled == 0
+        && crossed.connects == 1
+        && crossed.steps == 0
+        && crossed.admitted == 1
+        && crossed.landed == 1
+        && crossed.queued == 0;
+    println!(
+        "{}",
+        super::gate(
+            "E7",
+            "relaunch, the store's one unpushed write, its push refused by another contract after the identity read, then a deploy",
+            "sockets connected",
+            (1, 1),
+            (crossed.connects, crossed.connects),
+            &format!(
+                "= 1, {} pushes refused (= 1), {} settled before the deploy (= 0), {} reconnect clock steps (= 0), then {} records admitted (= 1), {} settled (= 1), {} still queued (= 0)",
+                crossed.refused,
+                crossed.settled,
+                crossed.steps,
+                crossed.admitted,
+                crossed.landed,
+                crossed.queued
+            ),
+            held
+        )
+    );
+    Ok(held)
+}
+
+fn flown(pack: &str, dir: &Path) -> Result<bool, String> {
+    let flown = flight(pack, dir)?;
+    let held = flown.early == 1
+        && flown.unbound == 1
+        && flown.settled == 0
+        && flown.moved == User::B.partition()
+        && flown.sessions == 2
+        && flown.returned == 1
+        && flown.landed == 1
+        && flown.queued == 0
+        && flown.foreign == 0
+        && flown.steps == 0;
+    println!(
+        "{}",
+        super::gate(
+            "E6",
+            "relaunch, the store's one unpushed write of `a` and a token naming `b`, then `a` again",
+            "pushes sent before the identity answered",
+            (1, 1),
+            (flown.early, flown.early),
+            &format!(
+                "= 1, {} records answered unbound (= 1), {} settled before the move (= 0), the store moved to {:?} in {} sessions (= 2), then under `a` {} records admitted (= 1), {} settled (= 1), {} still queued (= 0), {} of `b`'s rows in `a` (= 0), {} reconnect clock steps (= 0)",
+                flown.unbound,
+                flown.settled,
+                flown.moved,
+                flown.sessions,
+                flown.returned,
+                flown.landed,
+                flown.queued,
+                flown.foreign,
+                flown.steps
+            ),
+            held
+        )
+    );
+    Ok(held)
+}
+
 fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     let mut pass = true;
     for (at, (trial, moved)) in [
@@ -784,6 +1155,8 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         )
     );
     pass &= held;
+    pass &= flown(pack, &dir.join("flight"))?;
+    pass &= refuted(pack, &dir.join("crossed"))?;
     let rounds = established(pack, &dir.join("rounds"))?.rounds;
     pass &= super::one(
         "E3",

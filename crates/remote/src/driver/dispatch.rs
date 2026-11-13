@@ -357,6 +357,9 @@ pub(crate) struct PushLane {
     replica: Option<ReplicaId>,
     /// docs/spec/mutations/admission.yaml, Unbound
     unbound: bool,
+    /// The calls let go while their socket can still answer them, released from the client once
+    /// it is gone.
+    dropped: Vec<SessionRequestSeqNumber>,
     /// docs/spec/fields/feeds.yaml, Tail
     pub(crate) answered: u64,
 }
@@ -407,6 +410,9 @@ impl PushLane {
 
     /// docs/spec/sync/push.yaml, Closed
     pub(crate) fn reopened(&mut self, session: &mut Session) {
+        for request in self.dropped.drain(..) {
+            session.base.forget(request);
+        }
         if let Some(born) = self
             .call
             .as_ref()
@@ -428,6 +434,22 @@ impl PushLane {
         session.base.forget(call.request);
         session.ops.answered(call.request);
         self.failure.state.halve(&call.sent, true);
+    }
+
+    /// docs/spec/sync/replication.yaml, Waiting
+    pub(crate) fn forget(&mut self, session: &mut Session) {
+        let Some(call) = self.call.take() else {
+            return;
+        };
+        if let Some(born) = call.bearing() {
+            self.crossed.get_or_insert_with(Born::default).join(born);
+        }
+        session.ops.answered(call.request);
+        if session.base.handed(call.request) {
+            self.dropped.push(call.request);
+        } else {
+            session.base.forget(call.request);
+        }
     }
 
     /// The records the call on the wire carries.
