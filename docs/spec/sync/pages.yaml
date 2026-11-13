@@ -237,11 +237,14 @@ Untaken:
   rule: >-
     A page write the store takes nothing of, its answer read before a delete this replica has
     settled since, leaves the page, and each other page of its entry whose part it carried and
-    that holds no newer answer, named by what the store holds: its fingerprints and part go
+    that still holds that part, named by what the store holds: its fingerprints and part go
     back to the store's, a carried page's part to none, and its re-run, and its watch held again
     before that lands, name its rows against them, so the deployment carries every row the store
     lacks and no write enters a row the store does not hold; until the re-run lands, the page's
-    part is not live (queries/pagination.yaml, Complete).
+    part is not live (queries/pagination.yaml, Complete). A write that lands, carrying the part of
+    a page whose own write the store took nothing of, leaves that page's record and part as the
+    store holds them, so no part names a row its page's write never landed
+    (queries/watches.yaml, StoreRefused).
   from: [Unchanged, Watch, principles.Deterministic]
 
 Attempt:

@@ -605,19 +605,22 @@ type Torn = (storage::RemoteHeldPage, storage::RemotePageWrite);
 /// docs/spec/queries/watches.yaml, `StoreRefused`
 fn torn(dir: &Path) -> Result<(Vec<String>, Vec<String>), String> {
     let (store, _) = super::driver::store(dir, "torn")?;
+    let receipt = |record: &storage::RemoteHeldPage| storage::RemotePageReceipt {
+        page_id: value::Hex::encode(&value::Domain::PAGE_ID.hash(record.subscription.as_bytes())),
+    };
     let write = |(record, page): &Torn,
                  carried: &[storage::RemoteHeldPage],
                  results: Vec<storage::ResultEntry>| {
-        let receipt = storage::RemotePageReceipt {
-            page_id: value::Hex::encode(
-                &value::Domain::PAGE_ID.hash(record.subscription.as_bytes()),
-            ),
-        };
+        let own = receipt(record);
+        let carried = carried
+            .iter()
+            .map(|other| (other.clone(), receipt(other)))
+            .collect::<Vec<_>>();
         let attempt = store.remote().page().attempt();
-        attempt.write(&record.subscription, &receipt.page_id)?;
+        attempt.write(&record.subscription, &own.page_id)?;
         let mut page = page.clone();
         page.results = results;
-        let written = store.remote().held().write(page, &receipt, record, carried);
+        let written = store.remote().held().write(page, &own, record, &carried);
         if written.is_err() {
             attempt.resolve(&record.subscription)?;
         }
@@ -879,15 +882,26 @@ fn untaken_gate(dir: &Path) -> Result<bool, String> {
     Ok(landed)
 }
 
-/// docs/spec/sync/pages.yaml, Untaken: with `deleted`'s answer stale, the pages confirmed live,
-/// then held once re-run, whose record holds no part, and the re-runs asked.
-fn carried(dir: &Path, deleted: usize) -> Result<(usize, usize, usize), String> {
+/// What `carried` counted; `lacking`, `apart` before the re-runs, `reopened` offline.
+struct Carried {
+    live: usize,
+    held: usize,
+    reruns: usize,
+    lacking: usize,
+    reopened: usize,
+    apart: usize,
+}
+
+/// docs/spec/sync/pages.yaml, Untaken: two pages of an entry answered in one turn, `deleted`'s
+/// answer, or both when `both`, read before a delete this replica settled, both writes applied
+/// and no re-run answered.
+fn carry(dir: &Path, name: &str, deleted: usize, both: bool) -> Result<Deployment, String> {
     let (one, three) = (
         super::store::convex_id(900_001),
         super::store::convex_id(900_003),
     );
     let (one, three) = (one.as_str(), three.as_str());
-    let mut deployment = split(dir, &format!("carried-{deleted}"), 1, None, 0..1, 1)?;
+    let mut deployment = split(dir, name, 1, None, 0..1, 1)?;
     let query_set = deployment.version.0;
     let other = 10_000 - deleted;
     let (row, other_row) = (format!("r{deleted}"), format!("r{other}"));
@@ -922,22 +936,122 @@ fn carried(dir: &Path, deleted: usize) -> Result<(usize, usize, usize), String> 
         query_set,
         &[
             (query, change(&[one, three], &[], &[row, one, three], "a")),
-            (sibling, change(&[other_row], &[], &[other_row], "s")),
+            (
+                sibling,
+                if both {
+                    change(&[other_row, one], &[], &[other_row, one], "s")
+                } else {
+                    change(&[other_row], &[], &[other_row], "s")
+                },
+            ),
         ],
     );
-    deployment.transition(
-        query_set,
-        &[(query, change(&[], &[one], &[row, three], "b"))],
-    );
+    let mut gone = vec![(query, change(&[], &[one], &[row, three], "b"))];
+    if both {
+        gone.push((sibling, change(&[], &[one], &[other_row], "t")));
+    }
+    deployment.transition(query_set, &gone);
     deployment.drain()?;
     deployment.transition(query_set, &[]);
     deployment.drain()?;
+    Ok(deployment)
+}
+
+fn carried(dir: &Path, deleted: usize, both: bool) -> Result<Carried, String> {
+    let name = format!("carried-{deleted}-{both}");
+    let mut deployment = carry(dir, &name, deleted, both)?;
     let live = unpartitioned(&deployment, true)?;
+    let before = lacking(&deployment.store)?;
+    let apart = misnamed(&deployment)?;
     deployment.serving = true;
     deployment.unpark()?;
-    deployment.transition(query_set, &[]);
+    deployment.transition(deployment.version.0, &[]);
     deployment.drain()?;
-    Ok((live, unpartitioned(&deployment, false)?, deployment.reruns))
+    let (store, _) = carry(dir, &format!("{name}-offline"), deleted, both)?.close();
+    let (driver, _) = relaunch(&store, 1)?;
+    drop(driver);
+    Ok(Carried {
+        live,
+        held: unpartitioned(&deployment, false)?,
+        reruns: deployment.reruns,
+        lacking: before,
+        apart,
+        reopened: lacking(&store)?,
+    })
+}
+
+/// The rows the store's held parts name that it holds neither live nor deleted.
+fn lacking(store: &EmbeddedStore) -> Result<usize, String> {
+    let keys = store
+        .remote()
+        .held()
+        .list()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|record| record.part.is_some())
+        .map(|record| record.result_key)
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut lacked = std::collections::BTreeSet::new();
+    for key in keys {
+        let Some(entry) = store
+            .result()
+            .read(&key)
+            .map_err(|error| error.to_string())?
+        else {
+            continue;
+        };
+        for row in entry.rows {
+            let deleted = match value::RowId::decode(&row.row_id) {
+                Some(id) => store
+                    .id()
+                    .mapping(&row.table, id)
+                    .map_err(|error| error.to_string())?
+                    .is_some_and(|mapping| {
+                        matches!(mapping.mapping, storage::IdMappingContent::Deleted { .. })
+                    }),
+                None => false,
+            };
+            if !deleted
+                && store
+                    .doc()
+                    .image(&row.table, &row.row_id)
+                    .map_err(|error| error.to_string())?
+                    .is_none()
+            {
+                lacked.insert((row.table, row.row_id));
+            }
+        }
+    }
+    Ok(lacked.len())
+}
+
+/// The held pages whose part the driver and the store's record name differently.
+fn misnamed(deployment: &Deployment) -> Result<usize, String> {
+    let records = deployment
+        .store
+        .remote()
+        .held()
+        .list()
+        .map_err(|error| error.to_string())?;
+    let stall = deployment.stall();
+    let pages = stall
+        .split(" | ")
+        .find_map(|part| part.strip_prefix("rows: "))
+        .unwrap_or("");
+    Ok(pages
+        .split("; ")
+        .filter_map(|line| {
+            let page = line.split(' ').next()?;
+            let part = line
+                .split(' ')
+                .find_map(|field| field.strip_prefix("part="))?;
+            let record = records
+                .iter()
+                .find(|record| record.subscription.ends_with(page))?;
+            Some(record.part.as_deref().unwrap_or("-") != part)
+        })
+        .filter(|differs| *differs)
+        .count())
 }
 
 /// The held pages, those confirmed live when `live`, whose record in the store holds no part.
@@ -966,12 +1080,24 @@ fn unpartitioned(deployment: &Deployment, live: bool) -> Result<usize, String> {
 }
 
 fn carried_gate(dir: &Path) -> Result<bool, String> {
-    let (first, second) = (carried(dir, 0)?, carried(dir, 10_000)?);
-    println!(
-        "carried: the first page's answer read before the delete: {} confirmed live holding no part, {} holding none after {} re-runs; the second's: {}, {} after {}",
-        first.0, first.1, first.2, second.0, second.1, second.2
+    let (first, second, both) = (
+        carried(dir, 0, false)?,
+        carried(dir, 10_000, false)?,
+        carried(dir, 0, true)?,
     );
-    let held = first.0 == 0 && second.0 == 0 && first.1 == 0 && second.1 == 0;
+    let line = |carried: &Carried| {
+        format!(
+            "{} confirmed live holding no part, {} holding none after {} re-runs, {} rows its parts name the store lacks, {} reopened offline, {} pages whose part the driver and the store name apart",
+            carried.live, carried.held, carried.reruns, carried.lacking, carried.reopened, carried.apart
+        )
+    };
+    println!(
+        "carried: the first page's answer read before the delete: {}; the second's: {}; both: {}",
+        line(&first),
+        line(&second),
+        line(&both)
+    );
+    let held = first.live + second.live + both.live + first.held + second.held + both.held == 0;
     println!(
         "{}",
         super::gate(
@@ -979,12 +1105,48 @@ fn carried_gate(dir: &Path) -> Result<bool, String> {
             "carried: a part a write the store took nothing of carried is not confirmed live",
             "pages confirmed live, then held, with no part landed",
             (1, 1),
-            (small(first.0 + first.1), small(second.0 + second.1)),
+            (
+                small(first.live + first.held + both.live + both.held),
+                small(second.live + second.held)
+            ),
             "= 0",
             held
         )
     );
-    Ok(held)
+    let whole = [&first, &second, &both]
+        .iter()
+        .all(|carried| carried.lacking + carried.reopened == 0);
+    println!(
+        "{}",
+        super::gate(
+            "H4",
+            "carried: a held part names only rows the store holds, reopened offline too",
+            "rows a held part names the store lacks, before the re-runs and reopened offline",
+            (1, 1),
+            (
+                small(first.lacking + first.reopened),
+                small(second.lacking + second.reopened)
+            ),
+            "= 0",
+            whole
+        )
+    );
+    let named = [&first, &second, &both]
+        .iter()
+        .all(|carried| carried.apart == 0);
+    println!(
+        "{}",
+        super::gate(
+            "H4",
+            "carried: the driver names each page's part as the store holds it",
+            "pages whose part the driver and the store name apart, before the re-runs",
+            (1, 1),
+            (small(first.apart + both.apart), small(second.apart)),
+            "= 0",
+            named
+        )
+    );
+    Ok(held && whole && named)
 }
 
 struct Left {

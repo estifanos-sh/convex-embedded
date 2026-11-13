@@ -238,12 +238,14 @@ struct Part {
 struct Fresh {
     result: Option<pull::PullResult>,
     stands: bool,
-    generation: Option<u64>,
+    staged: Option<(u64, storage::RemotePageReceipt)>,
     /// docs/spec/sync/pages.yaml, Untaken
     stored: Option<Stored>,
 }
 
 type Stored = (Arc<[storage::RemotePrint]>, Option<String>);
+
+type Carried = (storage::RemoteHeldPage, storage::RemotePageReceipt);
 
 impl HeldPage {
     /// Whether the scope entry opened it, rather than a split of the page it opened.
@@ -311,7 +313,7 @@ impl HeldPage {
         self.fresh = Some(Box::new(Fresh {
             result,
             stands: false,
-            generation: None,
+            staged: None,
             stored: None,
         }));
     }
@@ -422,7 +424,7 @@ impl HeldPage {
         self.fresh = Some(Box::new(Fresh {
             result: None,
             stands: true,
-            generation: None,
+            staged: None,
             stored: None,
         }));
     }
@@ -1568,22 +1570,14 @@ impl RowsLane {
             page: None,
         };
         self.hold(Arc::clone(page_id), held);
-        let generation = self.stage(
+        self.stage(
             session,
             pulls,
             page_id,
             Self::empty(None),
             vec![part],
             (true, None),
-        )?;
-        if let Some(fresh) = self
-            .pages
-            .get_mut(page_id)
-            .and_then(|page| page.fresh.as_mut())
-        {
-            fresh.generation = Some(generation);
-        }
-        Ok(())
+        )
     }
 
     /// docs/spec/queries/watches.yaml, `StoreRefused`
@@ -1627,22 +1621,14 @@ impl RowsLane {
             result,
             page: None,
         };
-        let generation = self.stage(
+        self.stage(
             session,
             pulls,
             page_id,
             Self::empty(None),
             vec![part],
             (true, None),
-        )?;
-        if let Some(fresh) = self
-            .pages
-            .get_mut(page_id)
-            .and_then(|page| page.fresh.as_mut())
-        {
-            fresh.generation = Some(generation);
-        }
-        Ok(())
+        )
     }
 
     /// Holds `scope`'s entry back on a refused open (docs/spec/sync/pages.yaml, Withheld): its
@@ -1692,7 +1678,7 @@ impl RowsLane {
         if page
             .fresh
             .as_ref()
-            .is_some_and(|fresh| fresh.generation == Some(generation))
+            .is_some_and(|fresh| fresh.staged.as_ref().map(|(at, _)| *at) == Some(generation))
         {
             page.fresh = None;
             self.fresh.remove(page_id);
@@ -1748,9 +1734,14 @@ impl RowsLane {
     }
 
     /// A page write the store took nothing of: its answer was read before a delete this replica
-    /// has settled since, so the page, and each page whose part it `carried` that holds no newer
-    /// result, is read again (docs/spec/sync/pages.yaml, Untaken).
-    pub(crate) fn stale(&mut self, key: &str, generation: u64, carried: &[String]) {
+    /// has settled since, so the page, and each page whose part it `carried` that still holds that
+    /// part, is read again (docs/spec/sync/pages.yaml, Untaken).
+    pub(crate) fn stale(
+        &mut self,
+        key: &str,
+        generation: u64,
+        carried: &[(String, Option<String>)],
+    ) {
         let Some(page_id) = Self::page_id(key) else {
             return;
         };
@@ -1758,7 +1749,7 @@ impl RowsLane {
         if let Some(page) = self.pages.get_mut(page_id) {
             if let Some(fresh) = page
                 .fresh
-                .take_if(|fresh| fresh.generation == Some(generation))
+                .take_if(|fresh| fresh.staged.as_ref().map(|(at, _)| *at) == Some(generation))
             {
                 if let Some((prints, part)) = fresh.stored {
                     (page.prints, page.part) = (prints, part);
@@ -1768,14 +1759,14 @@ impl RowsLane {
             }
         }
         self.untake(page_id);
-        for key in carried {
+        for (key, part) in carried {
             let Some(page_id) = Self::page_id(key).map(|page_id| self.page_key(page_id)) else {
                 continue;
             };
             if let Some(page) = self
                 .pages
                 .get_mut(&page_id)
-                .filter(|page| page.fresh.is_none())
+                .filter(|page| page.fresh.is_none() && page.part == *part)
             {
                 page.part = None;
                 self.untake(&page_id);
@@ -3128,9 +3119,10 @@ impl RowsLane {
             .map(|(page, held)| {
                 let watch = self.watches.get(page);
                 format!(
-                    "{page} fresh={} live={} dormant={} subscribed={} watched={} answered={} names={} hands={} handing={} lingering={} unwatched={} unheld={} named={:?}",
+                    "{page} fresh={} live={} part={} dormant={} subscribed={} watched={} answered={} names={} hands={} handing={} lingering={} unwatched={} unheld={} named={:?}",
                     self.fresh.contains(page),
                     self.lived.contains_key(page),
+                    held.part.as_deref().unwrap_or("-"),
                     self.dormant.contains(page),
                     self.subscribed.contains(page),
                     watch.is_some(),
@@ -4227,14 +4219,7 @@ impl RowsLane {
                 Vec::new()
             };
             tick.pull_attempted += 1;
-            let generation = self.stage(session, pulls, &page_id, page, carried, (kept, split))?;
-            if let Some(fresh) = self
-                .pages
-                .get_mut(page_id.as_str())
-                .and_then(|page| page.fresh.as_mut())
-            {
-                fresh.generation = Some(generation);
-            }
+            self.stage(session, pulls, &page_id, page, carried, (kept, split))?;
         }
         Ok(tick)
     }
@@ -4271,7 +4256,7 @@ impl RowsLane {
         page: pull::PullPage,
         carried: Vec<Part>,
         (kept, split): (bool, Option<&str>),
-    ) -> RemoteResult<u64> {
+    ) -> RemoteResult<()> {
         let key = Self::key(page_id);
         let held = self
             .pages
@@ -4301,27 +4286,10 @@ impl RowsLane {
             }
         };
         let own = carried.iter().any(|part| part.id == page_id);
-        let mut results = Vec::new();
-        let mut records = Vec::new();
-        if let Some(descriptor) = descriptor {
-            for Part {
-                id,
-                position,
-                result,
-                page,
-            } in carried
-            {
-                if let Some(other) = self.pages.get(id.as_str()).filter(|_| id != page_id) {
-                    let mut record = Self::record(&id, other);
-                    record.closing = self.dropping.contains(id.as_str());
-                    records.push(record);
-                }
-                // A pending page's part holds no page, so its query's result does not join until
-                // the deployment answers it.
-                let result = result.unwrap_or_else(Self::nothing);
-                results.push(PullLane::result_part(descriptor, position, result, page));
-            }
-        }
+        let (results, records) = match descriptor {
+            Some(descriptor) => self.carry(page_id, carried, descriptor),
+            None => (Vec::new(), Vec::new()),
+        };
         if held.fresh.is_none() {
             return Err(RemoteError::protocol("a staged page holds no answer"));
         }
@@ -4354,17 +4322,58 @@ impl RowsLane {
         write.tails = self.tailing.remove(page_id).unwrap_or_default();
         write.stands = held.fresh.as_ref().is_some_and(|fresh| fresh.stands);
         let receipt = WriteQueue::receipt(&mut session.entropy);
-        Ok(pulls.writes.stage_last(PendingRemoteWrite {
+        let generation = pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes,
             read_at,
             subscription: key,
             write: RemoteWrite::Held(Box::new(HeldWrite {
                 page: write,
-                receipt,
+                receipt: receipt.clone(),
                 record,
                 carried: records,
             })),
-        }))
+        });
+        if let Some(fresh) = self
+            .pages
+            .get_mut(page_id)
+            .and_then(|page| page.fresh.as_mut())
+        {
+            fresh.staged = Some((generation, receipt));
+        }
+        Ok(())
+    }
+
+    fn carry(
+        &self,
+        page_id: &str,
+        carried: Vec<Part>,
+        descriptor: &RemoteSubscription,
+    ) -> (Vec<storage::ResultEntry>, Vec<Carried>) {
+        let mut results = Vec::new();
+        let mut records = Vec::new();
+        for Part {
+            id,
+            position,
+            result,
+            page,
+        } in carried
+        {
+            if let Some((other, (_, receipt))) = self
+                .pages
+                .get(id.as_str())
+                .filter(|_| id != page_id)
+                .and_then(|other| Some((other, other.fresh.as_ref()?.staged.as_ref()?)))
+            {
+                let mut record = Self::record(&id, other);
+                record.closing = self.dropping.contains(id.as_str());
+                records.push((record, receipt.clone()));
+            }
+            // A pending page's part holds no page, so its query's result does not join until
+            // the deployment answers it.
+            let result = result.unwrap_or_else(Self::nothing);
+            results.push(PullLane::result_part(descriptor, position, result, page));
+        }
+        (results, records)
     }
 
     /// The store's record of the held page `page_id`, as the writes staged for it leave it.

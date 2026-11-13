@@ -119,13 +119,14 @@ impl Subscription<'_> {
 impl HeldPage<'_> {
     /// Writes a held page's rows under its receipt and the record a restarted replica knows it
     /// by, in one transaction; deleting its subscription forgets both. `carried` are the records
-    /// of the other pages whose parts the write lands, each rewritten while it is still held.
+    /// of the other pages whose parts the write lands, each beside the receipt of that page's own
+    /// write, rewritten while the store holds that write.
     pub fn write(
         &self,
         pull: RemotePageWrite,
         receipt: &RemotePageReceipt,
         page: &RemoteHeldPage,
-        carried: &[RemoteHeldPage],
+        carried: &[(RemoteHeldPage, RemotePageReceipt)],
     ) -> Result<RemotePageWriteResult, StorageError> {
         if page.subscription != pull.subscription {
             return Err(StorageError::Invariant(
@@ -350,33 +351,48 @@ impl Envelope<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Carry {
+    Taken,
+    Unheld,
+    Kept,
+}
+
 impl Txn<'_> {
     /// docs/spec/queries/watches.yaml, `StoreRefused`
-    fn held_unheld(
+    /// docs/spec/sync/pages.yaml, Untaken
+    fn held_carried(
         &self,
-        carried: &[RemoteHeldPage],
-        results: &mut [ResultEntry],
-    ) -> Result<Vec<bool>, StorageError> {
+        carried: &[(RemoteHeldPage, RemotePageReceipt)],
+        results: &mut Vec<ResultEntry>,
+    ) -> Result<Vec<Carry>, StorageError> {
         let identity = self.identity_key.read();
-        let mut unheld = Vec::with_capacity(carried.len());
-        for other in carried {
+        let mut records = Vec::with_capacity(carried.len());
+        for (other, receipt) in carried {
             let held = self
                 .driver
                 .keys(&mut |keys| keys.held_page_read(&identity, &other.subscription))?
                 .is_some();
-            if !held {
-                for entry in results.iter_mut().filter(|entry| {
-                    entry.key == other.result_key && entry.position == other.position
-                }) {
+            let part = |entry: &ResultEntry| {
+                entry.key == other.result_key && entry.position == other.position
+            };
+            let carry = if !held {
+                for entry in results.iter_mut().filter(|entry| part(entry)) {
                     *entry = ResultEntry::pending(
                         std::mem::take(&mut entry.key),
                         std::mem::take(&mut entry.position),
                     );
                 }
-            }
-            unheld.push(!held);
+                Carry::Unheld
+            } else if self.page_receipt_read(&other.subscription)?.as_ref() == Some(receipt) {
+                Carry::Taken
+            } else {
+                results.retain(|entry| !part(entry));
+                Carry::Kept
+            };
+            records.push(carry);
         }
-        Ok(unheld)
+        Ok(records)
     }
 
     /// docs/spec/sync/pages.yaml, Attempt
@@ -653,7 +669,7 @@ impl RemotePage<'_> {
         &self,
         mut pull: RemotePageWrite,
         receipt: Option<&RemotePageReceipt>,
-        held: Option<(&RemoteHeldPage, &[RemoteHeldPage])>,
+        held: Option<(&RemoteHeldPage, &[(RemoteHeldPage, RemotePageReceipt)])>,
     ) -> Result<RemotePageWriteResult, StorageError> {
         self.store.read(|txn| {
             if pull.subscription.is_empty() {
@@ -673,8 +689,8 @@ impl RemotePage<'_> {
                     Some(receipt) => txn.page_attempted(&pull.subscription, receipt)?,
                     None => false,
                 };
-                let unheld = match held {
-                    Some((_, carried)) => txn.held_unheld(carried, &mut results)?,
+                let carries = match held {
+                    Some((_, carried)) => txn.held_carried(carried, &mut results)?,
                     None => Vec::new(),
                 };
                 let result = txn.remote_page_write(&pull, projections, &results, held.is_none())?;
@@ -716,11 +732,13 @@ impl RemotePage<'_> {
                                 Membership::Whole(_) => None,
                             };
                             keys.held_page_write(&identity, held, over)?;
-                            for (other, unheld) in carried.iter().zip(&unheld) {
-                                if *unheld {
-                                    keys.held_record_write(&identity, &other.pending())?;
-                                } else {
-                                    keys.held_record_write(&identity, other)?;
+                            for ((other, _), carry) in carried.iter().zip(&carries) {
+                                match carry {
+                                    Carry::Taken => keys.held_record_write(&identity, other)?,
+                                    Carry::Unheld => {
+                                        keys.held_record_write(&identity, &other.pending())?;
+                                    }
+                                    Carry::Kept => {}
                                 }
                             }
                         }

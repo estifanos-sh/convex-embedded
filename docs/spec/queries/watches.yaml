@@ -316,7 +316,9 @@ StoreRefused:
     parts stores, in its transaction, the part of each page the store holds no record of (its own
     write refused, or taken nothing of) cleared and that page held pending, so a store closed before
     the page's discard lands splices in no row the page never held and reads the page again on
-    reopening. An answer of any kind not in the wire's shape is a protocol error
+    reopening; a page whose record the store holds but whose own write of that turn it did not take
+    (its receipt not the one the store holds: taken nothing of, or replaced before it was applied)
+    keeps the record and part the store holds (sync/pages.yaml, Untaken). An answer of any kind not in the wire's shape is a protocol error
     (sync/replication.yaml, Terminal). A page the store
     refuses after that whole re-read stays held with its part cleared, so its query loads, keeping
     its rows, files and fields, and its watch reports the refusal once, since no change of the store

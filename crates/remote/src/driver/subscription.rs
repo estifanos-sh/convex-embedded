@@ -66,8 +66,8 @@ pub(crate) struct HeldWrite {
     pub receipt: storage::RemotePageReceipt,
     pub record: storage::RemoteHeldPage,
     /// The records of the other pages whose parts this write lands, each at the base it holds
-    /// once its part does.
-    pub carried: Vec<storage::RemoteHeldPage>,
+    /// once its part does, beside the receipt of that page's own write.
+    pub carried: Vec<(storage::RemoteHeldPage, storage::RemotePageReceipt)>,
 }
 
 /// A page write the store applied: what it answered, and what its completion settles on the
@@ -81,8 +81,8 @@ pub(crate) struct Applied {
     pub generation: u64,
     /// The write keeps what its page holds (`storage::RemotePageWrite::kept`).
     pub kept: bool,
-    /// The subscriptions of the other pages whose parts it carried.
-    pub carried: Vec<String>,
+    /// The subscriptions of the other pages whose parts it carried, and those parts.
+    pub carried: Vec<(String, Option<String>)>,
 }
 
 /// The page writes a turn owes the store, queued per subscription and applied one at a time.
@@ -465,7 +465,7 @@ impl PullLane {
             RemoteWrite::Held(held) => held
                 .carried
                 .iter()
-                .map(|record| record.subscription.clone())
+                .map(|(record, _)| (record.subscription.clone(), record.part.clone()))
                 .collect(),
             _ => Vec::new(),
         };
