@@ -1,7 +1,8 @@
 //! `alone`: the push calls of a record stream once a call failed, untyped, by its socket closing,
 //! or by the runs of one, every other or every record, or every call, against a deployment whose
 //! transaction runs `n` records a call (docs/spec/sync/push.yaml, Untyped, Closed, Carried); and
-//! a drain's failed calls when every call past `c` records fails, as Convex's user time ends one.
+//! a drain's failed calls when every call past `c` records fails, as Convex's user time ends one;
+//! and that no answered failure puts a call on the reconnect clock (Principle 3).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -146,15 +147,15 @@ fn queued(
     played.drain(deployment)
 }
 
-/// The records each push call carried and the stubs the deployment refused: `carried` queued and
-/// sent in one call, which fails as `failing` says, `n` more queued while the lane waits for the
-/// clock, then every call answered.
+/// The records each push call carried, the stubs the deployment refused and the reconnect clock's
+/// fires: `carried` queued and sent in one call, which fails as `failing` says, `n` more queued
+/// once it failed, then every call answered.
 fn calls(
     dir: &Path,
     n: usize,
     carried: usize,
     failing: Failing,
-) -> Result<(Vec<usize>, usize), String> {
+) -> Result<(Vec<usize>, usize, usize), String> {
     let (store, entropy) = store(dir, &format!("alone-{}-{n}-{carried}", failing.name()))?;
     prepare(&store, &schema()).map_err(|error| error.to_string())?;
     let mut deployment = entered(store, entropy, 1)?;
@@ -218,23 +219,20 @@ fn calls(
         let calls = played.calls.len();
         deployment.retry();
         played.drain(&mut deployment)?;
-        if played.calls.len() == calls {
-            return Ok((played.calls, played.stubs));
-        }
-        if played.calls.len() > (carried + n) * (carried + n) + 64 {
-            return Ok((played.calls, played.stubs));
+        if played.calls.len() == calls || played.calls.len() > (carried + n) * (carried + n) + 64 {
+            return Ok((played.calls, played.stubs, deployment.clocked));
         }
     }
 }
 
-/// The failed and answered calls of a drain whose calls past `fits` fail, whose first `closes`
-/// calls close their socket, and whose other calls answer room.
+/// The failed and answered calls, and the reconnect clock's fires, of a drain whose calls past
+/// `fits` fail, whose first `closes` calls close their socket, and whose other calls answer room.
 fn drained(
     dir: &Path,
     records: usize,
     fits: usize,
     closes: usize,
-) -> Result<(usize, usize), String> {
+) -> Result<(usize, usize, usize), String> {
     let (store, entropy) = store(dir, &format!("alone-drained-{records}-{fits}-{closes}"))?;
     prepare(&store, &schema()).map_err(|error| error.to_string())?;
     let mut deployment = entered(store, entropy, 1)?;
@@ -256,7 +254,11 @@ fn drained(
         deployment.retry();
         played.drain(&mut deployment)?;
         if played.calls.len() == calls || played.calls.len() > records + 64 {
-            return Ok((played.failed, played.calls.len() - played.failed - closes));
+            return Ok((
+                played.failed,
+                played.calls.len() - played.failed - closes,
+                deployment.clocked,
+            ));
         }
     }
 }
@@ -275,8 +277,8 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let log = |k: usize| usize::try_from(k.next_power_of_two().ilog2()).unwrap_or(usize::MAX);
     let sent = |calls: &[usize]| calls.iter().sum::<usize>();
     for times in [2, 4] {
-        let (plain, _) = calls(dir, n, times * n, Failing::Nothing)?;
-        let (plain_large, _) = calls(dir, 10 * n, times * 10 * n, Failing::Nothing)?;
+        let (plain, _, _) = calls(dir, n, times * n, Failing::Nothing)?;
+        let (plain_large, _, _) = calls(dir, 10 * n, times * 10 * n, Failing::Nothing)?;
         for failing in [
             Failing::Untyped,
             Failing::Closed,
@@ -285,8 +287,9 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
             Failing::Every,
             Failing::Always,
         ] {
-            let (failed, stubs) = calls(dir, n, times * n, failing)?;
-            let (failed_large, stubs_large) = calls(dir, 10 * n, times * 10 * n, failing)?;
+            let (failed, stubs, clocked) = calls(dir, n, times * n, failing)?;
+            let (failed_large, stubs_large, clocked_large) =
+                calls(dir, 10 * n, times * 10 * n, failing)?;
             println!(
                 "alone ({}, {times}n carried): records per call, n={n} [{}] against [{}]; n={} [{}] against [{}]; stubs {stubs}/{stubs_large}",
                 failing.name(),
@@ -352,18 +355,50 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
                 i64::try_from(failed_large.len()).unwrap_or(i64::MAX),
                 &bound,
                 holds,
+            ) & unclocked(
+                &format!(
+                    "alone: reconnect clock fires once a call of k = {times}n records failed by {}",
+                    failing.name()
+                ),
+                n,
+                (clocked, clocked_large),
+                failing == Failing::Closed,
             );
         }
     }
     Ok(held & overlong(dir)?)
 }
 
+/// docs/spec/sync/push.yaml, Untyped, Closed
+fn unclocked(gate: &str, n: usize, (clocked, clocked_large): (usize, usize), closed: bool) -> bool {
+    let (bound, holds) = if closed {
+        (
+            ">= 1: a close reconnects on Convex's backoff",
+            clocked >= 1 && clocked_large >= 1,
+        )
+    } else {
+        (
+            "= 0: the next call goes on the answer that failed one",
+            clocked == 0 && clocked_large == 0,
+        )
+    };
+    report(
+        gate,
+        "clock fires",
+        n,
+        i64::try_from(clocked).unwrap_or(i64::MAX),
+        i64::try_from(clocked_large).unwrap_or(i64::MAX),
+        bound,
+        holds,
+    )
+}
+
 fn overlong(dir: &Path) -> Result<bool, String> {
     let log = |k: usize| usize::try_from(k.next_power_of_two().ilog2()).unwrap_or(usize::MAX);
     let fits = 400;
     let records = 10_000;
-    let (failed, answered) = drained(dir, records, fits, 0)?;
-    let (failed_large, answered_large) = drained(dir, 10 * records, fits, 0)?;
+    let (failed, answered, clocked) = drained(dir, records, fits, 0)?;
+    let (failed_large, answered_large, clocked_large) = drained(dir, 10 * records, fits, 0)?;
     let halvings = log(value::Limits::ARRAY_ITEMS.div_ceil(fits));
     let calls = |records: usize| (2 * records).div_ceil(fits) + halvings;
     println!(
@@ -386,10 +421,17 @@ fn overlong(dir: &Path) -> Result<bool, String> {
         i64::try_from(answered_large).unwrap_or(i64::MAX),
         "<= ceil(2N / c) + ceil(log2(8192 / c))",
         answered <= calls(records) && answered_large <= calls(10 * records),
+    ) & unclocked(
+        &format!(
+            "alone: reconnect clock fires of a drain whose calls past c = {fits} records fail"
+        ),
+        records,
+        (clocked, clocked_large),
+        false,
     );
     let closes = log(value::Limits::ARRAY_ITEMS) + 1;
-    let (_, resumed) = drained(dir, records, usize::MAX, closes)?;
-    let (_, resumed_large) = drained(dir, 10 * records, usize::MAX, closes)?;
+    let (_, resumed, _) = drained(dir, records, usize::MAX, closes)?;
+    let (_, resumed_large, _) = drained(dir, 10 * records, usize::MAX, closes)?;
     let batches = |records: usize| 2 * closes + records.div_ceil(value::Limits::ARRAY_ITEMS);
     println!(
         "alone ({closes} closes): answered calls, {records} records {resumed}; {} records {resumed_large}",

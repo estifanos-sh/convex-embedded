@@ -9,7 +9,7 @@ use storage::{EmbeddedStore, Filing, WIRE_ENDPOINT_PUSH};
 use value::Limits;
 
 use super::{
-    ops::{Retry, Waiter},
+    ops::Waiter,
     session::{function_result_error, Session},
     settle::Settlement,
 };
@@ -344,10 +344,7 @@ pub(crate) struct PushLane {
     /// The records past what the last call answered go at once: a split at a record boundary or a
     /// resend from `readyThrough + 1`.
     remainder: bool,
-    /// The deployment failed the last call without a typed answer: the next waits for the
-    /// reconnect clock.
-    retry: Retry,
-    /// What that failure leaves the next call to carry.
+    /// What the last call the deployment failed without a typed answer leaves the next to carry.
     failure: Failure,
     /// docs/spec/sync/push.yaml, Carried
     window: Option<usize>,
@@ -379,22 +376,11 @@ impl PushLane {
             },
         );
         format!(
-            "call[{call}] remainder={} retrying={} reclaimed={} unbound={}",
+            "call[{call}] remainder={} reclaimed={} unbound={}",
             self.remainder,
-            self.retry.waiting(),
             self.reclaimed.is_some(),
             self.unbound
         )
-    }
-
-    /// Whether a call the deployment failed untyped waits for the reconnect clock.
-    pub(crate) fn retrying(&self) -> bool {
-        self.retry.waiting()
-    }
-
-    /// The reconnect clock fired, or the network came up: a failed call may go again.
-    pub(crate) fn retry(&mut self) {
-        self.retry.fired();
     }
 
     /// docs/spec/mutations/admission.yaml, Unbound
@@ -412,11 +398,6 @@ impl PushLane {
     /// What a failed settle settled before it failed.
     pub(crate) fn carried(&mut self) -> RemoteTick {
         std::mem::take(&mut self.carried)
-    }
-
-    /// Whether a call the deployment failed untyped has not been answered with a value since.
-    pub(crate) fn failing(&self) -> bool {
-        self.retry.failing()
     }
 
     /// The replica the lane's calls go under.
@@ -624,7 +605,6 @@ impl PushLane {
         tick.push_error(format!("{WIRE_ENDPOINT_PUSH} failed: {reason}"));
         self.failure.state.failed(&call.sent, reason);
         self.call = None;
-        self.retry = Retry::Waiting;
         Ok(false)
     }
 
@@ -645,7 +625,6 @@ impl PushLane {
             failed => return self.rolled(tick, failed),
         };
         self.committed_at = committed_at;
-        self.retry = Retry::Clear;
         let (answers, room) = RecordAnswer::decode_batch(value)?;
         call.room = room;
         if answers.len() > call.sent.len() {
@@ -726,12 +705,6 @@ impl PushLane {
         Ok(())
     }
 
-    /// Whether no call may go: one is on the wire, or one the deployment failed untyped waits for
-    /// the clock.
-    fn busy(&self) -> bool {
-        self.call.is_some() || self.retry.waiting()
-    }
-
     fn name(&mut self, session: &Session) -> RemoteResult<()> {
         let unnamed = self.answers.unnamed(self.acked);
         let fences = session.store.read(|store| {
@@ -756,7 +729,7 @@ impl PushLane {
     /// Send the next batch: every queued mutation, once no call is on the wire.
     pub(crate) fn dispatch(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        if self.busy() || self.unbound || session.refused() {
+        if self.call.is_some() || self.unbound || session.refused() {
             return Ok(tick);
         }
         // A push names the epoch its store replicated, which the session's first identity read

@@ -1005,6 +1005,8 @@ pub(super) struct Deployment {
     pub(super) feeds: Vec<String>,
     /// The ends the driver reported.
     pub(super) ended: usize,
+    /// The reconnect clock's fires [`Self::retry`] and [`Self::reopen`] played.
+    pub(super) clocked: usize,
 }
 
 impl Deployment {
@@ -1064,6 +1066,7 @@ impl Deployment {
             resolves: None,
             feeds: Vec::new(),
             ended: 0,
+            clocked: 0,
         }
     }
 
@@ -1272,12 +1275,11 @@ impl Deployment {
                 code: None,
             },
         );
-        if let Some(now) = self
-            .driver
-            .wake()
-            .and_then(|wake| value::Time::decode(wake.at, wake.at))
-        {
-            self.driver.due(now);
+        if let Some(wake) = self.driver.wake() {
+            self.clocked += usize::from(wake.cause == remote::Cause::Reconnect);
+            if let Some(now) = value::Time::decode(wake.at, wake.at) {
+                self.driver.due(now);
+            }
         }
         self.socket =
             connected(&self.driver.effects()).ok_or("the driver did not connect again")?;
@@ -1300,6 +1302,7 @@ impl Deployment {
             .filter(|wake| wake.cause == remote::Cause::Reconnect)
             .and_then(|wake| value::Time::decode(wake.at, wake.at))
         {
+            self.clocked += 1;
             self.driver.due(now);
         }
     }

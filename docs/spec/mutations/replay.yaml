@@ -106,8 +106,9 @@ Run:
   rule: >-
     Each admitted record runs its mutation through its transport in a nested `ctx.runMutation` of its
     own, under what the call has left less what settling a refusal spends; a record whose admission or
-    read-ahead throws is refused as a run that throws is, so only Convex's own rollback (time, memory,
-    conflict past retries) leaves a call untyped.
+    read-ahead throws is refused as a run that throws is, so only Convex's own rollback (time,
+    memory) leaves a call untyped; a conflict past its retries closes the socket (sync/push.yaml,
+    Closed).
   from: [Alone, principles.Typed, principles.NoLoss]
 
 Owned:

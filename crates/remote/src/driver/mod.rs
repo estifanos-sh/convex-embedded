@@ -11,10 +11,9 @@
 //!   live request and ends on the `Frame` answering it.
 //! - `Connecting` (`Link::Connecting`, `session.rs`): `Connected` or `Closed`.
 //! - `Token` (`Link::Token`, `session.rs`, an identity call's token): `Token`.
-//! - `Retrying`: the link after a failure, a push the deployment failed untyped, an entry the store
-//!   refused, a transfer walk that failed, an identity read that failed: the reconnect clock
-//!   (`clock::Reconnect`) or `Network(true)`. Its failures start over once everything that
-//!   failed has succeeded.
+//! - `Retrying`: the link after a failure, an entry the store refused, a transfer walk that
+//!   failed, an identity read that failed: the reconnect clock (`clock::Reconnect`) or
+//!   `Network(true)`. Its failures start over once everything that failed has succeeded.
 //! - `Unreachable` (`Down::Unreachable`, `session.rs`): `Network(true)`.
 //!
 //! The clocks are the driver's own arithmetic over the time each call hands it: the host wakes it
@@ -949,7 +948,6 @@ impl RemoteDriver {
     fn retry(&mut self) {
         self.session.ops.reconnect.fired();
         self.attach.fired();
-        self.pushes.retry();
         self.uploads.retry();
         self.downloads.retry();
     }
@@ -1728,7 +1726,6 @@ impl RemoteDriver {
         let session = self.session.retrying();
         let retrying = session
             || self.attach.waiting()
-            || self.pushes.retrying()
             || self.uploads.retrying()
             || self.downloads.retrying();
         if retrying {
@@ -1743,10 +1740,7 @@ impl RemoteDriver {
                 .reconnect
                 .arm(session.clock, close, &mut session.entropy);
         }
-        let failing = self.attach.failing()
-            || self.pushes.failing()
-            || self.uploads.failing()
-            || self.downloads.failing();
+        let failing = self.attach.failing() || self.uploads.failing() || self.downloads.failing();
         if self.session.ops.reconnect.unsynced()
             && !retrying
             && !failing
