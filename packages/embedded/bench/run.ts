@@ -1292,6 +1292,9 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
   const cleared = join(folder, "fold-cleared.json");
   workspace.read(harness, ["merge", "fold", "cleared", cleared]);
   paths.push(cleared);
+  const emptied = join(folder, "fold-emptied.json");
+  workspace.read(harness, ["merge", "fold", "emptied", emptied]);
+  paths.push(emptied);
   const enclosed = join(folder, "fold-enclosed.json");
   workspace.read(harness, ["merge", "fold", "enclosed", enclosed]);
   paths.push(enclosed);

@@ -39,6 +39,8 @@ use sequence::{Change, Edit, Id, Kind, Step, Values, Writer};
 use serde_json::{json, Value as Json};
 use value::{Limits, Object, Value};
 
+use super::apps::mutate;
+use super::kinds::named;
 use super::sim::short;
 
 type Fail = Box<dyn std::error::Error>;
@@ -3987,6 +3989,87 @@ fn cleared(out: Option<&String>) -> Result<bool, Fail> {
     Ok(agreed)
 }
 
+/// docs/spec/fields/log.yaml, Removed
+fn emptied(out: Option<&String>) -> Result<bool, Fail> {
+    const CASES: [&str; 4] = ["unstated", "cleared", "removed", "standing"];
+    let names = [
+        "count", "set", "map", "text", "rich", "list", "tree", "doc", "ids", "optional",
+    ];
+    let mut kinds = Vec::new();
+    let mut all = Vec::new();
+    for name in &names {
+        for _ in CASES {
+            kinds.push(*name);
+            all.push(Fold::new(named(name).ok_or("a root kind")?, Fold::TOP));
+        }
+    }
+    let mut folds = Folds {
+        all,
+        trace: out.map(|_| Trace::default()),
+        seats: Seats::default(),
+        seated: false,
+        reads: Work::default(),
+        read: 0,
+        oracle: Oracle::default(),
+    };
+    let writer = Writer::replica("fold emptied root");
+    let mut agreed = true;
+    for (at, name) in names.iter().enumerate() {
+        let empty = named(name)
+            .and_then(|kind| kind.empty())
+            .ok_or("a root kind")?;
+        let held = (0..64)
+            .map(|seed| mutate(name, &empty, [seed, seed + 1, seed + 2, seed + 3]))
+            .find(|value| !Values::same(value, &empty))
+            .ok_or("a root kind's non-empty value")?;
+        for (case, label) in CASES.into_iter().enumerate() {
+            let fold = at * CASES.len() + case;
+            let steps: Vec<&Value> = match label {
+                "unstated" => vec![&empty],
+                "cleared" => vec![&Value::Null, &empty],
+                "removed" => vec![&held, &Value::Null, &empty],
+                _ => vec![&held, &empty],
+            };
+            let mut cells = Vec::new();
+            let mut wrote = true;
+            for (counter, value) in (1..).zip(steps) {
+                let frontier = folds.all[fold].frontier();
+                let ops = folds.write(fold, &frontier, (&writer, counter, 100 * counter), value);
+                wrote &= match ops {
+                    Ok(ops) => {
+                        cells.push(ops.iter().any(|op| {
+                            op.path == Step::presence() && matches!(op.form, Form::Cell { .. })
+                        }));
+                        folds.settle(fold, &writer, counter, counter)
+                    }
+                    Err(_) => false,
+                };
+            }
+            let read = folds.value(fold, None);
+            let last = cells.last().copied().unwrap_or(false);
+            let want = label != "standing";
+            let equal = wrote && plain(&read).encode() == plain(&empty).encode();
+            let ok = equal && last == want;
+            agreed &= ok;
+            println!(
+                "{}",
+                json!({ "emptied": name, "case": label, "cell": last, "equal": equal, "agreed": ok })
+            );
+        }
+    }
+    if let (Some(out), Some(trace)) = (out, folds.trace.take()) {
+        let json = json!({
+            "folds": names.len() * CASES.len(),
+            "kinds": kinds,
+            "writers": trace.writers.iter().map(|writer| hex(&writer.0)).collect::<Vec<_>>(),
+            "rows": trace.rows,
+            "events": trace.events,
+        });
+        std::fs::write(out, json.to_string())?;
+    }
+    Ok(agreed)
+}
+
 /// docs/spec/fields/merge.yaml, Ready: a row held out at a reopen returns behind its writer's
 /// later row whose range encloses it, and renders as every other fold does.
 #[expect(
@@ -6832,7 +6915,15 @@ fn replay(path: &str) -> Result<Vec<String>, Fail> {
         .map(|text| Ok(Row::decode(&unhex(text.as_str().unwrap_or_default())?)?))
         .collect::<Result<_, Fail>>()?;
     let count = usize::try_from(json["folds"].as_u64().ok_or("a trace's folds")?)?;
-    let mut folds: Vec<Fold> = (0..count).map(|_| Fold::new(schema(), Fold::TOP)).collect();
+    let mut folds: Vec<Fold> = (0..count)
+        .map(|at| {
+            let kind = match json["kinds"][at].as_str() {
+                Some(name) => named(name).ok_or("a trace's kind")?,
+                None => schema(),
+            };
+            Ok(Fold::new(kind, Fold::TOP))
+        })
+        .collect::<Result<_, Fail>>()?;
     let mut lines = Vec::new();
     let number = |json: &Json| -> Result<usize, Fail> {
         Ok(usize::try_from(json.as_u64().ok_or("a number")?)?)
@@ -7003,6 +7094,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         Some((command, rest)) if command == "dependents" => dependents(rest.first()),
         Some((command, rest)) if command == "unwritten" => unwritten(rest.first()),
         Some((command, rest)) if command == "cleared" => cleared(rest.first()),
+        Some((command, rest)) if command == "emptied" => emptied(rest.first()),
         Some((command, rest)) if command == "enclosed" => enclosed(rest.first()),
         Some((command, rest)) if command == "inverted" => inverted(rest.first()),
         Some((command, rest)) if command == "crossed" => crossed(rest.first()),
@@ -7017,7 +7109,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(agreed)
         }),
-        _ => Err("usage: bench merge fold gate <steps> <writers>... | deepest | typing <n> | write <bytes>... | dependents [out.json] | unwritten [out.json] | cleared [out.json] | enclosed [out.json] | inverted [out.json] | crossed [out.json] | outnamed [out.json] | sweep <writers> <seed> <form>... [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | seed <writers>... | snapshot <n> | lag <writers>... | replay <trace.json>...".into()),
+        _ => Err("usage: bench merge fold gate <steps> <writers>... | deepest | typing <n> | write <bytes>... | dependents [out.json] | unwritten [out.json] | cleared [out.json] | emptied [out.json] | enclosed [out.json] | inverted [out.json] | crossed [out.json] | outnamed [out.json] | sweep <writers> <seed> <form>... [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | seed <writers>... | snapshot <n> | lag <writers>... | replay <trace.json>...".into()),
     };
     match result {
         Ok(true) => Ok(()),

@@ -16,12 +16,14 @@ import { type Op, Frontier, Ops, Row } from "../../src/sequence/fold/row";
 import type { Id, Writer as WriterId } from "../../src/sequence/id";
 import type { Path } from "../../src/sequence/op";
 import { Seat } from "../../src/component/sequenced/seat";
+import { named } from "./kinds";
 import { short } from "./sim";
 
 type Event = readonly [string, number, ...unknown[]];
 
 interface Trace {
   readonly folds: number;
+  readonly kinds?: readonly string[];
   readonly writers: readonly string[];
   readonly rows: readonly string[];
   readonly events: readonly Event[];
@@ -155,7 +157,16 @@ export class FoldReplay {
     const trace = JSON.parse(readFileSync(path, "utf8")) as Trace;
     const writers = trace.writers.map((text) => new Writer(bytes(text)));
     const rows = trace.rows.map((text) => Row.decode(bytes(text)));
-    const folds = Array.from({ length: trace.folds }, () => new Fold(SCHEMA, Fold.TOP));
+    const folds = Array.from(
+      { length: trace.folds },
+      (_, at) =>
+        new Fold(
+          trace.kinds === undefined
+            ? SCHEMA
+            : (named(trace.kinds[at] ?? "") ?? invariant(`a trace's kind ${at}`)),
+          Fold.TOP,
+        ),
+    );
     const writer = (at: unknown): Writer =>
       writers[number(at)] ?? new Writer(new Uint8Array(writers[0]?.bytes.length ?? 0));
     const frontier = (held: unknown): Frontier | undefined =>
