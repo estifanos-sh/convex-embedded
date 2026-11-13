@@ -13,6 +13,7 @@ import { Bases } from "./bases";
 import type { Counters, Filed, Join, Joined, JoinReplay, Replay } from "./batch";
 import { Capture } from "./capture";
 import { applicationName, componentPath } from "./hosted";
+import type { Named } from "../component/sequenced/lineage";
 import type { Installation } from "./installation";
 import { assertReplicated, mutationCall, queryCall, replicatedRunQuery } from "./query";
 import type { MutationCtx } from "./replicated";
@@ -54,6 +55,7 @@ export class Run {
   #calls: Read = Meter.UNREAD;
   /** {@link System}: the nested calls the record's handlers made, a device's replay alone bounded. */
   #opens = 0;
+  readonly #handed: readonly Named[];
   readonly #bounded: boolean;
   #settling = false;
   #late: Error | undefined;
@@ -103,6 +105,12 @@ export class Run {
           );
     this.capture = new Capture(ctx, installation, this.source, ctx.db);
     if (replay !== undefined) this.capture.lineages.hand(replay.named, replay.numbers);
+    if (this.source !== undefined)
+      this.capture.lineages.expect(
+        this.source.rows.map(({ table, rowId }) => ({ table, id: rowId })),
+      );
+    this.#handed = joining?.named ?? [];
+    this.capture.lineages.hand(this.#handed, []);
     const pushed = replay?.pushed;
     this.schedules = new Allocations(
       pushed?.schedules ?? [],
@@ -172,6 +180,7 @@ export class Run {
     const { rows, fields } = this.capture.ledger.answer;
     return {
       embeddedJoined: this.counters,
+      named: this.capture.lineages.learned(this.#handed),
       rows,
       fields,
       held: this.capture.held,
@@ -186,8 +195,9 @@ export class Run {
 
   /** {@link Collected} */
   async #collect(): Promise<void> {
-    for (const dropped of this.capture.dropped.splice(0))
-      await this.ctx.runMutation(this.installation.component.fields.collect, dropped);
+    const rows = this.capture.dropped.splice(0);
+    if (rows.length > 0)
+      await this.ctx.runMutation(this.installation.component.fields.collect, { rows });
   }
 
   /** {@link Serial}: the run's handler and every nested call it made have returned. */
@@ -205,7 +215,8 @@ export class Run {
 
   /** {@link Serial}: a nested call the handler made once its run began to settle fails the run. */
   #refuse(): void {
-    if (this.#late !== undefined) throw this.#late;
+    const late = this.#late ?? this.opened.past;
+    if (late !== undefined) throw late;
   }
 
   /** {@link Deferred} */
@@ -219,7 +230,10 @@ export class Run {
 
   /** {@link Guarded}: a call of the handler's starts only while its metrics hold a call's load back. */
   async #guard(): Promise<void> {
-    if (this.#bounded && ++this.#opens + LIMITS.replayContexts > LIMITS.pushContexts)
+    if (
+      this.#bounded &&
+      ++this.#opens + LIMITS.replayContexts + LIMITS.settleContexts > LIMITS.pushContexts
+    )
       throw (this.#late ??= inadmissible("limitExceeded", Limit.contexts()));
     const metrics = await this.ctx.meta.getTransactionMetrics();
     Meter.held(Meter.spent(metrics, this.#standing), Meter.CALL);
@@ -369,10 +383,12 @@ export class Run {
       ...args,
       [Transport.FIELD]: {
         join: {
-          counters: this.counters,
+          counters: { ...this.counters, contexts: this.opened.count + 1 },
           ...(replay === undefined ? {} : { replay }),
           ...(entropy === undefined ? {} : { entropy }),
           unmetered: this.#standing,
+          ...(this.opened.room === undefined ? {} : { room: this.opened.room }),
+          named: this.capture.lineages.given(args),
         },
       },
     };
@@ -384,10 +400,12 @@ export class Run {
       joined = await this.ctx.runMutation(Transport.reference<"mutation">(name), carried);
     } catch (error) {
       this.capture.clearMaterialized();
+      this.opened.past ??= Meter.past(error);
       throw error;
     }
-    const { embeddedJoined, rows, fields, held, effects, taken, value, refused, unmetered } =
+    const { embeddedJoined, named, rows, fields, held, effects, taken, value, refused, unmetered } =
       joined;
+    this.capture.lineages.hand(named, []);
     this.capture.clearMaterialized([...rows, ...fields]);
     this.capture.ledger.absorb(rows, fields, embeddedJoined);
     this.capture.hold(held);

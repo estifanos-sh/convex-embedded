@@ -2,6 +2,7 @@ import type { Document } from "../../../../docs/spec/runtime/limits/documents.ya
 import type {
   Predicted,
   Query,
+  Room,
   System,
 } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
@@ -14,8 +15,8 @@ import type { Born } from "../../../../docs/spec/fields/log.yaml";
  * from it, so neither language holds a copy of its own: the document bounds ({@link Document}), a
  * replicated query's page reads ({@link Query}), a replay's spend ({@link Predicted}) and what a
  * push holds back to fold ({@link Born}).
- * `recordCommands` holds {@link Commands}, `pushContexts` and `replayContexts` {@link System}, and
- * the `sequencer*` bounds.
+ * `recordCommands` holds {@link Commands}, `pushContexts` and `replayContexts` {@link System},
+ * `settleContexts` {@link Room}, and the `sequencer*` bounds.
  */
 export const LIMITS_DECLARATION = {
   /**
@@ -164,7 +165,8 @@ export const LIMITS_DECLARATION = {
    */
   recordCommands: 256,
   pushContexts: 64,
-  replayContexts: 3,
+  replayContexts: 8,
+  settleContexts: 3,
   /**
    * The sequencer's declared bounds, which no transaction metric decides:
    * Convex's one-second execution limit and an action's life are not in `getTransactionMetrics`.

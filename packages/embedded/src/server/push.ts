@@ -7,7 +7,7 @@ import {
 } from "convex/server";
 
 import { ReplicaId } from "../component/replicas";
-import { Meter } from "../component/meter";
+import { Meter, type Opened } from "../component/meter";
 import { Lineage } from "../component/sequenced/lineage";
 import { Handed } from "../component/sequenced/handed";
 import { epochValidator, type Refused } from "../component/sequenced/answers";
@@ -47,7 +47,12 @@ import type { Begin, Pushed } from "../../../../docs/spec/sync/reset.md";
 import type { Admitted, Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Carried, Forward } from "../../../../docs/spec/sync/push.yaml";
 import type { Partitioned } from "../../../../docs/spec/mutations/admission.yaml";
-import type { Line, Started, System } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type {
+  Line,
+  Room,
+  Started,
+  System,
+} from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /** {@link Seeded}, {@link Begin}, {@link Forward} */
 const pushRequestValidator = v.union(
@@ -159,7 +164,7 @@ export class Push {
 
   /**
    * {@link Run}, {@link Pushed}, {@link Admitted}, {@link Line}, {@link Reclaimed}, {@link Delta},
-   * {@link Born}, {@link Started}, {@link System}
+   * {@link Born}, {@link Started}, {@link System}, {@link Room}
    */
   private async batch(ctx: Ctx, request: Batch): Promise<BatchAnswer> {
     const { manifest } = this.installation;
@@ -179,7 +184,9 @@ export class Push {
         answers: request.records.map(() => Push.#unbound()),
         room: await Push.#room(meter, {}, undefined, {}, 0, { bytes: 0, largest: 0 }),
       };
-    const lineages = new Lineages(ctx, this.installation);
+    const opened: Opened = { count: 0 };
+    const guarded = Meter.guard(ctx, opened);
+    const lineages = new Lineages(guarded, this.installation);
     const answers: RecordAnswer[] = [];
     /** The counter the replica is settled through, once a record of this call was reclaimed. */
     let reclaimed: number | undefined;
@@ -198,11 +205,9 @@ export class Push {
       result.largest = Math.max(result.largest, bytes);
       answers.push(held);
     };
-    let opened = 0;
     let costliest = 0;
     const refuse = async (pushed: Batch["records"][number], error: Refused): Promise<void> => {
-      opened += 1;
-      const { admitted, ...refused } = await ctx.runMutation(
+      const { admitted, ...refused } = await guarded.runMutation(
         this.installation.component.receipts.refuse,
         {
           writer,
@@ -237,17 +242,16 @@ export class Push {
         answer({ outcome: "out-of-order", readyThrough: reclaimed, rows: [] });
         continue;
       }
+      const began = opened.count;
+      const births = Math.ceil((born.size + pushed.fields.length) / LIMITS.arrayItems);
+      const room = LIMITS.pushContexts - opened.count - LIMITS.settleContexts - births;
+      if (at > 0 && (result.bytes + result.largest > LIMITS.functionResultBytes || room < 1)) {
+        cut = true;
+        break;
+      }
       if (pushed.counter <= through) {
         await refuse(pushed, Push.#limited("a record its replica already answered"));
         continue;
-      }
-      if (
-        at > 0 &&
-        (result.bytes + result.largest > LIMITS.functionResultBytes ||
-          opened + costliest > LIMITS.pushContexts)
-      ) {
-        cut = true;
-        break;
       }
       const rows = Meter.born(
         pushed.fields.length,
@@ -328,6 +332,7 @@ export class Push {
                   named: lineages.known(),
                   numbers: lineages.numbers,
                   unmetered,
+                  room: LIMITS.pushContexts - opened.count - LIMITS.settleContexts - births,
                 },
               },
             },
@@ -345,8 +350,8 @@ export class Push {
           contexts,
           ...replied
         } = replayed;
-        opened += contexts;
-        costliest = Math.max(costliest, contexts);
+        opened.count += contexts;
+        costliest = Math.max(costliest, opened.count - began);
         unmetered = Meter.more(unmetered, snapshot);
         lineages.hand(known, numbers);
         const named = Push.#refs(await lineages.bindFields(pushed.fields));
@@ -361,14 +366,15 @@ export class Push {
           folds = Meter.plus(folds, rows);
         answer(replied);
       } catch (error) {
-        opened += 1;
         const limit = await Push.#limit(meter, error);
         if (limit !== undefined && at > 0) {
           cut = true;
           break;
         }
+        opened.count =
+          LIMITS.pushContexts - LIMITS.settleContexts - Math.ceil(born.size / LIMITS.arrayItems);
         await refuse(pushed, await Push.#refusal(ctx, error, limit));
-        await this.#gone(ctx, fields, written);
+        await this.#gone(guarded, fields, written);
       }
     }
     if (born.size > 0) {
@@ -382,7 +388,7 @@ export class Push {
           await Push.#room(meter, most, ran, Meter.plus(folds, hold), lookedMost, result),
           Math.max(1, Math.floor(LIMITS.pushContexts / Math.max(1, costliest))),
         );
-    if (born.size > 0) await this.#born(ctx, meter, born);
+    if (born.size > 0) await this.#born(guarded, meter, born);
     return { answers, room };
   }
 
@@ -424,24 +430,28 @@ export class Push {
     return Math.max(0, Math.min(LIMITS.arrayItems, answered, Meter.many(metrics, each, need) + 1));
   }
 
-  /** {@link Collected}, {@link Snapshot} */
+  /** {@link Collected}, {@link Snapshot}, {@link Room} */
   async #gone(
     ctx: Ctx,
     fields: readonly { table: string; rowId: string }[],
     written: ReadonlyMap<string, unknown>,
   ): Promise<void> {
     const { component, kinds } = this.installation;
-    for (const { table, rowId } of fields) {
-      if (written.has(`${table}\u0000${rowId}`)) continue;
-      if ((await Settle.found(ctx, table, rowId)) !== null) continue;
-      await ctx.runMutation(component.fields.collect, {
+    const unwritten = [
+      ...new Map(fields.map((row) => [`${row.table}\u0000${row.rowId}`, row])),
+    ].flatMap(([key, row]) => (written.has(key) ? [] : [row]));
+    if (unwritten.length === 0) return;
+    const standing = await Settle.stand(ctx, unwritten);
+    const rows = unwritten
+      .filter((_, at) => standing[at] !== true)
+      .map(({ table, rowId }) => ({
         table,
         rowId,
         fields: [...(kinds.get(table)?.keys() ?? [])].map((named) =>
           Lineage.ref(table, rowId, named),
         ),
-      });
-    }
+      }));
+    if (rows.length > 0) await ctx.runMutation(component.fields.collect, { rows });
   }
 
   /** {@link Tail} */

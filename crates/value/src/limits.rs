@@ -65,7 +65,8 @@ impl Limits {
     pub const UPLOAD_BYTES_READ: usize = 512;
     pub const RECORD_COMMANDS: usize = 256;
     pub const PUSH_CONTEXTS: usize = 64;
-    pub const REPLAY_CONTEXTS: usize = 3;
+    pub const REPLAY_CONTEXTS: usize = 8;
+    pub const SETTLE_CONTEXTS: usize = 3;
     pub const SEQUENCER_BATCH: usize = 32;
     pub const SEQUENCER_RELAY: usize = 2_000;
     pub const SEQUENCER_RUNNING: usize = 8;

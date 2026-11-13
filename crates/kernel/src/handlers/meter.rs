@@ -185,7 +185,7 @@ fn too_large(name: &str, bytes: usize) -> StorageError {
 fn opens_past() -> StorageError {
     StorageError::Exceeded(format!(
         "A record's replay opens at most {} nested calls, {} of them its own",
-        Limits::PUSH_CONTEXTS,
+        Limits::PUSH_CONTEXTS - Limits::SETTLE_CONTEXTS,
         Limits::REPLAY_CONTEXTS
     ))
 }
@@ -887,7 +887,8 @@ impl Meter {
             return Err(too_large(name, arguments));
         }
         replay.opens += 1;
-        if replay.opens + Limits::REPLAY_CONTEXTS > Limits::PUSH_CONTEXTS {
+        if replay.opens + Limits::REPLAY_CONTEXTS + Limits::SETTLE_CONTEXTS > Limits::PUSH_CONTEXTS
+        {
             return Err(opens_past());
         }
         let load = Self::load(&mut replay.loaded, name);

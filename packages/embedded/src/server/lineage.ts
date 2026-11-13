@@ -48,6 +48,7 @@ export class Lineages {
   readonly #found = new Map<string, string | null>();
   readonly #lineaged = new Map<string, string | null>();
   readonly #numbers = new Map<string, number | undefined>();
+  readonly #expected: { table: string; id: string }[] = [];
 
   constructor(
     private readonly ctx: Ctx,
@@ -192,11 +193,17 @@ export class Lineages {
     return end === -1 ? "" : path.slice(end);
   }
 
+  /** {@link Shared}: rows the run will name, looked up with the first lookup it makes at all. */
+  expect(rows: readonly { table: string; id: string }[]): void {
+    this.#expected.push(...rows);
+  }
+
   /** The lineage id of each hosted row `references` names, looking up only those not yet known. */
   async #named(
     references: readonly { table: string; id: string }[],
   ): Promise<(reference: { table: string; id: string }) => string> {
-    const pending = this.#unknown(references);
+    const asked = this.#unknown(references);
+    const pending = asked.length === 0 ? [] : this.#unknown([...asked, ...this.#expected]);
     const found =
       pending.length === 0
         ? []
@@ -317,10 +324,55 @@ export class Lineages {
     }
   }
 
+  /** {@link Shared}: the pairs known of the ids `values` hold, which a nested call is handed. */
+  given(values: unknown): Named[] {
+    const ids = new Set<string>();
+    const walk = (held: unknown): void => {
+      if (typeof held === "string") ids.add(held);
+      else if (Array.isArray(held)) for (const item of held) walk(item);
+      else for (const item of Object.values(record(held) ?? {})) walk(item);
+    };
+    walk(values);
+    const out: Named[] = [];
+    for (const id of ids)
+      for (const table of this.installation.walks.keys()) {
+        const key = `${table}\u0000${id}`;
+        const lineage = this.#inserted.get(key) ?? this.#read.get(key) ?? this.#lineaged.get(key);
+        if (lineage !== undefined) out.push({ table, id, lineage: lineage ?? id });
+      }
+    return out;
+  }
+
+  /**
+   * {@link Shared}: the pairs known that `handed` did not give, with each hosted id a lookup found
+   * names itself, which holds while the record runs and {@link clear} forgets after it.
+   */
+  learned(handed: readonly Named[]): Named[] {
+    const given = new Set(
+      handed.map(({ table, id, lineage }) => `${table}\u0000${id}\u0000${lineage}`),
+    );
+    const known = this.known();
+    const mapped = new Set(known.map(({ table, id }) => `${table}\u0000${id}`));
+    const selves = [...this.#lineaged].flatMap(([key, lineage]) => {
+      const [table, id] = key.split("\u0000");
+      return lineage !== null || mapped.has(key) || table === undefined || id === undefined
+        ? []
+        : [{ table, id, lineage: id }];
+    });
+    return [...known, ...selves].filter(
+      ({ table, id, lineage }) => !given.has(`${table}\u0000${id}\u0000${lineage}`),
+    );
+  }
+
   /** Takes the pairs and table numbers an earlier record's lookups found ({@link Shared}). */
   hand(pairs: readonly Named[], numbers: readonly { table: string; number: number }[]): void {
     for (const { table, number } of numbers) this.#numbers.set(table, number);
     for (const { table, id, lineage } of pairs) {
+      if (lineage === id) {
+        if (!this.#lineaged.has(`${table}\u0000${id}`))
+          this.#lineaged.set(`${table}\u0000${id}`, null);
+        continue;
+      }
       this.#found.set(`${table}\u0000${lineage}`, id);
       this.#lineaged.set(`${table}\u0000${id}`, lineage);
     }

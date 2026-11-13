@@ -19,7 +19,6 @@ import type {
 
 import { Meter, type Opened } from "../component/meter";
 import { Cuts, type Cut } from "../component/sequenced/cut";
-import type { Named } from "../component/sequenced/lineage";
 import { Handed } from "../component/sequenced/handed";
 import { Tail, type Tailed } from "../component/sequenced/tail";
 import { currentRuntime } from "../contract/wire";
@@ -67,7 +66,6 @@ import type {
 import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 import type { Admitted, Calls } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
 
 /**
  * A replicated mutation as its builder's implementation receives it: the typed overload has
@@ -131,7 +129,10 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
         ...authored
       }: Record<string, unknown> & { [Transport.FIELD]: MutationTransport },
     ): Promise<Replayed | Joined | Forwarded> => {
-      const opened: Opened = { count: 0 };
+      const opened: Opened =
+        "replay" in transport
+          ? { count: 1, room: transport.replay.room }
+          : { count: 0, room: "join" in transport ? transport.join.room : undefined };
       const guarded = Transport.ctx(Meter.guard(ctx, opened), replayable ? "public" : "internal");
       if ("join" in transport) return await run.joined(guarded, authored, transport.join, opened);
       const { name } = await guarded.meta.getFunctionMetadata();
@@ -318,6 +319,7 @@ export class Mutation {
         ? "merge"
         : "none";
     const merged = new Map<string, Merged>();
+    const viewed = await this.#viewed(rendering, verdicts, run);
     const { rendered, unlogged, tails, born, ...answered } = await ctx.runMutation(
       component.fields.push,
       {
@@ -347,10 +349,7 @@ export class Mutation {
         seq: replay.seq,
         fields: await Promise.all(
           verdicts.map(async (verdict) => {
-            const cuts =
-              rendering && verdict.verdict === "merge" && verdict.at !== undefined
-                ? await run.source?.rendered(verdict.table, verdict.rowId, verdict.field)
-                : undefined;
+            const cuts = viewed.get(verdict);
             return Mutation.#field(
               verdict,
               started.has(verdict.ref),
@@ -398,10 +397,10 @@ export class Mutation {
       }),
       woken: fresh.map(({ ref }) => ref),
       born: verdicts.flatMap(({ ref, kind }) => (births.has(ref) ? [{ field: ref, kind }] : [])),
-      named: Mutation.#learned(capture.lineages.known(), replay.named),
+      named: capture.lineages.learned(replay.named),
       numbers: capture.lineages.numbers,
       unmetered: run.unmetered,
-      contexts: 1 + opened.count,
+      contexts: opened.count,
     };
   }
 
@@ -434,6 +433,19 @@ export class Mutation {
     return [...out].map(([field, tail]) => ({ field, tail: tail.wire }));
   }
 
+  /** {@link Rendered}: the cuts of each merge a rendering push renders, in one view ({@link Room}). */
+  async #viewed(
+    rendering: boolean,
+    verdicts: readonly Verdict[],
+    run: Run,
+  ): Promise<ReadonlyMap<Verdict, Cut[]>> {
+    const source = run.source;
+    if (!rendering || source === undefined) return new Map();
+    const merges = verdicts.filter(({ verdict, at }) => verdict === "merge" && at !== undefined);
+    const cuts = await source.rendered(merges);
+    return new Map(merges.map((verdict, at) => [verdict, cuts[at] ?? []]));
+  }
+
   /** {@link Deferred} */
   #rendering(capture: Capture, verdicts: readonly Verdict[], run: Run, joined: boolean): boolean {
     return (
@@ -455,16 +467,6 @@ export class Mutation {
       if (row !== null && (await source.based(table, rowId, field, row)).started) out.add(ref);
     }
     return out;
-  }
-
-  /** {@link Shared} */
-  static #learned(this: void, known: readonly Named[], handed: readonly Named[]): Named[] {
-    const given = new Set(
-      handed.map(({ table, id, lineage }) => `${table}\u0000${id}\u0000${lineage}`),
-    );
-    return known.filter(
-      ({ table, id, lineage }) => !given.has(`${table}\u0000${id}\u0000${lineage}`),
-    );
   }
 
   /** {@link Rendered}, {@link Calls} */

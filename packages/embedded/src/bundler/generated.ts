@@ -194,7 +194,7 @@ import { Settle } from "@estifanos-sh/convex-embedded/internal/replicated";
 import { components } from "${mount.specifier(settle)}";
 import schema from "${Generated.#specifier(settle, this.project.schemaPath)}";
 
-export const { run, fold, row, driving } = new Settle({
+export const { run, fold, rows, driving } = new Settle({
   component: ${mount.reference},
   schema,
 });

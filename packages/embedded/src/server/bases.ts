@@ -85,6 +85,7 @@ export class Bases {
   readonly #viewed = new Map<string, Viewed>();
   readonly #rendered = new Map<string, Cut[]>();
   #asked: Promise<void> | undefined;
+  #snapped: Promise<ReadonlyMap<string, GenericDocument | null>> | undefined;
   #entered = false;
   #seated = false;
   #unmetered = Meter.UNREAD;
@@ -227,12 +228,8 @@ export class Bases {
     rowId: string,
   ): Promise<{ row: GenericDocument | null; stale: boolean }> {
     if (this.stale(table, rowId)) {
-      const { row, at } = await this.ctx.runQuery(
-        Settle.ROW,
-        { table, id: rowId },
-        { useStaleSnapshot: true },
-      );
-      if (row !== null && at === this.ctx.meta.getSnapshotTs()) {
+      const row = (await (this.#snapped ??= this.#snap())).get(key(table, rowId));
+      if (row !== undefined && row !== null) {
         this.#unmetered = Meter.more(this.#unmetered, {
           databaseQueries: 1,
           documentsRead: 1,
@@ -243,6 +240,18 @@ export class Bases {
     }
     const id = this.ctx.db.normalizeId(table, rowId);
     return { row: id === null ? null : await this.ctx.db.get(table, id), stale: false };
+  }
+
+  /** {@link Snapshot}, {@link Room}: every row the record names and has not written, in one read. */
+  async #snap(): Promise<ReadonlyMap<string, GenericDocument | null>> {
+    const rows = this.rows.filter(({ table, rowId }) => this.stale(table, rowId));
+    const { rows: read, at } = await this.ctx.runQuery(
+      Settle.ROWS,
+      { rows: rows.map(({ table, rowId }) => ({ table, id: rowId })) },
+      { useStaleSnapshot: true },
+    );
+    if (at !== this.ctx.meta.getSnapshotTs()) return new Map();
+    return new Map(rows.map(({ table, rowId }, at) => [key(table, rowId), read[at] ?? null]));
   }
 
   /** {@link Snapshot} */
@@ -325,27 +334,37 @@ export class Bases {
     return view;
   }
 
-  /** {@link Rendered}, {@link Calls} */
-  async rendered(table: string, rowId: string, field: string): Promise<Cut[]> {
-    const named = this.#named(table, rowId, field);
-    if (named?.row === undefined) return [];
-    const { ref, after, row } = named;
-    const held = this.#rendered.get(ref);
-    if (held !== undefined) return held;
-    const tail = this.#tails.get(ref)?.wire;
-    const [view] = await this.#read(true, [
-      {
+  /** {@link Rendered}, {@link Calls}: of every field `asked` names, in one view ({@link Room}). */
+  async rendered(
+    asked: readonly { table: string; rowId: string; field: string }[],
+  ): Promise<Cut[][]> {
+    const named = asked.map(({ table, rowId, field }) => this.#named(table, rowId, field));
+    const viewing = new Map<
+      string,
+      { field: string; kind: unknown; after: ArrayBuffer; row: ArrayBuffer; tail?: Tailed }
+    >();
+    for (const entry of named) {
+      if (entry?.row === undefined || this.#rendered.has(entry.ref)) continue;
+      const { ref, table, field, after, row } = entry;
+      const tail = this.#tails.get(ref)?.wire;
+      viewing.set(ref, {
         field: ref,
         kind: this.installation.kinds.get(table)?.get(field),
         after,
         row,
         ...(tail === undefined ? {} : { tail }),
-      },
-    ]);
-    if (view === undefined) return Bases.#missing();
-    this.named(view.named ?? []);
-    this.#take(ref, view.tail);
-    return view.rendered ?? [];
+      });
+    }
+    const views = await this.#read(true, [...viewing.values()]);
+    [...viewing.keys()].forEach((ref, at) => {
+      const view = views[at] ?? Bases.#missing();
+      this.named(view.named ?? []);
+      this.#take(ref, view.tail);
+      this.#rendered.set(ref, view.rendered ?? []);
+    });
+    return named.map((entry) =>
+      entry?.row === undefined ? [] : (this.#rendered.get(entry.ref) ?? Bases.#missing()),
+    );
   }
 
   /** {@link Faithful} */

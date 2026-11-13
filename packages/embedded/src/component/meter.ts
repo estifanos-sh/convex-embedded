@@ -16,7 +16,7 @@ import type {
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import type { Born, Owed, Settled, Snapshot } from "../../../../docs/spec/fields/log.yaml";
-import type { Started, System } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Room, Started, System } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
@@ -29,9 +29,12 @@ export const readValidator = v.object({
 });
 export type Read = Infer<typeof readValidator>;
 
-/** {@link System} */
+/** {@link System}, {@link Room} */
 export interface Opened {
   count: number;
+  /** The contexts the push handed a record's replay, its transport among them. */
+  readonly room?: number;
+  past?: Error;
 }
 
 /**
@@ -276,7 +279,7 @@ export class Meter {
       ...args: ArgsAndOptions<Query, AdvancedRunQueryOptions>
     ): Promise<FunctionReturnType<Query>> => {
       await meter.#call();
-      if (opened !== undefined) opened.count += 1;
+      Meter.#open(opened);
       return await ctx.runQuery(query, ...args);
     };
     if (!("runMutation" in ctx)) return { ...ctx, runQuery };
@@ -289,10 +292,32 @@ export class Meter {
       ...args: ArgsAndOptions<Mutation, { transactionLimits?: TransactionLimits }>
     ): Promise<FunctionReturnType<Mutation>> => {
       await meter.#call();
-      if (opened !== undefined) opened.count += 1;
+      Meter.#open(opened);
       return await ctx.runMutation(mutation, ...args);
     };
     return { ...ctx, runQuery, runMutation };
+  }
+
+  /** {@link Room} */
+  static #open(this: void, opened: Opened | undefined): void {
+    if (opened === undefined) return;
+    if (opened.room !== undefined && opened.count >= opened.room)
+      throw (opened.past ??= new ConvexError({
+        code: "EMBEDDED_INADMISSIBLE",
+        refusal: "limitExceeded",
+        message: Limit.contexts(),
+      }));
+    opened.count += 1;
+  }
+
+  /** {@link Room}: a nested call's refusal of a context past its record's room or bound. */
+  static past(this: void, error: unknown): Error | undefined {
+    return error instanceof ConvexError &&
+      typeof error.data === "object" &&
+      error.data !== null &&
+      Reflect.get(error.data, "message") === Limit.contexts()
+      ? error
+      : undefined;
   }
 
   async #call(): Promise<void> {

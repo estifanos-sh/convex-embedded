@@ -904,10 +904,12 @@ export const flip = mutation({
 
 /** {@link Collected} */
 export const collect = mutation({
-  args: { table: v.string(), rowId: v.string(), fields: v.array(v.string()) },
+  args: {
+    rows: v.array(v.object({ table: v.string(), rowId: v.string(), fields: v.array(v.string()) })),
+  },
   returns: v.null(),
-  handler: async (ctx, work) => {
-    await new Collect(ctx.db).start(new Pass(ctx), work);
+  handler: async (ctx, { rows }) => {
+    for (const work of rows) await new Collect(ctx.db).start(new Pass(ctx), work);
     return null;
   },
 });

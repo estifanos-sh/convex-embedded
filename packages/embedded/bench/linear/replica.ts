@@ -119,8 +119,16 @@ export class Replica implements ReplicaPort {
    */
   readonly pushes: { failed: number; error: string | undefined } = { failed: 0, error: undefined };
 
+  readonly #ticked: (() => void)[] = [];
+
+  /** Resolves once the client's next span ends: a tick of its core, which the store acts in. */
+  ticked(): Promise<void> {
+    return new Promise((resolve) => this.#ticked.push(resolve));
+  }
+
   private count(span: Span): void {
     if (span.end === undefined) return;
+    for (const resolve of this.#ticked.splice(0)) resolve();
     this.latest.set(span.name, span.attributes);
     const failed = span.attributes["push.error"];
     if (typeof failed === "string") {

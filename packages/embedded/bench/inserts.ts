@@ -412,7 +412,7 @@ export class InsertsCheck {
         if (at < 0) continue;
         const [mark, , target = ""] = parts.slice(at);
         if (mark === Calls.MARK) open.push(target.slice(Calls.COMPONENT.length));
-        else if (!target.endsWith("_settle:row")) {
+        else if (!target.endsWith("_settle:rows")) {
           if (target.endsWith("/papers:trim")) found = open;
           open = [];
         }

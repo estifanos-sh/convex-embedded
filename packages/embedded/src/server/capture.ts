@@ -699,7 +699,6 @@ export class Capture implements HostedWriter {
         this.#rows.delete(memberKey(table, rowId));
         this.#snapshot.delete(memberKey(table, rowId));
       }
-    this.lineages.clear();
   }
 
   /** The rows a mutation's answer carries ({@link Written}). */

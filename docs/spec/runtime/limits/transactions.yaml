@@ -36,21 +36,25 @@ System:
     data, so it reaches a client untyped: a Server Error naming no code, whose message only a
     production deployment redacts, and plain Convex answers the same mutation with it. The budget is
     spent mostly in the nested contexts a call tree opens, and Convex counts none of them, so the
-    push counts them, never times them: a call opens at most `pushContexts` (64) after its first
-    record, each record's transport, every component call and application query its run makes,
-    each nested call of its handlers and each refusal's settle one; a record that would pass it,
-    counted as costly as the costliest the call ran, ends the call at its boundary and runs first in
-    the next, and the room the call answers is what a fresh call holds at that cost. A record's
-    handlers, their nested calls of every depth together, open at most `pushContexts` less the
-    `replayContexts` (3) every replay opens itself (its transport, its view and its push): the next
-    is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, the run failing whole whatever a handler
-    caught, on the device first, whose run counts the same calls (Predicted). A first record past
-    the budget otherwise is isolated and refused `EMBEDDED_REJECTED`, its device keeping a `rejected`
-    revision (sync/push.yaml, Untyped).
+    push counts them, never times them: a call opens at most `pushContexts` (64) (Room): each
+    record's lookup of minted ids and its transport, every component call and application query
+    its run makes, each nested call of its handlers, each refusal's settle, its find and its
+    collection, and each fold of the fields the call started one. A record's handlers, their
+    nested calls of every depth together, open at most `pushContexts` less the `replayContexts`
+    (8) a record may open whenever it has fields or rows (its transport, its view and a second
+    of the fields it found moved, its push, its read of the rows its fields name and its lookup
+    of their lineages, the call's lookup of the minted ids it names and the fold its room keeps
+    back) and the `settleContexts` (3) its refusal may (Room): `pushContexts - replayContexts -
+    settleContexts` (53); the next is refused `EMBEDDED_INADMISSIBLE`
+    `limitExceeded`, the run failing whole whatever a handler caught, on the device first, whose
+    run counts the same calls (Predicted). A first record past the budget otherwise is isolated
+    and refused `EMBEDDED_REJECTED`, its device keeping a `rejected` revision (sync/push.yaml,
+    Untyped).
   from:
     [
       Convex,
       Line,
+      Room,
       Predicted,
       sync/push.Untyped,
       principles.Events,
@@ -75,6 +79,31 @@ System:
       what: the 15 s system budget, with Convex's own arithmetic of queries a function makes against it
       url: https://github.com/get-convex/convex-backend/blob/e3ad7c42bf06a51686c558ff350005899e6d4fb5/crates/common/src/knobs.rs
 
+Room:
+  rule: >-
+    Every record of a push call runs on the room the call has left: `pushContexts` less what the
+    call opened, less the `settleContexts` (3) its refusal would settle (the refusal, one find of
+    the rows it names and one collection of those that stand no more), less one call folding the
+    fields the call's records start for each `arrayItems` of them its records so far and it name
+    (fields/log.yaml, Born). Its replay, nested calls of every depth together, refuses the context
+    past that room, the run failing whole whatever a handler caught. A later record with no room,
+    or whose replay would pass it, ends the call at its boundary and runs first in the next; a
+    first record whose replay would pass it is a lone record over the bound, refused
+    `EMBEDDED_INADMISSIBLE` `limitExceeded` and kept on its device as a `rejected` revision
+    (mutations/revisions.yaml, Archive), the device refusing it first where its run predicts it
+    (System). The call counts every context it opens itself, each record's lookup of the minted
+    ids it names (fields/lineage.yaml, Shared), each refusal, find, collection and fold, and what
+    each replay answers it opened; a replay that throws answers nothing, since Convex rolls a
+    thrown call back, so it is counted as opening all the call held for it. No record is counted
+    by another's cost, and the room the call answers is what a fresh call holds at the costliest
+    record's count. Past the `replayContexts` its handlers' bound holds back (System), a replay
+    opens at most one each of a read of the files it carries, a rendering view, a rendered store
+    and a collection of the rows it dropped, each nested run that drops a row one collection, and
+    each lookup of ids a nested run reaches outside its arguments and each `ctx.storage.delete`'s
+    forget one, as many as the run makes. The device counts only its handlers' calls, so the
+    replay refuses what these pass and archives it (Undercounted).
+  from: [principles.Events, principles.OnePath]
+
 Predicted:
   rule: >-
     A device's run of a mutation it will push, nested calls included, holds its reads, writes,
@@ -87,12 +116,19 @@ Predicted:
 
 Undercounted:
   rule: >-
-    Nothing is undercounted, so the device refuses every write the deployment would for what the
-    run did, maybe one within its bounds' slack. What it cannot see (a `B` whose log past its base
-    costs more than its bound, replay reads of rows it lacked, a seated row stored again where its
-    push rendered other than its run wrote, a view the first call seats where it moves the value,
-    a lookup of more minted ids than a push starts a record naming (Started)) the replay refuses
-    and archives, never lost.
+    Nothing is undercounted, so the device refuses every write the deployment would for what the run
+    did, maybe one within its bounds' slack. What it cannot see (a `B` whose log past its base costs
+    more than its bound, replay reads of rows it lacked, a seated row stored again where its push
+    rendered other than its run wrote, a view the first call seats where it moves the value, a
+    lookup of more minted ids than a push starts a record naming (Started), and the contexts a
+    replay opens past its handlers' calls and its `replayContexts` (Room): a read of the files it
+    carries, a rendering view, a rendered store and a collection, at most four, and a collection for
+    each nested run that drops a row, a lookup for each nested run reaching ids outside its
+    arguments, each lookup of the record's own run after its first, of hosted ids outside the rows
+    its fields name and of the minted ids a collaborative value holds, a forget for each
+    `ctx.storage.delete` and the nested calls of a nested call that threw and a handler caught,
+    which Convex rolls back and the caller never learns of, as many as the run makes) the replay
+    refuses and archives, never lost.
   from: [Predicted, principles.NoLoss]
   checked: [ceiling]
 

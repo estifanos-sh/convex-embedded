@@ -65,7 +65,8 @@ internal object Limits {
   const val uploadBytesRead: Long = 512L
   const val recordCommands: Long = 256L
   const val pushContexts: Long = 64L
-  const val replayContexts: Long = 3L
+  const val replayContexts: Long = 8L
+  const val settleContexts: Long = 3L
   const val sequencerBatch: Long = 32L
   const val sequencerRelay: Long = 2000L
   const val sequencerRunning: Long = 8L

@@ -72,6 +72,12 @@ Shared:
     records wrote looks up only the members they did not name. A pair Behind fabricated
     (storage/ids.md, Behind) goes to the run too, so a handler writing the id it was handed stores
     the device's bytes; an id no lookup found is looked up again, since a later record may insert it.
+    Within a record a nested call is handed the pairs its caller knows of the ids its arguments
+    hold, a hosted id that names itself among them, and answers the pairs it learned beyond them,
+    which its caller takes; and a record's first lookup of hosted ids takes every row its fields
+    name with it. So a record looks its fields' rows up in one call, and a nested call looks up
+    again only an id it reaches outside its arguments, read from a row or held as an object's key
+    (runtime/limits/transactions.yaml, Room).
   from: [Rendered, principles.Cost]
   checked: [inserts]
 

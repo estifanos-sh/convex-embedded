@@ -125,7 +125,7 @@ export class Limit {
 
   /** {@link System} */
   static contexts(this: void): string {
-    return `A record's replay opens at most ${LIMITS.pushContexts} nested calls, ${LIMITS.replayContexts} of them its own`;
+    return `A record's replay opens at most ${LIMITS.pushContexts - LIMITS.settleContexts} nested calls, ${LIMITS.replayContexts} of them its own`;
   }
 
   /** A size as `humansize`'s `BINARY` writes it. */

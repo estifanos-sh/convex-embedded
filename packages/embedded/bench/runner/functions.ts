@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 
 import { type Json, load, record, records, text } from "./json.ts";
 import { Table } from "./table.ts";
-import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Line, Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Cost } from "../../../../docs/spec/sync/pages.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 
@@ -32,6 +32,8 @@ interface Stats {
 interface Crossings {
   runs: number;
   calls: number;
+  /** The most one run made, a push call's contexts ({@link Room}). */
+  most: number;
   /** Each target's calls and the argument bytes they carried. */
   targets: Record<string, [number, number]>;
 }
@@ -158,9 +160,10 @@ export class Functions {
           : [{ target: messages[at + 2] ?? "", bytes: Number(messages[at + 3] ?? 0) }];
       });
       if (marked.length === 0) continue;
-      const held = out.get(named(event)) ?? { runs: 0, calls: 0, targets: {} };
+      const held = out.get(named(event)) ?? { runs: 0, calls: 0, most: 0, targets: {} };
       held.runs += 1;
       held.calls += marked.length;
+      held.most = Math.max(held.most, marked.length);
       for (const { target, bytes } of marked) {
         const name = target.replace(/^.*childComponent\//, "");
         const [calls, carried] = held.targets[name] ?? [0, 0];

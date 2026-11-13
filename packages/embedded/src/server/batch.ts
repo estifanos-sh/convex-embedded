@@ -140,6 +140,7 @@ export const replayValidator = v.object({
   named: leftValidator.named,
   numbers: leftValidator.numbers,
   unmetered: readValidator,
+  room: v.number(),
 });
 export type Replay = Infer<typeof replayValidator>;
 
@@ -187,14 +188,16 @@ export type JoinReplay = Infer<typeof joinReplayValidator>;
 
 /**
  * What a replicated mutation's nested call of another carries to the callee's transport: how far
- * its caller has gone, a device's record's replay, and the state the nested call's generator
- * starts from, the caller's next draw.
+ * its caller has gone, a device's record's replay, the state the nested call's generator starts
+ * from, the caller's next draw, and the contexts its push handed the record.
  */
 export const joinValidator = v.object({
   counters: countersValidator,
   replay: v.optional(joinReplayValidator),
   entropy: v.optional(v.number()),
   unmetered: readValidator,
+  room: v.optional(v.number()),
+  named: v.array(namedValidator),
 });
 export type Join = Infer<typeof joinValidator>;
 
@@ -225,6 +228,7 @@ export const effectValidator = v.object({
  */
 export const joinedValidator = v.object({
   embeddedJoined: countersValidator,
+  named: v.array(namedValidator),
   rows: v.array(touchedValidator),
   fields: v.array(
     v.object({ table: v.string(), rowId: v.string(), field: v.string(), order: v.number() }),

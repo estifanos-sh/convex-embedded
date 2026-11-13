@@ -51,7 +51,9 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       collect: FunctionReference<
         "mutation",
         "internal",
-        { fields: Array<string>; rowId: string; table: string },
+        {
+          rows: Array<{ fields: Array<string>; rowId: string; table: string }>;
+        },
         null,
         Name
       >;

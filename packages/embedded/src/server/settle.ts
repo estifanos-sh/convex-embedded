@@ -48,7 +48,6 @@ import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
-type Snapped = { row: GenericDocument | null; at: bigint };
 
 const settleArgs = {
   ref: v.string(),
@@ -102,31 +101,49 @@ const FLIP = 0;
 
 /** {@link Settled}, {@link Exit} */
 export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
-  static readonly ROW = makeFunctionReference<"query", { table: string; id: string }, Snapped>(
-    `${MODULE}:row`,
-  );
+  static readonly ROWS = makeFunctionReference<
+    "query",
+    { rows: { table: string; id: string }[] },
+    { rows: (GenericDocument | null)[]; at: bigint }
+  >(`${MODULE}:rows`);
 
-  /** {@link Stale} */
-  readonly row: RegisteredQuery<"internal", { table: string; id: string }, Promise<Snapped>> =
-    internalQueryGeneric({
-      args: { table: v.string(), id: v.string() },
-      handler: async (ctx: GenericQueryCtx<GenericDataModel>, { table, id }) => {
-        const held = ctx.db.normalizeId(table, id);
-        const row = held === null ? null : await ctx.db.get(table, held);
-        return { row, at: ctx.meta.getSnapshotTs() };
-      },
-    });
+  /** {@link Stale}: the rows a record named, in one read ({@link Room}). */
+  readonly rows: RegisteredQuery<
+    "internal",
+    { rows: { table: string; id: string }[] },
+    Promise<{ rows: (GenericDocument | null)[]; at: bigint }>
+  > = internalQueryGeneric({
+    args: { rows: v.array(v.object({ table: v.string(), id: v.string() })) },
+    handler: async (ctx: GenericQueryCtx<GenericDataModel>, { rows }) => ({
+      rows: await Promise.all(
+        rows.map(async ({ table, id }) => {
+          const held = ctx.db.normalizeId(table, id);
+          return held === null ? null : await ctx.db.get(table, held);
+        }),
+      ),
+      at: ctx.meta.getSnapshotTs(),
+    }),
+  });
 
-  /** {@link Stale}, {@link Snapshot} */
-  static async found(ctx: Ctx, table: string, rowId: string): Promise<GenericDocument | null> {
-    const { row, at } = await ctx.runQuery(
-      Settle.ROW,
-      { table, id: rowId },
+  /** {@link Stale}, {@link Snapshot}: of each of `rows`, whether it stands. */
+  static async stand(
+    ctx: Ctx,
+    rows: readonly { table: string; rowId: string }[],
+  ): Promise<boolean[]> {
+    if (rows.length === 0) return [];
+    const { rows: read, at } = await ctx.runQuery(
+      Settle.ROWS,
+      { rows: rows.map(({ table, rowId }) => ({ table, id: rowId })) },
       { useStaleSnapshot: true },
     );
-    if (row !== null && at === ctx.meta.getSnapshotTs()) return row;
-    const id = ctx.db.normalizeId(table, rowId);
-    return id === null ? null : await ctx.db.get(table, id);
+    const current = at === ctx.meta.getSnapshotTs();
+    return await Promise.all(
+      rows.map(async ({ table, rowId }, at) => {
+        if (current && read[at] !== null && read[at] !== undefined) return true;
+        const id = ctx.db.normalizeId(table, rowId);
+        return id !== null && (await ctx.db.get(table, id)) !== null;
+      }),
+    );
   }
 
   /** {@link Exit}, {@link Unmoved} */
@@ -206,11 +223,15 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
         let row = id === null ? null : (judged ?? (await ctx.db.get(table, id)));
         if (id === null || row === null) {
           await ctx.runMutation(component.fields.collect, {
-            table,
-            rowId,
-            fields: [...(installation.kinds.get(table)?.keys() ?? [])].map((named) =>
-              Lineage.ref(table, rowId, named),
-            ),
+            rows: [
+              {
+                table,
+                rowId,
+                fields: [...(installation.kinds.get(table)?.keys() ?? [])].map((named) =>
+                  Lineage.ref(table, rowId, named),
+                ),
+              },
+            ],
           });
           return { kind: "folded", more: false, term: 0 };
         }
