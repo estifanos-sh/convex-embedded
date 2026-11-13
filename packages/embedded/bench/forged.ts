@@ -18,6 +18,7 @@ import { ReclaimCheck, type Wire } from "./reclaim";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Bound, Partitioned, Unbound } from "../../../docs/spec/mutations/admission.yaml";
+import type { Unpushed } from "../../../docs/spec/sync/auth/partitions.yaml";
 import type { Refused } from "../../../docs/spec/sync/auth/switch.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
@@ -40,11 +41,13 @@ interface Answer {
 
 /**
  * The `forged` product check, {@link Bound} and {@link Partitioned}, as
- * `bench/SPEC.md` states it, and {@link Refused} and {@link Unbound} on one device: signed in, it
- * writes; its token expires and the deployment refuses each fresh one it is given until the
- * session runs signed out and `onChange` reports it; it writes on, then signs in again. No push
- * leaves it while refused, no record is answered `unbound`, rejected or out of order, and every
- * write lands. A row forged against a field's capability or frontier is `--race fields`'s
+ * `bench/SPEC.md` states it, and {@link Refused}, {@link Unpushed} and {@link Unbound} on one
+ * device: signed in, it writes; its token expires and the deployment refuses each fresh one it is
+ * given until `onChange` reports signed out and the identity reads signed out, which moves its
+ * store; it writes on, then signs in again. No push of the user's replica leaves while refused, the
+ * writes made before the move land under the user's replica, those after it under the signed-out
+ * partition's while it is signed out, and no record is answered `unbound`, rejected or out of
+ * order. A row forged against a field's capability or frontier is `--race fields`'s
  * (`walker/fieldauth.ts`); here a record whose row cannot be decoded stands alone in its call.
  */
 export class ForgedCheck {
@@ -301,7 +304,7 @@ export class ForgedCheck {
     process.exit(failures.length === 0 ? 0 : 1);
   }
 
-  /** {@link Refused} and {@link Unbound} on one device, as the class states them. */
+  /** {@link Refused}, {@link Unpushed} and {@link Unbound} on one device, as the class states them. */
   private async refused(
     run: string,
     url: string,
@@ -315,28 +318,46 @@ export class ForgedCheck {
       refusedConnects: 0,
       pushesWhileRefused: 0,
       badTokens: 0,
+      signedOutReads: 0,
       changes: [] as boolean[],
     };
     const wire: Wire = { batches: [], outcomes: new Map() };
+    const identityReads = new Set<unknown>();
+    const carriers = new Map<string, string>();
+    const moved = new Map<string, boolean>();
     let phase: "expiring" | "refused" | "good" = "expiring";
     let refusedFrom: number | undefined;
     let signal = (): void => {};
     const device = new Replica(join(stores, `forged-${run}`, "store.db"), url, {
       taps: {
         sent: (text) => {
+          const batches = wire.batches.length;
           ReclaimCheck.sent(wire, text);
-          if (
-            ReclaimCheck.parse(text)?.type === "Connect" &&
-            phase === "refused" &&
-            seen.authErrors > 2
-          ) {
+          const frame = ReclaimCheck.parse(text);
+          const batch = wire.batches.length > batches ? wire.batches.at(-1) : undefined;
+          if (batch !== undefined)
+            for (const mark of moved.keys())
+              if (!carriers.has(mark) && new RegExp(`${run}-${mark}(?!\\d)`).test(text))
+                carriers.set(mark, batch.replicaId);
+          if (frame?.type === "Connect" && phase === "refused" && seen.authErrors > 2) {
             seen.refusedConnects += 1;
             refusedFrom ??= wire.batches.length;
+          }
+          if (frame?.type !== "ModifyQuerySet") return;
+          for (const change of (frame.modifications as Record<string, unknown>[]) ?? []) {
+            const [first] = (change.args as { request?: { kind?: string } }[] | undefined) ?? [];
+            if (change.type === "Add" && first?.request?.kind === "identity")
+              identityReads.add(change.queryId);
           }
         },
         received: (text) => {
           ReclaimCheck.received(wire, text);
-          if (ReclaimCheck.parse(text)?.type === "AuthError") seen.authErrors += 1;
+          const frame = ReclaimCheck.parse(text);
+          if (frame?.type === "AuthError") seen.authErrors += 1;
+          if (frame?.type === "Transition" && refusedFrom !== undefined && phase === "refused")
+            for (const change of (frame.modifications as Record<string, unknown>[]) ?? [])
+              if (change.type === "QueryUpdated" && identityReads.has(change.queryId))
+                seen.signedOutReads += 1;
           signal();
         },
       },
@@ -386,7 +407,10 @@ export class ForgedCheck {
     const mark = (at: number) => `refused-${at}`;
     const write = async (from: number) => {
       const marks = Array.from({ length: WRITES }, (_, at) => mark(from + at));
-      for (const written of marks) await device.mutation(flag, { run: `${run}-${written}` });
+      for (const written of marks) {
+        moved.set(written, seen.signedOutReads > 0);
+        await device.mutation(flag, { run: `${run}-${written}` });
+      }
       return marks;
     };
 
@@ -398,29 +422,46 @@ export class ForgedCheck {
     await new Promise((resolve) => setTimeout(resolve, Math.max(0, expires - Date.now() + 1_000)));
     const during = await write(WRITES);
     await until(
-      "the deployment to refuse the session's tokens and onChange to report it",
-      () => seen.refusedConnects > 0 && seen.changes.at(-1) === false,
+      "the deployment to refuse the session's tokens, onChange to report it and the identity to read signed out",
+      () => seen.refusedConnects > 0 && seen.changes.at(-1) === false && seen.signedOutReads > 0,
     );
     during.push(...(await write(2 * WRITES)));
+    const signedOut = during.filter((written) => moved.get(written) === true);
+    await landed("the writes made signed out, under signed out", signedOut);
     const refusedThrough = wire.batches.length;
     phase = "good";
     if (!(await signIn())) failures.push("refused: the sign-in after the refusal was not admitted");
-    await landed("the writes before, during and after the refusal", [...before, ...during]);
+    const kept = [...before, ...during.filter((written) => moved.get(written) !== true)];
+    await landed("the writes made before the move, under the user", kept);
     await device.destroy();
+    const carol = carriers.get(mark(0));
+    const misfiled = [
+      ...kept.filter((written) => carriers.get(written) !== carol),
+      ...signedOut.filter((written) => carriers.get(written) === carol),
+    ];
+    if (carol === undefined) failures.push("refused: no batch carried the first write");
+    if (misfiled.length > 0)
+      failures.push(
+        `refused: ${misfiled.join(", ")} went out under the other partition's replica (${JSON.stringify(Object.fromEntries(carriers))})`,
+      );
     seen.pushesWhileRefused = wire.batches
       .slice(refusedFrom ?? refusedThrough, refusedThrough)
-      .filter((batch) => batch.records > 0).length;
+      .filter((batch) => batch.records > 0 && batch.replicaId === carol).length;
     const outcomes = Object.fromEntries(wire.outcomes);
     if (seen.authErrors < 3)
       failures.push(`refused: the deployment refused ${seen.authErrors} tokens, not 3`);
     if (seen.changes.join() !== "true,false,true")
       failures.push(`refused: onChange reported ${seen.changes.join()}, not true,false,true`);
     if (seen.pushesWhileRefused > 0)
-      failures.push(`refused: ${seen.pushesWhileRefused} pushes left the device while refused`);
+      failures.push(
+        `refused: ${seen.pushesWhileRefused} pushes of the user's replica left while refused`,
+      );
     if (
-      ["unbound", "out-of-order", "rejected", "reclaimed"].some((kept) => wire.outcomes.has(kept))
+      ["unbound", "out-of-order", "rejected", "reclaimed"].some((outcome) =>
+        wire.outcomes.has(outcome),
+      )
     )
       failures.push(`refused: records were answered ${JSON.stringify(outcomes)}`);
-    return { ...seen, outcomes };
+    return { ...seen, kept: kept.length, signedOut: signedOut.length, outcomes };
   }
 }

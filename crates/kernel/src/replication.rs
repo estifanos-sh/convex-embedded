@@ -282,7 +282,10 @@ impl Core {
         let ClientState::Idle(operations) = &mut self.client else {
             return;
         };
-        let holder = self.replication.holder;
+        let holder = self
+            .replication
+            .holder
+            .filter(|&holder| !self.identity.refuses(holder));
         match Client::open(
             options,
             holder,

@@ -342,6 +342,13 @@ impl Identity {
     }
 
     /// docs/spec/sync/auth/switch.yaml, Refused
+    pub(crate) fn refuses(&self, (provider, generation): (u32, u32)) -> bool {
+        self.providers
+            .get(&provider)
+            .is_some_and(|entry| entry.generation == generation && entry.refused)
+    }
+
+    /// docs/spec/sync/auth/switch.yaml, Refused
     pub(crate) fn refused(&mut self, session: Option<(u32, u32)>, stage: &mut Stage<'_>) {
         let Some(provider) = session.and_then(|(provider, generation)| {
             self.providers
