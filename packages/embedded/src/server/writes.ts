@@ -20,19 +20,15 @@ import type {
 import type { Fits as FitsLaw } from "../../../../docs/spec/runtime/limits/fields.yaml";
 import type { Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
 
-export interface Written {
+export interface Entry {
   readonly table: string;
   readonly rowId: string;
   readonly field: string;
   readonly ref: string;
   readonly kind: Kind | undefined;
   readonly inserted: boolean;
-  /** {@link Removed} */
-  readonly written: Value | undefined;
   readonly value: Value | undefined;
 }
-
-export type Entry = Omit<Written, "written">;
 
 export interface Hosting {
   readonly field: string;
@@ -47,14 +43,20 @@ export interface Hosting {
   readonly digest: string;
 }
 
+interface Bound {
+  readonly cap?: string;
+  readonly upTo?: bigint;
+}
+
 /** {@link WrittenLaw} */
 export type Verdict =
-  | (Written & {
-      readonly verdict: "merge" | "head";
+  | (Entry & { readonly verdict: "merge"; readonly at: number } & Bound)
+  | (Entry & {
+      readonly verdict: "head";
+      /** {@link Removed} */
+      readonly written: Value | undefined;
       readonly at?: number;
-      readonly cap?: string;
-      readonly upTo?: bigint;
-    })
+    } & Bound)
   | {
       readonly verdict: "refused";
       readonly table: string;
@@ -103,27 +105,17 @@ export class Writes {
     return out;
   }
 
-  async list(): Promise<Written[]> {
-    const { lineages } = this.capture;
-    const out: Written[] = [];
-    for (const entry of await this.entries()) {
-      const { table, rowId, field, ref, inserted, value } = entry;
-      const base = inserted || value === undefined ? null : await this.capture.base(table, rowId);
-      out.push({
-        ...entry,
-        written:
-          value === undefined
-            ? undefined
-            : await lineages.lineage(
-                table,
-                field,
-                value,
-                ref,
-                base === null ? undefined : fieldValue(base, field),
-              ),
-      });
-    }
-    return out;
+  /** {@link Unhosted} */
+  async #written({ table, rowId, field, ref, inserted, value }: Entry): Promise<Value | undefined> {
+    if (value === undefined) return undefined;
+    const base = inserted ? null : await this.capture.base(table, rowId);
+    return await this.capture.lineages.lineage(
+      table,
+      field,
+      value,
+      ref,
+      base === null ? undefined : fieldValue(base, field),
+    );
   }
 
   /** {@link Unhosted} */
@@ -189,11 +181,11 @@ export class Writes {
       ]),
     );
     const out: Verdict[] = [];
-    for (const written of await this.list()) {
-      const held = carried.get(written.ref);
-      carried.delete(written.ref);
-      if (held === undefined && written.value === undefined) {
-        if ((await this.#held(written)) === undefined) continue;
+    for (const entry of await this.entries()) {
+      const held = carried.get(entry.ref);
+      carried.delete(entry.ref);
+      if (held === undefined && entry.value === undefined) {
+        if ((await this.#held(entry)) === undefined) continue;
       }
       const bound = {
         ...(held?.cap === undefined ? {} : { cap: held.cap }),
@@ -201,15 +193,15 @@ export class Writes {
       };
       if (
         held !== undefined &&
-        hashValue(Domain.PLAIN, written.written ?? null) === held.digest &&
-        (await this.capture.faithful(held, written.rowId, written.inserted, written.value))
+        (await this.capture.faithful(held, entry.rowId, entry.inserted, entry.value))
       )
-        out.push({ ...written, ...bound, verdict: "merge", at: held.at });
+        out.push({ ...entry, ...bound, verdict: "merge", at: held.at });
       else
         out.push({
-          ...written,
+          ...entry,
           ...bound,
           verdict: "head",
+          written: await this.#written(entry),
           ...(held === undefined ? {} : { at: held.at }),
         });
     }

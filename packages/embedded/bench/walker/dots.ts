@@ -133,11 +133,7 @@ export class DotReuse {
               field,
               kind: KIND,
               after: new View().bytes,
-              holds: {
-                digest: named,
-                carried: { value: held },
-                ...(entered ? {} : { at: 0n }),
-              },
+              holds: { digest: named, ...(entered ? { carried: { value: held } } : {}) },
               ...(tail === undefined ? {} : { tail }),
             },
           ],

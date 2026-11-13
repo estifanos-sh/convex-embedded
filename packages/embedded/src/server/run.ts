@@ -97,6 +97,9 @@ export class Run {
             (pairs) => this.capture.lineages.hand(pairs, []),
             async (table: string, rowId: string) => await this.capture.base(table, rowId),
             replay.tails,
+            replay.pushed.inserts.flatMap(({ localId }) =>
+              localId === undefined ? [] : [localId],
+            ),
           );
     this.capture = new Capture(ctx, installation, this.source, ctx.db);
     if (replay !== undefined) this.capture.lineages.hand(replay.named, replay.numbers);

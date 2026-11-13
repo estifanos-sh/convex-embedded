@@ -101,7 +101,6 @@ impl PushEnvelope {
                     row_id: row.row_id,
                     field: row.field,
                     row: row.row,
-                    digest: row.digest,
                 })
             })
             .collect::<RemoteResult<Vec<_>>>()?;
@@ -280,17 +279,15 @@ pub struct FieldRow {
     pub row_id: String,
     pub field: String,
     pub row: Vec<u8>,
-    pub digest: String,
     pub grant: Option<(String, i64)>,
 }
 
 impl FieldRow {
     fn json(&self) -> Json<'_> {
-        let mut entry = Vec::with_capacity(7);
+        let mut entry = Vec::with_capacity(6);
         if let Some((cap, _)) = &self.grant {
             entry.push(("cap", Json::Text(cap)));
         }
-        entry.push(("digest", Json::Text(&self.digest)));
         entry.push(("field", Json::Text(&self.field)));
         entry.push(("row", Json::Owned(Value::Bytes(self.row.clone()))));
         entry.push(("rowId", Json::Text(&self.row_id)));

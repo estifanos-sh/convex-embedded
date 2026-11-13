@@ -288,6 +288,7 @@ export const below = query({
       await ctx.runQuery(components.embedded.fields.view, {
         entered: true,
         fields: [{ field, kind: { kind: "text" }, after: new ArrayBuffer(0) }],
+        inserting: [],
       })
     ).fields[0]?.below === true,
 });
@@ -296,8 +297,13 @@ export const below = query({
 export const view = query({
   args: { field: v.string(), kind: v.any(), after: v.bytes(), tail: v.optional(v.any()) },
   handler: async (ctx, args) =>
-    (await ctx.runQuery(components.embedded.fields.view, { entered: true, fields: [args] }))
-      .fields[0],
+    (
+      await ctx.runQuery(components.embedded.fields.view, {
+        entered: true,
+        fields: [args],
+        inserting: [],
+      })
+    ).fields[0],
 });
 
 /** A field's log past `cursor`, one tail as a `rows` read's follow reads it, bound by `upTo`. */

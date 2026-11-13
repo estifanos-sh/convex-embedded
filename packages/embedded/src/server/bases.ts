@@ -103,6 +103,7 @@ export class Bases {
     private readonly named: (pairs: readonly Named[]) => void,
     private readonly row: (table: string, rowId: string) => Promise<GenericDocument | null>,
     tails: readonly { field: string; tail: Tailed }[],
+    private readonly inserting: string[],
   ) {
     this.#tails = new Map(tails.map(({ field, tail }) => [field, new Handed(tail)]));
     for (const held of fields) {
@@ -311,9 +312,10 @@ export class Bases {
   async #read(entered: boolean, fields: FunctionArgs<Viewing>["fields"]): Promise<Seen[]> {
     if (fields.length === 0) return [];
     const { view } = this.installation.component.fields;
+    const args = { entered, fields, inserting: this.inserting };
     const asked = entered
-      ? await this.ctx.runQuery(view, { entered, fields })
-      : await this.ctx.runQuery(view, { entered, fields }, { useStaleSnapshot: true });
+      ? await this.ctx.runQuery(view, args)
+      : await this.ctx.runQuery(view, args, { useStaleSnapshot: true });
     return asked.fields;
   }
 
@@ -341,6 +343,7 @@ export class Bases {
       },
     ]);
     if (view === undefined) return Bases.#missing();
+    this.named(view.named ?? []);
     this.#take(ref, view.tail);
     return view.rendered ?? [];
   }
@@ -377,61 +380,50 @@ export class Bases {
   async #views(
     asked: readonly { named: RecordField; value: Value | undefined }[],
   ): Promise<Based[]> {
-    const held = asked.map(({ named, value }) => {
-      const placed = value === undefined ? undefined : this.placed(named.table, named.field, value);
-      const carried: { value?: Value; ids?: Positions[] } =
-        placed === undefined
-          ? {}
-          : { value: placed.value, ...(placed.ids.length === 0 ? {} : { ids: placed.ids }) };
-      return { named, value, carried };
-    });
-    const valued = new Set(
-      held.filter(({ value, carried }) => value === undefined || carried.ids !== undefined),
-    );
-    const ask = (entered: boolean, of: typeof held) =>
-      of.map((entry) => {
-        const { named, value, carried } = entry;
+    const ask = (entered: boolean, of: typeof asked) =>
+      of.map(({ named, value }) => {
         const { table, field, ref, after, row } = named;
         const tail = this.#tails.get(ref)?.wire;
-        const at = this.ctx.meta.getSnapshotTs();
+        const placed =
+          !entered || value === undefined ? undefined : this.placed(table, field, value);
         return {
           field: ref,
           kind: this.installation.kinds.get(table)?.get(field),
           after,
           holds: {
             digest: hashValue(Domain.PLAIN, value ?? null),
-            ...(entered || valued.has(entry) ? { carried } : {}),
-            ...(entered ? {} : { at }),
+            ...(entered
+              ? {
+                  carried: {
+                    ...(placed === undefined ? {} : { value: placed.value }),
+                    ...(placed === undefined || placed.ids.length === 0 ? {} : { ids: placed.ids }),
+                  },
+                }
+              : {}),
           },
-          ...(entered ? {} : { at }),
+          ...(entered ? {} : { at: this.ctx.meta.getSnapshotTs() }),
           ...(tail === undefined ? {} : { tail }),
           ...(row === undefined ? {} : { row }),
         };
       });
-    const answered = new Map<(typeof held)[number], Seen>();
-    let pending = held;
+    const answered = new Map<(typeof asked)[number], Seen>();
+    let pending = asked;
     let entered = false;
     while (pending.length > 0) {
       const views = await this.#read(entered, ask(entered, pending));
-      const again: typeof held = [];
-      let enter = false;
+      const again: (typeof asked)[number][] = [];
       for (const [at, entry] of pending.entries()) {
         const view = views[at] ?? Bases.#missing();
         this.named(view.named ?? []);
         if (view.differs === true) this.#take(entry.named.ref, this.#kept(view).tail);
-        if (!entered && view.differs === true && !valued.has(entry)) {
-          valued.add(entry);
-          again.push(entry);
-        } else if (!entered && (view.differs === true || view.unstated || view.lagged)) {
-          enter = true;
-          again.push(entry);
-        } else answered.set(entry, entered ? view : this.#kept(view));
+        if (!entered && (view.differs === true || view.unstated || view.lagged)) again.push(entry);
+        else answered.set(entry, entered ? view : this.#kept(view));
       }
       pending = again;
-      entered = enter;
+      entered = true;
     }
     const out: Based[] = [];
-    for (const entry of held)
+    for (const entry of asked)
       out.push(
         await this.#settled(entry.named, entry.value, answered.get(entry) ?? Bases.#missing()),
       );

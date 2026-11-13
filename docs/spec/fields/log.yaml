@@ -223,7 +223,10 @@ Tail:
     a logged row. A record's tail carries the rows the push logged before it but those a text's
     absorbed runs hold (Absorbed), so a view is handed each writer's last two rows and the runs, and a
     push's tail bytes grow with its runs, never its records, for the runs keep no text of a scalar
-    its own rows inserted and deleted (Asked); a record of a later push carries besides only the
+    its own rows inserted and deleted (Asked); a row of any other kind is absorbed by none, for a
+    stale view reads no row its own push logged, so a record's tail of a list holds one row more
+    for each earlier record of its push that wrote the list, as many as the push's records at most
+    (runtime/limits/transactions.yaml, System) and none for the items the list holds; a record of a later push carries besides only the
     deletes and marks its absorbed rows put on what the state folds, and the ids they name, so its
     tail grows with the pushes before it by what their rows did to the state, never by how many
     there were; each row is read at most once off the
@@ -555,19 +558,21 @@ Located:
 
 Written:
   rule: >-
-    A record's run decides each field it wrote by what its device's digest names: a written value equal
-    to the record's digest stands as the record's row, any other value is written at head under the
-    record's dot, and a row its device carried that the run did not write is refused. Ids compare by
-    lineage: a different spelling of the same value is a write at head, which is conservative and
-    never loses an edit.
+    A record's run decides each field it wrote by what its device's row renders: a written value
+    that row renders at its own frontier stands as the record's row, any other value is written at
+    head under the record's dot, and a row its device carried that the run did not write is refused.
+    Ids compare hosted, each the id of the row it names, so the verdict names no id's lineage and a
+    record that merges spells no value by lineage: its cost is its change's, never its value's.
   from: [fields/merge.Record, Reads, Refused]
 
 Faithful:
   rule: >-
-    A device's row merges only when its ops render what the run wrote: the digest of the value
-    matches and the row's value at the row's own frontier, with the row applied, is the value the
-    run wrote, so a modified client cannot commit ops that say other than its digest; any other
-    write is a Head.
+    A device's row merges only when its ops render what the run wrote: the row's value as the run
+    read it, moved by the cuts the field's view compiled from the log to the row's own frontier with
+    the row applied, each minted id those cuts place hosted by the pair the view answers with them,
+    is the value the run wrote, so a modified client cannot commit ops that say other than its
+    handler wrote; any other write is a Head. A device sends no digest of its value: the component
+    renders its row from the log it holds, so no side spells a value to agree on it.
   from: [Written, Reads]
 
 Stated:
@@ -594,13 +599,12 @@ Adopted:
     compiles from what the field renders and every device converges on the value the handler wrote,
     the plain write's included. A push's record adopts in its view, which its own run makes of every
     field it names before any nested call, seating what each moves for the call to read
-    (mutations/nested.yaml, Seated): its stale view is handed the digest of what the row holds as the run read it
-    on its transaction's snapshot, and that snapshot, and the value too once a view answered that the
-    digest differs or the value holds an id whose lineage the run has not read, and adopts there only where its own snapshot
-    is the one named, for the deployment dot an adopt takes is its transaction's (Snapshot); a stale view on an older snapshot, or one handed only the digest, answers only that it differs. The record then reads its row in
-    its transaction and asks again there, handed the digest and value of what that row holds, so a
-    stale view whose snapshot was older than the row's read finds no difference there and adopts
-    nothing. Handed the value in its transaction, a view that differs
+    (mutations/nested.yaml, Seated): its stale view is handed only the digest of what the row holds
+    as the run read it, never the value, and adopts nothing, answering only that it differs, for the
+    deployment dot an adopt takes is its transaction's (Snapshot). The record then reads its row in
+    its transaction and asks again there, handed the digest and value of what that row holds, with
+    the paths of the ids it knows no lineage of, so a stale view whose snapshot was older than the
+    row's read finds no difference there and adopts nothing. Handed the value in its transaction, a view that differs
     compiles the row at the count past
     what is shown, answers the handler from the field with that row logged, and hands it up; the
     push's transaction logs it before the record's rows. As a hosted run's write, it reads its dot, refusing the run as a hosted

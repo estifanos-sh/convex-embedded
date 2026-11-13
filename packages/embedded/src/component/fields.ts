@@ -125,7 +125,6 @@ const askValidator = v.object({
       carried: v.optional(
         v.object({ value: v.optional(v.any()), ids: v.optional(v.array(positionsValidator)) }),
       ),
-      at: v.optional(v.int64()),
     }),
   ),
 });
@@ -151,11 +150,12 @@ const viewed = async (
   ctx: Pick<QueryCtx, "db" | "meta">,
   entered: boolean,
   { field, kind, after, tail, row, at, holds }: Infer<typeof askValidator>,
+  inserting: ReadonlySet<string>,
 ): Promise<Infer<typeof seenValidator>> => {
   const snapshot = ctx.meta.getSnapshotTs();
   const opened = await Field.open(ctx.db, field, kind, snapshot, Tail.decode(tail), entered);
   const differs = holds !== undefined && (opened.digest ?? NOTHING) !== holds.digest;
-  if (differs && (holds.carried === undefined || (!entered && holds.at !== snapshot)))
+  if (differs && (!entered || holds.carried === undefined))
     return {
       tail: opened.tail.delta,
       started: opened.root !== null,
@@ -167,7 +167,7 @@ const viewed = async (
       differs,
     };
   const placed =
-    holds?.carried === undefined
+    !differs || holds.carried === undefined
       ? []
       : Lineage.placed(holds.carried.value, holds.carried.ids ?? []);
   const unhosted =
@@ -180,11 +180,6 @@ const viewed = async (
     lineage: unhosted?.lineages[at] ?? id,
   }));
   const of = new Map(pairs.map(({ table, id, lineage }) => [`${table}\u0000${id}`, lineage]));
-  const stands = entered || at === snapshot;
-  const named =
-    unhosted === undefined
-      ? undefined
-      : [...unhosted.named, ...pairs.filter(({ id, lineage }) => stands || id !== lineage)];
   const carried =
     unhosted === undefined
       ? holds?.carried?.value
@@ -211,24 +206,32 @@ const viewed = async (
     View.of(decoded.frontier).get(decoded.writer.hex) > (prior?.counter ?? 0);
   const base = {
     lagged,
-    ...(named === undefined ? {} : { named }),
     started: held.root !== null || adopted !== undefined,
     ...(adopted === undefined ? {} : { adopted }),
     full: held.scalars > STATE_SCALARS,
     ...(held.digest === undefined ? {} : { digest: held.digest }),
   };
-  const answer = (
+  const answer = async (
     cuts: Cut[],
     rest: { unstated?: true; below?: true; through?: Cut[]; rendered?: Cut[] } = {},
-  ) => ({
-    ...base,
-    tail: held.tail.delta,
-    cuts,
-    unstated: rest.unstated === true,
-    below: rest.below === true,
-    ...(rest.through === undefined ? {} : { through: rest.through }),
-    ...(rest.rendered === undefined ? {} : { rendered: rest.rendered }),
-  });
+  ) => {
+    const minted = Lineage.minting(
+      Lineage.values([...cuts, ...(rest.through ?? []), ...(rest.rendered ?? [])]),
+    );
+    const named = await new Lineage(ctx.db).pairs(
+      [...minted.keys()].filter((lineage) => !inserting.has(lineage)),
+    );
+    return {
+      ...base,
+      ...(named.length === 0 ? {} : { named }),
+      tail: held.tail.delta,
+      cuts,
+      unstated: rest.unstated === true,
+      below: rest.below === true,
+      ...(rest.through === undefined ? {} : { through: rest.through }),
+      ...(rest.rendered === undefined ? {} : { rendered: rest.rendered }),
+    };
+  };
   if (pushed !== undefined && (await held.unstated(stated, pushed.writer.hex)))
     return answer([], { unstated: true });
   if (held.below(stated, decoded !== undefined && Log.ranged(decoded)))
@@ -249,13 +252,14 @@ const viewed = async (
 
 /** {@link Stated}, {@link Faithful}, {@link Adopted}, {@link Dead}, {@link Delta} */
 export const view = query({
-  args: { entered: v.boolean(), fields: v.array(askValidator) },
+  args: { entered: v.boolean(), fields: v.array(askValidator), inserting: v.array(v.string()) },
   returns: v.object({ fields: v.array(seenValidator) }),
-  handler: async (ctx, { entered, fields }) => {
+  handler: async (ctx, { entered, fields, inserting }) => {
     const seen: Infer<typeof seenValidator>[] = [];
+    const own = new Set(inserting);
     let before = Meter.UNREAD;
     for (const ask of fields) {
-      const answered = await viewed(ctx, entered, ask);
+      const answered = await viewed(ctx, entered, ask, own);
       if (entered) {
         seen.push(answered);
         continue;

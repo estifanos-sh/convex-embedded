@@ -27,9 +27,8 @@ const plainInsert = makeFunctionReference<"mutation">("plain:insert");
 const LINEAR = 1.5;
 /** The settle jobs per insert past which a born field woke one: a call's own wake is far below it. */
 const BORN = 1;
-/** At 10N, the record whose component argument bytes are held to the second record's, within {@link GROWN} ({@link Tail}). */
+/** The record of a push held to its second: its component calls carry what the second's do and a tail row more for each record between ({@link Tail}). */
 const RECORD = 40;
-const GROWN = 1.2;
 /** The settle function, as the deployment's log names it. */
 const SETTLE = "/_embedded/transport/_settle:run";
 /** Convex's inactivity close of a socket that never answers (`serverInactivityThreshold`). */
@@ -92,9 +91,12 @@ interface Recorded {
  * blocks one after another, each after the last, then `10 × scale`: every insert lands, the device
  * reads `idle` with none left unsent, and pushes, records, store jobs and the deployment's documents
  * per insert, the push's documents read per insert, the documents per pull, and a push's second
- * record's component call bytes and documents read ({@link Grown}), at about N and 10N ids,
- * at 10N stay within {@link LINEAR} of N's (the
- * push's execution per record and per insert reported beside them), beside plain Convex inserting as many blocks
+ * record's component call bytes, documents read and transport call bytes ({@link Grown}), at about
+ * N and 10N ids, its {@link RECORD}th record's transport call bytes and the tail bytes each record
+ * between them added ({@link Tail})
+ * at 10N stay within {@link LINEAR} of N's, and within a push a record's component calls carry
+ * beside their tails what the second's do (the
+ * push's execution per record and per insert, and plain Convex's per insert, reported beside them), beside plain Convex inserting as many blocks
  * (`linear/convex/plain.ts`), and no field a push started pays a settle ({@link Born}): at N and
  * 10N the settle's jobs per insert stay below {@link BORN}, and 10N adopts no more than N, the
  * adoptions of the body the deployment created. Then a device
@@ -244,9 +246,11 @@ export class InsertsCheck {
         grown,
       });
       if (grown === undefined) failures.push(`${stage}: no push's log shows its second record`);
-      else if (inserts > scale && !(grown.at.bytes <= GROWN * grown.second.bytes))
+      else if (
+        !(grown.at.bytes - grown.at.tails <= LINEAR * (grown.second.bytes - grown.second.tails))
+      )
         failures.push(
-          `${stage}: record ${grown.record} of a push of ${grown.shown} logged records hands its component calls ${grown.at.bytes} bytes to the second record's ${grown.second.bytes} (tails ${grown.at.tails} to ${grown.second.tails}), past ${GROWN}x`,
+          `${stage}: record ${grown.record} of a push of ${grown.shown} logged records hands its component calls ${grown.at.bytes - grown.at.tails} bytes beside its tails to the second record's ${grown.second.bytes - grown.second.tails}, past ${LINEAR}x: more than its tail grew`,
         );
       if ((calls[SETTLE]?.count ?? 0) >= BORN * inserts)
         failures.push(`${stage}: ${calls[SETTLE]?.count} settle jobs for ${inserts} inserts`);
@@ -321,6 +325,9 @@ export class InsertsCheck {
       pushReadPerInsert: large.perPushed.pushRead / small.perPushed.pushRead,
       recordBytes: (large.grown?.second.bytes ?? 0) / (small.grown?.second.bytes ?? 1),
       recordReads: (large.grown?.second.reads ?? 0) / (small.grown?.second.reads ?? 1),
+      recordRunBytes: (large.grown?.second.run ?? 0) / (small.grown?.second.run ?? 1),
+      recordRunBytesLater: (large.grown?.at.run ?? 0) / (small.grown?.at.run ?? 1),
+      tailPerRecord: InsertsCheck.tailed(large.grown) / InsertsCheck.tailed(small.grown),
     };
     const adopted = ({ calls }: Measured) =>
       Object.values(calls).reduce((total, call) => total + call.adopts, 0);
@@ -329,7 +336,7 @@ export class InsertsCheck {
     const timed = {
       pushMsPerRecord: large.perRecord.pushMs / small.perRecord.pushMs,
       pushMsPerInsert: large.perPushed.pushMs / small.perPushed.pushMs,
-      recordRunBytes: (large.grown?.second.run ?? 0) / (small.grown?.second.run ?? 1),
+      plainMsPerInsert: large.plain.ms / large.inserts / (small.plain.ms / small.inserts),
     };
     for (const [name, ratio] of Object.entries(ratios))
       if (!(ratio <= LINEAR))
@@ -363,6 +370,13 @@ export class InsertsCheck {
     mkdirSync(dirname(written), { recursive: true });
     writeFileSync(written, JSON.stringify(report, null, 2));
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /** {@link Tail}: the tail bytes each record between the second and {@link RECORD} added to a record's component calls. */
+  static tailed(this: void, grown: Grown | undefined): number {
+    return grown === undefined || grown.record <= 2
+      ? Number.NaN
+      : (grown.at.tails - grown.second.tails) / (grown.record - 2);
   }
 
   /** {@link Grown}, a record ending at its transport's line, of the 256 a Convex run's log keeps. */

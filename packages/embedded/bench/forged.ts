@@ -243,7 +243,6 @@ export class ForgedCheck {
             rowId: id,
             field: "plain",
             row: new Uint8Array(4).buffer,
-            digest: "forged",
           },
         ],
       },

@@ -32,7 +32,6 @@ export const pushedFieldValidator = v.object({
   rowId: v.string(),
   field: v.string(),
   row: v.bytes(),
-  digest: v.string(),
   cap: v.optional(v.string()),
   upTo: v.optional(v.int64()),
 });

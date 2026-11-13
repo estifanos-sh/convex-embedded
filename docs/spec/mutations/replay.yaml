@@ -61,19 +61,21 @@ Calls:
     its rows with no call more. A pushed record makes three nested calls: `_settle:row`
     reads on the snapshot each row it names, once, an application query, for a component reads no
     application table; `fields/view` answers, in one call at the first read or verdict that needs a
-    field it names, every field it names, each with its row's digest and, only where the run knows no lineage of an id the
-    row holds or the view answered that the digest differs, its value and the positions of those
-    ids, which the view names from the field and its insertions and hands back as pairs (a row the
-    field last rendered needs neither), adopting a row that differs on the transaction's snapshot; and `fields/push` logs
+    field it names, every field it names, each with its row's digest alone, and hands back the
+    pairs of the minted ids its cuts place (fields/lineage.yaml, Rendered), so a record carries its
+    change into the component and never its row's value or its ids' lineages; and `fields/push` logs
     its writes after, for the handler is the application's code and runs in the application's
     context between them. A field of a row the run finds none of, the record's own insert among
     them, is viewed holding nothing: an id the record inserts names no hosted row before it runs,
     so it is not looked up. A stale answer stands only on the transaction's snapshot, and a pushed
     row lagged or unstated stands only once the transaction reads it, for only a read in the
-    transaction enters the read set Convex checks at commit (fields/log.yaml, Stated, Tail); those
-    fields alone are asked once more, together, in one `fields/view` in its transaction, and a
-    render on an older snapshot is rendered again there (fields/log.yaml, Snapshot). An id a write
-    names that no view placed (one moved in from another field) is named by `fields/pairs` before
+    transaction enters the read set Convex checks at commit (fields/log.yaml, Stated, Tail), and a
+    row whose digest differs is adopted only there (fields/log.yaml, Adopted); those
+    fields alone are asked once more, together, in one `fields/view` in its transaction, each with
+    its row's value and the positions of the ids the run knows no lineage of, which the view names
+    from the field and its insertions, and a
+    render on an older snapshot is rendered again there (fields/log.yaml, Snapshot). An id a Head
+    writes that the run knows no lineage of is named by `fields/pairs` before
     the push, once a field; an id `fields/pairs` finds no insertion for on an older snapshot is
     looked up by `fields/lineages` there (fields/lineage.yaml, Unhosted), for a stale snapshot may
     be older than the transaction's (runtime/meta.yaml, Stale). A batch reads no admission before its records, each

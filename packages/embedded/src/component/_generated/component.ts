@@ -635,7 +635,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             at?: bigint;
             field: string;
             holds?: {
-              at?: bigint;
               carried?: {
                 ids?: Array<{
                   count?: number;
@@ -687,6 +686,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               shown: ArrayBuffer;
             };
           }>;
+          inserting: Array<string>;
         },
         {
           fields: Array<{
