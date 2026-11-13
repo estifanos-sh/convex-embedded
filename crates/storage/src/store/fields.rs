@@ -450,14 +450,15 @@ impl Txn<'_> {
             })
         })?;
         held.extend(rest());
-        parked.settle(&mut fold, &reader)?;
+        parked.drain(&mut fold, &reader)?;
         for logged in held {
             parked.offer(&mut fold, logged, &reader)?;
         }
-        parked.settle(&mut fold, &reader)?;
-        self.store()
-            .retried
-            .fetch_add(parked.retried, std::sync::atomic::Ordering::Relaxed);
+        parked.drain(&mut fold, &reader)?;
+        let store = self.store();
+        let relaxed = std::sync::atomic::Ordering::Relaxed;
+        store.retried.fetch_add(parked.retried, relaxed);
+        store.walked.fetch_add(parked.walked, relaxed);
         if !parked.behind.is_empty() {
             return Err(corrupt("a field's row before a row its frontier names"));
         }
@@ -2358,21 +2359,14 @@ impl Txn<'_> {
                     .keys(&mut |keys| keys.field_row_delete(at, *ordinal))?;
                 rows.push(Logged::Spent(writer, *at_counter));
             }
-            rows.sort_by_key(|logged| match logged {
-                Logged::Held(row) | Logged::Settled(row, _) => row.counter,
-                Logged::Spent(_, counter) => *counter,
-            });
+            rows.sort_by_key(|logged| logged.dot().1);
         }
         self.fields_file(place, kind, meta, logged, writer, counter)?;
         for logged in rows {
             if let Logged::Spent(_, spent) = logged {
                 meta.spent.push((writer, spent, meta.next));
             }
-            let at_counter = match &logged {
-                Logged::Held(row) | Logged::Settled(row, _) => row.counter,
-                Logged::Spent(_, counter) => *counter,
-            };
-            self.fields_file(place, kind, meta, &logged, writer, at_counter)?;
+            self.fields_file(place, kind, meta, &logged, writer, logged.dot().1)?;
         }
         Ok(())
     }
@@ -2633,10 +2627,7 @@ impl Txn<'_> {
             at,
             kind,
             &mut |logged| {
-                let (writer, counter) = match &logged {
-                    Logged::Settled(row, _) | Logged::Held(row) => (row.writer, row.counter),
-                    Logged::Spent(writer, counter) => (*writer, *counter),
-                };
+                let (writer, counter) = logged.dot();
                 if !named(&writer, counter) {
                     return None;
                 }
@@ -2776,6 +2767,12 @@ impl Txn<'_> {
     pub(crate) fn fields_retried_count(&self) -> u64 {
         self.store()
             .retried
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn fields_walked_count(&self) -> u64 {
+        self.store()
+            .walked
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
@@ -3956,8 +3953,10 @@ impl Txn<'_> {
 struct Parked {
     on: FxHashMap<Writer, BTreeMap<u64, Vec<Logged>>>,
     behind: FxHashMap<Writer, VecDeque<Logged>>,
-    woken: VecDeque<Logged>,
+    settled: VecDeque<Logged>,
+    held: VecDeque<Logged>,
     retried: u64,
+    walked: u64,
 }
 
 impl Parked {
@@ -3967,30 +3966,30 @@ impl Parked {
         logged: Logged,
         reader: &Writer,
     ) -> Result<(), StorageError> {
-        match self.behind.get_mut(&written(&logged)) {
+        match self.behind.get_mut(&logged.dot().0) {
             Some(queue) => {
                 queue.push_back(logged);
                 Ok(())
             }
-            None => self.head(fold, logged, reader),
+            None => self.place(fold, logged, reader),
         }
     }
 
-    fn settle(&mut self, fold: &mut Fold, reader: &Writer) -> Result<(), StorageError> {
-        while let Some(logged) = self.woken.pop_front() {
+    fn drain(&mut self, fold: &mut Fold, reader: &Writer) -> Result<(), StorageError> {
+        while let Some(logged) = self.settled.pop_front().or_else(|| self.held.pop_front()) {
             self.retried += 1;
-            self.head(fold, logged, reader)?;
+            self.place(fold, logged, reader)?;
         }
         Ok(())
     }
 
-    fn head(
+    fn place(
         &mut self,
         fold: &mut Fold,
         logged: Logged,
         reader: &Writer,
     ) -> Result<(), StorageError> {
-        let writer = written(&logged);
+        let writer = logged.dot().0;
         let mut next = Some(logged);
         while let Some(logged) = next {
             let lacked = match &logged {
@@ -4004,13 +4003,13 @@ impl Parked {
                 self.behind.entry(writer).or_default();
                 return Ok(());
             }
-            let counter = match &logged {
-                Logged::Settled(row, _) => fold.apply(row).map(|()| row.counter),
-                Logged::Held(row) => fold.restore(row, reader).map(|()| row.counter),
-                Logged::Spent(by, counter) => fold.spend(by, *counter).map(|()| *counter),
+            match &logged {
+                Logged::Settled(row, _) => fold.apply(row),
+                Logged::Held(row) => fold.restore(row, reader),
+                Logged::Spent(by, counter) => fold.spend(by, *counter),
             }
             .map_err(engine)?;
-            self.wake(writer, counter);
+            self.wake(writer, logged.dot().1);
             next = self.behind.get_mut(&writer).and_then(VecDeque::pop_front);
         }
         self.behind.remove(&writer);
@@ -4021,20 +4020,19 @@ impl Parked {
         let Some(on) = self.on.get_mut(&writer) else {
             return;
         };
-        let later = on.split_off(&counter.saturating_add(1));
-        for rows in std::mem::replace(on, later).into_values() {
-            self.woken.extend(rows);
+        self.walked += 1;
+        while let Some(entry) = on.first_entry().filter(|entry| *entry.key() <= counter) {
+            self.walked += 1;
+            for logged in entry.remove() {
+                match logged {
+                    Logged::Held(_) => self.held.push_back(logged),
+                    Logged::Settled(..) | Logged::Spent(..) => self.settled.push_back(logged),
+                }
+            }
         }
         if on.is_empty() {
             self.on.remove(&writer);
         }
-    }
-}
-
-const fn written(logged: &Logged) -> Writer {
-    match logged {
-        Logged::Settled(row, _) | Logged::Held(row) => row.writer,
-        Logged::Spent(writer, _) => *writer,
     }
 }
 

@@ -53,6 +53,14 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
+    /// How many waits a fold's rebuild looked at to wake the rows a folded row ended.
+    #[must_use]
+    pub fn walked(&self) -> u64 {
+        self.store
+            .read(|txn| Ok::<_, StorageError>(txn.fields_walked_count()))
+            .unwrap_or(0)
+    }
+
     /// How many merged writes a feed later refused.
     #[must_use]
     pub fn flipped(&self) -> u64 {

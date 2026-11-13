@@ -92,6 +92,8 @@ const fn pull() -> Command {
 
 type Ended = Option<Result<(), String>>;
 type Compared = (Option<Value>, Result<Value, String>, usize, Ended);
+/// Rows replayed, rows retried, store operations, waits walked and the counters the log names.
+type Counted = (u64, u64, u64, u64, usize);
 
 #[expect(
     clippy::struct_excessive_bools,
@@ -201,6 +203,7 @@ enum Then {
     Third,
     Twin,
     Chained,
+    Crowded,
     Shadowed,
 }
 
@@ -867,13 +870,27 @@ impl Played {
     }
 
     fn chain(&mut self, calls: &Calls, writer: Writer) -> Result<(), String> {
-        match calls
-            .writer
-            .filter(|first| *first != writer && calls.then == Then::Chained)
-        {
-            Some(first) => self.copy(first, &calls.spent),
-            None => Ok(()),
+        let Some(first) = calls.writer.filter(|first| *first != writer) else {
+            return Ok(());
+        };
+        match calls.then {
+            Then::Chained => self.copy(first, &calls.spent),
+            Then::Crowded => {
+                self.copy(first, &calls.spent)?;
+                self.crowd(calls.stamp, &calls.spent)
+            }
+            _ => Ok(()),
         }
+    }
+
+    /// A writer of its own, one row over the whole log.
+    fn crowd(&mut self, at: u64, spent: &[(Writer, u64)]) -> Result<(), String> {
+        let shown = match self.folded(spent)?.value(None) {
+            Ok(Value::String(text)) => text,
+            _ => String::new(),
+        };
+        let writer = Writer::replica(&format!("{THIRD}{at}"));
+        self.copied(writer, 1, (&format!("{shown}Y"), 5000 + at * 8), spent)
     }
 
     fn carrying(&self, carried: &[String]) -> String {
@@ -1073,6 +1090,15 @@ impl Played {
             fold.apply(&row).map_err(|error| error.to_string())?;
         }
         Ok(fold)
+    }
+
+    /// The frontier entries of every row the deployment logged.
+    fn entries(&self) -> usize {
+        self.log
+            .iter()
+            .filter_map(|row| Row::decode(&super::driver::unbase64(row)).ok())
+            .map(|row| row.frontier.entries().len())
+            .sum()
     }
 
     fn rendered(&self) -> Result<Value, String> {
@@ -3733,13 +3759,14 @@ fn copied(
 }
 
 /// docs/spec/sync/reclaim.yaml, Rotate, Cost
-fn answered(dir: &Path, n: usize, then: Then) -> Result<(Compared, (u64, u64, u64)), String> {
+fn answered(dir: &Path, n: usize, then: Then) -> Result<(Compared, Counted), String> {
     let setup = Setup {
         pages: 1,
         ..Setup::default()
     };
     let chained = then == Then::Chained;
-    let name = format!("answered-{n}-{chained}");
+    let crowded = then == Then::Crowded;
+    let name = format!("answered-{n}-{chained}-{crowded}");
     let (mut played, reader) = Played::open(dir, &name, setup, &["notes:get"])?;
     played.calls = Some(Calls {
         same: true,
@@ -3768,6 +3795,7 @@ fn answered(dir: &Path, n: usize, then: Then) -> Result<(Compared, (u64, u64, u6
         reader.fields().replayed(),
         reader.fields().retried(),
         operations(),
+        reader.fields().walked(),
     );
     played.scoped(7, pull())?;
     played.scoped(11, pull())?;
@@ -3783,6 +3811,7 @@ fn answered(dir: &Path, n: usize, then: Then) -> Result<(Compared, (u64, u64, u6
         Some(Value::Object(row)) => row.get("body").cloned(),
         _ => None,
     };
+    let entries = played.entries();
     let unstated = played.calls.as_ref().map_or(0, |calls| calls.unstated);
     Ok((
         (shown, played.rendered(), unstated, played.ended),
@@ -3790,6 +3819,8 @@ fn answered(dir: &Path, n: usize, then: Then) -> Result<(Compared, (u64, u64, u6
             reader.fields().replayed() - before.0,
             reader.fields().retried() - before.1,
             operations() - before.2,
+            reader.fields().walked() - before.3,
+            entries,
         ),
     ))
 }
@@ -3797,8 +3828,8 @@ fn answered(dir: &Path, n: usize, then: Then) -> Result<(Compared, (u64, u64, u6
 #[expect(clippy::use_debug, reason = "a red gate prints what it compared")]
 fn answered_gate(dir: &Path) -> Result<bool, String> {
     let (
-        ((small, small_log, _, small_ended), (replayed, retried, at)),
-        ((large, large_log, _, large_ended), (replayed_m, retried_m, at_m)),
+        ((small, small_log, _, small_ended), (replayed, retried, at, _, _)),
+        ((large, large_log, _, large_ended), (replayed_m, retried_m, at_m, _, _)),
     ) = (
         answered(dir, 4, Then::Nothing)?,
         answered(dir, 40, Then::Nothing)?,
@@ -3839,8 +3870,8 @@ fn answered_gate(dir: &Path) -> Result<bool, String> {
 #[expect(clippy::use_debug, reason = "a red gate prints what it compared")]
 fn chained_gate(dir: &Path) -> Result<bool, String> {
     let (
-        ((small, small_log, _, small_ended), (replayed, retried, _)),
-        ((large, large_log, _, large_ended), (replayed_m, retried_m, _)),
+        ((small, small_log, _, small_ended), (replayed, retried, _, _, _)),
+        ((large, large_log, _, large_ended), (replayed_m, retried_m, _, _, _)),
     ) = (
         answered(dir, 4, Then::Chained)?,
         answered(dir, 40, Then::Chained)?,
@@ -3867,6 +3898,47 @@ fn chained_gate(dir: &Path) -> Result<bool, String> {
             (4, 40),
             (retried, retried_m),
             "<= 10x, rows replayed <= 10x, the log rendered, no driver ended",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
+/// docs/spec/sync/reclaim.yaml, Cost: the chain with a writer of its own beside each copy row,
+/// each parked on its own counter of a writer whose rows fold one at a time.
+#[expect(clippy::use_debug, reason = "a red gate prints what it compared")]
+fn parked_gate(dir: &Path) -> Result<bool, String> {
+    let (
+        ((small, small_log, _, small_ended), (replayed, retried, _, walked, named)),
+        ((large, large_log, _, large_ended), (replayed_m, retried_m, _, walked_m, named_m)),
+    ) = (
+        answered(dir, 4, Then::Crowded)?,
+        answered(dir, 40, Then::Crowded)?,
+    );
+    println!(
+        "H1 parked: {replayed} and {replayed_m} rows replayed, {retried} and {retried_m} parked rows retried of {named} and {named_m} counters the log's rows name, {walked} and {walked_m} waits walked at 4 and 40 records, shown {small:?} and {large:?}, ended {small_ended:?} and {large_ended:?}"
+    );
+    let same = small.is_some()
+        && small.as_ref() == small_log.as_ref().ok()
+        && large.is_some()
+        && large.as_ref() == large_log.as_ref().ok();
+    let linear = |at: u64, at_m: u64| at_m <= 10 * at.max(1);
+    let pass = same
+        && small_ended.is_none()
+        && large_ended.is_none()
+        && linear(replayed, replayed_m)
+        && u64::try_from(named).is_ok_and(|named| retried <= named)
+        && u64::try_from(named_m).is_ok_and(|named| retried_m <= named)
+        && linear(walked, walked_m);
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "parked: a writer of its own beside each live copy's row, parked on the chain",
+            "waits walked",
+            (4, 40),
+            (walked, walked_m),
+            "<= 10x, rows replayed <= 10x, parked rows retried <= the counters the log names, the log rendered, no driver ended",
             pass
         )
     );
@@ -4569,7 +4641,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     held &= walked_gate(dir)?;
     held &= copied_gate(dir)?;
     held &= answered_gate(dir)?;
-    held &= chained_gate(dir)?;
+    held &= chained_gate(dir)? & parked_gate(dir)?;
     held &= rotations_gate(dir)?;
     held &= paged_gate(dir)?;
     held &= opens_gate(dir)?;

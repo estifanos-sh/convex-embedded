@@ -413,6 +413,13 @@ impl Owed {
 }
 
 impl Logged {
+    pub(crate) const fn dot(&self) -> (Writer, u64) {
+        match self {
+            Self::Settled(row, _) | Self::Held(row) => (row.writer, row.counter),
+            Self::Spent(writer, counter) => (*writer, *counter),
+        }
+    }
+
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::new();
         match self {

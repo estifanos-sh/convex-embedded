@@ -150,6 +150,7 @@ pub struct EmbeddedStore {
     rendered: AtomicU64,
     replayed: AtomicU64,
     retried: AtomicU64,
+    walked: AtomicU64,
     /// The file bytes this instance is streaming in, by stage handle.
     stages: Guarded<content::Stages>,
     /// Every shape a page has named, by id (`Txn::shape_id`).

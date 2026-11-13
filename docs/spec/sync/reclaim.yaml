@@ -126,9 +126,11 @@ Cost:
     of the moved counters, never a field's log. A Reclaimed record costs its row's removal, the first
     of a field a render of that field for each held row above it, as archiving each would, and the
     fold's next touch one rebuild. An answer to a moved row costs its wait, one entry per retired
-    writer, and the first held row's lookup, nothing once no moved row is held. A rebuild parks a
-    waiting row on the first counter it lacks, its writer's later rows queued behind it, and wakes
-    it when a row of that writer at or past that counter folds: a row is tried once, and again once
-    per counter it waits for, so a chain of moved rows each bound by a copy's row naming the moved
-    row before it costs its rows, never its rows times its depth.
+    writer, and the first held row's lookup, nothing once no moved row is held. A rebuild folds the
+    settled rows it can before any held row, parks a waiting row on the first counter it lacks, its
+    writer's later rows queued behind it, and wakes it when a row of that writer at or past that
+    counter folds or is spent, a woken settled row before a woken held one: a row is tried once,
+    and again once per counter it waits for, and a wake looks at no wait it does not end, so a
+    chain of moved rows each bound by a copy's row naming the moved row before it costs its rows,
+    never its rows times its depth or the waits parked beside it.
   from: [Rotate, Reclaimed, Copies, fields/merge.Ready, principles.Cost]
