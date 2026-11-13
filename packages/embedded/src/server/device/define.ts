@@ -1,6 +1,7 @@
 import type { EmbeddedSchema } from "../../schema/define";
 import type { DefineEmbeddedOptions } from "../define";
 import { Installation } from "../installation";
+import { Serialized } from "../serialized";
 import type { ModuleOptions } from "../module";
 import { Surface } from "../surface";
 import { Device } from "./registrar";
@@ -22,8 +23,8 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
  * imports; a device's registration reads no manifest.
  */
 export class Module<Schema extends EmbeddedSchema = EmbeddedSchema> extends Surface<Schema> {
-  constructor({ component, schema }: ModuleOptions<Schema>) {
-    super(new Installation({ component, schema }), new Device());
+  constructor({ component, analysis }: ModuleOptions) {
+    super(new Installation({ component, schema: new Serialized(analysis) }), new Device());
   }
 }
 

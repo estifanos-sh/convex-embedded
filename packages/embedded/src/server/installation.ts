@@ -4,11 +4,13 @@ import type {
   EmbeddedSchemaPlacements,
   StoreTables,
 } from "../schema/define";
-import type { DefineEmbeddedOptions, EmbeddedComponent, MergeFields } from "./define";
+import type { EmbeddedComponent, MergeFields } from "./define";
 import type { Placements } from "./query";
 import { Walk } from "../schema/id";
 import type { Kind } from "../sequence/schema";
 import { Kinds } from "./kinds";
+
+type Analyzed = Pick<EmbeddedSchema, "analysis">;
 
 /**
  * What an installation derives from its schema, each part built the first time a function reads
@@ -21,7 +23,7 @@ class Derived {
   #walks: ReadonlyMap<string, Walk> | undefined;
   #analysis: EmbeddedSchemaAnalysis | undefined;
 
-  constructor(private readonly schema: EmbeddedSchema) {}
+  constructor(private readonly schema: Analyzed) {}
 
   private get analysis(): EmbeddedSchemaAnalysis {
     this.#analysis ??= this.schema.analysis;
@@ -95,15 +97,17 @@ class Derived {
 export class Installation {
   readonly component: EmbeddedComponent;
   readonly manifest: Placements | undefined;
-  readonly #schema: EmbeddedSchema;
+  readonly #schema: Analyzed;
   #derived: Derived | undefined;
 
   constructor({
     component,
     manifest,
     schema,
-  }: Omit<DefineEmbeddedOptions<EmbeddedSchema>, "manifest"> & {
+  }: {
+    component: EmbeddedComponent;
     manifest?: Placements | undefined;
+    schema: Analyzed;
   }) {
     this.component = component;
     this.manifest = manifest;

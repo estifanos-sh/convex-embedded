@@ -2,6 +2,7 @@ import { ConvexError, v } from "convex/values";
 import type { GenericQueryCtx, GenericDataModel } from "convex/server";
 
 import { replicated } from "./_embedded/guarded";
+import "./calls";
 
 const subject = async (ctx: Pick<GenericQueryCtx<GenericDataModel>, "auth">): Promise<string> => {
   const identity = await ctx.auth.getUserIdentity();

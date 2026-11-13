@@ -337,13 +337,16 @@ export class Evaluator {
       loader: "js",
     }));
     // A module's generated builders, which the bundler writes from what this evaluation finds:
-    // the builders over the schema alone, which register a function as the generated ones do.
+    // the builders over the schema's analysis alone, which register a function as the generated
+    // ones do.
     const { project } = this;
     if (project === undefined) return;
     build.onLoad({ filter: /.*/, namespace: BUILDERS }, () => ({
       contents: `import { Module } from "@estifanos-sh/convex-embedded/internal/replicated";
-import schema from ${JSON.stringify(project.schemaPath)};
-export const { replicated, revisions } = new Module({ component: {}, schema });
+export const { replicated, revisions } = new Module({
+  component: {},
+  analysis: ${JSON.stringify(JSON.stringify(project.analysis))},
+});
 `,
       loader: "js",
       resolveDir: project.convexDir,

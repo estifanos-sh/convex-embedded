@@ -101,7 +101,7 @@ does not check Convex's own `_generated` output or the application files.
 
 ## The application's generated files
 
-For each application, the bundler writes three things into its `convex/` directory:
+For each application, the bundler writes four things into its `convex/` directory:
 
 - **`embedded.generated.ts`**: the schema, the device manifest, the module graph's hash, which
   modules are device-only, and the `local` builders.
@@ -113,3 +113,7 @@ For each application, the bundler writes three things into its `convex/` directo
   import closure can name, each by its kind (`"query"`, `"mutation"`, or `"remote "` and its kind).
   Convex deploys it as a module that registers no function, and a function added to one module
   changes only that module's bundle, its transport's and `embedded.ts`'s.
+- **`_embedded/schema.ts`**: the schema's analysis (what it places where, and the device store's
+  tables) as JSON text, which the builders and `_settle` read in place of `schema.ts`, so a nested
+  context evaluates none of the schema's validators. Convex's CLI deploys no module named
+  `schema.ts`.

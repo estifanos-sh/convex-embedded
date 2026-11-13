@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 
 import { replicated } from "./_embedded/spreads";
+import "./calls";
 
 // The `spread` product check (`bench/spread.ts`): blocks shaped as the notes demo's, whose
 // document fields each write spreads back as its handler read them, as plain Convex code does.

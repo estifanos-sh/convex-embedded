@@ -7,8 +7,6 @@ import { e } from "@estifanos-sh/convex-embedded/values";
 import { defineTable } from "convex/server";
 import { v } from "convex/values";
 
-import "./calls";
-
 export default defineEmbeddedSchema({
   issues: localTable({
     key: v.string(),

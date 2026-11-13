@@ -4,11 +4,12 @@
 import { Module } from "@estifanos-sh/convex-embedded/internal/replicated";
 
 import { components } from "../../../../../../demos/notes/convex/_generated/api";
-import schema from "../schema.js";
+import type schema from "../schema.js";
+import { analysis } from "./schema.js";
 
-export const { replicated, revisions } = new Module({
+export const { replicated, revisions } = new Module<typeof schema>({
   component: components.embedded,
-  schema,
+  analysis,
   manifest: {
     pulled: { gated: "query", pieces: "query", rows: "query", seed: "mutation", set: "mutation" },
   },

@@ -2,6 +2,7 @@ import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
 import { replicated } from "./_embedded/papers";
+import "./calls";
 import { clipped, mapped, rewritten, scalarAt, typed } from "../../../../../demos/notes/lib/rich";
 
 // The `blocks` product check (`bench/blocks.ts`): the notes demo's block editing

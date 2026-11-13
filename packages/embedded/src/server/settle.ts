@@ -26,12 +26,12 @@ import { errorMessage, hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import type { Usage } from "../lib/limit";
 import { fieldValue } from "../schema/field";
-import type { EmbeddedSchema } from "../schema/define";
-import type { DefineEmbeddedOptions } from "./define";
 import { bounded } from "./capture";
 import { Identities } from "./identities";
 import { Installation } from "./installation";
+import { Serialized } from "./serialized";
 import { Lineages } from "./lineage";
+import type { ModuleOptions } from "./module";
 import { Transport } from "./transport";
 import type {
   Adopted,
@@ -100,7 +100,7 @@ const NARROWED = 1024;
 const FLIP = 0;
 
 /** {@link Settled}, {@link Exit} */
-export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
+export class Settle {
   static readonly ROWS = makeFunctionReference<
     "query",
     { rows: { table: string; id: string }[] },
@@ -159,9 +159,8 @@ export class Settle<Schema extends EmbeddedSchema = EmbeddedSchema> {
     Promise<null>
   >;
 
-  constructor(options: Omit<DefineEmbeddedOptions<Schema>, "manifest">) {
-    const installation = new Installation(options);
-    const { component } = installation;
+  constructor({ component, analysis }: Omit<ModuleOptions, "manifest">) {
+    const installation = new Installation({ component, schema: new Serialized(analysis) });
     this.driving = internalQueryGeneric({
       args: drivingArgs,
       handler: async (

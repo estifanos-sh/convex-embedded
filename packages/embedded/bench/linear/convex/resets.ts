@@ -2,6 +2,7 @@ import { makeFunctionReference, paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
 import { replicated, revisions } from "./_embedded/resets";
+import "./calls";
 
 const history = revisions("kinds");
 

@@ -2,6 +2,7 @@ import { makeFunctionReference } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated, revisions } from "./_embedded/joined";
+import "./calls";
 import type { Snapshot } from "../../../../../docs/spec/fields/log.yaml";
 import type { Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Made } from "../../../../../docs/spec/mutations/revisions.yaml";

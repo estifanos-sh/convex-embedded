@@ -2,6 +2,7 @@ import { makeFunctionReference } from "convex/server";
 import { v } from "convex/values";
 
 import { replicated } from "./_embedded/deferred";
+import "./calls";
 import type { Cancel } from "../../../../../docs/spec/mutations/scheduler.yaml";
 
 /**

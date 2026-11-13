@@ -2,6 +2,7 @@ import { makeFunctionReference, paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
 import { replicated, revisions } from "./_embedded/notes";
+import "./calls";
 
 /** How far `shout` shifts a scalar on the deployment: past every marker a check types. */
 const SHIFT = 0x10000;

@@ -1,7 +1,8 @@
 import type { EmbeddedSchema } from "../schema/define";
-import type { DefineEmbeddedOptions } from "./define";
+import type { EmbeddedComponent } from "./define";
 import { Deployment } from "./deployment";
 import { Installation } from "./installation";
+import { Serialized } from "./serialized";
 import type { Placements } from "./query";
 import { Surface } from "./surface";
 
@@ -23,15 +24,15 @@ const PLACED = {
 export type Placed = keyof typeof PLACED;
 
 /**
- * What a module's generated builders pass: the component and schema `defineEmbedded` takes, and
- * the functions the module's handlers can reach, by module and name.
- *
- * @typeParam Schema The schema supplied to `defineEmbedded`.
+ * What a module's generated builders pass: the component `defineEmbedded` takes, its schema's
+ * analysis as the JSON `_embedded/schema.ts` exports, and the functions the module's handlers can
+ * reach, by module and name.
  */
-export type ModuleOptions<Schema extends EmbeddedSchema> = Omit<
-  DefineEmbeddedOptions<Schema>,
-  "manifest"
-> & { manifest?: Readonly<Record<string, Readonly<Record<string, Placed>>>> };
+export type ModuleOptions = {
+  component: EmbeddedComponent;
+  analysis: string;
+  manifest?: Readonly<Record<string, Readonly<Record<string, Placed>>>>;
+};
 
 /**
  * One application module's replicated builders and revision helpers, as its generated
@@ -43,7 +44,7 @@ export type ModuleOptions<Schema extends EmbeddedSchema> = Omit<
  * @typeParam Schema The schema supplied to `defineEmbedded`.
  */
 export class Module<Schema extends EmbeddedSchema = EmbeddedSchema> extends Surface<Schema> {
-  constructor({ manifest, ...options }: ModuleOptions<Schema>) {
+  constructor({ component, analysis, manifest }: ModuleOptions) {
     const placements: Placements | undefined =
       manifest === undefined
         ? undefined
@@ -55,6 +56,9 @@ export class Module<Schema extends EmbeddedSchema = EmbeddedSchema> extends Surf
               ),
             ]),
           );
-    super(new Installation({ ...options, manifest: placements }), new Deployment());
+    super(
+      new Installation({ component, manifest: placements, schema: new Serialized(analysis) }),
+      new Deployment(),
+    );
   }
 }

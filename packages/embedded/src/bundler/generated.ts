@@ -9,9 +9,12 @@ import { Transport } from "../server/transport";
 import type { EmbeddedFunctionManifest, EmbeddedFunctionManifestEntry } from "./bundle";
 import { Mount } from "./mount";
 import type { Project } from "./project";
+import type { Analysis } from "../../../../docs/engineering/size.yaml";
 
 const SOURCE_EXTENSION = /\.([mc]?)(?:tsx?|jsx?)$/;
 const SETTLE = "_settle";
+/** {@link Analysis}: a module id no Convex module takes, since the CLI deploys no `schema.ts`. */
+const ANALYSIS = "schema";
 
 /** What the generated contract names of one bundle: its manifest, device-only modules and hash. */
 export interface GeneratedGraph {
@@ -160,11 +163,13 @@ ${exported.join("\n\n")}
    * `revisions` over the embedded component `mount` names, with a manifest of the module's own
    * functions and every function a reference its import closure spells can name (`placed`), so a
    * function added to another module leaves this module's bundle as it was. `convex/embedded.ts`
-   * keeps the whole manifest, which a device's record or page names any function of.
+   * keeps the whole manifest, which a device's record or page names any function of. Beside them,
+   * `_settle` and the schema's analysis every one of them reads ({@link Analysis}).
    */
   builders(mount: Mount): Map<string, string> {
     const sources = new Map<string, string>();
     const index = this.#index();
+    const analysis = this.project.buildersPath(ANALYSIS);
     for (const moduleId of this.#replicated()) {
       const at = this.project.buildersPath(moduleId);
       const prefix = "  manifest: ";
@@ -174,32 +179,40 @@ ${exported.join("\n\n")}
 import { Module } from "@estifanos-sh/convex-embedded/internal/replicated";
 
 import { components } from "${mount.specifier(at)}";
-import schema from "${Generated.#specifier(at, this.project.schemaPath)}";
+import type schema from "${Generated.#specifier(at, this.project.schemaPath)}";
+import { analysis } from "${Generated.#specifier(at, analysis)}";
 
-export const { replicated, revisions } = new Module({
+export const { replicated, revisions } = new Module<typeof schema>({
   component: ${mount.reference},
-  schema,
+  analysis,
 ${prefix}${literal(this.#placed(moduleId, index), 2, prefix.length)},
 });
 `,
       );
     }
+    if (sources.size === 0) return sources;
     const settle = path.join(this.project.transportDir, `${SETTLE}.ts`);
-    if (sources.size > 0)
-      sources.set(
-        settle,
-        `${HEADER}
+    sources.set(
+      settle,
+      `${HEADER}
 import { Settle } from "@estifanos-sh/convex-embedded/internal/replicated";
 
 import { components } from "${mount.specifier(settle)}";
-import schema from "${Generated.#specifier(settle, this.project.schemaPath)}";
+import { analysis } from "${Generated.#specifier(settle, analysis)}";
 
 export const { run, fold, rows, driving } = new Settle({
   component: ${mount.reference},
-  schema,
+  analysis,
 });
 `,
-      );
+    );
+    sources.set(
+      analysis,
+      `${HEADER}
+export const analysis =
+  ${quoted(JSON.stringify(this.project.analysis))};
+`,
+    );
     return sources;
   }
 
@@ -216,6 +229,10 @@ export const { run, fold, rows, driving } = new Settle({
         `the replicated module ${taken} would generate its builders where the transports of every module live (${Transport.MODULE}): rename the folder transport`,
       );
     }
+    if (modules.includes(ANALYSIS))
+      throw new EmbeddedDefinitionError(
+        `the replicated module ${ANALYSIS} would generate its builders where the schema's analysis lives: rename it`,
+      );
     if (modules.includes(SETTLE))
       throw new EmbeddedDefinitionError(
         `the replicated module ${SETTLE} would generate its transport where a field's settle lives (${Transport.MODULE}): rename it`,
@@ -335,6 +352,16 @@ function exports(names: readonly string[]): string {
   if (pattern.length + " $transports;".length <= PRINT_WIDTH) return `${pattern} $transports;`;
   if (pattern.length <= PRINT_WIDTH) return `${pattern}\n  $transports;`;
   return `export const {\n${names.map((name) => `  ${name},`).join("\n")}\n} = $transports;`;
+}
+
+/**
+ * `text` as a string literal in the quotes the formatter leaves it in: double, unless it holds
+ * more double quotes than single ones.
+ */
+function quoted(text: string): string {
+  const doubled = JSON.stringify(text);
+  if (text.split('"').length <= text.split("'").length) return doubled;
+  return `'${doubled.slice(1, -1).replaceAll('\\"', '"').replaceAll("'", "\\'")}'`;
 }
 
 function key(value: string): string {

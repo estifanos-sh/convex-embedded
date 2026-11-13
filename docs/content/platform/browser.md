@@ -21,7 +21,8 @@ adapter evaluates again whenever it changes, and the device-only functions are t
   module graph's hash, and the `local` builder device-only functions import;
 - `convex/_embedded/`, for each module of replicated functions its builders, which it imports
   `replicated` and `revisions` from, and under `_embedded/transport/` the internal query each
-  page runs through on the deployment and the internal mutation each device write runs through.
+  page runs through on the deployment and the internal mutation each device write runs through,
+  and the schema's analysis they read, `_embedded/schema.ts`.
 
 Commit them, and never edit them by hand. The adapter reads `convex/_generated`, so the first
 `convex dev --once` comes before the first build.

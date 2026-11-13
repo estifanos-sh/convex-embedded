@@ -2,6 +2,7 @@ import { makeFunctionReference, type QueryMeta } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated, revisions } from "./_embedded/ceilings";
+import "./calls";
 import { components } from "../../../../../demos/notes/convex/_generated/api";
 import { LIMITS } from "../../../src/lib/limits";
 
