@@ -1350,11 +1350,12 @@ impl Watches {
             .map(Ok)
     }
 
-    /// Whether the device's own commit answers the run (docs/spec/queries/watches.yaml, Overlay).
-    /// A refusal the deployment gave before the write refused what the write since changed, so it
-    /// is dropped, never handed again once the write settles. Each row
-    /// is asked of the store once, then again only once a write of this device reaches it, or
-    /// while it is an edit.
+    /// Whether the device's own commit answers the run (docs/spec/queries/watches.yaml, Overlay,
+    /// `OwnWrites`): a write not yet applied answers over the deployment's copy and refusal, and an
+    /// applied one only over a copy the watch holds, which a refused page is not. A refusal the
+    /// deployment gave before the write refused what the write since changed, so it is dropped.
+    /// Each row is asked of the store once, then again only once a write of this device reaches
+    /// it, or while it is an edit.
     fn own(
         &mut self,
         watch: Watch,
@@ -1364,7 +1365,9 @@ impl Watches {
         let store = Arc::clone(&self.store);
         let online = self.online();
         let spans = (!online).then_some(self.hosts.turns);
-        let current = key.filter(|key| !online || self.hosts.scope.landed(key));
+        let current = key.filter(|key| {
+            !online || (self.hosts.scope.landed(key) && !self.hosts.refusals.contains_key(*key))
+        });
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(false);
         };

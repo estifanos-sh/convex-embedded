@@ -230,8 +230,10 @@ OwnWrites:
     lands, its watch keeping its last answer meanwhile (Holds); once the write settles the deployment's copy holds it, and a
     write the deployment applied reads back only over the copy a watch holds, until its rows are
     released (sync/pages.yaml, Applied): a watch holding none loads until the copy lands, since the
-    store has released part of the rows.
-  from: [Unreturned, principles.Convex, principles.Deterministic]
+    store has released part of the rows. A page the deployment refused holds no copy: a write reads
+    back over a refusal from before it, which answers no more, and an applied write reads back over
+    no refusal reported after it (Refused).
+  from: [Unreturned, Refused, principles.Convex, principles.Deterministic]
   checked: [reads]
 
 Pending:
@@ -280,8 +282,8 @@ Refused:
   rule: >-
     A page the deployment refuses reports it once and is asked again, never on a clock, only when its
     watch would run again: what the run read changes, or a push changes the deployment's functions.
-    It keeps its rows, files and fields with its part cleared, so its query loads and its next rows
-    are read whole; the session's other work goes on.
+    It keeps its rows, files and fields with its part cleared, so its watch answers the refusal and
+    its next rows are read whole; the session's other work goes on.
   from: [principles.Events, principles.Deterministic]
   checked: [watch]
 

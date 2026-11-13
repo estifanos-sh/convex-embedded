@@ -116,6 +116,8 @@ mod lacked;
 mod launch;
 #[cfg(not(target_arch = "wasm32"))]
 mod lsm;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod masked;
 #[cfg(not(target_arch = "wasm32"))]
 mod order;
 #[cfg(not(target_arch = "wasm32"))]
@@ -485,6 +487,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("stand") => stand::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("masked") => masked::run(&args[1..]),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("entered") => entered::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("tick") => tick::run(),
@@ -496,7 +500,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("meter") => meter(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | fielded [dir] | stays [dir] | fold <dir> | search [dir] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | dormant <pack> [dir] | revised <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | typing <pack> [dir] | stand <pack> [dir] | entered <pack> [dir] | meter"
+                "usage: bench scale store [dir] [--reverse] | fielded [dir] | stays [dir] | fold <dir> | search [dir] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | dormant <pack> [dir] | revised <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | typing <pack> [dir] | stand <pack> [dir] | masked <pack> [dir] | entered <pack> [dir] | meter"
             );
             ExitCode::FAILURE
         }
