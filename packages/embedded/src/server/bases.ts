@@ -71,8 +71,6 @@ export interface Based {
   /** In lineage ids, hosted only at the verdict: the run's own inserts are named once it ran. */
   readonly through: Value | undefined;
   readonly below?: boolean;
-  /** {@link Faithful}: `through` lacks a field the row held or its cuts removed, not one never written. */
-  readonly removed?: boolean;
 }
 
 const key = (table: string, rowId: string): string => `${table}\u0000${rowId}`;
@@ -362,17 +360,14 @@ export class Bases {
     const kind = this.installation.kinds.get(table)?.get(field);
     const named = this.#named(table, pushed.rowId, field);
     if (kind === undefined || named === undefined) return false;
-    const {
-      through: lineaged,
-      below,
-      removed,
-    } = row === null ? await this.#absent(named) : await this.based(table, rowId, field, row);
+    const { through: lineaged, below } =
+      row === null ? await this.#absent(named) : await this.based(table, rowId, field, row);
     const through =
       lineaged !== undefined
         ? await this.hosting(table, field, lineaged)
-        : removed === true || expected === undefined
-          ? undefined
-          : Schema.empty(kind);
+        : row === null && expected !== undefined
+          ? Schema.empty(kind)
+          : undefined;
     return below !== true && Same.present(kind, through, expected);
   }
 
@@ -481,9 +476,6 @@ export class Bases {
       started: started || value !== undefined,
       value: held,
       through: through === undefined ? moved : Cuts.apply(value, through),
-      removed:
-        value !== undefined ||
-        (through ?? cuts).some((cut) => cut.kind === "presence" && cut.path.length === 0),
     };
   }
 }

@@ -21,7 +21,7 @@ const get = makeFunctionReference<"query">("kinds:get");
 const ids = makeFunctionReference<"query">("notes:ids");
 const whole = makeFunctionReference<"query">("notes:whole");
 const busy = makeFunctionReference<"query">("fieldlog:busy");
-const minted = makeFunctionReference<"query">("fieldlog:minted");
+const tail = makeFunctionReference<"query">("fieldlog:tail");
 
 const head = (items: unknown): unknown => (Array.isArray(items) ? items[0] : undefined);
 
@@ -47,10 +47,15 @@ class Owned {
 
 class Lineages {
   static decode(this: void, answer: unknown): string[] | undefined {
-    if (!Array.isArray(answer)) return undefined;
-    return answer.every((lineage): lineage is string => typeof lineage === "string")
-      ? answer
-      : undefined;
+    const named = record(answer)?.named;
+    if (!Array.isArray(named)) return undefined;
+    const lineages = new Set<string>();
+    for (const pair of named) {
+      const lineage = text(record(pair)?.lineage);
+      if (lineage === undefined) return undefined;
+      lineages.add(lineage);
+    }
+    return [...lineages].sort();
   }
 }
 
@@ -156,11 +161,7 @@ export class OwnersCheck {
       held === undefined
         ? undefined
         : Lineages.decode(
-            await hosted.query(minted, {
-              table: "kinds",
-              field,
-              ref: Lineage.ref("kinds", held.id, field),
-            }),
+            await hosted.query(tail, { field: Lineage.ref("kinds", held.id, field), cursor: null }),
           );
     const found = {
       owner: held?.owner,

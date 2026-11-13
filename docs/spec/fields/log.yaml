@@ -174,8 +174,8 @@ Snapshot:
     id absent from both is never inserted, so that read meets no writer. A stale answer stands
     only where its snapshot is its transaction's: the row a record names is read there only when the
     stale query answers the transaction's own snapshot (Fence); a view adopts only on its
-    transaction's snapshot (Adopted); and `pairs`' finding no insertion stands only at the transaction's
-    snapshot, a lineage it finds on any, for an insertion never changes once written
+    transaction's snapshot (Adopted); and a hosted compile's finding no insertion stands only at the
+    transaction's snapshot, a lineage it finds on any, for an insertion never changes once written
     (fields/lineage.yaml, Unhosted). A view on an older snapshot that does not differ stands, for the
     row its run read on the transaction's snapshot holds what the field rendered on the view's, and a
     row its record states past the view's snapshot answers it unstated, viewed again in the
@@ -572,12 +572,17 @@ Faithful:
     read it, moved by the cuts the field's view compiled from the log to the row's own frontier with
     the row applied, each minted id those cuts place hosted by the pair the view answers with them,
     is the value the run wrote, a field or a map's key one of them lacks lacking in the other, for
-    a removal is no empty value (Removed), and only a field no write ever stated, which the log
-    renders absent, stands for its kind's empty value, so a modified client cannot commit ops that say other
-    than its handler wrote, and a run that removes what its device's emptied keeps its removal; any
-    other write is a Head. A device sends no digest of its value: the component
-    renders its row from the log it holds, so no side spells a value to agree on it.
+    a removal is no empty value (Removed), and only a field of a row the record inserts, which no
+    write ever stated and the log renders absent, stands for its kind's empty value, for there the
+    record's own insert holds what the run wrote; a row that stands takes the log's render at a
+    merge, which holds no write of the empty value, so there an empty value its ops render absent
+    is a Head. So a modified client cannot commit ops that say other than its handler wrote, a
+    removal's `Cell` left out among them, and a run that removes what its device's emptied, or
+    empties what a removal left absent, keeps its write; any other write is a Head. A device sends
+    no digest of its value: the component renders its row from the log it holds, so no side spells
+    a value to agree on it.
   from: [Written, Reads]
+  checked: [removed]
 
 Stated:
   rule: >-

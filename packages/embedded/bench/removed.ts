@@ -43,7 +43,8 @@ const plain = (value: unknown): string =>
 
 /**
  * The `removed` product check: the device store's own run of a removal offline ({@link Removed}),
- * and a run that removes what its device's emptied, or empties what it removed ({@link Faithful}).
+ * and a run that removes what its device's emptied, or empties what it removed ({@link Faithful}),
+ * its ops sent without the presence `Cell` too.
  * It writes `PREFIX.backend.SCALE.removed.json` and exits 1 when red.
  */
 export class RemovedCheck {
@@ -174,6 +175,45 @@ export class RemovedCheck {
         await a.online(true);
         await agreed(id, "text", want);
       }
+      stage = "a run empties what the deployment removed, its presence cell stripped";
+      const forged = (await hosted.mutation(insert, {
+        run: `${run}-forged`,
+        how: "alone",
+        field: "text",
+        last: VALUES.text.last,
+      })) as string;
+      await new Promise<void>((resolve) => {
+        a.watch<Held>(row, { id: forged as GenericId<"borns"> }, (answer) => {
+          if (answer?.text === VALUES.text.last) resolve();
+        });
+      });
+      await a.mutation(put, { id: forged, field: "text", value: VALUES.text.next });
+      await settled(a, "the first device");
+      await hosted.mutation(unset, { id: forged, field: "text", how: "patch" });
+      for (const device of [a, b])
+        await new Promise<void>((resolve) => {
+          device.watch<Held>(row, { id: forged as GenericId<"borns"> }, (answer) => {
+            if (answer !== null && answer !== undefined && !("text" in answer)) resolve();
+          });
+        });
+      await a.tamper("presence");
+      await a.mutation(clear, { id: forged });
+      await agreed(forged, "text", "");
+      if ((await a.tamper(null)) === 0) failures.push(`${stage}: no row carried a presence op`);
+      stage = "a run empties a field no write stated on a row that stands";
+      const unstated = (await hosted.mutation(insert, {
+        run: `${run}-unstated`,
+        how: "alone",
+        field: "count",
+        last: VALUES.count.last,
+      })) as string;
+      await new Promise<void>((resolve) => {
+        a.watch<Held>(row, { id: unstated as GenericId<"borns"> }, (answer) => {
+          if (answer?.count === VALUES.count.last) resolve();
+        });
+      });
+      await a.mutation(clear, { id: unstated });
+      await agreed(unstated, "text", "");
       stage = "required";
       const [note] = (await hosted.mutation(seedNotes, { run, count: 1 })) as string[];
       if (note === undefined) throw new EmbeddedError("EMBEDDED_INVARIANT", "no note");

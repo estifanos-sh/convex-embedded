@@ -85,12 +85,13 @@ Unhosted:
     knows no lineage, and the stale query compiling the field names them, so a field with no log
     root names nothing. A replay names none to merge, for its verdict compares hosted ids
     (fields/log.yaml, Written); its Head hands its push the value and the row's value as a hosted
-    run does, and the push, which logs it, names them in its transaction. Either way, where the row's value is `B` rendered (its digest the
-    field's), an id it places is the lineage `B` holds at that `v.id` position, never a string
-    another position holds; `B` is rendered for its ids alone, reading none of its texts, for no
-    text is typed `v.id`; only another id costs its insertion's index range, which the stale query
-    reads; finding none stands only where its snapshot is the transaction's, and is read again in
-    the transaction otherwise, for an older snapshot may predate the insertion (runtime/meta.yaml,
+    run does, and the push, which logs it, names them in its transaction. Either way, where the
+    row's value is `B` rendered (its digest the field's), an id it places is the lineage `B` holds
+    at that `v.id` position, never a string another position holds; `B` is rendered for its ids
+    alone, reading none of its texts, for no text is typed `v.id`; only another id costs its
+    insertion's index range, which a hosted run's stale query reads and a Head's push reads in its
+    transaction; finding none on the stale snapshot stands only where that snapshot is the
+    transaction's, and is read again in the transaction otherwise, for an older snapshot may predate the insertion (runtime/meta.yaml,
     Stale), while a pair or a position `B` holds, found on any snapshot, stands: a row's insertion
     is written once, by the transaction that inserts the row, and never changed or deleted. A row
     the transaction inserted is a hosted row, its own lineage, or a pair the run knows (Shared). So

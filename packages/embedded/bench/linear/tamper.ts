@@ -3,6 +3,8 @@ import { Block } from "../../src/lib/block";
 import { Reader } from "../../src/lib/reader";
 import { record } from "../../src/lib/record";
 import { Writer } from "../../src/lib/writer";
+import { Row } from "../../src/sequence/fold/row";
+import { Schema } from "../../src/sequence/schema";
 
 /**
  * What the tamper breaks in each page answer the device receives:
@@ -32,6 +34,8 @@ import { Writer } from "../../src/lib/writer";
  * - `named`: each feed answer and opened snapshot arrives without the lineage pairs it carries
  *   beside its bytes, so the ids its entries introduce stay unnamed until a later entry naming
  *   them carries their pairs (the `minted` check).
+ * - `presence`: each field row an `embedded:push` carries leaves without its ops on the field's
+ *   presence register, as a modified client sends them (the `removed` check).
  */
 export type Breaks =
   | "rows"
@@ -42,6 +46,7 @@ export type Breaks =
   | "answers"
   | "binds"
   | "named"
+  | "presence"
   | { mutation: string };
 
 /**
@@ -157,6 +162,13 @@ export class Tamper {
       return undefined;
     }
     if (this.breaks === "unnamed" && unnamed(text)) this.tampered += 1;
+    if (this.breaks === "presence" && pushes(text)) {
+      const frame: unknown = JSON.parse(text);
+      if (unpresent(frame)) {
+        this.tampered += 1;
+        return JSON.stringify(frame);
+      }
+    }
     if (this.breaks === "binds" && !this.refusedBind) {
       const frame = record(JSON.parse(text));
       const args = Array.isArray(frame?.args) ? record(frame.args[0]) : undefined;
@@ -593,6 +605,23 @@ function identified(text: string): number | undefined {
       found = change.queryId;
   }
   return found;
+}
+
+/** Drops each op on a field's presence register from the field rows `value` holds; whether one held any. */
+function unpresent(value: unknown): boolean {
+  if (Array.isArray(value)) return value.map(unpresent).some(Boolean);
+  const fields = record(value);
+  if (fields === undefined) return false;
+  const encoded = record(fields.row)?.$bytes;
+  if (typeof fields.field === "string" && typeof encoded === "string") {
+    const row = Row.decode(Uint8Array.from(Buffer.from(encoded, "base64")));
+    const ops = row.ops.filter(({ path }) => !Schema.present(path));
+    if (ops.length === row.ops.length) return false;
+    const kept = new Row(row.writer, row.counter, row.stamp, row.frontier, ops);
+    fields.row = { $bytes: Buffer.from(kept.encode()).toString("base64") };
+    return true;
+  }
+  return Object.values(fields).map(unpresent).some(Boolean);
 }
 
 /** Whether `text` is a call of `embedded:push`. */

@@ -1056,29 +1056,6 @@ const proving = async (
     : undefined;
 };
 
-/** {@link Unhosted} */
-export const pairs = query({
-  args: {
-    field: v.string(),
-    kind: v.any(),
-    rows: v.array(v.object({ table: v.string(), id: v.string() })),
-    digest: v.optional(v.string()),
-    heads: v.array(v.object({ path: v.string(), table: v.string(), id: v.string() })),
-  },
-  returns: v.object({
-    named: v.array(namedValidator),
-    lineages: v.array(v.string()),
-    read: readValidator,
-    at: v.int64(),
-  }),
-  handler: async (ctx, { field, kind, rows, digest, heads }) => {
-    const stands = (await new Stamp(ctx.db).read()) === "current";
-    const held = stands ? await Field.open(ctx.db, field, kind, ctx.meta.getSnapshotTs()) : null;
-    const { named, lineages } = await unhosting(ctx.db, held, rows, heads, digest);
-    return { named, lineages, read: await Meter.read(ctx.meta), at: ctx.meta.getSnapshotTs() };
-  },
-});
-
 export const named = query({
   args: { rows: v.array(v.object({ table: v.string(), lineage: v.string() })) },
   returns: v.array(v.union(v.string(), v.null())),
