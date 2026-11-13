@@ -11,12 +11,7 @@ import type { Kind } from "../sequence/schema";
 import type { PushedField } from "./batch";
 import type { Capture } from "./capture";
 import type { Installation } from "./installation";
-import type {
-  Faithful,
-  Once,
-  Removed,
-  Written as WrittenLaw,
-} from "../../../../docs/spec/fields/log.yaml";
+import type { Faithful, Once, Written as WrittenLaw } from "../../../../docs/spec/fields/log.yaml";
 import type { Fits as FitsLaw } from "../../../../docs/spec/runtime/limits/fields.yaml";
 import type { Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
 
@@ -51,12 +46,7 @@ interface Bound {
 /** {@link WrittenLaw} */
 export type Verdict =
   | (Entry & { readonly verdict: "merge"; readonly at: number } & Bound)
-  | (Entry & {
-      readonly verdict: "head";
-      /** {@link Removed} */
-      readonly written: Value | undefined;
-      readonly at?: number;
-    } & Bound)
+  | (Entry & { readonly verdict: "head"; readonly at?: number } & Bound)
   | {
       readonly verdict: "refused";
       readonly table: string;
@@ -106,19 +96,6 @@ export class Writes {
   }
 
   /** {@link Unhosted} */
-  async #written({ table, rowId, field, ref, inserted, value }: Entry): Promise<Value | undefined> {
-    if (value === undefined) return undefined;
-    const base = inserted ? null : await this.capture.base(table, rowId);
-    return await this.capture.lineages.lineage(
-      table,
-      field,
-      value,
-      ref,
-      base === null ? undefined : fieldValue(base, field),
-    );
-  }
-
-  /** {@link Unhosted} */
   async hosting(entry: Entry): Promise<Hosting> {
     const { table, rowId, field, ref, kind, value } = entry;
     const { lineages } = this.capture;
@@ -150,23 +127,6 @@ export class Writes {
     if (row === null)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field: document not found: ${rowId}`);
     return fieldValue(row, field) as Value | undefined;
-  }
-
-  async head(written: Entry): Promise<{ value: Value; digest: string; hosted: Value } | undefined> {
-    const held = await this.#held(written);
-    return held === undefined
-      ? undefined
-      : {
-          value: await this.capture.lineages.lineage(
-            written.table,
-            written.field,
-            held,
-            written.ref,
-            held,
-          ),
-          digest: hashValue(Domain.PLAIN, held),
-          hosted: held,
-        };
   }
 
   /** {@link WrittenLaw}, {@link Faithful} */
@@ -201,7 +161,6 @@ export class Writes {
           ...entry,
           ...bound,
           verdict: "head",
-          written: await this.#written(entry),
           ...(held === undefined ? {} : { at: held.at }),
         });
     }

@@ -331,7 +331,23 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           fields: Array<{
             at?: number;
             cap?: string;
-            compile?: { digest?: string; head?: any; written?: any };
+            compile?: {
+              digest?: string;
+              head?: any;
+              heads?: Array<{
+                count?: number;
+                from?: number;
+                path: string;
+                table: string;
+              }>;
+              ids?: Array<{
+                count?: number;
+                from?: number;
+                path: string;
+                table: string;
+              }>;
+              written?: any;
+            };
             digest?: string;
             field: string;
             held?: { value?: any } | { digest: string; unmoved: boolean };

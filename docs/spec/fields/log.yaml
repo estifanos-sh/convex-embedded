@@ -226,7 +226,8 @@ Tail:
     its own rows inserted and deleted (Asked); a row of any other kind is absorbed by none, for a
     stale view reads no row its own push logged, so a record's tail of a list holds one row more
     for each earlier record of its push that wrote the list, as many as the push's records at most
-    (runtime/limits/transactions.yaml, System) and none for the items the list holds; a record of a later push carries besides only the
+    (runtime/limits/transactions.yaml, System) and none for the items the list holds; a record of
+    a later push carries besides only the
     deletes and marks its absorbed rows put on what the state folds, and the ids they name, so its
     tail grows with the pushes before it by what their rows did to the state, never by how many
     there were; each row is read at most once off the
@@ -570,8 +571,11 @@ Faithful:
     A device's row merges only when its ops render what the run wrote: the row's value as the run
     read it, moved by the cuts the field's view compiled from the log to the row's own frontier with
     the row applied, each minted id those cuts place hosted by the pair the view answers with them,
-    is the value the run wrote, so a modified client cannot commit ops that say other than its
-    handler wrote; any other write is a Head. A device sends no digest of its value: the component
+    is the value the run wrote, a field or a map's key one of them lacks lacking in the other, for
+    a removal is no empty value (Removed), and only a field no write ever stated, which the log
+    renders absent, stands for its kind's empty value, so a modified client cannot commit ops that say other
+    than its handler wrote, and a run that removes what its device's emptied keeps its removal; any
+    other write is a Head. A device sends no digest of its value: the component
     renders its row from the log it holds, so no side spells a value to agree on it.
   from: [Written, Reads]
 

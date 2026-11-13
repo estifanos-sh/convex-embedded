@@ -39,6 +39,26 @@ export const insert = replicated.mutation({
   },
 });
 
+/** The paper's run renamed, a plain field {@link trim} decides by. */
+export const rename = replicated.mutation({
+  args: { paper: v.id("papers"), run: v.string() },
+  handler: async (ctx, { paper, run }) => await ctx.db.patch(paper, { run }),
+});
+
+/** Drops the body's last block, or its first where the run ends `:first`: a run may decide apart from its device's. */
+export const trim = replicated.mutation({
+  args: { paper: v.id("papers") },
+  handler: async (ctx, { paper }) => {
+    const found = await ctx.db.get(paper);
+    if (found === null) return null;
+    const ids = [...(found.body.blocks ?? [])];
+    if (found.run.endsWith(":first")) ids.shift();
+    else ids.pop();
+    await ctx.db.patch(paper, { body: { blocks: ids } });
+    return null;
+  },
+});
+
 /** A block inserted and deleted by one mutation, whose fields are collected as any deleted row's. */
 export const fleeting = replicated.mutation({
   args: { paper: v.id("papers"), text: v.string() },

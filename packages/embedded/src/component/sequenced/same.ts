@@ -8,6 +8,20 @@ import type { Faithful } from "../../../../../docs/spec/fields/log.yaml";
 
 /** {@link Faithful} */
 export class Same {
+  /** {@link Faithful}: as {@link Same.value}, and a field one side lacks the other lacks too. */
+  static present(this: void, kind: Kind, a: Value | undefined, b: Value | undefined): boolean {
+    if ((a === undefined) !== (b === undefined)) return false;
+    if (kind.kind !== "map") return Same.value(kind, a, b);
+    const before = Values.object(a ?? {}) ?? {};
+    const after = Values.object(b ?? {}) ?? {};
+    return [...new Set([...Object.keys(before), ...Object.keys(after)])].every((key) => {
+      const nested = Schema.field(kind, key);
+      return nested === undefined
+        ? Same.value(kind, { [key]: before[key] }, { [key]: after[key] })
+        : Same.present(nested, before[key], after[key]);
+    });
+  }
+
   static value(this: void, kind: Kind, a: Value | undefined, b: Value | undefined): boolean {
     switch (kind.kind) {
       case "text":

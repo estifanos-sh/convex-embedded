@@ -54,7 +54,7 @@ import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
-import { type Verdict, Writes } from "./writes";
+import { type Hosting, type Verdict, Writes } from "./writes";
 import type {
   Adopted,
   Born,
@@ -78,6 +78,13 @@ export type MutationDefinition<Ctx> = {
   returns?: PropertyValidators | GenericValidator | void;
   handler: (ctx: Ctx, ...args: never) => unknown;
 };
+
+/** {@link Rendered}: a merge's row as its view's cuts render it, rendered once for its push and its store. */
+interface Merged {
+  readonly value: Value | undefined;
+  readonly digest: string;
+  readonly unmoved: boolean;
+}
 
 type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -310,6 +317,7 @@ export class Mutation {
       : written.length > 0
         ? "merge"
         : "none";
+    const merged = new Map<string, Merged>();
     const { rendered, unlogged, tails, born, ...answered } = await ctx.runMutation(
       component.fields.push,
       {
@@ -346,9 +354,9 @@ export class Mutation {
             return Mutation.#field(
               verdict,
               started.has(verdict.ref),
-              verdict.verdict === "head" ? await author.head(verdict) : undefined,
+              verdict.verdict === "head" ? await author.hosting(verdict) : undefined,
               cuts,
-              rendering ? await this.#held(capture, verdict, cuts) : undefined,
+              rendering ? await this.#held(capture, verdict, cuts, merged) : undefined,
             );
           }),
         ),
@@ -366,7 +374,7 @@ export class Mutation {
     );
     const digests = new Map<string, string>();
     if (rendering) {
-      const writes = await this.#store(capture, verdicts, rendered, digests);
+      const writes = await this.#store(capture, verdicts, rendered, digests, merged);
       await capture.unseat();
       if (writes.length > 0) await ctx.runMutation(component.fields.rendered, { writes });
     }
@@ -464,6 +472,7 @@ export class Mutation {
     capture: Capture,
     verdict: Verdict,
     cuts: readonly Cut[] | undefined,
+    merged: Map<string, Merged>,
   ): Promise<{ value?: Value } | { digest: string; unmoved: boolean } | undefined> {
     if (verdict.verdict === "refused" || verdict.inserted) return undefined;
     const row = await capture.base(verdict.table, verdict.rowId);
@@ -472,18 +481,18 @@ export class Mutation {
     const [moved = []] = await capture.lineages.ids(verdict.table, verdict.field, [value]);
     if (moved.length > 0) return undefined;
     if (cuts === undefined) return value === undefined ? {} : { value };
-    const digest = hashValue(
-      Domain.PLAIN,
-      (await this.#rendered(capture, row, verdict.table, verdict.field, cuts)) ?? null,
-    );
-    return { digest, unmoved: digest === hashValue(Domain.PLAIN, value ?? null) };
+    const rendered = await this.#rendered(capture, row, verdict.table, verdict.field, cuts);
+    const digest = hashValue(Domain.PLAIN, rendered ?? null);
+    const unmoved = digest === hashValue(Domain.PLAIN, value ?? null);
+    merged.set(verdict.ref, { value: rendered, digest, unmoved });
+    return { digest, unmoved };
   }
 
   static #field(
     this: void,
     verdict: Verdict,
     started: boolean,
-    head: { value: Value; digest: string } | undefined,
+    hosting: Hosting | undefined,
     rendered: Cut[] | undefined,
     held: { value?: Value } | { digest: string; unmoved: boolean } | undefined,
   ) {
@@ -511,8 +520,12 @@ export class Mutation {
           ...base,
           ...(verdict.at === undefined ? {} : { at: verdict.at }),
           compile: {
-            ...(head === undefined ? {} : { head: head.value, digest: head.digest }),
-            ...(verdict.written === undefined ? {} : { written: verdict.written }),
+            ...(hosting?.head === undefined
+              ? {}
+              : { head: hosting.head, digest: hosting.headDigest }),
+            ...(hosting?.heads === undefined ? {} : { heads: hosting.heads }),
+            ...(hosting?.written === undefined ? {} : { written: hosting.written }),
+            ...(hosting?.ids === undefined ? {} : { ids: hosting.ids }),
           },
         };
     }
@@ -530,6 +543,7 @@ export class Mutation {
       digest?: string;
     }[],
     digests: Map<string, string>,
+    merged: ReadonlyMap<string, Merged>,
   ): Promise<{ log: string; digest: string; raises: boolean }[]> {
     const held = new Map(rendered.map((entry) => [entry.field, entry]));
     const writes: { log: string; digest: string; raises: boolean }[] = [];
@@ -540,11 +554,18 @@ export class Mutation {
       const row = await capture.base(table, rowId);
       if (row === null) continue;
       const entry = held.get(ref);
-      const value = await this.#rendered(capture, row, table, field, entry?.cuts ?? []);
+      const kept = merged.get(ref);
+      const value =
+        kept === undefined
+          ? await this.#rendered(capture, row, table, field, entry?.cuts ?? [])
+          : kept.value;
       renders.push({ table, rowId, field, value });
-      const digest = hashValue(Domain.PLAIN, value ?? null);
+      const digest = kept?.digest ?? hashValue(Domain.PLAIN, value ?? null);
       digests.set(ref, digest);
-      const moved = digest !== hashValue(Domain.PLAIN, fieldValue(row, field) ?? null);
+      const moved =
+        kept === undefined
+          ? digest !== hashValue(Domain.PLAIN, fieldValue(row, field) ?? null)
+          : !kept.unmoved;
       if (entry !== undefined && entry.digest !== digest)
         writes.push({ log: entry.log, digest, raises: !moved && entry.passed });
     }

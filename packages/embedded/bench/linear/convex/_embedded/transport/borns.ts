@@ -7,6 +7,7 @@ import * as $app from "../../borns.js";
 
 const $transports = Transport.of($app, "borns", [
   "born",
+  "clear",
   "insert",
   "insertUnset",
   "pad",
@@ -21,6 +22,7 @@ const $transports = Transport.of($app, "borns", [
 
 export const {
   born,
+  clear,
   insert,
   insertUnset,
   pad,

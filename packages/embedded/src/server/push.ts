@@ -327,7 +327,7 @@ export class Push {
                   woken: [...refs].filter((field) => woken.has(field)),
                   named: lineages.known(),
                   numbers: lineages.numbers,
-                  unmetered: Meter.more(unmetered, lineages.unmetered),
+                  unmetered,
                 },
               },
             },

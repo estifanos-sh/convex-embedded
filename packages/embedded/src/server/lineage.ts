@@ -1,8 +1,5 @@
 import type { GenericDataModel, GenericMutationCtx, GenericQueryCtx } from "convex/server";
 
-import { Meter, type Read } from "../component/meter";
-import { Domain } from "../lib/domain";
-import { hashValue } from "../lib/hash";
 import { Pointer } from "../lib/pointer";
 import { Minted } from "../lib/minted";
 import { record } from "../lib/record";
@@ -20,7 +17,6 @@ import type {
   Unhosted,
 } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Behind } from "../../../../docs/spec/storage/ids.md";
-import type { Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Calls } from "../../../../docs/spec/mutations/replay.yaml";
 
 type Ctx =
@@ -52,18 +48,11 @@ export class Lineages {
   readonly #found = new Map<string, string | null>();
   readonly #lineaged = new Map<string, string | null>();
   readonly #numbers = new Map<string, number | undefined>();
-  readonly #groups = new Set<string>();
-  #unmetered = Meter.UNREAD;
 
   constructor(
     private readonly ctx: Ctx,
     private readonly installation: Installation,
   ) {}
-
-  /** {@link Snapshot} */
-  get unmetered(): Read {
-    return this.#unmetered;
-  }
 
   /** Names a row this replay inserted by the id its replica minted for it. */
   inserted(table: string, hosted: string, lineage: string): void {
@@ -106,21 +95,6 @@ export class Lineages {
       return changed ? out : held;
     };
     return record(rewrite(args)) ?? args;
-  }
-
-  /** `value`, written to `table.field` by a handler, with each hosted id as its lineage id ({@link Unhosted}). */
-  async lineage<T>(
-    table: string,
-    field: string,
-    value: T,
-    ref?: string,
-    base?: unknown,
-  ): Promise<T> {
-    const references = this.#references(table, field, value);
-    if (references.length === 0) return value;
-    if (ref !== undefined) await this.#grouped(table, field, ref, references, base);
-    const named = await this.#named(references);
-    return Lineages.#rewrite(field, value, references, named);
   }
 
   /** {@link Unhosted} */
@@ -182,47 +156,6 @@ export class Lineages {
           .map(({ table: owner, id }) => [`${owner}\u0000${id}`, { table: owner, id }]),
       ).values(),
     ];
-  }
-
-  /** {@link Unhosted} */
-  async #grouped(
-    table: string,
-    field: string,
-    ref: string,
-    references: readonly { table: string; id: string }[],
-    base: unknown,
-  ): Promise<void> {
-    const { ctx } = this;
-    if (this.#groups.has(ref) || !("runMutation" in ctx)) return;
-    const pending = this.#unknown(references);
-    if (pending.length === 0) return;
-    const heads = this.#references(table, field, base);
-    this.#groups.add(ref);
-    const args = {
-      field: ref,
-      kind: this.installation.kinds.get(table)?.get(field),
-      rows: pending.map(({ table: owner, id }) => ({ table: owner, id })),
-      ...(base === undefined ? {} : { digest: hashValue(Domain.PLAIN, base) }),
-      heads: heads.map(({ path, table: owner, id }) => ({
-        path: Lineages.#within(path),
-        table: owner,
-        id,
-      })),
-    };
-    const { named, lineages, read, at } = await ctx.runQuery(
-      this.installation.component.fields.pairs,
-      args,
-      { useStaleSnapshot: true },
-    );
-    this.#unmetered = Meter.more(this.#unmetered, read);
-    this.hand(named, []);
-    const stands = at === ctx.meta.getSnapshotTs();
-    pending.forEach(({ table: owner, id }, index) => {
-      const lineage = lineages[index];
-      if (lineage === undefined || (lineage === id && !stands)) return;
-      this.#lineaged.set(`${owner}\u0000${id}`, lineage === id ? null : lineage);
-      if (lineage !== id) this.#found.set(`${owner}\u0000${lineage}`, id);
-    });
   }
 
   static #positions(this: void, paths: readonly { path: string; table: string }[]): Positions[] {

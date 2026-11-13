@@ -60,6 +60,8 @@ export interface Compiling {
   readonly head?: Value | undefined;
   readonly digest?: string | undefined;
   readonly written?: Value | undefined;
+  readonly heads?: readonly Positions[] | undefined;
+  readonly ids?: readonly Positions[] | undefined;
 }
 
 export interface Hosting {
@@ -282,7 +284,7 @@ export class Writing {
   /** {@link Hosted}, {@link Seeded}, {@link Unplaced}, {@link Dead}, {@link Born} */
   async head(
     named: Named,
-    { head, digest: seen = NOTHING, written }: Compiling,
+    { digest: seen = NOTHING, ...hosted }: Compiling,
     dot: readonly [Writer, number],
     seq: number,
     tail: Tail,
@@ -290,6 +292,12 @@ export class Writing {
     digest?: string,
   ): Promise<{ row: Row; cuts: Cut[]; log: Id<"fieldLog">; passed: boolean }> {
     const opened = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
+    const { head, written } = await Writing.#lineaged(
+      this.db,
+      opened,
+      seen === (opened.digest ?? NOTHING) && Lineage.aligned(named.kind),
+      hosted,
+    );
     if (head !== undefined && opened.root === null) await this.adopt(named, head, seen, tail);
     if (await this.#started(named)) this.born.add(named.field);
     const [writer, counter] = dot;
@@ -386,7 +394,7 @@ export class Writing {
     db: QueryCtx["db"],
     field: Field,
     aligned: boolean,
-    { head, heads = [], written, ids = [] }: Hosting,
+    { head, heads = [], written, ids = [] }: Pick<Compiling, "head" | "heads" | "written" | "ids">,
   ): Promise<{ head: Value | undefined; written: Value | undefined; named: Pair[] }> {
     const held = Lineage.placed(head, heads);
     const placed = Lineage.placed(written, ids);

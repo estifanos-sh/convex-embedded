@@ -14,6 +14,7 @@ import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Born, Tail } from "../../../docs/spec/fields/log.yaml";
 import type { Ahead } from "../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Calls as CallsLaw } from "../../../docs/spec/mutations/replay.yaml";
 
 const create = makeFunctionReference<"mutation">("papers:create");
 const insert = makeFunctionReference<"mutation">("papers:insert");
@@ -22,6 +23,8 @@ const outline = makeFunctionReference<"query">("papers:outline");
 const type = makeFunctionReference<"mutation">("papers:type");
 const plainCreate = makeFunctionReference<"mutation">("plain:create");
 const plainInsert = makeFunctionReference<"mutation">("plain:insert");
+const rename = makeFunctionReference<"mutation">("papers:rename");
+const trim = makeFunctionReference<"mutation">("papers:trim");
 
 /** The ratio of a per-insert cost at 10N over N past which inserting is not linear. */
 const LINEAR = 1.5;
@@ -29,6 +32,8 @@ const LINEAR = 1.5;
 const BORN = 1;
 /** The record of a push held to its second: its component calls carry what the second's do and a tail row more for each record between ({@link Tail}). */
 const RECORD = 40;
+/** The component calls of a record whose run writes at head: its view and its push ({@link CallsLaw}). */
+const HEAD = ["embedded/fields/view", "embedded/fields/push"];
 /** The settle function, as the deployment's log names it. */
 const SETTLE = "/_embedded/transport/_settle:run";
 /** Convex's inactivity close of a socket that never answers (`serverInactivityThreshold`). */
@@ -67,6 +72,8 @@ interface Measured {
   /** As {@link Measured.perRecord}, per insert: a cut push resends records, never inserts. */
   readonly perPushed: { pushMs: number; pushRead: number };
   readonly grown: Grown | undefined;
+  /** {@link CallsLaw}: the component functions a record writing at head called, in order. */
+  readonly headed: string[] | undefined;
 }
 
 /** The last longest push's second record and its {@link RECORD}th: the run's largest K, where a list's own ids weigh least. */
@@ -181,9 +188,30 @@ export class InsertsCheck {
       stage = `online ${inserts}: idle`;
       await bounded(`${inserts} inserts to settle`, at.idle(), () => at.settled.length);
       const ms = performance.now() - started;
+      const delta = (key: string) => (at.split.get(key) ?? 0) - (split.get(key) ?? 0);
+      const records = delta("remote.tick.push.attempted");
+      const storeJobs = delta("remote.tick.store.jobs");
+      const ticks = delta("remote.tick.count");
       const blocks: string[] = await hosted.query(outline, { paper });
       if (blocks.length !== inserts)
         failures.push(`${stage}: the deployment holds ${blocks.length} of ${inserts} blocks`);
+      const ended = Date.now() / 1000;
+      stage = `online ${inserts}: head`;
+      await at.online(false);
+      await at.mutation(trim, { paper });
+      await hosted.mutation(rename, { paper, run: `${run}:${inserts}:first` });
+      await at.online(true);
+      await bounded("the head to settle", at.idle(), () => at.settled.length);
+      const trimmed: string[] = await hosted.query(outline, { paper });
+      if (trimmed.length !== blocks.length - 1 || trimmed[0] !== blocks[1])
+        failures.push(`${stage}: the run's own trim does not stand on the deployment`);
+      await marks.fence(hosted);
+      const headed = InsertsCheck.headed(marks, ended);
+      if (headed?.join() !== HEAD.join())
+        failures.push(
+          `${stage}: a record writing at head called the component ${JSON.stringify(headed)}, not ${JSON.stringify(HEAD)}`,
+        );
+      stage = `online ${inserts}: idle`;
       stop();
       held();
       const outcomes: Record<string, number> = {};
@@ -194,7 +222,6 @@ export class InsertsCheck {
       for (const [outcome, count] of Object.entries(outcomes))
         if (!outcome.startsWith("applied"))
           failures.push(`${stage}: ${count} inserts settled ${outcome}`);
-      const delta = (key: string) => (at.split.get(key) ?? 0) - (split.get(key) ?? 0);
       const probed = Date.now() / 1000;
       await hosted.mutation(insert, { paper, after: blocks.at(-1) ?? null, text: "hosted" });
       await hosted.query(outline, { paper });
@@ -207,24 +234,22 @@ export class InsertsCheck {
           await hosted.mutation(plainInsert, { paper: control, after: last, text: `${index}` }),
         );
       const plainMs = performance.now() - plainStarted;
-      const calls = await InsertsCheck.calls(marks, since, hosted, probed);
-      const grown = InsertsCheck.grown(marks, since, probed);
+      const calls = await InsertsCheck.calls(marks, since, hosted, ended);
+      const grown = InsertsCheck.grown(marks, since, ended);
       const probe = await InsertsCheck.calls(marks, probed, hosted, controlled);
       const plain = { ms: plainMs, calls: await InsertsCheck.calls(marks, controlled, hosted) };
       const read = Object.values(calls).reduce((total, call) => total + call.read, 0);
       const written = Object.values(calls).reduce((total, call) => total + call.written, 0);
       const pushes = calls["/embedded:push"]?.count ?? 0;
-      const records = delta("remote.tick.push.attempted");
       const pushed = calls["/embedded:push"] ?? { count: 0, read: 0, written: 0, ms: 0, adopts: 0 };
       const adopts = Object.values(calls).reduce((total, call) => total + call.adopts, 0);
-      const storeJobs = delta("remote.tick.store.jobs");
       measured.push({
         inserts,
         ms,
         pushes,
         records,
         storeJobs,
-        ticks: delta("remote.tick.count"),
+        ticks,
         calls,
         hosted: probe,
         plain,
@@ -244,6 +269,7 @@ export class InsertsCheck {
         perRecord: { pushMs: pushed.ms / records, pushRead: pushed.read / records },
         perPushed: { pushMs: pushed.ms / inserts, pushRead: pushed.read / inserts },
         grown,
+        headed,
       });
       if (grown === undefined) failures.push(`${stage}: no push's log shows its second record`);
       else if (
@@ -370,6 +396,29 @@ export class InsertsCheck {
     mkdirSync(dirname(written), { recursive: true });
     writeFileSync(written, JSON.stringify(report, null, 2));
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /** {@link CallsLaw}: the component calls of the last `papers:trim` record logged since `since`. */
+  static headed(this: void, marks: Marks, since: number): string[] | undefined {
+    let found: string[] | undefined;
+    for (const event of marks.lines(since)) {
+      if (event.identifier !== "embedded:push") continue;
+      let open: string[] = [];
+      for (const line of Array.isArray(event.logLines) ? event.logLines : []) {
+        const messages = record(line)?.messages;
+        if (!Array.isArray(messages)) continue;
+        const parts = messages.map((part) => String(part).replace(/^'|'$/g, ""));
+        const at = parts.findIndex((part) => part === Calls.RUN || part === Calls.MARK);
+        if (at < 0) continue;
+        const [mark, , target = ""] = parts.slice(at);
+        if (mark === Calls.MARK) open.push(target.slice(Calls.COMPONENT.length));
+        else if (!target.endsWith("_settle:row")) {
+          if (target.endsWith("/papers:trim")) found = open;
+          open = [];
+        }
+      }
+    }
+    return found;
   }
 
   /** {@link Tail}: the tail bytes each record between the second and {@link RECORD} added to a record's component calls. */

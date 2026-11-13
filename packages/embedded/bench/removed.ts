@@ -12,11 +12,12 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Removed } from "../../../docs/spec/fields/log.yaml";
+import type { Faithful, Removed } from "../../../docs/spec/fields/log.yaml";
 
 const insert = makeFunctionReference<"mutation">("borns:insert");
 const put = makeFunctionReference<"mutation">("borns:put");
 const unset = makeFunctionReference<"mutation">("borns:unset");
+const clear = makeFunctionReference<"mutation">("borns:clear");
 const unsetRequired = makeFunctionReference<"mutation">("borns:unsetRequired");
 const row = makeFunctionReference<"query">("borns:row");
 const seedNotes = makeFunctionReference<"mutation">("notes:seed");
@@ -41,7 +42,8 @@ const plain = (value: unknown): string =>
   );
 
 /**
- * The `removed` product check: the device store's own run of a removal offline ({@link Removed}).
+ * The `removed` product check: the device store's own run of a removal offline ({@link Removed}),
+ * and a run that removes what its device's emptied, or empties what it removed ({@link Faithful}).
  * It writes `PREFIX.backend.SCALE.removed.json` and exits 1 when red.
  */
 export class RemovedCheck {
@@ -148,6 +150,30 @@ export class RemovedCheck {
           await a.online(true);
           await agreed(id, field, beside);
         }
+      for (const [held, decided, want] of [
+        ["empty", "remove", undefined],
+        ["remove", "empty", ""],
+      ] as const) {
+        stage = `the device's run ${held}s, the deployment's ${decided}s`;
+        const id = (await hosted.mutation(insert, {
+          run: `${run}-${held}`,
+          how: "alone",
+          field: "text",
+          last: VALUES.text.last,
+        })) as string;
+        await hosted.mutation(put, { id, field: "tag", value: held });
+        for (const device of [a, b])
+          await new Promise<void>((resolve) => {
+            device.watch<Held>(row, { id: id as GenericId<"borns"> }, (answer) => {
+              if (answer?.tag === held) resolve();
+            });
+          });
+        await a.online(false);
+        await a.mutation(clear, { id });
+        await hosted.mutation(put, { id, field: "tag", value: decided });
+        await a.online(true);
+        await agreed(id, "text", want);
+      }
       stage = "required";
       const [note] = (await hosted.mutation(seedNotes, { run, count: 1 })) as string[];
       if (note === undefined) throw new EmbeddedError("EMBEDDED_INVARIANT", "no note");

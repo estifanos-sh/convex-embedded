@@ -227,9 +227,7 @@ export class Run {
 
   /** {@link Snapshot} */
   get unmetered(): Read {
-    const { lineages } = this.capture;
-    const own = Meter.more(this.#calls, lineages.unmetered);
-    return this.source === undefined ? own : Meter.more(this.source.unmetered, own);
+    return this.source === undefined ? this.#calls : Meter.more(this.source.unmetered, this.#calls);
   }
 
   /**

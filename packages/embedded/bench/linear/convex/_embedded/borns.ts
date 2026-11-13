@@ -12,6 +12,7 @@ export const { replicated, revisions } = new Module({
   manifest: {
     borns: {
       born: "mutation",
+      clear: "mutation",
       insert: "mutation",
       insertUnset: "mutation",
       pad: "mutation",

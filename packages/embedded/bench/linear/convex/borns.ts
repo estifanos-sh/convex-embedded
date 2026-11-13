@@ -70,6 +70,16 @@ export const unset = replicated.mutation({
   },
 });
 
+/** Empties `text`, or removes it where the row's tag says `remove`: a run may decide apart from its device's. */
+export const clear = replicated.mutation({
+  args: { id: v.id("borns") },
+  handler: async (ctx, { id }) => {
+    const held = await ctx.db.get(id);
+    await ctx.db.patch(id, { text: held?.tag === "remove" ? undefined : "" });
+    return null;
+  },
+});
+
 export const unsetRequired = replicated.mutation({
   args: { id: v.id("notes"), how: howValidator },
   handler: async (ctx, { id, how }) => {

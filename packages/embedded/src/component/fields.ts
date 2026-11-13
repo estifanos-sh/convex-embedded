@@ -97,6 +97,8 @@ const writeValidator = v.object({
       head: v.optional(v.any()),
       digest: v.optional(v.string()),
       written: v.optional(v.any()),
+      heads: v.optional(v.array(positionsValidator)),
+      ids: v.optional(v.array(positionsValidator)),
     }),
   ),
   refused: v.optional(v.literal(true)),
@@ -978,7 +980,6 @@ export const lineages = query({
   handler: async (ctx, { rows }) => await new Lineage(ctx.db).of(rows),
 });
 
-/** {@link Unhosted}: each of `rows`' lineage, where the row's value is `held` rendered when its digest is `digest`. */
 /** {@link Calls} */
 const hosting = async (
   db: QueryCtx["db"],
@@ -992,6 +993,7 @@ const hosting = async (
   return { digest, unmoved: digest === hashValue(Domain.PLAIN, value ?? null) };
 };
 
+/** {@link Unhosted}: each of `rows`' lineage, where the row's value is `held` rendered when its digest is `digest`. */
 const unhosting = async (
   db: QueryCtx["db"],
   held: Field | null,

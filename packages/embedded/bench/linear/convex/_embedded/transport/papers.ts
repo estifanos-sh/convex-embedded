@@ -17,8 +17,10 @@ const $transports = Transport.of($app, "papers", [
   "order",
   "outline",
   "page",
+  "rename",
   "seed",
   "split",
+  "trim",
   "type",
 ]);
 
@@ -34,7 +36,9 @@ export const {
   order,
   outline,
   page,
+  rename,
   seed,
   split,
+  trim,
   type,
 } = $transports;
