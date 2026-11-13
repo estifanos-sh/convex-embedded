@@ -571,16 +571,16 @@ Faithful:
     A device's row merges only when its ops render what the run wrote: the row's value as the run
     read it, moved by the cuts the field's view compiled from the log to the row's own frontier with
     the row applied, each minted id those cuts place hosted by the pair the view answers with them,
-    is the value the run wrote, a field or a map's key one of them lacks lacking in the other, for
-    a removal is no empty value and an empty value no removal: a write of the empty value on a
-    field the log renders absent, removed or never stated, `Cell`s its presence (Removed). So a
-    modified client cannot commit ops that say other than its handler wrote, a `Cell` left out
-    among them, and a run that removes what its device's emptied, or empties what a removal left
-    absent, keeps its write; any other write is a Head. A device whose frontier predates a hosted
-    `Clear` writes the empty value over the field it read present, authoring no `Cell`: its row
-    renders present, so it merges, and the removal stands (fields/merge.yaml, Merged), a no-op
-    diff as writing "abc" over a read of "abc" is. A device sends no digest of its value: the
-    component renders its row from the log it holds, so no side spells a value to agree on it.
+    is the value the run wrote, a field or a map's key one of them lacks lacking in the other, for a
+    removal is no empty value and an empty value no removal: a write of the empty value on a field
+    its view renders absent, removed or never stated, `Cell`s its presence (Removed). So a modified
+    client cannot commit ops that say other than its handler wrote, a `Cell` left out among them,
+    and a run that removes what its device's emptied, or empties what a removal left absent, keeps
+    its write; any other write is a Head. A device whose frontier predates a hosted `Clear` writes
+    the empty value over the field it read present, authoring no `Cell`: its row renders present, so
+    it merges, and the removal stands (fields/merge.yaml, Merged), a no-op diff as writing "abc"
+    over a read of "abc" is. A device sends no digest of its value: the component renders its row
+    from the log it holds, so no side spells a value to agree on it.
   from: [Written, Reads, Removed, fields/merge.Merged]
   checked: [removed]
 
@@ -675,16 +675,16 @@ Removed:
     a view, by stamp, writer, counter and op index, is a `Clear` and the field's value there is the
     kind's empty value, the field renders absent: the fold's value is `null`, which a field never
     holds, and the digest the row's. A row beside the removal that left a value (an insert into the
-    removed text, an item, a key, a count's sum) renders that value, what the removal deleted staying
-    deleted, so no write is lost and the fold is one value in every order. A later write of a value
-    renders it, the register standing, and one of the empty value on a field so removed, or on one
-    no row its view knows stated, which the log renders absent as its row holds no key
+    removed text, an item, a key, a count's sum) renders that value, what the removal deleted
+    staying deleted, so no write is lost and the fold is one value in every order. A later write of
+    a value renders it, the register standing, and one of the empty value on a field so removed, or
+    on one no row its view knows stated, which its view renders absent as its row holds no key
     (fields/kinds.yaml, Unwritten), `Cell`s the register, for its rows alone would leave it absent.
-    A settle renders what the fold does: the row
-    loses the key, or holds what a row beside the removal left. A removal of a field no write
-    started authors nothing and starts nothing, and one in the call that inserted the row leaves it
-    as if never written. A required field is refused `EMBEDDED_INVALID_ARGUMENT`, as Convex's
-    validator refuses it, and a collaborative field is never written `null`.
+    A settle renders what the fold does: the row loses the key, or holds what a row beside the
+    removal left. A removal of a field no write started authors nothing and starts nothing, and one
+    in the call that inserted the row leaves it as if never written. A required field is refused
+    `EMBEDDED_INVALID_ARGUMENT`, as Convex's validator refuses it, and a collaborative field is
+    never written `null`.
   from: [Once, fields/kinds.Omitted, fields/merge.Fold, principles.Convex, principles.NoLoss]
   checked: [removed]
 
@@ -850,27 +850,29 @@ Seeded:
     Opening a field names the capability a page gave and, as proof, the digest of the value the
     device holds. The capability is checked first, whatever the row holds or the digest names, so a
     refused caller learns nothing of either. With a capability that verifies and a digest the row
-    still renders, spelled by its hosted ids or its lineage, a field no write started is seeded from the row by a row under the deployment's
-    writer, taking the empty value to what the row holds, stamped with the open's snapshot, and the
-    answer is bound to that snapshot, so the bound covers it. A started field keeps the bound named,
-    save that a log whose first row is the deployment's, naming the digest named or the one the row
-    renders where the device named it by its lineage ids (fields/lineage.yaml, Rendered), answers a bound
-    covering it, whatever rows others logged after it: such a row takes the empty value to the
-    digest it names, seed, adoption or hosted write alike, the device proved it holds what that row
-    renders, so the bound discloses nothing, and a row past the seed need never reach the row, so
-    no page rerun would. An open is one call: the application
-    reads the row, writing nothing, and hands its proof, and an open whose capability is absent or
-    does not verify is refused `capabilityMissing` or `capabilityForeign` before the proof or the
-    log is read, and starts nothing; one whose capability verifies but whose digest neither the row nor its seed
-    renders starts
-    nothing and answers no capability for that field; a later bound over a later row comes only from
-    a page (fields/disclosure.yaml, Capability). With no secret yet, it mints the secret and answers no capability, so the device
-    opens again from the page's rerun. An answer ends the read asked before it, whose bound the
-    seed's snapshot may equal: an answer of that read predates the seed, so only a read asked after
-    it lands the field. The device opens a field once a bound: a read under the bound an `open`
-    answered that still holds no row asks nothing more, the row's value standing, until a later
-    bound or a write of the field, so a log no open starts, a started field a plain write moved
-    (Adopted), costs the wire one `open` and ends on that read's answer.
+    still renders, spelled by its hosted ids or its lineage, a field no write started is seeded from
+    the row by a row under the deployment's writer, taking the empty value, which a field no write
+    started renders present, to what the row holds, so a row holding its kind's empty value seeds
+    none and a device authors no presence `Cell` for it (Removed), stamped with the open's snapshot,
+    and the answer is bound to that snapshot, so the bound covers it. A started field keeps the
+    bound named, save that a log whose first row is the deployment's, naming the digest named or the
+    one the row renders where the device named it by its lineage ids (fields/lineage.yaml,
+    Rendered), answers a bound covering it, whatever rows others logged after it: such a row takes
+    the empty value to the digest it names, seed, adoption or hosted write alike, the device proved
+    it holds what that row renders, so the bound discloses nothing, and a row past the seed need
+    never reach the row, so no page rerun would. An open is one call: the application reads the row,
+    writing nothing, and hands its proof, and an open whose capability is absent or does not verify
+    is refused `capabilityMissing` or `capabilityForeign` before the proof or the log is read, and
+    starts nothing; one whose capability verifies but whose digest neither the row nor its seed
+    renders starts nothing and answers no capability for that field; a later bound over a later row
+    comes only from a page (fields/disclosure.yaml, Capability). With no secret yet, it mints the
+    secret and answers no capability, so the device opens again from the page's rerun. An answer
+    ends the read asked before it, whose bound the seed's snapshot may equal: an answer of that read
+    predates the seed, so only a read asked after it lands the field. The device opens a field once
+    a bound: a read under the bound an `open` answered that still holds no row asks nothing more,
+    the row's value standing, until a later bound or a write of the field, so a log no open starts,
+    a started field a plain write moved (Adopted), costs the wire one `open` and ends on that read's
+    answer.
   from: [Hosted, Started, fields/disclosure.Capability]
 
 Control:

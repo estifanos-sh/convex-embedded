@@ -62,16 +62,17 @@ Nesting:
 
 Unwritten:
   rule: >-
-    A field a `doc` declares renders only once a row its view knows reached it: until then the
-    value omits it, as the row does, never its kind's empty value. A write of the empty value on a
-    field no known row reached, which no other change authors, reaches it by a map `Assign` of that
-    empty value under the field's key, the one value an `Assign` on a declared key may carry, and a
-    write omitting it `Unset`s it; once the field's own rows render it, they render over that
-    `Assign`. A field's root no known row reached is reached the same way, by its presence `Cell`
-    (fields/log.yaml, Removed). A field later rows emptied renders empty; a field's root, unless removed
-    (fields/log.yaml, Removed), and a list's item render their kind's empty value. A view at an older frontier holds to this too: the deployment keeps
-    each writer's first row to reach a key, so a replay whose frontier knows none of them reads the
-    key omitted, however the row renders it now.
+    A field a `doc` declares renders only once a row its view knows reached it: until then the value
+    omits it, as the row does, never its kind's empty value. A write of the empty value on a field
+    no known row reached, which no other change authors, reaches it by a map `Assign` of that empty
+    value under the field's key, the one value an `Assign` on a declared key may carry, and a write
+    omitting it `Unset`s it; once the field's own rows render it, they render over that `Assign`. A
+    field's root no known row reached is reached the same way, by its presence `Cell`
+    (fields/log.yaml, Removed). A field later rows emptied renders empty; a field's root, unless
+    removed (fields/log.yaml, Removed), and a list's item render their kind's empty value. A view at
+    an older frontier holds to this too: the deployment keeps each writer's first row to reach a
+    key, so a replay whose frontier knows none of them reads the key omitted, however the row
+    renders it now.
   from: [Nesting, Diff, fields/merge.Filter]
 
 Omitted:

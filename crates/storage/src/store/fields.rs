@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::fold::{Fold, Frontier, Op, Row, PENDING};
-use sequence::{Kind, Writer};
+use sequence::{Kind, Step, Writer};
 use value::{Domain, Hasher, Hex, Object, Value};
 
 use super::Txn;
@@ -4013,7 +4013,7 @@ fn seeds(kind: &Kind, value: &Value) -> Result<Option<bool>, StorageError> {
     let deployment = Writer::deployment();
     match Fold::new(kind.clone(), Fold::TOP).write(None, (&deployment, 1), (&deployment, 1), value)
     {
-        Ok(ops) => Ok(Some(!ops.is_empty())),
+        Ok(ops) => Ok(Some(ops.iter().any(|op| !Step::present(&op.path)))),
         Err(sequence::Error::Invalid(_)) => Ok(None),
         Err(error) => Err(engine(error)),
     }
