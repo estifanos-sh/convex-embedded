@@ -37,6 +37,16 @@ export class Calls {
   static readonly PULL = "embedded-bench-pull";
   static readonly STEP = "embedded-bench-step";
   static readonly PULLED = "embedded-bench-pulled";
+  /** Only under `EMBEDDED_BENCH_STARTS=1`: a line as each nested call starts and as each document syscall returns, so the runtime's line stamps time a push's segments. */
+  static readonly START = "embedded-bench-start";
+  static readonly OP = "embedded-bench-op";
+  static readonly #OPS = new Set([
+    "1.0/get",
+    "1.0/insert",
+    "1.0/shallowMerge",
+    "1.0/replace",
+    "1.0/remove",
+  ]);
   static #absorbing: Absorbing | undefined;
   static #pulling: { depth: number } | undefined;
   static #raw: unknown;
@@ -49,12 +59,14 @@ export class Calls {
     return hash.toString(16).padStart(8, "0");
   }
 
-  static #pulls(this: void): boolean {
+  static #flag(this: void, name: string): boolean {
     const host: unknown = Reflect.get(globalThis, "process");
     const env: unknown = typeof host === "object" && host !== null ? Reflect.get(host, "env") : {};
-    return (
-      typeof env === "object" && env !== null && Reflect.get(env, "EMBEDDED_BENCH_PULLS") === "1"
-    );
+    return typeof env === "object" && env !== null && Reflect.get(env, name) === "1";
+  }
+
+  static #pulls(this: void): boolean {
+    return Calls.#flag("EMBEDDED_BENCH_PULLS");
   }
 
   static pull<Query extends object>(this: void, query: Query): Query {
@@ -363,6 +375,7 @@ export class Calls {
             ? (Reflect.get(called, "reference") ?? Reflect.get(called, "name"))
             : undefined;
         if (typeof target === "string" && (await mutating())) {
+          if (Calls.#flag("EMBEDDED_BENCH_STARTS")) console.log(Calls.START, target, arg.length);
           if (arg.includes(Calls.GATE)) Calls.#absorbing ??= { tails: 0 };
           let result: unknown;
           try {
@@ -405,6 +418,21 @@ export class Calls {
             );
           return result;
         }
+      }
+      if (
+        typeof op === "string" &&
+        Calls.#OPS.has(op) &&
+        Calls.#flag("EMBEDDED_BENCH_STARTS") &&
+        (await mutating())
+      ) {
+        const done: unknown = await Reflect.apply(raw, syscalls, [op, arg]);
+        console.log(
+          Calls.OP,
+          op,
+          typeof arg === "string" ? arg.length : 0,
+          typeof done === "string" ? done.length : 0,
+        );
+        return done;
       }
       return Reflect.apply(raw, syscalls, [op, arg]);
     };
