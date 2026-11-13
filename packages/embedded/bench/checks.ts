@@ -13,6 +13,7 @@ import type { Row } from "./linear/measure";
 import { Replica, type ReplicaPort } from "./linear/replica";
 import { GoneCheck } from "./gone";
 import { ReconnectCheck } from "./reconnect";
+import { ResumeCheck } from "./resume";
 import { MidrunCheck } from "./midrun";
 import { RawCheck } from "./raw";
 import { FilesCheck } from "./files";
@@ -554,6 +555,7 @@ const SPECS: Record<string, Spec> = {
   written: { devices: 1, notes: 0, into: one },
   gone: { devices: 1, notes: 0, into: one },
   reconnect: { devices: 2, notes: 0, into: one },
+  resume: { devices: 2, notes: 0, into: one },
   midrun: { devices: 1, notes: 0, into: one },
   raw: { devices: 1, notes: 0, into: one },
   reread: { devices: 1, notes: 0, into: one },
@@ -989,6 +991,17 @@ if (workload === "search") {
   await new GoneCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reconnect") {
   await new ReconnectCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "resume") {
+  await new ResumeCheck({
+    url,
+    scale,
+    operations,
+    out,
+    stores,
+    settleMs,
+    guardMs,
+    ...(plain === undefined ? {} : { plain }),
+  }).run();
 } else if (workload === "midrun") {
   await new MidrunCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "raw") {
