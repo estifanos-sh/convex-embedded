@@ -62,6 +62,7 @@ struct Setup {
     flips: bool,
     split: Option<u64>,
     plain: bool,
+    hosted: bool,
 }
 
 impl Default for Setup {
@@ -77,6 +78,7 @@ impl Default for Setup {
             flips: false,
             split: None,
             plain: false,
+            hosted: false,
         }
     }
 }
@@ -161,6 +163,12 @@ struct Played {
     sent: usize,
     /// Each added `rows` read's `follows`.
     follows: Vec<serde_json::Value>,
+    /// The row the next merged push's answer deletes.
+    deleting: Option<String>,
+    /// The hosted id the second row carries in place of `r1`.
+    hosted: Option<String>,
+    /// Whether a re-run is answered with the page as it reads now.
+    reruns: bool,
 }
 
 #[derive(Default)]
@@ -200,11 +208,18 @@ impl Played {
         }
     }
 
+    fn row(&self, at: usize) -> String {
+        match &self.hosted {
+            Some(hosted) if at == 1 => hosted.clone(),
+            _ => format!("r{at}"),
+        }
+    }
+
     fn changes(&self, function: &str, carried: std::ops::Range<usize>) -> String {
         let body = self.body();
         carried
             .map(|at| {
-                let id = format!("r{at}");
+                let id = self.row(at);
                 if function == "notes:list" {
                     format!(
                         r#"{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at}}}}}"#
@@ -255,13 +270,18 @@ impl Played {
         };
         let members = carried
             .clone()
-            .map(|at| format!(r#"{{"table":"notes","rowId":"r{at}"}}"#))
+            .map(|at| format!(r#"{{"table":"notes","rowId":"{}"}}"#, self.row(at)))
             .collect::<Vec<_>>()
             .join(",");
         let path = if self.plain { "" } else { "/page" };
         let rows = carried
             .clone()
-            .map(|at| format!(r#"{{"path":"{path}/{at}","table":"notes","rowId":"r{at}"}}"#))
+            .map(|at| {
+                format!(
+                    r#"{{"path":"{path}/{at}","table":"notes","rowId":"{}"}}"#,
+                    self.row(at)
+                )
+            })
             .collect::<Vec<_>>()
             .join(",");
         let result = vec!["null"; carried.len()].join(",");
@@ -483,11 +503,11 @@ impl Played {
     }
 
     /// Counts an `open`, and notes the identity read `request` subscribed as `query`, if it is
-    /// one, answering a gate's own a rotated epoch under `Answers::Refused`.
+    /// one, answering a gate's own a rotated epoch under `Answers::Refused`, or answers a re-run.
     fn asked(&mut self, query: u64, request: &serde_json::Value) -> Option<String> {
         self.opened += usize::from(request["kind"] == "open");
         if request["kind"] != "identity" {
-            return None;
+            return self.rerun(query, request);
         }
         self.identity = Some(query);
         if self.identifies {
@@ -497,6 +517,23 @@ impl Played {
             ));
         }
         (self.answers == Answers::Refused).then(|| Self::rotated(query))
+    }
+
+    /// A re-run's answer, when re-runs are answered: the page its span reads now.
+    fn rerun(&self, query: u64, request: &serde_json::Value) -> Option<String> {
+        if request["kind"] != "rerun" || !self.reruns {
+            return None;
+        }
+        let mut span = request.clone();
+        if let Some(span) = span.as_object_mut() {
+            for name in ["kind", "replicaId", "runtime", "known"] {
+                span.remove(name);
+            }
+        }
+        let page = self.page(request["query"].as_str().unwrap_or(""));
+        Some(format!(
+            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{page}],"spans":[{span}]}},"logLines":[]}}"#
+        ))
     }
 
     fn mutated(&mut self, frame: &serde_json::Value) -> Result<(), String> {
@@ -527,6 +564,7 @@ impl Played {
         if request["kind"] == "batch" {
             self.pushed += 1;
         }
+        let deleting = self.deleting.is_some();
         let result = match request["kind"].as_str() {
             Some("open") => self.seeded(request)?,
             Some("batch") if self.calls.is_some() => self.batch(request)?,
@@ -534,8 +572,16 @@ impl Played {
             Some("batch") => r#"{"answers":[],"room":8192}"#.to_owned(),
             _ => "{}".to_owned(),
         };
+        let ts = if deleting {
+            format!(
+                r#","ts":"{}""#,
+                super::driver::timestamp(self.version.1 + 1)
+            )
+        } else {
+            String::new()
+        };
         let answer = format!(
-            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{result}}}"#
+            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{result}{ts}}}"#
         );
         let reclaims = result.contains("reclaimed") || result.contains("acked");
         match self.calls.as_mut() {
@@ -906,9 +952,12 @@ impl Played {
                     self.log.push(row);
                 }
             }
-            answers.push(
-                r#"{"outcome":"merge","readyThrough":0,"stamp":2,"rows":[],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#,
-            );
+            let rows = self.deleting.take().map_or_else(String::new, |id| {
+                format!(r#"{{"op":"del","table":"notes","rowId":"{id}","plainHash":"h"}}"#)
+            });
+            answers.push(format!(
+                r#"{{"outcome":"merge","readyThrough":0,"stamp":2,"rows":[{rows}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+            ));
         }
         Ok(format!(
             r#"{{"answers":[{}],"room":{}}}"#,
@@ -1165,6 +1214,9 @@ impl Played {
             fielded: 0,
             sent: 0,
             follows: Vec::new(),
+            deleting: None,
+            hosted: setup.hosted.then(|| super::store::convex_id(900_001)),
+            reruns: setup.hosted,
         };
         played.drain()?;
         Ok((played, reader))
@@ -1185,6 +1237,29 @@ impl Played {
             r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#
         )]);
         self.drain()
+    }
+
+    /// Another replica's write moving the row, each watched page's answer moving its row and tail
+    /// on one transition, left for the caller to drain; how many answers it carried.
+    fn moving(&mut self, text: &str, counter: u64) -> Result<usize, String> {
+        self.other_at(text, counter)?;
+        let queries = self.feeds.keys().copied().collect::<Vec<_>>();
+        let mut updates = Vec::with_capacity(queries.len());
+        for query in queries {
+            let request = self.feeds[&query].0.clone();
+            let page = serde_json::from_str(&self.page(request["query"].as_str().unwrap_or("")))
+                .map_err(|error: serde_json::Error| error.to_string())?;
+            self.served.repage(&request, page);
+            if let Some(answer) = self.served.answer(query, &request) {
+                let answer = answer?;
+                if let Some((_, held)) = self.feeds.get_mut(&query) {
+                    *held = answer;
+                }
+            }
+            updates.push(self.tail(query, true));
+        }
+        self.transition(&updates);
+        Ok(updates.len())
     }
 
     fn scoped(&mut self, call: u64, scope: Command) -> Result<(), String> {
@@ -3869,24 +3944,7 @@ fn subscribed(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> {
     let (watches, asked) = (played.watches, played.follows.len());
     let mut answered = 0;
     for counter in 1..=n {
-        played.other_at("y", u64::try_from(counter).unwrap_or(0))?;
-        let queries = played.feeds.keys().copied().collect::<Vec<_>>();
-        let mut updates = Vec::with_capacity(queries.len());
-        for query in queries {
-            let request = played.feeds[&query].0.clone();
-            let page = serde_json::from_str(&played.page(request["query"].as_str().unwrap_or("")))
-                .map_err(|error: serde_json::Error| error.to_string())?;
-            played.served.repage(&request, page);
-            if let Some(answer) = played.served.answer(query, &request) {
-                let answer = answer?;
-                if let Some((_, held)) = played.feeds.get_mut(&query) {
-                    *held = answer;
-                }
-            }
-            updates.push(played.tail(query, true));
-        }
-        answered += updates.len();
-        played.transition(&updates);
+        answered += played.moving("y", u64::try_from(counter).unwrap_or(0))?;
         played.drain()?;
     }
     let repeated = played.follows[asked.saturating_sub(1)..]
@@ -3896,14 +3954,59 @@ fn subscribed(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> {
     Ok((played.watches - watches, answered, repeated))
 }
 
+/// docs/spec/sync/pages.yaml, Untaken: an answer moving the row and its tail read before a delete
+/// settled since, its entry left before the page is read again and entered once more: the rows
+/// reads after it, whether its page is watched, and whether a result is still held as unwritten.
+fn untaken(dir: &Path) -> Result<(usize, bool, bool), String> {
+    let setup = Setup {
+        pages: 1,
+        count: 2,
+        pushes: Pushes::Merged,
+        hosted: true,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, "untaken", setup, &["notes:get"])?;
+    written(&mut played, &reader, "m0", "xa")?;
+    played.tails()?;
+    super::lacked::plain(&reader, "m1", ROW)?;
+    played.deleting.clone_from(&played.hosted);
+    played.call(
+        11,
+        Command::Pull {
+            local_progress: true,
+        },
+    );
+    played.drain()?;
+    played.transition(&[]);
+    played.drain()?;
+    played.moving("z", 1)?;
+    played.hosted = None;
+    let watches = played.watches;
+    played.call(20, leave("notes:get"));
+    played.drain()?;
+    played.scoped(22, scope(&["notes:get"], &[]))?;
+    let stall = played.driver.stall();
+    Ok((
+        played.watches - watches,
+        stall.contains(" watched=true") && !stall.contains("unwatched=true"),
+        stall.contains("fresh=true"),
+    ))
+}
+
 fn subscribed_gate(dir: &Path) -> Result<bool, String> {
     const N: usize = 8;
     let (small, large) = (subscribed(dir, N)?, subscribed(dir, 10 * N)?);
+    let (entered, watched, unwritten) = untaken(dir)?;
     println!(
-        "H1 subscribed: {} answers, {} rows reads subscribed, {} naming the cursor before them; {} answers, {}, {}",
+        "H1 subscribed: {} answers, {} rows reads subscribed, {} naming the cursor before them; {} answers, {}, {}; an untaken answer left and entered again: {entered} rows reads, watched {watched}, a result held unwritten {unwritten}",
         small.1, small.0, small.2, large.1, large.0, large.2
     );
-    let pass = small.0 == small.1 && large.0 == large.1 && small.2 == 0 && large.2 == 0;
+    let pass = small.0 == small.1
+        && large.0 == large.1
+        && small.2 == 0
+        && large.2 == 0
+        && watched
+        && !unwritten;
     println!(
         "{}",
         super::gate(
@@ -3915,7 +4018,7 @@ fn subscribed_gate(dir: &Path) -> Result<bool, String> {
                 u64::try_from(large.1).unwrap_or(0)
             ),
             (small.0, large.0),
-            "= 1 an answer, none naming the cursor it replaces",
+            "= 1 an answer, none naming the cursor it replaces; an untaken page entered again watched",
             pass
         )
     );

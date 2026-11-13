@@ -38,7 +38,11 @@ Watch:
     path, as a feed answer hands over the next. Once the page holds other rows than its watch
     names, its span, part, owed count and bound unchanged, the device subscribes the read again
     once the watch has answered, and an answer that changes nothing the page holds is that answer;
-    a page whose part, span or bound differs replaces it at once. A result Convex sent for
+    a page whose part, span or bound differs replaces it at once, but for one whose answer's tail
+    read rows (fields/feeds.yaml, Tail): it is watched again once the write filing that tail lands,
+    which may wait on a minted id's resolve or a backlog re-run on the wire while the read it
+    replaces stays subscribed, and a write the store took nothing of (Untaken) or a page let go of
+    releases it to be watched as any page. A result Convex sent for
     the replaced read in a transition whose query set precedes the one removing it, a change
     committed while the swap was on the wire, is still the page's answer: no result is thrown
     away for the swap, and none costs a run of its own. An answer of either read is taken up when

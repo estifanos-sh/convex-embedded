@@ -928,12 +928,13 @@ impl RowsLane {
         if !dormant {
             let watch = self.watches.get(&page_id);
             let moved = watch.is_some_and(|watch| woke || !watch.names(&page));
-            if moved || (watch.is_some() && !page.answered) {
+            let filing = self.retail.contains(&page_id);
+            if !filing && (moved || (watch.is_some() && !page.answered)) {
                 self.unheld.insert(Arc::clone(&page_id));
             }
             if !page.answered {
                 self.backlog.push_back(Arc::clone(&page_id));
-            } else if watch.is_none() || moved {
+            } else if !filing && (watch.is_none() || moved) {
                 self.unwatched.insert(Arc::clone(&page_id));
             }
         }
@@ -983,6 +984,7 @@ impl RowsLane {
         self.unprinted.remove(page_id);
         self.landed.remove(page_id);
         self.resetting.remove(page_id);
+        self.retail.remove(page_id);
         if let Some((page_id, at)) = self.answered.remove_entry(page_id) {
             self.answered_order.remove(&(at, page_id));
         }
@@ -1753,13 +1755,15 @@ impl RowsLane {
         };
         let page_id = &self.page_key(page_id);
         if let Some(page) = self.pages.get_mut(page_id) {
-            if let Some((prints, part)) = page
+            if let Some(fresh) = page
                 .fresh
-                .as_mut()
-                .filter(|fresh| fresh.generation == Some(generation))
-                .and_then(|fresh| fresh.stored.take())
+                .take_if(|fresh| fresh.generation == Some(generation))
             {
-                (page.prints, page.part) = (prints, part);
+                if let Some((prints, part)) = fresh.stored {
+                    (page.prints, page.part) = (prints, part);
+                }
+                self.fresh.remove(page_id);
+                self.retail.remove(page_id);
             }
         }
         self.lapse(page_id);
@@ -1969,6 +1973,7 @@ impl RowsLane {
         self.ends.clear();
         self.lasts.clear();
         self.fresh.clear();
+        self.retail.clear();
         self.pendings.clear();
         self.landed.clear();
         self.dormant.clear();
@@ -3014,25 +3019,7 @@ impl RowsLane {
 
     /// Watches each page held since and stops watching each page no longer held; whether any
     /// changed. It costs the pages that came and went, never every page held.
-    /// docs/spec/fields/feeds.yaml, Tail
     fn watched(&mut self, session: &mut Session) -> RemoteResult<bool> {
-        let mut filing = Vec::new();
-        for page_id in &self.retail {
-            if self.fresh.contains(page_id) && self.unwatched.remove(page_id) {
-                filing.push((Arc::clone(page_id), self.unheld.remove(page_id)));
-            }
-        }
-        let changed = self.rewatched(session);
-        for (page_id, unheld) in filing {
-            if unheld {
-                self.unheld.insert(Arc::clone(&page_id));
-            }
-            self.unwatched.insert(page_id);
-        }
-        changed
-    }
-
-    fn rewatched(&mut self, session: &mut Session) -> RemoteResult<bool> {
         let mut changed = false;
         let mut replaced = BTreeMap::new();
         for page_id in std::mem::take(&mut self.unheld) {
@@ -3094,7 +3081,14 @@ impl RowsLane {
         let Some(page_id) = Self::page_id(key) else {
             return;
         };
-        let retailed = self.retail.remove(page_id) && !stood;
+        let retailed = !self.fresh.contains(page_id)
+            && self.retail.remove(page_id)
+            && (!stood
+                || self
+                    .watches
+                    .get(page_id)
+                    .zip(self.pages.get(page_id))
+                    .is_none_or(|(watch, page)| !watch.names(page)));
         let refollowed = self
             .watches
             .get(page_id)
@@ -3114,7 +3108,8 @@ impl RowsLane {
             .map(|(page, held)| {
                 let watch = self.watches.get(page);
                 format!(
-                    "{page} dormant={} subscribed={} watched={} answered={} names={} hands={} handing={} lingering={} unwatched={} unheld={} named={:?}",
+                    "{page} fresh={} dormant={} subscribed={} watched={} answered={} names={} hands={} handing={} lingering={} unwatched={} unheld={} named={:?}",
+                    self.fresh.contains(page),
                     self.dormant.contains(page),
                     self.subscribed.contains(page),
                     watch.is_some(),
