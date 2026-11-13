@@ -839,7 +839,7 @@ export class Page {
         ? []
         : (row.merged ?? []).map((field) => Lineage.ref(row.table, row.rowId, field)),
     );
-    const upTo = ctx.meta.getSnapshotTs();
+    const upTo = fields.length === 0 ? 0n : ctx.meta.getSnapshotTs();
     const identity = fields.length === 0 ? undefined : await Identities.of(ctx);
     const caps = await Promise.all(
       fields.map(async (field) => await bounds.cap(identity, field, upTo)),

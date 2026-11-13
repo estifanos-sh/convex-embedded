@@ -29,6 +29,8 @@ type Page = { page: { _id: string; title: string }[]; isDone: boolean };
 
 class Tally {
   readonly bytes = { open: 0, watch: 0, feed: 0, other: 0, frames: 0 };
+  /** {@link Lean}: an open answer's bytes by what carries them. */
+  readonly parts = { caps: 0, fields: 0, named: 0, part: 0, spans: 0, rest: 0 };
   /** The answers of each kind, and the fields the feed answers named. */
   readonly answers = { open: 0, watch: 0, feed: 0, other: 0, fields: 0 };
 
@@ -52,9 +54,33 @@ class Tally {
               : "other";
       this.bytes[kind] += size;
       this.answers[kind] += 1;
+      if (kind === "open" && Tally.record(value)) this.split(value);
       if (kind === "feed" && Tally.record(value) && Array.isArray(value.tails))
         this.answers.fields += value.tails.filter((tail) => tail !== null).length;
     }
+  }
+
+  private split(value: Record<string, unknown>): void {
+    const length = (part: unknown) => (part === undefined ? 0 : JSON.stringify(part).length);
+    const spans = length(value.spans);
+    let counted = spans;
+    this.parts.spans += spans;
+    for (const page of Array.isArray(value.pages) ? value.pages : []) {
+      if (!Tally.record(page)) continue;
+      const part = length(page.result) + length(page.resultKeys) + length(page.resultRows);
+      this.parts.part += part;
+      counted += part;
+      for (const change of Array.isArray(page.changes) ? page.changes : []) {
+        if (!Tally.record(change)) continue;
+        const { caps, fields, ...named } = change;
+        const [capped, carried, naming] = [length(caps), length(fields), length(named)];
+        this.parts.caps += capped;
+        this.parts.fields += carried;
+        this.parts.named += naming;
+        counted += capped + carried + naming;
+      }
+    }
+    this.parts.rest += length(value) - counted;
   }
 
   /** Every page and feed answer counted: what a change costs the device. */
@@ -159,6 +185,7 @@ export class ListedCheck {
       );
       await bounded("every query the open asked to answer", frames.quiet());
       const opened = tally.take();
+      const parts = { ...tally.parts };
       tally.answered();
       const held = await ListedCheck.written(marks, since, hosted);
       const openRuns = await ListedCheck.runs(marks, since, hosted);
@@ -209,6 +236,7 @@ export class ListedCheck {
         plainPerRow: Math.round(plain / rows),
         opened,
         openedPerRow: Math.round(opened.open / rows),
+        parts,
         openRuns,
         reconnected,
         changes,

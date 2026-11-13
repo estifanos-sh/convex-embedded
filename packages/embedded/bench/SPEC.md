@@ -350,9 +350,9 @@ in bytes per row shown beside plain Convex's answer of the same query, with the 
 and the documents they read over the open, and the queries, bytes, runs and documents read of a
 reconnect right after it reported, and the bytes the device
 receives for each edit until it shows it and reads idle, counted by the answer that carried them,
-with the runs of `embedded:pull` each edit costs reported; the gate
-holds each edit's bytes under plain Convex's answer of the query at both sizes, and the open's
-bytes per row shown within 4x of plain Convex's at both, and the documents the open's
+with the runs of `embedded:pull` each edit costs reported, and the open's bytes by what carries
+them; the gate holds each edit's bytes under plain Convex's answer of the query at both sizes, and
+the open's bytes per row shown within 4x of plain Convex's at both, and the documents the open's
 `embedded:push` calls write a row shown, counted from the function log, at 640 rows within 1.5x
 of those at 64;
 docs/spec/sync/pages.yaml, Watch, Cost, Lean and Stateless,
@@ -382,10 +382,12 @@ those at 100, docs/spec/sync/pages.yaml, Watch, `bench/touched.ts`), `cold` (the
 own client, each on the same local backend and each holding a list of 64 notes' plain text; 20
 interleaved rounds, medians, one table of measure, ours, plain Convex and ratio, with no wall-clock
 assertion: it fails when a one-row change to the held list of 64 or of 640 costs the deployment more
-than 4 runs (its mutation, the watch's run, the run of the watch held again and the open of a
-field the answer disclosed afresh) or the holder of 64 receives
+than 5 runs (its mutation, the watch's run, the run of the watch held again, and the field's
+fold and the successor it hands, docs/spec/fields/log.yaml, Control, each change's window held
+until both settles have logged) or the holder of 64 receives
 no fewer bytes for it than plain Convex's client does, or when a store reopened over either list,
-a row of it changed while it was closed, costs more than those runs but the mutation (3) or receives
+a row of it changed while it was closed, costs more than 3 runs (its open, the watch's run and the
+run of the watch held again) or receives
 no fewer bytes before its rows show than plain Convex's client does (docs/spec/sync/pages.yaml,
 CatchUp, Cost). A round edits one row's plain field from the writer and
 times its show on the writer and on a second device, the mutation call's return, the bytes

@@ -270,6 +270,7 @@ export class WithheldCheck {
       aloneErrors,
       idleWrites: operations,
       whileIdle,
+      afterReconnect,
       afterFix,
       forged: forged.answered,
       check: { pass: failures.length === 0, failures },
