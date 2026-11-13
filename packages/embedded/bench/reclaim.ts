@@ -59,8 +59,9 @@ export interface Wire {
  * 2. types `TWIN` more online, which land, and closes: the copy's twin, gone once restored;
  * 3. has the copy restored over its store, and types `RESTORED` keystrokes and inserts a second
  *    note offline under the replica and counters the twin already spent;
- * 4. reconnects: awake, it reads at once, so the feed races the reclaim; asleep, it settles first
- *    and reads after, so the feed follows the rotation.
+ * 4. reconnects: awake, it reads at once, so its page's tails race the reclaim; asleep, it holds
+ *    no page while it settles and reads after, so the tails bringing the twin's rows follow the
+ *    rotation, and the moved rows' answers wait for them.
  *
  * The deployment answers the restored records at the twin's counters `reclaimed` (or `acked`, once
  * the twin's receipts retired), and the device takes a fresh replica (its batches carry another
@@ -69,9 +70,10 @@ export interface Wire {
  * after-image it showed for that keystroke), every archived revision is one of those after-images,
  * no keystroke is in it twice (nothing pushed twice), and the device shows what the deployment
  * holds. The archives are counted exactly: the `TWIN` records at the twin's counters are answered
- * `reclaimed` or `acked`, and the restored keystrokes past them, moved to the fresh replica on a
- * view that holds the reclaimed ones, settle Head; each of those after-images is archived, and
- * nothing else is. The second note's record is past the twin's counters, so the device moves it to
+ * `reclaimed` or `acked`, each archived, and the records past them, moved to the fresh replica on
+ * a view that holds the reclaimed ones, render on the deployment what their runs wrote, so they
+ * merge (docs/spec/sync/reclaim.yaml, Moved), and nothing else is archived. The second note's
+ * record is past the twin's counters, so the device moves it to
  * its fresh replica, and it lands under the prefix the first note bound: every batch names one
  * root, and the deployment holds both notes. Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS`
  * and the run by `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.reclaim.json` and exits
@@ -117,7 +119,7 @@ export class ReclaimCheck {
         lost: failures.filter((failure) => failure.includes("lost") || failure.includes("neither"))
           .length,
         intended: {
-          heads: (RESTORED - TWIN) * CASES.length,
+          heads: 0,
           rejected: TWIN * CASES.length,
         },
         happened: {
@@ -284,21 +286,18 @@ export class ReclaimCheck {
     if (landed === 0) failed("no restored keystroke past the twin's counters landed");
     for (const image of archives)
       if (!images.includes(image)) failed(`an archive the device never showed: ${image}`);
-    // The twin spent `TWIN` counters, so exactly that many restored records are reclaimed. Each
-    // restored keystroke past them moves to the fresh replica standing on a view that holds the
-    // reclaimed ones, which its base no longer reads as: it settles Head, and is archived too.
-    const heads = wire.outcomes.get("head") ?? 0;
+    const moved = RESTORED - TWIN + 1;
+    const merges = wire.outcomes.get("merge") ?? 0;
     if (reclaimed + acked !== TWIN)
       failed(`${reclaimed + acked} records answered reclaimed or acked, not the twin's ${TWIN}`);
-    if (heads !== RESTORED - TWIN)
-      failed(`${heads} moved records settled Head, not the ${RESTORED - TWIN} past the twin`);
+    if (merges !== moved) failed(`${merges} moved records merged, not the ${moved} past the twin`);
     const struck = (from: number, to: number) =>
       images.slice(from, to).filter((image) => archives.includes(image)).length;
     const rejected = struck(0, TWIN);
     const headed = struck(TWIN, RESTORED);
-    if (archives.length !== rejected + headed || rejected !== TWIN || headed !== RESTORED - TWIN)
+    if (archives.length !== rejected || rejected !== TWIN || headed !== 0)
       failed(
-        `${archives.length} archives: ${rejected} of the ${TWIN} reclaimed and ${headed} of the ${RESTORED - TWIN} Head'ed records`,
+        `${archives.length} archives: ${rejected} of the ${TWIN} reclaimed and ${headed} of the ${moved} moved records`,
       );
     return {
       idle,

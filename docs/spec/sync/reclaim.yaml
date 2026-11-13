@@ -32,16 +32,29 @@ Rotate:
     moved, and its rows await their entries under the retired writer: a feed settles or refuses a
     held row by the writer and counter the row names, whichever writer the store holds, so no
     answered record holds the rotation, which a field no page watches would hold until a page is
-    subscribed again (sync/push.yaml, Settles).
+    subscribed again (sync/push.yaml, Settles). A moved row can name an id a Reclaimed record
+    minted, which on the deployment the copy's row at that writer and clock mints, past what the
+    moved row's frontier names (fields/merge.yaml, Rooted). Its answer files the deployment's row
+    unchanged at the moved row's own place, and a rebuild folds it once its frontier and each
+    retired writer's rows the feed passed before the answer are folded: the deployment ordered
+    those first and the field holds them (Filed), so the wait ends in the same rebuild, and a row
+    only an answer carried, which can name the moved row (Copies), is never among them. The
+    writer's later rows, settled or spent, wait behind it, so they stay above it in counter order
+    (fields/merge.yaml, Ready). The field keeps the current writer's last moved counter and each
+    retired writer with the last of its rows the feed passed, while a held row at or below that
+    counter remains; a later rotation keeps every retired writer and moves the counter to its own
+    last.
   from:
     [
       Settled,
       Reclaimed,
       Filed,
+      Copies,
       sync/push.Batch,
       sync/push.Serial,
       fields/log.Stated,
       fields/merge.Pending,
+      fields/merge.Ready,
     ]
 
 Reclaimed:
@@ -70,12 +83,14 @@ Spent:
     A held row refused by its push answer while a Reclaimed record's row stood below it spends its
     counter ahead of the feed, which can still bring the copy's rows below that counter; each such
     row files below the spend, as below a held row (fields/merge.yaml, Ready), until the feed passes
-    the spent counter. A spend is its writer's, and only a row of the replica's current writer
-    files below a spend, and only below that writer's own: once the store rotates (Rotate) its
-    retired writer's spends are never read again, and they leave once the feed passes a row of the
-    current writer. Whatever order the feed hands the retired writer's copy rows in, none of them
-    reads a spend, so letting those spends go changes no fold.
-  from: [Reclaimed, Filed, Rotate, fields/merge.Ready, principles.NoLoss]
+    the spent counter. A spend is its writer's, and a row files only below its own writer's spends:
+    once the store rotates (Rotate) the retired writer's spends are read only by that writer's copy
+    rows, and they leave once the feed passes a row of the current writer. The deployment admits a
+    writer's records in counter order (mutations/admission.yaml, Counter), so a copy row below a
+    spent counter committed before that counter was refused, and so before any row of the current
+    writer; the feed hands it before the spends leave, and letting them go changes no fold.
+  from:
+    [Reclaimed, Filed, Rotate, fields/merge.Ready, mutations/admission.Counter, principles.NoLoss]
 
 Ahead:
   rule: >-
@@ -89,9 +104,10 @@ Ahead:
 
 Moved:
   rule: >-
-    A moved record whose renamed ids resolve otherwise on the deployment settles Head, archiving its
+    A moved record settles as its merge decides (fields/log.yaml, Faithful): renamed ids that
+    render on the deployment what the run wrote merge, any other write settles Head, archiving its
     after-image.
-  from: [Rotate, principles.NoLoss]
+  from: [Rotate, fields/log.Faithful, principles.NoLoss]
 
 Wait:
   rule: >-
@@ -108,5 +124,7 @@ Cost:
     A rotation costs the queued records it moves and their rows, each moved row's frontier one search
     of the moved counters, never a field's log. A Reclaimed record costs its row's removal, the first
     of a field a render of that field for each held row above it, as archiving each would, and the
-    fold's next touch one rebuild.
+    fold's next touch one rebuild. An answer to a moved row costs its wait, one entry per retired
+    writer, and the first held row's lookup, nothing once no moved row is held; a rebuild tries a
+    waiting row again once per pass that folds a row.
   from: [Rotate, Reclaimed, principles.Cost]

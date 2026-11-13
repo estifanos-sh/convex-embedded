@@ -358,7 +358,7 @@ impl Fold {
             match folded? {
                 Ok(at) => Some(at),
                 Err(_) if restored.is_some() && self.gone(&row.ops) => None,
-                Err(refused) => return Err(refused),
+                Err(refused) => return Err(Self::of(refused, row)),
             }
         };
         let mut jobs = BTreeSet::new();
@@ -663,13 +663,19 @@ impl Fold {
     /// docs/spec/fields/merge.yaml, Ready
     #[must_use]
     pub fn ready(&self, row: &Row) -> bool {
-        self.names(&row.writer, &row.frontier)
+        self.names(Some(&row.writer), &row.frontier)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Rotate: every counter `frontier` names is folded or spent.
+    #[must_use]
+    pub fn reaches(&self, frontier: &Frontier) -> bool {
+        self.names(None, frontier)
     }
 
     /// docs/spec/fields/merge.yaml, Withheld
-    fn names(&self, of: &Writer, frontier: &Frontier) -> bool {
+    fn names(&self, of: Option<&Writer>, frontier: &Frontier) -> bool {
         frontier.entries().iter().all(|(writer, counter)| {
-            writer == of
+            of == Some(writer)
                 || self.rows.highest(writer) >= *counter
                 || self.rows.known(writer).is_some_and(|slot| {
                     self.out
@@ -1616,7 +1622,8 @@ impl Fold {
 
     /// docs/spec/fields/merge.yaml, Withheld
     fn returns(&self, dot: Dot, authored: bool, frontier: &Frontier) -> bool {
-        self.names(self.rows.named(dot.0), frontier) && (authored || !self.blocked(dot, frontier))
+        self.names(Some(self.rows.named(dot.0)), frontier)
+            && (authored || !self.blocked(dot, frontier))
     }
 
     /// docs/spec/fields/merge.yaml, Replaced
@@ -2072,6 +2079,33 @@ impl Fold {
             Err(Error::mismatch(
                 "an op whose ids or kind the field does not hold",
             ))
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn shown(writer: &Writer, clock: u64) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::new();
+        for byte in &writer.0[..3] {
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0xf)]));
+        }
+        out.push(':');
+        out.push_str(&clock.to_string());
+        out
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn of(error: Error, row: &Row) -> Error {
+        match error {
+            Error::Mismatch(mut what) => {
+                what.push_str(", in row ");
+                what.push_str(&Self::shown(&row.writer, row.counter));
+                Error::Mismatch(what)
+            }
+            other => other,
         }
     }
 

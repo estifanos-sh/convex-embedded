@@ -18,7 +18,9 @@ Resolved:
 Rooted:
   rule: >-
     An id names one place on every state, so a record carries no view root and equal bytes on
-    another `B` are the same write.
+    another `B` are the same write. A Reclaimed record's id is the one exception: the copy's row
+    mints it again at the same writer and clock, so a record moved past it waits for the copy's row
+    beyond its frontier, and its writer's later rows stay above it (sync/reclaim.yaml, Rotate).
   from: [fields/ids.Expected]
 
 Reads:

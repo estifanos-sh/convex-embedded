@@ -46,6 +46,15 @@ pub(crate) struct Meta {
     pub(crate) passed: Option<(Writer, u64)>,
     /// docs/spec/sync/reclaim.yaml, Spent: each spend's writer, counter and ordinal.
     pub(crate) spent: Vec<(Writer, u64, u64)>,
+    /// docs/spec/sync/reclaim.yaml, Rotate
+    pub(crate) retired: Option<Retired>,
+}
+
+/// docs/spec/sync/reclaim.yaml, Rotate
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Retired {
+    pub(crate) through: u64,
+    pub(crate) writers: Vec<(Writer, u64)>,
 }
 
 /// docs/spec/fields/log.yaml, Deep
@@ -127,6 +136,13 @@ impl Meta {
             let filed = self.filed(&writer).max(counter);
             self.passed = Some((writer, filed));
         }
+        if let Some(retired) = &mut self.retired {
+            for (by, passed) in &mut retired.writers {
+                if *by == writer {
+                    *passed = counter.max(*passed);
+                }
+            }
+        }
         self.known.raise(writer, counter);
         let current = own == Some(writer);
         self.spent.retain(|(spent, at, _)| {
@@ -136,6 +152,23 @@ impl Meta {
                 !current
             }
         });
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Rotate
+    pub(crate) fn after(&self, own: Option<Writer>, row: &Row) -> Frontier {
+        match &self.retired {
+            Some(retired) if own == Some(row.writer) && row.counter <= retired.through => {
+                Frontier::new(
+                    retired
+                        .writers
+                        .iter()
+                        .filter(|(writer, passed)| *passed > row.frontier.get(writer))
+                        .copied()
+                        .collect(),
+                )
+            }
+            _ => Frontier::default(),
+        }
     }
 
     pub(crate) fn encode(&self) -> Vec<u8> {
@@ -178,6 +211,14 @@ impl Meta {
             out.u64(*counter);
             out.u64(*ordinal);
         }
+        out.option(self.retired.as_ref(), &mut |out, retired| {
+            out.u64(retired.through);
+            out.count(retired.writers.len());
+            for (writer, passed) in &retired.writers {
+                out.raw(&writer.0);
+                out.u64(*passed);
+            }
+        });
         out.finish()
     }
 
@@ -231,6 +272,15 @@ impl Meta {
                 reader.u64()?,
             ));
         }
+        let retired = reader.option(&mut |reader| {
+            let through = reader.u64()?;
+            let count = reader.count()?;
+            let mut writers = Vec::with_capacity(count.min(16));
+            for _ in 0..count {
+                writers.push((Writer(reader.array::<WRITER>()?), reader.u64()?));
+            }
+            Ok(Retired { through, writers })
+        })?;
         reader.finish()?;
         Ok(Self {
             next,
@@ -243,6 +293,7 @@ impl Meta {
             stood,
             passed,
             spent,
+            retired,
         })
     }
 }
@@ -308,7 +359,7 @@ const SPENT: u8 = 2;
 /// spent (docs/spec/fields/log.yaml, Refused).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Logged {
-    Settled(Row),
+    Settled(Row, Frontier),
     Held(Row),
     Spent(Writer, u64),
 }
@@ -365,8 +416,9 @@ impl Logged {
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::new();
         match self {
-            Self::Settled(row) => {
+            Self::Settled(row, after) => {
                 out.byte(SETTLED);
+                write_frontier(&mut out, after);
                 out.raw(&row.encode());
             }
             Self::Held(row) => {
@@ -385,7 +437,10 @@ impl Logged {
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
         match reader.tag(3)? {
-            0 => Ok(Self::Settled(Row::decode(reader.rest())?)),
+            0 => {
+                let after = read_frontier(&mut reader)?;
+                Ok(Self::Settled(Row::decode(reader.rest())?, after))
+            }
             1 => Ok(Self::Held(Row::decode(reader.rest())?)),
             _ => {
                 let writer = Writer(reader.array::<WRITER>()?);

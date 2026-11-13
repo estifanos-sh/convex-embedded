@@ -1064,10 +1064,28 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
                 opened: true,
             }),
             stood: vec![(writer, 1)],
+            retired: Some(crate::fields::Retired {
+                through: 1,
+                writers: vec![(writer, 1)],
+            }),
             ..crate::fields::Meta::default()
         },
     )?;
     keys.field_row_write(place, 0, &crate::fields::Logged::Spent(writer, 1))?;
+    keys.field_row_write(
+        place,
+        1,
+        &crate::fields::Logged::Settled(
+            sequence::fold::Row {
+                writer,
+                counter: 2,
+                stamp: 1,
+                frontier: sequence::fold::Frontier::default(),
+                ops: Vec::new(),
+            },
+            sequence::fold::Frontier::new(vec![(writer, 1)]),
+        ),
+    )?;
     keys.field_own_write(place, &writer, 1, 0)?;
     keys.field_grant_write(
         place,

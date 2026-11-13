@@ -19,6 +19,7 @@ const CAP: &str = "00112233445566778899aabbccddeeff";
 const BODY: &str = "hello";
 const OPENS: usize = 64;
 const OTHER: &str = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b";
+const THIRD: &str = "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c";
 
 fn subscription(function: &str) -> Arc<RemoteSubscription> {
     Arc::new(RemoteSubscription {
@@ -186,6 +187,18 @@ struct Calls {
     replicas: Vec<(Writer, usize)>,
     late: Option<(&'static str, Option<&'static str>)>,
     others: Vec<u64>,
+    same: bool,
+    then: Then,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Then {
+    #[default]
+    Nothing,
+    Typed,
+    Refused,
+    Third,
+    Twin,
 }
 
 impl Played {
@@ -729,7 +742,8 @@ impl Played {
             if let Some(copy) = late {
                 calls.late = None;
                 let outcome = if let Some(text) = copy.filter(|text| !text.is_empty()) {
-                    self.copied(writer, dot, text, &calls.spent)?;
+                    let clock = Self::minting(record, calls.same, dot);
+                    self.copied(writer, dot, (text, clock), &calls.spent)?;
                     "reclaimed"
                 } else {
                     self.logs(record, 150 + dot)?;
@@ -751,7 +765,8 @@ impl Played {
                         "acked"
                     }
                     Some(text) => {
-                        self.copied(writer, dot, text, &calls.spent)?;
+                        let clock = Self::minting(record, calls.same, dot);
+                        self.copied(writer, dot, (text, clock), &calls.spent)?;
                         "reclaimed"
                     }
                     None => {
@@ -768,19 +783,29 @@ impl Played {
                 answers.push(format!(
                     r#"{{"outcome":"out-of-order","readyThrough":{through},"rows":[]}}"#
                 ));
+            } else if calls.then == Then::Refused
+                && counter == 1
+                && calls.writer.is_some_and(|first| first != writer)
+            {
+                calls.spent.push((writer, dot));
+                answers.push(format!(
+                    r#"{{"outcome":"rejected","readyThrough":{counter},"rows":[],"error":{{"code":"EMBEDDED_REJECTED","reason":"refused"}}}}"#
+                ));
             } else {
                 calls.stamp += 1;
                 calls
                     .others
                     .push(Self::names(record, &Writer::replica(OTHER)));
+                let carried = self.carry(&calls, writer, counter)?;
                 calls.unstated += self.logs(record, 100 + calls.stamp)?;
+                let fields = self.carrying(&carried);
                 if calls.writer.is_some_and(|first| first != writer) {
                     let first = calls.writer.unwrap_or(writer);
                     let named = Self::names(record, &first);
                     calls.moved = Some(calls.moved.map_or(named, |held| held.min(named)));
                 }
                 answers.push(format!(
-                    r#"{{"outcome":"merge","readyThrough":{counter},"stamp":{},"rows":[]}}"#,
+                    r#"{{"outcome":"merge","readyThrough":{counter},"stamp":{},"rows":[]{fields}}}"#,
                     100 + calls.stamp
                 ));
             }
@@ -807,6 +832,101 @@ impl Played {
             self.log.push(super::driver::base64(&row.encode()));
         }
         Ok(unstated)
+    }
+
+    fn carry(
+        &mut self,
+        calls: &Calls,
+        writer: Writer,
+        counter: i64,
+    ) -> Result<Vec<String>, String> {
+        match (
+            calls.then,
+            calls.writer.filter(|first| *first != writer),
+            counter,
+        ) {
+            (Then::Third, Some(_), 0) => self.third(),
+            (Then::Twin, Some(first), 1) => self.twin(first, &calls.spent),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    fn carrying(&self, carried: &[String]) -> String {
+        if carried.is_empty() {
+            return String::new();
+        }
+        let own = self.log.last().cloned().unwrap_or_default();
+        let carried = carried
+            .iter()
+            .map(|row| format!(r#"{{"$bytes":"{row}"}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            r#","fields":[{{"field":"{}","row":{{"$bytes":"{own}"}},"carried":[{carried}]}}]"#,
+            storage::reference("notes", ROW, "body")
+        )
+    }
+
+    /// docs/spec/fields/merge.yaml, Carried
+    fn third(&mut self) -> Result<Vec<String>, String> {
+        let writer = Writer::replica(THIRD);
+        let mut fold = Fold::new(Kind::Text, Fold::TOP);
+        let mut carried = Vec::new();
+        for counter in 1..=3 {
+            let frontier = fold.frontier();
+            let ops = fold
+                .write(
+                    None,
+                    (&writer, counter),
+                    (&writer, 3000 + counter * 8),
+                    &Value::String("Q".repeat(usize::try_from(counter).unwrap_or(0))),
+                )
+                .map_err(|error| error.to_string())?;
+            let row = Row {
+                writer,
+                counter,
+                stamp: 300 + counter,
+                frontier,
+                ops,
+            };
+            fold.apply(&row).map_err(|error| error.to_string())?;
+            let row = super::driver::base64(&row.encode());
+            self.log.push(row.clone());
+            carried.push(row);
+        }
+        Ok(carried)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Copies
+    fn twin(&mut self, first: Writer, spent: &[(Writer, u64)]) -> Result<Vec<String>, String> {
+        let last = self
+            .log
+            .iter()
+            .filter_map(|row| Row::decode(&super::driver::unbase64(row)).ok())
+            .filter(|row| row.writer == first)
+            .map(|row| row.counter)
+            .max()
+            .unwrap_or(0);
+        let shown = match self.folded(spent)?.value(None) {
+            Ok(Value::String(text)) => text,
+            _ => String::new(),
+        };
+        let counter = last + 1;
+        self.copied(
+            first,
+            counter,
+            (&format!("{shown}L"), 700 + counter * 8),
+            spent,
+        )?;
+        Ok(self
+            .log
+            .iter()
+            .filter(|row| {
+                Row::decode(&super::driver::unbase64(row))
+                    .is_ok_and(|row| row.writer == first && row.counter > 1)
+            })
+            .cloned()
+            .collect())
     }
 
     /// docs/spec/fields/merge.yaml, Frontier: a second writer's row over the whole log.
@@ -863,11 +983,29 @@ impl Played {
         })
     }
 
+    fn minting(record: &serde_json::Value, same: bool, counter: u64) -> u64 {
+        let own = record["fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|field| {
+                let bytes = field["row"]["$bytes"].as_str().unwrap_or("");
+                Row::decode(&super::driver::unbase64(bytes)).ok()
+            })
+            .find_map(|row| {
+                row.ops
+                    .iter()
+                    .find_map(Op::run)
+                    .map(|(first, _)| first.clock)
+            });
+        own.filter(|_| same).unwrap_or(500 + counter * 8)
+    }
+
     fn copied(
         &mut self,
         writer: Writer,
         counter: u64,
-        text: &str,
+        (text, clock): (&str, u64),
         spent: &[(Writer, u64)],
     ) -> Result<(), String> {
         let mut fold = self.folded(spent)?;
@@ -876,7 +1014,7 @@ impl Played {
             .write(
                 None,
                 (&writer, counter),
-                (&writer, 500 + counter * 8),
+                (&writer, clock),
                 &Value::String(text.to_owned()),
             )
             .map_err(|error| error.to_string())?;
@@ -3221,9 +3359,11 @@ struct Copied {
     stamped: &'static [i64],
     late: Option<(&'static str, Option<&'static str>)>,
     settled: &'static str,
+    same: bool,
+    then: Then,
 }
 
-const COPIES: [Copied; 10] = [
+const COPIES: [Copied; 16] = [
     Copied {
         name: "at its counter",
         records: &[Record::Field("xab"), Record::Field("cxab")],
@@ -3231,6 +3371,8 @@ const COPIES: [Copied; 10] = [
         refused: &[],
         stamped: &[],
         late: None,
+        same: false,
+        then: Then::Nothing,
         settled: "cxaT",
     },
     Copied {
@@ -3240,6 +3382,8 @@ const COPIES: [Copied; 10] = [
         refused: &[],
         stamped: &[],
         late: None,
+        same: false,
+        then: Then::Nothing,
         settled: "cxaST",
     },
     Copied {
@@ -3249,6 +3393,8 @@ const COPIES: [Copied; 10] = [
         refused: &[],
         stamped: &[],
         late: None,
+        same: false,
+        then: Then::Nothing,
         settled: "cxa",
     },
     Copied {
@@ -3258,6 +3404,8 @@ const COPIES: [Copied; 10] = [
         refused: &[],
         stamped: &[],
         late: None,
+        same: false,
+        then: Then::Nothing,
         settled: "xaSTb",
     },
     Copied {
@@ -3267,6 +3415,8 @@ const COPIES: [Copied; 10] = [
         refused: &[],
         stamped: &[],
         late: None,
+        same: false,
+        then: Then::Nothing,
         settled: "xaS",
     },
     Copied {
@@ -3276,6 +3426,8 @@ const COPIES: [Copied; 10] = [
         refused: &[2],
         stamped: &[],
         late: None,
+        same: false,
+        then: Then::Nothing,
         settled: "xaT",
     },
     Copied {
@@ -3285,6 +3437,8 @@ const COPIES: [Copied; 10] = [
         refused: &[2],
         stamped: &[],
         late: Some(("cxaT", None)),
+        same: false,
+        then: Then::Nothing,
         settled: "cxaT",
     },
     Copied {
@@ -3298,6 +3452,8 @@ const COPIES: [Copied; 10] = [
         refused: &[],
         stamped: &[2],
         late: None,
+        same: false,
+        then: Then::Nothing,
         settled: "xabcd",
     },
     Copied {
@@ -3311,6 +3467,8 @@ const COPIES: [Copied; 10] = [
         refused: &[],
         stamped: &[2],
         late: Some(("cxabcd", Some(""))),
+        same: false,
+        then: Then::Nothing,
         settled: "cxabcd",
     },
     Copied {
@@ -3324,8 +3482,89 @@ const COPIES: [Copied; 10] = [
         refused: &[],
         stamped: &[2],
         late: Some(("cxabcd", Some("xabcdL"))),
+        same: false,
+        then: Then::Nothing,
         settled: "xabcdL",
     },
+    Copied {
+        name: "at its counter, the copy minting its ids, a moved record naming them",
+        records: &[Record::Field("xab"), Record::Field("xabc")],
+        copy: &[(1, Some("xaT"))],
+        refused: &[],
+        stamped: &[],
+        late: None,
+        same: true,
+        then: Then::Nothing,
+        settled: "xaTc",
+    },
+    Copied {
+        name:
+            "at its counter, the copy minting its ids, a moved record deleting across its inserts",
+        records: &[
+            Record::Field("xab"),
+            Record::Field("xabc"),
+            Record::Field("xabcd"),
+            Record::Field("x"),
+        ],
+        copy: &[(1, Some("xaU")), (2, Some("xaUTV"))],
+        refused: &[],
+        stamped: &[],
+        late: None,
+        same: true,
+        then: Then::Nothing,
+        settled: "xUTV",
+    },
+    Copied {
+        name: "deleting across its inserts, then typed while the moved records wait",
+        records: DELETING,
+        copy: &[(1, Some("xaU")), (2, Some("xaUTV"))],
+        refused: &[],
+        stamped: &[],
+        late: None,
+        same: true,
+        then: Then::Typed,
+        settled: "xUTVW",
+    },
+    Copied {
+        name: "deleting across its inserts, the second moved record refused",
+        records: DELETING,
+        copy: &[(1, Some("xaU")), (2, Some("xaUTV"))],
+        refused: &[],
+        stamped: &[],
+        late: None,
+        same: true,
+        then: Then::Refused,
+        settled: "xaUTdV",
+    },
+    Copied {
+        name: "deleting across its inserts, a third writer's rows carried",
+        records: DELETING,
+        copy: &[(1, Some("xaU")), (2, Some("xaUTV"))],
+        refused: &[],
+        stamped: &[],
+        late: None,
+        same: true,
+        then: Then::Third,
+        settled: "xUTVQQQ",
+    },
+    Copied {
+        name: "deleting across its inserts, a live twin's carried row naming a moved one",
+        records: DELETING,
+        copy: &[(1, Some("xaU")), (2, Some("xaUTV"))],
+        refused: &[],
+        stamped: &[],
+        late: None,
+        same: true,
+        then: Then::Twin,
+        settled: "xUTVL",
+    },
+];
+
+const DELETING: &[Record] = &[
+    Record::Field("xab"),
+    Record::Field("xabc"),
+    Record::Field("xabcd"),
+    Record::Field("x"),
 ];
 
 /// docs/spec/sync/reclaim.yaml, Reclaimed, Rotate, Wait
@@ -3354,6 +3593,8 @@ fn copied(
         calls.reclaims = case.copy.iter().copied().collect();
         calls.refused = case.refused.iter().copied().collect();
         calls.stamped = case.stamped.iter().copied().collect();
+        calls.same = case.same;
+        calls.then = case.then;
     }
     for (at, record) in case.records.iter().enumerate() {
         let id = format!("m{}", at + 1);
@@ -3372,6 +3613,14 @@ fn copied(
     }
     played.scoped(11, pull())?;
     played.scoped(13, pull())?;
+    if case.then == Then::Typed {
+        let Some(Value::String(seen)) = shown(&reader)? else {
+            return Err("no body is shown".to_owned());
+        };
+        super::lacked::put(&reader, "m5", ROW, &format!("{seen}W"))?;
+        played.scoped(23, pull())?;
+        played.scoped(25, pull())?;
+    }
     if let Some((value, copy)) = case.late {
         if let Some(calls) = played.calls.as_mut() {
             calls.late = copy.map(|copy| ("m9", Some(copy)));
@@ -3386,6 +3635,7 @@ fn copied(
         played.scoped(15, scope(&["notes:get"], &[]))?;
     }
     played.tails()?;
+    reader.fields().forget();
     played.other(&format!("{}Z", case.settled))?;
     played.tails()?;
     let image = reader
@@ -3417,6 +3667,113 @@ fn copied(
     ))
 }
 
+/// docs/spec/sync/reclaim.yaml, Rotate, Cost
+fn answered(dir: &Path, n: usize) -> Result<(Compared, (u64, u64, u64)), String> {
+    let setup = Setup {
+        pages: 1,
+        ..Setup::default()
+    };
+    let (mut played, reader) = Played::open(dir, &format!("answered-{n}"), setup, &["notes:get"])?;
+    played.calls = Some(Calls {
+        same: true,
+        ..Calls::default()
+    });
+    written(&mut played, &reader, "m0", "xa")?;
+    played.tails()?;
+    played.scoped(5, leave("notes:get"))?;
+    if let Some(calls) = played.calls.as_mut() {
+        calls.reclaims = (1..=n)
+            .map(|at| {
+                let copy: &'static str =
+                    Box::leak(format!("xa{}", "T".repeat(at)).into_boxed_str());
+                (i64::try_from(at).unwrap_or(i64::MAX), Some(copy))
+            })
+            .collect();
+    }
+    let mut value = String::from("xa");
+    for at in 1..=2 * n {
+        value.push(if at <= n { 'b' } else { 'c' });
+        super::lacked::put(&reader, &format!("m{at}"), ROW, &value)?;
+    }
+    let operations = || reader.maintenance().counters().operations;
+    let before = (
+        reader.fields().replayed(),
+        reader.fields().retried(),
+        operations(),
+    );
+    played.scoped(7, pull())?;
+    played.scoped(11, pull())?;
+    played.scoped(13, pull())?;
+    played.scoped(15, scope(&["notes:get"], &[]))?;
+    played.tails()?;
+    reader.fields().forget();
+    let image = reader
+        .doc()
+        .image("notes", ROW)
+        .map_err(|error| error.to_string())?;
+    let shown = match image {
+        Some(Value::Object(row)) => row.get("body").cloned(),
+        _ => None,
+    };
+    let unstated = played.calls.as_ref().map_or(0, |calls| calls.unstated);
+    Ok((
+        (shown, played.rendered(), unstated, played.ended),
+        (
+            reader.fields().replayed() - before.0,
+            reader.fields().retried() - before.1,
+            operations() - before.2,
+        ),
+    ))
+}
+
+#[expect(clippy::use_debug, reason = "a red gate prints what it compared")]
+fn answered_gate(dir: &Path) -> Result<bool, String> {
+    let (
+        ((small, small_log, _, small_ended), (replayed, retried, at)),
+        ((large, large_log, _, large_ended), (replayed_m, retried_m, at_m)),
+    ) = (answered(dir, 4)?, answered(dir, 40)?);
+    println!(
+        "H1 answered: {replayed} and {replayed_m} rows replayed, {retried} and {retried_m} parked rows retried, {at} and {at_m} store operations ({} and {} per moved answer) at 4 and 40 records, shown {small:?} and {large:?}, ended {small_ended:?} and {large_ended:?}",
+        at / 4,
+        at_m / 40
+    );
+    let same = small.is_some()
+        && small.as_ref() == small_log.as_ref().ok()
+        && large.is_some()
+        && large.as_ref() == large_log.as_ref().ok();
+    let linear = |at: u64, at_m: u64| at_m <= 10 * at.max(1);
+    let pass = same
+        && small_ended.is_none()
+        && large_ended.is_none()
+        && linear(replayed, replayed_m)
+        && linear(retried, retried_m)
+        && linear(at, at_m);
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "answered: a copy's rows below the rows moved past them, asleep",
+            "store operations",
+            (4, 40),
+            (at, at_m),
+            "<= 10x, rows replayed and parked rows retried <= 10x, the log rendered, no driver ended",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
+fn shown(reader: &EmbeddedStore) -> Result<Option<Value>, String> {
+    let image = reader
+        .doc()
+        .image("notes", ROW)
+        .map_err(|error| error.to_string())?;
+    Ok(match image {
+        Some(Value::Object(row)) => row.get("body").cloned(),
+        _ => None,
+    })
+}
+
 /// docs/spec/sync/reclaim.yaml, Ahead
 fn ahead(dir: &Path, busy: bool) -> Result<Compared, String> {
     let setup = Setup {
@@ -3436,16 +3793,6 @@ fn ahead(dir: &Path, busy: bool) -> Result<Compared, String> {
         .as_ref()
         .and_then(|calls| calls.writer)
         .ok_or("no batch named a writer")?;
-    let shown = |reader: &EmbeddedStore| -> Result<Option<Value>, String> {
-        let image = reader
-            .doc()
-            .image("notes", ROW)
-            .map_err(|error| error.to_string())?;
-        Ok(match image {
-            Some(Value::Object(row)) => row.get("body").cloned(),
-            _ => None,
-        })
-    };
     if busy {
         if let Some(calls) = played.calls.as_mut() {
             calls.reclaims.insert(1, None);
@@ -3457,7 +3804,8 @@ fn ahead(dir: &Path, busy: bool) -> Result<Compared, String> {
         .calls
         .as_ref()
         .map_or_else(Vec::new, |calls| calls.spent.clone());
-    played.copied(writer, if busy { 3 } else { 2 }, "xaT", &spent)?;
+    let counter = if busy { 3 } else { 2 };
+    played.copied(writer, counter, ("xaT", 500 + counter * 8), &spent)?;
     played.tails()?;
     let Some(Value::String(seen)) = shown(&reader)? else {
         return Err("no body is shown".to_owned());
@@ -4110,6 +4458,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     held &= subscribed_gate(dir)?;
     held &= walked_gate(dir)?;
     held &= copied_gate(dir)?;
+    held &= answered_gate(dir)?;
     held &= rotations_gate(dir)?;
     held &= paged_gate(dir)?;
     held &= opens_gate(dir)?;

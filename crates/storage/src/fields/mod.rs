@@ -15,7 +15,7 @@ pub use kinds::Kinds;
 pub use meta::Unshown;
 pub use meta::{Cursor, Fed, Follow, Followed, Tail, TailRow};
 pub(crate) use meta::{
-    Deferred, Grant, Kept, Logged, Meta, Owed, Refused, Replica, Typed, Unlanded,
+    Deferred, Grant, Kept, Logged, Meta, Owed, Refused, Replica, Retired, Typed, Unlanded,
 };
 pub(crate) use names::Names;
 pub(crate) use renames::Renames;

@@ -45,6 +45,14 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
+    /// How many times a fold's rebuild tried a row again after it waited.
+    #[must_use]
+    pub fn retried(&self) -> u64 {
+        self.store
+            .read(|txn| Ok::<_, StorageError>(txn.fields_retried_count()))
+            .unwrap_or(0)
+    }
+
     /// How many merged writes a feed later refused.
     #[must_use]
     pub fn flipped(&self) -> u64 {
