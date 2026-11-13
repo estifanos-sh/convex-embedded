@@ -104,7 +104,12 @@ const writeValidator = v.object({
   upTo: v.optional(v.int64()),
   rendered: v.optional(v.array(cutValidator)),
   digest: v.optional(v.string()),
-  held: v.optional(v.object({ value: v.optional(v.any()) })),
+  held: v.optional(
+    v.union(
+      v.object({ value: v.optional(v.any()) }),
+      v.object({ digest: v.string(), unmoved: v.boolean() }),
+    ),
+  ),
 });
 
 const askValidator = v.object({
@@ -336,25 +341,15 @@ export const push = mutation({
       cuts: Cut[],
       log: Id<"fieldLog">,
       passed: boolean,
-      held: { value?: Value } | undefined,
+      held: { value?: Value } | { digest: string; unmoved: boolean } | undefined,
     ): Promise<void> => {
       if (held === undefined) {
         rendered.push({ field, cuts, log, passed });
         return;
       }
-      const hosted = new Map(
-        (await new Lineage(ctx.db).pairs(Lineage.values(cuts))).map(({ id, lineage }) => [
-          lineage,
-          id,
-        ]),
-      );
-      const digest = hashValue(
-        Domain.PLAIN,
-        Lineage.hosting(Cuts.apply(held.value, cuts), hosted) ?? null,
-      );
+      const { digest, unmoved } = "digest" in held ? held : await hosting(ctx.db, held.value, cuts);
       await ctx.db.patch("fieldLog", log, { digest });
-      if (passed && digest === hashValue(Domain.PLAIN, held.value ?? null))
-        await writing.unmoved(log);
+      if (passed && unmoved) await writing.unmoved(log);
       rendered.push({ field, cuts, log, passed, digest });
     };
     const unlogged: string[] = [];
@@ -980,6 +975,19 @@ export const lineages = query({
 });
 
 /** {@link Unhosted}: each of `rows`' lineage, where the row's value is `held` rendered when its digest is `digest`. */
+/** {@link Calls} */
+const hosting = async (
+  db: QueryCtx["db"],
+  value: Value | undefined,
+  cuts: readonly Cut[],
+): Promise<{ digest: string; unmoved: boolean }> => {
+  const hosted = new Map(
+    (await new Lineage(db).pairs(Lineage.values(cuts))).map(({ id, lineage }) => [lineage, id]),
+  );
+  const digest = hashValue(Domain.PLAIN, Lineage.hosting(Cuts.apply(value, cuts), hosted) ?? null);
+  return { digest, unmoved: digest === hashValue(Domain.PLAIN, value ?? null) };
+};
+
 const unhosting = async (
   db: QueryCtx["db"],
   held: Field | null,

@@ -334,7 +334,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             compile?: { digest?: string; head?: any; written?: any };
             digest?: string;
             field: string;
-            held?: { value?: any };
+            held?: { value?: any } | { digest: string; unmoved: boolean };
             kind: any;
             owner: { name: string; rowId: string; table: string };
             refused?: true;

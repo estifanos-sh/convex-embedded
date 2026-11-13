@@ -19,6 +19,7 @@ import type {
 
 import { Meter, type Opened } from "../component/meter";
 import { Cuts, type Cut } from "../component/sequenced/cut";
+import type { Named } from "../component/sequenced/lineage";
 import { Handed } from "../component/sequenced/handed";
 import { Tail, type Tailed } from "../component/sequenced/tail";
 import { currentRuntime } from "../contract/wire";
@@ -65,7 +66,8 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
-import type { Admitted } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Admitted, Calls } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Shared } from "../../../../docs/spec/fields/lineage.yaml";
 
 /**
  * A replicated mutation as its builder's implementation receives it: the typed overload has
@@ -336,17 +338,19 @@ export class Mutation {
         ),
         seq: replay.seq,
         fields: await Promise.all(
-          verdicts.map(async (verdict) =>
-            Mutation.#field(
+          verdicts.map(async (verdict) => {
+            const cuts =
+              rendering && verdict.verdict === "merge" && verdict.at !== undefined
+                ? await run.source?.rendered(verdict.table, verdict.rowId, verdict.field)
+                : undefined;
+            return Mutation.#field(
               verdict,
               started.has(verdict.ref),
               verdict.verdict === "head" ? await author.head(verdict) : undefined,
-              rendering && verdict.verdict === "merge" && verdict.at !== undefined
-                ? await run.source?.rendered(verdict.table, verdict.rowId, verdict.field)
-                : undefined,
-              rendering ? await Mutation.#held(capture, verdict) : undefined,
-            ),
-          ),
+              cuts,
+              rendering ? await this.#held(capture, verdict, cuts) : undefined,
+            );
+          }),
         ),
         rendering,
         fence: rendering ? [] : named.filter(({ table, rowId }) => capture.handed(table, rowId)),
@@ -386,7 +390,7 @@ export class Mutation {
       }),
       woken: fresh.map(({ ref }) => ref),
       born: verdicts.flatMap(({ ref, kind }) => (births.has(ref) ? [{ field: ref, kind }] : [])),
-      named: capture.lineages.known(),
+      named: Mutation.#learned(capture.lineages.known(), replay.named),
       numbers: capture.lineages.numbers,
       unmetered: run.unmetered,
       contexts: 1 + opened.count,
@@ -445,19 +449,34 @@ export class Mutation {
     return out;
   }
 
-  /** {@link Rendered} */
-  static async #held(
-    this: void,
+  /** {@link Shared} */
+  static #learned(this: void, known: readonly Named[], handed: readonly Named[]): Named[] {
+    const given = new Set(
+      handed.map(({ table, id, lineage }) => `${table}\u0000${id}\u0000${lineage}`),
+    );
+    return known.filter(
+      ({ table, id, lineage }) => !given.has(`${table}\u0000${id}\u0000${lineage}`),
+    );
+  }
+
+  /** {@link Rendered}, {@link Calls} */
+  async #held(
     capture: Capture,
     verdict: Verdict,
-  ): Promise<{ value?: Value } | undefined> {
+    cuts: readonly Cut[] | undefined,
+  ): Promise<{ value?: Value } | { digest: string; unmoved: boolean } | undefined> {
     if (verdict.verdict === "refused" || verdict.inserted) return undefined;
     const row = await capture.base(verdict.table, verdict.rowId);
     if (row === null) return undefined;
     const value = fieldValue(row, verdict.field) as Value | undefined;
     const [moved = []] = await capture.lineages.ids(verdict.table, verdict.field, [value]);
     if (moved.length > 0) return undefined;
-    return value === undefined ? {} : { value };
+    if (cuts === undefined) return value === undefined ? {} : { value };
+    const digest = hashValue(
+      Domain.PLAIN,
+      (await this.#rendered(capture, row, verdict.table, verdict.field, cuts)) ?? null,
+    );
+    return { digest, unmoved: digest === hashValue(Domain.PLAIN, value ?? null) };
   }
 
   static #field(
@@ -466,7 +485,7 @@ export class Mutation {
     started: boolean,
     head: { value: Value; digest: string } | undefined,
     rendered: Cut[] | undefined,
-    held: { value?: Value } | undefined,
+    held: { value?: Value } | { digest: string; unmoved: boolean } | undefined,
   ) {
     const { ref, kind, table, rowId, field } = verdict;
     const base = {

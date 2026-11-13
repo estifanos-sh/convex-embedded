@@ -61,9 +61,10 @@ Calls:
     its rows with no call more. A pushed record makes three nested calls: `_settle:row`
     reads on the snapshot each row it names, once, an application query, for a component reads no
     application table; `fields/view` answers, in one call at the first read or verdict that needs a
-    field it names, every field it names, each with its row's value and the positions of the ids
-    the run knows no lineage of, which the view names from the field and its insertions and hands
-    back as pairs, adopting a row that differs on the transaction's snapshot; and `fields/push` logs
+    field it names, every field it names, each with its row's digest and, only where the run knows no lineage of an id the
+    row holds or the view answered that the digest differs, its value and the positions of those
+    ids, which the view names from the field and its insertions and hands back as pairs (a row the
+    field last rendered needs neither), adopting a row that differs on the transaction's snapshot; and `fields/push` logs
     its writes after, for the handler is the application's code and runs in the application's
     context between them. A field of a row the run finds none of, the record's own insert among
     them, is viewed holding nothing: an id the record inserts names no hosted row before it runs,
@@ -76,10 +77,12 @@ Calls:
     the push, once a field; an id `fields/pairs` finds no insertion for on an older snapshot is
     looked up by `fields/lineages` there (fields/lineage.yaml, Unhosted), for a stale snapshot may
     be older than the transaction's (runtime/meta.yaml, Stale). A batch reads no admission before its records, each
-    record's push reading its own, as Admitted designs it. Handed what each row holds, the mutation
-    that logs a rendered row hosts the minted ids its cuts place by their insertions, this record's
-    filed first, names the digest the row renders to and raises what it leaves unmoved, so the run
-    stamps a digest again only for a minted id its cuts place that no replay inserted; a row
+    record's push reading its own, as Admitted designs it. A merge's run renders its row from the cuts its view answered before the call and hands the
+    digest that render names and whether it leaves the row unmoved, never the row's value; handed
+    what a Head's row holds, the mutation that logs it hosts the minted ids its cuts place by their
+    insertions, this record's filed first; either names the digest the row renders to and raises
+    what it leaves unmoved, so the run
+    stamps a Head's digest again only for a minted id its cuts place that no replay inserted; a row
     holding an id whose hosting moves is handed nothing, and its run stamps it. A record whose
     handler calls another replicated function seats its values in its rows for the call to read
     (mutations/nested.yaml, Seated), so a nested call makes no call of the component's.

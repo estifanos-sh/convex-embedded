@@ -63,8 +63,9 @@ Shared:
   rule: >-
     A push looks each id up once: before a record runs, the call finds at once each minted id its
     arguments name that no lookup of the call found yet, and hands the run every pair the call
-    knows; each run answers the pairs it learned (the rows it inserted, read or looked up either
-    way), which the call hands each later record. So the call reads an id's `mints` page or
+    knows; each run answers the pairs it learned (the rows it inserted, read or looked up either way)
+    beyond those it was handed, which the call hands each later record, so a run's answer carries
+    what it learned, not the call's every pair. So the call reads an id's `mints` page or
     `insertions` row once, not once a record, and a record rewriting a list the call's earlier
     records wrote looks up only the members they did not name. A pair Behind fabricated
     (storage/ids.md, Behind) goes to the run too, so a handler writing the id it was handed stores

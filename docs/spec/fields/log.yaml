@@ -594,11 +594,10 @@ Adopted:
     compiles from what the field renders and every device converges on the value the handler wrote,
     the plain write's included. A push's record adopts in its view, which its own run makes of every
     field it names before any nested call, seating what each moves for the call to read
-    (mutations/nested.yaml, Seated): its stale view is handed the digest and value of what the row holds as the run read it
-    on its transaction's snapshot, and that snapshot, and adopts there only where its own snapshot
-    is the one named, for the deployment dot an adopt takes is its transaction's (Snapshot); a stale
-    view on an older snapshot, or one handed only the digest because the value holds an id whose
-    lineage the run has not read, answers only that it differs. The record then reads its row in
+    (mutations/nested.yaml, Seated): its stale view is handed the digest of what the row holds as the run read it
+    on its transaction's snapshot, and that snapshot, and the value too once a view answered that the
+    digest differs or the value holds an id whose lineage the run has not read, and adopts there only where its own snapshot
+    is the one named, for the deployment dot an adopt takes is its transaction's (Snapshot); a stale view on an older snapshot, or one handed only the digest, answers only that it differs. The record then reads its row in
     its transaction and asks again there, handed the digest and value of what that row holds, so a
     stale view whose snapshot was older than the row's read finds no difference there and adopts
     nothing. Handed the value in its transaction, a view that differs

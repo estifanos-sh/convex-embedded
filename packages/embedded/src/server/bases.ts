@@ -385,8 +385,12 @@ export class Bases {
           : { value: placed.value, ...(placed.ids.length === 0 ? {} : { ids: placed.ids }) };
       return { named, value, carried };
     });
+    const valued = new Set(
+      held.filter(({ value, carried }) => value === undefined || carried.ids !== undefined),
+    );
     const ask = (entered: boolean, of: typeof held) =>
-      of.map(({ named, value, carried }) => {
+      of.map((entry) => {
+        const { named, value, carried } = entry;
         const { table, field, ref, after, row } = named;
         const tail = this.#tails.get(ref)?.wire;
         const at = this.ctx.meta.getSnapshotTs();
@@ -396,7 +400,7 @@ export class Bases {
           after,
           holds: {
             digest: hashValue(Domain.PLAIN, value ?? null),
-            ...(carried === undefined ? {} : { carried }),
+            ...(entered || valued.has(entry) ? { carried } : {}),
             ...(entered ? {} : { at }),
           },
           ...(entered ? {} : { at }),
@@ -410,15 +414,21 @@ export class Bases {
     while (pending.length > 0) {
       const views = await this.#read(entered, ask(entered, pending));
       const again: typeof held = [];
+      let enter = false;
       for (const [at, entry] of pending.entries()) {
         const view = views[at] ?? Bases.#missing();
         this.named(view.named ?? []);
         if (view.differs === true) this.#take(entry.named.ref, this.#kept(view).tail);
-        if (!entered && (view.differs === true || view.unstated || view.lagged)) again.push(entry);
-        else answered.set(entry, entered ? view : this.#kept(view));
+        if (!entered && view.differs === true && !valued.has(entry)) {
+          valued.add(entry);
+          again.push(entry);
+        } else if (!entered && (view.differs === true || view.unstated || view.lagged)) {
+          enter = true;
+          again.push(entry);
+        } else answered.set(entry, entered ? view : this.#kept(view));
       }
       pending = again;
-      entered = true;
+      entered = enter;
     }
     const out: Based[] = [];
     for (const entry of held)

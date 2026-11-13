@@ -65,24 +65,36 @@ interface Measured {
   };
   /** The push's documents read and execution for each record it was sent ({@link Ahead}). */
   readonly perRecord: { pushMs: number; pushRead: number };
+  /** As {@link Measured.perRecord}, per insert: a cut push resends records, never inserts. */
+  readonly perPushed: { pushMs: number; pushRead: number };
   readonly grown: Grown | undefined;
 }
 
-/** The last longest push's argument bytes at its second record and at {@link RECORD}: the run's largest K, where a list's own ids weigh least. */
+/** The last longest push's second record and its {@link RECORD}th: the run's largest K, where a list's own ids weigh least. */
 interface Grown {
   readonly shown: number;
   readonly record: number;
-  readonly second: { readonly bytes: number; readonly tails: number };
-  readonly at: { readonly bytes: number; readonly tails: number };
+  readonly second: Recorded;
+  readonly at: Recorded;
+}
+
+interface Recorded {
+  readonly bytes: number;
+  readonly tails: number;
+  readonly answered: number;
+  readonly reads: number;
+  /** The argument and result bytes of the record's transport call, beside its component calls'. */
+  readonly run: number;
 }
 
 /**
  * The `inserts` product check and scale gate: a device holding a paper's outline inserts `scale`
  * blocks one after another, each after the last, then `10 × scale`: every insert lands, the device
  * reads `idle` with none left unsent, and pushes, records, store jobs and the deployment's documents
- * per insert, the push's documents read per record, and the documents per pull
+ * per insert, the push's documents read per insert, the documents per pull, and a push's second
+ * record's component call bytes and documents read ({@link Grown}), at about N and 10N ids,
  * at 10N stay within {@link LINEAR} of N's (the
- * push's execution per record reported beside them), beside plain Convex inserting as many blocks
+ * push's execution per record and per insert reported beside them), beside plain Convex inserting as many blocks
  * (`linear/convex/plain.ts`), and no field a push started pays a settle ({@link Born}): at N and
  * 10N the settle's jobs per insert stay below {@link BORN}, and 10N adopts no more than N, the
  * adoptions of the body the deployment created. Then a device
@@ -228,6 +240,7 @@ export class InsertsCheck {
           plainRead: (plain.calls["/plain:insert"]?.read ?? 0) / inserts,
         },
         perRecord: { pushMs: pushed.ms / records, pushRead: pushed.read / records },
+        perPushed: { pushMs: pushed.ms / inserts, pushRead: pushed.read / inserts },
         grown,
       });
       if (grown === undefined) failures.push(`${stage}: no push's log shows its second record`);
@@ -305,13 +318,19 @@ export class InsertsCheck {
       storeJobsPerInsert: large.perInsert.storeJobs / small.perInsert.storeJobs,
       readPerInsert: large.perInsert.read / small.perInsert.read,
       writtenPerInsert: large.perInsert.written / small.perInsert.written,
-      pushReadPerRecord: large.perRecord.pushRead / small.perRecord.pushRead,
+      pushReadPerInsert: large.perPushed.pushRead / small.perPushed.pushRead,
+      recordBytes: (large.grown?.second.bytes ?? 0) / (small.grown?.second.bytes ?? 1),
+      recordReads: (large.grown?.second.reads ?? 0) / (small.grown?.second.reads ?? 1),
     };
     const adopted = ({ calls }: Measured) =>
       Object.values(calls).reduce((total, call) => total + call.adopts, 0);
     if (adopted(large) > adopted(small))
       failures.push(`10N adopted ${adopted(large)} times to N's ${adopted(small)}`);
-    const timed = { pushMsPerRecord: large.perRecord.pushMs / small.perRecord.pushMs };
+    const timed = {
+      pushMsPerRecord: large.perRecord.pushMs / small.perRecord.pushMs,
+      pushMsPerInsert: large.perPushed.pushMs / small.perPushed.pushMs,
+      recordRunBytes: (large.grown?.second.run ?? 0) / (small.grown?.second.run ?? 1),
+    };
     for (const [name, ratio] of Object.entries(ratios))
       if (!(ratio <= LINEAR))
         failures.push(`${name} at 10N is ${ratio.toFixed(2)}x N's, past ${LINEAR}x: not linear`);
@@ -348,23 +367,36 @@ export class InsertsCheck {
 
   /** {@link Grown}, a record ending at its transport's line, of the 256 a Convex run's log keeps. */
   static grown(marks: Marks, since: number, until: number): Grown | undefined {
-    let longest: { bytes: number; tails: number }[] = [];
+    let longest: Recorded[] = [];
     for (const event of marks.lines(since)) {
       if (Number(event.timestamp) >= until || event.identifier !== "embedded:push") continue;
-      const records: { bytes: number; tails: number }[] = [];
-      let open = { bytes: 0, tails: 0 };
+      const records: Recorded[] = [];
+      const empty = { bytes: 0, tails: 0, answered: 0, reads: 0, run: 0 };
+      let open = empty;
+      let read = 0;
       for (const line of Array.isArray(event.logLines) ? event.logLines : []) {
         const messages = record(line)?.messages;
         if (!Array.isArray(messages)) continue;
         const parts = messages.map((part) => String(part).replace(/^'|'$/g, ""));
         const at = parts.findIndex((part) => part === Calls.RUN || part === Calls.MARK);
         if (at < 0) continue;
-        const [mark, , target = "", args = "0", , tails = "0"] = parts.slice(at);
+        const [mark, , target = "", args = "0", result = "0", tails = "0", , , documents = "0"] =
+          parts.slice(at);
         if (mark === Calls.MARK)
-          open = { bytes: open.bytes + Number(args), tails: open.tails + Number(tails) };
+          open = {
+            ...open,
+            bytes: open.bytes + Number(args),
+            tails: open.tails + Number(tails),
+            answered: open.answered + Math.max(0, Number(result)),
+          };
         else if (target.endsWith("/papers:insert")) {
-          records.push(open);
-          open = { bytes: 0, tails: 0 };
+          records.push({
+            ...open,
+            reads: Number(documents) - read,
+            run: Number(args) + Math.max(0, Number(result)),
+          });
+          read = Number(documents);
+          open = empty;
         }
       }
       if (records.length >= longest.length) longest = records;
