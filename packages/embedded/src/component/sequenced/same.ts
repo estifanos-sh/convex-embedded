@@ -1,9 +1,9 @@
 import type { Value } from "convex/values";
 
+import { Diff } from "../../sequence/diff";
 import { Key } from "../../sequence/key";
 import { type Kind, Schema } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
-import { Compile } from "./compile";
 import type { Faithful } from "../../../../../docs/spec/fields/log.yaml";
 
 /** {@link Faithful} */
@@ -27,7 +27,7 @@ export class Same {
       case "text":
         return (a ?? "") === (b ?? "");
       case "rich":
-        return Compile.rich(a, b).length === 0;
+        return Diff.richChanges(a, b).length === 0;
       case "count":
         return Number(a ?? 0) === Number(b ?? 0);
       case "cell":

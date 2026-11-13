@@ -130,9 +130,10 @@ export class Digests {
       const listed = names.map((name) => `    ["${constant(name)}", ${kind}.${constant(name)}],\n`);
       return (
         `export class ${kind} {\n` +
+        "  static readonly #TEXT = new TextEncoder();\n" +
         "  readonly #bytes: Uint8Array;\n\n" +
         "  private constructor(spelling: string) {\n" +
-        "    this.#bytes = new TextEncoder().encode(\n" +
+        `    this.#bytes = ${kind}.#TEXT.encode(\n` +
         '      spelling === "" ? "" : `${spelling}\\0`,\n' +
         "    );\n" +
         "  }\n\n" +

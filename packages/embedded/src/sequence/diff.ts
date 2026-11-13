@@ -699,32 +699,34 @@ export class Diff {
    * A rich text's write against its base on the v2 engine ({@link DiffLaw}): the text's hunk,
    * then per key in key order each maximal run of the written text's scalars whose written mark
    * differs from what renders there after the hunk (the base's marks on the scalars it keeps, none
-   * on those it inserts): a mark of the written value, absent where it retracts. `base.marks` is
-   * the base as it renders, `{ from, to, key, value }` over its scalars.
+   * on those it inserts): a mark of the written value, absent where it retracts. `base` is the
+   * held `{ text, marks }` as it renders, each mark `{ from, to, key, value }` over its scalars.
    */
-  static richChanges(
-    base: {
-      readonly text: string;
-      readonly marks: readonly {
-        readonly from: number;
-        readonly to: number;
-        readonly key: string;
-        readonly value: Value;
-      }[];
-    },
-    written: Value,
-  ): Change[] {
+  static richChanges(base: Value | undefined, value: Value | undefined): Change[] {
+    const written = value ?? { marks: [], text: "" };
     Fits.check({ kind: "rich" }, written);
     if (Values.object(written) === undefined)
       throw new EmbeddedInvalidArgumentError("a rich text's value is { text, marks }");
     const text = Values.text(Values.get(written, "text"));
-    const hunk = Hunk.of(base.text, text);
+    const hunk = Hunk.of(Values.text(Values.get(base ?? {}, "text")), text);
     const changes: Change[] = hunk.changes(text);
     const old = hunk.rank + hunk.removed + hunk.after;
     const fresh = hunk.rank + hunk.inserted + hunk.after;
     const prefix = changes.length > 0 ? hunk.rank : old;
     const suffix = old - prefix - hunk.removed;
-    const held = base.marks.map(({ from, to, key, value }): Rendered => [from, to, key, value]);
+    const held = Values.items(Values.get(base ?? {}, "marks")).flatMap((mark): Rendered[] => {
+      const fields = Values.object(mark);
+      return fields === undefined
+        ? []
+        : [
+            [
+              Number(fields.from),
+              Number(fields.to),
+              typeof fields.key === "string" ? fields.key : "",
+              fields.value ?? null,
+            ],
+          ];
+    });
     for (const [from, to, key, value] of Diff.#marked([old, fresh, prefix, suffix], held, written))
       changes.push({ kind: "mark", from, to, key, value, covers: [] });
     return changes;

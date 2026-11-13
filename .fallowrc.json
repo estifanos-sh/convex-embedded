@@ -40,6 +40,7 @@
     "packages/embedded/bench/idwalk.ts",
     "packages/embedded/bench/merge/worker.ts",
     "packages/embedded/bench/ab.ts",
+    "packages/embedded/bench/ctxcost.ts",
     "packages/embedded/bench/ab/worker.ts",
     "packages/embedded/bench/native/transformer.ts",
     "packages/embedded/bench/vite.config.ts",

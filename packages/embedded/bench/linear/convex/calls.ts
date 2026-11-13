@@ -37,7 +37,7 @@ export class Calls {
   static readonly PULL = "embedded-bench-pull";
   static readonly STEP = "embedded-bench-step";
   static readonly PULLED = "embedded-bench-pulled";
-  /** Only under `EMBEDDED_BENCH_STARTS=1`: a line as each nested call starts and as each document syscall returns, so the runtime's line stamps time a push's segments. */
+  /** Only under `EMBEDDED_BENCH_STARTS=1`: a line as each nested call starts and as each document or identity syscall returns, so the runtime's line stamps time a push's segments. */
   static readonly START = "embedded-bench-start";
   static readonly OP = "embedded-bench-op";
   static readonly #OPS = new Set([
@@ -46,6 +46,7 @@ export class Calls {
     "1.0/shallowMerge",
     "1.0/replace",
     "1.0/remove",
+    "1.0/getUserIdentity",
   ]);
   static #absorbing: Absorbing | undefined;
   static #pulling: { depth: number } | undefined;

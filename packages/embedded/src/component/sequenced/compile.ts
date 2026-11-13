@@ -109,12 +109,6 @@ export class Compile {
     throw error instanceof EmbeddedError ? hostedFailure(error) : error;
   }
 
-  static rich(this: void, head: Value | undefined, written: Value | undefined) {
-    const text = Compile.#string(Values.get(head ?? {}, "text"));
-    const marks = Compile.#marks(Values.get(head ?? {}, "marks"));
-    return Diff.richChanges({ text, marks }, written ?? { marks: [], text: "" });
-  }
-
   #push(path: Path, form: Form): void {
     this.ops.push({ path, form });
   }
@@ -141,7 +135,7 @@ export class Compile {
           Diff.textChanges(Compile.#string(head), Compile.#string(written)),
         );
       case "rich":
-        return await this.#text(path, Compile.rich(head, written));
+        return await this.#text(path, Diff.richChanges(head, written));
       case "count": {
         const diff = Number(written ?? 0) - Number(head ?? 0);
         if (diff !== 0) this.#push(path, { kind: "count", diff });
@@ -261,21 +255,5 @@ export class Compile {
 
   static #string(this: void, value: Value | undefined): string {
     return typeof value === "string" ? value : "";
-  }
-
-  static #marks(this: void, value: Value | undefined) {
-    return (Array.isArray(value) ? value : []).flatMap((mark) => {
-      const fields = Values.object(mark);
-      return fields === undefined
-        ? []
-        : [
-            {
-              from: Number(fields.from),
-              to: Number(fields.to),
-              key: typeof fields.key === "string" ? fields.key : "",
-              value: fields.value ?? null,
-            },
-          ];
-    });
   }
 }
