@@ -54,21 +54,29 @@ export class LandedCheck {
   async run(): Promise<void> {
     const { scale, out, guardMs } = this.setting;
     const verdict = new Verdict(out, scale, "landed");
-    const guard = setTimeout(() => verdict.fail("the check stalled past its guard"), guardMs);
+    let phase = "";
+    const guard = setTimeout(
+      () => verdict.fail(`the check stalled past its guard at ${phase}: ${failures.join("; ")}`),
+      guardMs,
+    );
+    const at = <T>(name: string, ran: () => Promise<T>): Promise<T> => {
+      phase = name;
+      return ran();
+    };
     const started = performance.now();
     const failures: string[] = [];
-    const cancelled = await this.rounds("cancelled", failures);
-    const keyed = await this.rounds("keyed", failures);
-    const flipped = await this.flipped(false, failures);
-    const together = await this.flipped(true, failures);
-    const sole = await this.sole(failures);
-    const forwarded = await this.forwarded(failures);
-    const unwatched = await this.unwatched(failures);
-    const left = await this.left("moved", failures);
-    const gone = await this.left("deleted", failures);
-    const overlaid = await this.overlaid(failures);
-    const owned = await this.owned(failures);
-    const ordered = await this.ordered(failures);
+    const cancelled = await at("cancelled", () => this.rounds("cancelled", failures));
+    const keyed = await at("keyed", () => this.rounds("keyed", failures));
+    const flipped = await at("flipped", () => this.flipped(false, failures));
+    const together = await at("together", () => this.flipped(true, failures));
+    const sole = await at("sole", () => this.sole(failures));
+    const forwarded = await at("forwarded", () => this.forwarded(failures));
+    const unwatched = await at("unwatched", () => this.unwatched(failures));
+    const left = await at("left", () => this.left("moved", failures));
+    const gone = await at("gone", () => this.left("deleted", failures));
+    const overlaid = await at("overlaid", () => this.overlaid(failures));
+    const owned = await at("owned", () => this.owned(failures));
+    const ordered = await at("ordered", () => this.ordered(failures));
     const ended = performance.now();
     clearTimeout(guard);
     console.log(
@@ -344,8 +352,17 @@ export class LandedCheck {
     let carried = 0;
     for (let round = 0; round < ROUNDS; round += 1) {
       const value = `round ${round}`;
-      await device.mutation(put, { id, field: "text", value });
-      await this.#bounded(device.mutation(derive, { id, hidden }));
+      for (const [name, ran] of [
+        ["put", () => device.mutation(put, { id, field: "text", value })],
+        ["derive", () => device.mutation(derive, { id, hidden })],
+      ] as const) {
+        if ((await this.#bounded(ran().then(() => true))) === true) continue;
+        failures.push(
+          `unwatched round ${round}: the ${name} never answered: ${JSON.stringify(device.state())}; ${await device.stall()}`,
+        );
+        await device.destroy();
+        return carried;
+      }
       const row = (await hosted.query(get, { run })) as Kept;
       if (row?.derived === value) carried += 1;
       else failures.push(`unwatched round ${round}: ran over ${row?.derived} after ${value}`);

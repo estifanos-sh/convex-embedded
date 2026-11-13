@@ -94,11 +94,6 @@ impl Replication {
         })
     }
 
-    /// docs/spec/mutations/online.yaml, Barrier
-    pub(crate) fn owed(&self) -> bool {
-        self.pending.as_ref().is_none_or(|pending| pending.owed)
-    }
-
     /// docs/spec/fields/log.yaml, Wedged
     pub(crate) fn wedged(&self) -> Option<&remote::Wedged> {
         self.pending.as_ref()?.wedged.as_deref()

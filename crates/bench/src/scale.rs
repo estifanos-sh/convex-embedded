@@ -44,8 +44,9 @@
 //! - `typing <pack> [dir]`: what a keystroke into a row of a long list costs while every page of
 //!   the list is watched (`typing.rs`, the `device` feature).
 //! - `entered <pack> [dir]`: what a session files into the partition it is bound to before its
-//!   identity answers, from the core's own start, a refused token and a kept one (`entered.rs`,
-//!   the `device` feature).
+//!   identity answers, from the core's own start, a refused token and a kept one, and the
+//!   deployment's own mutations it sends under a mismatch and after a failed token fetch, in call order
+//!   (`entered.rs`, the `device` feature).
 //! - `failover [dir]`: what a leader change costs the new leader's core with `n` workers and `k`
 //!   mutations in flight, and the walk of its races (`failover.rs`, the `device` feature).
 //! - `carry <pack> [dir]`: a page's writes across its leader's death at every step of a carry,

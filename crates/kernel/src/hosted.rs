@@ -532,13 +532,14 @@ impl Core {
     }
 
     /// Hands each deferred mutation to the deployment's once every push up to its barrier has
-    /// settled, every record those pushes carried is placed and the driver holds its writers owed
-    /// no row, in order, so its run reads each earlier write of the device
+    /// settled, every record those pushes carried is placed and the store holds no row the
+    /// deployment may not show yet, in order, so its run reads each earlier write of the device
     /// (docs/spec/mutations/online.yaml, Barrier). Out of reach before that, a replicated one runs
-    /// on the device again, its store then the device's whole truth, and a plain one waits; a
-    /// closing store's calls refused it; one ready but for a wedged field is refused with the
-    /// wedge (docs/spec/fields/log.yaml, Wedged). A sent one waits for the deployment's answer as
-    /// any of its mutations does, and nothing waits behind it but the pushes past its barrier.
+    /// on the device again, its store then the device's whole truth, and a plain one passes its
+    /// barrier as in reach, to wait for a session; a closing store's calls refused it; one ready
+    /// but for a wedged field is refused with the wedge (docs/spec/fields/log.yaml, Wedged). A
+    /// sent one waits for the deployment's answer as any of its mutations does, and nothing waits
+    /// behind it but the pushes past its barrier.
     fn send_deferred(&mut self, open: bool, deployed: Deployed) {
         if !open {
             self.hosted.anchors.clear();
@@ -547,8 +548,8 @@ impl Core {
         if self.hosted.deferred.is_empty() {
             return;
         }
-        if !open || !self.reaches() {
-            let unsendable = !open || matches!(deployed, Deployed::None | Deployed::Refused);
+        let unsendable = !open || matches!(deployed, Deployed::None | Deployed::Refused);
+        if unsendable || !self.reaches() {
             let (forwarded, plain): (Vec<_>, Vec<_>) = std::mem::take(&mut self.hosted.deferred)
                 .into_iter()
                 .partition(|(asked, _)| asked.forward);
@@ -564,7 +565,9 @@ impl Core {
                 self.hosted.deferred = plain;
             }
             self.unbar(&calls);
-            return;
+            if self.hosted.deferred.is_empty() {
+                return;
+            }
         }
         let low = match self.store.remote().envelope().span() {
             Ok((low, _)) => low,
@@ -590,7 +593,14 @@ impl Core {
         if ready == 0 {
             return;
         }
-        if self.replication.owed() {
+        let owed = match self.store.fields().unshown(1) {
+            Ok(rows) => !rows.is_empty(),
+            Err(error) => {
+                self.failure.get_or_insert_with(|| error.into());
+                return;
+            }
+        };
+        if owed {
             let Some(wedged) = self.replication.wedged() else {
                 return;
             };
@@ -606,7 +616,7 @@ impl Core {
                 .collect();
             return self.refuse_unsent(&calls, &answer);
         }
-        let mut sent: Vec<Asked> = self
+        let sent: Vec<Asked> = self
             .hosted
             .deferred
             .drain(..ready)
@@ -615,8 +625,7 @@ impl Core {
         for asked in &sent {
             self.calls.sent(asked.call);
         }
-        sent.append(&mut self.hosted.mutations);
-        self.hosted.mutations = sent;
+        self.hosted.mutations.extend(sent);
     }
 
     /// Places the barriers a reopen carried among the pushes its store's outbox replay queued: each

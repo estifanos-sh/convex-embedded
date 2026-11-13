@@ -24,9 +24,15 @@ Barrier:
     earlier write of the device as Convex runs a client's mutations in order, later pushes sent
     once it is answered, while later mutations still run and resolve on the device. A device's
     call of a mutation the deployment alone runs is the same barrier, for Convex orders every
-    mutation of one client: out of reach it waits rather than run on the device. A wedged field
-    answers `wedged`, and a call ready but for it is refused `EMBEDDED_INVARIANT`, as is one
-    whose watch the deployment fails, with the failure's code (fields/log.yaml, Wedged).
+    mutation of one client: out of reach it waits rather than run on the device, at its barrier
+    alone, so one with no push unsettled before it and no row held waits only for a session, as
+    Convex's client holds a mutation until its socket opens. Under a protocol mismatch, whose
+    session runs while the pushes stop (sync/replication.yaml, Mismatch), such a call goes at once,
+    and one behind pushes the device has not sent, or made while a row from before the mismatch is
+    held unshown, which no `owed` watch answers until then, waits for the attach
+    (sync/replication.yaml, Waiting). A wedged field answers `wedged`, and a call ready but for it
+    is refused `EMBEDDED_INVARIANT`, as is one whose watch the deployment fails, with the failure's
+    code (fields/log.yaml, Wedged).
   from:
     [
       Deployment,
@@ -35,8 +41,9 @@ Barrier:
       sync/push.Settles,
       fields/log.Owed,
       principles.Typed,
+      sync/replication.Mismatch,
     ]
-  checked: [unlanded, landed, nested]
+  checked: [unlanded, landed, nested, mismatch]
 
 Offline:
   rule: >-

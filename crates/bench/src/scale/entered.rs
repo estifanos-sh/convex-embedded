@@ -3,7 +3,10 @@
 //! Refreshed, Ends). The core is driven from `start` through its own supervisor, and the
 //! deployment played answers every page read as the user the socket's last `Authenticate` named,
 //! holding the identity read back until then. A store holds one page of user `a`'s rows; each
-//! trial then names `b`, no one, or `a` again, at a start or at a refused token.
+//! trial then names `b`, no one, or `a` again, at a start or at a refused token. Then the
+//! mutations of the deployment's own a session sends (docs/spec/mutations/online.yaml, Barrier):
+//! one called after a release-apart identity answer (E4), and two called while every token
+//! fetch fails, in call order once one answers (E5).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -11,6 +14,7 @@ use std::process::ExitCode;
 
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Stand, TickEvent};
 use storage::EmbeddedStore;
+use value::{Object, Value};
 
 use super::device::{now, request, watch_args, Driven};
 use super::driver::Served;
@@ -85,6 +89,15 @@ fn id(at: u32) -> String {
     super::store::convex_id(usize::try_from(at).unwrap_or(usize::MAX))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    None,
+    /// docs/spec/sync/replication.yaml, Mismatch: the identity read refused as a release apart.
+    Apart,
+    /// Every token the core asks for fails, as a provider's fetch does.
+    Tokens,
+}
+
 struct Deployment {
     socket: u32,
     version: (u64, u64, u64),
@@ -105,6 +118,10 @@ struct Deployment {
     round: u64,
     identity_round: Option<u64>,
     page_round: Option<u64>,
+    fault: Fault,
+    /// A mutation resent under its request id is the one first sent.
+    requests: Vec<u64>,
+    mutations: Vec<String>,
 }
 
 impl Deployment {
@@ -129,6 +146,9 @@ impl Deployment {
             round: 0,
             identity_round: None,
             page_round: None,
+            fault: Fault::None,
+            requests: Vec::new(),
+            mutations: Vec::new(),
         }
     }
 
@@ -176,6 +196,12 @@ impl Deployment {
                     self.unidentified = Some(query);
                     return Ok(());
                 }
+                if self.fault == Fault::Apart {
+                    self.updates.push(format!(
+                        r#"{{"type":"QueryFailed","queryId":{query},"errorMessage":"ArgumentValidationError: Object contains extra field `request`","logLines":[],"errorData":null}}"#
+                    ));
+                    return Ok(());
+                }
                 self.user.identity()
             }
             Some("open") => {
@@ -213,6 +239,14 @@ impl Deployment {
                 self.dirty = true;
                 for (query, request) in self.queries.clone() {
                     self.answer(query, &request)?;
+                }
+            }
+            Some("Mutation") => {
+                let request = frame["requestId"].as_u64().unwrap_or_default();
+                if !self.requests.contains(&request) {
+                    self.requests.push(request);
+                    self.mutations
+                        .push(frame["udfPath"].as_str().unwrap_or_default().to_owned());
                 }
             }
             Some("ModifyQuerySet") => {
@@ -267,7 +301,16 @@ impl Deployment {
             let mut replies = Vec::new();
             let heard = driven.heard.get_or_insert_with(Vec::new);
             for effect in heard.iter() {
-                if let CoreEffect::Auth { op, .. } = effect {
+                if let (CoreEffect::Auth { op, .. }, true) = (effect, self.fault == Fault::Tokens) {
+                    replies.push(CoreInput::Token {
+                        op: *op,
+                        token: None,
+                        failure: Some(binding::HostFailure {
+                            kind: binding::HostFailureKind::Provider,
+                            message: "the provider failed".to_owned(),
+                        }),
+                    });
+                } else if let CoreEffect::Auth { op, .. } = effect {
                     let token = if self.tokens.is_empty() {
                         self.token.clone()
                     } else {
@@ -596,6 +639,62 @@ fn filed(pack: &str, dir: &Path, trial: Trial) -> Result<Filed, String> {
     })
 }
 
+/// docs/spec/mutations/online.yaml, Barrier
+fn apart(pack: &str, path: &Path) -> Result<u64, String> {
+    let (mut driven, root) = Driven::prepared(pack, None, path, true, &|_| Ok(()))?;
+    client(&mut driven, &root)?;
+    let mut deployment = Deployment::new(User::Nobody);
+    deployment.token = None;
+    deployment.fault = Fault::Apart;
+    let inputs = start(&mut driven, &root)?;
+    driven.drive(inputs)?;
+    deployment.settle(&mut driven)?;
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Call {
+        call,
+        request: request(
+            CallKind::Mutation,
+            "sequencer:mark",
+            &Value::Object(Object::new()),
+        ),
+    }])?;
+    deployment.settle(&mut driven)?;
+    Ok(deployment.mutations.len() as u64)
+}
+
+const ORDERED: [&str; 2] = ["sequencer:mark", "fieldlog:owner"];
+
+/// docs/spec/mutations/online.yaml, Barrier: the mutations of the deployment's own the session
+/// sends once a token answers, called in [`ORDERED`] while its start's token fetch failed.
+fn ordered(pack: &str, path: &Path) -> Result<Vec<String>, String> {
+    let (mut driven, root) = Driven::prepared(pack, None, path, true, &|_| Ok(()))?;
+    let provider = client(&mut driven, &root)?;
+    let mut deployment = Deployment::new(User::A);
+    deployment.fault = Fault::Tokens;
+    let mut inputs = vec![source(&mut driven, provider)];
+    inputs.extend(start(&mut driven, &root)?);
+    driven.drive(inputs)?;
+    deployment.settle(&mut driven)?;
+    for name in ORDERED {
+        let call = driven.next_call();
+        driven.drive(vec![CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, name, &Value::Object(Object::new())),
+        }])?;
+        deployment.settle(&mut driven)?;
+    }
+    deployment.fault = Fault::None;
+    for _ in 0..64 {
+        if deployment.mutations.len() >= ORDERED.len() {
+            break;
+        }
+        driven.step += 60_000;
+        driven.drive(Vec::new())?;
+        deployment.settle(&mut driven)?;
+    }
+    Ok(deployment.mutations)
+}
+
 fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     let mut pass = true;
     for (at, (trial, moved)) in [
@@ -657,6 +756,30 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
                 "= 1 of 1, {} page reads asked and {} answered before the identity (> 0), {} results filed, {} sessions started (= 1)",
                 kept.asked, kept.delivered, kept.results, kept.sessions
             ),
+            held
+        )
+    );
+    pass &= held;
+    let sent = apart(pack, &dir.join("apart"))?;
+    pass &= super::one(
+        "E4",
+        "a release apart: a mutation of the deployment's own, nothing pushed before it",
+        "mutations sent on the session",
+        1,
+        sent,
+        sent,
+    );
+    let sent = ordered(pack, &dir.join("ordered"))?;
+    let held = sent == ORDERED;
+    println!(
+        "{}",
+        super::gate(
+            "E5",
+            "a failed token: two mutations of the deployment's own, sent once one answers",
+            "mutations sent in call order",
+            (1, 1),
+            (u64::from(held), u64::from(held)),
+            &format!("= 1, sent {sent:?} for {ORDERED:?}"),
             held
         )
     );

@@ -236,10 +236,14 @@ export class ForeignCheck {
         .hold(rows, { run: unstamped }, (answer) => texts(answer).includes("on unstamped a"))
         .then(() => true),
     );
-    await bounded(
+    const settledUnstamped = await bounded(
       "the device to settle on A unstamped",
       held.idle().then(() => true),
     );
+    if (settledUnstamped !== true)
+      failures.push(
+        `unstamped: unsettled on A: ${JSON.stringify(held.state())}; ${held.fault ?? "no fault"}; ${await held.stall()}`,
+      );
     const unstampedTampered = await held.tamper(null);
     if (unstampedTampered === 0)
       failures.push("unstamped: no identity answer on A was tampered to name no epoch");
