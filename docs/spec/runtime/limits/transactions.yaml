@@ -38,18 +38,18 @@ System:
     spent mostly in the nested contexts a call tree opens, and Convex counts none of them, so the
     push counts them, never times them: a call opens at most `pushContexts` (64) (Room): each
     record's lookup of minted ids and its transport, every component call and application query
-    its run makes, each nested call of its handlers, each refusal's settle, its find and its
-    collection, and each fold of the fields the call started one. A record's handlers, their
-    nested calls of every depth together, open at most `pushContexts` less the `replayContexts`
-    (8) a record may open whenever it has fields or rows (its transport, its view and a second
-    of the fields it found moved, its push, its read of the rows its fields name and its lookup
-    of their lineages, the call's lookup of the minted ids it names and the fold its room keeps
-    back) and the `settleContexts` (3) its refusal may (Room): `pushContexts - replayContexts -
-    settleContexts` (53); the next is refused `EMBEDDED_INADMISSIBLE`
-    `limitExceeded`, the run failing whole whatever a handler caught, on the device first, whose
-    run counts the same calls (Predicted). A first record past the budget otherwise is isolated
-    and refused `EMBEDDED_REJECTED`, its device keeping a `rejected` revision (sync/push.yaml,
-    Untyped).
+    its run makes, each nested call of its handlers, each refusal's find and its settle, which
+    collects the rows the find found gone, and each fold of the fields the call started one. A
+    record's handlers, their nested calls of every depth together, open at most `pushContexts`
+    less the `replayContexts` (8) a record may open whenever it has fields or rows (its
+    transport, its view and a second of the fields it found moved, its push, its read of the rows
+    its fields name and its lookup of their lineages, the call's lookup of the minted ids it names
+    and the fold its room keeps back) and the `settleContexts` (2) its refusal may (Room):
+    `pushContexts - replayContexts - settleContexts` (54); the next is refused
+    `EMBEDDED_INADMISSIBLE` `limitExceeded`, the run failing whole whatever a handler caught, on
+    the device first, whose run counts the same calls (Predicted). A first record past the budget
+    otherwise is isolated and refused `EMBEDDED_REJECTED`, its device keeping a `rejected`
+    revision (sync/push.yaml, Untyped).
   from:
     [
       Convex,
@@ -82,17 +82,18 @@ System:
 Room:
   rule: >-
     Every record of a push call runs on the room the call has left: `pushContexts` less what the
-    call opened, less the `settleContexts` (3) its refusal would settle (the refusal, one find of
-    the rows it names and one collection of those that stand no more), less one call folding the
-    fields the call's records start for each `arrayItems` of them its records so far and it name
-    (fields/log.yaml, Born). Its replay, nested calls of every depth together, refuses the context
-    past that room, the run failing whole whatever a handler caught. A later record with no room,
-    or whose replay would pass it, ends the call at its boundary and runs first in the next; a
-    first record whose replay would pass it is a lone record over the bound, refused
+    call opened, less the `settleContexts` (2) its refusal would settle (one find of the rows it
+    names and the refusal, which collects those that stand no more (fields/log.yaml, Collected)),
+    less one call folding the fields the call's records start for each `arrayItems` of them its
+    records so far and it name (fields/log.yaml, Born). Its replay, nested calls of every depth
+    together, refuses the context past that room, the run failing whole whatever a handler
+    caught. A later record with no room, or whose replay would pass it, ends the call at its
+    boundary and runs first in the next; a first record whose replay would pass it is a lone
+    record over the bound, refused
     `EMBEDDED_INADMISSIBLE` `limitExceeded` and kept on its device as a `rejected` revision
     (mutations/revisions.yaml, Archive), the device refusing it first where its run predicts it
     (System). The call counts every context it opens itself, each record's lookup of the minted
-    ids it names (fields/lineage.yaml, Shared), each refusal, find, collection and fold, and what
+    ids it names (fields/lineage.yaml, Shared), each find, refusal and fold, and what
     each replay answers it opened; a replay that throws answers nothing, since Convex rolls a
     thrown call back, so it is counted as opening all the call held for it. No record is counted
     by another's cost, and the room the call answers is what a fresh call holds at the costliest

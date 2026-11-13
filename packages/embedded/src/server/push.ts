@@ -8,6 +8,7 @@ import {
 
 import { ReplicaId } from "../component/replicas";
 import { Meter, type Opened } from "../component/meter";
+import type { Dropped } from "../component/sequenced/collect";
 import { Lineage } from "../component/sequenced/lineage";
 import { Handed } from "../component/sequenced/handed";
 import { epochValidator, type Refused } from "../component/sequenced/answers";
@@ -206,7 +207,11 @@ export class Push {
       answers.push(held);
     };
     let costliest = 0;
-    const refuse = async (pushed: Batch["records"][number], error: Refused): Promise<void> => {
+    const refuse = async (
+      pushed: Batch["records"][number],
+      error: Refused,
+      gone: Dropped[] = [],
+    ): Promise<void> => {
       const { admitted, ...refused } = await guarded.runMutation(
         this.installation.component.receipts.refuse,
         {
@@ -220,6 +225,7 @@ export class Push {
           acked,
           error,
           epoch,
+          gone,
         },
       );
       answer({ ...refused, rows: [] });
@@ -373,8 +379,11 @@ export class Push {
         }
         opened.count =
           LIMITS.pushContexts - LIMITS.settleContexts - Math.ceil(born.size / LIMITS.arrayItems);
-        await refuse(pushed, await Push.#refusal(ctx, error, limit));
-        await this.#gone(guarded, fields, written);
+        await refuse(
+          pushed,
+          await Push.#refusal(ctx, error, limit),
+          await this.#gone(guarded, fields, written),
+        );
       }
     }
     if (born.size > 0) {
@@ -435,14 +444,14 @@ export class Push {
     ctx: Ctx,
     fields: readonly { table: string; rowId: string }[],
     written: ReadonlyMap<string, unknown>,
-  ): Promise<void> {
-    const { component, kinds } = this.installation;
+  ): Promise<Dropped[]> {
+    const { kinds } = this.installation;
     const unwritten = [
       ...new Map(fields.map((row) => [`${row.table}\u0000${row.rowId}`, row])),
     ].flatMap(([key, row]) => (written.has(key) ? [] : [row]));
-    if (unwritten.length === 0) return;
+    if (unwritten.length === 0) return [];
     const standing = await Settle.stand(ctx, unwritten);
-    const rows = unwritten
+    return unwritten
       .filter((_, at) => standing[at] !== true)
       .map(({ table, rowId }) => ({
         table,
@@ -451,7 +460,6 @@ export class Push {
           Lineage.ref(table, rowId, named),
         ),
       }));
-    if (rows.length > 0) await ctx.runMutation(component.fields.collect, { rows });
   }
 
   /** {@link Tail} */

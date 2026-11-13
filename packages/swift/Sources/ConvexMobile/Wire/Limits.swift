@@ -63,7 +63,7 @@ extension Wire {
     static let recordCommands: Int = 256
     static let pushContexts: Int = 64
     static let replayContexts: Int = 8
-    static let settleContexts: Int = 3
+    static let settleContexts: Int = 2
     static let sequencerBatch: Int = 32
     static let sequencerRelay: Int = 2000
     static let sequencerRunning: Int = 8

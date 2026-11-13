@@ -62,7 +62,7 @@ export const LIMITS = {
   recordCommands: 256,
   pushContexts: 64,
   replayContexts: 8,
-  settleContexts: 3,
+  settleContexts: 2,
   sequencerBatch: 32,
   sequencerRelay: 2000,
   sequencerRunning: 8,

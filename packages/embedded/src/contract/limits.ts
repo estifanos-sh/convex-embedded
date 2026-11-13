@@ -166,7 +166,7 @@ export const LIMITS_DECLARATION = {
   recordCommands: 256,
   pushContexts: 64,
   replayContexts: 8,
-  settleContexts: 3,
+  settleContexts: 2,
   /**
    * The sequencer's declared bounds, which no transaction metric decides:
    * Convex's one-second execution limit and an action's life are not in `getTransactionMetrics`.

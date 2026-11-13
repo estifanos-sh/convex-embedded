@@ -5,9 +5,13 @@ import { envelopeValidator } from "./sequenced/claim";
 import { Replicas } from "./sequenced/replicas";
 import { Bytes } from "./sequenced/bytes";
 import { Writer } from "../sequence/id";
+import { Pass } from "./pass";
+import { Collect, droppedValidator } from "./sequenced/collect";
 import { mutation, query } from "./server";
 import type { Resend } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Admitted } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Collected } from "../../../../docs/spec/fields/log.yaml";
+import type { Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /** {@link Resend} */
 export const through = query({
@@ -17,7 +21,7 @@ export const through = query({
     (await Replicas.row(ctx.db, new Writer(Bytes.of(writer)).hex))?.readyThrough ?? -1,
 });
 
-/** {@link Admitted} */
+/** {@link Admitted}, {@link Collected}, {@link Room} */
 export const refuse = mutation({
   args: {
     writer: v.bytes(),
@@ -30,9 +34,11 @@ export const refuse = mutation({
     acked: v.number(),
     error: errorValidator,
     epoch: epochValidator,
+    gone: v.array(droppedValidator),
   },
   returns: admittedValidator,
-  handler: async (ctx, args) => {
+  handler: async (ctx, { gone, ...args }) => {
+    for (const work of gone) await new Collect(ctx.db).start(new Pass(ctx), work);
     const replicas = await Replicas.open(ctx, args);
     const answered = replicas.answer();
     if (answered !== undefined) return { ...answered, admitted: false };

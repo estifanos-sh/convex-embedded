@@ -29,7 +29,7 @@ import {
 import { Bytes } from "./sequenced/bytes";
 import { Capabilities } from "./sequenced/capabilities";
 import { envelopeValidator } from "./sequenced/claim";
-import { Collect } from "./sequenced/collect";
+import { Collect, droppedValidator } from "./sequenced/collect";
 import { type Cut, Cuts, cutValidator } from "./sequenced/cut";
 import { Field, STATE_SCALARS } from "./sequenced/field";
 import { Insertions } from "./sequenced/insertions";
@@ -905,7 +905,7 @@ export const flip = mutation({
 /** {@link Collected} */
 export const collect = mutation({
   args: {
-    rows: v.array(v.object({ table: v.string(), rowId: v.string(), fields: v.array(v.string()) })),
+    rows: v.array(droppedValidator),
   },
   returns: v.null(),
   handler: async (ctx, { rows }) => {

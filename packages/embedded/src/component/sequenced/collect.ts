@@ -1,3 +1,5 @@
+import { type Infer, v } from "convex/values";
+
 import { DocumentSize } from "../../lib/size";
 import type { Pass } from "../pass";
 import type { Doc, MutationCtx } from "../server";
@@ -6,11 +8,13 @@ import type { Collected } from "../../../../../docs/spec/fields/log.yaml";
 const STEP_DOCUMENTS = 2048;
 const STEP_BYTES = 2_097_152;
 
-export interface Dropped {
-  readonly table: string;
-  readonly rowId: string;
-  readonly fields: readonly string[];
-}
+export const droppedValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  fields: v.array(v.string()),
+});
+
+export type Dropped = Infer<typeof droppedValidator>;
 
 /** {@link Collected} */
 export class Collect {

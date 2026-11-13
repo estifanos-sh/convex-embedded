@@ -958,6 +958,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             reason?: string;
             refusal?: "limitExceeded";
           };
+          gone: Array<{ fields: Array<string>; rowId: string; table: string }>;
           identity?: string;
           minted: number;
           root: string;
