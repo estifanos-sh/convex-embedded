@@ -21,7 +21,7 @@ import { Checkpoints } from "./checkpoints";
 import { Frames } from "./frames";
 import { Stored } from "./stored";
 import { Transport } from "./transport";
-import type { Collected, Snapshot } from "../../../../docs/spec/fields/log.yaml";
+import type { Collected, Deferred, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.yaml";
 import type { Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Framed, Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
@@ -205,6 +205,7 @@ export class Run {
     if (this.#late !== undefined) throw this.#late;
   }
 
+  /** {@link Deferred} */
   get joined(): boolean {
     return this.#joined;
   }
@@ -230,13 +231,13 @@ export class Run {
 
   /**
    * {@link Seated}: seats, before a nested call of the application's, what the run wrote since its
-   * last, and at its first a record's views; a run that seated anything renders.
+   * last, and at its first a record's views.
    */
   async #seat(): Promise<void> {
     const views =
       (await this.source?.seat(async (table, rowId) => await this.capture.base(table, rowId))) ??
       [];
-    if ((await this.capture.seat(views)) > 0) this.#joined = true;
+    await this.capture.seat(views);
   }
 
   /** Counts on from `counters`, how far a nested call or the run's caller counted. */
@@ -273,6 +274,7 @@ export class Run {
         if (application) this.#stream?.word();
         return this.capture.turn.queue(async () => {
           if (application) await this.#seat();
+          if (application && options?.useStaleSnapshot !== true) this.#joined = true;
           await this.#guard();
           return await queries(reference, args, options);
         });

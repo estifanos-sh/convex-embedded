@@ -32,6 +32,7 @@ import { Turn } from "./turn";
 import { Budget } from "./budget";
 import type {
   Collected,
+  Deferred,
   Faithful,
   Fence,
   Inserted,
@@ -73,6 +74,8 @@ export class Capture implements HostedWriter {
   private readonly nested = new Map<string, QueryRow>();
   /** {@link Fence}: every row the handler was handed by a read. */
   readonly #handed = new Set<string>();
+  /** {@link Deferred} */
+  readonly #transaction = new Set<string>();
   /** Every row `captured` and `nested` hold, in the order the query first read it. */
   readonly #members: string[] = [];
   /** The rows a mutation's handler read, by row ({@link Written}). */
@@ -435,12 +438,19 @@ export class Capture implements HostedWriter {
       const id = this.real.normalizeId(table, rowId);
       this.#rows.set(key, id === null ? null : await this.real.get(table, id));
       this.#snapshot.delete(key);
+      this.#transaction.add(key);
     }
   }
 
   /** {@link Fence} */
   handed(table: string, rowId: string): boolean {
     return this.#handed.has(memberKey(table, rowId));
+  }
+
+  /** {@link Deferred} */
+  transacted(table: string, rowId: string): boolean {
+    const key = memberKey(table, rowId);
+    return this.#transaction.has(key) || this.#before.has(key) || this.ledger.plain(table, rowId);
   }
 
   fenced(): { table: string; rowId: string }[] {
@@ -516,12 +526,11 @@ export class Capture implements HostedWriter {
     const key = memberKey(table, id);
     const cached = this.#rows.get(key);
     if (cached !== undefined) return cached === null ? null : Value.clone(cached);
-    const named = this.source?.names(table, id) === true;
-    if (named && this.source?.stale(table, id) === true) this.#snapshot.add(key);
-    const current =
-      named && this.source !== undefined
+    const { row: current, stale } =
+      this.source?.names(table, id) === true
         ? await this.source.read(table, id)
-        : await this.real.get(table, id);
+        : { row: await this.real.get(table, id), stale: false };
+    (stale ? this.#snapshot : this.#transaction).add(key);
     this.#rows.set(key, current);
     return current === null ? null : Value.clone(current);
   }
@@ -563,6 +572,7 @@ export class Capture implements HostedWriter {
       }
       const key = memberKey(table, rowId);
       if (this.writes !== undefined) {
+        if (queried) this.#transaction.add(key);
         if (queried && (!this.#rows.has(key) || this.#snapshot.has(key))) {
           this.#rows.set(key, Value.clone(value));
           this.#snapshot.delete(key);

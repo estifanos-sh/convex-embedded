@@ -282,7 +282,14 @@ deploy, so its resets keep and restore only what it writes, in any order. Beside
 runs the product checks (`bench/checks.ts`), the workloads the rebuild is held to, each device a
 Node or Bun process of its own, its store on a worker thread over the addon, typing replicated mutations of the bench's application
 (`bench/linear/convex`) into notes holding `--scales` characters: `converge` (three devices at
-random places in one note), `head` (every fourth of one device's keystrokes through a handler the
+random places in one note), `converge-1` (one device typing beside one that only watches, so a
+keystroke's visible time has a reader), `found` and `found-1` (`converge` and `converge-1` with
+each keystroke's handler finding its note by an index, `withIndex("by_run").first()`, and patching
+only its collaborative text: its transaction holds the row by the range, so each record renders in
+its push and no settle writes the row inside the next push's range; each beside plain Convex's
+clients on the plain deployment finding a plain row by its index and patching its string at the
+same rate, `controls:revise`, docs/spec/fields/log.yaml, Deferred and Fence, `bench/found.ts`),
+`head` (every fourth of one device's keystrokes through a handler the
 deployment runs another way, a flag only the deployment holds deciding it), `refuse` (every fifth
 through one that throws there), `split` (keystrokes that read 4,000 rows on the deployment, so a few
 spend a push's read budget), `install` (a device reopening its store every 25 keystrokes), `fields`

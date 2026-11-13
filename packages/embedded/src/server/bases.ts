@@ -221,7 +221,10 @@ export class Bases {
   }
 
   /** {@link Snapshot}, {@link Fence} */
-  async read(table: string, rowId: string): Promise<GenericDocument | null> {
+  async read(
+    table: string,
+    rowId: string,
+  ): Promise<{ row: GenericDocument | null; stale: boolean }> {
     if (this.stale(table, rowId)) {
       const { row, at } = await this.ctx.runQuery(
         Settle.ROW,
@@ -234,11 +237,11 @@ export class Bases {
           documentsRead: 1,
           bytesRead: DocumentSize.value(row),
         });
-        return row;
+        return { row, stale: true };
       }
     }
     const id = this.ctx.db.normalizeId(table, rowId);
-    return id === null ? null : await this.ctx.db.get(table, id);
+    return { row: id === null ? null : await this.ctx.db.get(table, id), stale: false };
   }
 
   /** {@link Snapshot} */

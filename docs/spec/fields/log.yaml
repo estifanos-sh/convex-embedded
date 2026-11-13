@@ -56,27 +56,41 @@ Spliced:
 
 Deferred:
   rule: >-
-    A record defers the rows its collaborative fields name unless it writes at head, makes a nested
-    call, names a revision, or plain-writes, inserts or deletes a row its fields name: it inserts
-    their log rows and leaves their rendering to the settle (fields/sequencer.yaml, Lag), and its
-    other effects, a plain write, insert or delete of another row, a schedule, an upload or a file,
-    commit in its push. Any other record renders into its rows in its own transaction. A push reads
-    a row it defers on the snapshot, and the fence of a row it was handed (Fence), so it holds the
-    row against the settle that renders it only by the range of a query its handler ran, and what a
-    call of deferred records spends is flat in how many it carries.
-  from: [principles.Cost]
+    A record defers the rows its collaborative fields name unless it writes at head, names a
+    revision, or its transaction holds one of them: read it, by a query that handed it, by a `get`
+    the stale snapshot did not answer (Snapshot), or by a nested call in the transaction, whose
+    reads the run never sees and Convex joins to its caller's, a nested query on the stale snapshot
+    reading none; or wrote it, plainly, by insert or delete, or by a seat (mutations/nested.yaml,
+    Seated). It inserts their log rows and leaves their rendering to the settle
+    (fields/sequencer.yaml, Lag), and its other effects, a plain write, insert or delete of another
+    row, a schedule, an upload or a file, commit in its push. Any other record renders into its
+    rows in its own transaction, which already holds them: Convex conflicts a read with every
+    later write of a document it read or whose index key lies in a range it read, and a patch of
+    an unindexed field writes the row's key under every index, so the settle's render would spare
+    the push nothing and conflict with the next push that reads the row the same way. A push reads
+    a row it defers on the snapshot, and the fence of a row a `get` handed it (Fence), so it holds
+    the row against the settle that renders it only by a range that passed over the row and did
+    not hand it, and what a call of deferred records spends is flat in how many it carries.
+  from: [principles.Convex, principles.Cost]
+  source:
+    - name: convex-backend writes_overlap_by_index
+      what: >-
+        a commit conflicts a transaction holding any read interval with an index key, old or new,
+        of a document it wrote (`reads.rs`); every enabled index yields an update of a written
+        document whether or not its key moved (`index_registry.rs`)
+      url: https://github.com/get-convex/convex-backend/blob/main/crates/database/src/reads.rs
 
 Fence:
   rule: >-
     A plain write of a row bumps its fence, a document per row. A deferred push reads the fence of
-    each row its run was handed by a read (a `get`, or a query that returned it) in its transaction,
-    and none for a row it only patches in collaborative fields: a plain write since the row the
-    record read conflicts with the push, a blind patch, whose handler saw no plain value, merges
-    beside one, and the settle, which never writes the fence, conflicts with neither. The row the
-    handler is handed is the one its transaction reads before the handler sees it: a stale answer
-    stands only where its snapshot is its transaction's (runtime/meta.yaml, Stale), and a row read
-    on an older one is read again in the transaction, so a plain write committed past that snapshot
-    is never handed unseen.
+    each row its stale snapshot handed its run, through a `get` or a nested query on that snapshot,
+    any other read of a row its fields name rendering the record (Deferred), and none for a row it
+    only patches in collaborative fields: a plain write since the row the record read conflicts with
+    the push, a blind patch, whose handler saw no plain value, merges beside one, and the settle,
+    which never writes the fence, conflicts with neither. The row the handler is handed is the one
+    its transaction reads before the handler sees it: a stale answer stands only where its snapshot
+    is its transaction's (runtime/meta.yaml, Stale), and a row read on an older one is read again in
+    the transaction, so a plain write committed past that snapshot is never handed unseen.
   from: [Deferred, Snapshot, runtime/meta.Stale]
 
 Shown:

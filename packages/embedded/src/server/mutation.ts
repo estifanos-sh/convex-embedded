@@ -46,7 +46,7 @@ import {
   replayedValidator,
   type Replay,
 } from "./batch";
-import { type Capture, memberKey } from "./capture";
+import type { Capture } from "./capture";
 import type { Installation } from "./installation";
 import { Inserts } from "./inserts";
 import type { MutationCtx } from "./replicated";
@@ -424,13 +424,11 @@ export class Mutation {
 
   /** {@link Deferred} */
   #rendering(capture: Capture, verdicts: readonly Verdict[], run: Run, joined: boolean): boolean {
-    const named = new Set(verdicts.map(({ table, rowId }) => memberKey(table, rowId)));
     return (
       joined ||
       run.revisions.named().length > 0 ||
-      verdicts.some(({ verdict }) => verdict === "head") ||
-      [...capture.ledger.rows()].some(
-        ({ table, id, plain }) => plain && named.has(memberKey(table, id)),
+      verdicts.some(
+        ({ verdict, table, rowId }) => verdict === "head" || capture.transacted(table, rowId),
       )
     );
   }

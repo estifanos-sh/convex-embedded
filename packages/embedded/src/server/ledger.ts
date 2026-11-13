@@ -88,6 +88,10 @@ export class Ledger {
     else if (plain) held.plain = true;
   }
 
+  plain(table: string, id: string): boolean {
+    return this.#rows.get(key(table, id))?.plain === true;
+  }
+
   write(table: string, id: string, field: string, value: unknown, seated = false): void {
     const { fields } = this.#written(table, id);
     const order = fields.get(field)?.order ?? this.#order++;
