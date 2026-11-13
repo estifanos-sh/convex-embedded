@@ -43,7 +43,7 @@ const FIRST: &str = "0000";
 
 /// Why an entry's query is refused: its text, and the Embedded code and refusal the deployment
 /// typed the refusal with, or the `ConvexError` data the application threw, when it did, and the
-/// deployment time it was first answered at, which no later answer of the same reason moves (Owed).
+/// deployment time it was taken up at (docs/spec/queries/watches.yaml, Refused).
 #[derive(Clone)]
 struct Refused {
     message: String,
@@ -1810,8 +1810,8 @@ impl RowsLane {
         self.retiring.as_deref().is_some_and(|held| held != replica)
     }
 
-    /// Whether a watch holds a result, or a page waits on a re-run, that this lane has not taken
-    /// up.
+    /// Whether a watch or a refused open holds a result, or a page waits on a re-run, that this
+    /// lane has not taken up.
     #[must_use]
     pub(crate) fn unobserved(&self, session: &Session) -> bool {
         let results = session.base.latest_results();
@@ -1820,6 +1820,11 @@ impl RowsLane {
                 .since(self.seen)
                 .any(|query| self.watching.contains_key(&query))
             || !self.fenced.is_empty()
+            || self.failing.values().any(|failing| {
+                results
+                    .stamp(&failing.subscriber)
+                    .is_some_and(|stamp| stamp != failing.stamp)
+            })
             || self.untaken.iter().any(|page_id| {
                 self.watches.get(&**page_id).is_some_and(|watch| {
                     results

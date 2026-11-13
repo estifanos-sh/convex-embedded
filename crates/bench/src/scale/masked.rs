@@ -4,9 +4,10 @@
 //! - while the write is pending its own run answers over the refusal;
 //! - once the deployment applied it, until results reach its commit, its own run still answers;
 //! - results at its commit answering nothing new, the refusal from before it answers, as Convex's
-//!   unchanged error does once a mutation is reflected;
-//! - the deployment refusing the page again after the commit, the refusal answers;
-//! - and a turn later the refusal still answers.
+//!   unchanged error does once a mutation is reflected, again and a turn later;
+//! - a heal at the commit that a newer push holds back shows no refusal, then the healed copy
+//!   (docs/spec/sync/pages.yaml, Quiet);
+//! - and a refusal answered after the commit answers at once.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -52,7 +53,20 @@ fn object(fields: Vec<(&str, Value)>) -> Value {
     Value::Object(object)
 }
 
-/// A deployment refusing every open of `watch:window`, applying the device's inserts.
+/// How the deployment answers an open of `watch:window`.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Opens {
+    /// A page it withholds, refused typed.
+    #[default]
+    Withheld,
+    /// A run that throws a typed refusal, which Convex's query fails with.
+    Failed,
+    /// The rows of the run it holds.
+    Healed,
+}
+
+/// A deployment answering every open of `watch:window` as `opens` says, applying the device's
+/// inserts at the commits `commits` names, else at its next deployment time.
 #[derive(Default)]
 struct Deployment {
     socket: u32,
@@ -60,8 +74,11 @@ struct Deployment {
     seen: u64,
     query_set: u64,
     opens: Vec<u64>,
+    answering: Opens,
+    commits: std::collections::VecDeque<u64>,
     mints: BTreeMap<String, String>,
-    pushed: bool,
+    rows: Vec<(String, String, f64)>,
+    pushes: usize,
     applied: Option<Answer>,
 }
 
@@ -84,42 +101,46 @@ impl Deployment {
                         continue;
                     }
                     let request = &change["args"][0]["request"];
-                    let value = match request["kind"].as_str() {
-                        Some("identity") => super::driver::signed_out(),
-                        Some("resolve") => self.resolve(request),
+                    updates.push(match request["kind"].as_str() {
+                        Some("identity") => Self::updated(query, &super::driver::signed_out()),
+                        Some("resolve") => Self::updated(query, &self.resolve(request)),
+                        Some("rows") => {
+                            let page = serde_json::from_str(&self.page())
+                                .map_err(|error| error.to_string())?;
+                            Self::updated(query, &super::driver::fetched(&page, request)?)
+                        }
                         Some("open") => {
                             self.opens.push(query);
-                            REFUSED.to_owned()
+                            self.open(query)
                         }
                         kind => return Err(format!("the device asked a {kind:?} read")),
-                    };
-                    updates.push(Self::updated(query, &value));
+                    });
                 }
                 Ok(Some(self.transition((base, new), &updates)))
             }
             Some("Mutation") => {
                 let request = &frame["args"][0]["request"];
-                let answers: Vec<String> = request["records"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|record| {
-                        let counter = record["counter"].as_i64().unwrap_or(-1);
-                        let id = super::store::convex_id(1);
-                        if let Some(minted) = record["inserts"][0]["localId"].as_str() {
-                            self.mints.insert(minted.to_owned(), id.clone());
-                        }
-                        self.pushed = true;
-                        format!(
-                            r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"op":"put","table":"watch","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":1,"run":"{RUN}","n":1,"body":"1:xx"}},"plainHash":"h"}}],"effects":{{"inserts":[{{"ordinal":0,"table":"watch","id":"{id}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
-                        )
-                    })
-                    .collect();
+                let at = self.commits.pop_front().unwrap_or(self.version + 1);
+                let mut answers = Vec::new();
+                for record in request["records"].as_array().into_iter().flatten() {
+                    let counter = record["counter"].as_i64().unwrap_or(-1);
+                    self.pushes += 1;
+                    let id = super::store::convex_id(self.pushes);
+                    if let Some(minted) = record["inserts"][0]["localId"].as_str() {
+                        self.mints.insert(minted.to_owned(), id.clone());
+                    }
+                    let run = record["args"]["run"].as_str().unwrap_or(RUN).to_owned();
+                    let n = record["args"]["from"].as_f64().unwrap_or(1.0);
+                    answers.push(format!(
+                        r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"op":"put","table":"watch","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":1,"run":"{run}","n":{n},"body":"{n}:xx"}},"plainHash":"h"}}],"effects":{{"inserts":[{{"ordinal":0,"table":"watch","id":"{id}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+                    ));
+                    self.rows.push((id, run, n));
+                }
                 Ok(Some(format!(
                     r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192}},"ts":"{}"}}"#,
                     frame["requestId"].as_u64().unwrap_or(0),
                     answers.join(","),
-                    super::driver::timestamp(self.version + 1),
+                    super::driver::timestamp(at),
                 )))
             }
             _ => Ok(None),
@@ -143,6 +164,45 @@ impl Deployment {
         format!(r#"{{"named":[{named}]}}"#)
     }
 
+    /// The page of the window's rows the deployment holds.
+    fn page(&self) -> String {
+        let (mut members, mut changes, mut spliced) = (Vec::new(), Vec::new(), Vec::new());
+        let held = self
+            .rows
+            .iter()
+            .filter(|(_, run, n)| run == RUN && (0.0..10.0).contains(n));
+        for (index, (id, _, n)) in held.enumerate() {
+            members.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
+            changes.push(format!(
+                r#"{{"table":"watch","rowId":"{id}","fields":{{"_creationTime":1,"run":"{RUN}","n":{n},"body":"{n}:xx"}}}}"#
+            ));
+            spliced.push(format!(
+                r#"{{"path":"/{index}","table":"watch","rowId":"{id}"}}"#
+            ));
+        }
+        format!(
+            r#"{{"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"w{}"}}"#,
+            members.join(","),
+            changes.join(","),
+            vec!["null"; spliced.len()].join(","),
+            spliced.join(","),
+            members.len()
+        )
+    }
+
+    fn open(&self, query: u64) -> String {
+        match self.answering {
+            Opens::Withheld => Self::updated(query, REFUSED),
+            Opens::Failed => format!(
+                r#"{{"type":"QueryFailed","queryId":{query},"errorMessage":"too heavy","logLines":[],"errorData":{{"code":"EMBEDDED_INVALID_ARGUMENT","message":"too heavy"}}}}"#
+            ),
+            Opens::Healed => Self::updated(
+                query,
+                &format!(r#"{{"pages":[{}],"spans":[{{"at":0}}]}}"#, self.page()),
+            ),
+        }
+    }
+
     fn updated(query: u64, value: &str) -> String {
         format!(r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#)
     }
@@ -162,7 +222,7 @@ impl Deployment {
 
     fn answer(&mut self, driven: &mut Driven) -> Result<(), String> {
         loop {
-            let pushed = self.pushed;
+            let pushes = self.pushes;
             let mut replies = Vec::new();
             for effect in std::mem::take(&mut driven.wire) {
                 match effect {
@@ -189,20 +249,23 @@ impl Deployment {
                 return Ok(());
             }
             driven.drive(replies)?;
-            if self.pushed && !pushed {
+            if self.pushes != pushes {
                 self.applied = Some(answered(driven));
             }
         }
     }
 
-    /// A transition re-answering every open with `value`, or answering nothing new when `None`.
-    fn turn(&mut self, driven: &mut Driven, value: Option<&str>) -> Result<(), String> {
-        let updates: Vec<String> = value.map_or_else(Vec::new, |value| {
-            self.opens
-                .iter()
-                .map(|query| Self::updated(*query, value))
-                .collect()
-        });
+    /// A transition to the deployment time `at`, else the next, answering every open again when
+    /// `again`, or nothing new.
+    fn turn(&mut self, driven: &mut Driven, at: Option<u64>, again: bool) -> Result<(), String> {
+        if let Some(at) = at {
+            self.version = at.saturating_sub(1).max(self.version);
+        }
+        let updates: Vec<String> = if again {
+            self.opens.iter().map(|query| self.open(*query)).collect()
+        } else {
+            Vec::new()
+        };
         let text = self.transition((self.query_set, self.query_set), &updates);
         driven.drive(vec![CoreInput::Frame {
             socket: self.socket,
@@ -232,20 +295,22 @@ impl Answer {
     }
 }
 
+fn refusal(answer: Option<&CoreAnswer>) -> bool {
+    matches!(answer, Some(CoreAnswer::Threw { failure })
+        if failure.code.as_deref() == Some("EMBEDDED_INVALID_ARGUMENT"))
+}
+
 fn answered(driven: &Driven) -> Answer {
     let last = driven
         .published
         .iter()
         .flatten()
         .rev()
-        .find(|publication| publication.subscribers.contains(&WATCH));
-    match last.and_then(|publication| publication.answer.as_ref()) {
+        .find(|publication| publication.subscribers.contains(&WATCH))
+        .and_then(|publication| publication.answer.as_ref());
+    match last {
         None => Answer::Nothing,
-        Some(CoreAnswer::Threw { failure })
-            if failure.code.as_deref() == Some("EMBEDDED_INVALID_ARGUMENT") =>
-        {
-            Answer::Refused
-        }
+        answer if refusal(answer) => Answer::Refused,
         Some(CoreAnswer::Returned { value }) => match Value::decode(value) {
             Ok(Value::Array(rows)) => Answer::Rows(rows.len()),
             _ => Answer::Other,
@@ -255,6 +320,16 @@ fn answered(driven: &Driven) -> Answer {
 }
 
 fn cases(pack: &str, dir: &Path) -> Result<bool, String> {
+    let mut checks = standing(pack, &dir.join("standing"))?;
+    checks.extend(behind(pack, &dir.join("behind"))?);
+    checks.extend(after(pack, &dir.join("after"))?);
+    Ok(report(&checks))
+}
+
+type Check = (&'static str, bool, Answer);
+
+/// A core over `pack` connected to a deployment answering opens as `answering` says.
+fn started(pack: &str, dir: &Path, answering: Opens) -> Result<(Driven, Deployment), String> {
     let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
     if let Some(failure) = driven.install(root.clone(), None, Vec::new())? {
         return Err(format!("install: {}", failure.message));
@@ -267,9 +342,16 @@ fn cases(pack: &str, dir: &Path) -> Result<bool, String> {
             options: super::device::remote_options(&root)?,
         },
     ])?;
-    let mut deployment = Deployment::default();
+    let mut deployment = Deployment {
+        answering,
+        ..Deployment::default()
+    };
     deployment.answer(&mut driven)?;
     driven.published = Some(Vec::new());
+    Ok((driven, deployment))
+}
+
+fn watched(driven: &mut Driven, deployment: &mut Deployment) -> Result<(), String> {
     let window = object(vec![
         ("run", Value::String(RUN.to_owned())),
         ("lo", Value::Float64(0.0)),
@@ -281,10 +363,13 @@ fn cases(pack: &str, dir: &Path) -> Result<bool, String> {
         request: request(CallKind::Query, "watch:window", &window),
         hosted: true,
     }])?;
-    deployment.answer(&mut driven)?;
-    let refused = answered(&driven);
+    deployment.answer(driven)
+}
+
+/// Inserts row 1 of `run` on the device, a row the watch reads when `run` is its own.
+fn seeded(driven: &mut Driven, run: &str) -> Result<(), String> {
     let seed = object(vec![
-        ("run", Value::String(RUN.to_owned())),
+        ("run", Value::String(run.to_owned())),
         ("count", Value::Float64(1.0)),
         ("bytes", Value::Float64(4.0)),
         ("from", Value::Float64(1.0)),
@@ -293,54 +378,140 @@ fn cases(pack: &str, dir: &Path) -> Result<bool, String> {
     driven.drive(vec![CoreInput::Call {
         call,
         request: request(CallKind::Mutation, "watch:seed", &seed),
-    }])?;
-    let pending = answered(&driven);
-    deployment.answer(&mut driven)?;
-    if !deployment.pushed {
+    }])
+}
+
+fn pushed(driven: &mut Driven, deployment: &mut Deployment) -> Result<Answer, String> {
+    let pushes = deployment.pushes;
+    deployment.answer(driven)?;
+    if deployment.pushes == pushes {
         return Err("the device pushed no insert".to_owned());
     }
-    let applied = deployment.applied.take().unwrap_or(Answer::Nothing);
-    deployment.turn(&mut driven, None)?;
+    Ok(deployment.applied.take().unwrap_or(Answer::Nothing))
+}
+
+/// A withheld page's refusal standing through the write's commit.
+fn standing(pack: &str, dir: &Path) -> Result<Vec<Check>, String> {
+    let (mut driven, mut deployment) = started(pack, dir, Opens::Withheld)?;
+    watched(&mut driven, &mut deployment)?;
+    let refused = answered(&driven);
+    seeded(&mut driven, RUN)?;
+    let pending = answered(&driven);
+    let applied = pushed(&mut driven, &mut deployment)?;
+    deployment.turn(&mut driven, None, false)?;
     let reflected = answered(&driven);
-    deployment.turn(&mut driven, Some(REFUSED))?;
+    deployment.turn(&mut driven, None, true)?;
     let again = answered(&driven);
-    deployment.turn(&mut driven, None)?;
+    deployment.turn(&mut driven, None, false)?;
     let after = answered(&driven);
-    Ok(report(&[
+    Ok(vec![
         (
             "the refused page's watch answers the refusal",
             refused == Answer::Refused,
-            &refused,
+            refused,
         ),
         (
             "a pending write to a row it reads answers over the refusal",
             pending == Answer::Rows(1),
-            &pending,
+            pending,
         ),
         (
             "the write applied, before results reach its commit, its own run answers",
             applied == Answer::Rows(1),
-            &applied,
+            applied,
         ),
         (
             "results at its commit answering nothing new, the refusal answers",
             reflected == Answer::Refused,
-            &reflected,
+            reflected,
         ),
         (
             "the page refused again after the write's commit answers the refusal",
             again == Answer::Refused,
-            &again,
+            again,
         ),
         (
             "a turn later, the refusal still answers",
             after == Answer::Refused,
-            &after,
+            after,
         ),
-    ]))
+    ])
 }
 
-fn report(cases: &[(&str, bool, &Answer)]) -> bool {
+/// A failing query healed by the write at a transition at its commit, which a newer push the
+/// deployment answered before it holds back (docs/spec/sync/pages.yaml, Quiet).
+fn behind(pack: &str, dir: &Path) -> Result<Vec<Check>, String> {
+    let (mut driven, mut deployment) = started(pack, dir, Opens::Failed)?;
+    watched(&mut driven, &mut deployment)?;
+    let refused = answered(&driven);
+    let first = deployment.version + 10;
+    let newer = deployment.version + 20;
+    deployment.commits.extend([first, newer]);
+    seeded(&mut driven, RUN)?;
+    pushed(&mut driven, &mut deployment)?;
+    seeded(&mut driven, "elsewhere")?;
+    pushed(&mut driven, &mut deployment)?;
+    let healing = driven.published.as_ref().map_or(0, Vec::len);
+    deployment.answering = Opens::Healed;
+    deployment.turn(&mut driven, Some(first), true)?;
+    let held = answered(&driven);
+    deployment.turn(&mut driven, Some(newer), false)?;
+    deployment.turn(&mut driven, None, false)?;
+    let healed = answered(&driven);
+    let swapped = driven
+        .published
+        .iter()
+        .flatten()
+        .skip(healing)
+        .filter(|publication| publication.subscribers.contains(&WATCH))
+        .any(|publication| refusal(publication.answer.as_ref()));
+    let swapped = if swapped {
+        Answer::Refused
+    } else {
+        Answer::Nothing
+    };
+    Ok(vec![
+        (
+            "a failing query's watch answers its refusal",
+            refused == Answer::Refused,
+            refused,
+        ),
+        (
+            "healed at the write's commit behind a newer push, its own run still answers",
+            held == Answer::Rows(1),
+            held,
+        ),
+        (
+            "results at the newer push, the healed copy answers",
+            healed == Answer::Rows(1),
+            healed,
+        ),
+        (
+            "from the heal on, no refusal answers",
+            swapped == Answer::Nothing,
+            swapped,
+        ),
+    ])
+}
+
+/// A refusal first answered after the write's commit, which answers at once.
+fn after(pack: &str, dir: &Path) -> Result<Vec<Check>, String> {
+    let (mut driven, mut deployment) = started(pack, dir, Opens::Failed)?;
+    seeded(&mut driven, RUN)?;
+    let commit = deployment.version + 10;
+    deployment.commits.push_back(commit);
+    pushed(&mut driven, &mut deployment)?;
+    deployment.version = deployment.version.max(commit);
+    watched(&mut driven, &mut deployment)?;
+    let refused = answered(&driven);
+    Ok(vec![(
+        "a refusal answered after the write's commit answers at once",
+        refused == Answer::Refused,
+        refused,
+    )])
+}
+
+fn report(cases: &[Check]) -> bool {
     let mut pass = true;
     for (name, held, what) in cases {
         let count = u64::from(*held);
