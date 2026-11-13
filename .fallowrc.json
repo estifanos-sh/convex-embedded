@@ -37,6 +37,7 @@
     "packages/embedded/bench/merge.ts",
     "packages/embedded/bench/walker.ts",
     "packages/embedded/bench/walker.config.ts",
+    "packages/embedded/bench/hostedids.ts",
     "packages/embedded/bench/idwalk.ts",
     "packages/embedded/bench/merge/worker.ts",
     "packages/embedded/bench/ab.ts",

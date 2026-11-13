@@ -16,7 +16,7 @@ import type {
   Shared,
   Unhosted,
 } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Behind } from "../../../../docs/spec/storage/ids.md";
+import type { Behind, Spelled } from "../../../../docs/spec/storage/ids.md";
 import type { Calls } from "../../../../docs/spec/mutations/replay.yaml";
 
 type Ctx =
@@ -305,6 +305,22 @@ export class Lineages {
   number(table: string): number | undefined {
     if (!this.#numbers.has(table)) this.#numbers.set(table, Numbers.of(this.ctx.db, table));
     return this.#numbers.get(table);
+  }
+
+  /** {@link Spelled} */
+  holds(table: string, id: string): boolean {
+    const number = TableNumber.decode(id);
+    if (number === undefined) return false;
+    const known = this.#numbers.get(table);
+    if (known !== undefined) return known === number;
+    const found =
+      table === "_storage" || table === "_scheduled_functions"
+        ? this.ctx.db.system.normalizeId(table, id)
+        : this.ctx.db.normalizeId(table, id);
+    if (found === null) return false;
+    const learned = TableNumber.decode(found);
+    this.#numbers.set(table, learned);
+    return learned === number;
   }
 
   /** {@link Behind} */

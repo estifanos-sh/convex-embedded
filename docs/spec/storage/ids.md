@@ -62,6 +62,17 @@ spelling of `_storage` or `_scheduled_functions` only if this run minted it, els
 hosted id unless its table number, or the table another number names, says another table. Existence
 is never checked.
 
+## Spelled
+
+On the deployment a hosted id holds a `v.id` as Convex's schema judges one (convex-backend
+`DeveloperDocumentId::decode` in `crates/value/src/id_v6.rs`, `Validator::Id` in
+`crates/common/src/schemas/validator.rs`): its text decodes, in its one canonical spelling, to a
+table number's varint, sixteen bytes and their Fletcher-16 footer, and the number is the table's.
+A run learns a table's number from the first id `normalizeId` takes for it (`_storage` and
+`_scheduled_functions` through `db.system`) and asks no other id of it once known, for on Convex
+each call is an operation of its own. An id of another table, a malformed one, one of a table the
+deployment does not hold and an older spelling only `normalizeId` still reads are refused.
+
 ## Decoded
 
 An id is decoded once on entering the store (`value::RowId`); every lookup by id goes through

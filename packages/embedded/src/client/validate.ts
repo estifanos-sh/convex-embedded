@@ -9,7 +9,7 @@ import type { Handle } from "../../../../docs/spec/errors/codes.yaml";
 /** convex-backend `MAX_COMMIT_TS` (`crates/value/src/pending.rs`). */
 const MAX_COMMIT_TS = 2n ** 63n - 1n;
 
-/** Whether a hosted id names a row of a table: Convex's own `normalizeId` judges it. */
+/** Whether a hosted id names a row of a table, as Convex's schema judges a `v.id`. */
 export interface HostedIds {
   holds(table: string, id: string): boolean;
 }
