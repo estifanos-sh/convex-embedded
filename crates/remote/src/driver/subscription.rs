@@ -81,6 +81,8 @@ pub(crate) struct Applied {
     pub generation: u64,
     /// The write keeps what its page holds (`storage::RemotePageWrite::kept`).
     pub kept: bool,
+    /// The subscriptions of the other pages whose parts it carried.
+    pub carried: Vec<String>,
 }
 
 /// The page writes a turn owes the store, queued per subscription and applied one at a time.
@@ -459,6 +461,14 @@ impl PullLane {
         }
         let subscription = pending.subscription.clone();
         let kept = matches!(&pending.write, RemoteWrite::Held(held) if held.page.kept);
+        let carried = match &pending.write {
+            RemoteWrite::Held(held) => held
+                .carried
+                .iter()
+                .map(|record| record.subscription.clone())
+                .collect(),
+            _ => Vec::new(),
+        };
         let result = match pending.write {
             RemoteWrite::Held(held) => session.store.apply(move |store| {
                 let HeldWrite {
@@ -501,6 +511,7 @@ impl PullLane {
             subscription: pending.subscription,
             generation,
             kept,
+            carried,
         }))
     }
 

@@ -1801,6 +1801,7 @@ impl RemoteDriver {
         let subscription = applied.subscription.clone();
         let read_at = applied.read_at;
         let generation = applied.generation;
+        let carried = std::mem::take(&mut applied.carried);
         let committed = applied.result.as_ref().is_ok_and(|result| !result.stale);
         let rewritten = applied
             .result
@@ -1870,7 +1871,7 @@ impl RemoteDriver {
             }
             self.rows_fence_release();
         } else if stale {
-            self.rows.stale(&subscription, generation);
+            self.rows.stale(&subscription, generation, &carried);
         }
         Ok(tick)
     }

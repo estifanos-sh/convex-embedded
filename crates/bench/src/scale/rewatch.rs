@@ -32,6 +32,10 @@
 //! takes nothing of, then the next; the page lands whole, held once, in the session and reopened
 //! (docs/spec/sync/pages.yaml, Untaken).
 //!
+//! `carried`: two pages of an entry answered in one turn, one read before such a delete: the
+//! write carrying the other's part goes stale, so neither part is confirmed live before it lands,
+//! and both land once re-run.
+//!
 //! `left`: `n` watched queries left, then held again: no page closes or opens, each watch stops
 //! and runs once again, and the fields their pages disclose stop being followed until they are
 //! held again, then follow on from the seq the store holds (docs/spec/sync/pages.yaml, Closing);
@@ -875,6 +879,114 @@ fn untaken_gate(dir: &Path) -> Result<bool, String> {
     Ok(landed)
 }
 
+/// docs/spec/sync/pages.yaml, Untaken: with `deleted`'s answer stale, the pages confirmed live,
+/// then held once re-run, whose record holds no part, and the re-runs asked.
+fn carried(dir: &Path, deleted: usize) -> Result<(usize, usize, usize), String> {
+    let (one, three) = (
+        super::store::convex_id(900_001),
+        super::store::convex_id(900_003),
+    );
+    let (one, three) = (one.as_str(), three.as_str());
+    let mut deployment = split(dir, &format!("carried-{deleted}"), 1, None, 0..1, 1)?;
+    let query_set = deployment.version.0;
+    let other = 10_000 - deleted;
+    let (row, other_row) = (format!("r{deleted}"), format!("r{other}"));
+    let (row, other_row) = (row.as_str(), other_row.as_str());
+    let query = deployment
+        .watch(&format!("pg{deleted}"))
+        .ok_or("the page is not watched")?;
+    deployment.transition(query_set, &[(query, change(&[one], &[], &[row, one], "z"))]);
+    deployment.drain()?;
+    queue(&deployment.store, "pushed", None).map_err(|error| error.to_string())?;
+    deployment.input(Input::Call {
+        call: 3,
+        command: Command::Pull {
+            local_progress: true,
+        },
+    });
+    deployment.drain()?;
+    if deployment.pushes.is_empty() {
+        return Err("the driver sent no push".to_owned());
+    }
+    deployment.reruns = 0;
+    deployment.commit(&format!(
+        r#"{{"outcome":"none","readyThrough":0,"rows":[{{"op":"del","table":"notes","rowId":"{one}","plainHash":"h"}}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+    ));
+    let (Some(query), Some(sibling)) = (
+        deployment.watch(&format!("pg{deleted}")),
+        deployment.watch(&format!("pg{other}")),
+    ) else {
+        return Err("the pages are not watched".to_owned());
+    };
+    deployment.transition(
+        query_set,
+        &[
+            (query, change(&[one, three], &[], &[row, one, three], "a")),
+            (sibling, change(&[other_row], &[], &[other_row], "s")),
+        ],
+    );
+    deployment.transition(
+        query_set,
+        &[(query, change(&[], &[one], &[row, three], "b"))],
+    );
+    deployment.drain()?;
+    deployment.transition(query_set, &[]);
+    deployment.drain()?;
+    let live = unpartitioned(&deployment, true)?;
+    deployment.serving = true;
+    deployment.unpark()?;
+    deployment.transition(query_set, &[]);
+    deployment.drain()?;
+    Ok((live, unpartitioned(&deployment, false)?, deployment.reruns))
+}
+
+/// The held pages, those confirmed live when `live`, whose record in the store holds no part.
+fn unpartitioned(deployment: &Deployment, live: bool) -> Result<usize, String> {
+    let records = deployment
+        .store
+        .remote()
+        .held()
+        .list()
+        .map_err(|error| error.to_string())?;
+    let stall = deployment.stall();
+    let pages = stall
+        .split(" | ")
+        .find_map(|part| part.strip_prefix("rows: "))
+        .unwrap_or("");
+    Ok(pages
+        .split("; ")
+        .filter(|line| !live || line.contains(" live=true"))
+        .filter_map(|line| line.split(' ').next())
+        .filter(|page| {
+            records
+                .iter()
+                .any(|record| record.subscription.ends_with(page) && record.part.is_none())
+        })
+        .count())
+}
+
+fn carried_gate(dir: &Path) -> Result<bool, String> {
+    let (first, second) = (carried(dir, 0)?, carried(dir, 10_000)?);
+    println!(
+        "carried: the first page's answer read before the delete: {} confirmed live holding no part, {} holding none after {} re-runs; the second's: {}, {} after {}",
+        first.0, first.1, first.2, second.0, second.1, second.2
+    );
+    let held = first.0 == 0 && second.0 == 0 && first.1 == 0 && second.1 == 0;
+    println!(
+        "{}",
+        super::gate(
+            "H4",
+            "carried: a part a write the store took nothing of carried is not confirmed live",
+            "pages confirmed live, then held, with no part landed",
+            (1, 1),
+            (small(first.0 + first.1), small(second.0 + second.1)),
+            "= 0",
+            held
+        )
+    );
+    Ok(held)
+}
+
 struct Left {
     held: usize,
     closing: usize,
@@ -1399,7 +1511,11 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let n = 100;
     let mut held = written_gate(dir, n)? & left_gate(dir, n)? & rehold_gate(dir, n)?;
     held &= reasked_gate(dir, n)?;
-    held &= untaken_gate(dir)? & piece_gate(dir)? & torn_gate(dir)? & confirmed_gate(dir, n)?;
+    held &= untaken_gate(dir)?
+        & carried_gate(dir)?
+        & piece_gate(dir)?
+        & torn_gate(dir)?
+        & confirmed_gate(dir, n)?;
     let (left, answered, ordered) = rekeyed(dir)?;
     let distinct = answered
         .iter()

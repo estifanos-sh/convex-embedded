@@ -1076,6 +1076,10 @@ impl Deployment {
             .map(|(query, _)| *query)
     }
 
+    pub(super) fn stall(&self) -> String {
+        self.driver.stall()
+    }
+
     /// The store and the pages as they read now, the driver closed, for a store opened again.
     pub(super) fn close(self) -> (Arc<EmbeddedStore>, Pages) {
         (self.store, self.pages)

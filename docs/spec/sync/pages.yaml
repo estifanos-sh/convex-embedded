@@ -39,10 +39,11 @@ Watch:
     names, its span, part, owed count and bound unchanged, the device subscribes the read again
     once the watch has answered, and an answer that changes nothing the page holds is that answer;
     a page whose part, span or bound differs replaces it at once, but for one whose answer's tail
-    read rows (fields/feeds.yaml, Tail): it is watched again once the write filing that tail lands,
-    which may wait on a minted id's resolve or a backlog re-run on the wire while the read it
-    replaces stays subscribed, and a write the store took nothing of (Untaken) or a page let go of
-    releases it to be watched as any page. A result Convex sent for
+    read rows (fields/feeds.yaml, Tail): it is watched again once its newest write lands, which may
+    wait on a minted id's resolve or a backlog re-run on the wire while the read it replaces stays
+    subscribed, and a write the store took nothing of (Untaken) while it is the newest, or a page
+    let go of, releases it to be watched as any page; a page let go of is watched again only once
+    it is held again. A result Convex sent for
     the replaced read in a transition whose query set precedes the one removing it, a change
     committed while the swap was on the wire, is still the page's answer: no result is thrown
     away for the swap, and none costs a run of its own. An answer of either read is taken up when
@@ -235,10 +236,12 @@ Unchanged:
 Untaken:
   rule: >-
     A page write the store takes nothing of, its answer read before a delete this replica has
-    settled since, leaves the page named by what the store holds: its fingerprints and part go
-    back to the store's, and its re-run, and its watch held again before that lands, name
-    its rows against them, so the deployment carries every row the store lacks and no write enters a
-    row the store does not hold.
+    settled since, leaves the page, and each other page of its entry whose part it carried and
+    that holds no newer answer, named by what the store holds: its fingerprints and part go
+    back to the store's, a carried page's part to none, and its re-run, and its watch held again
+    before that lands, name its rows against them, so the deployment carries every row the store
+    lacks and no write enters a row the store does not hold; until the re-run lands, the page's
+    part is not live (queries/pagination.yaml, Complete).
   from: [Unchanged, Watch, principles.Deterministic]
 
 Attempt:

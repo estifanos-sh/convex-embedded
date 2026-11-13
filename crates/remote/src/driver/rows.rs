@@ -924,7 +924,7 @@ impl RowsLane {
         } else {
             self.unheld.remove(&page_id);
         }
-        // A pending page is re-run, never watched (docs/spec/sync/pages.yaml, Watch).
+        // docs/spec/sync/pages.yaml, Watch
         if !dormant {
             let watch = self.watches.get(&page_id);
             let moved = watch.is_some_and(|watch| woke || !watch.names(&page));
@@ -1748,8 +1748,9 @@ impl RowsLane {
     }
 
     /// A page write the store took nothing of: its answer was read before a delete this replica
-    /// has settled since, so the page is read again (docs/spec/sync/pages.yaml, Untaken).
-    pub(crate) fn stale(&mut self, key: &str, generation: u64) {
+    /// has settled since, so the page, and each page whose part it `carried` that holds no newer
+    /// result, is read again (docs/spec/sync/pages.yaml, Untaken).
+    pub(crate) fn stale(&mut self, key: &str, generation: u64, carried: &[String]) {
         let Some(page_id) = Self::page_id(key) else {
             return;
         };
@@ -1766,9 +1767,26 @@ impl RowsLane {
                 self.retail.remove(page_id);
             }
         }
+        self.untake(page_id);
+        for key in carried {
+            let Some(page_id) = Self::page_id(key).map(|page_id| self.page_key(page_id)) else {
+                continue;
+            };
+            if let Some(page) = self
+                .pages
+                .get_mut(&page_id)
+                .filter(|page| page.fresh.is_none())
+            {
+                page.part = None;
+                self.untake(&page_id);
+            }
+        }
+    }
+
+    fn untake(&mut self, page_id: &Arc<str>) {
         self.lapse(page_id);
         if self.pages.contains_key(page_id) {
-            self.backlog.push_back(page_id.to_owned());
+            self.backlog.push_back(Arc::clone(page_id));
         }
     }
 
@@ -3081,8 +3099,10 @@ impl RowsLane {
         let Some(page_id) = Self::page_id(key) else {
             return;
         };
-        let retailed = !self.fresh.contains(page_id)
-            && self.retail.remove(page_id)
+        if self.fresh.contains(page_id) {
+            return;
+        }
+        let retailed = self.retail.remove(page_id)
             && (!stood
                 || self
                     .watches
@@ -3094,7 +3114,7 @@ impl RowsLane {
             .get(page_id)
             .is_some_and(|watch| watch.taken.is_some())
             && self.refollow.remove(page_id);
-        if retailed || refollowed {
+        if (retailed || refollowed) && !self.dormant.contains(page_id) {
             let page_id = self.page_key(page_id);
             self.unheld.insert(Arc::clone(&page_id));
             self.unwatched.insert(page_id);
@@ -3108,8 +3128,9 @@ impl RowsLane {
             .map(|(page, held)| {
                 let watch = self.watches.get(page);
                 format!(
-                    "{page} fresh={} dormant={} subscribed={} watched={} answered={} names={} hands={} handing={} lingering={} unwatched={} unheld={} named={:?}",
+                    "{page} fresh={} live={} dormant={} subscribed={} watched={} answered={} names={} hands={} handing={} lingering={} unwatched={} unheld={} named={:?}",
                     self.fresh.contains(page),
+                    self.lived.contains_key(page),
                     self.dormant.contains(page),
                     self.subscribed.contains(page),
                     watch.is_some(),
