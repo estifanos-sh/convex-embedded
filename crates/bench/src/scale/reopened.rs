@@ -200,6 +200,7 @@ enum Then {
     Refused,
     Third,
     Twin,
+    Chained,
     Shadowed,
 }
 
@@ -811,6 +812,7 @@ impl Played {
                     .push(Self::names(record, &Writer::replica(OTHER)));
                 let carried = self.carry(&calls, writer, counter)?;
                 calls.unstated += self.logs(record, 100 + calls.stamp)?;
+                self.chain(&calls, writer)?;
                 let fields = self.carrying(&carried);
                 if calls.writer.is_some_and(|first| first != writer) {
                     let first = calls.writer.unwrap_or(writer);
@@ -864,6 +866,16 @@ impl Played {
         }
     }
 
+    fn chain(&mut self, calls: &Calls, writer: Writer) -> Result<(), String> {
+        match calls
+            .writer
+            .filter(|first| *first != writer && calls.then == Then::Chained)
+        {
+            Some(first) => self.copy(first, &calls.spent),
+            None => Ok(()),
+        }
+    }
+
     fn carrying(&self, carried: &[String]) -> String {
         if carried.is_empty() {
             return String::new();
@@ -912,6 +924,20 @@ impl Played {
 
     /// docs/spec/sync/reclaim.yaml, Copies
     fn twin(&mut self, first: Writer, spent: &[(Writer, u64)]) -> Result<Vec<String>, String> {
+        self.copy(first, spent)?;
+        Ok(self
+            .log
+            .iter()
+            .filter(|row| {
+                Row::decode(&super::driver::unbase64(row))
+                    .is_ok_and(|row| row.writer == first && row.counter > 1)
+            })
+            .cloned()
+            .collect())
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Copies: the live copy's next row over the whole log.
+    fn copy(&mut self, first: Writer, spent: &[(Writer, u64)]) -> Result<(), String> {
         let last = self
             .log
             .iter()
@@ -930,16 +956,7 @@ impl Played {
             counter,
             (&format!("{shown}L"), 700 + counter * 8),
             spent,
-        )?;
-        Ok(self
-            .log
-            .iter()
-            .filter(|row| {
-                Row::decode(&super::driver::unbase64(row))
-                    .is_ok_and(|row| row.writer == first && row.counter > 1)
-            })
-            .cloned()
-            .collect())
+        )
     }
 
     /// docs/spec/fields/merge.yaml, Frontier: a second writer's row over the whole log.
@@ -3716,14 +3733,17 @@ fn copied(
 }
 
 /// docs/spec/sync/reclaim.yaml, Rotate, Cost
-fn answered(dir: &Path, n: usize) -> Result<(Compared, (u64, u64, u64)), String> {
+fn answered(dir: &Path, n: usize, then: Then) -> Result<(Compared, (u64, u64, u64)), String> {
     let setup = Setup {
         pages: 1,
         ..Setup::default()
     };
-    let (mut played, reader) = Played::open(dir, &format!("answered-{n}"), setup, &["notes:get"])?;
+    let chained = then == Then::Chained;
+    let name = format!("answered-{n}-{chained}");
+    let (mut played, reader) = Played::open(dir, &name, setup, &["notes:get"])?;
     played.calls = Some(Calls {
         same: true,
+        then,
         ..Calls::default()
     });
     written(&mut played, &reader, "m0", "xa")?;
@@ -3779,7 +3799,10 @@ fn answered_gate(dir: &Path) -> Result<bool, String> {
     let (
         ((small, small_log, _, small_ended), (replayed, retried, at)),
         ((large, large_log, _, large_ended), (replayed_m, retried_m, at_m)),
-    ) = (answered(dir, 4)?, answered(dir, 40)?);
+    ) = (
+        answered(dir, 4, Then::Nothing)?,
+        answered(dir, 40, Then::Nothing)?,
+    );
     println!(
         "H1 answered: {replayed} and {replayed_m} rows replayed, {retried} and {retried_m} parked rows retried, {at} and {at_m} store operations ({} and {} per moved answer) at 4 and 40 records, shown {small:?} and {large:?}, ended {small_ended:?} and {large_ended:?}",
         at / 4,
@@ -3805,6 +3828,45 @@ fn answered_gate(dir: &Path) -> Result<bool, String> {
             (4, 40),
             (at, at_m),
             "<= 10x, rows replayed and parked rows retried <= 10x, the log rendered, no driver ended",
+            pass
+        )
+    );
+    Ok(pass)
+}
+
+/// docs/spec/sync/reclaim.yaml, Copies, Cost: each moved row's bound names the copy's row naming
+/// the moved row before it, a chain as deep as the rows moved.
+#[expect(clippy::use_debug, reason = "a red gate prints what it compared")]
+fn chained_gate(dir: &Path) -> Result<bool, String> {
+    let (
+        ((small, small_log, _, small_ended), (replayed, retried, _)),
+        ((large, large_log, _, large_ended), (replayed_m, retried_m, _)),
+    ) = (
+        answered(dir, 4, Then::Chained)?,
+        answered(dir, 40, Then::Chained)?,
+    );
+    println!(
+        "H1 chained: {replayed} and {replayed_m} rows replayed, {retried} and {retried_m} parked rows retried at 4 and 40 records, shown {small:?} and {large:?}, ended {small_ended:?} and {large_ended:?}"
+    );
+    let same = small.is_some()
+        && small.as_ref() == small_log.as_ref().ok()
+        && large.is_some()
+        && large.as_ref() == large_log.as_ref().ok();
+    let linear = |at: u64, at_m: u64| at_m <= 10 * at.max(1);
+    let pass = same
+        && small_ended.is_none()
+        && large_ended.is_none()
+        && linear(replayed, replayed_m)
+        && linear(retried, retried_m);
+    println!(
+        "{}",
+        super::gate(
+            "H1",
+            "chained: a live copy's row between each two moved rows, naming the first",
+            "parked rows retried",
+            (4, 40),
+            (retried, retried_m),
+            "<= 10x, rows replayed <= 10x, the log rendered, no driver ended",
             pass
         )
     );
@@ -4507,6 +4569,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     held &= walked_gate(dir)?;
     held &= copied_gate(dir)?;
     held &= answered_gate(dir)?;
+    held &= chained_gate(dir)?;
     held &= rotations_gate(dir)?;
     held &= paged_gate(dir)?;
     held &= opens_gate(dir)?;

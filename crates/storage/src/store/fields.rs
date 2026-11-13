@@ -2,7 +2,7 @@
 //! what its fold renders, the rows it holds in arrival order, and a mutation's write of it authors
 //! a row in the transaction that commits the document.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::fold::{Fold, Frontier, Op, Row, PENDING};
@@ -438,43 +438,28 @@ impl Txn<'_> {
     ) -> Result<Fold, StorageError> {
         let (_, reader) = self.fields_writer()?;
         let mut fold = Fold::new(kind.clone(), Fold::TOP);
-        let (mut waiting, mut held) = (Parked::default(), Parked::default());
+        let (mut parked, mut held) = (Parked::default(), Vec::new());
         self.driver.keys(&mut |keys| {
             keys.field_rows(at, &mut |logged| match each(logged) {
                 Some(logged @ Logged::Held(_)) => {
                     held.push(logged);
                     Ok(())
                 }
-                Some(logged) => replay(&mut fold, logged, &reader, &mut waiting),
+                Some(logged) => parked.offer(&mut fold, logged, &reader),
                 None => Ok(()),
             })
         })?;
-        for logged in rest() {
-            held.push(logged);
+        held.extend(rest());
+        parked.settle(&mut fold, &reader)?;
+        for logged in held {
+            parked.offer(&mut fold, logged, &reader)?;
         }
-        // A row an answer replaced keeps its ordinal though its frontier may name rows
-        // filed after it (docs/spec/fields/merge.yaml, Ready, Replaced).
-        let retried = &self.store().retried;
-        while !waiting.rows.is_empty() || !held.rows.is_empty() {
-            let before = waiting.rows.len() + held.rows.len();
-            let tried = u64::try_from(waiting.rows.len()).unwrap_or(u64::MAX);
-            retried.fetch_add(tried, std::sync::atomic::Ordering::Relaxed);
-            for logged in waiting.take() {
-                replay(&mut fold, logged, &reader, &mut waiting)?;
-            }
-            if waiting.rows.len() + held.rows.len() < before {
-                continue;
-            }
-            let rows = held.take();
-            let tried = u64::try_from(rows.len()).unwrap_or(u64::MAX);
-            retried.fetch_add(tried, std::sync::atomic::Ordering::Relaxed);
-            held.writers.clone_from(&waiting.writers);
-            for logged in rows {
-                replay(&mut fold, logged, &reader, &mut held)?;
-            }
-            if waiting.rows.len() + held.rows.len() == before {
-                return Err(corrupt("a field's row before a row its frontier names"));
-            }
+        parked.settle(&mut fold, &reader)?;
+        self.store()
+            .retried
+            .fetch_add(parked.retried, std::sync::atomic::Ordering::Relaxed);
+        if !parked.behind.is_empty() {
+            return Err(corrupt("a field's row before a row its frontier names"));
         }
         fold.refold().map_err(engine)?;
         Ok(fold)
@@ -3966,63 +3951,91 @@ impl Txn<'_> {
     }
 }
 
+/// docs/spec/fields/merge.yaml, Ready; docs/spec/sync/reclaim.yaml, Cost
 #[derive(Default)]
 struct Parked {
-    rows: Vec<Logged>,
-    writers: FxHashSet<Writer>,
+    on: FxHashMap<Writer, BTreeMap<u64, Vec<Logged>>>,
+    behind: FxHashMap<Writer, VecDeque<Logged>>,
+    woken: VecDeque<Logged>,
+    retried: u64,
 }
 
 impl Parked {
-    fn push(&mut self, logged: Logged) {
-        let writer = match &logged {
-            Logged::Settled(row, _) | Logged::Held(row) => row.writer,
-            Logged::Spent(writer, _) => *writer,
-        };
-        self.writers.insert(writer);
-        self.rows.push(logged);
+    fn offer(
+        &mut self,
+        fold: &mut Fold,
+        logged: Logged,
+        reader: &Writer,
+    ) -> Result<(), StorageError> {
+        match self.behind.get_mut(&written(&logged)) {
+            Some(queue) => {
+                queue.push_back(logged);
+                Ok(())
+            }
+            None => self.head(fold, logged, reader),
+        }
     }
 
-    fn take(&mut self) -> Vec<Logged> {
-        self.writers.clear();
-        std::mem::take(&mut self.rows)
+    fn settle(&mut self, fold: &mut Fold, reader: &Writer) -> Result<(), StorageError> {
+        while let Some(logged) = self.woken.pop_front() {
+            self.retried += 1;
+            self.head(fold, logged, reader)?;
+        }
+        Ok(())
+    }
+
+    fn head(
+        &mut self,
+        fold: &mut Fold,
+        logged: Logged,
+        reader: &Writer,
+    ) -> Result<(), StorageError> {
+        let writer = written(&logged);
+        let mut next = Some(logged);
+        while let Some(logged) = next {
+            let lacked = match &logged {
+                Logged::Settled(row, bound) => fold.lacks(row, bound),
+                Logged::Held(row) => fold.lacks(row, &Frontier::default()),
+                Logged::Spent(..) => None,
+            };
+            if let Some((by, counter)) = lacked {
+                let on = self.on.entry(by).or_default();
+                on.entry(counter).or_default().push(logged);
+                self.behind.entry(writer).or_default();
+                return Ok(());
+            }
+            let counter = match &logged {
+                Logged::Settled(row, _) => fold.apply(row).map(|()| row.counter),
+                Logged::Held(row) => fold.restore(row, reader).map(|()| row.counter),
+                Logged::Spent(by, counter) => fold.spend(by, *counter).map(|()| *counter),
+            }
+            .map_err(engine)?;
+            self.wake(writer, counter);
+            next = self.behind.get_mut(&writer).and_then(VecDeque::pop_front);
+        }
+        self.behind.remove(&writer);
+        Ok(())
+    }
+
+    fn wake(&mut self, writer: Writer, counter: u64) {
+        let Some(on) = self.on.get_mut(&writer) else {
+            return;
+        };
+        let later = on.split_off(&counter.saturating_add(1));
+        for rows in std::mem::replace(on, later).into_values() {
+            self.woken.extend(rows);
+        }
+        if on.is_empty() {
+            self.on.remove(&writer);
+        }
     }
 }
 
-/// docs/spec/fields/merge.yaml, Ready
-fn replay(
-    fold: &mut Fold,
-    logged: Logged,
-    reader: &Writer,
-    waiting: &mut Parked,
-) -> Result<(), StorageError> {
-    let (writer, held) = match &logged {
-        Logged::Settled(row, _) | Logged::Held(row) => (row.writer, Some(row)),
-        Logged::Spent(writer, _) => (*writer, None),
-    };
-    if waiting.writers.contains(&writer) {
-        waiting.push(logged);
-        return Ok(());
+const fn written(logged: &Logged) -> Writer {
+    match logged {
+        Logged::Settled(row, _) | Logged::Held(row) => row.writer,
+        Logged::Spent(writer, _) => *writer,
     }
-    let Some(held) = held else {
-        let Logged::Spent(writer, counter) = logged else {
-            return Ok(());
-        };
-        return fold.spend(&writer, counter).map_err(engine);
-    };
-    let after = match &logged {
-        Logged::Settled(_, after) => fold.reaches(after),
-        _ => true,
-    };
-    if !after || !fold.ready(held) {
-        waiting.push(logged);
-        return Ok(());
-    }
-    match &logged {
-        Logged::Held(row) => fold.restore(row, reader),
-        Logged::Settled(row, _) => fold.apply(row),
-        Logged::Spent(..) => Ok(()),
-    }
-    .map_err(engine)
 }
 
 fn view(base: &Frontier, writer: Writer, counter: u64) -> Frontier {

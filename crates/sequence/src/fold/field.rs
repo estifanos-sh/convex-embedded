@@ -666,24 +666,34 @@ impl Fold {
         self.names(Some(&row.writer), &row.frontier)
     }
 
-    /// docs/spec/sync/reclaim.yaml, Rotate: every counter `frontier` names is folded or spent.
+    /// docs/spec/sync/reclaim.yaml, Rotate: the first counter of `bound`, or of another writer in
+    /// `row`'s frontier, neither folded nor spent.
     #[must_use]
-    pub fn reaches(&self, frontier: &Frontier) -> bool {
-        self.names(None, frontier)
+    pub fn lacks(&self, row: &Row, bound: &Frontier) -> Option<(Writer, u64)> {
+        self.unnamed(None, bound)
+            .or_else(|| self.unnamed(Some(&row.writer), &row.frontier))
     }
 
     /// docs/spec/fields/merge.yaml, Withheld
     fn names(&self, of: Option<&Writer>, frontier: &Frontier) -> bool {
-        frontier.entries().iter().all(|(writer, counter)| {
-            of == Some(writer)
-                || self.rows.highest(writer) >= *counter
-                || self.rows.known(writer).is_some_and(|slot| {
-                    self.out
-                        .range((slot, *counter)..=(slot, u64::MAX))
-                        .next()
-                        .is_some()
-                })
-        })
+        self.unnamed(of, frontier).is_none()
+    }
+
+    fn unnamed(&self, of: Option<&Writer>, frontier: &Frontier) -> Option<(Writer, u64)> {
+        frontier
+            .entries()
+            .iter()
+            .find(|(writer, counter)| {
+                of != Some(writer)
+                    && self.rows.highest(writer) < *counter
+                    && self.rows.known(writer).is_none_or(|slot| {
+                        self.out
+                            .range((slot, *counter)..=(slot, u64::MAX))
+                            .next()
+                            .is_none()
+                    })
+            })
+            .copied()
     }
 
     /// docs/spec/fields/merge.yaml, Ready
