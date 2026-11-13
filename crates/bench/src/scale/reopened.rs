@@ -189,6 +189,7 @@ struct Calls {
     others: Vec<u64>,
     same: bool,
     then: Then,
+    later: VecDeque<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -199,6 +200,7 @@ enum Then {
     Refused,
     Third,
     Twin,
+    Shadowed,
 }
 
 impl Played {
@@ -597,9 +599,17 @@ impl Played {
             r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{result}{ts}}}"#
         );
         let reclaims = result.contains("reclaimed") || result.contains("acked");
+        let replica = Writer::replica(request["replicaId"].as_str().unwrap_or(""));
         match self.calls.as_mut() {
             Some(calls) if calls.early && reclaims => {
                 calls.answer = Some(answer);
+            }
+            Some(calls)
+                if calls.then == Then::Shadowed
+                    && request["kind"] == "batch"
+                    && calls.writer.is_some_and(|first| first != replica) =>
+            {
+                calls.later.push_back(answer);
             }
             _ => self.feed(&answer),
         }
@@ -783,9 +793,12 @@ impl Played {
                 answers.push(format!(
                     r#"{{"outcome":"out-of-order","readyThrough":{through},"rows":[]}}"#
                 ));
-            } else if calls.then == Then::Refused
-                && counter == 1
-                && calls.writer.is_some_and(|first| first != writer)
+            } else if calls.writer.is_some_and(|first| first != writer)
+                && match calls.then {
+                    Then::Refused => counter == 1,
+                    Then::Shadowed => counter == 1 || counter == 2,
+                    _ => false,
+                }
             {
                 calls.spent.push((writer, dot));
                 answers.push(format!(
@@ -1065,6 +1078,18 @@ impl Played {
             }
         }
         Ok(())
+    }
+
+    /// Delivers the first push answer the deployment held back.
+    fn later(&mut self) -> Result<(), String> {
+        if let Some(answer) = self
+            .calls
+            .as_mut()
+            .and_then(|calls| calls.later.pop_front())
+        {
+            self.feed(&answer);
+        }
+        self.drain()
     }
 
     fn answered(&mut self) -> Result<(), String> {
@@ -3363,7 +3388,7 @@ struct Copied {
     then: Then,
 }
 
-const COPIES: [Copied; 16] = [
+const COPIES: [Copied; 17] = [
     Copied {
         name: "at its counter",
         records: &[Record::Field("xab"), Record::Field("cxab")],
@@ -3548,6 +3573,23 @@ const COPIES: [Copied; 16] = [
         settled: "xUTVQQQ",
     },
     Copied {
+        name:
+            "moved before the copy's ids, typed, the second moved record and the typed one refused",
+        records: &[
+            Record::Field("xab"),
+            Record::Field("xabc"),
+            Record::Field("Pxabc"),
+            Record::Field("QPxabc"),
+        ],
+        copy: &[(1, Some("xaU")), (2, Some("xaUTV"))],
+        refused: &[],
+        stamped: &[],
+        late: None,
+        same: true,
+        then: Then::Shadowed,
+        settled: "PxaUTV",
+    },
+    Copied {
         name: "deleting across its inserts, a live twin's carried row naming a moved one",
         records: DELETING,
         copy: &[(1, Some("xaU")), (2, Some("xaUTV"))],
@@ -3613,12 +3655,13 @@ fn copied(
     }
     played.scoped(11, pull())?;
     played.scoped(13, pull())?;
-    if case.then == Then::Typed {
+    if matches!(case.then, Then::Typed | Then::Shadowed) {
         let Some(Value::String(seen)) = shown(&reader)? else {
             return Err("no body is shown".to_owned());
         };
         super::lacked::put(&reader, "m5", ROW, &format!("{seen}W"))?;
         played.scoped(23, pull())?;
+        played.later()?;
         played.scoped(25, pull())?;
     }
     if let Some((value, copy)) = case.late {
@@ -3635,6 +3678,11 @@ fn copied(
         played.scoped(15, scope(&["notes:get"], &[]))?;
     }
     played.tails()?;
+    if case.then == Then::Shadowed {
+        played.later()?;
+        played.scoped(27, pull())?;
+        played.tails()?;
+    }
     reader.fields().forget();
     played.other(&format!("{}Z", case.settled))?;
     played.tails()?;

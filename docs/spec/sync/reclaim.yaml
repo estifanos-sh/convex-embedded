@@ -38,11 +38,12 @@ Rotate:
     unchanged at the moved row's own place, and a rebuild folds it once its frontier and each
     retired writer's rows the feed passed before the answer are folded: the deployment ordered
     those first and the field holds them (Filed), so the wait ends in the same rebuild, and a row
-    only an answer carried, which can name the moved row (Copies), is never among them. The
+    only an answer carried, which can name the moved row (Copies), is never among them. A
+    revision's view folds only the rows it names, so it waits for no more of them than it names. The
     writer's later rows, settled or spent, wait behind it, so they stay above it in counter order
     (fields/merge.yaml, Ready). The field keeps the current writer's last moved counter and each
-    retired writer with the last of its rows the feed passed, while a held row at or below that
-    counter remains; a later rotation keeps every retired writer and moves the counter to its own
+    retired writer with the last of its rows the feed passed, while a held or refused row at or
+    below that counter remains; a later rotation keeps every retired writer and moves the counter to its own
     last.
   from:
     [
@@ -125,6 +126,5 @@ Cost:
     of the moved counters, never a field's log. A Reclaimed record costs its row's removal, the first
     of a field a render of that field for each held row above it, as archiving each would, and the
     fold's next touch one rebuild. An answer to a moved row costs its wait, one entry per retired
-    writer, and the first held row's lookup, nothing once no moved row is held; a rebuild tries a
-    waiting row again once per pass that folds a row.
+    writer, and the first held row's lookup, nothing once no moved row is held.
   from: [Rotate, Reclaimed, principles.Cost]

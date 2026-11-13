@@ -2655,10 +2655,16 @@ impl Txn<'_> {
                 if !named(&writer, counter) {
                     return None;
                 }
-                versions
+                let logged = versions
                     .borrow_mut()
                     .remove(&(writer, counter))
-                    .unwrap_or(Some(logged))
+                    .unwrap_or(Some(logged));
+                match logged {
+                    Some(Logged::Settled(row, after)) if !after.entries().is_empty() => Some(
+                        Logged::Settled(row, Frontier::meet(&[after, cover.clone()])),
+                    ),
+                    logged => logged,
+                }
             },
             &mut || {
                 versions
@@ -2758,12 +2764,17 @@ impl Txn<'_> {
         let (Some(retired), Some(own)) = (&meta.retired, own) else {
             return Ok(());
         };
+        let refused = meta
+            .refused
+            .iter()
+            .any(|refused| refused.writer == own && refused.counter <= retired.through);
         let first = self
             .driver
             .keys(&mut |keys| keys.field_own_after(at, &own, 0, 1))?;
-        if first
-            .first()
-            .is_none_or(|(counter, _)| *counter > retired.through)
+        if !refused
+            && first
+                .first()
+                .is_none_or(|(counter, _)| *counter > retired.through)
         {
             meta.retired = None;
         }
