@@ -643,6 +643,9 @@ pub struct AuthoritativeApplyResult {
     pub reroots: Vec<RetainedRevision>,
     /// docs/spec/queries/watches.yaml, Paged
     pub disclosed: FxHashSet<super::doc::RowKey>,
+    /// The rows a release kept as a held query lists them, unchanged: each still runs its
+    /// table's readers again (docs/spec/queries/watches.yaml, `OwnWrites`).
+    pub kept: Vec<super::doc::RowKey>,
 }
 
 /// A server re-root: a local edit lost a compare-and-swap and was archived instead of destroyed.

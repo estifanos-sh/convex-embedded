@@ -8,7 +8,8 @@
 //! - a heal at the commit that a newer push holds back shows no refusal, then the healed copy
 //!   (docs/spec/sync/pages.yaml, Quiet);
 //! - a refusal answered after the commit answers at once;
-//! - a write elsewhere in its table holds the refusal back until released, then the refusal answers;
+//! - a write elsewhere in its table holds the refusal back until released, then the refusal answers,
+//!   a row another held query lists, which the release keeps unchanged, too;
 //! - and a call of it costs the same after `n` and `10n` writes to another table.
 
 use std::collections::BTreeMap;
@@ -23,6 +24,8 @@ use super::gate;
 use crate::HEAP;
 
 const RUN: &str = "masked";
+const LISTED: &str = "elsewhere";
+const LATE: &str = "late";
 const WATCH: u32 = 1;
 const REFUSED: &str =
     r#"{"pages":[{"refused":"too heavy","code":"EMBEDDED_INVALID_ARGUMENT"}],"spans":[{"at":0}]}"#;
@@ -77,6 +80,10 @@ struct Deployment {
     seen: u64,
     query_set: u64,
     opens: Vec<u64>,
+    listed: Option<&'static str>,
+    reads: Vec<(u64, serde_json::Value)>,
+    lists: Vec<u64>,
+    late: Vec<u64>,
     answering: Opens,
     commits: std::collections::VecDeque<u64>,
     mints: BTreeMap<String, String>,
@@ -100,18 +107,27 @@ impl Deployment {
                     let query = change["queryId"].as_u64().unwrap_or(0);
                     if change["type"] == "Remove" {
                         self.opens.retain(|open| *open != query);
+                        self.reads.retain(|(read, _)| *read != query);
+                        self.lists.retain(|list| *list != query);
                     }
                     if change["type"] != "Add" {
                         continue;
                     }
                     let request = &change["args"][0]["request"];
+                    if request["kind"] == "open" && request["args"]["run"] == LATE {
+                        self.late.push(query);
+                        continue;
+                    }
                     updates.push(match request["kind"].as_str() {
                         Some("identity") => Self::updated(query, &super::driver::signed_out()),
                         Some("resolve") => Self::updated(query, &self.resolve(request)),
                         Some("rows") => {
-                            let page = serde_json::from_str(&self.page())
-                                .map_err(|error| error.to_string())?;
-                            Self::updated(query, &super::driver::fetched(&page, request)?)
+                            self.reads.push((query, request.clone()));
+                            self.fetched(query, request)?
+                        }
+                        Some("open") if request["args"]["run"] == LISTED => {
+                            self.lists.push(query);
+                            self.listing(query)
                         }
                         Some("open") => {
                             self.opens.push(query);
@@ -189,17 +205,17 @@ impl Deployment {
         format!(r#"{{"named":[{named}]}}"#)
     }
 
-    /// The page of the window's rows the deployment holds.
-    fn page(&self) -> String {
+    /// The page of `run`'s window of rows the deployment holds.
+    fn page(&self, run: &str) -> String {
         let (mut members, mut changes, mut spliced) = (Vec::new(), Vec::new(), Vec::new());
         let held = self
             .rows
             .iter()
-            .filter(|(_, run, n)| run == RUN && (0.0..10.0).contains(n));
+            .filter(|(_, of, n)| of == run && (0.0..10.0).contains(n));
         for (index, (id, _, n)) in held.enumerate() {
             members.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
             changes.push(format!(
-                r#"{{"table":"watch","rowId":"{id}","fields":{{"_creationTime":1,"run":"{RUN}","n":{n},"body":"{n}:xx"}}}}"#
+                r#"{{"table":"watch","rowId":"{id}","fields":{{"_creationTime":1,"run":"{run}","n":{n},"body":"{n}:xx"}}}}"#
             ));
             spliced.push(format!(
                 r#"{{"path":"/{index}","table":"watch","rowId":"{id}"}}"#
@@ -223,9 +239,28 @@ impl Deployment {
             ),
             Opens::Healed => Self::updated(
                 query,
-                &format!(r#"{{"pages":[{}],"spans":[{{"at":0}}]}}"#, self.page()),
+                &format!(r#"{{"pages":[{}],"spans":[{{"at":0}}]}}"#, self.page(RUN)),
             ),
         }
+    }
+
+    fn listing(&self, query: u64) -> String {
+        Self::updated(
+            query,
+            &format!(
+                r#"{{"pages":[{}],"spans":[{{"at":0}}]}}"#,
+                self.page(LISTED)
+            ),
+        )
+    }
+
+    fn fetched(&self, query: u64, request: &serde_json::Value) -> Result<String, String> {
+        let page = serde_json::from_str(&self.page(self.listed.unwrap_or(RUN)))
+            .map_err(|error| error.to_string())?;
+        Ok(Self::updated(
+            query,
+            &super::driver::fetched(&page, request)?,
+        ))
     }
 
     fn updated(query: u64, value: &str) -> String {
@@ -298,6 +333,40 @@ impl Deployment {
         }])?;
         self.answer(driven)
     }
+
+    fn opened(&mut self, driven: &mut Driven) -> Result<(), String> {
+        let updates: Vec<String> = std::mem::take(&mut self.late)
+            .into_iter()
+            .map(|query| {
+                Self::updated(
+                    query,
+                    r#"{"pages":[{"members":[],"changes":[],"files":[],"result":[],"resultRows":[],"resultHash":"late"}],"spans":[{"at":0}]}"#,
+                )
+            })
+            .collect();
+        let text = self.transition((self.query_set, self.query_set), &updates);
+        driven.drive(vec![CoreInput::Frame {
+            socket: self.socket,
+            text: text.into(),
+        }])?;
+        self.answer(driven)
+    }
+
+    fn relisted(&mut self, driven: &mut Driven, at: u64) -> Result<(), String> {
+        self.version = at.saturating_sub(1).max(self.version);
+        let mut updates = self
+            .reads
+            .iter()
+            .map(|(query, request)| self.fetched(*query, request))
+            .collect::<Result<Vec<_>, _>>()?;
+        updates.extend(self.lists.iter().map(|query| self.listing(*query)));
+        let text = self.transition((self.query_set, self.query_set), &updates);
+        driven.drive(vec![CoreInput::Frame {
+            socket: self.socket,
+            text: text.into(),
+        }])?;
+        self.answer(driven)
+    }
 }
 
 /// What the watch last answered.
@@ -349,6 +418,7 @@ fn cases(pack: &str, dir: &Path) -> Result<bool, String> {
     checks.extend(behind(pack, &dir.join("behind"))?);
     checks.extend(after(pack, &dir.join("after"))?);
     checks.extend(released(pack, &dir.join("released"))?);
+    checks.extend(restored(pack, &dir.join("restored"))?);
     let reported = report(&checks);
     Ok(costs(pack, dir)? && reported)
 }
@@ -452,13 +522,21 @@ fn started(pack: &str, dir: &Path, answering: Opens) -> Result<(Driven, Deployme
 }
 
 fn watched(driven: &mut Driven, deployment: &mut Deployment) -> Result<(), String> {
+    windowed(driven, deployment, (WATCH, RUN))
+}
+
+fn windowed(
+    driven: &mut Driven,
+    deployment: &mut Deployment,
+    (watch, run): (u32, &str),
+) -> Result<(), String> {
     let window = object(vec![
-        ("run", Value::String(RUN.to_owned())),
+        ("run", Value::String(run.to_owned())),
         ("lo", Value::Float64(0.0)),
         ("hi", Value::Float64(10.0)),
     ]);
     driven.drive(vec![CoreInput::Watch {
-        watch: WATCH,
+        watch,
         provider: 0,
         request: request(CallKind::Query, "watch:window", &window),
         hosted: true,
@@ -639,6 +717,41 @@ fn released(pack: &str, dir: &Path) -> Result<Vec<Check>, String> {
         ),
         (
             "that write released, the refusal answers",
+            after == Answer::Refused,
+            after,
+        ),
+    ])
+}
+
+/// A write to a row another held query lists holding the refusal back, released as that list
+/// last answered it, unchanged, once a late open lets the release run.
+fn restored(pack: &str, dir: &Path) -> Result<Vec<Check>, String> {
+    let (mut driven, mut deployment) = started(pack, dir, Opens::Withheld)?;
+    deployment.listed = Some(LISTED);
+    deployment
+        .rows
+        .push((super::store::convex_id(1 << 20), LISTED.to_owned(), 0.0));
+    watched(&mut driven, &mut deployment)?;
+    windowed(&mut driven, &mut deployment, (WATCH + 1, LISTED))?;
+    let commit = deployment.version + 10;
+    deployment.commits.push_back(commit);
+    seeded(&mut driven, LISTED)?;
+    pushed(&mut driven, &mut deployment)?;
+    windowed(&mut driven, &mut deployment, (WATCH + 2, LATE))?;
+    deployment.relisted(&mut driven, commit)?;
+    let held = answered(&driven);
+    deployment.opened(&mut driven)?;
+    deployment.turn(&mut driven, None, false)?;
+    deployment.turn(&mut driven, None, false)?;
+    let after = answered(&driven);
+    Ok(vec![
+        (
+            "run again over an unreleased write to a listed row of its table, its own run answers",
+            held != Answer::Refused && held != Answer::Nothing,
+            held,
+        ),
+        (
+            "that write released unchanged, the refusal answers",
             after == Answer::Refused,
             after,
         ),

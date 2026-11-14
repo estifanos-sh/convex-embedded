@@ -749,17 +749,25 @@ impl Txn<'_> {
             return Ok(());
         };
         let local_id = head.local_document_id.as_str();
-        if head.held || self.row_has_pending_edit(&member.table, local_id)? {
+        let kept = RowKey {
+            table: member.table.clone(),
+            document_id: local_id.to_owned(),
+        };
+        if self.row_has_pending_edit(&member.table, local_id)? {
+            return Ok(());
+        }
+        if head.held {
+            projection.kept.push(kept);
             return Ok(());
         }
         let accepted = self.origin_accepted_row(&member.table, local_id)?;
         let live = accepted.is_some();
-        projection.committed.push(self.adopt_accepted_row(
-            &member.table,
-            local_id,
-            accepted,
-            head.updated_time,
-        )?);
+        let restored =
+            self.adopt_accepted_row(&member.table, local_id, accepted, head.updated_time)?;
+        if restored.rows.is_empty() {
+            projection.kept.push(kept);
+        }
+        projection.committed.push(restored);
         if live {
             self.origin_base_forget(&member.table, local_id)?;
             self.remote_doc_write(&RowHead { held: true, ..head })?;
@@ -845,6 +853,7 @@ impl Txn<'_> {
             committed,
             reroots,
             disclosed: FxHashSet::default(),
+            kept: Vec::new(),
         })
     }
 
@@ -1239,6 +1248,7 @@ impl Txn<'_> {
             committed,
             reroots,
             disclosed,
+            kept: Vec::new(),
         })
     }
 
