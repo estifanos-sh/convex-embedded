@@ -214,7 +214,6 @@ export class FieldReview {
       () => ({ id: author.id, plain: text }),
       (frontier, counter, clock) =>
         author.fold.write(frontier, [author.writer, counter], [author.writer, clock], text),
-      text,
     );
   }
 
@@ -359,7 +358,6 @@ export class FieldReview {
           () => ({ id, ...args }),
           (frontier, counter, clock) =>
             a.fold.write(frontier, [a.writer, counter], [a.writer, clock], { cell: "absent" }),
-          { cell: "absent" },
         ),
       ]);
       await gate.idle();
@@ -575,7 +573,6 @@ export class FieldReview {
           "notes:set",
           () => ({ id: b.id, plain: "b's head" }),
           () => [],
-          "a digest no row of it matches",
         ),
       ),
     ]);
@@ -706,7 +703,6 @@ export class FieldReview {
             "kinds:put",
             () => ({ id, field: "map", value: { a: -2 } }),
             () => [],
-            "a digest no row of it matches",
           ),
         ]);
         gate.check(answer?.outcome === "head", `a Head answered ${answer?.outcome}`);
@@ -751,7 +747,6 @@ export class FieldReview {
             "kinds:put",
             () => ({ id, field: "set", value: [-2] }),
             () => [],
-            "a digest no row of it matches",
           ),
         ]);
         await gate.idle();
@@ -1354,7 +1349,6 @@ export class FieldReview {
             [writes.writer, clock],
             "before, unrendered secret",
           ),
-        "before, unrendered secret",
       ),
     ]);
     print(`  a row committed, its settle held: ${written?.outcome}`);

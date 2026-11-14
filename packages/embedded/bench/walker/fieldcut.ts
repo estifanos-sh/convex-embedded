@@ -340,7 +340,6 @@ export class FieldCut {
           () => args,
           (frontier, counter, clock) =>
             a.fold.write(frontier, [a.writer, counter], [a.writer, clock], next),
-          next,
         );
       const inserts = [{ ordinal: 0, table: "notes", localId: lineage }];
       const records = together

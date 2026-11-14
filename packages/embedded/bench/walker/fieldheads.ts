@@ -129,7 +129,6 @@ export class FieldHeads {
       () => ({ id: author.id, field: author.field, value: written }),
       (frontier, counter, clock) =>
         author.fold.write(frontier, [author.writer, counter], [author.writer, clock], written),
-      "a run the replay does not repeat",
     );
   }
 
@@ -227,7 +226,6 @@ export class FieldHeads {
       () => ({ id: a.id, plain: "abcX", run: a.run }),
       (frontier, counter, clock) =>
         a.fold.write(frontier, [a.writer, counter], [a.writer, clock], "abcY"),
-      "abcY",
     );
     const typed = (text: string) =>
       a.edits([{ path: [], change: { kind: "insert", rank: 0, text } }], a.run);
@@ -272,7 +270,6 @@ export class FieldHeads {
               () => ({ id: a.id, plain: "abcX", run: a.run }),
               (frontier, counter, clock) =>
                 a.fold.write(frontier, [a.writer, counter], [a.writer, clock], "abcY"),
-              "abcY",
             );
       let answer: Answered | undefined;
       const spent = await gate.spent(async () => {
@@ -302,7 +299,6 @@ export class FieldHeads {
       () => ({ id, suffix: "!" }),
       (frontier, counter, clock) =>
         a.fold.write(frontier, [a.writer, counter], [a.writer, clock], "hello where!"),
-      "a run the replay does not repeat",
     );
     let answers: Answered[];
     try {
@@ -428,7 +424,6 @@ export class FieldHeads {
       () => ({ id, field: "page", value: replayed }),
       (frontier, counter, clock) =>
         d.fold.write(frontier, [d.writer, counter], [d.writer, clock], authored),
-      "a run the replay does not repeat",
     );
     const [answer] = await d.send([record]);
     await gate.idle();
@@ -864,12 +859,8 @@ export class FieldHeads {
     const head =
       authored === undefined
         ? { ...a.record("notes:setRun", args, () => []), fields: [] }
-        : a.record(
-            "notes:setRun",
-            args,
-            (frontier, counter, clock) =>
-              a.fold.write(frontier, [a.writer, counter], [a.writer, clock], authored),
-            "a run the replay does not repeat",
+        : a.record("notes:setRun", args, (frontier, counter, clock) =>
+            a.fold.write(frontier, [a.writer, counter], [a.writer, clock], authored),
           );
     let answers: Answered[];
     try {
@@ -992,7 +983,6 @@ export class FieldHeads {
       () => ({ id, suffix: "!" }),
       (frontier, counter, clock) =>
         a.fold.write(frontier, [a.writer, counter], [a.writer, clock], "hello!"),
-      "hello world!",
     );
     let answers: Answered[];
     try {

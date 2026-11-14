@@ -133,7 +133,6 @@ export class FieldBorn {
         () => ({ run, how, field, last }),
         (frontier, counter, clock) =>
           a.fold.write(frontier, [a.writer, counter], [a.writer, clock], last as Value),
-        last as Value,
       ),
       inserts: [{ ordinal: 0, table: "borns", localId: a.id }],
     };
@@ -145,7 +144,6 @@ export class FieldBorn {
       () => ({ id: rowId, field, value }),
       (frontier, counter, clock) =>
         a.fold.write(frontier, [a.writer, counter], [a.writer, clock], value),
-      value,
     );
   }
 
@@ -243,7 +241,6 @@ export class FieldBorn {
           () => ({ run, field, last, left, ...(bare ? { bare } : {}) }),
           (frontier, counter, clock) =>
             a.fold.write(frontier, [a.writer, counter], [a.writer, clock], last),
-          last,
         ),
         inserts: [{ ordinal: 0, table: "borns", localId: a.id }],
         ...(bare ? { fields: [] } : {}),
@@ -710,7 +707,6 @@ export class FieldBorn {
           () => ({ run, field: "text", last: "spent", left }),
           (frontier, counter, clock) =>
             a.fold.write(frontier, [a.writer, counter], [a.writer, clock], "spent"),
-          "spent",
         ),
         inserts: [{ ordinal: 0, table: "borns", localId: a.id }],
       };

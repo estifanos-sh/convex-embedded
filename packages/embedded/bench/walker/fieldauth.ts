@@ -263,7 +263,6 @@ export class FieldAuth {
       () => ({ id: author.id, plain: text }),
       (frontier, counter, clock) =>
         author.fold.write(frontier, [author.writer, counter], [author.writer, clock], text),
-      text,
     );
   }
 
@@ -401,7 +400,6 @@ export class FieldAuth {
             [author.writer, clock],
             "before, then carol's secret",
           ),
-        "before, then carol's secret",
       ),
     ]);
     this.gate.check(answer?.outcome === "merge", `carol's write answered ${answer?.outcome}`);
@@ -494,7 +492,6 @@ export class FieldAuth {
         built = row(counter, clock);
         return [];
       },
-      value,
     );
     const [field] = record.fields as Record<string, unknown>[];
     return {

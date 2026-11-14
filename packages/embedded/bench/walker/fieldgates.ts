@@ -302,7 +302,6 @@ export class FieldGates {
           [a.writer, clock],
           [{ path: [], change: { kind: "insert", rank: 2, text: "ab" } }],
         ),
-      "a digest no run renders",
     );
     const built = a.edits([{ path: [], change: { kind: "delete", rank: 3, len: 1 } }]);
     const answers = await a.send([headed, built]);
@@ -388,7 +387,6 @@ export class FieldGates {
           [a.writer, clock],
           [{ path: [], change: { kind: "insert", rank: 0, text: "Q" } }],
         ),
-      "Q",
       new Seen(),
     );
     const [answer] = await a.send([record]);

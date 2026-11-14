@@ -9,14 +9,13 @@ import {
   EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
 } from "../../src/contract/wire";
 import { Lineage } from "../../src/component/sequenced/lineage";
-import { Domain } from "../../src/lib/domain";
 import { Writer } from "../../src/sequence/id";
 import type { Edit } from "../../src/sequence/op";
 import { Fold } from "../../src/sequence/fold/field";
 import { type Op, Ops, Row } from "../../src/sequence/fold/row";
 import { PENDING } from "../../src/sequence/fold/rows";
 import type { Kind } from "../../src/sequence/schema";
-import { canonicalJson, hashValue } from "../../src/lib/hash";
+import { canonicalJson } from "../../src/lib/hash";
 import { record } from "../../src/lib/record";
 import { Kinds } from "../../src/server/kinds";
 import schema from "../linear/convex/schema";
@@ -248,7 +247,6 @@ export class Author {
     functionName: string,
     args: (written: string) => Record<string, unknown>,
     author: (frontier: ReturnType<Fold["frontier"]>, counter: number, clock: number) => Op[],
-    ran?: Value,
     frontier = this.fold.frontier(),
   ): Record<string, unknown> {
     const counter = this.counter;
@@ -272,7 +270,6 @@ export class Author {
           rowId: this.id,
           field: this.field,
           row: encoded.slice().buffer,
-          digest: hashValue(Domain.PLAIN, ran ?? this.fold.value(undefined)),
         },
       ],
       logicalFingerprint: String(counter),
@@ -292,7 +289,6 @@ export class Author {
       () => ({ id: this.id, field: this.field, value: written }),
       (frontier, counter, clock) =>
         this.fold.write(frontier, [this.writer, counter], [this.writer, clock], written),
-      written,
     );
   }
 
@@ -302,7 +298,6 @@ export class Author {
       () => ({ id: this.id, plain: written, ...(run === undefined ? {} : { run }) }),
       (frontier, counter, clock) =>
         this.fold.write(frontier, [this.writer, counter], [this.writer, clock], written),
-      written,
     );
   }
 

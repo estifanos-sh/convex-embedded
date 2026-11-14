@@ -207,7 +207,6 @@ export class FieldFinish {
           "notes:set",
           () => ({ id: fresh.id, plain }),
           () => [],
-          "a digest no row of it matches",
         );
         if (bound === "valid") FieldFinish.#bound(record, fresh);
         if (bound === "old") FieldFinish.#bound(record, fresh, old);
@@ -252,7 +251,6 @@ export class FieldFinish {
           "notes:set",
           () => ({ id: reader.id, plain: "head own view" }),
           () => [],
-          "a digest no row of it matches",
         );
         FieldFinish.#bound(own, reader);
         const authored = Row.decode(
@@ -329,7 +327,6 @@ export class FieldFinish {
               "kinds:put",
               () => ({ id, field: "nested", value }),
               () => [],
-              "a digest no row of it matches",
             )
           : author.put(value);
         const [answer] = await author.send([record]);
@@ -532,7 +529,6 @@ export class FieldFinish {
       "notes:set",
       () => ({ id: fresh.id, plain: "head narrowed" }),
       () => [],
-      "a digest no row of it matches",
     );
     FieldFinish.#bound(record, fresh);
     const [answer] = await fresh.send([record]);
@@ -657,7 +653,6 @@ export class FieldFinish {
         "notes:set",
         () => ({ id: author.id, plain: written }),
         () => ops,
-        written,
       );
       FieldFinish.#named(record, author);
       const { answers } = (await gate.hosted.mutation(
@@ -934,7 +929,6 @@ export class FieldFinish {
             "notes:set",
             () => ({ id: author.id, plain: `${text}!` }),
             () => [],
-            "a digest no row of it matches",
           ),
         ]);
       });

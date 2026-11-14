@@ -182,7 +182,6 @@ export class FieldSeed {
       () => ({ id, field: "nested", value: written, spin: SPIN }),
       (frontier, counter, clock) =>
         device.fold.write(frontier, [device.writer, counter], [device.writer, clock], written),
-      written,
     );
     let answer: { outcome?: string } | undefined;
     const spent = await gate.spent(async () => {
