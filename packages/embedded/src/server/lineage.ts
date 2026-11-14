@@ -1,4 +1,5 @@
 import type { GenericDataModel, GenericMutationCtx, GenericQueryCtx } from "convex/server";
+import type { GenericId } from "convex/values";
 
 import { Pointer } from "../lib/pointer";
 import { Minted } from "../lib/minted";
@@ -17,7 +18,7 @@ import type {
   Unhosted,
 } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Behind, Spelled } from "../../../../docs/spec/storage/ids.md";
-import type { Calls } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Addressed, Calls } from "../../../../docs/spec/mutations/replay.yaml";
 
 type Ctx =
   | Pick<GenericQueryCtx<GenericDataModel>, "db" | "meta" | "runQuery">
@@ -48,6 +49,7 @@ export class Lineages {
   readonly #found = new Map<string, string | null>();
   readonly #lineaged = new Map<string, string | null>();
   readonly #numbers = new Map<string, number | undefined>();
+  readonly #tables = new Map<number, string>();
   readonly #expected: { table: string; id: string }[] = [];
 
   constructor(
@@ -303,7 +305,7 @@ export class Lineages {
 
   /** {@link Behind} */
   number(table: string): number | undefined {
-    if (!this.#numbers.has(table)) this.#numbers.set(table, Numbers.of(this.ctx.db, table));
+    if (!this.#numbers.has(table)) this.#learn(table, Numbers.of(this.ctx.db, table));
     return this.#numbers.get(table);
   }
 
@@ -319,8 +321,28 @@ export class Lineages {
         : this.ctx.db.normalizeId(table, id);
     if (found === null) return false;
     const learned = TableNumber.decode(found);
-    this.#numbers.set(table, learned);
+    this.#learn(table, learned);
     return learned === number;
+  }
+
+  /** {@link Addressed}: the table of `tables` an id named without one addresses, or none. */
+  address(id: string, tables: ReadonlySet<string>): [table?: string, id?: GenericId<string>] {
+    const number = TableNumber.decode(id);
+    const named = number === undefined ? undefined : this.#tables.get(number);
+    for (const table of named === undefined ? tables : tables.has(named) ? [named] : []) {
+      const known = this.#numbers.get(table);
+      if (number !== undefined && known !== undefined && known !== number) continue;
+      const found = this.ctx.db.normalizeId(table, id);
+      if (found === null) continue;
+      this.#learn(table, TableNumber.decode(found));
+      return [table, found];
+    }
+    return [];
+  }
+
+  #learn(table: string, number: number | undefined): void {
+    this.#numbers.set(table, number);
+    if (number !== undefined) this.#tables.set(number, table);
   }
 
   /** {@link Behind} */
@@ -382,7 +404,7 @@ export class Lineages {
 
   /** Takes the pairs and table numbers an earlier record's lookups found ({@link Shared}). */
   hand(pairs: readonly Named[], numbers: readonly { table: string; number: number }[]): void {
-    for (const { table, number } of numbers) this.#numbers.set(table, number);
+    for (const { table, number } of numbers) this.#learn(table, number);
     for (const { table, id, lineage } of pairs) {
       if (lineage === id) {
         if (!this.#lineaged.has(`${table}\u0000${id}`))

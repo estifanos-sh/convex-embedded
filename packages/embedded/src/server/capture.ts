@@ -58,7 +58,7 @@ export function memberKey(table: string, rowId: string): string {
 /** {@link Rendered} */
 export class Capture implements HostedWriter {
   private readonly real: HostedReader;
-  private readonly tables: readonly string[];
+  private readonly tables: ReadonlySet<string>;
   /** What a mutation wrote through this capture. */
   readonly ledger = new Ledger(async (table, id, field) => {
     const row = await this.known(table, id);
@@ -133,7 +133,7 @@ export class Capture implements HostedWriter {
     this.meter = new Meter(ctx);
     this.bounds = new Bounds(ctx, installation.component.rows.span, keys);
     this.lineages = new Lineages(ctx, installation);
-    this.tables = [...installation.tableNames, ...installation.placements.remoteTables];
+    this.tables = new Set([...installation.tableNames, ...installation.placements.remoteTables]);
     this.reads = paging && writes === undefined ? new Reads(installation.indexes) : undefined;
   }
 
@@ -165,7 +165,8 @@ export class Capture implements HostedWriter {
   async get(
     ...address: [id: GenericId<string>] | [table: string, id: GenericId<string>]
   ): Promise<GenericDocument | null> {
-    const [table, id] = address.length === 2 ? address : this.address(address[0]);
+    const [table, id] =
+      address.length === 2 ? address : this.lineages.address(address[0], this.tables);
     if (table === undefined || id === undefined) return null;
     assertReplicatedTable(this.installation.tableNames, table);
     return await this.turn.after(async () => await this.#held(table, await this.row(table, id)));
@@ -734,17 +735,8 @@ export class Capture implements HostedWriter {
     return this.writes;
   }
 
-  /** The table an unqualified id addresses, or none when no visible table claims it. */
-  private address(id: string): [table?: string, id?: GenericId<string>] {
-    for (const table of this.tables) {
-      const known = this.real.normalizeId(table, id);
-      if (known !== null) return [table, known];
-    }
-    return [];
-  }
-
   private located(id: string): [table: string, id: GenericId<string>] {
-    const [table, known] = this.address(id);
+    const [table, known] = this.lineages.address(id, this.tables);
     if (table === undefined || known === undefined) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",

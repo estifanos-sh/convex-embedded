@@ -111,6 +111,19 @@ Run:
     Closed).
   from: [Alone, principles.Typed, principles.NoLoss]
 
+Addressed:
+  rule: >-
+    A handler naming a row by its id alone reaches the visible table whose number the id spells
+    (storage/ids.md, Spelled), asking `normalizeId` of that table alone once the run knows which
+    table holds the number; until then it asks, in turn, each visible table whose number the run
+    does not know, and learns the number of the one that takes the id. A record's run hands the
+    numbers it learned to its call's later records with its pairs (fields/lineage.yaml, Shared), so
+    a call scans in turn at most once for each table it addresses, that first access still asking
+    each visible table whose number the call does not yet know, and every later access of that
+    table asks it alone. An id no visible table takes reads as none to `get`, and `patch`, `replace`
+    and `delete` refuse it `EMBEDDED_INVALID_ARGUMENT`.
+  from: [fields/lineage.Shared, principles.Cost, principles.Convex]
+
 Owned:
   rule: >-
     A run's handler owns what it reads and writes, as Convex's `ctx.db` hands it: its arguments, each

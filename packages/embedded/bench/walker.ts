@@ -36,6 +36,8 @@
  *   watched queries, as `walker/shells.ts` does;
  * - `known` counts the fingerprint bytes a re-run's pieces take and the rows its answer carries
  *   over a held page of `n` and `10n` rows, as `walker/known.ts` does;
+ * - `addressed` counts the `normalizeId` calls a bare-id read and patch make over `n` and `10n`
+ *   tables, as `walker/addressed.ts` does;
  * - `split` opens a page whose rows exceed one transaction's reads or one return and reads its
  *   pending pieces, counting each run's and read's return, as `walker/split.ts` does;
  * - `failover` counts what a leader change with `n` and `10n` followers and `k` mutations in flight
@@ -77,6 +79,7 @@ import { BlockCases } from "./walker/block";
 import { CutCost } from "./walker/cuts";
 import { KnownCost } from "./walker/known";
 import { SplitCost } from "./walker/split";
+import { AddressCost } from "./walker/addressed";
 import { Scale } from "./walker/scale";
 
 const [command, ...rest] = process.argv.slice(2);
@@ -145,6 +148,10 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
   if (!flat) process.exitCode = 1;
 } else if (command === "known") {
   const { lines, flat } = await KnownCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "addressed") {
+  const { lines, flat } = await AddressCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "split") {
