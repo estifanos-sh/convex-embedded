@@ -32,6 +32,7 @@ import {
 import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { Fold } from "../../src/sequence/fold/field";
+import { Ops } from "../../src/sequence/fold/row";
 import type { Seed } from "../../../../docs/spec/fields/merge.yaml";
 import { Field } from "../../src/sequence/v2/field";
 import { FOLD } from "../../src/sequence/v2/integrate";
@@ -232,26 +233,66 @@ const seeds = (
   lines: string[],
 ): void => {
   const other = Writer.replica("other");
-  const rich = (text: string, value: Value): Value => ({
-    marks: [{ from: 1, key: "b", to: 3, value }],
-    text,
+  const mark = (from: number, key: string, to: number, value: Value): Value => ({
+    from,
+    key,
+    to,
+    value,
   });
-  const nested: Kind = {
+  const rich = (text: string, marks: Value[]): Value => ({ marks, text });
+  const item = (body: Value): Value => ({ body });
+  const list = (body: Kind): Kind => ({
     kind: "list",
-    item: { kind: "map", fields: [["body", { kind: "text" }]] },
-  };
-  const cases: [string, Kind, Value[]][] = [
-    ["seed.text", { kind: "text" }, ["hello", "hel-lo!"]],
-    ["seed.rich", { kind: "rich" }, [rich("hello", true), rich("hel-lo", null)]],
-    ["seed.nested", nested, [[{ body: "ab" }, { body: "cd" }]]],
+    item: { kind: "map", fields: [["body", body]] },
+  });
+  const typed = (words: string[]): [Writer, Value][] => words.map((word) => [writer, word]);
+  const cases: [string, Kind, [Writer, Value][]][] = [
+    [
+      "seed.text",
+      { kind: "text" },
+      [
+        [writer, "hello"],
+        [other, "hel-lo!"],
+      ],
+    ],
+    [
+      "seed.rich",
+      { kind: "rich" },
+      [
+        [writer, rich("hello", [mark(1, "b", 3, true)])],
+        [other, rich("hel-lo", [mark(1, "b", 3, null)])],
+      ],
+    ],
+    ["seed.nested", list({ kind: "text" }), [[writer, [item("ab"), item("cd")]]]],
+    ["seed.backward", { kind: "text" }, typed(["a", "ba", "cba", "dcba"])],
+    ["seed.deleted", { kind: "text" }, typed(["a", "ab", "abc", "abcd", "abcde", "abde"])],
+    [
+      "seed.marks",
+      { kind: "rich" },
+      [
+        [writer, rich("hello", [])],
+        [writer, rich("hello", [mark(0, "b", 2, true)])],
+        [
+          other,
+          rich("hello", [mark(0, "b", 2, true), mark(2, "b", 5, "red"), mark(1, "c", 4, true)]),
+        ],
+      ],
+    ],
+    [
+      "seed.nestedrich",
+      list({ kind: "rich" }),
+      [[writer, [item(rich("ab", [mark(0, "b", 1, true)])), item(rich("cd", []))]]],
+    ],
   ];
   for (const [name, kind, written] of cases) {
     const fold = new Fold(kind, Fold.TOP);
+    const clocks = new Map<string, [number, number]>();
     try {
-      written.forEach((value, at) => {
-        const by = at === 0 ? writer : other;
-        fold.write(undefined, [by, 1], [by, 0], value);
-        fold.settle(by, 1, at + 1);
+      written.forEach(([by, value], at) => {
+        const [counter, clock] = clocks.get(by.hex) ?? [0, 0];
+        const ops = fold.write(undefined, [by, counter + 1], [by, clock], value);
+        clocks.set(by.hex, [counter + 1, clock + ops.reduce((sum, op) => sum + Ops.minted(op), 0)]);
+        fold.settle(by, counter + 1, at + 1);
       });
       line(name, fold.encode());
     } catch {

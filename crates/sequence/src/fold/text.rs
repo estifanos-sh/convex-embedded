@@ -313,7 +313,7 @@ impl Text {
         _: &mut Rows,
         reader: &mut Reader<'_>,
         ids: &mut Writers,
-    ) -> Result<Self, Refusal> {
+    ) -> Result<Self, Error> {
         let (mut out, shown) = Self::read(reader, ids)?;
         let live = out.live(shown);
         out.marks_plain(reader, &live)?;
@@ -324,7 +324,7 @@ impl Text {
         rows: &mut Rows,
         reader: &mut Reader<'_>,
         ids: &mut Writers,
-    ) -> Result<Self, Refusal> {
+    ) -> Result<Self, Error> {
         let (mut out, shown) = Self::read(reader, ids)?;
         out.sow(rows, reader, ids)?;
         let mut index = None;
@@ -342,6 +342,9 @@ impl Text {
                     .ok_or_else(|| reader.refusal_at(reader.at(), "a mark's stamp"))?;
                 let writer = ids.read_writer(reader)?;
                 let counter = reader.u64()?;
+                if stamp > SAFE || counter > SAFE {
+                    return Err(Error::limit("a seed's mark past a safe integer"));
+                }
                 let index = reader.u32()?;
                 let value = reader.option(&mut |reader| Value::read(reader))?;
                 let row = match last {
@@ -361,7 +364,9 @@ impl Text {
                 let (Some((start, stop)), Some((row, index, value))) =
                     (stretch, entries.get(held as usize))
                 else {
-                    return Err(reader.refusal_at(reader.at(), "a mark over live text"));
+                    return Err(reader
+                        .refusal_at(reader.at(), "a mark over live text")
+                        .into());
                 };
                 for ordinal in start..stop {
                     let node = usize::try_from(ordinal)
@@ -385,21 +390,28 @@ impl Text {
         rows: &mut Rows,
         reader: &mut Reader<'_>,
         ids: &mut Writers,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), Error> {
         let mut runs = reader.count()?;
         rows.reserve_sown(runs);
         let mut run: Option<(u32, u64, u64, u64, u32)> = None;
         self.pos.sow(&mut |node| {
             if run.is_none_or(|(_, past, ..)| u64::from(node) >= past) {
                 if runs == 0 {
-                    return Err(reader.refusal_at(reader.at(), "a counter per live scalar"));
+                    return Err(reader
+                        .refusal_at(reader.at(), "a counter per live scalar")
+                        .into());
                 }
                 runs -= 1;
                 let writer = ids.read_writer(reader)?;
                 let (packed, len) = (reader.u64()?, reader.u64()?);
                 let (first, step) = (packed >> 2, packed & 3);
-                if len == 0 || step > FALL || first.checked_add(len).is_none() {
-                    return Err(reader.refusal_at(reader.at(), "a counter per live scalar"));
+                if len == 0 || step > FALL {
+                    return Err(reader
+                        .refusal_at(reader.at(), "a counter per live scalar")
+                        .into());
+                }
+                if first > SAFE >> 2 || first.checked_add(len).is_none_or(|end| end > SAFE) {
+                    return Err(Error::limit("a seed's counter past its packing"));
                 }
                 let row = match step {
                     SAME => rows.seed(&writer, first, 0),
@@ -413,11 +425,15 @@ impl Text {
                 {
                     Ok(row)
                 }
-                _ => Err(reader.refusal_at(reader.at(), "a counter per live scalar")),
+                _ => Err(reader
+                    .refusal_at(reader.at(), "a counter per live scalar")
+                    .into()),
             }
         })?;
         if runs > 0 {
-            return Err(reader.refusal_at(reader.at(), "a counter per live scalar"));
+            return Err(reader
+                .refusal_at(reader.at(), "a counter per live scalar")
+                .into());
         }
         Ok(())
     }

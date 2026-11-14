@@ -614,6 +614,7 @@ struct Tally {
     reseeded: u64,
     late: u64,
     sunk: u64,
+    below: u64,
 }
 
 fn names(frontier: &Frontier, floor: &Frontier) -> bool {
@@ -653,7 +654,7 @@ fn tail(
                 }
             }
             Err(_) if names(&row.frontier, &floor) => tally.lost += 1,
-            Err(_) => {}
+            Err(_) => tally.below += 1,
         }
     }
     Ok(fold.encode()? == whole && tally.misrendered == misrendered && tally.lost == lost)
@@ -665,6 +666,23 @@ struct Pending {
     steps: u64,
     parted: u64,
     errors: u64,
+    both: u64,
+}
+
+impl Pending {
+    fn agreed(&mut self, one: bool, other: bool) -> bool {
+        match (one, other) {
+            (true, true) => true,
+            (false, false) => {
+                self.both += 1;
+                true
+            }
+            _ => {
+                self.parted += 1;
+                false
+            }
+        }
+    }
 }
 
 fn pending(
@@ -717,7 +735,10 @@ fn pending(
                         clock += one.iter().map(Op::minted).sum::<u64>();
                         held.push_back(counter);
                     }
-                    (Err(_), Err(_)) => counter -= 1,
+                    (Err(_), Err(_)) => {
+                        counter -= 1;
+                        out.both += 1;
+                    }
                     _ => {
                         out.parted += 1;
                         return Ok(());
@@ -728,10 +749,8 @@ fn pending(
         if draw.chance(25) {
             if let Some(settled) = held.pop_front() {
                 let stamp = row.stamp.saturating_sub(draw.below(4) as u64);
-                if whole.settle(&writer, settled, stamp).is_ok()
-                    != seeded.settle(&writer, settled, stamp).is_ok()
-                {
-                    out.parted += 1;
+                let one = whole.settle(&writer, settled, stamp).is_ok();
+                if !out.agreed(one, seeded.settle(&writer, settled, stamp).is_ok()) {
                     return Ok(());
                 }
             }
@@ -759,8 +778,7 @@ fn pending(
             whole.settle(&writer, settled, last),
             seeded.settle(&writer, settled, last),
         );
-        if one.is_ok() != other.is_ok() {
-            out.parted += 1;
+        if !out.agreed(one.is_ok(), other.is_ok()) {
             return Ok(());
         }
     }
@@ -906,6 +924,10 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
         && viewed.misrendered == 0
         && viewed.lost == 0
         && control.parted > 0
+        && viewed.late > 0
+        && viewed.sunk > 0
+        && viewed.reseeded > 0
+        && viewed.renders > 0
         && device.parted == 0
         && device.errors == 0;
     println!(
@@ -922,6 +944,7 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
             "reseeded": viewed.reseeded,
             "late": viewed.late,
             "sunk": viewed.sunk,
+            "below": viewed.below,
             "control": {
                 "cuts": control.cuts,
                 "parted": control.parted,
@@ -929,12 +952,14 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
                 "renders": control.renders,
                 "misrendered": control.misrendered,
                 "lost": control.lost,
+                "below": control.below,
             },
             "pending": {
                 "runs": device.runs,
                 "steps": device.steps,
                 "parted": device.parted,
                 "errors": device.errors,
+                "bothRefused": device.both,
             },
         })
     );

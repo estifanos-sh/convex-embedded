@@ -21,7 +21,7 @@ const ID = 1 + 5 + 1 + 36;
 /** `,"children":[]`. */
 const CHILDREN = 1 + 10 + 1 + 2;
 
-const refuse = (message: string): never => {
+export const refuse = (message: string): never => {
   throw new EmbeddedInadmissibleError("limitExceeded", { message });
 };
 

@@ -1,11 +1,12 @@
 import type { Value } from "convex/values";
 
-import { EmbeddedInadmissibleError, EmbeddedInvariantError } from "../../lib/error";
+import { EmbeddedInvariantError } from "../../lib/error";
 
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import type { Rendered } from "../diff";
 import type { Id } from "../id";
+import { refuse } from "../fits";
 import { Codec, type Writers } from "../v2/codec";
 import { Values } from "../values";
 import { type Covered, type Entry, Register } from "./keyed";
@@ -135,9 +136,8 @@ const spell = (marked: Marked, rows: Rows, out: Bytes, ids: Writers): void => {
 
 const PACKED = Math.floor(Number.MAX_SAFE_INTEGER / 4);
 
-const refuse = (message: string): never => {
-  throw new EmbeddedInadmissibleError("limitExceeded", { message });
-};
+const bounded = (value: bigint, most: number, message: string): number =>
+  value <= BigInt(most) ? Number(value) : refuse(message);
 
 const missing = (): never => {
   throw new EmbeddedInvariantError("sequence: a seed's mark it does not hold");
@@ -221,10 +221,17 @@ export class Text {
       const entries: (readonly [number, number, Value | undefined])[] = [];
       let last: readonly [number, string, number, number] | undefined;
       for (let count = reader.count(); count > 0; count--) {
-        const stamp = (last?.[0] ?? 0) + Codec.number(reader, "a mark's stamp");
-        if (stamp > Number.MAX_SAFE_INTEGER) reader.refuse("a mark's stamp");
+        const stamp = bounded(
+          BigInt(last?.[0] ?? 0) + reader.u64(),
+          Number.MAX_SAFE_INTEGER,
+          "a seed's mark past a safe integer",
+        );
         const writer = ids.readWriter(reader);
-        const counter = Codec.number(reader, "a counter");
+        const counter = bounded(
+          reader.u64(),
+          Number.MAX_SAFE_INTEGER,
+          "a seed's mark past a safe integer",
+        );
         const index = reader.u32();
         const value = reader.bool() ? reader.value() : undefined;
         const row =
@@ -263,11 +270,15 @@ export class Text {
         if (runs === 0) reader.refuse("a counter per live scalar");
         runs--;
         const writer = ids.readWriter(reader);
-        const packed = Codec.number(reader, "a counter per live scalar");
-        const len = Codec.number(reader, "a counter per live scalar");
-        const [first, step] = [Math.floor(packed / 4), packed % 4];
-        if (len === 0 || step > FALL || first + len > Number.MAX_SAFE_INTEGER)
-          reader.refuse("a counter per live scalar");
+        const [packed, wide] = [reader.u64(), reader.u64()];
+        const step = Number(packed & 3n);
+        if (wide === 0n || step > FALL) reader.refuse("a counter per live scalar");
+        const first = bounded(packed >> 2n, PACKED, "a seed's counter past its packing");
+        const len = bounded(
+          wide,
+          Number.MAX_SAFE_INTEGER - first,
+          "a seed's counter past its packing",
+        );
         const row =
           step === SAME
             ? rows.seed(writer, first, 0)

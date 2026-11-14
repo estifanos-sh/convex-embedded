@@ -3,7 +3,7 @@ use std::hash::Hasher;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHasher};
-use value::{Limits, Object, Reader, Refusal, Value, Writer as Bytes};
+use value::{Limits, Object, Reader, Value, Writer as Bytes};
 
 use crate::diff::Diff;
 use crate::error::Error;
@@ -239,7 +239,7 @@ impl Fold {
         kind: Kind,
         level: usize,
         bytes: &[u8],
-        loaded: fn(&mut Rows, &mut Reader<'_>, &mut Writers) -> Result<Text, Refusal>,
+        loaded: fn(&mut Rows, &mut Reader<'_>, &mut Writers) -> Result<Text, Error>,
     ) -> Result<Self, Error> {
         let mut reader = Reader::new(bytes);
         let mut ids = Writers::default();

@@ -313,10 +313,7 @@ impl Positions {
     }
 
     /// docs/spec/fields/merge.yaml, Seed
-    pub(super) fn sow(
-        &mut self,
-        row: &mut dyn FnMut(u32) -> Result<u32, Refusal>,
-    ) -> Result<(), Refusal> {
+    pub(super) fn sow<E>(&mut self, row: &mut dyn FnMut(u32) -> Result<u32, E>) -> Result<(), E> {
         let Self { order, rows, .. } = self;
         for run in order.spans().filter(|run| run.shown) {
             for node in run.first..run.first + run.len {

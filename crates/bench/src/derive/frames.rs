@@ -285,53 +285,118 @@ fn persisted(writer: Writer) {
     wrote(&mut deep, &nested, writer, &mut clock, "deep");
 }
 
-/// A fold's seeds, which the deployment keeps (docs/spec/fields/merge.yaml, Seed): a text another
-/// writer typed into, a rich text marked and unmarked, and a list of texts, each a line.
+/// A fold's seeds, which the deployment keeps (docs/spec/fields/merge.yaml, Seed), each a line: every
+/// run step, a gap, differenced mark stamps under two keys, and texts nested in a list.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture per seed shape, spelled out"
+)]
 fn seeds(writer: Writer) {
     let other = Writer::replica("other");
-    let rich = |text: &str, value: Value| {
+    let mark = |from: f64, key: &str, to: f64, value: Value| {
         object(vec![
-            (
-                "marks",
-                Value::Array(vec![object(vec![
-                    ("from", Value::Float64(1.0)),
-                    ("key", string("b")),
-                    ("to", Value::Float64(3.0)),
-                    ("value", value),
-                ])]),
-            ),
-            ("text", string(text)),
+            ("from", Value::Float64(from)),
+            ("key", string(key)),
+            ("to", Value::Float64(to)),
+            ("value", value),
         ])
     };
-    let item = |body: &str| object(vec![("body", string(body))]);
-    let nested = Kind::List(Box::new(Kind::Map(vec![("body".to_owned(), Kind::Text)])));
+    let rich = |text: &str, marks: Vec<Value>| {
+        object(vec![("marks", Value::Array(marks)), ("text", string(text))])
+    };
+    let item = |body: Value| object(vec![("body", body)]);
+    let list = |body: Kind| Kind::List(Box::new(Kind::Map(vec![("body".to_owned(), body)])));
+    let typed = |words: &[&str]| words.iter().map(|word| (writer, string(word))).collect();
     for (name, kind, written) in [
         (
             "seed.text",
             Kind::Text,
-            vec![string("hello"), string("hel-lo!")],
+            vec![(writer, string("hello")), (other, string("hel-lo!"))],
         ),
         (
             "seed.rich",
             Kind::Rich,
             vec![
-                rich("hello", Value::Boolean(true)),
-                rich("hel-lo", Value::Null),
+                (
+                    writer,
+                    rich("hello", vec![mark(1.0, "b", 3.0, Value::Boolean(true))]),
+                ),
+                (
+                    other,
+                    rich("hel-lo", vec![mark(1.0, "b", 3.0, Value::Null)]),
+                ),
             ],
         ),
         (
             "seed.nested",
-            nested,
-            vec![Value::Array(vec![item("ab"), item("cd")])],
+            list(Kind::Text),
+            vec![(
+                writer,
+                Value::Array(vec![item(string("ab")), item(string("cd"))]),
+            )],
+        ),
+        (
+            "seed.backward",
+            Kind::Text,
+            typed(&["a", "ba", "cba", "dcba"]),
+        ),
+        (
+            "seed.deleted",
+            Kind::Text,
+            typed(&["a", "ab", "abc", "abcd", "abcde", "abde"]),
+        ),
+        (
+            "seed.marks",
+            Kind::Rich,
+            vec![
+                (writer, rich("hello", Vec::new())),
+                (
+                    writer,
+                    rich("hello", vec![mark(0.0, "b", 2.0, Value::Boolean(true))]),
+                ),
+                (
+                    other,
+                    rich(
+                        "hello",
+                        vec![
+                            mark(0.0, "b", 2.0, Value::Boolean(true)),
+                            mark(2.0, "b", 5.0, string("red")),
+                            mark(1.0, "c", 4.0, Value::Boolean(true)),
+                        ],
+                    ),
+                ),
+            ],
+        ),
+        (
+            "seed.nestedrich",
+            list(Kind::Rich),
+            vec![(
+                writer,
+                Value::Array(vec![
+                    item(rich("ab", vec![mark(0.0, "b", 1.0, Value::Boolean(true))])),
+                    item(rich("cd", Vec::new())),
+                ]),
+            )],
         ),
     ] {
         let mut fold = Fold::new(kind, Fold::TOP);
+        let mut clocks: Vec<(Writer, u64, u64)> = Vec::new();
         let mut seeded = Ok(());
-        for (at, value) in written.iter().enumerate() {
-            let by = if at == 0 { &writer } else { &other };
+        for (at, (by, value)) in written.iter().enumerate() {
+            let held = clocks.iter().position(|(named, _, _)| named == by);
+            let slot = held.unwrap_or_else(|| {
+                clocks.push((*by, 0, 0));
+                clocks.len() - 1
+            });
+            let (_, counter, clock) = &mut clocks[slot];
+            *counter += 1;
+            let (counter, mint) = (*counter, *clock);
             seeded = seeded
-                .and_then(|()| fold.write(None, (by, 1), (by, 0), value))
-                .and_then(|_| fold.settle(by, 1, at as u64 + 1));
+                .and_then(|()| fold.write(None, (by, counter), (by, mint), value))
+                .and_then(|ops| {
+                    *clock += ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
+                    fold.settle(by, counter, at as u64 + 1)
+                });
         }
         match seeded.and_then(|()| fold.encode()) {
             Ok(bytes) => line(name, &bytes),
