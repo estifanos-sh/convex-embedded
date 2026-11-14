@@ -1163,6 +1163,18 @@ Listed:
       principles.Cost,
     ]
 
+Sown:
+  rule: >-
+    A text's seed is its pages read at the root's state and spelled as the engine's snapshot
+    (fields/merge.yaml, Seed): each run a chain under its anchor and side, a dead run its positions
+    alone, the stretches the state shows, the text of those, each shown run's writer, counter and
+    rise, and each shown scalar's last mark of a key with its stamp, writer, counter and index; its
+    frontier is each writer's highest folded counter, on the root, and the counters the root's state
+    holds past that are spent. It is the bytes the fold of the log to the root's cursor encodes,
+    written nowhere, and every row logged past the root stands on it as logged: a field whose own
+    kind is `text` or `rich` is offered it, and any other field rows.
+  from: [fields/merge.Seed, Root, Dead, Listed]
+
 Wedged:
   rule: >-
     A fold's failure no row can end is a bug: the settle's shell runs the fold in a nested mutation

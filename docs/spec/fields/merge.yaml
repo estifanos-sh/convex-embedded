@@ -32,9 +32,11 @@ Reads:
 
 Merged:
   rule: >-
-    When the run's compile of every written field against its `B`, under the record's writer and
-    clock, equals the record's edits byte for byte and the run writes no other field, the edits
-    become canonical as authored on the writer's branch, merged with every entry since S.
+    When the record's edits of every written field, folded on its `B` under its writer and clock,
+    render the value the run wrote there, whatever ops spell that value, and the run writes no other
+    field, the edits become canonical as authored on the writer's branch, merged with every entry
+    since S: a fold reads a row's ops as authored, so two spellings of one value fold alike on
+    every port and device.
   from: []
   checked: [converge]
 
@@ -292,6 +294,21 @@ Seed:
     They hold no deleted text, removed member or removed undeclared key: every row above the floor
     names it, so such a removal can only lose to a later write. Two folds at one history encode one
     set of bytes, and one loaded from them authors and reads as one that replayed its rows.
+
+    A text's seed is a view, not a floor. Beside its positions, stretches and live text it holds
+    runs over its positions in order, each of one writer and of counters that stay one value or
+    rise or fall by one a position, a deleted position inside a run taking the counter its place
+    would hold, so each live scalar's inserting writer and counter is its run's; and for each mark
+    key a table of every live scalar's last mark of that key, a valueless one among them, in their
+    order (fields/conflicts.yaml, Keyed), each with its stamp spelled as the difference from the
+    one before it, its writer, counter and op index, and the stretches of live scalars that index
+    the table. A fold whose own kind is `text` or `rich` loaded from it takes every row above it at
+    that row's own frontier and stamp: a range strikes or marks the live scalars its frontier names
+    and no other, and a mark wins by its key, so a row whose frontier does not name the floor, or
+    stamped at or below the seed, is folded, never refused. A deleted scalar keeps its position
+    alone: every view of the fold hides it, so no row above the seed tells who inserted it. Such a
+    fold renders and authors at no frontier below its seed. A text under a map key or in a list item
+    is spelled by the same codec while its fold keeps the floor.
   from:
     [
       Floor,
