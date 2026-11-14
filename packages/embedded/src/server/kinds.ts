@@ -12,7 +12,8 @@ export class Kinds {
   static of(this: void, definition: MergeField): Kind {
     switch (definition.kind) {
       case "text":
-        return definition.marks === true ? { kind: "rich" } : { kind: "text" };
+      case "rich":
+        return { kind: definition.kind };
       case "count":
         return { kind: "count" };
       case "set":
@@ -29,7 +30,7 @@ export class Kinds {
       case "value":
         return { kind: "value" };
       case "text":
-        return shape.marks === true ? { kind: "rich" } : { kind: "text" };
+      case "rich":
       case "count":
       case "set":
       case "cell":

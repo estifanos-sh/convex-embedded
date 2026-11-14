@@ -246,14 +246,12 @@ impl TryFrom<Schema> for storage::StoreSchema {
             let mut merge_fields = Vec::new();
             for field in table.merge_fields.unwrap_or_default() {
                 merge_fields.push(match field {
-                    crate::MergeFieldDef::Text {
-                        field,
-                        optional,
-                        shape,
-                    } => storage::MergeFieldDef {
-                        shape,
-                        ..merge_field(field, storage::MergeFieldKind::Text, optional)
-                    },
+                    crate::MergeFieldDef::Text { field, optional } => {
+                        merge_field(field, storage::MergeFieldKind::Text, optional)
+                    }
+                    crate::MergeFieldDef::Rich { field, optional } => {
+                        merge_field(field, storage::MergeFieldKind::Rich, optional)
+                    }
                     crate::MergeFieldDef::Count { field, optional } => {
                         merge_field(field, storage::MergeFieldKind::Count, optional)
                     }

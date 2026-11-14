@@ -162,7 +162,8 @@ export const BINDING_DECLARATION = {
     MergeFieldDef: {
       tag: "kind",
       variants: {
-        text: { field: "str", optional: "flag", shape: "encoded?" },
+        text: { field: "str", optional: "flag" },
+        rich: { field: "str", optional: "flag" },
         count: { field: "str", optional: "flag" },
         doc: { field: "str", optional: "flag", projection: "encoded", shape: "encoded?" },
         set: { field: "str", optional: "flag", member: "encoded" },

@@ -1377,7 +1377,7 @@ fn collaborative(
 
 /// Refuses an inserted row's initial value of a collaborative field its kind cannot start from.
 fn initial(runtime: &TableRuntime, fields: &Object) -> Result<(), StorageError> {
-    for (meta, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
+    for meta in &runtime.def.merge_fields {
         let Some(initial) = fields.get(&meta.field) else {
             continue;
         };
@@ -1385,23 +1385,22 @@ fn initial(runtime: &TableRuntime, fields: &Object) -> Result<(), StorageError> 
             MergeFieldKind::Count => {
                 !matches!(initial, Value::Float64(number) if number.is_finite())
             }
-            MergeFieldKind::Text => {
-                matches!(kind, sequence::Kind::Rich)
-                    && !matches!(
-                        initial.get("marks"),
-                        Some(Value::Array(marks)) if marks.is_empty()
-                    )
-            }
+            MergeFieldKind::Rich => !matches!(
+                initial.get("marks"),
+                Some(Value::Array(marks)) if marks.is_empty()
+            ),
             MergeFieldKind::Doc => !matches!(initial, Value::Object(_)),
-            MergeFieldKind::Set => false,
+            MergeFieldKind::Text | MergeFieldKind::Set => false,
         };
         if wrong {
             let what = match meta.kind {
                 MergeFieldKind::Count => "initial count must be a finite number",
-                MergeFieldKind::Text => {
+                MergeFieldKind::Rich => {
                     "initial rich text carries no marks; mark it in a later mutation"
                 }
-                MergeFieldKind::Doc | MergeFieldKind::Set => "initial document must be an object",
+                MergeFieldKind::Doc | MergeFieldKind::Set | MergeFieldKind::Text => {
+                    "initial document must be an object"
+                }
             };
             return Err(refused(format!(
                 "insert: {}.{} {what}",

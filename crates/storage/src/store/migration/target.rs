@@ -220,6 +220,7 @@ fn remedy(table: &TableDef, detail: &str) -> String {
             MergeFieldKind::Set => "set",
             MergeFieldKind::Doc => "doc",
             MergeFieldKind::Text => "text",
+            MergeFieldKind::Rich => "rich text",
         };
         return format!(
             "{name}.{} is declared a collaborative {kind} field by the target schema, and rows written before that declaration carry no value the candidate can hydrate into it. Declare it optional so those rows stay valid, or declare it as a plain field in this release and promote it to a collaborative field in a later release, once every row carries a value",

@@ -400,6 +400,7 @@ pub enum MergeFieldKind {
     Set,
     Doc,
     Text,
+    Rich,
 }
 
 /// The full schema handed to `setup`. Mirrors the TS `StoreSchema`.

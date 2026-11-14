@@ -492,9 +492,8 @@ function projectTableForServer(
   const fields = tryObjectFields(table) ?? {};
   let result: TableDefinition = defineTable(hostedValidator(table.validator));
   for (const index of exportedIndexes(exported)) {
-    const searched =
-      index.kind === "search" &&
-      fieldMeta.decode(fields[root(index.paths[0] ?? "")])?.merge.kind === "text";
+    const kind = fieldMeta.decode(fields[root(index.paths[0] ?? "")])?.merge.kind;
+    const searched = index.kind === "search" && (kind === "text" || kind === "rich");
     for (const field of index.paths) {
       if (searched && field === index.paths[0]) continue;
       if (fieldMeta.decode(fields[root(field)]) !== undefined) {
@@ -526,10 +525,7 @@ function serverFields(fields: Record<string, GenericValidator>): Record<string, 
     Object.entries(fields).map(([fieldName, field]) => {
       const merge = fieldMeta.decode(field)?.merge;
       if (merge === undefined) return [fieldName, field];
-      return [
-        fieldName,
-        v.optional(merge.kind === "text" && merge.marks !== true ? v.string() : v.any()),
-      ];
+      return [fieldName, v.optional(merge.kind === "text" ? v.string() : v.any())];
     }),
   );
 }
@@ -604,7 +600,9 @@ function storeTable(
     .filter((index) => !remoteIndexes.includes(index.indexDescriptor))
     .map(({ indexDescriptor, searchField, filterFields }) => {
       // A collaborative text is searched by its rendered text; no other collaborative field is.
-      const text = mergeFields.some((held) => held.field === searchField && held.kind === "text");
+      const text = mergeFields.some(
+        (held) => held.field === searchField && (held.kind === "text" || held.kind === "rich"),
+      );
       for (const field of [searchField, ...filterFields]) {
         if (merge.has(root(field)) && !(text && field === searchField)) {
           throw new EmbeddedDefinitionError(

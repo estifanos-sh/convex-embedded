@@ -20,7 +20,8 @@ export type EmbeddedAnnotatedValidator<Value extends GenericValidator> = Value &
   };
 
 export type EmbeddedMergeMeta =
-  | { kind: "text"; marks?: true }
+  | { kind: "text" }
+  | { kind: "rich" }
   | { kind: "count" }
   | { kind: "doc"; projection: ValidatorJSON; shape?: DocumentShape }
   | { kind: "set"; member: ValidatorJSON };

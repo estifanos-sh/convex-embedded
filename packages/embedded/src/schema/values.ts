@@ -66,19 +66,22 @@ type RichValidator = VObject<
 /**
  * A collaborative text: a string whose concurrent writes merge as character inserts and
  * removals. A mutation writes the whole string; the engine diffs it against the field as the
- * mutation found it. With `{ marks: true }` it is a rich text, read and written as
- * `{ text, marks }`, each mark a `key` and `value` over the characters `from` up to `to`; an
- * insert seeds the characters alone, so its `marks` are `[]` (any mark is
- * `EMBEDDED_INVALID_ARGUMENT`; mark it in a later mutation). See `/features/collaborative-fields`.
+ * mutation found it. See `/features/collaborative-fields`.
  */
-function text(): EmbeddedValue<VString>;
-function text(options: { marks: true }): EmbeddedValue<RichValidator>;
-function text(options?: { marks: true }): EmbeddedValue<VString> | EmbeddedValue<RichValidator> {
-  if (options?.marks === true)
-    return annotate(v.object({ text: v.string(), marks: v.array(markValidator) }), {
-      merge: { kind: "text", marks: true },
-    });
+function text(): EmbeddedValue<VString> {
   return annotate(v.string(), { merge: { kind: "text" } });
+}
+
+/**
+ * A collaborative rich text: a text read and written as `{ text, marks }`, each mark a `key` and
+ * `value` over the characters `from` up to `to`. An insert seeds the characters alone, so its
+ * `marks` are `[]` (any mark is `EMBEDDED_INVALID_ARGUMENT`; mark it in a later mutation). See
+ * `/features/collaborative-fields`.
+ */
+function rich(): EmbeddedValue<RichValidator> {
+  return annotate(v.object({ text: v.string(), marks: v.array(markValidator) }), {
+    merge: { kind: "rich" },
+  });
 }
 
 /**
@@ -202,4 +205,4 @@ function cell<T extends GenericValidator>(value: T): T {
  * });
  * ```
  */
-export const e = Object.freeze({ cell, count, doc, list, set, text, tree });
+export const e = Object.freeze({ cell, count, doc, list, rich, set, text, tree });

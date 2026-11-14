@@ -156,12 +156,7 @@ function encodeField(field: MergeFieldDef): Call.MergeFieldDef {
   const optional = field.optional === true ? { optional: true } : {};
   switch (field.kind) {
     case "text":
-      return {
-        kind: "text",
-        field: field.field,
-        ...optional,
-        ...(field.marks === true ? { shape: { kind: "text", marks: true } } : {}),
-      };
+    case "rich":
     case "count":
       return { kind: field.kind, field: field.field, ...optional };
     case "doc":

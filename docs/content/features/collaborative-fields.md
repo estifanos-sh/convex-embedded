@@ -18,7 +18,7 @@ const schema = defineEmbeddedSchema({
   }),
   blocks: replicatedTable({
     documentId: v.id("documents"),
-    content: e.text({ marks: true }),
+    content: e.rich(),
   }).index("by_documentId", ["documentId"]),
 });
 
@@ -30,16 +30,16 @@ export const rename = replicated.mutation({
 });
 ```
 
-| Kind                      | Value                                         | A write merges as                                            |
-| ------------------------- | --------------------------------------------- | ------------------------------------------------------------ |
-| `e.text()`                | a string                                      | character inserts and removals                               |
-| `e.text({ marks: true })` | `{ text, marks: { from, to, key, value }[] }` | characters, then each mark over the characters it changed    |
-| `e.count()`               | a number                                      | the difference added                                         |
-| `e.set(member)`           | an array, in Convex's value order             | members added and removed                                    |
-| `e.doc(projection)`       | an object                                     | key by key; a key typed as a nested kind merges by that kind |
-| `e.list(item)`            | items with `_id`, or plain values             | inserts, removals and moves                                  |
-| `e.tree(node)`            | nodes with `_id` and `children`               | inserts, removals, moves and new parents                     |
-| `e.cell(value)`           | any value                                     | replaced whole                                               |
+| Kind                | Value                                         | A write merges as                                            |
+| ------------------- | --------------------------------------------- | ------------------------------------------------------------ |
+| `e.text()`          | a string                                      | character inserts and removals                               |
+| `e.rich()`          | `{ text, marks: { from, to, key, value }[] }` | characters, then each mark over the characters it changed    |
+| `e.count()`         | a number                                      | the difference added                                         |
+| `e.set(member)`     | an array, in Convex's value order             | members added and removed                                    |
+| `e.doc(projection)` | an object                                     | key by key; a key typed as a nested kind merges by that kind |
+| `e.list(item)`      | items with `_id`, or plain values             | inserts, removals and moves                                  |
+| `e.tree(node)`      | nodes with `_id` and `children`               | inserts, removals, moves and new parents                     |
+| `e.cell(value)`     | any value                                     | replaced whole                                               |
 
 A list or tree item carries the engine's identity as `_id`, as a Convex document carries its own:
 write an item without `_id` to add it, leave one out to remove it, and reorder the array to move.
@@ -59,7 +59,7 @@ on the deployment in arrival order and the last one stands, and a device whose m
 different order than it showed shows the deployment's row once the move settles.
 
 `e.list`, `e.tree` and `e.cell` are declared inside an `e.doc` projection only;
-`e.text`, `e.count` and `e.set` are fields of their own too. Offline, a mutation runs on the device
+`e.text`, `e.rich`, `e.count` and `e.set` are fields of their own too. Offline, a mutation runs on the device
 and its change merges when it reaches the deployment; a scheduled or internal mutation writes the
 same way on the deployment. When the deployment's run of the mutation writes the field differently
 from the device's run, the deployment's write stands and the device keeps what it showed as a

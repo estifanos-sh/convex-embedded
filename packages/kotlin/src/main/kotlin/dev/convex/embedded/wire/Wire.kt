@@ -110,7 +110,8 @@ enum class Placement(val text: String) {
 }
 
 sealed interface MergeFieldDef {
-  data class Text(val field: String, val optional: Boolean = false, val shape: dev.convex.embedded.wire.Value? = null) : MergeFieldDef
+  data class Text(val field: String, val optional: Boolean = false) : MergeFieldDef
+  data class Rich(val field: String, val optional: Boolean = false) : MergeFieldDef
   data class Count(val field: String, val optional: Boolean = false) : MergeFieldDef
   data class Doc(val field: String, val projection: dev.convex.embedded.wire.Value, val optional: Boolean = false, val shape: dev.convex.embedded.wire.Value? = null) : MergeFieldDef
   data class Set(val field: String, val member: dev.convex.embedded.wire.Value, val optional: Boolean = false) : MergeFieldDef
@@ -842,22 +843,26 @@ internal fun writeMergeFieldDef(out: Writer, value: MergeFieldDef) {
       out.u32(0L)
       out.str(value.field)
       out.bool(value.optional)
-      out.option(value.shape) { o0 -> out.value(o0) }
     }
-    is MergeFieldDef.Count -> {
+    is MergeFieldDef.Rich -> {
       out.u32(1L)
       out.str(value.field)
       out.bool(value.optional)
     }
-    is MergeFieldDef.Doc -> {
+    is MergeFieldDef.Count -> {
       out.u32(2L)
+      out.str(value.field)
+      out.bool(value.optional)
+    }
+    is MergeFieldDef.Doc -> {
+      out.u32(3L)
       out.str(value.field)
       out.bool(value.optional)
       out.value(value.projection)
       out.option(value.shape) { o0 -> out.value(o0) }
     }
     is MergeFieldDef.Set -> {
-      out.u32(3L)
+      out.u32(4L)
       out.str(value.field)
       out.bool(value.optional)
       out.value(value.member)
@@ -866,19 +871,23 @@ internal fun writeMergeFieldDef(out: Writer, value: MergeFieldDef) {
 }
 
 internal fun readMergeFieldDef(input: Reader): MergeFieldDef {
-  return when (input.tag(4)) {
+  return when (input.tag(5)) {
     0 -> {
       val f_field = input.str()
       val f_optional = input.bool()
-      val f_shape = input.option { input.value() }
-      MergeFieldDef.Text(field = f_field, optional = f_optional, shape = f_shape)
+      MergeFieldDef.Text(field = f_field, optional = f_optional)
     }
     1 -> {
       val f_field = input.str()
       val f_optional = input.bool()
-      MergeFieldDef.Count(field = f_field, optional = f_optional)
+      MergeFieldDef.Rich(field = f_field, optional = f_optional)
     }
     2 -> {
+      val f_field = input.str()
+      val f_optional = input.bool()
+      MergeFieldDef.Count(field = f_field, optional = f_optional)
+    }
+    3 -> {
       val f_field = input.str()
       val f_optional = input.bool()
       val f_projection = input.value()

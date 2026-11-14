@@ -24,7 +24,7 @@ const schema = defineEmbeddedSchema({
     .index("by_storageId", ["storageId"])
     .index("by_token", ["token"]),
   blocks: replicatedTable({
-    content: e.text({ marks: true }),
+    content: e.rich(),
     // `stamp` beside the order: the stamp of the text as this writer last saw it (see `stamp`).
     children: e.doc(
       v.object({ blocks: v.optional(e.list(v.id("blocks"))), stamp: v.optional(v.number()) }),

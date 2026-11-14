@@ -12,8 +12,7 @@ pub struct Kinds;
 
 impl Kinds {
     /// The kind a schema's field declares: a `doc` by its shape (`schema/shape.ts`), each key the
-    /// shape names a nested kind that container and every other key plain; a text with marks
-    /// rich.
+    /// shape names a nested kind that container and every other key plain.
     #[must_use]
     #[cfg_attr(
         not(feature = "bench"),
@@ -21,8 +20,8 @@ impl Kinds {
     )]
     pub fn of(kind: MergeFieldKind, shape: Option<&Value>) -> Kind {
         match (kind, shape) {
-            (MergeFieldKind::Text, Some(shape)) => Self::shape(shape).unwrap_or(Kind::Text),
-            (MergeFieldKind::Text, None) => Kind::Text,
+            (MergeFieldKind::Text, _) => Kind::Text,
+            (MergeFieldKind::Rich, _) => Kind::Rich,
             (MergeFieldKind::Count, _) => Kind::Count,
             (MergeFieldKind::Set, _) => Kind::Set,
             (MergeFieldKind::Doc, shape) => shape
@@ -46,8 +45,8 @@ impl Kinds {
                 .unwrap_or(Kind::Value)
         };
         Some(match kind.as_str() {
-            "text" if matches!(fields.get("marks"), Some(Value::Boolean(true))) => Kind::Rich,
             "text" => Kind::Text,
+            "rich" => Kind::Rich,
             "count" => Kind::Count,
             "set" => Kind::Set,
             "cell" => Kind::Cell,

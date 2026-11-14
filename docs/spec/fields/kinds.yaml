@@ -57,7 +57,7 @@ Nesting:
   rule: >-
     A `doc` declares nested kinds in its projection validator, every other value plain; `e.list`,
     `e.tree` and `e.cell` nest only in an `e.doc` (`EMBEDDED_DEFINITION` otherwise), while `e.text`,
-    `e.count` and `e.set` also stand alone.
+    `e.rich`, `e.count` and `e.set` also stand alone.
   from: []
 
 Unwritten:

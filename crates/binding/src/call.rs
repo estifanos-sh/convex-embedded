@@ -758,7 +758,10 @@ pub enum MergeFieldDef {
     Text {
         field: String,
         optional: bool,
-        shape: Option<Encoded>,
+    },
+    Rich {
+        field: String,
+        optional: bool,
     },
     Count {
         field: String,
@@ -779,17 +782,20 @@ pub enum MergeFieldDef {
 
 impl MergeFieldDef {
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(4)? {
+        Ok(match input.tag(5)? {
             0 => Self::Text {
                 field: input.str()?,
                 optional: input.bool()?,
-                shape: input.option(&mut |input| Encoded::read(input))?,
             },
-            1 => Self::Count {
+            1 => Self::Rich {
                 field: input.str()?,
                 optional: input.bool()?,
             },
-            2 => Self::Doc {
+            2 => Self::Count {
+                field: input.str()?,
+                optional: input.bool()?,
+            },
+            3 => Self::Doc {
                 field: input.str()?,
                 optional: input.bool()?,
                 projection: Encoded::read(input)?,

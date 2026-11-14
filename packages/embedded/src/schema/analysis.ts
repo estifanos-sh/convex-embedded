@@ -129,8 +129,9 @@ function decodeMergeField(value: unknown): MergeFieldDef | undefined {
 function decodeMerge(merge: Record<string, unknown> | undefined): EmbeddedMergeMeta | undefined {
   switch (merge?.kind) {
     case "text":
-      if (merge.marks === undefined) return { kind: "text" };
-      return merge.marks === true ? { kind: "text", marks: true } : undefined;
+      return { kind: "text" };
+    case "rich":
+      return { kind: "rich" };
     case "count":
       return { kind: "count" };
     case "set": {

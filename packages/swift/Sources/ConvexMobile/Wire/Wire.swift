@@ -203,7 +203,8 @@ extension Wire {
   }
 
   enum MergeFieldDef {
-    case text(field: String, optional: Bool = false, shape: Value? = nil)
+    case text(field: String, optional: Bool = false)
+    case rich(field: String, optional: Bool = false)
     case count(field: String, optional: Bool = false)
     case doc(field: String, optional: Bool = false, projection: Value, shape: Value? = nil)
     case set(field: String, optional: Bool = false, member: Value)
@@ -1264,23 +1265,26 @@ extension Wire {
 
   static func writeMergeFieldDef(_ out: Writer, _ value: MergeFieldDef) throws {
     switch value {
-      case .text(let f_field, let f_optional, let f_shape):
+      case .text(let f_field, let f_optional):
       out.u32(0)
       out.str(f_field)
       out.bool(f_optional)
-      try out.option(f_shape) { o0 in try out.value(o0) }
-      case .count(let f_field, let f_optional):
+      case .rich(let f_field, let f_optional):
       out.u32(1)
       out.str(f_field)
       out.bool(f_optional)
-      case .doc(let f_field, let f_optional, let f_projection, let f_shape):
+      case .count(let f_field, let f_optional):
       out.u32(2)
+      out.str(f_field)
+      out.bool(f_optional)
+      case .doc(let f_field, let f_optional, let f_projection, let f_shape):
+      out.u32(3)
       out.str(f_field)
       out.bool(f_optional)
       try out.value(f_projection)
       try out.option(f_shape) { o0 in try out.value(o0) }
       case .set(let f_field, let f_optional, let f_member):
-      out.u32(3)
+      out.u32(4)
       out.str(f_field)
       out.bool(f_optional)
       try out.value(f_member)
@@ -1288,17 +1292,20 @@ extension Wire {
   }
 
   static func readMergeFieldDef(_ input: Reader) throws -> MergeFieldDef {
-    switch try input.tag(4) {
+    switch try input.tag(5) {
       case 0:
       let f_field = try input.str()
       let f_optional = try input.bool()
-      let f_shape = try input.option { try input.value() }
-      return .text(field: f_field, optional: f_optional, shape: f_shape)
+      return .text(field: f_field, optional: f_optional)
       case 1:
       let f_field = try input.str()
       let f_optional = try input.bool()
-      return .count(field: f_field, optional: f_optional)
+      return .rich(field: f_field, optional: f_optional)
       case 2:
+      let f_field = try input.str()
+      let f_optional = try input.bool()
+      return .count(field: f_field, optional: f_optional)
+      case 3:
       let f_field = try input.str()
       let f_optional = try input.bool()
       let f_projection = try input.value()

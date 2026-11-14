@@ -118,7 +118,8 @@ fn field_kinds() -> impl Iterator<Item = MergeFieldKind> {
         MergeFieldKind::Count => Some(MergeFieldKind::Set),
         MergeFieldKind::Set => Some(MergeFieldKind::Doc),
         MergeFieldKind::Doc => Some(MergeFieldKind::Text),
-        MergeFieldKind::Text => None,
+        MergeFieldKind::Text => Some(MergeFieldKind::Rich),
+        MergeFieldKind::Rich => None,
     })
 }
 

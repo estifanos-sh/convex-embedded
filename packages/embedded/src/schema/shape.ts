@@ -8,8 +8,7 @@ import { Annotated, fieldMeta } from "./meta";
  */
 export type Shape =
   | { readonly kind: "value" }
-  | { readonly kind: "text"; readonly marks?: true }
-  | { readonly kind: "count" | "set" | "cell" }
+  | { readonly kind: "text" | "rich" | "count" | "set" | "cell" }
   | { readonly kind: "map"; readonly keys: Readonly<Record<string, Shape>> }
   | {
       readonly kind: "list";
@@ -39,9 +38,13 @@ export function shapeOf(validator: GenericValidator): Shape {
   const merge = fieldMeta.decode(validator);
   if (merge !== undefined) {
     const meta = merge.merge;
-    if (meta.kind === "text")
-      return Object.freeze(meta.marks === true ? { kind: "text", marks: true } : { kind: "text" });
-    if (meta.kind === "count" || meta.kind === "set") return Object.freeze({ kind: meta.kind });
+    if (
+      meta.kind === "text" ||
+      meta.kind === "rich" ||
+      meta.kind === "count" ||
+      meta.kind === "set"
+    )
+      return Object.freeze({ kind: meta.kind });
   }
   if (validator.kind !== "object") return VALUE;
   const map = mapOf(validator);

@@ -160,7 +160,10 @@ function hasNestedEmbeddedAnnotation(validator: GenericValidator): boolean {
     const nested =
       document &&
       meta !== undefined &&
-      (meta.merge.kind === "text" || meta.merge.kind === "count" || meta.merge.kind === "set");
+      (meta.merge.kind === "text" ||
+        meta.merge.kind === "rich" ||
+        meta.merge.kind === "count" ||
+        meta.merge.kind === "set");
     if (!root && meta !== undefined && !nested) return true;
     for (const child of Object.values(value)) {
       if (typeof child === "function") continue;

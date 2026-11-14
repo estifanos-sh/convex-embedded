@@ -184,7 +184,7 @@ export class Writes {
     const definition = this.installation.mergeFields.get(table)?.get(field);
     const path = `${table}.${field}`;
     if (definition?.kind === "text") {
-      if (definition.marks !== true && typeof value !== "string")
+      if (typeof value !== "string")
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${path} must be a string`);
     } else if (definition?.kind === "set") {
       if (!Array.isArray(value))

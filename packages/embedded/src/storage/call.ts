@@ -119,7 +119,8 @@ export interface IndexDef {
 }
 export type Placement = "replicated" | "device";
 export type MergeFieldDef =
-  | { kind: "text"; field: string; optional?: boolean; shape?: ConvexValue }
+  | { kind: "text"; field: string; optional?: boolean }
+  | { kind: "rich"; field: string; optional?: boolean }
   | { kind: "count"; field: string; optional?: boolean }
   | { kind: "doc"; field: string; optional?: boolean; projection: ConvexValue; shape?: ConvexValue }
   | { kind: "set"; field: string; optional?: boolean; member: ConvexValue };
@@ -858,19 +859,19 @@ function writeMergeFieldDef(out: Writer, value: MergeFieldDef): void {
       out.u32(0);
       out.str(value.field);
       out.bool(value.optional === true);
-      if (value.shape === undefined) out.byte(0);
-      else {
-        out.byte(1);
-        out.value(value.shape);
-      }
       return;
-    case "count":
+    case "rich":
       out.u32(1);
       out.str(value.field);
       out.bool(value.optional === true);
       return;
-    case "doc":
+    case "count":
       out.u32(2);
+      out.str(value.field);
+      out.bool(value.optional === true);
+      return;
+    case "doc":
+      out.u32(3);
       out.str(value.field);
       out.bool(value.optional === true);
       out.value(value.projection);
@@ -881,7 +882,7 @@ function writeMergeFieldDef(out: Writer, value: MergeFieldDef): void {
       }
       return;
     case "set":
-      out.u32(3);
+      out.u32(4);
       out.str(value.field);
       out.bool(value.optional === true);
       out.value(value.member);

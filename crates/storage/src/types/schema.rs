@@ -77,6 +77,7 @@ const fn kind_tag(kind: MergeFieldKind) -> i64 {
         MergeFieldKind::Set => 1,
         MergeFieldKind::Doc => 2,
         MergeFieldKind::Text => 3,
+        MergeFieldKind::Rich => 4,
     }
 }
 
@@ -128,6 +129,7 @@ fn read_table(values: &mut Values<'_>) -> Result<TableDef, StorageError> {
                     1 => MergeFieldKind::Set,
                     2 => MergeFieldKind::Doc,
                     3 => MergeFieldKind::Text,
+                    4 => MergeFieldKind::Rich,
                     _ => return Err(corrupt("merge field kind")),
                 },
                 optional: values.flag()?,

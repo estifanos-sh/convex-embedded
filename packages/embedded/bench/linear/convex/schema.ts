@@ -36,7 +36,7 @@ export default defineEmbeddedSchema({
   // write one, so these are replicated, and with no deployment their writes stay on the device.
   // The replication workloads seed their notes under a run of their own and list only those.
   notes: replicatedTable({
-    body: e.text({ marks: true }),
+    body: e.rich(),
     /** A plain text the `drain-text` check types into, as the others type into `body`. */
     plain: e.text(),
     doc: e.doc(v.object({ items: v.optional(e.list(v.object({ n: v.number() }))) })),
@@ -205,7 +205,7 @@ export default defineEmbeddedSchema({
     run: v.string(),
     derived: v.optional(v.string()),
     text: e.text(),
-    rich: e.text({ marks: true }),
+    rich: e.rich(),
     count: e.count(),
     set: e.set(v.number()),
     map: e.doc(
@@ -235,10 +235,8 @@ export default defineEmbeddedSchema({
     ),
     page: e.doc(
       v.object({
-        title: v.optional(e.text({ marks: true })),
-        blocks: v.optional(
-          e.tree(v.object({ type: v.string(), content: e.text({ marks: true }) })),
-        ),
+        title: v.optional(e.rich()),
+        blocks: v.optional(e.tree(v.object({ type: v.string(), content: e.rich() }))),
         owned: v.optional(e.tree(v.object({ owner: v.id("notes") }))),
       }),
     ),
@@ -280,7 +278,7 @@ export default defineEmbeddedSchema({
    */
   spreads: replicatedTable({
     run: v.string(),
-    content: e.text({ marks: true }),
+    content: e.rich(),
     children: e.doc(
       v.object({ blocks: v.optional(e.list(v.id("spreads"))), stamp: v.optional(v.number()) }),
     ),
@@ -318,7 +316,7 @@ export default defineEmbeddedSchema({
   }),
   paragraphs: replicatedTable({
     paper: v.id("papers"),
-    content: e.text({ marks: true }),
+    content: e.rich(),
     children: e.doc(
       v.object({ blocks: v.optional(e.list(v.id("paragraphs"))), stamp: v.optional(v.number()) }),
     ),
