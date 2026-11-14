@@ -15,6 +15,7 @@ import type { Counters, Filed, Join, Joined, JoinReplay, Replay } from "./batch"
 import { Capture } from "./capture";
 import { applicationName, componentPath } from "./hosted";
 import type { Named } from "../component/sequenced/lineage";
+import type { Handed } from "../component/sequenced/handed";
 import type { Installation } from "./installation";
 import { assertReplicated, mutationCall, queryCall, replicatedRunQuery } from "./query";
 import type { MutationCtx } from "./replicated";
@@ -38,7 +39,7 @@ export interface Replayed {
   /** Each file the record carries as its device's run stored it, by ordinal. */
   readonly files: readonly Filed[];
   /** {@link Runs} */
-  readonly log?: () => Promise<unknown>;
+  readonly log?: () => Promise<ReadonlyMap<string, Handed>>;
 }
 
 /** {@link RunLaw} */

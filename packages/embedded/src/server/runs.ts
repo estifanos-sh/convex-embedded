@@ -16,6 +16,8 @@ import type { Usage } from "../lib/limit";
 import { record as recordOf } from "../lib/record";
 import { DocumentSize } from "../lib/size";
 import { Cuts } from "../component/sequenced/cut";
+import { Handed } from "../component/sequenced/handed";
+import type { Tailed } from "../component/sequenced/tail";
 import { fieldValue } from "../schema/field";
 import { Marks } from "./marks";
 import { Lineage } from "../component/sequenced/lineage";
@@ -28,7 +30,7 @@ import {
   runValidator,
 } from "./batch";
 import type { Seen } from "./bases";
-import { type Logged, type Logging, Mutation } from "./mutation";
+import { type Logging, type Logs, Mutation } from "./mutation";
 import { Transport } from "./transport";
 import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
 
@@ -87,13 +89,18 @@ export class Runs {
     let refused: Ran["refused"];
     const first =
       records[0] === undefined ? undefined : this.replaying.get(records[0].functionName);
-    const log = async (record?: Logging): Promise<Logged | undefined> => {
+    const handed = new Map<string, Handed>();
+    const hand = (tails: readonly { field: string; tail: Tailed }[]): void => {
+      for (const { field, tail } of tails)
+        handed.set(field, (handed.get(field) ?? new Handed()).merge(tail));
+    };
+    const log = async (record?: Logging): Promise<Logs> => {
       const held = pending.splice(0);
       const pushed = [
         ...held.map(({ deferred }) => deferred.push),
         ...(record === undefined ? [] : [record]),
       ];
-      if (pushed.length === 0 || first === undefined) return undefined;
+      if (pushed.length === 0 || first === undefined) return { handed };
       Transport.why("log", held.length, record === undefined ? "deferred" : "rendering");
       const pushing = marks.now();
       const { records: logged, spent } = await guarded.runMutation(
@@ -106,8 +113,10 @@ export class Runs {
         const replayed = Mutation.logged(deferred, logged[at] ?? Runs.#fewer());
         answered.largest = Math.max(answered.largest, DocumentSize.value(replayed));
         answers.push(replayed);
+        hand(replayed.tails);
       }
-      return record === undefined ? undefined : logged[held.length];
+      const answer = record === undefined ? undefined : logged[held.length];
+      return { handed, ...(answer === undefined ? {} : { logged: answer }) };
     };
     const chain = new Map<string, Value | undefined>();
     const marks = new Marks();
@@ -132,6 +141,7 @@ export class Runs {
         break;
       }
       const before = Runs.#writes(metrics);
+      hand(record.tails);
       const from = record.prepared.seen.flatMap(({ field, view }, j) => {
         const seen: Seen = view;
         if (seen.chained !== true) return [];

@@ -67,6 +67,7 @@ import type {
   Delta,
   Fence,
   Rendered,
+  Snapshot,
   Written,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
@@ -97,6 +98,11 @@ export type Logged = FunctionReturnType<
   Installation["component"]["fields"]["push"]
 >["records"][number];
 export type Logging = FunctionArgs<Installation["component"]["fields"]["push"]>["records"][number];
+/** {@link Snapshot} */
+export interface Logs {
+  readonly logged?: Logged;
+  readonly handed: ReadonlyMap<string, Handed>;
+}
 type MutationTransport = Infer<typeof mutationTransportValidator>;
 
 /**
@@ -285,7 +291,7 @@ export class Mutation {
     authored: Record<string, unknown>,
     replay: Replay,
     opened: Opened,
-    log?: (record?: Logging) => Promise<Logged | undefined>,
+    log?: (record?: Logging) => Promise<Logs>,
     marks?: Marks,
   ): Promise<Replayed | Pending> {
     const { component } = this.installation;
@@ -309,7 +315,7 @@ export class Mutation {
     const run = new Run(
       ctx,
       this.installation,
-      { replay, files, ...(log === undefined ? {} : { log: async () => await log() }) },
+      { replay, files, ...(log === undefined ? {} : { log: async () => (await log()).handed }) },
       undefined,
       opened,
     );
@@ -431,7 +437,7 @@ export class Mutation {
     const logged =
       log === undefined
         ? (await ctx.runMutation(component.fields.push, { records: [args] })).records[0]
-        : await log(args);
+        : (await log(args)).logged;
     if (logged === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "a field push answered no record");
     const digests = new Map<string, string>();

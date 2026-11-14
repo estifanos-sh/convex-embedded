@@ -45,6 +45,7 @@ type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery"
 
 type Viewing = Installation["component"]["fields"]["view"];
 export type Seen = FunctionReturnType<Viewing>["fields"][number];
+type Ask = FunctionArgs<Viewing>["fields"][number];
 
 /** {@link Runs} */
 export interface Prepared {
@@ -119,7 +120,7 @@ export class Bases {
     tails: readonly { field: string; tail: Tailed }[],
     private readonly inserting: string[],
     private readonly prepared?: Prepared,
-    private readonly log?: () => Promise<unknown>,
+    private readonly log?: () => Promise<ReadonlyMap<string, Handed>>,
   ) {
     this.#behind = prepared?.behind === true;
     this.#tails = new Map(tails.map(({ field, tail }) => [field, new Handed(tail)]));
@@ -354,24 +355,23 @@ export class Bases {
   /** {@link Snapshot} */
   async #read(entered: boolean, fields: FunctionArgs<Viewing>["fields"]): Promise<Seen[]> {
     if (fields.length === 0) return [];
-    const prepared = this.prepared;
-    if (prepared !== undefined && !entered) {
-      const seen = new Map(prepared.seen.map(({ field, view }) => [field, view]));
-      return fields.map(({ field }) => seen.get(field) ?? Bases.#missing());
-    }
-    if (this.#behind) {
-      if (this.log === undefined)
-        throw hostedError("EMBEDDED_INVARIANT", "a run's record read behind records no push logs");
-      Transport.why("logged", entered ? "entered" : "viewed");
-      await this.log();
-      this.#behind = false;
-    }
     const { view } = this.installation.component.fields;
     const args = { entered, fields, inserting: this.inserting };
     const asked = entered
       ? await this.ctx.runQuery(view, args)
       : await this.ctx.runQuery(view, args, { useStaleSnapshot: true });
     return asked.fields;
+  }
+
+  /** {@link Snapshot}, {@link Runs} */
+  async #caught(): Promise<void> {
+    if (!this.#behind) return;
+    if (this.log === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "a run's record read behind records no push logs");
+    Transport.why("logged");
+    for (const [field, held] of await this.log())
+      this.#tails.set(field, (this.#tails.get(field) ?? new Handed()).merge(held.wire));
+    this.#behind = false;
   }
 
   /** {@link Snapshot} */
@@ -384,11 +384,10 @@ export class Bases {
   async rendered(
     asked: readonly { table: string; rowId: string; field: string }[],
   ): Promise<Cut[][]> {
+    await this.#caught();
     const named = asked.map(({ table, rowId, field }) => this.#named(table, rowId, field));
-    const viewing = new Map<
-      string,
-      { field: string; kind: unknown; after: ArrayBuffer; row: ArrayBuffer; tail?: Tailed }
-    >();
+    const at = this.ctx.meta.getSnapshotTs();
+    const viewing = new Map<string, Ask>();
     for (const entry of named) {
       if (entry?.row === undefined || this.#rendered.has(entry.ref)) continue;
       const { ref, table, field, after, row } = entry;
@@ -398,16 +397,32 @@ export class Bases {
         kind: this.installation.kinds.get(table)?.get(field),
         after,
         row,
+        at,
         ...(tail === undefined ? {} : { tail }),
       });
     }
-    const views = await this.#read(true, [...viewing.values()]);
-    [...viewing.keys()].forEach((ref, at) => {
-      const view = views[at] ?? Bases.#missing();
-      this.named(view.named ?? []);
-      this.#take(ref, view.tail);
-      this.#rendered.set(ref, view.rendered ?? []);
-    });
+    let pending = [...viewing];
+    let entered = false;
+    while (pending.length > 0) {
+      const views = await this.#read(
+        entered,
+        pending.map(([, ask]) => ask),
+      );
+      const again: typeof pending = [];
+      for (const [k, [ref, ask]] of pending.entries()) {
+        const view = views[k] ?? Bases.#missing();
+        if (!entered && view.rendered === undefined && !view.below && !view.unstated) {
+          again.push([ref, ask]);
+          continue;
+        }
+        const kept = entered ? view : this.#kept(view);
+        this.named(kept.named ?? []);
+        this.#take(ref, kept.tail);
+        this.#rendered.set(ref, kept.rendered ?? []);
+      }
+      pending = again;
+      entered = true;
+    }
     return named.map((entry) =>
       entry?.row === undefined ? [] : (this.#rendered.get(entry.ref) ?? Bases.#missing()),
     );
@@ -475,7 +490,16 @@ export class Bases {
     let pending = asked;
     let entered = false;
     while (pending.length > 0) {
-      const views = await this.#read(entered, ask(entered, pending));
+      if (entered) await this.#caught();
+      const prepared = entered ? undefined : this.prepared?.seen;
+      const seen =
+        prepared === undefined
+          ? undefined
+          : new Map(prepared.map(({ field, view }) => [field, view]));
+      const views =
+        seen === undefined
+          ? await this.#read(entered, ask(entered, pending))
+          : pending.map(({ named }) => seen.get(named.ref) ?? Bases.#missing());
       const again: (typeof asked)[number][] = [];
       for (const [at, entry] of pending.entries()) {
         const view = views[at] ?? Bases.#missing();
