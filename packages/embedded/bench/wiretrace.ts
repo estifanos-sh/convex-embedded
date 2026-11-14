@@ -4,6 +4,7 @@ type Json = Record<string, unknown>;
 
 export class WireTrace {
   readonly #path: string;
+  readonly #carried = { sent: new Set<number>(), received: new Set<number>() };
 
   constructor(prefix: string, device: number) {
     this.#path = `${prefix}.d${device}.jsonl`;
@@ -21,6 +22,9 @@ export class WireTrace {
     const frame = WireTrace.#parse(text);
     if (frame === undefined) return;
     const out: Json = { t: Date.now() / 1000, dir, type: frame.type, bytes: text.length };
+    out.at = performance.timeOrigin + performance.now();
+    const marks = this.#marks(text, dir === "sent" ? this.#carried.sent : this.#carried.received);
+    if (marks.length > 0) out.marks = marks;
     if (frame.type === "ModifyQuerySet" || frame.type === "Transition") {
       const mods = Array.isArray(frame.modifications) ? frame.modifications : [];
       out.mods = mods.map((mod: unknown) => WireTrace.#mod(mod));
@@ -40,6 +44,23 @@ export class WireTrace {
       out.answers = Array.isArray(answers) ? answers.length : undefined;
     }
     appendFileSync(this.#path, `${JSON.stringify(out)}\n`);
+  }
+
+  #marks(text: string, carried: Set<number>): [number, string][] {
+    const found: [number, string][] = [];
+    const take = (scanned: string, via: string) => {
+      for (const ch of scanned) {
+        const code = ch.codePointAt(0) ?? 0;
+        const typed = code >= 0x10000 ? code - 0x10000 : code;
+        if (typed < 0x4e00 || typed > 0x9fff || carried.has(typed)) continue;
+        carried.add(typed);
+        found.push([typed, via]);
+      }
+    };
+    for (const [, b64] of text.matchAll(/\\?"\$bytes\\?":\\?"([A-Za-z0-9+/=]*)/g))
+      take(Buffer.from(b64 ?? "", "base64").toString("utf8"), "bytes");
+    take(text, "text");
+    return found;
   }
 
   static #mod(mod: unknown): Json {

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use storage::walk::Walk;
 use storage::{
@@ -263,8 +263,12 @@ impl Reading {
 pub(super) struct Edits {
     /// The partition the answers were read in.
     partition: Option<String>,
-    /// By local id: what the store answered, and whether the current run returned it.
+    /// By local id: what the store answered, `None` once a write reaches the row, and whether the
+    /// current run returned it.
     rows: FxHashMap<Arc<str>, Edit>,
+    /// The rows of `rows` asked again though a run no longer reads them: a write of this device
+    /// holds them or reached them since (docs/spec/queries/watches.yaml, `OwnWrites`).
+    standing: FxHashSet<Arc<str>>,
     pass: u32,
     /// The rows it started (`true`) or stopped holding since the watches last filed them, in order.
     filings: Vec<(Arc<str>, bool)>,
@@ -272,7 +276,7 @@ pub(super) struct Edits {
 
 #[derive(Clone, Copy)]
 struct Edit {
-    hold: Hold,
+    hold: Option<Hold>,
     pass: u32,
     output: bool,
 }
@@ -282,12 +286,16 @@ impl Edits {
     pub(super) fn refresh(&mut self, partition: &str, moved: &[RowKey]) {
         if self.partition.as_deref() != Some(partition) {
             self.partition = Some(partition.to_owned());
+            self.standing.clear();
             self.filings
                 .extend(self.rows.drain().map(|(id, _)| (id, false)));
         }
         for row in moved {
-            if let Some((id, _)) = self.rows.remove_entry(row.document_id.as_str()) {
-                self.filings.push((id, false));
+            if let Some(edit) = self.rows.get_mut(row.document_id.as_str()) {
+                edit.hold = None;
+            }
+            if let Some((id, _)) = self.rows.get_key_value(row.document_id.as_str()) {
+                self.standing.insert(Arc::clone(id));
             }
         }
         self.pass = self.pass.wrapping_add(1);
@@ -317,16 +325,28 @@ impl Edits {
             edit.output |= output;
             edit.hold
         });
-        if known == Some(Hold::Free) {
+        if known == Some(Some(Hold::Free)) {
             return Ok(Hold::Free);
         }
         let hold = hold(store, id)?;
-        if let Some(edit) = self.rows.get_mut(id) {
-            edit.hold = hold;
+        let row = self.rows.get_key_value(id).map(|(row, _)| Arc::clone(row));
+        let row = row.unwrap_or_else(|| {
+            let row: Arc<str> = Arc::from(id);
+            self.filings.push((Arc::clone(&row), true));
+            row
+        });
+        self.rows
+            .entry(Arc::clone(&row))
+            .and_modify(|edit| edit.hold = Some(hold))
+            .or_insert(Edit {
+                hold: Some(hold),
+                pass,
+                output,
+            });
+        if matches!(hold, Hold::Edit | Hold::Applied(_)) {
+            self.standing.insert(row);
         } else {
-            let id: Arc<str> = Arc::from(id);
-            self.filings.push((Arc::clone(&id), true));
-            self.rows.insert(id, Edit { hold, pass, output });
+            self.standing.remove(&row);
         }
         Ok(hold)
     }
@@ -341,9 +361,9 @@ impl Edits {
         Ok(self.held(store, id, output)? != Hold::Free)
     }
 
-    /// How the device holds the rows `docs` names: an edit if any is, else applied at the newest
-    /// commit of the applied writes holding any (docs/spec/queries/watches.yaml, `OwnWrites`),
-    /// and whether any is archived.
+    /// How the device holds the rows `docs` names and the rows its writes moved out of what the
+    /// run read: an edit if any is, else applied at the newest commit of the applied writes
+    /// holding any (docs/spec/queries/watches.yaml, `OwnWrites`), and whether any read is archived.
     pub(super) fn read(
         &mut self,
         store: &EmbeddedStore,
@@ -354,14 +374,24 @@ impl Edits {
             for id in &read.ids {
                 match self.held(store, id, false)? {
                     Hold::Edit => return Ok((Hold::Edit, archived)),
-                    Hold::Applied(at) => {
-                        if !matches!(held, Hold::Applied(newest) if newest >= at) {
-                            held = Hold::Applied(at);
-                        }
-                    }
+                    Hold::Applied(at) => held = held.newest(at),
                     Hold::Archived => archived = true,
                     Hold::Free => {}
                 }
+            }
+        }
+        let pass = self.pass;
+        let left: Vec<Arc<str>> = self
+            .standing
+            .iter()
+            .filter(|id| self.rows.get(&***id).is_some_and(|edit| edit.pass != pass))
+            .cloned()
+            .collect();
+        for id in left {
+            match self.held(store, &id, false)? {
+                Hold::Edit => return Ok((Hold::Edit, archived)),
+                Hold::Applied(at) => held = held.newest(at),
+                Hold::Archived | Hold::Free => {}
             }
         }
         Ok((held, archived))
@@ -402,16 +432,16 @@ impl Edits {
     /// Whether every row the run returned that `outside` holds is a local edit.
     fn every_returned(&self, outside: impl Fn(&str) -> bool) -> bool {
         self.rows.iter().all(|(id, edit)| {
-            edit.pass != self.pass || !edit.output || !outside(id) || edit.hold != Hold::Free
+            edit.pass != self.pass || !edit.output || !outside(id) || edit.hold != Some(Hold::Free)
         })
     }
 
-    /// Drops every row the run neither returned nor asked of.
+    /// Drops every row the run neither returned nor asked of, unless it stands.
     fn forget(&mut self) {
         let pass = self.pass;
-        let filings = &mut self.filings;
+        let (filings, standing) = (&mut self.filings, &self.standing);
         self.rows.retain(|id, edit| {
-            let keep = edit.pass == pass;
+            let keep = edit.pass == pass || standing.contains(id);
             if !keep {
                 filings.push((Arc::clone(id), false));
             }
@@ -671,6 +701,16 @@ pub(super) enum Hold {
     /// docs/spec/mutations/revisions.yaml, Listed
     Archived,
     Edit,
+}
+
+impl Hold {
+    /// Applied at the newer of this hold's commit and `at`.
+    const fn newest(self, at: i64) -> Self {
+        match self {
+            Self::Applied(newest) if newest >= at => self,
+            _ => Self::Applied(at),
+        }
+    }
 }
 
 /// Whether the row `id` is a local edit worth showing over a retained result

@@ -263,15 +263,18 @@ Overlay:
 
 Settled:
   rule: >-
-    Once a write settles no older answer replaces it: a watch's answer, or an open's or re-run's read,
-    from before the push's commit is taken up only once results reach that commit.
+    Once a write settles no older read replaces it: an open's or re-run's read from before the push's
+    commit is taken up only once results reach that commit. A watch's answer waits only on the push
+    its page waited on (sync/pages.yaml, Watch), the writes settled since answering over it until
+    released (OwnWrites).
   from: [principles.Deterministic, mutations/settlement.Answered]
   checked: [reread, settled]
 
 Writer:
   rule: >-
-    A read held back by Settled again follows one push answered in the round trip before it, so a
-    writer pushing every round trip delays the page until its writes pause.
+    An open's or re-run's read held back by Settled again follows one push answered in the round trip
+    before it, so a writer pushing every round trip delays that read until its writes pause; a
+    watch's answer never waits on it (sync/pages.yaml, Watch).
   from: [Settled]
 
 Behind:

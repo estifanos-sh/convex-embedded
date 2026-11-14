@@ -31,6 +31,19 @@ export const bump = replicated.mutation({
   },
 });
 
+/** Moves row `from` of `run` to `to`, out of any range reading `from`. */
+export const shift = replicated.mutation({
+  args: { run: v.string(), from: v.number(), to: v.number() },
+  handler: async (ctx, { run, from, to }) => {
+    const row = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", from))
+      .unique();
+    if (row !== null) await ctx.db.patch(row._id, { n: to });
+    return null;
+  },
+});
+
 /**
  * The head row `id` as an object the handler builds, beside its detail's body (row 1 of its run):
  * a value naming the head's `_id` that is no stored row, as an application's view of a record
@@ -69,6 +82,29 @@ export const gated = replicated.query({
       .unique();
     if (marker === null) throw new ConvexError("gated");
     return marker.body;
+  },
+});
+
+/** The first rows of `run` by `n`, which keep them held on a device watching it. */
+export const listed = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(16),
+});
+
+/** Refused while row `n` of `run` exists; its write moving the row away lifts the refusal. */
+export const blocked = replicated.query({
+  args: { run: v.string(), n: v.number() },
+  handler: async (ctx, { run, n }) => {
+    const row = await ctx.db
+      .query("reads")
+      .withIndex("by_run", (q) => q.eq("run", run).eq("n", n))
+      .first();
+    if (row !== null) throw new ConvexError("blocked");
+    return "clear";
   },
 });
 

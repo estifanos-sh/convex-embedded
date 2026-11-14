@@ -13,11 +13,14 @@ export const { replicated, revisions } = new Module<typeof schema>({
   manifest: {
     reads: {
       all: "query",
+      blocked: "query",
       bulk: "mutation",
       bump: "mutation",
       gated: "query",
       heavy: "query",
       insert: "mutation",
+      listed: "query",
+      shift: "mutation",
       view: "query",
     },
   },

@@ -7,14 +7,17 @@ import * as $app from "../../reads.js";
 
 const $transports = Transport.of($app, "reads", [
   "all",
+  "blocked",
   "bulk",
   "bump",
   "gated",
   "heavy",
   "insert",
+  "listed",
+  "shift",
   "view",
 ]);
 
-export const { all, bulk, bump, gated, heavy, insert, view } = $transports;
+export const { all, blocked, bulk, bump, gated, heavy, insert, listed, shift, view } = $transports;
 
 export const embeddedRun = Runs.of($app, "reads");

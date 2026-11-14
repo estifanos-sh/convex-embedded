@@ -15,18 +15,24 @@ import type { Query } from "../../../docs/spec/runtime/limits/transactions.yaml"
 const insert = makeFunctionReference<"mutation">("reads:insert");
 const bulk = makeFunctionReference<"mutation">("reads:bulk");
 const bump = makeFunctionReference<"mutation">("reads:bump");
+const shift = makeFunctionReference<"mutation">("reads:shift");
 const view = makeFunctionReference<"query">("reads:view");
 const all = makeFunctionReference<"query">("reads:all");
 const gated = makeFunctionReference<"query">("reads:gated");
+const blocked = makeFunctionReference<"query">("reads:blocked");
+const listing = makeFunctionReference<"query">("reads:listed");
 const heavy = makeFunctionReference<"query">("reads:heavy");
 
+/** The row the `moved` stage's refusal stands on, and the writes it pushes after moving it. */
+const BLOCKER = 4;
+const STREAM = 6;
 /** The rows the `heavy` stage writes, past the documents a page's run of its query may read. */
 const BULK = 2_100;
 const BATCH = 100;
 
 type Viewed = { _id: string; run: string; detail: string | null } | null;
 type Stored = { _id: string; n: number; body: string };
-type Answer = { value?: unknown; error?: string };
+type Answer = { value?: unknown; error?: string; owed?: boolean };
 
 /** Each answer one watch handed, in order, and the waits each new one may end. */
 class Answers {
@@ -80,7 +86,11 @@ class Answers {
  *    answer the same.
  * 4. `healed`: the network comes back and the writes settle; the watches keep answering the
  *    writes, the deployment holds them, and `gated` hands no refusal after its value.
- * 5. `heavy`: cut, the device writes `BULK` rows; a query reading all of them is refused
+ * 5. `moved`: online, with `listed` keeping the run's rows on the device, `blocked` holds the
+ *    deployment's refusal while row `BLOCKER` exists; the device moves the row out of the range
+ *    the query reads. The held watch must answer the move while its push is unanswered, and hand
+ *    no refusal after it while the device pushes `STREAM` more writes to the moved row.
+ * 6. `heavy`: cut, the device writes `BULK` rows; a query reading all of them is refused
  *    `limitExceeded` on the device as a page's run of it is on the deployment, one reading fewer
  *    answers; healed, the deployment's page answers the same refusal.
  *
@@ -128,11 +138,17 @@ export class ReadsCheck {
     };
     const watched = (reference: typeof view, args: Record<string, string | number>) => {
       const answers = new Answers();
+      const owed = (answer: Answer) => {
+        void device.ahead().then((ahead) => {
+          answer.owed = ahead;
+        });
+        answers.push(answer);
+      };
       answers.stop = device.watch(
         reference,
         args,
-        (value) => answers.push({ value }),
-        (error) => answers.push({ error: String(error).slice(0, 300) }),
+        (value) => owed({ value }),
+        (error) => owed({ error: String(error).slice(0, 300) }),
       );
       return answers;
     };
@@ -257,6 +273,43 @@ export class ReadsCheck {
     const swapped = views.seen.slice(viewed).filter((answer) => detail(answer) !== "new");
     expect("the view watch never swaps back on the heal", swapped.length === 0, swapped);
     for (const answers of [views, lists, gates]) answers.stop();
+
+    stage = "moved";
+    const keeps = watched(listing, { run });
+    await device.mutation(insert, { run, n: BLOCKER, body: "blocker" });
+    await bounded("the blocker to settle", device.idle());
+    await bounded(
+      "listed to hold the blocker",
+      keeps.until((answer) => holds(answer, BLOCKER)),
+    );
+    const blocks = watched(blocked, { run, n: BLOCKER });
+    await bounded(
+      "blocked to be refused",
+      blocks.until((answer) => answer.error !== undefined),
+    );
+    const moving = blocks.seen.length;
+    await device.mutation(shift, { run, from: BLOCKER, to: BLOCKER + 1 });
+    await bounded(
+      "blocked to answer the move",
+      blocks.until((answer) => answer.value === "clear"),
+    );
+    for (let at = 0; at < STREAM; at += 1)
+      await device.mutation(bump, { run, n: BLOCKER + 1, body: `stream ${at}` });
+    await bounded("the moves to settle", device.idle());
+    const since = blocks.seen.slice(moving);
+    const lifted = since.findIndex((answer) => answer.value === "clear");
+    expect(
+      "the blocked watch answers the move while its push is unanswered",
+      since[lifted]?.owed === true,
+      since,
+    );
+    expect(
+      "the blocked watch hands no refusal after answering the move",
+      lifted >= 0 && since.slice(lifted).every((answer) => answer.error === undefined),
+      since,
+    );
+    blocks.stop();
+    keeps.stop();
 
     stage = "heavy";
     const bulkRun = `${run}:bulk`;

@@ -711,9 +711,9 @@ pub(crate) struct RowsLane {
     current: BTreeSet<Arc<str>>,
     /// Whether history that went stale dropped pages the turn must open again.
     reopening: bool,
-    /// The commit of the newest push the deployment answered. A watch's answer from before it
-    /// does not hold the writes that push settled on the device, so it is taken up only once the
-    /// results reach it, as Convex's client holds a mutation's result until a transition does.
+    /// The commit of the newest push the deployment answered, which an open's or re-run's read
+    /// waits on (docs/spec/queries/watches.yaml, Settled) and a held watch answer's page is
+    /// fenced by (docs/spec/sync/pages.yaml, Watch).
     pushed: Option<Timestamp>,
     /// Pages whose span split, or that are pending, that no re-run has taken up yet.
     backlog: Backlog,
@@ -741,8 +741,8 @@ pub(crate) struct RowsLane {
     /// than `seen`, the newest result stamp the lane has looked through, and those whose answer a
     /// turn has yet to record as taken.
     untaken: BTreeSet<Arc<str>>,
-    /// The watched pages in `untaken`'s place whose answer is fenced by the newest push, woken once
-    /// the results reach it. A turn never looks at them again before.
+    /// The watched pages in `untaken`'s place whose answer is fenced by the newest push answered
+    /// when it was held, woken once the results reach it. A turn never looks at them again before.
     fenced: BTreeSet<(Timestamp, Arc<str>)>,
     seen: u64,
     /// The store subscriptions of pages held by a replica the store left, dropped for history
@@ -3497,8 +3497,10 @@ impl RowsLane {
         }
         self.seen = results.latest();
         let reached = session.base.version().ts;
+        let mut past = BTreeSet::new();
         while self.fenced.first().is_some_and(|(at, _)| *at <= reached) {
             if let Some((_, page_id)) = self.fenced.pop_first() {
+                past.insert(Arc::clone(&page_id));
                 self.untaken.insert(page_id);
             }
         }
@@ -3507,7 +3509,10 @@ impl RowsLane {
         self.parted(session, &mut answers);
         let mut fault = None;
         while let Some(page_id) = self.untaken.pop_first() {
-            if let Err(error) = self.watch_answer(session, &page_id, &mut answers, &mut settled) {
+            let fence = self.pushed.filter(|_| !past.contains(&page_id));
+            if let Err(error) =
+                self.watch_answer(session, &page_id, fence, &mut answers, &mut settled)
+            {
                 self.untaken.insert(page_id);
                 fault = Some(error);
                 break;
@@ -3524,21 +3529,21 @@ impl RowsLane {
         self.pushed = self.pushed.max(at);
     }
 
-    /// Whether the results reach the newest push the deployment answered. A page read from before
-    /// it does not hold the writes that push settled on the device: it is taken up only once a
-    /// transition reaches the push's commit, as a watch's answer is.
+    /// Whether the results reach the newest push the deployment answered
+    /// (docs/spec/queries/watches.yaml, Settled).
     pub(crate) fn reaches(&self, session: &Session) -> bool {
         self.pushed.is_none_or(|at| session.base.version().ts >= at)
     }
 
     /// Takes up the latest answer of `page_id`'s watch into `answers`
-    /// (docs/spec/sync/pages.yaml, Watch). A watch naming other rows than the page holds is
-    /// replaced first; an answer from before the newest push waits for the results to reach it;
-    /// one changing nothing the page holds is taken here, and joins `settled`.
+    /// (docs/spec/sync/pages.yaml, Watch), `fence` the push it waits on. A watch naming other rows
+    /// than the page holds is replaced first; one changing nothing the page holds is taken here,
+    /// and joins `settled`.
     fn watch_answer(
         &mut self,
         session: &mut Session,
         page_id: &Arc<str>,
+        fence: Option<Timestamp>,
         answers: &mut Answers,
         settled: &mut Vec<SubscriberId>,
     ) -> RemoteResult<()> {
@@ -3557,7 +3562,7 @@ impl RowsLane {
         let Some(latest) = fresh else {
             return Ok(());
         };
-        if let Some(at) = self.pushed.filter(|at| session.base.version().ts < *at) {
+        if let Some(at) = fence.filter(|at| session.base.version().ts < *at) {
             self.fenced.insert((at, Arc::clone(page_id)));
             return Ok(());
         }
