@@ -26,7 +26,7 @@ export interface Node {
   left: number;
   right: number;
   next: number;
-  readonly row: number;
+  row: number;
 }
 
 export interface Run {
@@ -109,6 +109,11 @@ export class Positions {
 
   node(at: number): Node {
     return this.nodes[at] ?? missing();
+  }
+
+  /** {@link Seed} */
+  sow(node: number, row: number): void {
+    this.node(node).row = row;
   }
 
   get stretches(): readonly Run[] {

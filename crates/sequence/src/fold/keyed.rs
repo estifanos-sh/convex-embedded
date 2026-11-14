@@ -34,6 +34,14 @@ impl Register {
         }])
     }
 
+    pub(super) fn at(row: u32, index: u32, value: Option<Value>) -> Self {
+        Self(vec![Entry { row, index, value }])
+    }
+
+    pub(super) fn top(&self) -> Option<&Entry> {
+        self.0.last()
+    }
+
     pub(super) fn winner(&self) -> Option<&Value> {
         self.0.last().and_then(|entry| entry.value.as_ref())
     }

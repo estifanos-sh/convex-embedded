@@ -61,6 +61,8 @@ pub(super) struct Scope<'a> {
 
 pub(super) type Order = (u64, Writer, u64, u32);
 
+pub(super) type Dot = (u32, u64);
+
 fn write_counters(out: &mut Bytes, ids: &mut Writers, counters: &[(Writer, u64)]) {
     out.count(counters.len());
     for (writer, counter) in counters {
@@ -125,6 +127,24 @@ impl Rows {
         });
         rows.floor = Frontier::new(floor);
         Ok(rows)
+    }
+
+    /// docs/spec/fields/merge.yaml, Seed
+    pub(super) fn sow(&mut self, writer: &Writer, counter: u64, stamp: u64) -> u32 {
+        let writer = self.slot(writer);
+        self.metas.push(Meta {
+            writer,
+            counter,
+            stamp,
+            sum: 0,
+            pending: false,
+        });
+        u32::try_from(self.metas.len() - 1).unwrap_or(NONE)
+    }
+
+    pub(super) fn minted(&self, row: u32) -> Dot {
+        let meta = &self.metas[row as usize];
+        (meta.writer, meta.counter)
     }
 
     pub(super) fn floored(&self, writer: &Writer, counter: u64) -> bool {

@@ -38,6 +38,16 @@ export class Register {
     return out;
   }
 
+  static at(row: number, index: number, value: Value | undefined): Register {
+    const out = new Register();
+    out.entries.push({ row, index, value });
+    return out;
+  }
+
+  get top(): Entry | undefined {
+    return this.entries.at(-1);
+  }
+
   get winner(): Value | undefined {
     return this.entries.at(-1)?.value;
   }

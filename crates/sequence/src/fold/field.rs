@@ -179,6 +179,28 @@ impl Fold {
 
     /// docs/spec/fields/merge.yaml, Seed
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        self.spell(false)
+    }
+
+    /// Round 3's seed (live text and value marks alone), the merge race's control arm.
+    #[cfg(feature = "bench")]
+    pub fn encode_plain(&self) -> Result<Vec<u8>, Error> {
+        self.spell(true)
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn decode_plain(kind: Kind, level: usize, bytes: &[u8]) -> Result<Self, Error> {
+        Self::load(kind, level, bytes, true)
+    }
+
+    fn spell(
+        &self,
+        #[cfg_attr(
+            not(feature = "bench"),
+            expect(unused_variables, reason = "round 3's seed is the bench's control arm")
+        )]
+        plain: bool,
+    ) -> Result<Vec<u8>, Error> {
         if !self.held.is_empty() {
             return Err(Error::mismatch("a snapshot of a pending row"));
         }
@@ -194,7 +216,9 @@ impl Fold {
         for (path, container) in kept {
             Step::write(path, &mut out, &mut ids);
             match container {
-                Container::Text(text) => text.encode(&mut out, &mut ids),
+                #[cfg(feature = "bench")]
+                Container::Text(text) if plain => text.encode_plain(&mut out, &mut ids),
+                Container::Text(text) => text.encode(&self.rows, &mut out, &mut ids),
                 Container::List(list) => list.encode(&mut out, &mut ids),
                 Container::Map(map) => {
                     let kind = Kind::at(&self.kind, path);
@@ -211,16 +235,23 @@ impl Fold {
     }
 
     pub fn decode(kind: Kind, level: usize, bytes: &[u8]) -> Result<Self, Error> {
+        Self::load(kind, level, bytes, false)
+    }
+
+    fn load(kind: Kind, level: usize, bytes: &[u8], plain: bool) -> Result<Self, Error> {
         let mut reader = Reader::new(bytes);
         let mut ids = Writers::default();
-        let rows = Rows::decode(&mut reader, &mut ids)?;
+        let mut rows = Rows::decode(&mut reader, &mut ids)?;
         let mut containers = BTreeMap::new();
         for _ in 0..reader.count()? {
             let path = Step::read(&mut reader, &mut ids)?;
             let container = match Kind::at(&kind, &path) {
-                Some(Kind::Text | Kind::Rich) => {
-                    Container::Text(Box::new(Text::decode(&mut reader, &mut ids)?))
-                }
+                Some(Kind::Text | Kind::Rich) => Container::Text(Box::new(Text::decode(
+                    &mut rows,
+                    &mut reader,
+                    &mut ids,
+                    plain,
+                )?)),
                 Some(Kind::List(_)) => Container::List(List::decode(&mut reader, &mut ids, false)?),
                 Some(Kind::Tree(_)) => Container::List(List::decode(&mut reader, &mut ids, true)?),
                 Some(Kind::Set) => Container::Set(Set::decode(&mut reader)?),
@@ -237,6 +268,11 @@ impl Fold {
             containers,
             ..Self::new(kind, level)
         })
+    }
+
+    /// docs/spec/fields/merge.yaml, Seed
+    const fn viewed(&self) -> bool {
+        matches!(self.kind, Kind::Text | Kind::Rich)
     }
 
     #[cold]
@@ -317,7 +353,9 @@ impl Fold {
         if self.rows.floored(&row.writer, row.counter) {
             return Ok(());
         }
-        if self.rows.below(&row.frontier, Some(&row.writer)) || self.rows.sunk(row.stamp) {
+        if !self.viewed()
+            && (self.rows.below(&row.frontier, Some(&row.writer)) || self.rows.sunk(row.stamp))
+        {
             return Err(Self::beneath_floor());
         }
         if let Some(at) = self.rows.find(&row.writer, row.counter) {
@@ -916,7 +954,7 @@ impl Fold {
 
     /// docs/spec/fields/merge.yaml, Pending
     pub fn settle(&mut self, writer: &Writer, counter: u64, stamp: u64) -> Result<(), Error> {
-        if self.rows.sunk(stamp) {
+        if !self.viewed() && self.rows.sunk(stamp) {
             return Err(Self::beneath_floor());
         }
         if let Some(slot) = self.rows.known(writer) {
@@ -2585,6 +2623,21 @@ impl Fold {
             Container::List(list) => list.audit(),
             _ => true,
         })
+    }
+
+    /// A seed's counter runs, mark stretches and distinct marks.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn sown(&self) -> [usize; 3] {
+        let mut out = [0; 3];
+        for container in self.containers.values() {
+            if let Container::Text(text) = container {
+                for (total, count) in out.iter_mut().zip(text.tally(&self.rows)) {
+                    *total += count;
+                }
+            }
+        }
+        out
     }
 
     #[cfg(feature = "bench")]

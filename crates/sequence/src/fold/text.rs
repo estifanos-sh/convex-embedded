@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 use value::{Object, Reader, Refusal, Value, Writer as Bytes};
 
 use crate::error::Error;
-use crate::id::Id;
+use crate::id::{Id, Writer};
 use crate::v2::codec::Writers;
 use crate::v2::Rendered;
 use crate::values::Values;
@@ -14,7 +14,7 @@ use crate::values::Values;
 use super::keyed::{Entry, Register};
 use super::positions::{Positions, Shifts, ROOT};
 use super::row::{Form, Frontier, Side};
-use super::rows::{Rows, Scope, Seen, FLOOR, NONE};
+use super::rows::{Dot, Rows, Scope, Seen, FLOOR, NONE};
 use super::Work;
 
 pub(super) type Lifted = Vec<(u32, Arc<str>, Vec<Entry>)>;
@@ -28,6 +28,106 @@ type Cover = (u32, u32);
 struct Range {
     nodes: BTreeSet<u32>,
     covered: Vec<u32>,
+}
+
+const SAME: u64 = 0;
+const RISE: u64 = 1;
+const FALL: u64 = 2;
+
+/// docs/spec/fields/merge.yaml, Seed
+struct Sowing {
+    writer: u32,
+    first: u64,
+    len: u64,
+    step: Option<u64>,
+}
+
+impl Sowing {
+    const fn new((writer, first): Dot) -> Self {
+        Self {
+            writer,
+            first,
+            len: 1,
+            step: None,
+        }
+    }
+
+    fn takes(&mut self, (writer, counter): Dot, gap: u64) -> bool {
+        let offset = self.len + gap;
+        let at = |step: u64| match step {
+            SAME => Some(self.first),
+            RISE => self.first.checked_add(offset),
+            _ => self.first.checked_sub(offset),
+        };
+        let step = match self.step {
+            Some(step) => Some(step).filter(|step| at(*step) == Some(counter)),
+            None => [SAME, RISE, FALL]
+                .into_iter()
+                .find(|step| at(*step) == Some(counter)),
+        };
+        match step.filter(|_| writer == self.writer) {
+            Some(step) => {
+                (self.len, self.step) = (offset + 1, Some(step));
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// docs/spec/fields/merge.yaml, Seed
+#[derive(Default)]
+struct Marked<'a> {
+    entries: Vec<&'a Entry>,
+    found: FxHashMap<(u32, u32), u32>,
+    stretches: Vec<(u64, u64, u32)>,
+}
+
+impl<'a> Marked<'a> {
+    fn mark(&mut self, entry: &'a Entry, ordinal: u64) {
+        let next = u32::try_from(self.entries.len()).unwrap_or(NONE);
+        let held = *self.found.entry((entry.row, entry.index)).or_insert(next);
+        if held == next {
+            self.entries.push(entry);
+        }
+        match self.stretches.last_mut() {
+            Some((start, len, last)) if *start + *len == ordinal && *last == held => *len += 1,
+            _ => self.stretches.push((ordinal, 1, held)),
+        }
+    }
+
+    fn encode(self, rows: &Rows, out: &mut Bytes, ids: &mut Writers) {
+        let mut order: Vec<u32> = (0..u32::try_from(self.entries.len()).unwrap_or(NONE)).collect();
+        let dot = |at: &u32| {
+            let entry = self.entries[*at as usize];
+            (entry.row, entry.index)
+        };
+        order.sort_unstable_by(|a, b| rows.order(dot(a), dot(b)));
+        let mut rank = vec![0; order.len()];
+        for (at, held) in (0u32..).zip(&order) {
+            rank[*held as usize] = at;
+        }
+        out.count(order.len());
+        let mut stamp = 0;
+        for held in order {
+            let entry = self.entries[held as usize];
+            let (at, writer, counter, index) = rows.key(entry.row, entry.index);
+            out.u64(at - stamp);
+            stamp = at;
+            ids.writer(out, &writer);
+            out.u64(counter);
+            out.u32(index);
+            out.option(entry.value.as_ref(), &mut |out, value| value.write(out));
+        }
+        out.count(self.stretches.len());
+        let mut end = 0;
+        for (start, len, held) in self.stretches {
+            out.u64(start - end);
+            out.u64(len);
+            out.u32(rank[held as usize]);
+            end = start + len;
+        }
+    }
 }
 
 /// docs/spec/fields/conflicts.yaml, Marks
@@ -64,7 +164,60 @@ impl Text {
     }
 
     /// docs/spec/fields/merge.yaml, Seed
-    pub(super) fn encode(&self, out: &mut Bytes, ids: &mut Writers) {
+    fn spelled(&self, rows: &Rows) -> (String, Vec<Sowing>, BTreeMap<&str, Marked<'_>>) {
+        let mut live = String::new();
+        let mut sown: Vec<Sowing> = Vec::new();
+        let mut marks: BTreeMap<&str, Marked<'_>> = BTreeMap::new();
+        let (mut ordinal, mut gap) = (0, 0);
+        for (node, shown) in self.pos.ahead() {
+            if !shown {
+                gap += 1;
+                continue;
+            }
+            live.push(self.scalars[node as usize]);
+            let minted = rows.minted(self.pos.row(node));
+            if !sown.last_mut().is_some_and(|run| run.takes(minted, gap)) {
+                sown.push(Sowing::new(minted));
+            }
+            gap = 0;
+            for (key, register) in self.marks.get(&node).into_iter().flatten() {
+                if let Some(entry) = register.top() {
+                    marks.entry(key).or_default().mark(entry, ordinal);
+                }
+            }
+            ordinal += 1;
+        }
+        (live, sown, marks)
+    }
+
+    /// docs/spec/fields/merge.yaml, Seed
+    pub(super) fn encode(&self, rows: &Rows, out: &mut Bytes, ids: &mut Writers) {
+        self.pos.encode(out, ids);
+        let (live, sown, marks) = self.spelled(rows);
+        out.str(&live);
+        out.count(sown.len());
+        for run in sown {
+            ids.writer(out, rows.named(run.writer));
+            out.u64(run.first << 2 | run.step.unwrap_or(SAME));
+            out.u64(run.len);
+        }
+        out.count(marks.len());
+        for (key, marked) in marks {
+            out.str(key);
+            marked.encode(rows, out, ids);
+        }
+    }
+
+    #[cfg(feature = "bench")]
+    pub(super) fn tally(&self, rows: &Rows) -> [usize; 3] {
+        let (_, sown, marks) = self.spelled(rows);
+        let stretches = marks.values().map(|marked| marked.stretches.len()).sum();
+        let entries = marks.values().map(|marked| marked.entries.len()).sum();
+        [sown.len(), stretches, entries]
+    }
+
+    #[cfg(feature = "bench")]
+    pub(super) fn encode_plain(&self, out: &mut Bytes, ids: &mut Writers) {
         self.pos.encode(out, ids);
         let mut live = String::new();
         let mut marks: BTreeMap<&str, Vec<(u64, u64, &Value)>> = BTreeMap::new();
@@ -103,13 +256,18 @@ impl Text {
         }
     }
 
-    pub(super) fn decode(reader: &mut Reader<'_>, ids: &mut Writers) -> Result<Self, Refusal> {
+    pub(super) fn decode(
+        rows: &mut Rows,
+        reader: &mut Reader<'_>,
+        ids: &mut Writers,
+        plain: bool,
+    ) -> Result<Self, Refusal> {
         let mut out = Self::new();
         out.pos = Positions::decode(reader, ids)?;
         out.scalars.resize(out.pos.handles(), '\0');
         let text = reader.text()?;
         let mut scalars = text.chars();
-        let mut live = Vec::new();
+        let mut live = Vec::with_capacity(usize::try_from(out.pos.shown()).unwrap_or(0));
         for (node, shown) in out.pos.ahead() {
             if shown {
                 live.push(node);
@@ -120,6 +278,96 @@ impl Text {
                 out.deleters.insert(node, vec![FLOOR]);
             }
         }
+        if plain {
+            out.marks_plain(reader, &live)?;
+            return Ok(out);
+        }
+        out.sow(rows, reader, ids, &live)?;
+        for _ in 0..reader.count()? {
+            let key: Arc<str> = Arc::from(reader.text()?);
+            let count = reader.count()?;
+            let mut entries = Vec::with_capacity(count);
+            let mut last: Option<(u64, Writer, u64, u32)> = None;
+            for _ in 0..count {
+                let stamp = last
+                    .map_or(0, |(stamp, ..)| stamp)
+                    .checked_add(reader.u64()?)
+                    .ok_or_else(|| reader.refusal_at(reader.at(), "a mark's stamp"))?;
+                let writer = ids.read_writer(reader)?;
+                let counter = reader.u64()?;
+                let index = reader.u32()?;
+                let value = reader.option(&mut |reader| Value::read(reader))?;
+                let row = match last {
+                    Some((held, by, at, row)) if (held, by, at) == (stamp, writer, counter) => row,
+                    _ => rows.sow(&writer, counter, stamp),
+                };
+                last = Some((stamp, writer, counter, row));
+                entries.push((row, index, value));
+            }
+            let mut end = 0u64;
+            for _ in 0..reader.count()? {
+                let start = end.checked_add(reader.u64()?);
+                let stretch = start
+                    .zip(reader.u64().ok())
+                    .and_then(|(start, len)| Some((start, start.checked_add(len)?)));
+                let held = reader.u32()?;
+                let (Some((start, stop)), Some((row, index, value))) =
+                    (stretch, entries.get(held as usize))
+                else {
+                    return Err(reader.refusal_at(reader.at(), "a mark over live text"));
+                };
+                for ordinal in start..stop {
+                    let node = usize::try_from(ordinal)
+                        .ok()
+                        .and_then(|ordinal| live.get(ordinal))
+                        .ok_or_else(|| reader.refusal_at(reader.at(), "a mark over live text"))?;
+                    out.marks
+                        .entry(*node)
+                        .or_default()
+                        .insert(Arc::clone(&key), Register::at(*row, *index, value.clone()));
+                }
+                end = stop;
+            }
+        }
+        Ok(out)
+    }
+
+    /// docs/spec/fields/merge.yaml, Seed
+    fn sow(
+        &mut self,
+        rows: &mut Rows,
+        reader: &mut Reader<'_>,
+        ids: &mut Writers,
+        live: &[u32],
+    ) -> Result<(), Refusal> {
+        let mut next = live.iter().copied().peekable();
+        for _ in 0..reader.count()? {
+            let writer = ids.read_writer(reader)?;
+            let (packed, len) = (reader.u64()?, reader.u64()?);
+            let (first, step) = (packed >> 2, packed & 3);
+            let Some(start) = next.peek().copied().filter(|_| len > 0 && step <= FALL) else {
+                return Err(reader.refusal_at(reader.at(), "a counter per live scalar"));
+            };
+            let past = u64::from(start).saturating_add(len);
+            while let Some(node) = next.next_if(|node| u64::from(*node) < past) {
+                let offset = u64::from(node - start);
+                let counter = match step {
+                    SAME => Some(first),
+                    RISE => first.checked_add(offset),
+                    _ => first.checked_sub(offset),
+                }
+                .ok_or_else(|| reader.refusal_at(reader.at(), "a counter per live scalar"))?;
+                let row = rows.sow(&writer, counter, 0);
+                self.pos.sow(node, row);
+            }
+        }
+        if next.next().is_some() {
+            return Err(reader.refusal_at(reader.at(), "a counter per live scalar"));
+        }
+        Ok(())
+    }
+
+    fn marks_plain(&mut self, reader: &mut Reader<'_>, live: &[u32]) -> Result<(), Refusal> {
         for _ in 0..reader.count()? {
             let key: Arc<str> = Arc::from(reader.text()?);
             for _ in 0..reader.count()? {
@@ -130,14 +378,14 @@ impl Text {
                         .ok()
                         .and_then(|ordinal| live.get(ordinal))
                         .ok_or_else(|| reader.refusal_at(reader.at(), "a mark over live text"))?;
-                    out.marks
+                    self.marks
                         .entry(*node)
                         .or_default()
                         .insert(Arc::clone(&key), Register::seeded(Some(value.clone())));
                 }
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     fn deleted(&self, rows: &Rows, seen: &Seen, node: u32) -> bool {

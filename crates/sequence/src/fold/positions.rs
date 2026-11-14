@@ -312,6 +312,11 @@ impl Positions {
         }
     }
 
+    /// docs/spec/fields/merge.yaml, Seed
+    pub(super) fn sow(&mut self, node: u32, row: u32) {
+        self.rows[node as usize] = row;
+    }
+
     pub(super) fn row(&self, node: u32) -> u32 {
         self.rows[node as usize]
     }

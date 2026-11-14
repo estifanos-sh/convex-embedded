@@ -222,6 +222,11 @@ export class Fold {
   ) {}
 
   /** {@link Seed} */
+  get #viewed(): boolean {
+    return this.kind.kind === "text" || this.kind.kind === "rich";
+  }
+
+  /** {@link Seed} */
   encode(): Uint8Array {
     if (this.#held.size > 0) mismatch("a snapshot of a pending row");
     const kept = this.#sorted().filter(
@@ -233,7 +238,7 @@ export class Fold {
       out.count(kept.length);
       for (const { path, container } of kept) {
         writePath(out, path, ids);
-        if (container.kind === "text") container.text.encode(out, ids);
+        if (container.kind === "text") container.text.encode(this.#rows, out, ids);
         else if (container.kind === "list") container.list.encode(out, ids);
         else if (container.kind === "map") {
           const declared = Schema.at(this.kind, path);
@@ -258,7 +263,7 @@ export class Fold {
       const held = Schema.at(kind, path)?.kind ?? mismatch("a path the schema does not declare");
       const container: Container =
         held === "text" || held === "rich"
-          ? { kind: "text", text: Text.decode(reader, ids) }
+          ? { kind: "text", text: Text.decode(fold.#rows, reader, ids) }
           : held === "list" || held === "tree"
             ? { kind: "list", list: List.decode(reader, ids, held === "tree") }
             : held === "set"
@@ -329,7 +334,8 @@ export class Fold {
 
   #admit(row: Row, admit: Admit): void {
     if (this.#rows.floored(row.writer, row.counter)) return;
-    if (this.#rows.below(row.frontier, row.writer) || this.#rows.sunk(row.stamp)) mismatch(BENEATH);
+    if (!this.#viewed && (this.#rows.below(row.frontier, row.writer) || this.#rows.sunk(row.stamp)))
+      mismatch(BENEATH);
     const held = this.#rows.find(row.writer, row.counter);
     if (held !== undefined) {
       if (this.#rows.meta(held).sum !== sum(row.ops)) mismatch("a row held under other ops");
@@ -757,7 +763,7 @@ export class Fold {
 
   /** {@link Pending} */
   settle(writer: Writer, counter: number, stamp: number): void {
-    if (this.#rows.sunk(stamp)) mismatch(BENEATH);
+    if (!this.#viewed && this.#rows.sunk(stamp)) mismatch(BENEATH);
     const known = this.#rows.known(writer);
     const out = known === undefined ? undefined : this.#held.get(dot(known, counter));
     if (out !== undefined && out.at === undefined) {

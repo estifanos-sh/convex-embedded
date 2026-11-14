@@ -6,7 +6,7 @@ import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import type { Rendered } from "../diff";
 import type { Id } from "../id";
-import type { Writers } from "../v2/codec";
+import { Codec, type Writers } from "../v2/codec";
 import { Values } from "../values";
 import { type Covered, type Entry, Register } from "./keyed";
 import { Positions, ROOT } from "./positions";
@@ -54,6 +54,87 @@ const seat = (covers: readonly Cover[], dot: Cover): readonly [number, boolean] 
   return [low, held !== undefined && compareCover(held, dot) === 0];
 };
 
+const [SAME, RISE, FALL] = [0, 1, 2] as const;
+
+/** {@link Seed} */
+interface Sowing {
+  readonly writer: number;
+  readonly first: number;
+  len: number;
+  step: number | undefined;
+}
+
+const takes = (run: Sowing, writer: number, counter: number, gap: number): boolean => {
+  const offset = run.len + gap;
+  const at = (step: number): number =>
+    step === SAME ? run.first : step === RISE ? run.first + offset : run.first - offset;
+  const step =
+    run.step === undefined
+      ? [SAME, RISE, FALL].find((held) => at(held) === counter)
+      : at(run.step) === counter
+        ? run.step
+        : undefined;
+  if (step === undefined || writer !== run.writer) return false;
+  run.len = offset + 1;
+  run.step = step;
+  return true;
+};
+
+/** {@link Seed} */
+interface Marked {
+  readonly entries: Entry[];
+  readonly found: Map<string, number>;
+  readonly stretches: [number, number, number][];
+}
+
+const mark = (marked: Marked, entry: Entry, ordinal: number): void => {
+  const dot = `${entry.row}:${entry.index}`;
+  let held = marked.found.get(dot);
+  if (held === undefined) {
+    held = marked.entries.length;
+    marked.found.set(dot, held);
+    marked.entries.push(entry);
+  }
+  const last = marked.stretches.at(-1);
+  if (last !== undefined && last[0] + last[1] === ordinal && last[2] === held) last[1] += 1;
+  else marked.stretches.push([ordinal, 1, held]);
+};
+
+const spell = (marked: Marked, rows: Rows, out: Bytes, ids: Writers): void => {
+  const { entries } = marked;
+  const entry = (at: number): Entry => entries[at] ?? missing();
+  const order = entries
+    .map((_, at) => at)
+    .sort((a, b) => rows.order(entry(a).row, entry(a).index, entry(b).row, entry(b).index));
+  const rank: number[] = [];
+  for (const [at, held] of order.entries()) rank[held] = at;
+  out.count(order.length);
+  let stamp = 0;
+  for (const held of order) {
+    const { row, index, value } = entry(held);
+    const [at, , counter] = rows.key(row, index);
+    out.count(at - stamp);
+    stamp = at;
+    ids.writer(out, rows.writer(row));
+    out.count(counter);
+    out.u32(index);
+    out.bool(value !== undefined);
+    if (value !== undefined) out.value(value);
+  }
+  out.count(marked.stretches.length);
+  let end = 0;
+  for (const [start, len, held] of marked.stretches) {
+    out.count(start - end);
+    out.count(len);
+    out.u32(rank[held] ?? missing());
+    end = start + len;
+  }
+};
+
+const missing = (): never => {
+  throw new EmbeddedInvariantError("sequence: a seed's mark it does not hold");
+};
+
 /** {@link Marks} */
 export class Text {
   pos = new Positions();
@@ -66,41 +147,52 @@ export class Text {
   readonly #shifts: Shifts[] = [];
 
   /** {@link Seed} */
-  encode(out: Bytes, ids: Writers): void {
+  encode(rows: Rows, out: Bytes, ids: Writers): void {
     this.pos.encode(out, ids);
     const live: string[] = [];
-    const marks = new Map<string, [number, number, Value][]>();
+    const sown: Sowing[] = [];
+    const marks = new Map<string, Marked>();
+    let gap = 0;
     for (const run of this.pos.stretches) {
-      if (!run.shown) continue;
+      if (!run.shown) {
+        gap += run.len;
+        continue;
+      }
       for (let node = run.first; node < run.first + run.len; node++) {
         const ordinal = live.length;
         live.push(this.#scalars[node] ?? "\0");
+        const [writer, counter] = rows.minted(this.pos.node(node).row);
+        const last = sown.at(-1);
+        if (last === undefined || !takes(last, writer, counter, gap))
+          sown.push({ writer, first: counter, len: 1, step: undefined });
+        gap = 0;
         for (const [key, register] of this.#marks.get(node) ?? []) {
-          const value = register.winner;
-          if (value === undefined) continue;
-          const held = marks.get(key);
-          const last = held?.at(-1);
-          if (last !== undefined && last[0] + last[1] === ordinal && Values.equal(last[2], value))
-            last[1] += 1;
-          else if (held === undefined) marks.set(key, [[ordinal, 1, value]]);
-          else held.push([ordinal, 1, value]);
+          const entry = register.top;
+          if (entry === undefined) continue;
+          let marked = marks.get(key);
+          if (marked === undefined) {
+            marked = { entries: [], found: new Map(), stretches: [] };
+            marks.set(key, marked);
+          }
+          mark(marked, entry, ordinal);
         }
       }
     }
     out.str(live.join(""));
+    out.count(sown.length);
+    for (const run of sown) {
+      ids.writer(out, rows.named(run.writer));
+      out.count(run.first * 4 + (run.step ?? SAME));
+      out.count(run.len);
+    }
     out.count(marks.size);
-    for (const [key, runs] of [...marks].sort(([a], [b]) => Values.compare(a, b))) {
+    for (const [key, marked] of [...marks].sort(([a], [b]) => Values.compare(a, b))) {
       out.str(key);
-      out.count(runs.length);
-      for (const [start, len, value] of runs) {
-        out.count(start);
-        out.count(len);
-        out.value(value);
-      }
+      spell(marked, rows, out, ids);
     }
   }
 
-  static decode(reader: Reader, ids: Writers): Text {
+  static decode(rows: Rows, reader: Reader, ids: Writers): Text {
     const out = new Text();
     out.pos = Positions.decode(reader, ids);
     const scalars = reader.str()[Symbol.iterator]();
@@ -115,23 +207,65 @@ export class Text {
           out.#deleters.set(node, [FLOOR]);
         }
       }
+    out.#sow(rows, reader, ids, live);
     for (let keys = reader.count(); keys > 0; keys--) {
       const key = reader.str();
-      for (let runs = reader.count(); runs > 0; runs--) {
-        const [start, len] = [reader.u32(), reader.u32()];
-        const value = reader.value();
-        for (let ordinal = start; ordinal < start + len; ordinal++) {
+      const entries: (readonly [number, number, Value | undefined])[] = [];
+      let last: readonly [number, string, number, number] | undefined;
+      for (let count = reader.count(); count > 0; count--) {
+        const stamp = (last?.[0] ?? 0) + Codec.number(reader, "a mark's stamp");
+        if (stamp > Number.MAX_SAFE_INTEGER) reader.refuse("a mark's stamp");
+        const writer = ids.readWriter(reader);
+        const counter = Codec.number(reader, "a counter");
+        const index = reader.u32();
+        const value = reader.bool() ? reader.value() : undefined;
+        const row =
+          last !== undefined && last[0] === stamp && last[1] === writer.hex && last[2] === counter
+            ? last[3]
+            : rows.sow(writer, counter, stamp);
+        last = [stamp, writer.hex, counter, row];
+        entries.push([row, index, value]);
+      }
+      let end = 0;
+      for (let stretches = reader.count(); stretches > 0; stretches--) {
+        const start = end + Codec.number(reader, "a mark over live text");
+        const stop = start + Codec.number(reader, "a mark over live text");
+        const [row, index, value] = entries[reader.u32()] ?? reader.refuse("a mark over live text");
+        for (let ordinal = start; ordinal < stop; ordinal++) {
           const node = live[ordinal] ?? reader.refuse("a mark over live text");
           let held = out.#marks.get(node);
           if (held === undefined) {
             held = new Map();
             out.#marks.set(node, held);
           }
-          held.set(key, Register.seeded(value));
+          held.set(key, Register.at(row, index, value));
         }
+        end = stop;
       }
     }
     return out;
+  }
+
+  /** {@link Seed} */
+  #sow(rows: Rows, reader: Reader, ids: Writers, live: readonly number[]): void {
+    let next = 0;
+    for (let runs = reader.count(); runs > 0; runs--) {
+      const writer = ids.readWriter(reader);
+      const packed = Codec.number(reader, "a counter per live scalar");
+      const len = Codec.number(reader, "a counter per live scalar");
+      const [first, step] = [Math.floor(packed / 4), packed % 4];
+      const start = live[next];
+      if (start === undefined || len === 0 || step > FALL)
+        reader.refuse("a counter per live scalar");
+      const stop = start + len;
+      for (let node = live[next]; node !== undefined && node < stop; node = live[++next]) {
+        const offset = node - start;
+        const counter = step === SAME ? first : step === RISE ? first + offset : first - offset;
+        if (counter < 0) reader.refuse("a counter per live scalar");
+        this.pos.sow(node, rows.sow(writer, counter, 0));
+      }
+    }
+    if (next !== live.length) reader.refuse("a counter per live scalar");
   }
 
   #shifted(lens: number): Shifts {

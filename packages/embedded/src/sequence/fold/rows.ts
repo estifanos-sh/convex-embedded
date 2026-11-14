@@ -30,6 +30,8 @@ interface Meta {
 
 export type Order = readonly [number, string, number, number];
 
+export type Dot = readonly [number, number];
+
 const missing = (): never => {
   throw new EmbeddedInvariantError("a fold's row it does not hold");
 };
@@ -137,6 +139,17 @@ export class Rows {
     rows.#metas.push({ writer, counter: 0, stamp: rows.#ground, sum: 0, pending: false });
     rows.#floor = new Frontier(floor);
     return rows;
+  }
+
+  /** {@link Seed} */
+  sow(writer: Writer, counter: number, stamp: number): number {
+    this.#metas.push({ writer: this.slot(writer), counter, stamp, sum: 0, pending: false });
+    return this.#metas.length - 1;
+  }
+
+  minted(row: number): Dot {
+    const meta = this.meta(row);
+    return [meta.writer, meta.counter];
   }
 
   floored(writer: Writer, counter: number): boolean {

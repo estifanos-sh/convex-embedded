@@ -6,6 +6,7 @@
 //! - `parity`: the v2 engine over editing traces and generated histories, and the overrides
 //!   gate's traces (`parity.rs`, `v2.rs`), whose output `bench/walker.ts` prints again from the
 //!   TypeScript port;
+//! - `seed`: a text's seed as a view, its bytes, install and gate (`seed.rs`);
 //! - `race`: editing traces through ours and the published text CRDTs (`race.rs`, built with the
 //!   `rivals` feature).
 
@@ -15,6 +16,7 @@ pub(crate) mod kinds;
 mod parity;
 #[cfg(feature = "rivals")]
 mod race;
+mod seed;
 pub(crate) mod sim;
 mod v2;
 
@@ -35,11 +37,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some((measure, rest)) if measure == "fold" => exit(fold::run(rest)),
         Some((measure, rest)) if measure == "kinds" => kinds::run(rest),
         Some((measure, rest)) if measure == "parity" => exit(parity::run(rest)),
+        Some((measure, rest)) if measure == "seed" => exit(seed::run(rest)),
         #[cfg(feature = "rivals")]
         Some((measure, rest)) if measure == "race" => exit(race::run(rest)),
         _ => {
             eprintln!(
-                "usage: bench merge fold ... | kinds ... | parity ... | race <report.json> <trace.json>..."
+                "usage: bench merge fold ... | kinds ... | parity ... | seed ... | race <report.json> <trace.json>..."
             );
             ExitCode::FAILURE
         }
