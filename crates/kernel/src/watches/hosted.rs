@@ -121,6 +121,8 @@ pub(super) struct View {
     unnamed: Vec<Arc<str>>,
     /// docs/spec/queries/watches.yaml, Copied
     copied: Copied,
+    /// docs/spec/queries/watches.yaml, `OwnWrites`
+    ranging: Vec<String>,
     pub(super) inbox: Inbox,
     pub(super) heard: Filed,
 }
@@ -185,6 +187,7 @@ impl View {
             filed: BTreeSet::new(),
             unnamed: Vec::new(),
             copied: Copied::default(),
+            ranging: Vec::new(),
             inbox: Inbox::default(),
             heard: Filed::default(),
         }
@@ -234,6 +237,10 @@ impl View {
 
     pub(super) fn copied(&mut self) -> Copied {
         std::mem::take(&mut self.copied)
+    }
+
+    pub(super) fn ranging(&self) -> &[String] {
+        &self.ranging
     }
 
     #[cfg(feature = "bench")]
@@ -1345,6 +1352,7 @@ impl Watches {
                 withheld = self.unreturned(watch, (key, lens), own)?;
             }
             if (own || archived && !withheld) && !reads.unpinned() {
+                self.prune(watch);
                 return Ok(Ok(Served {
                     cache: None,
                     complete: true,
@@ -1353,6 +1361,7 @@ impl Watches {
                 }));
             }
             if let Some(refused) = self.refusal(watch) {
+                self.prune(watch);
                 return Ok(Err(refused));
             }
         }
@@ -1395,7 +1404,7 @@ impl Watches {
             reading.touch(entry, &store, (&moved, &withheld))?;
         }
         let (held, archived) = view.edits.read(&store, &reads.set.docs)?;
-        let own = match held {
+        let mut own = match held {
             Hold::Edit => true,
             Hold::Applied(commit) => match (refused, current) {
                 (Some(at), _) => at.is_some_and(|at| at < commit),
@@ -1404,12 +1413,23 @@ impl Watches {
             },
             Hold::Archived | Hold::Free => false,
         };
-        let own = own
-            || match refused {
-                Some(at) => store.remote().settled().written(&ranged(&reads.set), at)?,
-                None => false,
-            };
+        view.ranging = match refused {
+            Some(Some(at)) => {
+                let tables = ranged(&reads.set);
+                if !own && store.remote().settled().written(&tables, at)? {
+                    own = true;
+                }
+                tables.into_iter().map(str::to_owned).collect()
+            }
+            _ => Vec::new(),
+        };
         Ok((own, archived))
+    }
+
+    fn prune(&mut self, watch: Watch) {
+        if let Some(entry) = self.watched.get_mut(&watch) {
+            entry.view.edits.forget();
+        }
     }
 
     /// docs/spec/queries/watches.yaml, Unreturned

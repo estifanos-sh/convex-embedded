@@ -15,7 +15,8 @@
 //!   settlement wrote at the deployment's `at` (microseconds), until a held query lists it or
 //!   every held page has answered at or after `at` without it;
 //! - settled rows by row: `[RemoteSettledRows][identity][table][hosted id]` → the newest `at` the
-//!   row waits under in `RemoteSettled`, so the device's own write is found by its row.
+//!   row waits under in `RemoteSettled`, so the device's own write is found by its row;
+//! - settled rows by table: `[RemoteSettledTables][identity][table][at][hosted id]` → nothing.
 
 use super::counts::Count;
 use super::fronts::Queue;
@@ -596,6 +597,17 @@ impl Keys<'_> {
         Ok(self.table_named(key, table)?.packed(hosted))
     }
 
+    fn settled_table_key(
+        &self,
+        identity: &str,
+        table: &str,
+        at: i64,
+        hosted: &str,
+    ) -> Result<Key, StorageError> {
+        let key = self.scoped(Table::RemoteSettledTables, identity)?;
+        Ok(self.table_named(key, table)?.int(at).packed(hosted))
+    }
+
     fn settled_row_key(
         &self,
         identity: &str,
@@ -617,6 +629,10 @@ impl Keys<'_> {
         if self.settled_row(&row)?.is_none_or(|newest| newest <= at) {
             self.write(row, Record::default().int(at).into_bytes());
         }
+        let indexed = self
+            .settled_table_key(identity, table, at, hosted)?
+            .into_bytes();
+        self.write(indexed, Vec::new());
         let key = self.settled_key(identity, at, table, hosted)?.into_bytes();
         let queue = self.settled(identity)?;
         self.queue_write(&queue, key, Vec::new())
@@ -633,6 +649,10 @@ impl Keys<'_> {
         if self.settled_row(&row)? == Some(at) {
             self.delete(row);
         }
+        let indexed = self
+            .settled_table_key(identity, table, at, hosted)?
+            .into_bytes();
+        self.delete(indexed);
         let key = self.settled_key(identity, at, table, hosted)?.into_bytes();
         let queue = self.settled(identity)?;
         self.queue_delete(&queue, key)
@@ -685,25 +705,15 @@ impl Keys<'_> {
     pub(crate) fn settled_after(
         &mut self,
         identity: &str,
+        table: &str,
         after: i64,
-        wanted: &dyn Fn(&str) -> bool,
     ) -> Result<bool, StorageError> {
-        let queue = self.settled(identity)?;
-        let keys = &*self;
+        let prefix = self.table_named(self.scoped(Table::RemoteSettledTables, identity)?, table)?;
         let mut found = false;
-        self.queue_range(
-            &queue,
-            None,
-            lsm::Order::Desc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                if fields.int()? <= after {
-                    return Ok(false);
-                }
-                found = wanted(&keys.table_of(&mut fields)?);
-                Ok(!found)
-            },
-        )?;
+        self.range(&prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
+            found = fields.int()? > after;
+            Ok(false)
+        })?;
         Ok(found)
     }
 

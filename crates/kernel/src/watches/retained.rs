@@ -257,7 +257,7 @@ impl Reading {
 /// Whether each row a watch's runs read or returned is a local edit ([`edited`]), kept between its
 /// runs: a row is asked of the store once, then again only once a write of this device reaches it,
 /// or while it is an edit, so a rerun that reads R rows of which Δ were written asks of those Δ
-/// and the edits standing, never of all R; the rows it starts or stops holding are filed with the
+/// and the edits, never of all R; the rows it starts or stops holding are filed with the
 /// watches as they change, never as a copy of all R.
 #[derive(Default)]
 pub(super) struct Edits {
@@ -371,7 +371,6 @@ impl Edits {
                 }
             }
         }
-        self.forget();
         Ok((held, archived))
     }
 
@@ -415,7 +414,7 @@ impl Edits {
     }
 
     /// Drops every row the run neither returned nor asked of.
-    fn forget(&mut self) {
+    pub(super) fn forget(&mut self) {
         let pass = self.pass;
         let filings = &mut self.filings;
         self.rows.retain(|id, edit| {

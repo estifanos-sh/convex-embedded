@@ -7,7 +7,9 @@
 //!   unchanged error does once a mutation is reflected, again and a turn later;
 //! - a heal at the commit that a newer push holds back shows no refusal, then the healed copy
 //!   (docs/spec/sync/pages.yaml, Quiet);
-//! - and a refusal answered after the commit answers at once.
+//! - a refusal answered after the commit answers at once;
+//! - a write elsewhere in its table holds the refusal back until released, then the refusal answers;
+//! - and a call of it costs the same after `n` and `10n` writes to another table.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -18,6 +20,7 @@ use value::{Object, Value};
 
 use super::device::{request, Driven};
 use super::gate;
+use crate::HEAP;
 
 const RUN: &str = "masked";
 const WATCH: u32 = 1;
@@ -79,6 +82,7 @@ struct Deployment {
     mints: BTreeMap<String, String>,
     rows: Vec<(String, String, f64)>,
     pushes: usize,
+    minted: usize,
     applied: Option<Answer>,
 }
 
@@ -125,16 +129,37 @@ impl Deployment {
                 for record in request["records"].as_array().into_iter().flatten() {
                     let counter = record["counter"].as_i64().unwrap_or(-1);
                     self.pushes += 1;
-                    let id = super::store::convex_id(self.pushes);
-                    if let Some(minted) = record["inserts"][0]["localId"].as_str() {
-                        self.mints.insert(minted.to_owned(), id.clone());
-                    }
                     let run = record["args"]["run"].as_str().unwrap_or(RUN).to_owned();
-                    let n = record["args"]["from"].as_f64().unwrap_or(1.0);
+                    let from = record["args"]["from"].as_f64().unwrap_or(1.0);
+                    let (mut rows, mut inserts) = (Vec::new(), Vec::new());
+                    for (ordinal, insert) in record["inserts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .enumerate()
+                    {
+                        self.minted += 1;
+                        let id = super::store::convex_id(self.minted);
+                        if let Some(minted) = insert["localId"].as_str() {
+                            self.mints.insert(minted.to_owned(), id.clone());
+                        }
+                        let table = insert["table"].as_str().unwrap_or("watch");
+                        let n = from + f64::from(u32::try_from(ordinal).unwrap_or(u32::MAX));
+                        rows.push(format!(
+                            r#"{{"op":"put","table":"{table}","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":1,"run":"{run}","n":{n},"body":"{n}:xx"}},"plainHash":"h{id}"}}"#
+                        ));
+                        inserts.push(format!(
+                            r#"{{"ordinal":{ordinal},"table":"{table}","id":"{id}"}}"#
+                        ));
+                        if table == "watch" {
+                            self.rows.push((id, run.clone(), n));
+                        }
+                    }
                     answers.push(format!(
-                        r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"op":"put","table":"watch","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":1,"run":"{run}","n":{n},"body":"{n}:xx"}},"plainHash":"h"}}],"effects":{{"inserts":[{{"ordinal":0,"table":"watch","id":"{id}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+                        r#"{{"outcome":"none","readyThrough":{counter},"rows":[{}],"effects":{{"inserts":[{}],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
+                        rows.join(","),
+                        inserts.join(",")
                     ));
-                    self.rows.push((id, run, n));
                 }
                 Ok(Some(format!(
                     r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192}},"ts":"{}"}}"#,
@@ -323,7 +348,82 @@ fn cases(pack: &str, dir: &Path) -> Result<bool, String> {
     let mut checks = standing(pack, &dir.join("standing"))?;
     checks.extend(behind(pack, &dir.join("behind"))?);
     checks.extend(after(pack, &dir.join("after"))?);
-    Ok(report(&checks))
+    checks.extend(released(pack, &dir.join("released"))?);
+    let reported = report(&checks);
+    Ok(costs(pack, dir)? && reported)
+}
+
+fn costed(pack: &str, dir: &Path, n: usize) -> Result<(u64, u64), String> {
+    let (mut driven, mut deployment) =
+        started(pack, &dir.join(format!("cost-{n}")), Opens::Withheld)?;
+    watched(&mut driven, &mut deployment)?;
+    if answered(&driven) != Answer::Refused {
+        return Err("the window was not refused".to_owned());
+    }
+    deployment.commits.push_back(deployment.version + 10);
+    for from in (0..n).step_by(100) {
+        let bulk = object(vec![
+            ("run", Value::String("far".to_owned())),
+            (
+                "from",
+                Value::Float64(f64::from(u32::try_from(from).unwrap_or(u32::MAX))),
+            ),
+            ("count", Value::Float64(100.0)),
+        ]);
+        let call = driven.next_call();
+        driven.drive(vec![CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, "reads:bulk", &bulk),
+        }])?;
+        pushed(&mut driven, &mut deployment)?;
+    }
+    let window = object(vec![
+        ("run", Value::String(RUN.to_owned())),
+        ("lo", Value::Float64(0.0)),
+        ("hi", Value::Float64(10.0)),
+    ]);
+    let operations = driven.core.store_operations();
+    let (usage, called) = HEAP.measure(|| {
+        let call = driven.next_call();
+        driven.drive(vec![CoreInput::Call {
+            call,
+            request: request(CallKind::Query, "watch:window", &window),
+        }])?;
+        deployment.answer(&mut driven)?;
+        Ok::<_, String>(refusal(driven.settled(call).as_ref()))
+    });
+    if !called? {
+        return Err("the call of the refused window did not answer the refusal".to_owned());
+    }
+    Ok((driven.core.store_operations() - operations, usage.blocks))
+}
+
+fn costs(pack: &str, dir: &Path) -> Result<bool, String> {
+    const N: usize = 100;
+    let (operations, blocks) = costed(pack, dir, N)?;
+    let (operations_10, blocks_10) = costed(pack, dir, 10 * N)?;
+    println!(
+        "masked: a refused call after {N} and {} writes elsewhere: {operations} and {operations_10} store operations; {blocks} and {blocks_10} blocks",
+        10 * N
+    );
+    let n = N as u64;
+    let mut pass = super::flat(
+        "D25",
+        "a refused call after applied writes to another table",
+        "store operations",
+        n,
+        operations,
+        operations_10,
+    );
+    pass &= super::flat(
+        "D25",
+        "a refused call after applied writes to another table",
+        "allocations",
+        n,
+        blocks,
+        blocks_10,
+    );
+    Ok(pass)
 }
 
 type Check = (&'static str, bool, Answer);
@@ -509,6 +609,40 @@ fn after(pack: &str, dir: &Path) -> Result<Vec<Check>, String> {
         refused == Answer::Refused,
         refused,
     )])
+}
+
+fn released(pack: &str, dir: &Path) -> Result<Vec<Check>, String> {
+    let (mut driven, mut deployment) = started(pack, dir, Opens::Withheld)?;
+    watched(&mut driven, &mut deployment)?;
+    let refused = answered(&driven);
+    let (first, second) = (deployment.version + 10, deployment.version + 20);
+    deployment.commits.extend([first, second]);
+    seeded(&mut driven, RUN)?;
+    pushed(&mut driven, &mut deployment)?;
+    seeded(&mut driven, "elsewhere")?;
+    pushed(&mut driven, &mut deployment)?;
+    deployment.turn(&mut driven, Some(first), false)?;
+    let held = answered(&driven);
+    deployment.turn(&mut driven, Some(second), false)?;
+    deployment.turn(&mut driven, None, false)?;
+    let after = answered(&driven);
+    Ok(vec![
+        (
+            "the refused page's watch answers the refusal",
+            refused == Answer::Refused,
+            refused,
+        ),
+        (
+            "run again over an unreleased write to its table, its own run answers",
+            held != Answer::Refused && held != Answer::Nothing,
+            held,
+        ),
+        (
+            "that write released, the refusal answers",
+            after == Answer::Refused,
+            after,
+        ),
+    ])
 }
 
 fn report(cases: &[Check]) -> bool {

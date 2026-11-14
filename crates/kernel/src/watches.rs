@@ -348,6 +348,11 @@ impl Watches {
             reads.unnamed.sort_unstable();
             reads.unnamed.dedup();
         }
+        if !entry.view.ranging().is_empty() {
+            reads.whole.extend_from_slice(entry.view.ranging());
+            reads.whole.sort_unstable();
+            reads.whole.dedup();
+        }
         let copied = entry.view.copied();
         let copy = !copied.is_empty();
         if copy {

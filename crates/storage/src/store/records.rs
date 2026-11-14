@@ -1024,6 +1024,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::WithheldByRow
         | Table::RefsByHolder
         | Table::RemoteSettledRows
+        | Table::RemoteSettledTables
         | Table::RemoteHeldPrints
         | Table::Subscriptions
         | Table::IdMappingsDeletedByConvex

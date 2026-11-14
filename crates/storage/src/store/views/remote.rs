@@ -947,7 +947,7 @@ impl Settled<'_> {
     }
 
     /// docs/spec/queries/watches.yaml, `OwnWrites`
-    pub fn written(&self, tables: &[&str], after: Option<i64>) -> Result<bool, StorageError> {
+    pub fn written(&self, tables: &[&str], after: i64) -> Result<bool, StorageError> {
         self.store.read(|txn| {
             for table in tables {
                 Ident::decode(table)?;
