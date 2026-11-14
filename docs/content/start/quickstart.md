@@ -50,7 +50,10 @@ replicate, each with its likes and tags beside it:
 
 ```ts
   documents: replicatedTable({
-    body: order(),
+    // A document's body is its blocks, each a row with its own rich text; the document and each
+    // block hold the order of the blocks beneath them as a list of their ids, so two writers who
+    // add, drop or move blocks at once merge rather than overwrite.
+    body: e.list(v.id("blocks")),
     // A plain field: the deployment's run of each write decides it, and a write the app's own
     // rule refuses there (a published document is final) is kept as a revision of the document.
     status: v.optional(v.union(v.literal("draft"), v.literal("review"), v.literal("published"))),
