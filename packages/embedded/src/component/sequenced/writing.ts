@@ -169,10 +169,14 @@ export class Writing {
     tail.logged(row, seq);
   }
 
-  /** {@link Refused} */
+  /** {@link Refused}, {@link Root} */
   async refuse(named: Named, row: Row, seq: number, disclosed: boolean, tail: Tail): Promise<void> {
-    const { root } = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
-    if (root === null || !disclosed) return;
+    if (!disclosed) return;
+    const live = await this.db
+      .query("fieldLive")
+      .withIndex("by_field", (q) => q.eq("field", named.field))
+      .first();
+    if (live === null) return;
     const empty = new Row(row.writer, row.counter, row.stamp, row.frontier, []);
     await Log.append(this.db, named.field, empty, seq, { refused: true, wake: named.wake });
     tail.logged(empty, seq, true);

@@ -506,7 +506,8 @@ Refused:
   rule: >-
     A row its device carried that the run did not write stands empty under its dot with the refused
     flag, closed as any row (fields/merge.yaml, Frontier), only on a started field and under a valid
-    capability: the writer's next row's prefix holds and a feed answers the flag so the device
+    capability: whether the field started is its live mark, which only its start and its collect
+    write, so a refusal meets no fold (Root). The writer's next row's prefix holds and a feed answers the flag so the device
     retracts it. On an unstarted field, or with no valid capability, nothing is logged, for a device
     holding no capability would otherwise start or write a field it was never shown, and the
     record's answer names the field with no row.
