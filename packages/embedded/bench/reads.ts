@@ -9,7 +9,7 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Fan, OwnWrites } from "../../../docs/spec/queries/watches.yaml";
+import type { Fan, OwnWrites, Upgraded } from "../../../docs/spec/queries/watches.yaml";
 import type { Query } from "../../../docs/spec/runtime/limits/transactions.yaml";
 
 const insert = makeFunctionReference<"mutation">("reads:insert");
@@ -75,17 +75,20 @@ class Answers {
  * and raised, against the private backend `run.ts --venue backend` deployed the bench's
  * application to (`linear/convex/reads.ts`).
  *
- * 1. `online`: the device writes a head row and its detail and watches `view` (an object the
- *    handler builds around the head's `_id`, joined with the detail's body), `all` (the run's rows
- *    read with no index) and `gated` (refused while the marker row is absent), until each holds the
- *    deployment's answer, `gated` its refusal.
+ * 1. `online`: the device writes a head row and its detail and watches `listed`, which returns them
+ *    whole so the device holds them ({@link Upgraded}), `view` (an object the handler builds around
+ *    the head's `_id`, joined with the detail's body, which returns neither row), `all` (the run's
+ *    rows read with no index) and `gated` (refused while the marker row is absent), until each holds
+ *    the deployment's answer, `gated` its refusal, and `all` its refusal `limitExceeded` where the
+ *    table holds more rows than a page's run may read, as a second run's `heavy` rows make it.
  * 2. `offline`: cut, the device rewrites the detail, inserts a row and the marker. Every held
  *    watch and a query call of the same arguments must answer the device's commit: `view` the new
  *    detail, `all` the new row, `gated` the marker's body.
  * 3. `reload`: the store reopens with the network down; fresh watches of the same arguments
  *    answer the same.
  * 4. `healed`: the network comes back and the writes settle; the watches keep answering the
- *    writes, the deployment holds them, and `gated` hands no refusal after its value.
+ *    writes, `all` its refusal where it was refused online, the deployment holds them, and `gated`
+ *    hands no refusal after its value.
  * 5. `moved`: online, with `listed` keeping the run's rows on the device, `blocked` holds the
  *    deployment's refusal while row `BLOCKER` exists; the device moves the row out of the range
  *    the query reads. The held watch must answer the move while its push is unanswered, and hand
@@ -163,6 +166,8 @@ export class ReadsCheck {
     const detail = (answer: Answer | undefined) => (answer?.value as Viewed)?.detail;
     const holds = (answer: Answer | undefined, n: number) =>
       Array.isArray(answer?.value) && (answer.value as Stored[]).some((row) => row.n === n);
+    const limited = (answer: Answer | undefined) =>
+      answer?.error?.includes("Too many documents read") === true;
 
     await bounded("the device to come online", device.idle());
 
@@ -170,6 +175,11 @@ export class ReadsCheck {
     const head = String(await device.mutation(insert, { run, n: 0, body: "head" }));
     await device.mutation(insert, { run, n: 1, body: "old" });
     await bounded("the seed to settle", device.idle());
+    let holding = watched(listing, { run });
+    await bounded(
+      "listed to hold the seed",
+      holding.until((answer) => holds(answer, 1)),
+    );
     let views = watched(view, { id: head });
     let lists = watched(all, { run });
     let gates = watched(gated, { run });
@@ -179,8 +189,9 @@ export class ReadsCheck {
     );
     await bounded(
       "all to answer",
-      lists.until((answer) => holds(answer, 1)),
+      lists.until((answer) => holds(answer, 1) || limited(answer)),
     );
+    const grown = limited(lists.latest);
     await bounded(
       "gated to be refused",
       gates.until((answer) => answer.error !== undefined),
@@ -207,6 +218,7 @@ export class ReadsCheck {
     await device.close();
     device = new Replica(path, url, { down: true });
     await device.open(true);
+    holding = watched(listing, { run });
     views = watched(view, { id: head });
     lists = watched(all, { run });
     gates = watched(gated, { run });
@@ -262,8 +274,17 @@ export class ReadsCheck {
     );
     expect("a view call shows the rewritten detail", detail(healed.view) === "new", healed.view);
     expect("the view watch shows it", detail(views.latest) === "new", views.latest);
-    expect("an unindexed call shows the inserted row", holds(healed.all, 3), healed.all);
-    expect("the unindexed watch shows it", holds(lists.latest, 3), lists.latest);
+    if (grown) {
+      expect(
+        "an unindexed call is refused as the deployment's page is",
+        limited(healed.all),
+        healed.all,
+      );
+      expect("the unindexed watch answers the refusal", limited(lists.latest), lists.latest);
+    } else {
+      expect("an unindexed call shows the inserted row", holds(healed.all, 3), healed.all);
+      expect("the unindexed watch shows it", holds(lists.latest, 3), lists.latest);
+    }
     expect("the gated watch answers the marker", gates.latest?.value === "open", gates.latest);
     const refusals = gates.errors(before);
     expect(
@@ -273,7 +294,7 @@ export class ReadsCheck {
     );
     const swapped = views.seen.slice(viewed).filter((answer) => detail(answer) !== "new");
     expect("the view watch never swaps back on the heal", swapped.length === 0, swapped);
-    for (const answers of [views, lists, gates]) answers.stop();
+    for (const answers of [holding, views, lists, gates]) answers.stop();
 
     stage = "moved";
     const keeps = watched(listing, { run });
@@ -383,6 +404,7 @@ export class ReadsCheck {
       rows: [row],
       scale,
       counts,
+      grown,
       deviceRefusal: over.error ?? null,
       hostedRefusal: online.latest?.error ?? null,
       check: { pass: failures.length === 0, failures },
