@@ -3704,10 +3704,21 @@ impl Txn<'_> {
 
     /// The counter of the oldest queued record.
     pub(crate) fn fields_front(&self) -> Result<Option<u64>, StorageError> {
-        let Some(id) = self.fields_queued()?.into_iter().next() else {
+        let identity = self.fields_identity();
+        let Some(watermark) = self
+            .driver
+            .keys(&mut |keys| keys.remote_queued(&identity, None, 1))?
+            .pop()
+        else {
             return Ok(None);
         };
-        Ok(self.queued_push(&id)?.map(|push| count(push.counter)))
+        let id = watermark
+            .strip_prefix(super::REMOTE_PUSH_ENVELOPE_PREFIX)
+            .ok_or_else(|| corrupt("a queued push's watermark"))?;
+        let push = self
+            .queued_push(id)?
+            .ok_or_else(|| corrupt("a queued record's envelope"))?;
+        Ok(Some(count(push.counter)))
     }
 
     /// The mutation id of every queued push, in order.

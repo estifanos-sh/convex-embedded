@@ -41,6 +41,8 @@
 //! - `pending`: a pull answered with what remains pending while `n` pushed mutations are queued,
 //!   each with its record unresolved: the entries the store's scans step onto and the allocations
 //!   stay those of one pending mutation, whatever is pending.
+//! - `acked`: the counter an identity read names while `n` pushed mutations are queued: the
+//!   entries stepped stay those of the oldest one, whatever else is queued.
 //! - `authenticate`: `n` held pages that all change while the session authenticates in place
 //!   (docs/spec/sync/auth/switch.yaml, Paused): none is taken up before the identity read answers;
 //!   an identity that keeps the store's partition takes every one up, and one that moves it ends
@@ -2406,6 +2408,16 @@ fn followed(dir: &Path) -> Result<bool, String> {
         "<= 2x",
         blocks_m <= 2 * blocks.max(1),
     );
+    let (small, large) = (fronted(dir, n)?, fronted(dir, 10 * n)?);
+    held &= report(
+        "acked: the oldest queued record",
+        "entries stepped",
+        n,
+        at(small),
+        at(large),
+        "<= 2x",
+        large <= 2 * small.max(1),
+    );
     let (small, large) = (framed(dir, 1_000)?, framed(dir, 10_000)?);
     held &= report(
         "frame: an inbound frame",
@@ -2653,6 +2665,13 @@ fn pending(dir: &Path, n: usize) -> Result<(u64, u64), String> {
         return Err(format!("the pull answered {mutations:?} pending, not {n}"));
     }
     Ok((steps, usage.blocks))
+}
+
+fn fronted(dir: &Path, n: usize) -> Result<u64, String> {
+    let (store, _) = crowded(dir, &format!("front-{n}"), n)?;
+    let before = store.maintenance().steps();
+    store.fields().acked().map_err(|error| error.to_string())?;
+    Ok(store.maintenance().steps() - before)
 }
 
 fn framed(dir: &Path, n: usize) -> Result<u64, String> {

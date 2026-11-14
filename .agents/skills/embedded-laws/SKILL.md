@@ -110,8 +110,8 @@ Rules:
 ### Device store and replication: `crates/storage/`, `crates/remote/`, `crates/lsm/`
 
 - `crates/storage/src/fields/` (`kinds.rs`, `meta.rs`, `names.rs`, `renames.rs`) and `crates/storage/src/store/fields.rs`:
-  `docs/spec/fields/base.yaml` (Device), `docs/spec/storage/fields/`, `docs/spec/storage/fields/checkpoints.md`, `docs/spec/sync/reclaim.yaml` (checkpoints,
-  steps, reclaim).
+  `docs/spec/fields/base.yaml` (Device), `docs/spec/fields/log.yaml`, `docs/spec/storage/fields/cost.md` (the log, a resident
+  fold, a reopen), `docs/spec/sync/reclaim.yaml` (reclaim).
 - `crates/storage/src/store/search.rs`, `views/gate.rs`: `docs/spec/search/` (ranking, consistency, cost, text). `documents.rs`:
   `docs/spec/mutations/commit/timestamps.yaml`. `replica.rs`: `docs/spec/sync/reclaim.yaml`, `docs/spec/fields/ids.yaml`
   (Root). `revision.rs`:

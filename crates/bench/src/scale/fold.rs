@@ -6,6 +6,7 @@
 //! - `written`: a record's run writes at head a field the record carried no row of, below a row
 //!   the device has written since, arriving by the answer, the feed, or across a reopen.
 //! - `offline`: `k` records written offline to one field past 8,192, every one settled.
+//! - `beside`: another writer's rows fed while the device holds `k` records written offline.
 //! - `killed`: a store closed between the answer and the log's: the wait outlives it.
 //! - `ordered`: an own row answered merged or at head and another writer's row on it, the log's
 //!   copies after the answer, before it, or before it across a reopen.
@@ -1152,6 +1153,49 @@ fn offline(dir: &Path, k: usize) -> Result<(u64, u64), Failed> {
     }
     let count = u64::try_from(k).unwrap_or(u64::MAX).max(1);
     Ok((written.blocks / count, settled.blocks / count))
+}
+
+/// docs/spec/storage/fields/cost.md, Resident: another writer's rows fed in answers of 64 while the
+/// device holds `k` records written offline to the field. Answers a fed row's allocations.
+fn beside(dir: &Path, k: usize) -> Result<u64, Failed> {
+    const FED: usize = 640;
+    let mut device = Device::open(dir, &format!("fold-beside-{k}"))?;
+    let first = device.write(Some("a"))?;
+    device.merged(&first)?;
+    let Some(base) = first.row else {
+        return Err(invariant("the first write carried no row".to_owned()));
+    };
+    let base = stamped(&base, 1);
+    device.feed(vec![(&base, false)])?;
+    let mut text = String::from("a");
+    for _ in 0..k {
+        text.push('x');
+        device.write(Some(&text))?;
+    }
+    let other = Writer([7; sequence::WRITER]);
+    let mut model = Fold::new(Kind::Text, Fold::TOP);
+    model.apply(&base).map_err(sequence_error)?;
+    let mut theirs = String::from("a");
+    let mut rows = Vec::with_capacity(FED);
+    for at in 0..FED {
+        theirs.insert(0, 'y');
+        let counter = u64::try_from(at).unwrap_or(0) + 1;
+        rows.push(committed(
+            &mut model,
+            (&other, counter),
+            counter - 1,
+            &theirs,
+            counter + 1,
+        )?);
+    }
+    let (fed, went) = HEAP.measure(|| {
+        for answer in rows.chunks(64) {
+            device.feed(answer.iter().map(|row| (row, false)).collect())?;
+        }
+        Ok::<_, Failed>(())
+    });
+    went?;
+    Ok(fed.blocks / u64::try_from(FED).unwrap_or(u64::MAX))
 }
 
 /// The store closes between the answer and the log, and between the write and its answer: the
@@ -2443,6 +2487,14 @@ fn gates(dir: &Path) -> Result<bool, Failed> {
         1_000,
         a_settled,
         b_settled,
+    );
+    held &= super::flat(
+        "S1",
+        "beside: a fed row of another writer",
+        "allocations",
+        1_000,
+        beside(dir, 1_000)?,
+        beside(dir, 10_000)?,
     );
     held &= killed(dir)?;
     held &= spent(dir)?;
