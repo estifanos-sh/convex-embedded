@@ -51,6 +51,7 @@ export default defineSchema({
     counts: v.array(v.object({ slot: v.string(), sum: v.string() })),
     floor: v.optional(v.bytes()),
     floored: v.optional(v.commitTs()),
+    folded: v.optional(v.array(v.object({ writer: v.string(), counter: v.number() }))),
     seeded: v.optional(v.bytes()),
     remainder: v.optional(v.number()),
     pinned: v.optional(v.bytes()),

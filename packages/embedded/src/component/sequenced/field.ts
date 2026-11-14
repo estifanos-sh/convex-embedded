@@ -938,8 +938,13 @@ export class Field {
     const pinners = new Set(root.pinners);
     const deleted = root.purging === undefined ? undefined : View.decode(root.purging.deleted);
     const deployment = Writer.deployment().hex;
-    for (const { row } of slice) {
-      keep.raise(row.writer.hex, row.counter);
+    const folded = new Map(root.folded?.map(({ writer, counter }) => [writer, counter]));
+    for (const { row, refused } of slice) {
+      const writer = row.writer.hex;
+      if (row.counter > keep.get(writer))
+        if (!refused) folded.delete(writer);
+        else if (!folded.has(writer)) folded.set(writer, keep.get(writer));
+      keep.raise(writer, row.counter);
       if (deleted !== undefined && row.ops.some(({ form }) => form.kind === "delete"))
         deleted.raise(row.writer.hex, row.counter);
       if (pinned !== undefined && row.writer.hex !== deployment) {
@@ -1044,6 +1049,12 @@ export class Field {
     await db.patch("fieldRoots", root._id, {
       upTo,
       state: keep.bytes,
+      folded:
+        folded.size === 0
+          ? undefined
+          : [...folded]
+              .sort(([a], [b]) => (a < b ? -1 : 1))
+              .map(([writer, counter]) => ({ writer, counter })),
       clocks: clocks.bytes,
       counts: [...counts].map(([slot, sum]) => ({ slot, sum })),
       containers: this.#folded,

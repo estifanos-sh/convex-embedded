@@ -418,7 +418,10 @@ Root:
   rule: >-
     A field's root is one mutable document: the cursor it folded to, `R` and the highest folded clock of
     each replica writer and the highest the deployment minted (fields/ids.yaml, Deployed), read by
-    every push on its snapshot, so a fold conflicts with no push.
+    every push on its snapshot, so a fold conflicts with no push. Beside `R` it holds `folded`, each
+    writer whose highest folded row was refused with its highest folded row that was not (0 for
+    none), and only those: the frontier and the counters spent past it that a fold's seed spells
+    (fields/merge.yaml, Seed) are read from the root alone.
     What is shown, `R` and the rows pushes rendered, stands in the log (Shown): a rendering record
     reads it on its snapshot and, moving its row, writes no component document (Shown), and a fold writes `fieldRendered` only
     when it shows a row not yet shown, so a fold of rows already shown, the
@@ -428,7 +431,7 @@ Root:
     the snapshot passes a shown writer's row, while a writer's first row may stand under one and
     is then a Head; a list's seed is no floor and sinks no row (Listed). Both are the
     field's size in writers ever: a document holds about 45,000.
-  from: [Cursor, Rendered, Shown, Dead, Listed, fields/merge.Frontier]
+  from: [Cursor, Rendered, Shown, Dead, Listed, fields/merge.Frontier, fields/merge.Seed]
 
 Highest:
   rule: >-
