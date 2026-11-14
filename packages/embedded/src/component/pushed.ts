@@ -1,0 +1,68 @@
+import { v } from "convex/values";
+
+import { effectsValidator, epochValidator, settledValidator } from "./sequenced/answers";
+import { envelopeValidator } from "./sequenced/claim";
+import { cutValidator } from "./sequenced/cut";
+import { positionsValidator } from "./sequenced/lineage";
+import { tailValidator } from "./sequenced/tail";
+
+export const rowValidator = v.object({ table: v.string(), rowId: v.string() });
+
+export const ownerValidator = v.object({ table: v.string(), rowId: v.string(), name: v.string() });
+
+export const stepValidator = v.object({ digest: v.string(), row: v.optional(v.bytes()) });
+
+const writeValidator = v.object({
+  field: v.string(),
+  owner: ownerValidator,
+  kind: v.any(),
+  started: v.boolean(),
+  wake: v.optional(v.string()),
+  at: v.optional(v.number()),
+  compile: v.optional(
+    v.object({
+      head: v.optional(v.any()),
+      digest: v.optional(v.string()),
+      written: v.optional(v.any()),
+      heads: v.optional(v.array(positionsValidator)),
+      ids: v.optional(v.array(positionsValidator)),
+    }),
+  ),
+  refused: v.optional(v.literal(true)),
+  cap: v.optional(v.string()),
+  upTo: v.optional(v.int64()),
+  rendered: v.optional(v.array(cutValidator)),
+  digest: v.optional(v.string()),
+  held: v.optional(
+    v.union(
+      v.object({ value: v.optional(v.any()) }),
+      v.object({ digest: v.string(), unmoved: v.boolean() }),
+    ),
+  ),
+});
+
+export const pushedValidator = v.object({
+  writer: v.bytes(),
+  identity: v.optional(v.string()),
+  root: v.string(),
+  envelope: envelopeValidator,
+  clock: v.number(),
+  minted: v.number(),
+  rows: v.array(v.bytes()),
+  acked: v.number(),
+  epoch: epochValidator,
+  outcome: settledValidator,
+  effects: v.optional(effectsValidator),
+  inserted: v.array(
+    v.object({ table: v.string(), id: v.string(), ordinal: v.number(), lineage: v.string() }),
+  ),
+  seq: v.number(),
+  fields: v.array(writeValidator),
+  rendering: v.boolean(),
+  fence: v.array(rowValidator),
+  bump: v.array(rowValidator),
+  tails: v.array(v.object({ field: v.string(), tail: tailValidator })),
+  adopted: v.array(
+    v.object({ field: v.string(), owner: ownerValidator, kind: v.any(), step: stepValidator }),
+  ),
+});

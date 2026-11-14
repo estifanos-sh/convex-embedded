@@ -8,6 +8,7 @@ import { Fragment, type Known, type Run, Scalars } from "./fragment";
 import type { Ids } from "./ids";
 import { Keys } from "./keys";
 import { Log, type Past } from "./log";
+import { Stepping } from "./stepping";
 import type { Container, Entry, Hit, Tree } from "./tree";
 import { View } from "./view";
 import type {
@@ -85,6 +86,7 @@ const minting = (item: Item): readonly [Id, number] | undefined => {
 export class Placing {
   skipped = 0;
   #ids: Ids | undefined;
+  readonly #stepping: (Stepping | undefined)[] = [];
 
   private constructor(
     private readonly tree: Tree,
@@ -489,16 +491,21 @@ export class Placing {
   }
 
   /** {@link Rendered}, {@link Edges} */
-  cuts(path: readonly string[], rich: boolean, before: Known, after: Known): Cut[] {
+  cuts(path: readonly string[], rich: boolean, from: View, to: View): Cut[] {
     const out: Cut[] = [];
+    const before = from.knows;
+    const after = to.knows;
     let shift = 0;
-    for (const { fragment, offset: start, shown } of this.groups) {
-      const { spans, scalars } = fragment.changes(before, after);
+    for (const [at, { fragment, offset: start, shown }] of this.groups.entries()) {
+      const stepping = this.#stepping[at] ?? new Stepping(fragment, from);
+      this.#stepping[at] = stepping;
+      const { spans, scalars } = stepping.step(from, to);
+      const [marked, marking] = [stepping.marks(from), stepping.marks(to)];
       const offset = start + shift;
       shift += scalars - shown;
       for (const [from, to, rank] of spans) {
-        const [was, stretchedBefore, removed] = fragment.render(before, from, to);
-        const [now, stretches] = fragment.render(after, from, to);
+        const [was, stretchedBefore, removed] = fragment.render(before, from, to, marked);
+        const [now, stretches] = fragment.render(after, from, to, marking);
         if (was === now && JSON.stringify(stretchedBefore) === JSON.stringify(stretches)) continue;
         out.push(
           rich

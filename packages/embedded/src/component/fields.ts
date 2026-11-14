@@ -22,16 +22,12 @@ import {
   cursorValidator,
   tailedValidator,
   type Committed,
-  effectsValidator,
-  epochValidator,
-  settledValidator,
 } from "./sequenced/answers";
 import { Bytes } from "./sequenced/bytes";
 import { Capabilities } from "./sequenced/capabilities";
-import { envelopeValidator } from "./sequenced/claim";
 import { Collect, droppedValidator } from "./sequenced/collect";
 import { type Cut, Cuts, cutValidator } from "./sequenced/cut";
-import { Field, STATE_SCALARS } from "./sequenced/field";
+import { Field, STATE_SCALARS, UnplacedRow } from "./sequenced/field";
 import { Insertions } from "./sequenced/insertions";
 import {
   Lineage,
@@ -42,12 +38,15 @@ import {
   positionsValidator,
 } from "./sequenced/lineage";
 import { Meter, readValidator } from "./meter";
+import { Spent } from "./spent";
 import { Log } from "./sequenced/log";
 import { Render } from "./sequenced/render";
+import { Admissions } from "./sequenced/admissions";
 import { Replicas } from "./sequenced/replicas";
 import { Secret } from "./sequenced/secret";
 import { Showing } from "./sequenced/showing";
 import { Tail, tailValidator } from "./sequenced/tail";
+import { ownerValidator, pushedValidator, rowValidator, stepValidator } from "./pushed";
 import { View } from "./sequenced/view";
 import { type Compiled, stamp, Writing } from "./sequenced/writing";
 import type {
@@ -71,50 +70,16 @@ import type {
   Split,
   Unshown,
   Stated,
+  Walk,
   Wedged,
   Woken,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Tail as TailLaw } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Carried, Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Admitted, Calls } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Admitted, Calls, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 
 const NOTHING = hashValue(Domain.PLAIN, null);
-
-const rowValidator = v.object({ table: v.string(), rowId: v.string() });
-
-const ownerValidator = v.object({ table: v.string(), rowId: v.string(), name: v.string() });
-
-const stepValidator = v.object({ digest: v.string(), row: v.optional(v.bytes()) });
-
-const writeValidator = v.object({
-  field: v.string(),
-  owner: ownerValidator,
-  kind: v.any(),
-  started: v.boolean(),
-  wake: v.optional(v.string()),
-  at: v.optional(v.number()),
-  compile: v.optional(
-    v.object({
-      head: v.optional(v.any()),
-      digest: v.optional(v.string()),
-      written: v.optional(v.any()),
-      heads: v.optional(v.array(positionsValidator)),
-      ids: v.optional(v.array(positionsValidator)),
-    }),
-  ),
-  refused: v.optional(v.literal(true)),
-  cap: v.optional(v.string()),
-  upTo: v.optional(v.int64()),
-  rendered: v.optional(v.array(cutValidator)),
-  digest: v.optional(v.string()),
-  held: v.optional(
-    v.union(
-      v.object({ value: v.optional(v.any()) }),
-      v.object({ digest: v.string(), unmoved: v.boolean() }),
-    ),
-  ),
-});
 
 const askValidator = v.object({
   field: v.string(),
@@ -148,9 +113,11 @@ const seenValidator = v.object({
   adopted: v.optional(stepValidator),
   differs: v.optional(v.literal(true)),
   named: v.optional(v.array(namedValidator)),
+  handed: v.optional(tailValidator),
+  chained: v.optional(v.literal(true)),
 });
 
-const viewed = async (
+export const viewed = async (
   ctx: Pick<QueryCtx, "db" | "meta">,
   entered: boolean,
   { field, kind, after, tail, row, at, holds }: Infer<typeof askValidator>,
@@ -254,10 +221,220 @@ const viewed = async (
   return answer(cuts, { through, rendered });
 };
 
-/** {@link Stated}, {@link Faithful}, {@link Adopted}, {@link Dead}, {@link Delta} */
+/** {@link Walk} */
+export const walk = query({
+  args: {
+    writer: v.bytes(),
+    at: v.int64(),
+    inserting: v.array(v.string()),
+    fields: v.array(
+      v.object({
+        field: v.string(),
+        kind: v.any(),
+        digest: v.string(),
+        tail: v.optional(tailValidator),
+      }),
+    ),
+    records: v.array(
+      v.object({
+        counter: v.number(),
+        clock: v.number(),
+        minted: v.number(),
+        seq: v.number(),
+        rows: v.array(v.object({ field: v.number(), row: v.bytes() })),
+      }),
+    ),
+  },
+  returns: v.object({
+    records: v.array(
+      v.array(
+        v.object({
+          step: v.array(cutValidator),
+          own: v.array(cutValidator),
+          chained: v.boolean(),
+          named: v.optional(v.array(namedValidator)),
+        }),
+      ),
+    ),
+    read: readValidator,
+    ended: v.optional(v.string()),
+  }),
+  handler: async (ctx, { writer, at, inserting, fields, records }) => {
+    const snapshot = ctx.meta.getSnapshotTs();
+    const author = new Writer(Bytes.of(writer));
+    const own = new Set(inserting);
+    const begun = await Meter.read(ctx.meta);
+    const rows = records.map((record) =>
+      record.rows.map(({ row }) =>
+        Writing.admit(row, author, record.counter + 1, record.clock, record.minted, stamp(at)),
+      ),
+    );
+    const spans = new Map<number, { first: Row; last: number; at: number }>();
+    for (const [index, record] of records.entries())
+      for (const [named, { field }] of record.rows.entries()) {
+        const row = rows[index]?.[named];
+        if (row === undefined) continue;
+        const held = spans.get(field);
+        if (held === undefined) spans.set(field, { first: row, last: row.counter, at: index });
+        else held.last = row.counter;
+      }
+    const opened = await Promise.all(
+      fields.map(
+        async ({
+          field,
+          kind,
+          tail,
+        }): Promise<{ held: Field; steps: (readonly [View, View])[]; left: View | undefined }> => ({
+          held: await Field.open(ctx.db, field, kind, snapshot, Tail.decode(tail), false),
+          steps: [],
+          left: undefined,
+        }),
+      ),
+    );
+    const [prior, logged] = await Promise.all([
+      Promise.all(
+        [...spans].map(async ([field, { first }]) => {
+          const held = opened[field]?.held;
+          return [
+            field,
+            held === undefined
+              ? undefined
+              : await Log.prior(ctx.db, held.ref, first, held.tail.rows),
+          ] as const;
+        }),
+      ).then((pairs) => new Map(pairs)),
+      Promise.all(
+        [...spans].map(async ([field, { first, last }]) => {
+          const ref = fields[field]?.field ?? "";
+          const held = await ctx.db
+            .query("fieldLog")
+            .withIndex("by_dot", (q) =>
+              q
+                .eq("field", ref)
+                .eq("writer", author.hex)
+                .gte("counter", first.counter)
+                .lte("counter", last),
+            )
+            .first();
+          return held?.counter;
+        }),
+      ),
+    ]);
+    const heldAt = Math.min(...logged.map((counter) => counter ?? Number.POSITIVE_INFINITY));
+    let ended: string | undefined;
+    let ran = 0;
+    for (const [index, record] of records.entries()) {
+      const admitted: {
+        walked: (typeof opened)[number];
+        field: number;
+        closed: Row;
+        stated: View;
+        past: View;
+      }[] = [];
+      let why = snapshot === at ? undefined : "snapshot";
+      if (why === undefined && record.counter + 1 >= heldAt) why = "logged";
+      for (const [named, { field }] of record.rows.entries()) {
+        if (why !== undefined) break;
+        const walked = opened[field];
+        const row = rows[index]?.[named];
+        if (walked === undefined || row === undefined) {
+          why = "row";
+          break;
+        }
+        const { held } = walked;
+        if (spans.get(field)?.at === index && (held.digest ?? NOTHING) !== fields[field]?.digest) {
+          why = "differs";
+          break;
+        }
+        const before = prior.get(field);
+        const closed = Log.closed(row, before);
+        const stated = View.of(closed.frontier);
+        why =
+          held.root === null
+            ? "unstarted"
+            : held.scalars > STATE_SCALARS
+              ? "full"
+              : View.of(row.frontier).get(author.hex) > (before?.counter ?? 0)
+                ? "lagged"
+                : (await held.unstated(stated, author.hex))
+                  ? "unstated"
+                  : held.below(stated, Log.ranged(row))
+                    ? "below"
+                    : undefined;
+        if (why !== undefined) break;
+        const past = stated.copy;
+        past.raise(author.hex, closed.counter);
+        admitted.push({ walked, field, closed, stated, past });
+      }
+      if (why !== undefined) {
+        ended = `${index}:${why}`;
+        break;
+      }
+      for (const { walked, field, closed, stated, past } of admitted) {
+        walked.held.tail.logged(closed, record.seq);
+        prior.set(field, closed);
+        walked.steps.push([walked.left ?? walked.held.shown, stated], [stated, past]);
+        walked.left = past;
+      }
+      ran += 1;
+    }
+    let cuts: { cuts: Cut[][]; chained: boolean }[];
+    try {
+      cuts = await Promise.all(
+        opened.map(async ({ held, steps }) => await held.walk(steps, author.hex)),
+      );
+    } catch (error) {
+      if (!(error instanceof UnplacedRow)) throw error;
+      return {
+        records: [],
+        read: Meter.UNREAD,
+        ended: "0:unplaced",
+      };
+    }
+    const next = opened.map(() => 0);
+    const answered = [];
+    for (const { rows: named } of records.slice(0, ran)) {
+      const out = [];
+      for (const { field } of named) {
+        const at = next[field] ?? 0;
+        next[field] = at + 2;
+        const walked = cuts[field];
+        const step = walked?.cuts[at] ?? [];
+        const moved = walked?.cuts[at + 1] ?? [];
+        const minted = Lineage.minting(Lineage.values([...step, ...moved]));
+        const pairs = await new Lineage(ctx.db).pairs(
+          [...minted.keys()].filter((lineage) => !own.has(lineage)),
+        );
+        out.push({
+          step,
+          own: moved,
+          chained: walked?.chained === true,
+          ...(pairs.length === 0 ? {} : { named: pairs }),
+        });
+      }
+      answered.push(out);
+    }
+    const read = await Meter.read(ctx.meta);
+    return {
+      records: answered,
+      read: {
+        databaseQueries: read.databaseQueries - begun.databaseQueries,
+        documentsRead: read.documentsRead - begun.documentsRead,
+        bytesRead: read.bytesRead - begun.bytesRead,
+      },
+      ...(ended === undefined ? {} : { ended }),
+    };
+  },
+});
+
+/** {@link Stated}, {@link Faithful}, {@link Adopted}, {@link Dead}, {@link Delta}, {@link Runs} */
 export const view = query({
-  args: { entered: v.boolean(), fields: v.array(askValidator), inserting: v.array(v.string()) },
-  returns: v.object({ fields: v.array(seenValidator) }),
+  args: {
+    entered: v.boolean(),
+    fields: v.array(askValidator),
+    inserting: v.array(v.string()),
+  },
+  returns: v.object({ fields: v.array(seenValidator), ended: v.optional(v.string()) }),
   handler: async (ctx, { entered, fields, inserting }) => {
     const seen: Infer<typeof seenValidator>[] = [];
     const own = new Set(inserting);
@@ -283,195 +460,213 @@ export const view = query({
   },
 });
 
-/** {@link Admitted}, {@link Fence}, {@link Delta} */
-export const push = mutation({
-  args: {
-    writer: v.bytes(),
-    identity: v.optional(v.string()),
-    root: v.string(),
-    envelope: envelopeValidator,
-    clock: v.number(),
-    minted: v.number(),
-    rows: v.array(v.bytes()),
-    acked: v.number(),
-    epoch: epochValidator,
-    outcome: settledValidator,
-    effects: v.optional(effectsValidator),
-    inserted: v.array(
-      v.object({ table: v.string(), id: v.string(), ordinal: v.number(), lineage: v.string() }),
-    ),
-    seq: v.number(),
-    fields: v.array(writeValidator),
-    rendering: v.boolean(),
-    fence: v.array(rowValidator),
-    bump: v.array(rowValidator),
-    tails: v.array(v.object({ field: v.string(), tail: tailValidator })),
-    adopted: v.array(
-      v.object({ field: v.string(), owner: ownerValidator, kind: v.any(), step: stepValidator }),
-    ),
-  },
-  returns: v.object({
-    ...answerValidator.fields,
-    rendered: v.array(
-      v.object({
-        field: v.string(),
-        cuts: v.array(cutValidator),
-        log: v.string(),
-        passed: v.boolean(),
-        digest: v.optional(v.string()),
-      }),
-    ),
-    tails: v.array(v.object({ field: v.string(), tail: tailValidator })),
-    born: v.array(v.string()),
-  }),
-  handler: async (ctx, args) => {
-    const replicas = await Replicas.open(ctx, args);
-    if (replicas.answer() !== undefined) throw Replicas.unadmitted();
-    const counter = args.envelope.mutationId;
-    const dot = counter + 1;
-    await new Insertions(ctx.db).insert(args.inserted, counter, args.root);
-    const snapshot = ctx.meta.getSnapshotTs();
-    const now = stamp(snapshot);
-    const writing = new Writing(ctx.db, snapshot);
-    const writer = new Writer(Bytes.of(args.writer));
-    const committed: Committed[] = [];
-    const carried = new Map<string, Awaited<ReturnType<typeof Log.carried>>>();
-    const rendered: {
-      field: string;
-      cuts: Cut[];
-      log: string;
-      passed: boolean;
-      digest?: string;
-    }[] = [];
-    const stamped = async (
-      field: string,
-      cuts: Cut[],
-      log: Id<"fieldLog">,
-      passed: boolean,
-      held: { value?: Value } | { digest: string; unmoved: boolean } | undefined,
-    ): Promise<void> => {
-      if (held === undefined) {
-        rendered.push({ field, cuts, log, passed });
-        return;
-      }
-      const { digest, unmoved } = "digest" in held ? held : await hosting(ctx.db, held.value, cuts);
-      await ctx.db.patch("fieldLog", log, { digest });
-      if (passed && unmoved) await writing.unmoved(log);
-      rendered.push({ field, cuts, log, passed, digest });
-    };
-    const tails = await Writing.handed(ctx.db, snapshot, args.tails);
-    const tailed = (field: string): Tail => {
-      const held = tails.get(field) ?? new Tail();
-      tails.set(field, held);
-      return held;
-    };
-    const capabilities = new Capabilities(replicas.secret);
-    const admitted = (at: number): Row => {
-      const bytes = args.rows[at];
-      if (bytes === undefined)
-        throw new ConvexError({
-          code: "EMBEDDED_INVALID_ARGUMENT",
-          message: "a record's write names a row it does not carry",
-        });
-      return Writing.admit(bytes, writer, dot, args.clock, args.minted, now);
-    };
-    const closed = async (at: number, field: string): Promise<Row> => {
-      const row = admitted(at);
-      return Log.closed(row, await Log.prior(ctx.db, field, row, tailed(field).rows));
-    };
-    const tainted = async (
-      { field }: { field: string },
-      row: Row,
-      at: number | undefined,
-      cap: string | undefined,
-      upTo: bigint | undefined,
-    ): Promise<void> => {
-      committed.push({ field, row: Bytes.buffer(row.encode()) });
-      if (upTo === undefined || capabilities.refusal(args.identity, field, upTo, cap) !== undefined)
-        return;
-      const state = View.decode(
-        await ctx.runQuery(internal.fields.state, { field }, { useStaleSnapshot: true }),
-      );
-      const held = at === undefined ? state : state.union(View.of(admitted(at).frontier));
-      carried.set(field, await Log.carried(ctx.db, field, row, held, upTo));
-    };
-    for (const { step, ...named } of args.adopted)
-      await writing.apply({ ...named, started: false }, step);
-    for (const row of args.fence) await writing.fence(row);
-    for (const row of args.bump) await writing.bump(row);
-    for (const {
-      compile,
-      at,
-      refused,
-      cap,
-      upTo,
-      rendered: cuts,
-      digest,
-      held,
-      ...named
-    } of args.fields) {
-      if (compile !== undefined) {
-        const { row, cuts, log, passed } = await writing.head(
-          named,
-          compile,
-          [writer, dot],
-          args.seq,
-          tailed(named.field),
-          at === undefined ? undefined : await closed(at, named.field),
-          digest,
-        );
-        if (args.rendering) await stamped(named.field, cuts, log, passed, held);
-        await tainted(named, row, at, cap, upTo);
-      } else if (at === undefined)
-        throw new ConvexError({
-          code: "EMBEDDED_INVALID_ARGUMENT",
-          message: "a record's write names neither a row nor a value",
-        });
-      else if (refused === true) {
-        const disclosed = capabilities.refusal(args.identity, named.field, upTo, cap) === undefined;
-        const row = await closed(at, named.field);
-        await writing.refuse(named, row, args.seq, disclosed, tailed(named.field));
-        committed.push({ field: named.field });
-      } else {
-        const row = await closed(at, named.field);
-        const tail = tailed(named.field);
-        if (!args.rendering) await writing.defer(named, row, args.seq, tail);
-        else if (cuts === undefined)
-          throw new ConvexError({
-            code: "EMBEDDED_INVALID_ARGUMENT",
-            message: "a rendering record's write names no rendered view",
-          });
-        else {
-          const { log, passed } = await writing.render(named, row, args.seq, tail, digest);
-          await stamped(named.field, cuts, log, passed, held);
-        }
-        if (!View.of(row.frontier).same(View.of(admitted(at).frontier)))
-          await tainted(named, row, at, cap, upTo);
-      }
+const loggedAnswerValidator = v.object({
+  ...answerValidator.fields,
+  rendered: v.array(
+    v.object({
+      field: v.string(),
+      cuts: v.array(cutValidator),
+      log: v.string(),
+      passed: v.boolean(),
+      digest: v.optional(v.string()),
+    }),
+  ),
+  tails: v.array(v.object({ field: v.string(), tail: tailValidator })),
+  born: v.array(v.string()),
+});
+
+const logged = async (
+  ctx: MutationCtx,
+  args: Infer<typeof pushedValidator>,
+  tails: Map<string, Tail>,
+  { replicas, from }: { replicas: Replicas; from: number },
+  spent: Spent,
+): Promise<Infer<typeof loggedAnswerValidator>> => {
+  if (replicas.answer() !== undefined) throw Replicas.unadmitted();
+  const counter = args.envelope.mutationId;
+  const dot = counter + 1;
+  await new Insertions(ctx.db).insert(args.inserted, counter, args.root);
+  const snapshot = ctx.meta.getSnapshotTs();
+  const now = stamp(snapshot);
+  const writing = new Writing(ctx.db, snapshot);
+  const writer = new Writer(Bytes.of(args.writer));
+  const committed: Committed[] = [];
+  const carried = new Map<string, Awaited<ReturnType<typeof Log.carried>>>();
+  const rendered: {
+    field: string;
+    cuts: Cut[];
+    log: string;
+    passed: boolean;
+    digest?: string;
+  }[] = [];
+  const stamped = async (
+    field: string,
+    cuts: Cut[],
+    log: Id<"fieldLog">,
+    passed: boolean,
+    held: { value?: Value } | { digest: string; unmoved: boolean } | undefined,
+  ): Promise<void> => {
+    if (held === undefined) {
+      rendered.push({ field, cuts, log, passed });
+      return;
     }
-    const answered = await replicas.settle(args.outcome, args.effects, undefined, committed);
-    return {
-      ...answered,
-      ...(answered.fields === undefined
-        ? {}
-        : {
-            fields: answered.fields.map((held) => {
-              const { carried: rows, spent } = carried.get(held.field) ?? {
-                carried: [],
-                spent: [],
-              };
-              return {
-                ...held,
-                ...(rows.length === 0 ? {} : { carried: rows }),
-                ...(spent.length === 0 ? {} : { spent }),
-              };
-            }),
+    const { digest, unmoved } = "digest" in held ? held : await hosting(ctx.db, held.value, cuts);
+    await ctx.db.patch("fieldLog", log, { digest });
+    if (passed && unmoved) await writing.unmoved(log);
+    rendered.push({ field, cuts, log, passed, digest });
+  };
+  const tailed = (field: string): Tail => {
+    const held = tails.get(field) ?? new Tail();
+    tails.set(field, held);
+    return held;
+  };
+  const capabilities = new Capabilities(replicas.secret);
+  const admitted = (at: number): Row => {
+    const bytes = args.rows[at];
+    if (bytes === undefined)
+      throw new ConvexError({
+        code: "EMBEDDED_INVALID_ARGUMENT",
+        message: "a record's write names a row it does not carry",
+      });
+    return Writing.admit(bytes, writer, dot, args.clock, args.minted, now);
+  };
+  const closed = async (at: number, field: string): Promise<Row> => {
+    const row = admitted(at);
+    const reading = spent.now();
+    const prior = await Log.prior(ctx.db, field, row, tailed(field).below(row), from);
+    spent.add("prior", reading);
+    return Log.closed(row, prior);
+  };
+  const tainted = async (
+    { field }: { field: string },
+    row: Row,
+    at: number | undefined,
+    cap: string | undefined,
+    upTo: bigint | undefined,
+  ): Promise<void> => {
+    committed.push({ field, row: Bytes.buffer(row.encode()) });
+    if (upTo === undefined || capabilities.refusal(args.identity, field, upTo, cap) !== undefined)
+      return;
+    const state = View.decode(
+      await ctx.runQuery(internal.fields.state, { field }, { useStaleSnapshot: true }),
+    );
+    const held = at === undefined ? state : state.union(View.of(admitted(at).frontier));
+    carried.set(field, await Log.carried(ctx.db, field, row, held, upTo));
+  };
+  const appending = spent.now();
+  for (const { step, ...named } of args.adopted)
+    await writing.apply({ ...named, started: false }, step);
+  for (const row of args.fence) await writing.fence(row);
+  for (const row of args.bump) await writing.bump(row);
+  for (const {
+    compile,
+    at,
+    refused,
+    cap,
+    upTo,
+    rendered: cuts,
+    digest,
+    held,
+    ...named
+  } of args.fields) {
+    if (compile !== undefined) {
+      const { row, cuts, log, passed } = await writing.head(
+        named,
+        compile,
+        [writer, dot],
+        args.seq,
+        tailed(named.field),
+        at === undefined ? undefined : await closed(at, named.field),
+        digest,
+      );
+      if (args.rendering) await stamped(named.field, cuts, log, passed, held);
+      await tainted(named, row, at, cap, upTo);
+    } else if (at === undefined)
+      throw new ConvexError({
+        code: "EMBEDDED_INVALID_ARGUMENT",
+        message: "a record's write names neither a row nor a value",
+      });
+    else if (refused === true) {
+      const disclosed = capabilities.refusal(args.identity, named.field, upTo, cap) === undefined;
+      const row = await closed(at, named.field);
+      await writing.refuse(named, row, args.seq, disclosed, tailed(named.field));
+      committed.push({ field: named.field });
+    } else {
+      const row = await closed(at, named.field);
+      const tail = tailed(named.field);
+      if (!args.rendering) await writing.defer(named, row, args.seq, tail);
+      else if (cuts === undefined)
+        throw new ConvexError({
+          code: "EMBEDDED_INVALID_ARGUMENT",
+          message: "a rendering record's write names no rendered view",
+        });
+      else {
+        const { log, passed } = await writing.render(named, row, args.seq, tail, digest);
+        await stamped(named.field, cuts, log, passed, held);
+      }
+      if (!View.of(row.frontier).same(View.of(admitted(at).frontier)))
+        await tainted(named, row, at, cap, upTo);
+    }
+  }
+  spent.add("append", appending);
+  const settling = spent.now();
+  const answered = await replicas.settle(args.outcome, args.effects, undefined, committed);
+  spent.add("settle", settling);
+  return {
+    ...answered,
+    ...(answered.fields === undefined
+      ? {}
+      : {
+          fields: answered.fields.map((held) => {
+            const { carried: rows, spent } = carried.get(held.field) ?? {
+              carried: [],
+              spent: [],
+            };
+            return {
+              ...held,
+              ...(rows.length === 0 ? {} : { carried: rows }),
+              ...(spent.length === 0 ? {} : { spent }),
+            };
           }),
-      stamp: now,
-      rendered,
-      tails: [...tails].map(([field, tail]) => ({ field, tail: tail.delta })),
-      born: [...writing.born],
-    };
+        }),
+    stamp: now,
+    rendered,
+    tails: [...tails].map(([field, tail]) => ({ field, tail: tail.fresh() })),
+    born: [...writing.born],
+  };
+};
+
+/** {@link Admitted}, {@link Fence}, {@link Delta}, {@link Runs} */
+export const push = mutation({
+  args: { records: v.array(pushedValidator), marked: v.optional(v.boolean()) },
+  returns: v.object({
+    records: v.array(loggedAnswerValidator),
+    spent: v.optional(v.record(v.string(), v.number())),
+  }),
+  handler: async (ctx, { records, marked }) => {
+    const out: Infer<typeof loggedAnswerValidator>[] = [];
+    const tails = new Map<string, Tail>();
+    const spent = new Spent(marked === true);
+    const snapshot = ctx.meta.getSnapshotTs();
+    const handed = await Promise.all(
+      records.map(async (record) => await Writing.handed(ctx.db, snapshot, record.tails)),
+    );
+    for (const [field, tail] of handed.flatMap((held) => [...held])) {
+      const held = tails.get(field);
+      if (held === undefined) tails.set(field, tail);
+      else held.adopt(tail);
+    }
+    const admissions = new Admissions(ctx);
+    for (const record of records) {
+      const admitting = spent.now();
+      const replicas = await admissions.next(record);
+      spent.add("admission", admitting);
+      out.push(await logged(ctx, record, tails, { replicas, from: admissions.from }, spent));
+    }
+    const closing = spent.now();
+    await admissions.close();
+    spent.add("close", closing);
+    return { records: out, ...spent.wire };
   },
 });
 

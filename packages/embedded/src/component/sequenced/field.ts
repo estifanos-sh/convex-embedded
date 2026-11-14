@@ -46,6 +46,7 @@ import type {
   State,
   Tail as TailLaw,
   Unplaced,
+  Walk,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Omitted, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Floor as FloorLaw } from "../../../../../docs/spec/fields/merge.yaml";
@@ -70,7 +71,7 @@ interface Routed {
 }
 
 /** {@link RootLaw}, {@link Containers} */
-class UnplacedRow extends ConvexError<{ code: string; message: string }> {
+export class UnplacedRow extends ConvexError<{ code: string; message: string }> {
   constructor() {
     super({
       code: "EMBEDDED_INVALID_ARGUMENT",
@@ -404,21 +405,24 @@ export class Field {
     return routes;
   }
 
-  /** {@link RenderedLaw}, {@link Forced} */
+  /** {@link RenderedLaw}, {@link Forced}, {@link Walk} */
   async cuts(
     rows: readonly Logged[],
     regions: readonly Row[],
-    before: View,
-    after: View,
-    stood = after,
+    steps: readonly (readonly [View, View])[],
+    stood?: View,
     since?: bigint,
     own?: string,
-  ): Promise<Cut[]> {
-    const out: Cut[] = [];
+  ): Promise<Cut[][]> {
+    const out = steps.map((): Cut[] => []);
     const ids = (this.#viewing ??= this.#ids(this.tail.keys));
     const writes: Write[] = [];
     const differing: Write[] = [];
     const routes = this.#routes(rows, regions, since !== undefined);
+    const named = steps.reduce(
+      (held, [before, after]) => held.union(before).union(after),
+      new View(),
+    );
     for (const { route, units } of routes.values()) {
       switch (route.kind) {
         case "text": {
@@ -429,39 +433,44 @@ export class Field {
             this.#tree(slot),
             units,
             since,
-            this.#absorbed(slot, before, after),
+            this.#absorbed(slot, ...steps.flat()),
           );
           Field.#placed(placing);
-          out.push(...placing.cuts(path, route.rich, before.knows, after.knows));
-          const bounds = this.#absorbing(slot, before.union(after), rows);
+          for (const [at, [before, after]] of steps.entries())
+            if (!before.same(after))
+              out[at]?.push(...placing.cuts(path, route.rich, before, after));
+          const bounds = this.#absorbing(slot, named, rows);
           if (bounds !== undefined)
             this.tail.absorb(placing.absorbed(slot, bounds, this.state, this.shown, own));
           break;
         }
         case "count":
-          out.push({
-            kind: "value",
-            path: Cuts.steps(route.path),
-            value: Number(this.#sum(route.path, units, regions, after)),
-          });
+          for (const [at, [, after]] of steps.entries())
+            out[at]?.push({
+              kind: "value",
+              path: Cuts.steps(route.path),
+              value: Number(this.#sum(route.path, units, regions, after)),
+            });
           break;
         case "list": {
-          const fold = await Lists.fold(
-            this.db,
-            this.ref,
-            route.path,
-            route.at,
-            rows,
-            this.lists,
-            stood,
-          ).catch(Field.#unheld);
-          out.push(
-            ...Cuts.spliced(
-              Cuts.steps(route.path),
-              Lists.value(fold, before.frontier),
-              Lists.value(fold, after.frontier),
-            ),
-          );
+          for (const [at, [before, after]] of steps.entries()) {
+            const fold = await Lists.fold(
+              this.db,
+              this.ref,
+              route.path,
+              route.at,
+              rows,
+              this.lists,
+              stood ?? after,
+            ).catch(Field.#unheld);
+            out[at]?.push(
+              ...Cuts.spliced(
+                Cuts.steps(route.path),
+                Lists.value(fold, before.frontier),
+                Lists.value(fold, after.frontier),
+              ),
+            );
+          }
           break;
         }
         default:
@@ -482,20 +491,24 @@ export class Field {
             }
       }
     }
-    out.push(
-      ...(await Registers.cuts(
-        this.db,
-        this.ref,
-        await this.#plain(Field.#plainly(differing), rows),
-        writes,
-        after.knows,
-      )),
-    );
-    return [
-      ...(await this.#unreached(out, regions, rows, after)),
-      ...(await this.#omitted(routes.values(), differing, writes, after)),
-      ...(await this.#presence(differing, writes, after)),
-    ];
+    const plain = await this.#plain(Field.#plainly(differing), rows);
+    const answered: Cut[][] = [];
+    for (const [at, [before, after]] of steps.entries()) {
+      if (before.same(after)) {
+        answered.push([]);
+        continue;
+      }
+      const cuts = [
+        ...(out[at] ?? []),
+        ...(await Registers.cuts(this.db, this.ref, plain, writes, after.knows)),
+      ];
+      answered.push([
+        ...(await this.#unreached(cuts, regions, rows, after)),
+        ...(await this.#omitted(routes.values(), differing, writes, after)),
+        ...(await this.#presence(differing, writes, after)),
+      ]);
+    }
+    return answered;
   }
 
   /** {@link Asked} */
@@ -735,6 +748,45 @@ export class Field {
     }
   }
 
+  /** {@link Walk} */
+  async walk(
+    steps: readonly (readonly [View, View])[],
+    own?: string,
+  ): Promise<{ cuts: Cut[][]; chained: boolean }> {
+    const named = steps.reduce(
+      (held, [before, after]) => held.union(before).union(after),
+      new View(),
+    );
+    const taken = await this.tail.take(
+      named.past(this.state),
+      this.entered,
+      this.shown,
+      async (missing) => Log.dots(this.db, this.ref, missing),
+    );
+    const least = new View(
+      named.held.map(([writer, counter]) => [
+        writer,
+        steps.reduce(
+          (low, [before, after]) => Math.min(low, before.get(writer), after.get(writer)),
+          counter,
+        ),
+      ]),
+    );
+    const { moved, since } = await this.#moved(named, least);
+    const regions = this.#paged ? [] : moved.map(({ row }) => row);
+    if (
+      this.root?.removed === true ||
+      [...this.#routes(taken, regions, since !== undefined).values()].some(
+        ({ route }) => route.kind !== "text",
+      )
+    ) {
+      const cuts: Cut[][] = [];
+      for (const [, after] of steps) cuts.push(await this.view(after, undefined, this.shown, own));
+      return { cuts, chained: false };
+    }
+    return { cuts: await this.cuts(taken, regions, steps, undefined, since, own), chained: true };
+  }
+
   /** {@link Stated} */
   async unstated(after: View, writer: string): Promise<boolean> {
     const { shown } = this;
@@ -800,7 +852,15 @@ export class Field {
     const stated = pending === undefined ? undefined : View.of(pending.frontier);
     const behind =
       pending !== undefined && stated !== undefined && this.below(stated, Log.ranged(pending));
-    return await this.cuts(rows, regions, before, after, behind ? stated : after, since, own);
+    const [cuts = []] = await this.cuts(
+      rows,
+      regions,
+      [[before, after]],
+      behind ? stated : after,
+      since,
+      own,
+    );
+    return cuts;
   }
 
   /** {@link Moved} */
@@ -918,7 +978,7 @@ export class Field {
         case "text": {
           const placing = await Placing.open(ids, this.#tree(slot), units);
           Field.#placed(placing);
-          cuts.push(...placing.cuts(path, route.rich, before.knows, after.knows));
+          cuts.push(...placing.cuts(path, route.rich, before, after));
           containers.set(
             slot,
             await placing.persist(db, this.ref, slot, keep.knows, this.floor.knows, garbage),

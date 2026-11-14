@@ -81,6 +81,14 @@ Logs:
     Convex's mobile clients print none until the application asks for their log.
   from: [principles.Convex]
 
+Lines:
+  rule: >-
+    The records of one push call share the 256 log lines Convex keeps for a call tree: past 255
+    lines and Convex's overflow notice, a later record of the call prints nothing, where its own
+    plain Convex call would have kept 256 of its own; the lines are never counted ahead and no
+    call is cut for them.
+  from: [Logs, mutations/replay.Runs, principles.Convex]
+
 Printed:
   rule: >-
     A held page prints the lines of each change once, as Convex prints a query's run once a change,

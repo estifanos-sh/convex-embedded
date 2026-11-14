@@ -55,17 +55,19 @@ const encoded = ({ row, ts, seq, refused }: Logged): Tailed["rows"][number] => (
 /** {@link TailLaw} */
 export class Tail {
   readonly #rows = new Map<string, Map<number, Logged>>();
+  readonly #counters = new Map<string, number[]>();
   readonly #added = new Map<string, Logged>();
+  readonly #fresh = new Map<string, Logged>();
   readonly lists: Map<string, readonly Listed[]>;
   /** {@link Highest} */
   readonly keys: Map<string, string | undefined>;
-  readonly #keyed: ReadonlySet<string>;
+  readonly #keyed: Set<string>;
   readonly absorbed: Map<string, Absorbed>;
   readonly #absorbs = new Set<string>();
   readonly seeds = new Map<string, Promise<Stored>>();
   readonly marks = new Map<string, Promise<Doc<"fieldSeeded"> | null>>();
   readonly #given = new Map<string, boolean>();
-  readonly #listed: ReadonlySet<string>;
+  readonly #listed: Set<string>;
   readonly #covered: View;
   readonly #fixed: View;
   readonly #shown: View;
@@ -110,11 +112,54 @@ export class Tail {
       own.refused === read.refused
         ? own
         : read;
+    if (!held.has(logged.row.counter)) {
+      const counters = this.#counters.get(writer) ?? [];
+      counters.splice(Tail.#after(counters, logged.row.counter), 0, logged.row.counter);
+      this.#counters.set(writer, counters);
+    }
     held.set(logged.row.counter, logged);
     this.#rows.set(writer, held);
     const id = `${writer}:${logged.row.counter}`;
-    if (this.#given.get(at(logged)) === logged.refused) this.#added.delete(id);
-    else this.#added.set(id, logged);
+    if (this.#given.get(at(logged)) === logged.refused) {
+      this.#added.delete(id);
+      this.#fresh.delete(id);
+    } else {
+      this.#added.set(id, logged);
+      this.#fresh.set(id, logged);
+    }
+  }
+
+  /** {@link Delta} */
+  adopt(handed: Tail): void {
+    for (const [mine, theirs] of [
+      [this.#covered, handed.#covered],
+      [this.#fixed, handed.#fixed],
+      [this.#shown, handed.#shown],
+    ] as const)
+      for (const [writer, counter] of theirs.held) mine.raise(writer, counter);
+    if (
+      handed.#opened !== undefined &&
+      (this.#opened === undefined || handed.#opened > this.#opened)
+    ) {
+      this.#opened = handed.#opened;
+      this.#digest = handed.#digest ?? this.#digest;
+    }
+    for (const logged of handed.#all) {
+      this.#given.set(at(logged), logged.refused);
+      this.#hold(logged);
+    }
+    for (const [slot, rows] of handed.lists)
+      if (!this.lists.has(slot)) {
+        this.lists.set(slot, rows);
+        this.#listed.add(slot);
+      }
+    for (const [id, key] of handed.keys)
+      if (!this.keys.has(id)) {
+        this.keys.set(id, key);
+        this.#keyed.add(id);
+      }
+    for (const [slot, absorbed] of handed.absorbed)
+      if (!this.absorbed.has(slot)) this.absorbed.set(slot, absorbed);
   }
 
   /** {@link Carrying} */
@@ -179,12 +224,42 @@ export class Tail {
 
   /** {@link Delta}: what this call added to the tail it was handed. */
   get delta(): Tailed {
+    return this.#since(this.#added.values());
+  }
+
+  fresh(): Tailed {
+    const rows = [...this.#fresh.values()];
+    this.#fresh.clear();
+    return this.#since(rows);
+  }
+
+  /** {@link TailLaw} */
+  below(row: Row): Row[] {
+    const writer = row.writer.hex;
+    const counters = this.#counters.get(writer) ?? [];
+    const counter = counters[Tail.#after(counters, row.counter - 1) - 1];
+    const held = counter === undefined ? undefined : this.#rows.get(writer)?.get(counter);
+    return held === undefined ? [] : [held.row];
+  }
+
+  static #after(this: void, counters: readonly number[], counter: number): number {
+    let low = 0;
+    let high = counters.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if ((counters[middle] ?? 0) <= counter) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  }
+
+  #since(added: Iterable<Logged>): Tailed {
     return {
       covered: this.#covered.bytes,
       fixed: this.#fixed.bytes,
       shown: this.#shown.bytes,
       ...this.#stated,
-      rows: [...this.#added.values()].map(encoded),
+      rows: [...added].map(encoded),
       lists: [...this.lists]
         .filter(([slot]) => !this.#listed.has(slot))
         .map(([slot, rows]) => ({ slot, rows: [...rows] })),

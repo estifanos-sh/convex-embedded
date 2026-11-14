@@ -433,6 +433,7 @@ export class Log {
     field: string,
     row: Row,
     own: readonly Row[] = [],
+    from = row.counter,
   ): Promise<Row | undefined> {
     let batched: Row | undefined;
     for (const held of own)
@@ -442,7 +443,8 @@ export class Log {
         held.counter > (batched?.counter ?? 0)
       )
         batched = held;
-    if ((batched?.counter ?? 0) + 1 >= row.counter) return batched;
+    const unheld = Math.min(from, row.counter);
+    if ((batched?.counter ?? 0) + 1 >= unheld) return batched;
     const doc = await db
       .query("fieldLog")
       .withIndex("by_dot", (q) =>
@@ -450,7 +452,7 @@ export class Log {
           .eq("field", field)
           .eq("writer", row.writer.hex)
           .gt("counter", batched?.counter ?? 0)
-          .lt("counter", row.counter),
+          .lt("counter", unheld),
       )
       .order("desc")
       .first();

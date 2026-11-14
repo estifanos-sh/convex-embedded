@@ -231,7 +231,8 @@ Tail:
     deletes and marks its absorbed rows put on what the state folds, and the ids they name, so its
     tail grows with the pushes before it by what their rows did to the state, never by how many
     there were; each row is read at most once off the
-    transaction and once in it, and each id its rows name once (Highest). A rendering record reads in
+    transaction, and again once a run its walk read it (Walk), and once in it, and each id its rows
+    name once (Highest). A rendering record reads in
     the transaction the rows its views read off it that its snapshot did not show, so a flip of one
     conflicts with it. The tail also carries a list slot's stored rows past each seed a view
     read (Listed), as the push first read them, and the rows at or below the state a view moves back over, of a text only the earliest of each writer (Reads, Moved), for no fold rewrites
@@ -263,7 +264,9 @@ Delta:
     lacked or held flipped, the list slots the tail lacked, and the tail's bounds (what it covers,
     what it holds and what it shows) and digest. The caller merges that into the tail it holds: the
     bounds rise to the higher of the two and never fall, so a record that was handed no tail of a
-    field it wrote leaves what its push held, and the digest is the answer's where it has one. A
+    field it wrote leaves what its push held, and the digest is the answer's where it has one. Two tails
+    handed into one push merge the same way, the digest and snapshot of the one opened later
+    standing, and of the one held on an equal snapshot. A
     record's run answers its push the merge of its calls' answers, so a row crosses down into each
     call that folds it and up once, from the call that read or logged it, and a push keeps its tail
     decoded and encodes only what a call added. A write that does not compile its field at head reads
@@ -985,7 +988,8 @@ Woken:
   rule: >-
     A record schedules a wake for each field it names that its call has not woken yet, before it
     logs, and each row it logs names that wake's job, as the rows of later records of the call that
-    name the field do; scheduled in the record, the wake rolls back with it and its rows. A field the
+    name the field do, alone or in a run (mutations/replay.yaml, Runs), so a call wakes a field
+    once; scheduled in the record, the wake rolls back with it and its rows. A field the
     call folds itself (Born) is woken the same way, and its wake finds its rows folded. A run no device
     made wakes each field it started or logged a row to (Hosted), and an open each field it seeded
     (Seeded); their rows name no wake. The job names the field's ref alone, and the control document,
@@ -1323,3 +1327,32 @@ Unlisted:
       principles.NoLoss,
       principles.Deterministic,
     ]
+
+Walk:
+  rule: >-
+    A run's view opens each field its records name once and places the run's rows once: the rows
+    are admitted into the field's tail in record order, and each record is answered two cuts, from
+    the view the record before it left (what is shown, for the first) to its own frontier, and from
+    that frontier through its own row, each step's cuts with the epilogue a view's have (Rendered),
+    a text route's from one placing of every step. A step behind what is shown moves that placing
+    back once, over the stored rows the run's least view lacks (Moved), so each step still starts
+    from the one before it. A field with any other route or a removed root answers every record as
+    a view from what is shown, whose base is the stored value as a record's own view's is.
+    Otherwise a record's base is the value the record before it left, moved by the first; its
+    faithful value that base moved by the second. A row's
+    prior is the run's row before it on its field, which holds only while the log has no row of
+    the writer at the run's counters, read in one range a field beside the first prior; such a
+    row, a field whose stored value is not the one shown (Adopted), a lagged, unstated, behind or
+    full row and a field never started end the run before their record. So what a run's view
+    reads, places and answers grows with the fields and the rows of the run, never with a record's
+    place in it: a step visits only the runs whose dots it adds or drops (Edges), found by binary
+    search among each writer's dots, ranked by sums of what each run shows that the step updates;
+    a run it renders reads, per key and writer, the one mark its view holds that wins, found by
+    binary search among that writer's marks on the run, so the marks a record's steps read are at
+    most the runs they visit times the keys and writers of a run's marks, never the marks a run
+    gathered; a run moves on a mark only when the step adds or drops that mark's dot.
+    The run's own rows reach its push only as rows it logs, and the walk answers nothing else it
+    read, for its tail holds the run's rows before they are logged: the run's push reads in its
+    transaction what its records' writes need (Tail), and a view later in the call reads again,
+    off the transaction, what the walk read, once a run.
+  from: [Tail, Delta, Faithful, mutations/replay.Runs, principles.Cost]

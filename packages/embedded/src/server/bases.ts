@@ -24,6 +24,7 @@ import { Row } from "../sequence/fold/row";
 import type { Installation } from "./installation";
 import type { Viewed } from "../component/viewed";
 import { Settle } from "./settle";
+import { Transport } from "./transport";
 import type {
   Adopted,
   Delta,
@@ -35,14 +36,24 @@ import type {
   Stated,
   Tail as TailLaw,
   Unplaced,
+  Walk,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
-import type { Calls, Owned } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Calls, Owned, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 
 type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "db" | "meta" | "runQuery" | "runMutation">;
 
 type Viewing = Installation["component"]["fields"]["view"];
-type Seen = FunctionReturnType<Viewing>["fields"][number];
+export type Seen = FunctionReturnType<Viewing>["fields"][number];
+
+/** {@link Runs} */
+export interface Prepared {
+  readonly rows: readonly { table: string; rowId: string; row: GenericDocument | null }[];
+  readonly seen: readonly { field: string; view: Seen }[];
+  readonly behind: boolean;
+  /** {@link Walk} */
+  readonly from?: readonly { field: string; value?: Value | undefined }[];
+}
 
 export interface RecordField {
   readonly table: string;
@@ -88,6 +99,7 @@ export class Bases {
   #asked: Promise<void> | undefined;
   #snapped: Promise<ReadonlyMap<string, GenericDocument | null>> | undefined;
   #entered = false;
+  #behind: boolean;
   #seated = false;
   #unmetered = Meter.UNREAD;
 
@@ -106,7 +118,10 @@ export class Bases {
     private readonly row: (table: string, rowId: string) => Promise<GenericDocument | null>,
     tails: readonly { field: string; tail: Tailed }[],
     private readonly inserting: string[],
+    private readonly prepared?: Prepared,
+    private readonly log?: () => Promise<unknown>,
   ) {
+    this.#behind = prepared?.behind === true;
     this.#tails = new Map(tails.map(({ field, tail }) => [field, new Handed(tail)]));
     for (const held of fields) {
       const at = key(held.table, held.rowId);
@@ -255,6 +270,8 @@ export class Bases {
 
   /** {@link Snapshot}, {@link Room}: every row the record names and has not written, in one read. */
   async #snap(): Promise<ReadonlyMap<string, GenericDocument | null>> {
+    if (this.prepared !== undefined)
+      return new Map(this.prepared.rows.map(({ table, rowId, row }) => [key(table, rowId), row]));
     const rows = this.rows.filter(({ table, rowId }) => this.stale(table, rowId));
     const { rows: read, at } = await this.ctx.runQuery(
       Settle.ROWS,
@@ -300,9 +317,15 @@ export class Bases {
     const asked: { named: RecordField; value: Value | undefined; row: boolean }[] = [];
     for (const named of this.fields) {
       const row = await this.row(named.table, named.rowId);
+      const from = this.prepared?.from?.find(({ field }) => field === named.ref);
       asked.push({
         named,
-        value: row === null ? undefined : Bases.#value(row, named.field),
+        value:
+          from !== undefined
+            ? from.value
+            : row === null
+              ? undefined
+              : Bases.#value(row, named.field),
         row: row !== null,
       });
     }
@@ -331,6 +354,18 @@ export class Bases {
   /** {@link Snapshot} */
   async #read(entered: boolean, fields: FunctionArgs<Viewing>["fields"]): Promise<Seen[]> {
     if (fields.length === 0) return [];
+    const prepared = this.prepared;
+    if (prepared !== undefined && !entered) {
+      const seen = new Map(prepared.seen.map(({ field, view }) => [field, view]));
+      return fields.map(({ field }) => seen.get(field) ?? Bases.#missing());
+    }
+    if (this.#behind) {
+      if (this.log === undefined)
+        throw hostedError("EMBEDDED_INVARIANT", "a run's record read behind records no push logs");
+      Transport.why("logged", entered ? "entered" : "viewed");
+      await this.log();
+      this.#behind = false;
+    }
     const { view } = this.installation.component.fields;
     const args = { entered, fields, inserting: this.inserting };
     const asked = entered
@@ -471,13 +506,14 @@ export class Bases {
     if (view.full && ranged)
       throw inadmissible("limitExceeded", `${table}.${field} holds too much to fold a range over`);
     if (view.rendered !== undefined) this.#rendered.set(ref, view.rendered);
-    const { started, cuts, through, below } = view;
+    const { started, cuts, through, below, chained } = view;
     const answered = {
       field: ref,
       started,
       cuts,
       below,
       ...(through === undefined ? {} : { through }),
+      ...(chained === undefined ? {} : { chained }),
     };
     this.#viewed.set(ref, answered);
     return await this.#moved(table, field, value, answered);
@@ -491,7 +527,7 @@ export class Bases {
     table: string,
     field: string,
     value: Value | undefined,
-    { started, cuts, through, below }: Viewed,
+    { started, cuts, through, below, chained }: Viewed,
   ): Promise<Based> {
     const moved = Cuts.apply(value, cuts);
     const held = moved === undefined ? undefined : await this.hosting(table, field, moved);
@@ -499,7 +535,8 @@ export class Bases {
     return {
       started: started || value !== undefined,
       value: held,
-      through: through === undefined ? moved : Cuts.apply(value, through),
+      through:
+        through === undefined ? moved : Cuts.apply(chained === true ? moved : value, through),
     };
   }
 }

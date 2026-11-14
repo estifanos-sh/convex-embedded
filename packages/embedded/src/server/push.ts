@@ -11,18 +11,21 @@ import { Meter, type Opened } from "../component/meter";
 import type { Dropped } from "../component/sequenced/collect";
 import { Lineage } from "../component/sequenced/lineage";
 import { Handed } from "../component/sequenced/handed";
+import type { Tailed } from "../component/sequenced/tail";
 import { epochValidator, type Refused } from "../component/sequenced/answers";
-import { WIRE_REASON_CHARS } from "../contract/generated";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, currentRuntime } from "../contract/wire";
 import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
-import { hostedError, redacted } from "../lib/error";
+import { Domain } from "../lib/domain";
+import { hashValue } from "../lib/hash";
+import { hostedError } from "../lib/error";
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { record as recordOf } from "../lib/record";
 import { DocumentSize } from "../lib/size";
 import { Writer } from "../sequence/id";
 import { Schema } from "../sequence/schema";
+import { fieldValue } from "../schema/field";
 import {
   type Batch,
   type BatchAnswer,
@@ -31,21 +34,27 @@ import {
   forwardedValidator,
   batchValidator,
   Envelopes,
+  type Ran,
   type RecordAnswer,
   type Replayed,
+  type RunRequest,
   runtimeRequestValidator,
 } from "./batch";
+import { Bases, type Prepared, type RecordField } from "./bases";
 import { Identities } from "./identities";
 import { Lineages } from "./lineage";
 import type { Installation } from "./installation";
-import { assertReplicated } from "./query";
+import { assertReplicated, type Placements, unplaced } from "./query";
+import { Marks } from "./marks";
+import { Runs } from "./runs";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
 import type { Born, Collected, Delta, Snapshot, Tail } from "../../../../docs/spec/fields/log.yaml";
 import type { Seeded } from "../../../../docs/spec/fields/log.yaml";
 import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Begin, Pushed } from "../../../../docs/spec/sync/reset.md";
-import type { Admitted, Run } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Admitted, Run, Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
+import { Scan, type Step } from "./scan";
 import type { Carried, Forward } from "../../../../docs/spec/sync/push.yaml";
 import type { Partitioned } from "../../../../docs/spec/mutations/admission.yaml";
 import type {
@@ -126,7 +135,8 @@ export class Push {
    * Convex warns of a transaction near its limits ({@link Meter.LINE}).
    */
   static readonly #LATER: Partial<Usage> = Meter.plus(Meter.SETTLE, Meter.LINE);
-
+  /** {@link RunsLaw} */
+  static readonly #RUN = 3;
   readonly mutation: RegisteredMutation<
     "public",
     { request: Request },
@@ -178,6 +188,8 @@ export class Push {
     const { deployment, replicaId, replicaRoot, acked, epoch } = request;
     const writer = Writer.replica(replicaId).bytes.slice().buffer;
     const meter = new Meter(ctx);
+    const marks = new Marks();
+    const calling = marks.now();
     const identity = await Identities.of(ctx);
     const key = identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
     if (request.partition === undefined ? request.acked < 0 : request.partition !== key)
@@ -194,6 +206,8 @@ export class Push {
     /** {@link Admitted} */
     let through = -1;
     const written = new Map<string, { table: string; rowId: string }>();
+    const missing = new Set<string>();
+    const scan = new Scan();
     const tails = new Map<string, Handed>();
     const woken = new Map<string, string>();
     const born = new Map<string, unknown>();
@@ -234,13 +248,204 @@ export class Push {
       if (refused.outcome === "reclaimed" || refused.outcome === "acked")
         reclaimed = Math.max(reclaimed ?? refused.readyThrough, refused.readyThrough);
     };
+    const { component, kinds } = this.installation;
+    const prepared = new Map<number, Prepared>();
+    const carried = new Map<number, NonNullable<Ran["refused"]>>();
+    let bound = Number.POSITIVE_INFINITY;
+    let formed = 0;
+    const settled = async (
+      pushed: Batch["records"][number],
+      rows: Partial<Usage>,
+      replayed: Replayed,
+    ): Promise<void> => {
+      const {
+        written: wrote,
+        tails: read,
+        woken: moved,
+        born: started,
+        named: _named,
+        numbers: _numbers,
+        unmetered: _unmetered,
+        contexts: _contexts,
+        ...replied
+      } = replayed;
+      const named = Push.#refs(await lineages.bindFields(pushed.fields));
+      for (const row of wrote) written.set(`${row.table}\u0000${row.rowId}`, row);
+      for (const { field, tail } of read) {
+        tails.set(field, (tails.get(field) ?? new Handed()).merge(tail));
+        if (!named.has(field)) unnamed.add(field);
+      }
+      for (const { field, job } of moved) woken.set(field, job);
+      for (const { field, kind } of started) born.set(field, kind);
+      if ([...named, ...started.map(({ field }) => field)].some((field) => born.has(field)))
+        folds = Meter.plus(folds, rows);
+      answer(replied);
+    };
+    const learned = ({ unmetered: snapshot, named: known, numbers }: Replayed): void => {
+      unmetered = Meter.more(unmetered, snapshot);
+      lineages.hand(known, numbers);
+    };
+    const counted = (began: number, replayed: Replayed): void => {
+      opened.count += replayed.contexts;
+      costliest = Math.max(costliest, opened.count - began);
+      learned(replayed);
+    };
+    const prepare = async (from: number, room: number): Promise<void> => {
+      const module = Transport.module(request.records[from]?.functionName ?? "");
+      const key = ({ table, rowId }: { table: string; rowId: string }): string =>
+        `${table}\u0000${rowId}`;
+      const scanned = await scan.take(
+        from,
+        request.records.length,
+        async (at): Promise<Step<{ at: number; fields: RecordField[]; inserting: string[] }>> => {
+          if (room - Push.#RUN < 2) return { stop: "room" };
+          const pushed = request.records[at];
+          if (pushed === undefined) return { stop: "none" };
+          const unrun =
+            Transport.module(pushed.functionName) !== module
+              ? "module"
+              : Push.#unrun(pushed, through, lineages, manifest);
+          if (unrun !== undefined) return { stop: unrun };
+          const fields = Bases.named(await lineages.bindFields(pushed.fields));
+          if (fields.some((row) => written.has(key(row)))) return { stop: "written" };
+          if (fields.some((row) => missing.has(key(row)))) return { stop: "missing" };
+          const inserting = pushed.inserts.flatMap(({ localId }) =>
+            localId === undefined ? [] : [localId],
+          );
+          return { entry: { at, fields, inserting } };
+        },
+      );
+      const { stop } = scanned;
+      let run = scanned.run;
+      if (run.length < 2) {
+        scan.barren(from + run.length);
+        Transport.why("prepare", from, run.length, "short", stop);
+        return;
+      }
+      const named = [
+        ...new Map(
+          run.flatMap(({ fields }) =>
+            fields.map(({ table, rowId }) => [key({ table, rowId }), { table, rowId }] as const),
+          ),
+        ).values(),
+      ];
+      const { rows: read, at: snapshot } = await guarded.runQuery(
+        Settle.ROWS,
+        { rows: named.map(({ table, rowId }) => ({ table, id: rowId })) },
+        { useStaleSnapshot: true },
+      );
+      if (snapshot !== ctx.meta.getSnapshotTs()) {
+        scan.barren(from + run.length);
+        Transport.why("prepare", from, run.length, "snapshot");
+        return;
+      }
+      const rows = new Map(named.map((row, at) => [key(row), read[at] ?? null]));
+      for (const [held, row] of rows) if (row === null) missing.add(held);
+      const absent = run.findIndex((entry) => entry.fields.some((row) => missing.has(key(row))));
+      if (absent !== -1) run = run.slice(0, absent);
+      if (run.length < 2) {
+        scan.barren(from + run.length + 1);
+        Transport.why("prepare", from, run.length, "null");
+        return;
+      }
+      const slots = new Map<string, number>();
+      const asked: { field: string; kind: unknown; digest: string; tail?: Tailed }[] = [];
+      const walked: typeof run = [];
+      for (const entry of run) {
+        if (entry.fields.some(({ row }) => row === undefined)) break;
+        for (const { table, rowId, field, ref } of entry.fields) {
+          if (slots.has(ref)) continue;
+          slots.set(ref, asked.length);
+          const tail = tails.get(ref)?.wire;
+          const value = fieldValue(rows.get(`${table}\u0000${rowId}`) ?? {}, field);
+          asked.push({
+            field: ref,
+            kind: kinds.get(table)?.get(field),
+            digest: hashValue(Domain.PLAIN, value ?? null),
+            ...(tail === undefined ? {} : { tail }),
+          });
+        }
+        walked.push(entry);
+      }
+      if (walked.length < 2) {
+        scan.barren(from + run.length);
+        Transport.why("prepare", from, run.length, "unwritten");
+        return;
+      }
+      const walking = marks.now();
+      const walk = await guarded.runQuery(
+        component.fields.walk,
+        {
+          writer,
+          at: snapshot,
+          inserting: walked.flatMap(({ inserting }) => inserting),
+          fields: asked,
+          records: walked.map(({ at, fields }) => {
+            const pushed = request.records[at];
+            return {
+              counter: pushed?.counter ?? 0,
+              clock: pushed?.clock ?? 0,
+              minted: pushed?.minted ?? 0,
+              seq: at + 1,
+              rows: fields.map(({ ref, row }) => ({
+                field: slots.get(ref) ?? 0,
+                row: row ?? new ArrayBuffer(0),
+              })),
+            };
+          }),
+        },
+        { useStaleSnapshot: true },
+      );
+      marks.add("walk", walking);
+      const { ended } = walk;
+      const views: { at: number; seen: Prepared["seen"]; rows: Prepared["rows"] }[] = [];
+      for (const [k, cuts] of walk.records.entries()) {
+        const entry = walked[k];
+        if (entry === undefined) break;
+        views.push({
+          at: entry.at,
+          seen: entry.fields.map(({ ref }, j) => {
+            const cut = cuts[j];
+            return {
+              field: ref,
+              view: {
+                tail: new Handed().wire,
+                started: true,
+                cuts: cut?.step ?? [],
+                through: cut?.own ?? [],
+                ...(cut?.chained === true ? { chained: true } : {}),
+                full: false,
+                unstated: false,
+                lagged: false,
+                below: false,
+                ...(cut?.named === undefined ? {} : { named: cut.named }),
+                ...(k === 0 && j === 0 ? { read: walk.read } : {}),
+              },
+            };
+          }),
+          rows: entry.fields.map(({ table, rowId }) => ({
+            table,
+            rowId,
+            row: rows.get(`${table}\u0000${rowId}`) ?? null,
+          })),
+        });
+      }
+      Transport.why("prepare", from, run.length, "viewed", views.length, ended ?? stop);
+      if (views.length < 2) {
+        scan.barren(from + views.length + 1);
+        return;
+      }
+      for (const { at, ...view } of views) prepared.set(at, { ...view, behind: false });
+    };
     let most: Partial<Usage> = {};
     let ran: Usage | undefined;
     let lookedMost = 0;
     let cut = false;
     let unmetered = Meter.UNREAD;
     const unnamed = new Set<string>();
-    for (const [at, pushed] of request.records.entries()) {
+    for (let at = 0; at < request.records.length; at += 1) {
+      const pushed = request.records[at];
+      if (pushed === undefined) break;
       const used = Meter.usage(await meter.metrics());
       if (ran !== undefined) most = Meter.most(most, ran, used);
       ran = used;
@@ -256,17 +461,10 @@ export class Push {
         break;
       }
       if (pushed.counter <= through) {
-        await refuse(pushed, Push.#limited("a record its replica already answered"));
+        await refuse(pushed, Runs.limited("a record its replica already answered"));
         continue;
       }
-      const rows = Meter.born(
-        pushed.fields.length,
-        pushed.fields.reduce((sum, { table, field }) => {
-          const kind = this.installation.kinds.get(table)?.get(field);
-          return sum + (kind === undefined ? 0 : Schema.containers(kind));
-        }, 0),
-        pushed.fields.reduce((bytes, { row }) => bytes + row.byteLength, 0),
-      );
+      const rows = this.#rows(pushed);
       hold = Meter.max(hold, rows);
       const reserve = Meter.plus(Meter.plus(at === 0 ? Meter.SETTLE : Push.#LATER, folds), rows);
       const { args, ...rest } = pushed;
@@ -280,25 +478,23 @@ export class Push {
       const need = Meter.plus(reserve, Meter.record(looked));
       const short = Meter.short(await meter.metrics(), need);
       if (short !== undefined) {
-        if (at === 0) await refuse(pushed, Push.#limited(short));
+        if (at === 0) await refuse(pushed, Runs.limited(short));
         cut = true;
         break;
       }
       if (pushed.oversize !== undefined) {
-        await refuse(pushed, Push.#limited(Limit.arguments(PUSH, pushed.oversize)));
+        await refuse(pushed, Runs.limited(Limit.arguments(PUSH, pushed.oversize)));
         continue;
       }
       if (pushed.failed !== undefined) {
-        await refuse(pushed, { code: "EMBEDDED_REJECTED", reason: Push.#bounded(pushed.failed) });
+        await refuse(pushed, { code: "EMBEDDED_REJECTED", reason: Runs.bounded(pushed.failed) });
         continue;
       }
       const stray = lineages.stray(pushed.fields);
       if (stray !== undefined) {
         await refuse(pushed, {
           code: "EMBEDDED_REJECTED",
-          reason: Push.#bounded(
-            `Embedded field row ${stray} is not an id of its replicated table.`,
-          ),
+          reason: Runs.bounded(`Embedded field row ${stray} is not an id of its replicated table.`),
         });
         continue;
       }
@@ -307,6 +503,8 @@ export class Push {
       const fields = await lineages.bindFields(pushed.fields);
       const limits = await meter.residual(reserve);
       const refs = new Set([...Push.#refs(fields), ...unnamed]);
+      const failed = carried.get(at);
+      let shared = false;
       try {
         assertReplicated(manifest, pushed.functionName, "mutation");
         if (Object.hasOwn(authored, Transport.FIELD))
@@ -314,6 +512,106 @@ export class Push {
             "EMBEDDED_INVALID_ARGUMENT",
             `Embedded mutation argument ${Transport.FIELD} is reserved.`,
           );
+        if (failed !== undefined) throw new ConvexError({ [Transport.RUN]: failed });
+        shared = true;
+        if (!prepared.has(at)) await prepare(at, room);
+        if (prepared.has(at) && prepared.has(at + 1) && at + 1 < bound) {
+          const records: RunRequest["records"] = [];
+          const held: { pushed: Batch["records"][number]; rows: Partial<Usage> }[] = [];
+          for (let next = at; next < bound; next += 1) {
+            const record = request.records[next];
+            const view = prepared.get(next);
+            if (record === undefined || view === undefined) break;
+            const { args: given, ...other } = record;
+            const bound_ = next === at ? fields : await lineages.bindFields(record.fields);
+            const used_ = next === at ? rows : this.#rows(record);
+            const refs_ = next === at ? refs : new Set([...Push.#refs(bound_), ...unnamed]);
+            records.push({
+              functionName: record.functionName,
+              args: next === at ? authored : await lineages.bind(recordOf(given) ?? {}),
+              seq: next + 1,
+              pushed: { ...other, fields: bound_ },
+              tails: [
+                ...view.seen.flatMap(({ field, view: seen }) =>
+                  seen.handed === undefined ? [] : [{ field, tail: seen.handed }],
+                ),
+                ...(next === at
+                  ? [...refs_].flatMap((field) => {
+                      const tail = tails.get(field);
+                      return tail === undefined || view.seen.some((seen) => seen.field === field)
+                        ? []
+                        : [{ field, tail: tail.wire }];
+                    })
+                  : []),
+              ],
+              need: Meter.plus(Meter.plus(Meter.plus(Push.#LATER, folds), used_), Meter.record(0)),
+              rows: used_,
+              prepared: { rows: [...view.rows], seen: [...view.seen] },
+            });
+            held.push({ pushed: record, rows: used_ });
+          }
+          bound = Number.POSITIVE_INFINITY;
+          const reference = Transport.run(Transport.module(pushed.functionName));
+          const run: RunRequest = {
+            deployment,
+            replicaId,
+            replicaRoot,
+            contractId: runtime.contractId,
+            epoch,
+            acked,
+            written: [...written.values()],
+            woken: [...woken].map(([field, job]) => ({ field, job })),
+            named: lineages.known(),
+            numbers: lineages.numbers,
+            unmetered,
+            room,
+            bytes: LIMITS.functionResultBytes - result.bytes - result.largest,
+            records,
+          };
+          formed += 1;
+          const running = marks.now();
+          const done: Ran = await ctx.runMutation(
+            reference,
+            { [Transport.FIELD]: run },
+            { transactionLimits: limits },
+          );
+          marks.add("run", running);
+          const after = Meter.usage(await meter.metrics());
+          if (ran !== undefined)
+            most = Meter.max(
+              most,
+              Meter.times(Meter.most({}, ran, after), 1 / Math.max(1, done.answers.length)),
+            );
+          ran = after;
+          opened.count += done.contexts;
+          costliest = Math.max(
+            costliest,
+            (opened.count - began) / Math.max(1, done.answers.length),
+          );
+          Transport.why(
+            "run",
+            at,
+            records.length,
+            done.answers.length,
+            done.contexts,
+            done.ended?.why ?? (done.refused === undefined ? "end" : "refused"),
+          );
+          for (const [k, replayed] of done.answers.entries()) {
+            const record = held[k];
+            if (record === undefined) break;
+            learned(replayed);
+            await settled(record.pushed, record.rows, replayed);
+          }
+          for (const index of prepared.keys())
+            if (index < at + done.answers.length) prepared.delete(index);
+          prepared.clear();
+          if (done.refused !== undefined) carried.set(at + done.refused.at, done.refused);
+          at += done.answers.length - 1;
+          continue;
+        }
+        shared = false;
+        prepared.delete(at);
+        const alone = marks.now();
         const replayed = Push.#answer(
           await ctx.runMutation(
             Transport.reference<"mutation">(pushed.functionName),
@@ -348,34 +646,23 @@ export class Push {
             { transactionLimits: limits },
           ),
         );
-        const {
-          written: wrote,
-          tails: read,
-          woken: moved,
-          born: started,
-          named: known,
-          numbers,
-          unmetered: snapshot,
-          contexts,
-          ...replied
-        } = replayed;
-        opened.count += contexts;
-        costliest = Math.max(costliest, opened.count - began);
-        unmetered = Meter.more(unmetered, snapshot);
-        lineages.hand(known, numbers);
-        const named = Push.#refs(await lineages.bindFields(pushed.fields));
-        for (const row of wrote) written.set(`${row.table}\u0000${row.rowId}`, row);
-        for (const { field, tail } of read) {
-          tails.set(field, (tails.get(field) ?? new Handed()).merge(tail));
-          if (!named.has(field)) unnamed.add(field);
-        }
-        for (const { field, job } of moved) woken.set(field, job);
-        for (const { field, kind } of started) born.set(field, kind);
-        if ([...named, ...started.map(({ field }) => field)].some((field) => born.has(field)))
-          folds = Meter.plus(folds, rows);
-        answer(replied);
+        marks.add("alone", alone);
+        counted(began, replayed);
+        Transport.why("record", at, "alone");
+        await settled(pushed, rows, replayed);
       } catch (error) {
-        const limit = await Push.#limit(meter, error);
+        const failing = failed ?? Runs.failed(error);
+        if (failing !== undefined && failed === undefined) {
+          Transport.why("rerun", at, failing.at);
+          carried.set(at + failing.at, failing);
+          bound = at + failing.at;
+          at -= 1;
+          continue;
+        }
+        Transport.why("error", at, shared && failing === undefined ? "shared" : "record");
+        prepared.clear();
+        const limit = failing === undefined ? await Runs.limit(meter, error) : failing.limit;
+        if (shared && failing === undefined && (limit === undefined || at === 0)) throw error;
         if (limit !== undefined && at > 0) {
           cut = true;
           break;
@@ -384,7 +671,7 @@ export class Push {
           LIMITS.pushContexts - LIMITS.settleContexts - Math.ceil(born.size / LIMITS.arrayItems);
         await refuse(
           pushed,
-          await Push.#refusal(ctx, error, limit),
+          failing?.error ?? (await Runs.refusal(ctx, error, limit)),
           await this.#gone(guarded, fields, written),
         );
       }
@@ -394,13 +681,28 @@ export class Push {
       ran = undefined;
       most = Meter.plus(most, Meter.times(folds, 1 / answers.length));
     }
+    const left =
+      LIMITS.pushContexts -
+      opened.count -
+      LIMITS.settleContexts -
+      Math.ceil(born.size / LIMITS.arrayItems);
     const room = cut
       ? 0
       : Math.min(
           await Push.#room(meter, most, ran, Meter.plus(folds, hold), lookedMost, result),
-          Math.max(1, Math.floor(LIMITS.pushContexts / Math.max(1, costliest))),
+          costliest === 0 ? LIMITS.arrayItems : Math.max(0, Math.floor(left / costliest)),
         );
     if (born.size > 0) await this.#born(guarded, meter, born);
+    marks.add("call", calling);
+    marks.line(
+      "call",
+      request.records.length,
+      answers.length,
+      opened.count,
+      formed,
+      room,
+      cut ? "cut" : "end",
+    );
     return { answers, room };
   }
 
@@ -464,6 +766,37 @@ export class Push {
       }));
   }
 
+  #rows(pushed: Batch["records"][number]): Partial<Usage> {
+    return Meter.born(
+      pushed.fields.length,
+      pushed.fields.reduce((sum, { table, field }) => {
+        const kind = this.installation.kinds.get(table)?.get(field);
+        return sum + (kind === undefined ? 0 : Schema.containers(kind));
+      }, 0),
+      pushed.fields.reduce((bytes, { row }) => bytes + row.byteLength, 0),
+    );
+  }
+
+  /** {@link RunsLaw} */
+  static #unrun(
+    this: void,
+    pushed: Batch["records"][number],
+    through: number,
+    lineages: Lineages,
+    manifest: Placements | undefined,
+  ): string | undefined {
+    if (pushed.counter <= through) return "answered";
+    if (unplaced(manifest, pushed.functionName, "mutation") !== undefined) return "unplaced";
+    if (Object.hasOwn(recordOf(pushed.args) ?? {}, Transport.FIELD)) return "reserved";
+    if (pushed.oversize !== undefined) return "oversize";
+    if (pushed.failed !== undefined) return "failed";
+    if (pushed.files.length > 0) return "files";
+    if (lineages.stray(pushed.fields) !== undefined) return "stray";
+    if (lineages.asked([pushed.args, pushed.fields.map(({ rowId }) => rowId)], []) !== 0)
+      return "asked";
+    return undefined;
+  }
+
   /** {@link Tail} */
   static #refs(
     this: void,
@@ -475,43 +808,6 @@ export class Push {
   /** {@link Partitioned} */
   static #unbound(this: void): RecordAnswer {
     return { outcome: "unbound", readyThrough: -1, rows: [] };
-  }
-
-  /** The Convex limit a record's run crossed, by Convex's text or the component's compile. */
-  static async #limit(meter: Meter, error: unknown): Promise<string | undefined> {
-    const crossed = (await meter.refuse(error))?.data.message;
-    if (crossed !== undefined) return crossed;
-    const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
-    return data?.code === "EMBEDDED_INADMISSIBLE" && data.refusal === "limitExceeded"
-      ? typeof data.message === "string"
-        ? data.message
-        : "limitExceeded"
-      : undefined;
-  }
-
-  /** A refusal `limitExceeded` for `reason`. */
-  static #limited(this: void, reason: string): Refused {
-    return {
-      code: "EMBEDDED_INADMISSIBLE",
-      refusal: "limitExceeded",
-      reason: Push.#bounded(reason),
-    };
-  }
-
-  /** Why a refused record wrote nothing, as its device and a resend read it. */
-  static async #refusal(ctx: Ctx, error: unknown, limit: string | undefined): Promise<Refused> {
-    if (limit !== undefined) return Push.#limited(limit);
-    const { requestId } = await ctx.meta.getRequestMetadata();
-    const disclosed = redacted(error, requestId);
-    return {
-      code: "EMBEDDED_REJECTED",
-      reason: Push.#bounded(disclosed.message),
-      ...("data" in disclosed ? { data: disclosed.data } : {}),
-    };
-  }
-
-  static #bounded(this: void, reason: string): string {
-    return Array.from(reason).slice(0, WIRE_REASON_CHARS).join("");
   }
 
   /** {@link Forward} */

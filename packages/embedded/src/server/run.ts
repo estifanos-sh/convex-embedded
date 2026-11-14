@@ -37,6 +37,8 @@ export interface Replayed {
   readonly replay: Replay;
   /** Each file the record carries as its device's run stored it, by ordinal. */
   readonly files: readonly Filed[];
+  /** {@link Runs} */
+  readonly log?: () => Promise<unknown>;
 }
 
 /** {@link RunLaw} */
@@ -103,6 +105,8 @@ export class Run {
             replay.pushed.inserts.flatMap(({ localId }) =>
               localId === undefined ? [] : [localId],
             ),
+            replay.run,
+            replayed?.log,
           );
     this.capture = new Capture(ctx, installation, this.source, ctx.db);
     if (replay !== undefined) this.capture.lineages.hand(replay.named, replay.numbers);

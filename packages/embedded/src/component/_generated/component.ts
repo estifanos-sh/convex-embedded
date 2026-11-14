@@ -290,291 +290,297 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          acked: number;
-          adopted: Array<{
-            field: string;
-            kind: any;
-            owner: { name: string; rowId: string; table: string };
-            step: { digest: string; row?: ArrayBuffer };
-          }>;
-          bump: Array<{ rowId: string; table: string }>;
-          clock: number;
-          effects?: {
-            inserts: Array<{ id: string; ordinal: number; table: string }>;
-            revisions: Array<{ ordinal: number; revId: string }>;
-            schedules: Array<{ id: string; ordinal: number }>;
-            uploads: Array<{ ordinal: number; url: string }>;
-          };
-          envelope: {
-            args: any;
-            deployment: string;
-            functionName: string;
-            idPaths: any;
-            inserts: any;
-            localSchedules: any;
-            logicalFingerprint: string;
-            mutationId: number;
-            mutationTime: number;
-            randomSeed: ArrayBuffer;
-            replicaId: string;
-            revisionCheckpoints: any;
-            runtime: string;
-            uploads: any;
-          };
-          epoch: string | null;
-          fence: Array<{ rowId: string; table: string }>;
-          fields: Array<{
-            at?: number;
-            cap?: string;
-            compile?: {
-              digest?: string;
-              head?: any;
-              heads?: Array<{
-                count?: number;
-                from?: number;
-                path: string;
-                table: string;
-              }>;
-              ids?: Array<{
-                count?: number;
-                from?: number;
-                path: string;
-                table: string;
-              }>;
-              written?: any;
+          marked?: boolean;
+          records: Array<{
+            acked: number;
+            adopted: Array<{
+              field: string;
+              kind: any;
+              owner: { name: string; rowId: string; table: string };
+              step: { digest: string; row?: ArrayBuffer };
+            }>;
+            bump: Array<{ rowId: string; table: string }>;
+            clock: number;
+            effects?: {
+              inserts: Array<{ id: string; ordinal: number; table: string }>;
+              revisions: Array<{ ordinal: number; revId: string }>;
+              schedules: Array<{ id: string; ordinal: number }>;
+              uploads: Array<{ ordinal: number; url: string }>;
             };
-            digest?: string;
-            field: string;
-            held?: { value?: any } | { digest: string; unmoved: boolean };
-            kind: any;
-            owner: { name: string; rowId: string; table: string };
-            refused?: true;
-            rendered?: Array<
-              | {
-                  after: string;
-                  before: string;
-                  kind: "text";
-                  marks?: Array<{
-                    from: number;
-                    key: string;
-                    to: number;
-                    value: any;
-                  }>;
-                  offset: number;
-                  path: Array<string | number>;
-                  removed: number;
-                  rich: boolean;
-                }
-              | {
-                  key: string;
-                  kind: "key";
-                  path: Array<string | number>;
-                  value?: any;
-                }
-              | {
-                  kind: "member";
-                  member: any;
-                  path: Array<string | number>;
-                  present: boolean;
-                }
-              | { kind: "value"; path: Array<string | number>; value?: any }
-              | {
-                  at: number;
-                  kind: "splice";
-                  path: Array<string | number>;
-                  placed: Array<any>;
-                  removed: number;
-                }
-              | {
-                  field: any;
-                  kind: "presence";
-                  path: Array<string | number>;
-                  present: boolean;
-                }
-            >;
-            started: boolean;
-            upTo?: bigint;
-            wake?: string;
-          }>;
-          identity?: string;
-          inserted: Array<{
-            id: string;
-            lineage: string;
-            ordinal: number;
-            table: string;
-          }>;
-          minted: number;
-          outcome: "merge" | "head" | "none" | "rejected" | "limitExceeded";
-          rendering: boolean;
-          root: string;
-          rows: Array<ArrayBuffer>;
-          seq: number;
-          tails: Array<{
-            field: string;
-            tail: {
-              absorbed?: Array<{
-                after: ArrayBuffer;
-                body: string;
-                origins: Array<{
-                  first: string;
-                  left?: string;
-                  right?: string;
-                  seq: number;
-                  ts: bigint;
+            envelope: {
+              args: any;
+              deployment: string;
+              functionName: string;
+              idPaths: any;
+              inserts: any;
+              localSchedules: any;
+              logicalFingerprint: string;
+              mutationId: number;
+              mutationTime: number;
+              randomSeed: ArrayBuffer;
+              replicaId: string;
+              revisionCheckpoints: any;
+              runtime: string;
+              uploads: any;
+            };
+            epoch: string | null;
+            fence: Array<{ rowId: string; table: string }>;
+            fields: Array<{
+              at?: number;
+              cap?: string;
+              compile?: {
+                digest?: string;
+                head?: any;
+                heads?: Array<{
+                  count?: number;
+                  from?: number;
+                  path: string;
+                  table: string;
                 }>;
-                slot: string;
-                through: ArrayBuffer;
-                units: Array<{
-                  index: number;
+                ids?: Array<{
+                  count?: number;
+                  from?: number;
+                  path: string;
+                  table: string;
+                }>;
+                written?: any;
+              };
+              digest?: string;
+              field: string;
+              held?: { value?: any } | { digest: string; unmoved: boolean };
+              kind: any;
+              owner: { name: string; rowId: string; table: string };
+              refused?: true;
+              rendered?: Array<
+                | {
+                    after: string;
+                    before: string;
+                    kind: "text";
+                    marks?: Array<{
+                      from: number;
+                      key: string;
+                      to: number;
+                      value: any;
+                    }>;
+                    offset: number;
+                    path: Array<string | number>;
+                    removed: number;
+                    rich: boolean;
+                  }
+                | {
+                    key: string;
+                    kind: "key";
+                    path: Array<string | number>;
+                    value?: any;
+                  }
+                | {
+                    kind: "member";
+                    member: any;
+                    path: Array<string | number>;
+                    present: boolean;
+                  }
+                | { kind: "value"; path: Array<string | number>; value?: any }
+                | {
+                    at: number;
+                    kind: "splice";
+                    path: Array<string | number>;
+                    placed: Array<any>;
+                    removed: number;
+                  }
+                | {
+                    field: any;
+                    kind: "presence";
+                    path: Array<string | number>;
+                    present: boolean;
+                  }
+              >;
+              started: boolean;
+              upTo?: bigint;
+              wake?: string;
+            }>;
+            identity?: string;
+            inserted: Array<{
+              id: string;
+              lineage: string;
+              ordinal: number;
+              table: string;
+            }>;
+            minted: number;
+            outcome: "merge" | "head" | "none" | "rejected" | "limitExceeded";
+            rendering: boolean;
+            root: string;
+            rows: Array<ArrayBuffer>;
+            seq: number;
+            tails: Array<{
+              field: string;
+              tail: {
+                absorbed?: Array<{
+                  after: ArrayBuffer;
+                  body: string;
+                  origins: Array<{
+                    first: string;
+                    left?: string;
+                    right?: string;
+                    seq: number;
+                    ts: bigint;
+                  }>;
+                  slot: string;
+                  through: ArrayBuffer;
+                  units: Array<{
+                    index: number;
+                    row: ArrayBuffer;
+                    seq: number;
+                    ts: bigint;
+                  }>;
+                }>;
+                covered: ArrayBuffer;
+                digest?: string;
+                fixed: ArrayBuffer;
+                ids?: Array<{ id: string; key?: string }>;
+                lists?: Array<{
+                  rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
+                  slot: string;
+                }>;
+                opened?: bigint;
+                rows: Array<{
+                  refused?: true;
                   row: ArrayBuffer;
                   seq: number;
                   ts: bigint;
                 }>;
-              }>;
-              covered: ArrayBuffer;
-              digest?: string;
-              fixed: ArrayBuffer;
-              ids?: Array<{ id: string; key?: string }>;
-              lists?: Array<{
-                rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
-                slot: string;
-              }>;
-              opened?: bigint;
-              rows: Array<{
-                refused?: true;
-                row: ArrayBuffer;
-                seq: number;
-                ts: bigint;
-              }>;
-              shown: ArrayBuffer;
-            };
+                shown: ArrayBuffer;
+              };
+            }>;
+            writer: ArrayBuffer;
           }>;
-          writer: ArrayBuffer;
         },
         {
-          born: Array<string>;
-          clock?: number;
-          effects?: {
-            inserts: Array<{ id: string; ordinal: number; table: string }>;
-            revisions: Array<{ ordinal: number; revId: string }>;
-            schedules: Array<{ id: string; ordinal: number }>;
-            uploads: Array<{ ordinal: number; url: string }>;
-          };
-          error?: {
-            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
-            data?: any;
-            reason?: string;
-            refusal?: "limitExceeded";
-          };
-          fields?: Array<{
-            carried?: Array<ArrayBuffer>;
-            field: string;
-            row?: ArrayBuffer;
-            spent?: Array<{ counter: number; writer: ArrayBuffer }>;
-          }>;
-          handle?: string;
-          outcome:
-            | "merge"
-            | "head"
-            | "none"
-            | "rejected"
-            | "limitExceeded"
-            | "reclaimed"
-            | "acked"
-            | "out-of-order"
-            | "clock"
-            | "unbound";
-          readyThrough: number;
-          rendered: Array<{
-            cuts: Array<
-              | {
-                  after: string;
-                  before: string;
-                  kind: "text";
-                  marks?: Array<{
-                    from: number;
+          records: Array<{
+            born: Array<string>;
+            clock?: number;
+            effects?: {
+              inserts: Array<{ id: string; ordinal: number; table: string }>;
+              revisions: Array<{ ordinal: number; revId: string }>;
+              schedules: Array<{ id: string; ordinal: number }>;
+              uploads: Array<{ ordinal: number; url: string }>;
+            };
+            error?: {
+              code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+              data?: any;
+              reason?: string;
+              refusal?: "limitExceeded";
+            };
+            fields?: Array<{
+              carried?: Array<ArrayBuffer>;
+              field: string;
+              row?: ArrayBuffer;
+              spent?: Array<{ counter: number; writer: ArrayBuffer }>;
+            }>;
+            handle?: string;
+            outcome:
+              | "merge"
+              | "head"
+              | "none"
+              | "rejected"
+              | "limitExceeded"
+              | "reclaimed"
+              | "acked"
+              | "out-of-order"
+              | "clock"
+              | "unbound";
+            readyThrough: number;
+            rendered: Array<{
+              cuts: Array<
+                | {
+                    after: string;
+                    before: string;
+                    kind: "text";
+                    marks?: Array<{
+                      from: number;
+                      key: string;
+                      to: number;
+                      value: any;
+                    }>;
+                    offset: number;
+                    path: Array<string | number>;
+                    removed: number;
+                    rich: boolean;
+                  }
+                | {
                     key: string;
-                    to: number;
-                    value: any;
+                    kind: "key";
+                    path: Array<string | number>;
+                    value?: any;
+                  }
+                | {
+                    kind: "member";
+                    member: any;
+                    path: Array<string | number>;
+                    present: boolean;
+                  }
+                | { kind: "value"; path: Array<string | number>; value?: any }
+                | {
+                    at: number;
+                    kind: "splice";
+                    path: Array<string | number>;
+                    placed: Array<any>;
+                    removed: number;
+                  }
+                | {
+                    field: any;
+                    kind: "presence";
+                    path: Array<string | number>;
+                    present: boolean;
+                  }
+              >;
+              digest?: string;
+              field: string;
+              log: string;
+              passed: boolean;
+            }>;
+            stamp?: number;
+            tails: Array<{
+              field: string;
+              tail: {
+                absorbed?: Array<{
+                  after: ArrayBuffer;
+                  body: string;
+                  origins: Array<{
+                    first: string;
+                    left?: string;
+                    right?: string;
+                    seq: number;
+                    ts: bigint;
                   }>;
-                  offset: number;
-                  path: Array<string | number>;
-                  removed: number;
-                  rich: boolean;
-                }
-              | {
-                  key: string;
-                  kind: "key";
-                  path: Array<string | number>;
-                  value?: any;
-                }
-              | {
-                  kind: "member";
-                  member: any;
-                  path: Array<string | number>;
-                  present: boolean;
-                }
-              | { kind: "value"; path: Array<string | number>; value?: any }
-              | {
-                  at: number;
-                  kind: "splice";
-                  path: Array<string | number>;
-                  placed: Array<any>;
-                  removed: number;
-                }
-              | {
-                  field: any;
-                  kind: "presence";
-                  path: Array<string | number>;
-                  present: boolean;
-                }
-            >;
-            digest?: string;
-            field: string;
-            log: string;
-            passed: boolean;
-          }>;
-          stamp?: number;
-          tails: Array<{
-            field: string;
-            tail: {
-              absorbed?: Array<{
-                after: ArrayBuffer;
-                body: string;
-                origins: Array<{
-                  first: string;
-                  left?: string;
-                  right?: string;
-                  seq: number;
-                  ts: bigint;
+                  slot: string;
+                  through: ArrayBuffer;
+                  units: Array<{
+                    index: number;
+                    row: ArrayBuffer;
+                    seq: number;
+                    ts: bigint;
+                  }>;
                 }>;
-                slot: string;
-                through: ArrayBuffer;
-                units: Array<{
-                  index: number;
+                covered: ArrayBuffer;
+                digest?: string;
+                fixed: ArrayBuffer;
+                ids?: Array<{ id: string; key?: string }>;
+                lists?: Array<{
+                  rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
+                  slot: string;
+                }>;
+                opened?: bigint;
+                rows: Array<{
+                  refused?: true;
                   row: ArrayBuffer;
                   seq: number;
                   ts: bigint;
                 }>;
-              }>;
-              covered: ArrayBuffer;
-              digest?: string;
-              fixed: ArrayBuffer;
-              ids?: Array<{ id: string; key?: string }>;
-              lists?: Array<{
-                rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
-                slot: string;
-              }>;
-              opened?: bigint;
-              rows: Array<{
-                refused?: true;
-                row: ArrayBuffer;
-                seq: number;
-                ts: bigint;
-              }>;
-              shown: ArrayBuffer;
-            };
+                shown: ArrayBuffer;
+              };
+            }>;
           }>;
+          spent?: Record<string, number>;
         },
         Name
       >;
@@ -700,9 +706,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           inserting: Array<string>;
         },
         {
+          ended?: string;
           fields: Array<{
             adopted?: { digest: string; row?: ArrayBuffer };
             below: boolean;
+            chained?: true;
             cuts: Array<
               | {
                   after: string;
@@ -749,6 +757,43 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             differs?: true;
             digest?: string;
             full: boolean;
+            handed?: {
+              absorbed?: Array<{
+                after: ArrayBuffer;
+                body: string;
+                origins: Array<{
+                  first: string;
+                  left?: string;
+                  right?: string;
+                  seq: number;
+                  ts: bigint;
+                }>;
+                slot: string;
+                through: ArrayBuffer;
+                units: Array<{
+                  index: number;
+                  row: ArrayBuffer;
+                  seq: number;
+                  ts: bigint;
+                }>;
+              }>;
+              covered: ArrayBuffer;
+              digest?: string;
+              fixed: ArrayBuffer;
+              ids?: Array<{ id: string; key?: string }>;
+              lists?: Array<{
+                rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
+                slot: string;
+              }>;
+              opened?: bigint;
+              rows: Array<{
+                refused?: true;
+                row: ArrayBuffer;
+                seq: number;
+                ts: bigint;
+              }>;
+              shown: ArrayBuffer;
+            };
             lagged: boolean;
             named?: Array<{ id: string; lineage: string; table: string }>;
             read?: {
@@ -882,6 +927,165 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             >;
             unstated: boolean;
           }>;
+        },
+        Name
+      >;
+      walk: FunctionReference<
+        "query",
+        "internal",
+        {
+          at: bigint;
+          fields: Array<{
+            digest: string;
+            field: string;
+            kind: any;
+            tail?: {
+              absorbed?: Array<{
+                after: ArrayBuffer;
+                body: string;
+                origins: Array<{
+                  first: string;
+                  left?: string;
+                  right?: string;
+                  seq: number;
+                  ts: bigint;
+                }>;
+                slot: string;
+                through: ArrayBuffer;
+                units: Array<{
+                  index: number;
+                  row: ArrayBuffer;
+                  seq: number;
+                  ts: bigint;
+                }>;
+              }>;
+              covered: ArrayBuffer;
+              digest?: string;
+              fixed: ArrayBuffer;
+              ids?: Array<{ id: string; key?: string }>;
+              lists?: Array<{
+                rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
+                slot: string;
+              }>;
+              opened?: bigint;
+              rows: Array<{
+                refused?: true;
+                row: ArrayBuffer;
+                seq: number;
+                ts: bigint;
+              }>;
+              shown: ArrayBuffer;
+            };
+          }>;
+          inserting: Array<string>;
+          records: Array<{
+            clock: number;
+            counter: number;
+            minted: number;
+            rows: Array<{ field: number; row: ArrayBuffer }>;
+            seq: number;
+          }>;
+          writer: ArrayBuffer;
+        },
+        {
+          ended?: string;
+          read: {
+            bytesRead: number;
+            databaseQueries: number;
+            documentsRead: number;
+          };
+          records: Array<
+            Array<{
+              chained: boolean;
+              named?: Array<{ id: string; lineage: string; table: string }>;
+              own: Array<
+                | {
+                    after: string;
+                    before: string;
+                    kind: "text";
+                    marks?: Array<{
+                      from: number;
+                      key: string;
+                      to: number;
+                      value: any;
+                    }>;
+                    offset: number;
+                    path: Array<string | number>;
+                    removed: number;
+                    rich: boolean;
+                  }
+                | {
+                    key: string;
+                    kind: "key";
+                    path: Array<string | number>;
+                    value?: any;
+                  }
+                | {
+                    kind: "member";
+                    member: any;
+                    path: Array<string | number>;
+                    present: boolean;
+                  }
+                | { kind: "value"; path: Array<string | number>; value?: any }
+                | {
+                    at: number;
+                    kind: "splice";
+                    path: Array<string | number>;
+                    placed: Array<any>;
+                    removed: number;
+                  }
+                | {
+                    field: any;
+                    kind: "presence";
+                    path: Array<string | number>;
+                    present: boolean;
+                  }
+              >;
+              step: Array<
+                | {
+                    after: string;
+                    before: string;
+                    kind: "text";
+                    marks?: Array<{
+                      from: number;
+                      key: string;
+                      to: number;
+                      value: any;
+                    }>;
+                    offset: number;
+                    path: Array<string | number>;
+                    removed: number;
+                    rich: boolean;
+                  }
+                | {
+                    key: string;
+                    kind: "key";
+                    path: Array<string | number>;
+                    value?: any;
+                  }
+                | {
+                    kind: "member";
+                    member: any;
+                    path: Array<string | number>;
+                    present: boolean;
+                  }
+                | { kind: "value"; path: Array<string | number>; value?: any }
+                | {
+                    at: number;
+                    kind: "splice";
+                    path: Array<string | number>;
+                    placed: Array<any>;
+                    removed: number;
+                  }
+                | {
+                    field: any;
+                    kind: "presence";
+                    path: Array<string | number>;
+                    present: boolean;
+                  }
+              >;
+            }>
+          >;
         },
         Name
       >;

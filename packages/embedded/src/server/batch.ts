@@ -1,16 +1,17 @@
 import { type Infer, v } from "convex/values";
 
-import { answerValidator, epochValidator } from "../component/sequenced/answers";
+import { answerValidator, epochValidator, errorValidator } from "../component/sequenced/answers";
 import type { Envelope } from "../component/sequenced/claim";
 import { readValidator } from "../component/meter";
 import { changeValidator } from "../component/model";
 import { namedValidator } from "../component/sequenced/lineage";
 import { checkpointValidator, frameValidator } from "../component/viewed";
 import { tailValidator } from "../component/sequenced/tail";
+import { pushedValidator as loggingValidator } from "../component/pushed";
 import { carriedValidator } from "../component/uploads";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
 import type { Claim } from "../../../../docs/spec/mutations/admission.yaml";
-import type { Run } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Run, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Carried, Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 import type { Written } from "../../../../docs/spec/fields/log.yaml";
 import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
@@ -117,6 +118,30 @@ export const replayedValidator = v.object({
 });
 export type Replayed = Infer<typeof replayedValidator>;
 
+export const deferredValidator = v.object({
+  deferred: v.object({
+    push: loggingValidator,
+    woken: leftValidator.woken,
+    kinds: v.array(v.object({ field: v.string(), kind: v.any() })),
+    fresh: v.array(v.object({ field: v.string(), tail: tailValidator })),
+  }),
+  rows: v.array(changeValidator),
+  written: leftValidator.written,
+  named: leftValidator.named,
+  numbers: leftValidator.numbers,
+  unmetered: readValidator,
+  contexts: v.number(),
+});
+export type Pending = Infer<typeof deferredValidator>;
+
+const preparedValidator = v.object({
+  rows: v.array(v.object({ table: v.string(), rowId: v.string(), row: v.any() })),
+  seen: v.array(v.object({ field: v.string(), view: v.any() })),
+  behind: v.boolean(),
+  defers: v.boolean(),
+  from: v.optional(v.array(v.object({ field: v.string(), value: v.optional(v.any()) }))),
+});
+
 /** {@link Carried} */
 export const batchAnswerValidator = v.object({
   answers: v.array(recordAnswerValidator),
@@ -141,8 +166,55 @@ export const replayValidator = v.object({
   numbers: leftValidator.numbers,
   unmetered: readValidator,
   room: v.number(),
+  run: v.optional(preparedValidator),
 });
 export type Replay = Infer<typeof replayValidator>;
+
+const usageValidator = v.object({
+  documentsRead: v.optional(v.number()),
+  bytesRead: v.optional(v.number()),
+  databaseQueries: v.optional(v.number()),
+  documentsWritten: v.optional(v.number()),
+  bytesWritten: v.optional(v.number()),
+  functionsScheduled: v.optional(v.number()),
+  scheduledFunctionArgsBytes: v.optional(v.number()),
+  filesWritten: v.optional(v.number()),
+  fileWriteBytes: v.optional(v.number()),
+  filesRead: v.optional(v.number()),
+  fileReadBytes: v.optional(v.number()),
+});
+
+/** {@link Runs} */
+export const runValidator = v.object({
+  ...replayValidator.omit("seq", "pushed", "run", "tails").fields,
+  bytes: v.number(),
+  records: v.array(
+    v.object({
+      functionName: v.string(),
+      args: v.any(),
+      seq: v.number(),
+      pushed: pushedValidator.omit("args"),
+      tails: leftValidator.tails,
+      need: usageValidator,
+      rows: usageValidator,
+      prepared: v.object({
+        rows: preparedValidator.fields.rows,
+        seen: preparedValidator.fields.seen,
+      }),
+    }),
+  ),
+});
+export type RunRequest = Infer<typeof runValidator>;
+
+export const ranValidator = v.object({
+  answers: v.array(replayedValidator),
+  contexts: v.number(),
+  ended: v.optional(v.object({ at: v.number(), why: v.string() })),
+  refused: v.optional(
+    v.object({ at: v.number(), error: errorValidator, limit: v.optional(v.string()) }),
+  ),
+});
+export type Ran = Infer<typeof ranValidator>;
 
 /**
  * How far a joined run has gone: the order its rows and values were first written in, and how many

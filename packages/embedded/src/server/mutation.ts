@@ -9,6 +9,8 @@ import type {
 } from "convex/values";
 import { internalMutationGeneric } from "convex/server";
 import type {
+  FunctionArgs,
+  FunctionReturnType,
   FunctionVisibility,
   GenericDocument,
   GenericDataModel,
@@ -41,6 +43,8 @@ import {
   type Joined,
   joinedValidator,
   mutationTransportValidator,
+  type Pending,
+  deferredValidator,
   type Pushed,
   type Replayed,
   replayedValidator,
@@ -54,6 +58,7 @@ import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
+import type { Marks } from "./marks";
 import { type Hosting, type Verdict, Writes } from "./writes";
 import type {
   Adopted,
@@ -66,7 +71,7 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
-import type { Admitted, Calls } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Admitted, Calls, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 
 /**
  * A replicated mutation as its builder's implementation receives it: the typed overload has
@@ -88,6 +93,10 @@ interface Merged {
 
 type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
 type Ctx = GenericMutationCtx<GenericDataModel>;
+export type Logged = FunctionReturnType<
+  Installation["component"]["fields"]["push"]
+>["records"][number];
+export type Logging = FunctionArgs<Installation["component"]["fields"]["push"]>["records"][number];
 type MutationTransport = Infer<typeof mutationTransportValidator>;
 
 /**
@@ -113,7 +122,12 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
   }
   const returns =
     definition.returns === undefined ? undefined : asObjectValidator(definition.returns);
-  const run = new Mutation(installation, handler, returns && validatorJson(returns));
+  const run = new Mutation(
+    installation,
+    handler,
+    returns && validatorJson(returns),
+    validatorJson(args),
+  );
   const registered = base({
     args,
     ...(returns === undefined ? {} : { returns }),
@@ -123,14 +137,14 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
   const replayable = "isPublic" in registered && registered.isPublic === true;
   const transport = internalMutationGeneric({
     args: args.extend({ [Transport.FIELD]: mutationTransportValidator }),
-    returns: v.union(replayedValidator, joinedValidator, forwardedValidator),
+    returns: v.union(replayedValidator, deferredValidator, joinedValidator, forwardedValidator),
     handler: async (
       ctx: Ctx,
       {
         [Transport.FIELD]: transport,
         ...authored
       }: Record<string, unknown> & { [Transport.FIELD]: MutationTransport },
-    ): Promise<Replayed | Joined | Forwarded> => {
+    ): Promise<Replayed | Pending | Joined | Forwarded> => {
       const opened: Opened =
         "replay" in transport
           ? { count: 1, room: transport.replay.room }
@@ -152,15 +166,17 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
     __embeddedHandler: definition.handler,
     __embeddedPlacement: "replicated" as const,
     [Transport.KEY]: transport,
+    ...(replayable ? { [Transport.REPLAY]: run } : {}),
   });
 }
 
 /** {@link Write}, {@link Written} */
 export class Mutation {
   constructor(
-    private readonly installation: Installation,
+    readonly installation: Installation,
     private readonly handler: MutationHandler,
     private readonly returns: ValidatorJSON | undefined,
+    readonly args: ValidatorJSON,
   ) {}
 
   async hosted(ctx: Ctx, authored: Record<string, unknown>): Promise<unknown> {
@@ -269,7 +285,9 @@ export class Mutation {
     authored: Record<string, unknown>,
     replay: Replay,
     opened: Opened,
-  ): Promise<Replayed> {
+    log?: (record?: Logging) => Promise<Logged | undefined>,
+    marks?: Marks,
+  ): Promise<Replayed | Pending> {
     const { component } = this.installation;
     const { pushed } = replay;
     const runtime = currentRuntime({ contractId: replay.contractId });
@@ -288,10 +306,20 @@ export class Mutation {
       frame,
       file: carried[at] ?? null,
     }));
-    const run = new Run(ctx, this.installation, { replay, files }, undefined, opened);
+    const run = new Run(
+      ctx,
+      this.installation,
+      { replay, files, ...(log === undefined ? {} : { log: async () => await log() }) },
+      undefined,
+      opened,
+    );
     await Tagged.run(pushed.randomSeed, async () => {
+      const began = marks?.now() ?? 0;
       await run.handle(this.handler, authored);
+      marks?.add("handler", began);
+      const settling = marks?.now() ?? 0;
       await run.settle();
+      marks?.add("settle", settling);
     });
     run.schedules.finish();
     run.uploads.finish();
@@ -321,6 +349,7 @@ export class Mutation {
         ? "merge"
         : "none";
     const merged = new Map<string, Merged>();
+    const prepared = replay.run;
     const viewed = await this.#viewed(rendering, verdicts, run);
     const woken = new Map(replay.woken.map(({ field, job }) => [field, job]));
     const fresh: { field: string; job: string }[] = [];
@@ -330,7 +359,7 @@ export class Mutation {
         woken.set(ref, job);
         fresh.push({ field: ref, job });
       }
-    const { rendered, tails, born, ...answered } = await ctx.runMutation(component.fields.push, {
+    const args: Logging = {
       writer,
       ...(identity === undefined ? {} : { identity }),
       root: replay.replicaRoot,
@@ -378,30 +407,62 @@ export class Mutation {
         kind,
         step,
       })),
-    });
-    const digests = new Map<string, string>();
-    if (rendering) {
-      const writes = await this.#store(capture, verdicts, rendered, digests, merged);
-      await capture.unseat();
-      if (writes.length > 0) await ctx.runMutation(component.fields.rendered, { writes });
-    }
-    const births = new Set(born);
-    return {
-      ...answered,
+    };
+    const deferred = {
+      push: args,
+      woken: fresh,
+      kinds: verdicts.map(({ ref, kind }) => ({ field: ref, kind })),
+      fresh: [...(run.source?.fresh(names) ?? [])].map(([field, tail]) => ({
+        field,
+        tail: tail.wire,
+      })),
+    };
+    const left = async () => ({
       rows: await capture.changes(),
       written: [...capture.ledger.rows()].flatMap(({ table, id, plain }) =>
         rendering || plain ? [{ table, rowId: id }] : [],
       ),
-      tails: Mutation.#fresh(run.source?.fresh(names), tails).map(({ field, tail }) => {
-        const digest = digests.get(field);
-        return { field, tail: digest === undefined ? tail : { ...tail, digest } };
-      }),
-      woken: fresh,
-      born: verdicts.flatMap(({ ref, kind }) => (births.has(ref) ? [{ field: ref, kind }] : [])),
       named: capture.lineages.learned(replay.named),
       numbers: capture.lineages.numbers,
       unmetered: run.unmetered,
       contexts: opened.count,
+    });
+    if (prepared?.defers === true && !rendering) return { deferred, ...(await left()) };
+    const logged =
+      log === undefined
+        ? (await ctx.runMutation(component.fields.push, { records: [args] })).records[0]
+        : await log(args);
+    if (logged === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "a field push answered no record");
+    const digests = new Map<string, string>();
+    if (rendering) {
+      const writes = await this.#store(capture, verdicts, logged.rendered, digests, merged);
+      await capture.unseat();
+      if (writes.length > 0) await ctx.runMutation(component.fields.rendered, { writes });
+    }
+    return Mutation.logged({ deferred, ...(await left()) }, logged, digests);
+  }
+
+  /** {@link Runs} */
+  static logged(
+    this: void,
+    { deferred, ...left }: Pending,
+    { rendered: _, tails, born, ...answered }: Logged,
+    digests: ReadonlyMap<string, string> = new Map(),
+  ): Replayed {
+    const births = new Set(born);
+    const viewed = new Map(deferred.fresh.map(({ field, tail }) => [field, new Handed(tail)]));
+    return {
+      ...answered,
+      ...left,
+      tails: Mutation.#fresh(viewed, tails).map(({ field, tail }) => {
+        const digest = digests.get(field);
+        return { field, tail: digest === undefined ? tail : { ...tail, digest } };
+      }),
+      woken: deferred.woken,
+      born: deferred.kinds.flatMap(({ field, kind }) =>
+        births.has(field) ? [{ field, kind }] : [],
+      ),
     };
   }
 

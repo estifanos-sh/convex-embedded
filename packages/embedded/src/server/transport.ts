@@ -10,7 +10,10 @@ import {
 import { WIRE_SURFACE } from "../contract/generated";
 import { EmbeddedDefinitionError } from "../lib/error";
 import type { Transport as TransportLaw } from "../../../../docs/spec/sync/pages.yaml";
-import type { Transport as ReplayTransport } from "../../../../docs/spec/mutations/replay.yaml";
+import type {
+  Transport as ReplayTransport,
+  Runs,
+} from "../../../../docs/spec/mutations/replay.yaml";
 
 /**
  * Where a replicated function's transport lives ({@link TransportLaw}, {@link ReplayTransport}):
@@ -31,6 +34,20 @@ export class Transport {
   static readonly KEY = "__embeddedTransport";
   /** The argument a transport takes beside the function's own; reserved from applications. */
   static readonly FIELD = "embeddedTransport";
+  static readonly REPLAY = "__embeddedReplay";
+  /** {@link Runs} */
+  static readonly RUN = "embeddedRun";
+
+  static why(this: void, ...parts: readonly (string | number)[]): void {
+    if (Transport.flag("EMBEDDED_BENCH_WHY")) console.log("embedded-bench-why", ...parts);
+  }
+
+  static flag(this: void, name: string): boolean {
+    const host: unknown = Reflect.get(globalThis, "process");
+    const env: unknown =
+      typeof host === "object" && host !== null ? Reflect.get(host, "env") : undefined;
+    return typeof env === "object" && env !== null && Reflect.get(env, name) === "1";
+  }
 
   /** The transport of the replicated function `name` (`module:export`, or a bare module's default). */
   static reference<Kind extends "query" | "mutation">(
@@ -40,6 +57,15 @@ export class Transport {
     const at = name.indexOf(":");
     const target = at < 0 ? `${name}:default` : name;
     return makeFunctionReference<Kind>(`${Transport.MODULE}/${target}`);
+  }
+
+  static module(this: void, name: string): string {
+    const at = name.indexOf(":");
+    return at < 0 ? name : name.slice(0, at);
+  }
+
+  static run(this: void, module: string): FunctionReference<"mutation"> {
+    return makeFunctionReference<"mutation">(`${Transport.MODULE}/${module}:${Transport.RUN}`);
   }
 
   /** The replicated function the transport named `name` (its function metadata's) runs. */
@@ -56,11 +82,12 @@ export class Transport {
     this: void,
     ctx: Ctx,
     visibility: FunctionVisibility,
+    name?: string,
   ): Ctx {
     const { meta } = ctx;
     const getFunctionMetadata = async (): Promise<FunctionMetadata> => {
       const transport = await meta.getFunctionMetadata();
-      return { ...transport, name: Transport.target(transport.name), visibility };
+      return { ...transport, name: name ?? Transport.target(transport.name), visibility };
     };
     return { ...ctx, meta: { ...meta, getFunctionMetadata } };
   }

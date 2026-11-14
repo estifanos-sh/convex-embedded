@@ -2,6 +2,7 @@ import { v } from "convex/values";
 
 import { admittedValidator, epochValidator, errorValidator } from "./sequenced/answers";
 import { envelopeValidator } from "./sequenced/claim";
+import { Admissions } from "./sequenced/admissions";
 import { Replicas } from "./sequenced/replicas";
 import { Bytes } from "./sequenced/bytes";
 import { Writer } from "../sequence/id";
@@ -39,10 +40,13 @@ export const refuse = mutation({
   returns: admittedValidator,
   handler: async (ctx, { gone, ...args }) => {
     for (const work of gone) await new Collect(ctx.db).start(new Pass(ctx), work);
-    const replicas = await Replicas.open(ctx, args);
+    const admissions = new Admissions(ctx);
+    const replicas = await admissions.next(args);
     const answered = replicas.answer();
     if (answered !== undefined) return { ...answered, admitted: false };
     const outcome = args.error.code === "EMBEDDED_REJECTED" ? "rejected" : "limitExceeded";
-    return { ...(await replicas.settle(outcome, undefined, args.error)), admitted: true };
+    const settled = await replicas.settle(outcome, undefined, args.error);
+    await admissions.close();
+    return { ...settled, admitted: true };
   },
 });

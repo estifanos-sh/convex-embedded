@@ -78,5 +78,6 @@ export const viewedValidator = v.object({
   cuts: v.array(cutValidator),
   through: v.optional(v.array(cutValidator)),
   below: v.boolean(),
+  chained: v.optional(v.literal(true)),
 });
 export type Viewed = Infer<typeof viewedValidator>;

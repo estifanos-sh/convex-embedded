@@ -124,6 +124,36 @@ Addressed:
     and `delete` refuse it `EMBEDDED_INVALID_ARGUMENT`.
   from: [fields/lineage.Shared, principles.Cost, principles.Convex]
 
+Runs:
+  rule: >-
+    Consecutive records of a call naming replicated functions of one module, carrying no file nor
+    the reserved argument and naming only rows the call has not written and the deployment holds,
+    are a run, which ends before the first record that is not; a record a run ended before runs
+    alone, and the call reads no record twice to find a run (principles.Cost): one `_settle:rows` reads
+    every row the run names on the snapshot, one `fields/walk` answers each record what its own
+    view would with the run's earlier records logged (fields/log.yaml, Walk), and the module's
+    run transport runs every record in one nested mutation, each under its own run, seed, clock,
+    name and argument validation, its plain effects staying in the run's transaction, and logs them
+    in one `fields/push`. A record that renders, or reads a field in the transaction, behind
+    unlogged records logs them first in that push and ends the run after itself. A record that
+    throws before it wrote, scheduled or stored anything ends the run before itself and is refused;
+    one that throws after it
+    wrote fails the run with its index, the records before it run again as a run and it is refused
+    with its first error, so a handler runs at most twice in a call. A run ends where a record
+    would cross the line or the call's answer bytes, the line holding back each field's fold once
+    a run however many of its records log to it. The run's `fields/push` reads its replica's
+    admission once and writes it once, at its end, each record after the first admitted from what
+    the one before it settled when it names the same root, identity and epoch at the next counter.
+    It opens every tail its records are handed before it logs a row (fields/log.yaml, Shown) and
+    shares each field's tail across its records, a tail handed beside another raising it and the
+    one held standing on an equal snapshot, so a record's prior row is the run's row before it
+    on its field, held by binary search and read from nothing once the field's rows of the run's
+    counters are its own, and each record answers only the rows it added. Its records wake as a
+    call's do (fields/log.yaml, Woken): the first to name a field schedules its wake, and every row
+    of the call naming it names that job. A run or its walk whose context passes its second of user
+    time fails the call untyped, and the device halves it (sync/push.yaml, Untyped).
+  from: [Calls, Run, Admitted, fields/log.Tail, fields/log.Snapshot, principles.Cost]
+
 Owned:
   rule: >-
     A run's handler owns what it reads and writes, as Convex's `ctx.db` hands it: its arguments, each

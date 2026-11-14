@@ -7,6 +7,7 @@ import type { Placements } from "./query";
 import { Surface } from "./surface";
 
 export { Settle } from "./settle";
+export { Runs } from "./runs";
 export { Transport } from "./transport";
 
 const PLACED = {

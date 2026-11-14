@@ -12,6 +12,7 @@ import { Bytes } from "./bytes";
 import { Capabilities } from "./capabilities";
 import { Claim, type Envelope } from "./claim";
 import { Secret } from "./secret";
+import type { Admissions } from "./admissions";
 import type { Retired } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Oversized } from "../../../../../docs/spec/mutations/settlement.yaml";
 import type {
@@ -49,7 +50,36 @@ export class Replicas {
     private readonly receipt: Receipt | null,
     private readonly handle: (counter: number) => string,
     readonly secret: Uint8Array,
+    private readonly owner: Admissions,
   ) {}
+
+  #settled: Doc<"admissions"> | undefined;
+
+  next(claimed: Claimed): Replicas | undefined {
+    const settled = this.#settled;
+    const held = this.claimed;
+    if (
+      settled === undefined ||
+      claimed.root !== held.root ||
+      claimed.identity !== held.identity ||
+      claimed.epoch !== held.epoch ||
+      claimed.envelope.replicaId !== held.envelope.replicaId ||
+      Bytes.hex(Bytes.of(claimed.writer)) !== this.writer.hex ||
+      claimed.envelope.mutationId !== settled.readyThrough + 1
+    )
+      return undefined;
+    return new Replicas(
+      this.db,
+      settled,
+      this.writer,
+      claimed,
+      this.bound,
+      null,
+      this.handle,
+      this.secret,
+      this.owner,
+    );
+  }
 
   static async row(this: void, db: QueryCtx["db"], hex: string): Promise<Doc<"admissions"> | null> {
     return await db
@@ -104,7 +134,12 @@ export class Replicas {
   }
 
   /** {@link Admitted} */
-  static async open(this: void, ctx: MutationCtx, claimed: Claimed): Promise<Replicas> {
+  static async open(
+    this: void,
+    ctx: MutationCtx,
+    claimed: Claimed,
+    owner: Admissions,
+  ): Promise<Replicas> {
     const { db } = ctx;
     const { envelope } = claimed;
     const writer = new Writer(Bytes.of(claimed.writer));
@@ -127,6 +162,7 @@ export class Replicas {
       admission.receipt,
       (counter) => capabilities.handle(envelope.replicaId, counter),
       secret,
+      owner,
     );
   }
 
@@ -215,7 +251,7 @@ export class Replicas {
         ...held,
       });
       await Ancestry.file(this.db, root, this.writer);
-    } else await this.db.patch(this.row._id, held);
+    } else this.#settled = this.owner.owe(this.row, held);
     if (retires)
       for (const done of await this.db
         .query("receipts")
