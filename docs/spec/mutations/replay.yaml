@@ -150,8 +150,8 @@ Runs:
     the one before it settled when it names the same root, identity and epoch at the next counter.
     It opens every tail its records are handed before it logs a row (fields/log.yaml, Shown) and
     shares each field's tail across its records, its `fields/push` handed it once however many of
-    them name it, a tail handed beside another raising it and the one held standing on an equal
-    snapshot, so a record's prior row is the run's row before it
+    them name it, the tails its records hand of one field merged into one before the call
+    (fields/log.yaml, Delta), so a record's prior row is the run's row before it
     on its field, held by binary search and read from nothing once the field's rows of the run's
     counters are its own, and each record answers only the rows it added. Its records wake as a
     call's do (fields/log.yaml, Woken): the first to name a field schedules its wake, and every row

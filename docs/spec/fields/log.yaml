@@ -265,10 +265,10 @@ Delta:
     lacked or held flipped, the list slots the tail lacked, and the tail's bounds (what it covers,
     what it holds and what it shows) and digest. The caller merges that into the tail it holds: the
     bounds rise to the higher of the two and never fall, so a record that was handed no tail of a
-    field it wrote leaves what its push held, and the digest is the answer's where it has one. Two tails
-    handed into one push merge the same way, the digest and snapshot of the one opened later
-    standing, and of the one held on an equal snapshot. A
-    record's run answers its push the merge of its calls' answers, so a row crosses down into each
+    field it wrote leaves what its push held, and the digest is the answer's where it has one. The
+    tails a call hands one push for a field merge into one the same way before it is sent: the
+    bounds rise, the snapshot is the later, the digest the last that has one, and a row, list slot,
+    id or absorption the last that names it (mutations/replay.yaml, Runs). A record's run answers its push the merge of its calls' answers, so a row crosses down into each
     call that folds it and up once, from the call that read or logged it, and a push keeps its tail
     decoded and encodes only what a call added. A write that does not compile its field at head reads
     the bounds, the digest and its writer's last row of the tail and is handed those alone.

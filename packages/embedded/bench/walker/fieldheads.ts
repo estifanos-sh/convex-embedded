@@ -122,13 +122,13 @@ export class FieldHeads {
     return { ...held, list: [...(held?.list ?? []), { n, v: n }] };
   }
 
-  /** A write of `written` whose device run wrote another value, so its digest never matches. */
-  static #differing(author: Author, written: Value): Record<string, unknown> {
+  /** A replay writing `replayed` whose device run wrote `authored`, so its digest never matches. */
+  static #differing(author: Author, replayed: Value, authored: Value): Record<string, unknown> {
     return author.record(
       "kinds:put",
-      () => ({ id: author.id, field: author.field, value: written }),
+      () => ({ id: author.id, field: author.field, value: replayed }),
       (frontier, counter, clock) =>
-        author.fold.write(frontier, [author.writer, counter], [author.writer, clock], written),
+        author.fold.write(frontier, [author.writer, counter], [author.writer, clock], authored),
     );
   }
 
@@ -293,7 +293,7 @@ export class FieldHeads {
     await a.catchUp();
     const job: unknown = await gate.hosted.mutation(hold, { field: a.ref });
     const deferred = a.put("hello there");
-    const head = FieldHeads.#differing(a, "hello where");
+    const head = FieldHeads.#differing(a, "hello where", "hello wher");
     const nested = a.record(
       "kinds:nestedAppend",
       () => ({ id, suffix: "!" }),
@@ -359,13 +359,17 @@ export class FieldHeads {
     await a.catchUp();
     let answer: Answered | undefined;
     const spent = await gate.spent(async () => {
-      [answer] = await d.send([FieldHeads.#differing(d, FieldHeads.#grown(d, 1000))]);
+      [answer] = await d.send([
+        FieldHeads.#differing(d, FieldHeads.#grown(d, 1000), FieldHeads.#grown(d, -1000)),
+      ]);
     });
     const [pushed, plain] = [spent.get("embedded:push"), written.get("embedded:push")];
     print(
       `  past ${passed} items: the Head's push read ${pushed?.documents} documents, ${pushed?.bytes} bytes; a's own write ${plain?.documents}, ${plain?.bytes}`,
     );
-    const [next] = await d.send([FieldHeads.#differing(d, FieldHeads.#grown(d, 1001))]);
+    const [next] = await d.send([
+      FieldHeads.#differing(d, FieldHeads.#grown(d, 1001), FieldHeads.#grown(d, -1001)),
+    ]);
     await gate.idle();
     const held = (await gate.hosted.query(kindRow, { id })) as Record<string, Value> | null;
     const shown = items(held?.nested);

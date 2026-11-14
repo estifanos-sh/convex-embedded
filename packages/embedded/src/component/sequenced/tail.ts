@@ -129,39 +129,6 @@ export class Tail {
     }
   }
 
-  /** {@link Delta} */
-  adopt(handed: Tail): void {
-    for (const [mine, theirs] of [
-      [this.#covered, handed.#covered],
-      [this.#fixed, handed.#fixed],
-      [this.#shown, handed.#shown],
-    ] as const)
-      for (const [writer, counter] of theirs.held) mine.raise(writer, counter);
-    if (
-      handed.#opened !== undefined &&
-      (this.#opened === undefined || handed.#opened > this.#opened)
-    ) {
-      this.#opened = handed.#opened;
-      this.#digest = handed.#digest ?? this.#digest;
-    }
-    for (const logged of handed.#all) {
-      this.#given.set(at(logged), logged.refused);
-      this.#hold(logged);
-    }
-    for (const [slot, rows] of handed.lists)
-      if (!this.lists.has(slot)) {
-        this.lists.set(slot, rows);
-        this.#listed.add(slot);
-      }
-    for (const [id, key] of handed.keys)
-      if (!this.keys.has(id)) {
-        this.keys.set(id, key);
-        this.#keyed.add(id);
-      }
-    for (const [slot, absorbed] of handed.absorbed)
-      if (!this.absorbed.has(slot)) this.absorbed.set(slot, absorbed);
-  }
-
   /** {@link Carrying} */
   carried(key: string): readonly Listed[] | undefined {
     const rows: Listed[] = [];
