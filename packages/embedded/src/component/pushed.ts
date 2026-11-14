@@ -41,6 +41,8 @@ const writeValidator = v.object({
   ),
 });
 
+export const tailsValidator = v.array(v.object({ field: v.string(), tail: tailValidator }));
+
 export const pushedValidator = v.object({
   writer: v.bytes(),
   identity: v.optional(v.string()),
@@ -61,7 +63,6 @@ export const pushedValidator = v.object({
   rendering: v.boolean(),
   fence: v.array(rowValidator),
   bump: v.array(rowValidator),
-  tails: v.array(v.object({ field: v.string(), tail: tailValidator })),
   adopted: v.array(
     v.object({ field: v.string(), owner: ownerValidator, kind: v.any(), step: stepValidator }),
   ),

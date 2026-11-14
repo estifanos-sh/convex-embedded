@@ -1,6 +1,7 @@
 import type { Value } from "convex/values";
 
 import { digest, fold, push, walk } from "../../src/component/fields";
+import { Mutation } from "../../src/server/mutation";
 import { type Cut, Cuts } from "../../src/component/sequenced/cut";
 import { Tail, type Tailed } from "../../src/component/sequenced/tail";
 import { View } from "../../src/component/sequenced/view";
@@ -338,66 +339,70 @@ export class Walked {
     let at = 0;
     const out: { records: Pushed["answers"] } = await this.store.run(async (ctx, snapshot) => {
       at = stamp(snapshot);
-      return await handler(push, ctx, {
-        records: records.map((written, at) => {
-          const { counter, clock } = written;
-          const renders = rendering?.at === at;
-          const rendered = renders ? Cuts.apply(this.stored, rendering.cuts) : undefined;
-          return {
-            writer: DEVICE.bytes.slice().buffer,
-            root: REPLICA,
-            envelope: Envelopes.of("walked", REPLICA, CURRENT_WIRE_CONTRACT_ID, {
-              functionName: "notes:edit",
-              args: { id: OWNER.rowId },
-              counter,
+      return await handler(
+        push,
+        ctx,
+        Mutation.pushing(
+          records.map((written, at) => {
+            const { counter, clock } = written;
+            const renders = rendering?.at === at;
+            const rendered = renders ? Cuts.apply(this.stored, rendering.cuts) : undefined;
+            return {
+              writer: DEVICE.bytes.slice().buffer,
+              root: REPLICA,
+              envelope: Envelopes.of("walked", REPLICA, CURRENT_WIRE_CONTRACT_ID, {
+                functionName: "notes:edit",
+                args: { id: OWNER.rowId },
+                counter,
+                clock,
+                minted: 8,
+                fields: [],
+                logicalFingerprint: "walked",
+                mutationTime: 1,
+                randomSeed: "seed",
+                inserts: [],
+                schedules: [],
+                uploads: [],
+                files: [],
+                revisionCheckpoints: [],
+              }),
               clock,
               minted: 8,
-              fields: [],
-              logicalFingerprint: "walked",
-              mutationTime: 1,
-              randomSeed: "seed",
-              inserts: [],
-              schedules: [],
-              uploads: [],
-              files: [],
-              revisionCheckpoints: [],
-            }),
-            clock,
-            minted: 8,
-            rows: [Walked.sent(written).encode().slice().buffer],
-            acked: (records[0]?.counter ?? 0) - 1,
-            epoch: null,
-            outcome: "merge",
-            effects: { inserts: [], schedules: [], uploads: [], revisions: [] },
-            inserted: [],
-            seq: at + 1,
-            fields: [
-              {
-                field: REF,
-                owner: OWNER,
-                kind: this.shape.kind,
-                started: true,
-                at: 0,
-                ...(renders
-                  ? {
-                      rendered: rendering.cuts,
-                      ...(rendering.stated ? { digest: digested(rendered) } : {}),
-                      held: {
-                        digest: digested(rendered),
-                        unmoved: digested(rendered) === digested(this.stored),
-                      },
-                    }
-                  : {}),
-              },
-            ],
-            rendering: renders,
-            fence: [],
-            bump: [],
-            tails: [{ field: REF, tail: tails[at] ?? EMPTY }],
-            adopted: [],
-          };
-        }),
-      });
+              rows: [Walked.sent(written).encode().slice().buffer],
+              acked: (records[0]?.counter ?? 0) - 1,
+              epoch: null,
+              outcome: "merge",
+              effects: { inserts: [], schedules: [], uploads: [], revisions: [] },
+              inserted: [],
+              seq: at + 1,
+              fields: [
+                {
+                  field: REF,
+                  owner: OWNER,
+                  kind: this.shape.kind,
+                  started: true,
+                  at: 0,
+                  ...(renders
+                    ? {
+                        rendered: rendering.cuts,
+                        ...(rendering.stated ? { digest: digested(rendered) } : {}),
+                        held: {
+                          digest: digested(rendered),
+                          unmoved: digested(rendered) === digested(this.stored),
+                        },
+                      }
+                    : {}),
+                },
+              ],
+              rendering: renders,
+              fence: [],
+              bump: [],
+              tails: [{ field: REF, tail: tails[at] ?? EMPTY }],
+              adopted: [],
+            };
+          }),
+        ),
+      );
     });
     if (rendering !== undefined) this.stored = Cuts.apply(this.stored, rendering.cuts);
     for (const { row } of records.filter(({ headed }) => headed === true)) {

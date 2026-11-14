@@ -411,47 +411,47 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             root: string;
             rows: Array<ArrayBuffer>;
             seq: number;
-            tails: Array<{
-              field: string;
-              tail: {
-                absorbed?: Array<{
-                  after: ArrayBuffer;
-                  body: string;
-                  origins: Array<{
-                    first: string;
-                    left?: string;
-                    right?: string;
-                    seq: number;
-                    ts: bigint;
-                  }>;
-                  slot: string;
-                  through: ArrayBuffer;
-                  units: Array<{
-                    index: number;
-                    row: ArrayBuffer;
-                    seq: number;
-                    ts: bigint;
-                  }>;
+            writer: ArrayBuffer;
+          }>;
+          tails: Array<{
+            field: string;
+            tail: {
+              absorbed?: Array<{
+                after: ArrayBuffer;
+                body: string;
+                origins: Array<{
+                  first: string;
+                  left?: string;
+                  right?: string;
+                  seq: number;
+                  ts: bigint;
                 }>;
-                covered: ArrayBuffer;
-                digest?: string;
-                fixed: ArrayBuffer;
-                ids?: Array<{ id: string; key?: string }>;
-                lists?: Array<{
-                  rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
-                  slot: string;
-                }>;
-                opened?: bigint;
-                rows: Array<{
-                  refused?: true;
+                slot: string;
+                through: ArrayBuffer;
+                units: Array<{
+                  index: number;
                   row: ArrayBuffer;
                   seq: number;
                   ts: bigint;
                 }>;
-                shown: ArrayBuffer;
-              };
-            }>;
-            writer: ArrayBuffer;
+              }>;
+              covered: ArrayBuffer;
+              digest?: string;
+              fixed: ArrayBuffer;
+              ids?: Array<{ id: string; key?: string }>;
+              lists?: Array<{
+                rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
+                slot: string;
+              }>;
+              opened?: bigint;
+              rows: Array<{
+                refused?: true;
+                row: ArrayBuffer;
+                seq: number;
+                ts: bigint;
+              }>;
+              shown: ArrayBuffer;
+            };
           }>;
         },
         {

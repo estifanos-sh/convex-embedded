@@ -106,7 +106,7 @@ export class Runs {
       const pushing = marks.now();
       const { records: logged, spent } = await guarded.runMutation(
         first.installation.component.fields.push,
-        { records: pushed, ...(marks.on ? { marked: true } : {}) },
+        { ...Mutation.pushing(pushed), ...(marks.on ? { marked: true } : {}) },
       );
       marks.add("push", pushing);
       marks.merge(spent, "push");

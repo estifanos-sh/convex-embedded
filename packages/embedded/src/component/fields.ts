@@ -46,7 +46,13 @@ import { Replicas } from "./sequenced/replicas";
 import { Secret } from "./sequenced/secret";
 import { Showing } from "./sequenced/showing";
 import { Tail, type Tailed, tailValidator } from "./sequenced/tail";
-import { ownerValidator, pushedValidator, rowValidator, stepValidator } from "./pushed";
+import {
+  ownerValidator,
+  pushedValidator,
+  rowValidator,
+  stepValidator,
+  tailsValidator,
+} from "./pushed";
 import { View } from "./sequenced/view";
 import { type Compiled, stamp, Writing } from "./sequenced/writing";
 import type {
@@ -651,24 +657,20 @@ const logged = async (
 
 /** {@link Admitted}, {@link Fence}, {@link Delta}, {@link Runs} */
 export const push = mutation({
-  args: { records: v.array(pushedValidator), marked: v.optional(v.boolean()) },
+  args: {
+    records: v.array(pushedValidator),
+    tails: tailsValidator,
+    marked: v.optional(v.boolean()),
+  },
   returns: v.object({
     records: v.array(loggedAnswerValidator),
     spent: v.optional(v.record(v.string(), v.number())),
   }),
-  handler: async (ctx, { records, marked }) => {
+  handler: async (ctx, { records, tails: handed, marked }) => {
     const out: Infer<typeof loggedAnswerValidator>[] = [];
-    const tails = new Map<string, Tail>();
     const spent = new Spent(marked === true);
     const snapshot = ctx.meta.getSnapshotTs();
-    const handed = await Promise.all(
-      records.map(async (record) => await Writing.handed(ctx.db, snapshot, record.tails)),
-    );
-    for (const [field, tail] of handed.flatMap((held) => [...held])) {
-      const held = tails.get(field);
-      if (held === undefined) tails.set(field, tail);
-      else held.adopt(tail);
-    }
+    const tails = await Writing.handed(ctx.db, snapshot, handed);
     const admissions = new Admissions(ctx);
     for (const record of records) {
       const admitting = spent.now();

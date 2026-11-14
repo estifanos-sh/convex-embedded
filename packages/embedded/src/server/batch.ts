@@ -7,7 +7,7 @@ import { changeValidator } from "../component/model";
 import { namedValidator } from "../component/sequenced/lineage";
 import { checkpointValidator, frameValidator } from "../component/viewed";
 import { tailValidator } from "../component/sequenced/tail";
-import { pushedValidator as loggingValidator } from "../component/pushed";
+import { pushedValidator as loggingValidator, tailsValidator } from "../component/pushed";
 import { carriedValidator } from "../component/uploads";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
 import type { Claim } from "../../../../docs/spec/mutations/admission.yaml";
@@ -120,7 +120,7 @@ export type Replayed = Infer<typeof replayedValidator>;
 
 export const deferredValidator = v.object({
   deferred: v.object({
-    push: loggingValidator,
+    push: v.object({ ...loggingValidator.fields, tails: tailsValidator }),
     woken: leftValidator.woken,
     kinds: v.array(v.object({ field: v.string(), kind: v.any() })),
     fresh: v.array(v.object({ field: v.string(), tail: tailValidator })),

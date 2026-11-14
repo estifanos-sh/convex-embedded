@@ -97,7 +97,8 @@ type Ctx = GenericMutationCtx<GenericDataModel>;
 export type Logged = FunctionReturnType<
   Installation["component"]["fields"]["push"]
 >["records"][number];
-export type Logging = FunctionArgs<Installation["component"]["fields"]["push"]>["records"][number];
+type Pushing = FunctionArgs<Installation["component"]["fields"]["push"]>;
+export type Logging = Pushing["records"][number] & Pick<Pushing, "tails">;
 /** {@link Snapshot} */
 export interface Logs {
   readonly logged?: Logged;
@@ -436,7 +437,7 @@ export class Mutation {
     if (prepared?.defers === true && !rendering) return { deferred, ...(await left()) };
     const logged =
       log === undefined
-        ? (await ctx.runMutation(component.fields.push, { records: [args] })).records[0]
+        ? (await ctx.runMutation(component.fields.push, Mutation.pushing([args]))).records[0]
         : (await log(args)).logged;
     if (logged === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "a field push answered no record");
@@ -447,6 +448,21 @@ export class Mutation {
       if (writes.length > 0) await ctx.runMutation(component.fields.rendered, { writes });
     }
     return Mutation.logged({ deferred, ...(await left()) }, logged, digests);
+  }
+
+  /** {@link Delta}: one `fields.push` of `records`, handed each field's tail once. */
+  static pushing<Record extends Pick<Pushing, "tails">>(
+    this: void,
+    records: readonly Record[],
+  ): { records: Omit<Record, "tails">[]; tails: Pushing["tails"] } {
+    const tails = new Map<string, Handed>();
+    for (const { tails: held } of records)
+      for (const { field, tail } of held)
+        tails.set(field, (tails.get(field) ?? new Handed()).merge(tail));
+    return {
+      records: records.map(({ tails: _tails, ...record }) => record),
+      tails: [...tails].map(([field, tail]) => ({ field, tail: tail.wire })),
+    };
   }
 
   /** {@link Runs} */
