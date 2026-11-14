@@ -142,20 +142,29 @@ function documentFields(
   throw new EmbeddedDefinitionError(`${helper} must declare an object or a union of objects`);
 }
 
-// A collaborative field declares its nested kinds with the same helpers, so an `e.*` inside one is
-// a nested kind rather than a misplaced field annotation.
+// An `e.object` key, a list item key and a tree node key declare their own kinds, so an `e.*`
+// there is a nested kind; anywhere else (a plain object's key, an array element, a union member)
+// the schema reads no kind, so an `e.*` there would be silently a plain value.
 function hasNestedEmbeddedAnnotation(validator: GenericValidator): boolean {
-  if (fieldMeta.decode(validator) !== undefined) return false;
-  const seen = new WeakSet<object>();
-  const visit = (value: unknown, root: boolean): boolean => {
-    if (typeof value !== "object" || value === null || seen.has(value)) return false;
-    seen.add(value);
-    if (!root && fieldMeta.decode(value) !== undefined) return true;
-    for (const child of Object.values(value)) {
-      if (typeof child === "function") continue;
-      if (visit(child, false)) return true;
+  const misplaced = (value: GenericValidator, key: boolean, within: boolean): boolean => {
+    const merge = fieldMeta.decode(value)?.merge;
+    if (merge !== undefined && !key) return true;
+    switch (value.kind) {
+      case "object": {
+        const inside = within || merge?.kind === "object";
+        return Object.values(value.fields).some((field) => misplaced(field, inside, inside));
+      }
+      case "array":
+        return merge?.kind === "list" || merge?.kind === "tree"
+          ? misplaced(value.element, false, true)
+          : misplaced(value.element, false, false);
+      case "union":
+        return value.members.some((member) => misplaced(member, false, false));
+      case "record":
+        return misplaced(value.value, false, false);
+      default:
+        return false;
     }
-    return false;
   };
-  return visit(validator, true);
+  return misplaced(validator, true, false);
 }
