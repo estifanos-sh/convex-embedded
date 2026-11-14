@@ -68,7 +68,7 @@ export class Log {
     documents: LIMITS.pageDocumentsRead,
     ranges: LIMITS.pageIndexRanges,
   };
-  /** {@link Tail}: a field's reads past its rows: `#moved`, `fieldLive`, two log ranges, `Showing.get`. */
+  /** {@link Tail}: a field's reads past its rows: `moved`, `fieldLive`, two log ranges, `Showing.get`. */
   static readonly FIELD = { documents: 5, ranges: 7 } as const;
 
   static decode(this: void, doc: Doc<"fieldLog">): Logged {
@@ -336,7 +336,7 @@ export class Log {
         ...(room.taken === true || rows.length > 0 ? { taken: true as const } : {}),
       },
     });
-    if (cursor !== null && (await Log.#moved(db, field, cursor))) return fed(false, true);
+    if (cursor !== null && (await Log.moved(db, field, cursor))) return fed(false, true);
     const after = cursor ?? { ts: 0n, seq: 0 };
     if (after.ts <= upTo)
       for await (const doc of db
@@ -379,7 +379,7 @@ export class Log {
   }
 
   /** {@link Diverged} */
-  static async #moved(this: void, db: QueryCtx["db"], field: string, at: Past): Promise<boolean> {
+  static async moved(this: void, db: QueryCtx["db"], field: string, at: Past): Promise<boolean> {
     const row = await db
       .query("fieldLog")
       .withIndex("by_cursor", (q) => q.eq("field", field).eq("ts", at.ts).eq("seq", at.seq))

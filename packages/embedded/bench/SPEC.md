@@ -262,7 +262,15 @@ text-bearing `text` and `rich` (which the component's text-free path refuses) th
 component's path, 14 histories each, and replay the histories that once parted a device from the
 head; a device that parts fails the bench. Beside them `v2 handed` cuts a call after a text's
 record and a later record of another field, whose `since` is past a record the text's base lacks:
-the fold cursor the cut writes must hold that record and the head converge. The engines it races are its dependencies alone: npm devDependencies of the bench and the `rivals` feature
+the fold cursor the cut writes must hold that record and the head converge. `walker parts` types a
+text and a rich text by one and three writers, and a text one writer types backward and deletes,
+2,000 rows each with some refused, folds every four, and at each cut reads the text's seed in parts of
+one page from the component's pages at the root's state, writing and folding rows between parts,
+some pasting 40,000 glyphs so pages split mid-seed: the joined parts must equal the engine's encode
+of the log folded to the root's cursor byte for byte, every bury between parts must answer `again`
+and no other part may, no part may read more than its allowance's pages and its three checks, no
+seed may take more parts than one past the page keys it meets, and pages must split between parts in every scene
+(docs/spec/fields/log.yaml, Sown, Paged and Root, `bench/walker/parts.ts`). The engines it races are its dependencies alone: npm devDependencies of the bench and the `rivals` feature
 of `crates/bench`, which oxlint `no-restricted-imports` and the `engines` task refuse anywhere else.
 `--host node --venue backend` (or `--host bun`) races the replication workloads (`remote-edits`, `catch-up`, `push`)
 against a private local backend, and writes beside its report what the backend ran over each timed

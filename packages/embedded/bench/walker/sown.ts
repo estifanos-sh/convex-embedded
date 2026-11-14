@@ -51,7 +51,6 @@ class Draw {
   }
 }
 
-/** A text and, when rich, each scalar's marks by key. */
 class Edited {
   constructor(
     readonly text: string[],
@@ -127,7 +126,6 @@ interface Device {
   back: boolean;
 }
 
-/** One fold call's writes. */
 export class Written {
   documents = 0;
   entries = 0;
@@ -150,6 +148,10 @@ export interface Scene {
   readonly paste: number;
   /** The share of the text, in percent, one row deletes at the middle of the run, or none. */
   readonly cut?: number;
+  /** The share of rows, in percent, the deployment refuses. */
+  readonly refuse?: number;
+  /** One writer typing backward at its cursor and deleting there, a row a glyph. */
+  readonly backspace?: true;
 }
 
 /** A field typed through the component, folded every few rows, its folds' writes counted. */
@@ -158,12 +160,12 @@ export class Typing {
   readonly kind: Kind;
   readonly devices: Device[];
   readonly draw: Draw;
-  /** Every logged row, in log order, with whether it was refused. */
   readonly log: { row: Row; refused: boolean }[] = [];
   folded = 0;
   next = 0;
   readonly folds: Written[] = [];
   readonly roots: number[] = [];
+  readonly excepted: number[] = [];
   #counting: Written | undefined;
 
   constructor(readonly scene: Scene) {
@@ -241,19 +243,25 @@ export class Typing {
   }
 
   /** {@link Root}: one row written by a drawn device, logged as a rendering push logs it. */
-  async write(at: number, rows: number): Promise<void> {
+  async write(at: number, rows: number, burst = 0): Promise<void> {
     const { draw, scene } = this;
     const device = this.devices[draw.below(this.devices.length)] ?? broken("no device");
     this.#deliver(device);
     const doc = Edited.read(device.fold.value(undefined), scene.rich);
     const len = doc.text.length;
-    if (device.cursor > len || draw.chance(15)) {
+    if (device.cursor > len || (scene.backspace !== true && draw.chance(15))) {
       device.cursor = draw.below(len + 1);
       device.back = draw.chance(30);
     }
     if (at === 0 && scene.paste > 0) {
       for (let glyph = 0; glyph < scene.paste; glyph++) doc.insert(glyph, this.#glyph(), false);
       device.cursor = scene.paste;
+    } else if (burst > 0) {
+      const from = draw.below(len + 1);
+      for (let glyph = 0; glyph < burst; glyph++) doc.insert(from + glyph, this.#glyph(), false);
+    } else if (scene.backspace === true) {
+      if (device.cursor < len && draw.chance(45)) doc.delete(device.cursor, 1);
+      else doc.insert(device.cursor, this.#glyph(), false);
     } else if (scene.cut !== undefined && at === Math.floor(rows / 2) && len > 4) {
       const gone = Math.floor((len * scene.cut) / 100);
       doc.delete(Math.floor((len - gone) / 2), gone);
@@ -304,19 +312,19 @@ export class Typing {
           },
         ]),
     );
+    const refused = at > 0 && scene.refuse !== undefined && draw.chance(scene.refuse);
     const row = await this.store.run(async ({ db }, snapshot) => {
       const logged = new Row(device.writer, device.counter, stamp(snapshot), frontier, ops);
       const writing: Writing = Reflect.construct(Writing, [db, snapshot]);
-      await writing.render(
-        { field: FIELD, kind: this.kind, started: false, owner: OWNER },
-        logged,
-        this.log.length + 1,
-        Tail.decode(viewed.fields[0]?.tail),
-      );
+      const named = { field: FIELD, kind: this.kind, started: false, owner: OWNER };
+      const tail = Tail.decode(viewed.fields[0]?.tail);
+      if (refused) await writing.refuse(named, logged, this.log.length + 1, true, tail);
+      else await writing.render(named, logged, this.log.length + 1, tail);
       return logged;
     });
-    device.fold.settle(device.writer, device.counter, row.stamp);
-    this.log.push({ row, refused: false });
+    if (refused) device.fold.refuse(device.writer, device.counter);
+    else device.fold.settle(device.writer, device.counter, row.stamp);
+    this.log.push({ row, refused });
   }
 
   #glyph(): string {
@@ -339,7 +347,10 @@ export class Typing {
       more = folded.more;
       if (written.documents === 0) continue;
       this.folds.push(written);
-      this.roots.push(DocumentSize.value(this.root ?? broken("no root")));
+      const root = this.root ?? broken("no root");
+      const { folded: _folded, ...rest } = root;
+      this.roots.push(DocumentSize.value(root));
+      this.excepted.push(DocumentSize.value(root) - DocumentSize.value(rest));
     }
     this.folded = this.log.length;
   }
@@ -365,6 +376,7 @@ export class SownCost {
     { name: "text 3", writers: 3, rich: false, paste: 40_000, cut: 60 },
     { name: "rich 1", writers: 1, rich: true, paste: 2_000 },
     { name: "rich 3", writers: 3, rich: true, paste: 40_000, cut: 60 },
+    { name: "text 3 refused", writers: 3, rich: false, paste: 40_000, cut: 60, refuse: 5 },
   ];
 
   static async run(n: number): Promise<{ lines: string[]; flat: boolean }> {
@@ -383,6 +395,7 @@ export class SownCost {
             entries: typing.folds.reduce((sum, { entries }) => sum + entries, 0),
             bytes: typing.folds.reduce((sum, { bytes }) => sum + bytes, 0),
             root: { last: typing.roots.at(-1) ?? 0, most: Math.max(0, ...typing.roots) },
+            folded: { last: typing.excepted.at(-1) ?? 0, most: Math.max(0, ...typing.excepted) },
             tables: Object.fromEntries(
               [
                 ...typing.folds.reduce((all, { tables }) => {

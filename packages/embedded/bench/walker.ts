@@ -82,6 +82,7 @@ import { FailoverCost } from "./walker/failover";
 import { IngressCost } from "./walker/ingress";
 import { BlockCases } from "./walker/block";
 import { CutCost } from "./walker/cuts";
+import { SownParts } from "./walker/parts";
 import { SownCost } from "./walker/sown";
 import { KnownCost } from "./walker/known";
 import { SplitCost } from "./walker/split";
@@ -208,6 +209,10 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
   const { lines, flat } = await SownCost.run(Number(rest[0] ?? 200));
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
+} else if (command === "parts") {
+  const { lines, held } = await SownParts.run(Number(rest[0] ?? 200));
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!held) process.exitCode = 1;
 } else if (command === "cuts") {
   const { lines, flat } = CutCost.lines(Number(rest[0] ?? 800));
   for (const line of lines) process.stdout.write(`${line}\n`);
