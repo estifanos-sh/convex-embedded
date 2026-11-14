@@ -249,22 +249,7 @@ export class Walked {
     first?: Cut[] | undefined;
     tail?: Tailed | undefined;
   }> {
-    const out: {
-      records: { step: Cut[]; own: Cut[]; chained: boolean; rendered?: Cut[]; tail?: Tailed }[][];
-      ended?: string;
-    } = await handler(walk, ctx, {
-      writer: DEVICE.bytes.slice().buffer,
-      at: snapshot,
-      inserting: [],
-      fields: [{ field: REF, kind: this.shape.kind, digest: held }],
-      records: records.map((written, at) => ({
-        counter: written.counter,
-        clock: written.clock,
-        minted: 8,
-        seq: at + 1,
-        rows: [{ field: 0, row: Walked.sent(written).encode().slice().buffer }],
-      })),
-    });
+    const out = await this.#walked(ctx, snapshot, held, records);
     const answers: Answered[] = [];
     let value = this.stored;
     for (const [at, record] of out.records.entries()) {
@@ -285,6 +270,39 @@ export class Walked {
         typeof held === "bigint" ? held.toString() : held,
       ).length,
     };
+  }
+
+  async #walked(
+    ctx: unknown,
+    snapshot: bigint,
+    held: string,
+    records: readonly Written[],
+  ): Promise<{
+    records: { step: Cut[]; own: Cut[]; chained: boolean; rendered?: Cut[]; tail?: Tailed }[][];
+    ended?: string;
+  }> {
+    return await handler(walk, ctx, {
+      writer: DEVICE.bytes.slice().buffer,
+      at: snapshot,
+      inserting: [],
+      fields: [{ field: REF, kind: this.shape.kind, digest: held }],
+      records: records.map((written, at) => ({
+        counter: written.counter,
+        clock: written.clock,
+        minted: 8,
+        seq: at + 1,
+        rows: [{ field: 0, row: Walked.sent(written).encode().slice().buffer }],
+      })),
+    });
+  }
+
+  /** The records a walk of `records` answers, and why it ended, its cuts unapplied. */
+  async walk(records: readonly Written[]): Promise<{ answered: number; ended?: string }> {
+    return await this.store.run(async (ctx, snapshot) => {
+      const held = (await handler<string | null>(digest, ctx, { field: REF })) ?? NOTHING;
+      const { records: answered, ended } = await this.#walked(ctx, snapshot, held, records);
+      return { answered: answered.length, ...(ended === undefined ? {} : { ended }) };
+    });
   }
 
   async #view(

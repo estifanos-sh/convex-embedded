@@ -84,7 +84,8 @@ const minting = (item: Item): readonly [Id, number] | undefined => {
 
 /** {@link Intervals} */
 export class Placing {
-  skipped = 0;
+  /** {@link Unplaced}: each writer's least counter whose row this placing could not place. */
+  readonly skipped = new Map<string, number>();
   #ids: Ids | undefined;
   readonly #stepping: (Stepping | undefined)[] = [];
 
@@ -405,20 +406,29 @@ export class Placing {
     );
   }
 
+  #skip({ unit, seated }: Item): void {
+    const [writer, counter] =
+      seated === undefined
+        ? [unit.row.writer.hex, unit.row.counter]
+        : [
+            seated.run.writer,
+            seated.run.counter + Math.min(0, seated.run.rise * (seated.run.len - 1)),
+          ];
+    this.skipped.set(writer, Math.min(this.skipped.get(writer) ?? counter, counter));
+  }
+
   #place(): void {
     for (const [at, item] of this.items.entries()) {
       const held = this.intervals[at];
       const kind = item.unit?.op.form.kind;
       if (held === undefined) {
-        if (item.seated !== undefined || kind === "insert" || kind === "delete") {
-          this.skipped++;
-        }
+        if (item.seated !== undefined || kind === "insert" || kind === "delete") this.#skip(item);
         continue;
       }
       const group = this.groups.find((candidate) => within(held, candidate));
       if (group === undefined) continue;
       if (!Placing.#anchored(group.fragment, item)) {
-        this.skipped++;
+        this.#skip(item);
         continue;
       }
       if (item.seated === undefined) Placing.put(group.fragment, item.unit, item.mask);

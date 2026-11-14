@@ -26,6 +26,7 @@
  * - `runs` counts the runs one push's placing holds and its pages store at `n` and `10n` typed or
  *   wholly replaced records, as `walker/runs.ts` does;
  * - `walk` and `walkparity`: a run's cost a record at `n` and `10n`, and its two paths' parity;
+ * - `unplaced`: the records a push runs alone when its run holds one unplaced record;
  * - `hosted` counts the runs, writers and bytes a text's pages hold after `n` and `10n` hosted
  *   single-character writes, as `walker/hosted.ts` does;
  * - `dots` counts the deployment dots and ids minted twice over a stale tail and a field written
@@ -88,6 +89,7 @@ import { KnownCost } from "./walker/known";
 import { SplitCost } from "./walker/split";
 import { AddressCost } from "./walker/addressed";
 import { Scale } from "./walker/scale";
+import { UnplacedRun } from "./walker/unplaced";
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
@@ -151,6 +153,10 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
   if (!flat) process.exitCode = 1;
 } else if (command === "walk") {
   const { lines, flat } = await WalkCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "unplaced") {
+  const { lines, flat } = await UnplacedRun.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "walkparity") {

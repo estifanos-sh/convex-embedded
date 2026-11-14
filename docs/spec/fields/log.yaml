@@ -1385,7 +1385,9 @@ Walk:
     prior is the run's row before it on its field, which holds only while the log has no row of
     the writer at the run's counters, read in one range a field beside the first prior; such a
     row, a field whose stored value is not the one shown (Adopted), a lagged, unstated, behind or
-    full row and a field never started end the run before their record. So what a run's view
+    full row, a field never started, and a row the run's placing cannot place (Unplaced) end the
+    run before their record, the records before it answered as placed, for a row places only what
+    its frontier names and no earlier record's frontier names a later record's row. So what a run's view
     reads, places and answers grows with the fields and the rows of the run, never with a record's
     place in it: a step visits only the runs whose dots it adds or drops (Edges), found by binary
     search among each writer's dots, ranked by sums of what each run shows that the step updates;
@@ -1405,4 +1407,4 @@ Walk:
     view opened; a later record renders once the rows before it are logged. The record takes that
     render and tail only when it renders: the tail was read off the transaction, and a record that
     does not render hands its push no bound its call's other tails were not read to.
-  from: [Tail, Delta, Faithful, mutations/replay.Runs, principles.Cost]
+  from: [Tail, Delta, Faithful, Unplaced, mutations/replay.Runs, principles.Cost]

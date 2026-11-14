@@ -71,7 +71,7 @@ interface Routed {
 }
 
 /** {@link RootLaw}, {@link Containers} */
-export class UnplacedRow extends ConvexError<{ code: string; message: string }> {
+class UnplacedRow extends ConvexError<{ code: string; message: string }> {
   constructor() {
     super({
       code: "EMBEDDED_INVALID_ARGUMENT",
@@ -413,6 +413,7 @@ export class Field {
     stood?: View,
     since?: bigint,
     own?: string,
+    placed: (placing: Placing) => void = Field.#placed,
   ): Promise<Cut[][]> {
     const out = steps.map((): Cut[] => []);
     const ids = (this.#viewing ??= this.#ids(this.tail.keys));
@@ -435,7 +436,7 @@ export class Field {
             since,
             this.#absorbed(slot, ...steps.flat()),
           );
-          Field.#placed(placing);
+          placed(placing);
           for (const [at, [before, after]] of steps.entries())
             if (!before.same(after))
               out[at]?.push(...placing.cuts(path, route.rich, before, after));
@@ -728,7 +729,7 @@ export class Field {
 
   /** {@link Unplaced} */
   static #placed(this: void, { skipped }: Placing): void {
-    if (skipped > 0) throw new UnplacedRow();
+    if (skipped.size > 0) throw new UnplacedRow();
   }
 
   /** {@link Unplaced}: a list op naming an item the rows before it do not hold. */
@@ -748,11 +749,11 @@ export class Field {
     }
   }
 
-  /** {@link Walk} */
+  /** {@link Walk}, {@link Unplaced}: `unplaced`, the first step that names a row it cannot place. */
   async walk(
     steps: readonly (readonly [View, View])[],
     own?: string,
-  ): Promise<{ cuts: Cut[][]; chained: boolean }> {
+  ): Promise<{ cuts: Cut[][]; chained: boolean; unplaced?: number }> {
     const named = steps.reduce(
       (held, [before, after]) => held.union(before).union(after),
       new View(),
@@ -781,10 +782,26 @@ export class Field {
       )
     ) {
       const cuts: Cut[][] = [];
-      for (const [, after] of steps) cuts.push(await this.view(after, undefined, this.shown, own));
+      for (const [at, [, after]] of steps.entries()) {
+        const cut = await this.through(after, undefined, own);
+        if (cut === undefined) return { cuts, chained: false, unplaced: at };
+        cuts.push(cut);
+      }
       return { cuts, chained: false };
     }
-    return { cuts: await this.cuts(taken, regions, steps, undefined, since, own), chained: true };
+    const skipped = new Map<string, number>();
+    const cuts = await this.cuts(taken, regions, steps, undefined, since, own, (placing) => {
+      for (const [writer, counter] of placing.skipped)
+        skipped.set(writer, Math.min(skipped.get(writer) ?? counter, counter));
+    });
+    if (skipped.size === 0) return { cuts, chained: true };
+    const unplaced = Math.max(
+      0,
+      steps.findIndex(([, after]) =>
+        [...skipped].some(([writer, counter]) => after.knows(writer, counter)),
+      ),
+    );
+    return { cuts: cuts.slice(0, unplaced), chained: true, unplaced };
   }
 
   /** {@link Stated} */

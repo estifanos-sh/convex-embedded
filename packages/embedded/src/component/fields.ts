@@ -27,7 +27,7 @@ import { Bytes } from "./sequenced/bytes";
 import { Capabilities } from "./sequenced/capabilities";
 import { Collect, droppedValidator } from "./sequenced/collect";
 import { type Cut, Cuts, cutValidator } from "./sequenced/cut";
-import { Field, STATE_SCALARS, UnplacedRow } from "./sequenced/field";
+import { Field, STATE_SCALARS } from "./sequenced/field";
 import { Insertions } from "./sequenced/insertions";
 import {
   Lineage,
@@ -292,9 +292,15 @@ export const walk = query({
           field,
           kind,
           tail,
-        }): Promise<{ held: Field; steps: (readonly [View, View])[]; left: View | undefined }> => ({
+        }): Promise<{
+          held: Field;
+          steps: (readonly [View, View])[];
+          records: number[];
+          left: View | undefined;
+        }> => ({
           held: await Field.open(ctx.db, field, kind, snapshot, Tail.decode(tail), false),
           steps: [],
+          records: [],
           left: undefined,
         }),
       ),
@@ -390,22 +396,22 @@ export const walk = query({
         walked.held.tail.logged(closed, record.seq);
         prior.set(field, closed);
         walked.steps.push([walked.left ?? walked.held.shown, stated], [stated, past]);
+        walked.records.push(index);
         walked.left = past;
       }
       ran += 1;
     }
-    let cuts: { cuts: Cut[][]; chained: boolean }[];
-    try {
-      cuts = await Promise.all(
-        opened.map(async ({ held, steps }) => await held.walk(steps, author.hex)),
-      );
-    } catch (error) {
-      if (!(error instanceof UnplacedRow)) throw error;
-      return {
-        records: [],
-        read: Meter.UNREAD,
-        ended: "0:unplaced",
-      };
+    const cuts = await Promise.all(
+      opened.map(async ({ held, steps }) => await held.walk(steps, author.hex)),
+    );
+    const unplaced = Math.min(
+      ...cuts.flatMap(({ unplaced: step }, field) =>
+        step === undefined ? [] : [opened[field]?.records[Math.floor(step / 2)] ?? 0],
+      ),
+    );
+    if (unplaced < ran) {
+      ran = unplaced;
+      ended = `${unplaced}:unplaced`;
     }
     const next = opened.map(() => 0);
     const answered = [];
