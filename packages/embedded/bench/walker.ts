@@ -68,6 +68,7 @@ import { Race } from "./walker/v2";
 import { PublishCost } from "./walker/publish";
 import { ShellCost } from "./walker/shells";
 import { RunsCost } from "./walker/runs";
+import { CaughtCost } from "./walker/caught";
 import { WalkCost } from "./walker/walkcost";
 import { WalkParity } from "./walker/walkparity";
 import { HostedCost } from "./walker/hosted";
@@ -135,6 +136,10 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
   if (!flat) process.exitCode = 1;
 } else if (command === "runs") {
   const { lines, flat } = RunsCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "caught") {
+  const { lines, flat } = await CaughtCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "walk") {

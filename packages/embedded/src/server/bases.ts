@@ -369,9 +369,12 @@ export class Bases {
     if (this.log === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "a run's record read behind records no push logs");
     Transport.why("logged");
-    for (const [field, held] of await this.log())
-      if (this.fields.some(({ ref }) => ref === field))
-        this.#tails.set(field, (this.#tails.get(field) ?? new Handed()).merge(held.wire));
+    const handed = await this.log();
+    for (const { ref } of this.fields) {
+      const held = handed.get(ref);
+      if (held !== undefined)
+        this.#tails.set(ref, (this.#tails.get(ref) ?? new Handed()).merge(held.wire));
+    }
     this.#behind = false;
   }
 
