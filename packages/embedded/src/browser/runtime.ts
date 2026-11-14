@@ -218,7 +218,10 @@ export class BrowserWorker {
           ? thrown
           : new EmbeddedError("EMBEDDED_RUNTIME", errorMessage(thrown), { cause: thrown });
       opening.event("degraded", {
-        kind: error.code === "EMBEDDED_STORE_INCOMPATIBLE" ? "corrupt" : "failed",
+        kind:
+          error.code === "EMBEDDED_STORE_INCOMPATIBLE" || error.code === "EMBEDDED_STORE_ENDED"
+            ? "corrupt"
+            : "failed",
         error: errorMessage(error),
       });
       trace.close(opening, error);
