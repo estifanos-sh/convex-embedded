@@ -410,11 +410,12 @@ export class Push {
             return {
               field: ref,
               view: {
-                tail: new Handed().wire,
+                tail: cut?.tail ?? new Handed().wire,
                 started: true,
                 cuts: cut?.step ?? [],
                 through: cut?.own ?? [],
                 ...(cut?.chained === true ? { chained: true } : {}),
+                ...(cut?.rendered === undefined ? {} : { rendered: cut.rendered }),
                 full: false,
                 unstated: false,
                 lagged: false,

@@ -1366,9 +1366,13 @@ Walk:
     most the runs they visit times the keys and writers of a run's marks, never the marks a run
     gathered; a run moves on a mark only when the step adds or drops that mark's dot.
     The run's own rows reach its push only as rows it logs, and the walk answers nothing else it
-    read, for its tail holds the run's rows before they are logged: the run's push reads in its
+    read past its first record's view, for its tail holds the run's rows before they are logged: the run's push reads in its
     transaction what its records' writes need (Tail), and a view later in the call reads again,
-    off the transaction, what the walk read, once a run, over the tails the walk was asked with:
-    the run is handed them once, and each record those of the fields it names, raised by the rows
-    the run logged before it (mutations/replay.yaml, Runs).
+    off the transaction, what the walk read, once a run, over the tails the walk was asked with.
+    The run is handed those tails once, and each record those of the fields it names, raised by the
+    rows the run logged before it (mutations/replay.yaml, Runs). The first record, behind none of
+    the run's rows, is answered too the render and the tail its own view would answer it (Rendered,
+    Shown), from what is shown raised by its row, before its row is admitted, so a run whose first
+    record renders views that record no more than a record alone, and its push opens no field its
+    view opened; a later record renders once the rows before it are logged.
   from: [Tail, Delta, Faithful, mutations/replay.Runs, principles.Cost]

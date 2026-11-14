@@ -93,6 +93,10 @@ export class WalkParity {
       tally.problems.push(
         `${call}: walk answered ${paths.walk.length}, view ${paths.view.length} of ${records}`,
       );
+    if (paths.view.length > 0 && paths.first.walk !== paths.first.view) {
+      tally.unequal += 1;
+      tally.first ??= `${call} record 0: the walk renders the row ${paths.first.walk.slice(0, 80)}, its view ${paths.first.view.slice(0, 80)}`;
+    }
     for (const [at, walkedAt] of paths.walk.entries()) {
       const viewedAt = paths.view[at];
       if (viewedAt === undefined) break;

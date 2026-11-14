@@ -61,6 +61,8 @@ export interface Paths {
   readonly ended: { walk?: string; view?: string };
   readonly handed: (Tailed | undefined)[];
   readonly rendered: (Cut[] | undefined)[];
+  /** The value the walk's render of its first record leaves the row, and its view's. */
+  readonly first: { readonly walk: string; readonly view: string };
   readonly bytes: number;
 }
 
@@ -203,6 +205,14 @@ export class Walked {
         },
         handed: viewed.handed,
         rendered: viewed.rendered,
+        first: {
+          walk: JSON.stringify(
+            walked.first === undefined ? null : Cuts.apply(this.stored, walked.first),
+          ),
+          view: JSON.stringify(
+            viewed.rendered[0] === undefined ? null : Cuts.apply(this.stored, viewed.rendered[0]),
+          ),
+        },
         bytes: walked.bytes,
       };
     });
@@ -213,9 +223,9 @@ export class Walked {
     snapshot: bigint,
     held: string,
     records: readonly Written[],
-  ): Promise<{ answers: Answered[]; ended?: string; bytes: number }> {
+  ): Promise<{ answers: Answered[]; ended?: string; bytes: number; first?: Cut[] | undefined }> {
     const out: {
-      records: { step: Cut[]; own: Cut[]; chained: boolean }[][];
+      records: { step: Cut[]; own: Cut[]; chained: boolean; rendered?: Cut[] }[][];
       ended?: string;
     } = await handler(walk, ctx, {
       writer: DEVICE.bytes.slice().buffer,
@@ -244,7 +254,10 @@ export class Walked {
     return {
       answers,
       ...(out.ended === undefined ? {} : { ended: out.ended }),
-      bytes: JSON.stringify(out.records).length,
+      first: out.records[0]?.[0]?.rendered,
+      bytes: JSON.stringify(out.records, (_, held: unknown) =>
+        typeof held === "bigint" ? held.toString() : held,
+      ).length,
     };
   }
 

@@ -1041,6 +1041,49 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     present: boolean;
                   }
               >;
+              rendered?: Array<
+                | {
+                    after: string;
+                    before: string;
+                    kind: "text";
+                    marks?: Array<{
+                      from: number;
+                      key: string;
+                      to: number;
+                      value: any;
+                    }>;
+                    offset: number;
+                    path: Array<string | number>;
+                    removed: number;
+                    rich: boolean;
+                  }
+                | {
+                    key: string;
+                    kind: "key";
+                    path: Array<string | number>;
+                    value?: any;
+                  }
+                | {
+                    kind: "member";
+                    member: any;
+                    path: Array<string | number>;
+                    present: boolean;
+                  }
+                | { kind: "value"; path: Array<string | number>; value?: any }
+                | {
+                    at: number;
+                    kind: "splice";
+                    path: Array<string | number>;
+                    placed: Array<any>;
+                    removed: number;
+                  }
+                | {
+                    field: any;
+                    kind: "presence";
+                    path: Array<string | number>;
+                    present: boolean;
+                  }
+              >;
               step: Array<
                 | {
                     after: string;
@@ -1084,6 +1127,43 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     present: boolean;
                   }
               >;
+              tail?: {
+                absorbed?: Array<{
+                  after: ArrayBuffer;
+                  body: string;
+                  origins: Array<{
+                    first: string;
+                    left?: string;
+                    right?: string;
+                    seq: number;
+                    ts: bigint;
+                  }>;
+                  slot: string;
+                  through: ArrayBuffer;
+                  units: Array<{
+                    index: number;
+                    row: ArrayBuffer;
+                    seq: number;
+                    ts: bigint;
+                  }>;
+                }>;
+                covered: ArrayBuffer;
+                digest?: string;
+                fixed: ArrayBuffer;
+                ids?: Array<{ id: string; key?: string }>;
+                lists?: Array<{
+                  rows: Array<{ row: ArrayBuffer; seq: number; ts: bigint }>;
+                  slot: string;
+                }>;
+                opened?: bigint;
+                rows: Array<{
+                  refused?: true;
+                  row: ArrayBuffer;
+                  seq: number;
+                  ts: bigint;
+                }>;
+                shown: ArrayBuffer;
+              };
             }>
           >;
         },

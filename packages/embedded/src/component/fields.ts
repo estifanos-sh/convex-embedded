@@ -45,7 +45,7 @@ import { Admissions } from "./sequenced/admissions";
 import { Replicas } from "./sequenced/replicas";
 import { Secret } from "./sequenced/secret";
 import { Showing } from "./sequenced/showing";
-import { Tail, tailValidator } from "./sequenced/tail";
+import { Tail, type Tailed, tailValidator } from "./sequenced/tail";
 import { ownerValidator, pushedValidator, rowValidator, stepValidator } from "./pushed";
 import { View } from "./sequenced/view";
 import { type Compiled, stamp, Writing } from "./sequenced/writing";
@@ -252,6 +252,8 @@ export const walk = query({
           step: v.array(cutValidator),
           own: v.array(cutValidator),
           chained: v.boolean(),
+          rendered: v.optional(v.array(cutValidator)),
+          tail: v.optional(tailValidator),
           named: v.optional(v.array(namedValidator)),
         }),
       ),
@@ -323,6 +325,7 @@ export const walk = query({
     const heldAt = Math.min(...logged.map((counter) => counter ?? Number.POSITIVE_INFINITY));
     let ended: string | undefined;
     let ran = 0;
+    const renders = new Map<number, { rendered: Cut[]; tail: Tailed }>();
     for (const [index, record] of records.entries()) {
       const admitted: {
         walked: (typeof opened)[number];
@@ -371,6 +374,13 @@ export const walk = query({
         break;
       }
       for (const { walked, field, closed, stated, past } of admitted) {
+        if (index === 0) {
+          const shown = walked.held.shown;
+          shown.raise(author.hex, closed.counter);
+          const rendered = await walked.held.through(shown, closed);
+          if (rendered !== undefined)
+            renders.set(field, { rendered, tail: walked.held.tail.delta });
+        }
         walked.held.tail.logged(closed, record.seq);
         prior.set(field, closed);
         walked.steps.push([walked.left ?? walked.held.shown, stated], [stated, past]);
@@ -393,7 +403,7 @@ export const walk = query({
     }
     const next = opened.map(() => 0);
     const answered = [];
-    for (const { rows: named } of records.slice(0, ran)) {
+    for (const [index, { rows: named }] of records.slice(0, ran).entries()) {
       const out = [];
       for (const { field } of named) {
         const at = next[field] ?? 0;
@@ -401,7 +411,9 @@ export const walk = query({
         const walked = cuts[field];
         const step = walked?.cuts[at] ?? [];
         const moved = walked?.cuts[at + 1] ?? [];
-        const minted = Lineage.minting(Lineage.values([...step, ...moved]));
+        const render = index === 0 ? renders.get(field) : undefined;
+        const rendered = render?.rendered;
+        const minted = Lineage.minting(Lineage.values([...step, ...moved, ...(rendered ?? [])]));
         const pairs = await new Lineage(ctx.db).pairs(
           [...minted.keys()].filter((lineage) => !own.has(lineage)),
         );
@@ -409,6 +421,7 @@ export const walk = query({
           step,
           own: moved,
           chained: walked?.chained === true,
+          ...(render === undefined ? {} : render),
           ...(pairs.length === 0 ? {} : { named: pairs }),
         });
       }
