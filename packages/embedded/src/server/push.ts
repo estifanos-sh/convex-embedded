@@ -249,7 +249,8 @@ export class Push {
         reclaimed = Math.max(reclaimed ?? refused.readyThrough, refused.readyThrough);
     };
     const { component, kinds } = this.installation;
-    const prepared = new Map<number, Prepared>();
+    const prepared = new Map<number, Prepared["seen"]>();
+    let gathered: RunRequest["rows"] = [];
     const carried = new Map<number, NonNullable<Ran["refused"]>>();
     let bound = Number.POSITIVE_INFINITY;
     let formed = 0;
@@ -398,7 +399,7 @@ export class Push {
       );
       marks.add("walk", walking);
       const { ended } = walk;
-      const views: { at: number; seen: Prepared["seen"]; rows: Prepared["rows"] }[] = [];
+      const views: { at: number; seen: Prepared["seen"] }[] = [];
       for (const [k, cuts] of walk.records.entries()) {
         const entry = walked[k];
         if (entry === undefined) break;
@@ -423,11 +424,6 @@ export class Push {
               },
             };
           }),
-          rows: entry.fields.map(({ table, rowId }) => ({
-            table,
-            rowId,
-            row: rows.get(`${table}\u0000${rowId}`) ?? null,
-          })),
         });
       }
       Transport.why("prepare", from, run.length, "viewed", views.length, ended ?? stop);
@@ -435,7 +431,18 @@ export class Push {
         scan.barren(from + views.length + 1);
         return;
       }
-      for (const { at, ...view } of views) prepared.set(at, { ...view, behind: false });
+      for (const { at, seen } of views) prepared.set(at, seen);
+      gathered = [
+        ...new Map(
+          walked
+            .slice(0, views.length)
+            .flatMap(({ fields }) => fields)
+            .map(({ table, rowId }) => [
+              key({ table, rowId }),
+              { table, rowId, row: rows.get(key({ table, rowId })) ?? null },
+            ]),
+        ).values(),
+      ];
     };
     let most: Partial<Usage> = {};
     let ran: Usage | undefined;
@@ -521,8 +528,8 @@ export class Push {
           const handed = new Set<string>();
           for (let next = at; next < bound; next += 1) {
             const record = request.records[next];
-            const view = prepared.get(next);
-            if (record === undefined || view === undefined) break;
+            const seen = prepared.get(next);
+            if (record === undefined || seen === undefined) break;
             const { args: given, ...other } = record;
             const bound_ = next === at ? fields : await lineages.bindFields(record.fields);
             const used_ = next === at ? rows : this.#rows(record);
@@ -534,7 +541,7 @@ export class Push {
               pushed: { ...other, fields: bound_ },
               need: Meter.plus(Meter.plus(Meter.plus(Push.#LATER, folds), used_), Meter.record(0)),
               rows: used_,
-              prepared: { rows: [...view.rows], seen: [...view.seen] },
+              seen: [...seen],
             });
             held.push({ pushed: record, rows: used_ });
           }
@@ -554,6 +561,7 @@ export class Push {
             unmetered,
             room,
             bytes: LIMITS.functionResultBytes - result.bytes - result.largest,
+            rows: gathered,
             tails: [...handed].flatMap((field) => {
               const tail = tails.get(field);
               return tail === undefined ? [] : [{ field, tail: tail.wire }];

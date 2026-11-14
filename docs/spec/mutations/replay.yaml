@@ -130,7 +130,8 @@ Runs:
     the reserved argument and naming only rows the call has not written and the deployment holds,
     are a run, which ends before the first record that is not; a record a run ended before runs
     alone, and the call reads no record twice to find a run (principles.Cost): one `_settle:rows` reads
-    every row the run names on the snapshot, one `fields/walk` answers each record what its own
+    every row the run names on the snapshot, which the run is handed once and each record its own
+    of, one `fields/walk` answers each record what its own
     view would with the run's earlier records logged (fields/log.yaml, Walk), and the module's
     run transport runs every record in one nested mutation, each under its own run, seed, clock,
     name and argument validation, its plain effects staying in the run's transaction, and logs them

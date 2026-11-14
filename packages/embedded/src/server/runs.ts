@@ -70,7 +70,7 @@ export class Runs {
     });
   }
 
-  async run({ records, tails, ...common }: RunRequest): Promise<Ran> {
+  async run({ records, tails, rows, ...common }: RunRequest): Promise<Ran> {
     const opened: Opened = { count: 1, room: common.room };
     const guarded = Meter.guard(this.ctx, opened);
     const meter = new Meter(this.ctx);
@@ -90,6 +90,7 @@ export class Runs {
     const first =
       records[0] === undefined ? undefined : this.replaying.get(records[0].functionName);
     const handed = new Map(tails.map(({ field, tail }) => [field, new Handed(tail)]));
+    const read = new Map(rows.map((held) => [Runs.#key(held), held]));
     const hand = (logged: readonly { field: string; tail: Tailed }[]): void => {
       for (const { field, tail } of logged)
         handed.set(field, (handed.get(field) ?? new Handed()).merge(tail));
@@ -144,11 +145,12 @@ export class Runs {
       const refs = record.pushed.fields.map(({ table, rowId, field }) =>
         Lineage.ref(table, rowId, field),
       );
-      const from = record.prepared.seen.flatMap(({ field, view }, j) => {
+      const own = record.pushed.fields.map((field) => read.get(Runs.#key(field)));
+      const from = record.seen.flatMap(({ field, view }, j) => {
         const seen: Seen = view;
         if (seen.chained !== true) return [];
         if (!chain.has(field)) {
-          const row: unknown = record.prepared.rows[j]?.row;
+          const row: unknown = own[j]?.row;
           const name = record.pushed.fields[j]?.field;
           chain.set(
             field,
@@ -183,7 +185,13 @@ export class Runs {
               const tail = handed.get(field);
               return tail === undefined ? [] : [{ field, tail: tail.wire }];
             }),
-            run: { ...record.prepared, from, behind: pending.length > 0, defers: true },
+            run: {
+              seen: record.seen,
+              rows: [...new Set(own.flatMap((held) => (held === undefined ? [] : [held])))],
+              from,
+              behind: pending.length > 0,
+              defers: true,
+            },
           },
           opened,
           log,
@@ -191,7 +199,7 @@ export class Runs {
         );
         marks.add("replay", replaying);
         ran += 1;
-        for (const { field, view } of record.prepared.seen) {
+        for (const { field, view } of record.seen) {
           const seen: Seen = view;
           if (seen.chained !== true) continue;
           const held = from.find((entry) => entry.field === field)?.value;
@@ -240,6 +248,10 @@ export class Runs {
       ...(ended === undefined ? {} : { ended }),
       ...(refused === undefined ? {} : { refused }),
     };
+  }
+
+  static #key(this: void, { table, rowId }: { table: string; rowId: string }): string {
+    return `${table}\u0000${rowId}`;
   }
 
   static #writes(this: void, metrics: TransactionMetrics): number {

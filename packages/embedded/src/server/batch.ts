@@ -188,6 +188,7 @@ const usageValidator = v.object({
 export const runValidator = v.object({
   ...replayValidator.omit("seq", "pushed", "run").fields,
   bytes: v.number(),
+  rows: preparedValidator.fields.rows,
   records: v.array(
     v.object({
       functionName: v.string(),
@@ -196,10 +197,7 @@ export const runValidator = v.object({
       pushed: pushedValidator.omit("args"),
       need: usageValidator,
       rows: usageValidator,
-      prepared: v.object({
-        rows: preparedValidator.fields.rows,
-        seen: preparedValidator.fields.seen,
-      }),
+      seen: preparedValidator.fields.seen,
     }),
   ),
 });
