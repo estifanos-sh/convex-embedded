@@ -1394,8 +1394,11 @@ fn initial(runtime: &TableRuntime, fields: &Object) -> Result<(), StorageError> 
             MergeFieldKind::Object => {
                 (!matches!(initial, Value::Object(_))).then_some("initial object must be an object")
             }
-            MergeFieldKind::List | MergeFieldKind::Tree => {
+            MergeFieldKind::List => {
                 (!matches!(initial, Value::Array(_))).then_some("initial list must be an array")
+            }
+            MergeFieldKind::Tree => {
+                (!matches!(initial, Value::Array(_))).then_some("initial tree must be an array")
             }
             MergeFieldKind::Text | MergeFieldKind::Set => None,
         };
