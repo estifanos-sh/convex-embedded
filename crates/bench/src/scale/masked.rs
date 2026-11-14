@@ -453,7 +453,7 @@ fn costed(pack: &str, dir: &Path, n: usize) -> Result<(u64, u64), String> {
     let window = object(vec![
         ("run", Value::String(RUN.to_owned())),
         ("lo", Value::Float64(0.0)),
-        ("hi", Value::Float64(10.0)),
+        ("hi", Value::Float64(deployment.hi)),
     ]);
     let operations = driven.core.store_operations();
     let (usage, called) = HEAP.measure(|| {
@@ -526,14 +526,13 @@ fn started(pack: &str, dir: &Path, answering: Opens) -> Result<(Driven, Deployme
 }
 
 fn watched(driven: &mut Driven, deployment: &mut Deployment) -> Result<(), String> {
-    windowed(driven, deployment, (WATCH, RUN), true)
+    windowed(driven, deployment, (WATCH, RUN))
 }
 
 fn windowed(
     driven: &mut Driven,
     deployment: &mut Deployment,
     (watch, run): (u32, &str),
-    hosted: bool,
 ) -> Result<(), String> {
     let window = object(vec![
         ("run", Value::String(run.to_owned())),
@@ -544,7 +543,7 @@ fn windowed(
         watch,
         provider: 0,
         request: request(CallKind::Query, "watch:window", &window),
-        hosted,
+        hosted: true,
     }])?;
     deployment.answer(driven)
 }
@@ -737,12 +736,12 @@ fn restored(pack: &str, dir: &Path) -> Result<Vec<Check>, String> {
         .rows
         .push((super::store::convex_id(1 << 20), LISTED.to_owned(), 0.0));
     watched(&mut driven, &mut deployment)?;
-    windowed(&mut driven, &mut deployment, (WATCH + 1, LISTED), true)?;
+    windowed(&mut driven, &mut deployment, (WATCH + 1, LISTED))?;
     let commit = deployment.version + 10;
     deployment.commits.push_back(commit);
     seeded(&mut driven, LISTED)?;
     pushed(&mut driven, &mut deployment)?;
-    windowed(&mut driven, &mut deployment, (WATCH + 2, LATE), true)?;
+    windowed(&mut driven, &mut deployment, (WATCH + 2, LATE))?;
     deployment.relisted(&mut driven, commit)?;
     let held = answered(&driven);
     deployment.opened(&mut driven)?;
@@ -804,9 +803,20 @@ fn bumped(driven: &mut Driven, deployment: &mut Deployment, rows: usize) -> Resu
     Ok(())
 }
 
+struct Released {
+    runs: u64,
+    rows: u64,
+    refusal: Answer,
+}
+
 /// The runs of a watch that is not refused while `rows` rows a held query lists, which this
 /// device inserted or edited, are released unchanged (docs/spec/queries/watches.yaml, `OwnWrites`).
-fn released_runs(pack: &str, dir: &Path, rows: usize, edited: bool) -> Result<u64, String> {
+/// With `refused`, a watch the deployment refused reads the table too.
+fn released_runs(
+    pack: &str,
+    dir: &Path,
+    (rows, edited, refused): (usize, bool, bool),
+) -> Result<Released, String> {
     let (mut driven, mut deployment) = started(pack, dir, Opens::Withheld)?;
     deployment.hi = f64::from(u32::try_from(rows + 1).unwrap_or(u32::MAX));
     deployment.listed = Some(LISTED);
@@ -820,21 +830,38 @@ fn released_runs(pack: &str, dir: &Path, rows: usize, edited: bool) -> Result<u6
             ));
         }
     }
-    windowed(&mut driven, &mut deployment, (WATCH + 1, LISTED), true)?;
+    if refused {
+        watched(&mut driven, &mut deployment)?;
+    }
+    windowed(&mut driven, &mut deployment, (WATCH + 1, LISTED))?;
     if edited {
         bumped(&mut driven, &mut deployment, rows)?;
     } else {
         bulk(&mut driven, &mut deployment, rows)?;
     }
-    windowed(&mut driven, &mut deployment, (WATCH + 2, LATE), true)?;
+    windowed(&mut driven, &mut deployment, (WATCH + 2, LATE))?;
     let commit = deployment.version + 10;
     let runs = driven.core.watch_runs();
+    driven.heard = Some(Vec::new());
     deployment.relisted(&mut driven, commit)?;
     deployment.opened(&mut driven)?;
     for _ in 0..rows / 256 + 3 {
         deployment.turn(&mut driven, None, false)?;
     }
-    Ok(driven.core.watch_runs() - runs)
+    let released = driven
+        .heard
+        .iter()
+        .flatten()
+        .map(|effect| match effect {
+            CoreEffect::Tick { tick } => u64::from(tick.rows_applied),
+            _ => 0,
+        })
+        .sum();
+    Ok(Released {
+        runs: driven.core.watch_runs() - runs,
+        rows: released,
+        refusal: answered(&driven),
+    })
 }
 
 fn kept(pack: &str, dir: &Path) -> Result<bool, String> {
@@ -844,22 +871,38 @@ fn kept(pack: &str, dir: &Path) -> Result<bool, String> {
         (false, "inserted rows released unchanged"),
         (true, "edited rows released unchanged"),
     ] {
-        let small = released_runs(pack, &dir.join(format!("kept-{edited}-{N}")), N, edited)?;
+        let small = released_runs(
+            pack,
+            &dir.join(format!("kept-{edited}-{N}")),
+            (N, edited, false),
+        )?;
         let large = released_runs(
             pack,
             &dir.join(format!("kept-{edited}-{}", 10 * N)),
-            10 * N,
-            edited,
+            (10 * N, edited, false),
         )?;
         pass &= super::flat(
             "D26",
             &format!("runs of a watch not refused over {name}"),
             "runs",
             N as u64,
-            small,
-            large,
+            small.runs,
+            large.runs,
         );
+        println!(
+            "masked: {name}: {} and {} rows released at {N} and {} rows",
+            small.rows,
+            large.rows,
+            10 * N
+        );
+        pass &= small.rows > 0 && large.rows > 0;
     }
+    let refused = released_runs(pack, &dir.join("kept-refused"), (3, true, true))?;
+    pass &= report(&[(
+        "a refused watch's run again over edited rows released unchanged, the refusal answers",
+        refused.rows > 0 && refused.refusal == Answer::Refused,
+        refused.refusal,
+    )]);
     Ok(pass)
 }
 

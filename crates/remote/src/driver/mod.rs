@@ -1803,8 +1803,7 @@ impl RemoteDriver {
         for commit in &released.committed {
             tick.committed(commit);
         }
-        let tables: std::collections::BTreeSet<String> =
-            released.kept.into_iter().map(|row| row.table).collect();
+        let tables: BTreeSet<String> = released.kept.into_iter().map(|row| row.table).collect();
         for table in tables {
             tick.kept(table);
         }

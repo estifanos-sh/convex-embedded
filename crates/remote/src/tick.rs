@@ -259,11 +259,11 @@ pub struct RemoteTick {
 }
 
 impl RemoteTick {
-    /// A row the turn changed.
     pub(crate) fn kept(&mut self, table: String) {
         self.events.push(TickEvent::Kept(table));
     }
 
+    /// A row the turn changed.
     pub(crate) fn row(&mut self, row: ChangedRow) {
         self.events.push(TickEvent::Row(row));
     }
