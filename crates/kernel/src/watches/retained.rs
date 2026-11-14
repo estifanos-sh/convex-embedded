@@ -351,23 +351,27 @@ impl Edits {
 
     /// How the device holds the rows `docs` names: an edit if any is, else applied at the newest
     /// commit of the applied writes holding any (docs/spec/queries/watches.yaml, `OwnWrites`), and
-    /// whether any is archived.
+    /// whether any read is archived.
     pub(super) fn read(
         &mut self,
         store: &EmbeddedStore,
         docs: &[ReadDocs],
     ) -> Result<(Hold, bool), StorageError> {
         let (mut held, mut archived) = (Hold::Free, false);
-        for read in docs {
+        'reads: for read in docs {
             for id in &read.ids {
                 match self.held(store, id, false)? {
-                    Hold::Edit => return Ok((Hold::Edit, archived)),
+                    Hold::Edit => {
+                        held = Hold::Edit;
+                        break 'reads;
+                    }
                     Hold::Applied(at) => held = held.newest(at),
                     Hold::Archived => archived = true,
                     Hold::Free => {}
                 }
             }
         }
+        self.forget();
         Ok((held, archived))
     }
 

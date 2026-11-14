@@ -753,6 +753,12 @@ impl Core {
         self.watches.runs()
     }
 
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn watch_held(&self) -> u64 {
+        self.watches.held()
+    }
+
     /// Each watch run the core took so far, with what queued it.
     #[cfg(feature = "bench")]
     #[must_use]

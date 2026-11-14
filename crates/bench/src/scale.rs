@@ -43,6 +43,7 @@
 //!   `device` feature).
 //! - `typing <pack> [dir]`: what a keystroke into a row of a long list costs while every page of
 //!   the list is watched (`typing.rs`, the `device` feature).
+//! - `slid <pack> [dir]`: a watch sliding over the rows the device wrote (`slid.rs`, `device`).
 //! - `entered <pack> [dir]`: what a session files into the partition it is bound to before its
 //!   identity answers, from the core's own start, a refused token and a kept one, and the
 //!   deployment's own mutations it sends under a mismatch and after a failed token fetch, in call order
@@ -152,6 +153,8 @@ mod search;
 mod siblings;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod sign;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod slid;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod slotted;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
@@ -484,6 +487,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("fresh") => fresh::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("typing") => typing::run(&args[1..]),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("slid") => slid::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("stand") => stand::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]

@@ -230,6 +230,14 @@ impl Watches {
     }
 
     #[cfg(feature = "bench")]
+    pub(crate) fn held(&self) -> u64 {
+        self.watched
+            .values()
+            .map(|watched| watched.view.held())
+            .sum()
+    }
+
+    #[cfg(feature = "bench")]
     pub(crate) const fn shown_refiled(&self) -> u64 {
         self.readers.shown_refiled()
     }

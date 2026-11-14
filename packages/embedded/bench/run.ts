@@ -1438,6 +1438,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["core pack signatures", bench, ["scale", "sign", pack, join(stores, "sign")]],
     ["core fresh install", bench, ["scale", "fresh", pack, join(stores, "fresh")]],
     ["core page keystroke", bench, ["scale", "typing", pack, join(stores, "typing")]],
+    ["core sliding watch", bench, ["scale", "slid", pack, join(stores, "slid")]],
     ["core list after delete", bench, ["scale", "deleted", pack, join(stores, "deleted")]],
     ["core dormant page", bench, ["scale", "dormant", pack, join(stores, "dormant")]],
     ["core withheld revision", bench, ["scale", "revised", pack, join(stores, "revised")]],

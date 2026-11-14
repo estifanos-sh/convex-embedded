@@ -137,6 +137,11 @@ impl View {
                 .is_none_or(|kept| kept.entry.key != key)
     }
 
+    #[cfg(feature = "bench")]
+    pub(super) fn held(&self) -> u64 {
+        self.edits.heard().count() as u64
+    }
+
     pub(super) fn new(args: &Value, hosted: bool) -> Self {
         let mut cursors = Vec::new();
         let mut ends = Vec::new();
