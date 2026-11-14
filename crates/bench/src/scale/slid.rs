@@ -13,11 +13,16 @@ const RUN: &str = "slid";
 const CONTROL: &str = "slid:ctl";
 const CONTROL_ID: usize = 1 << 20;
 
+#[derive(Default)]
 struct Deployment {
     socket: u32,
     version: u64,
     set: u64,
     rows: usize,
+    control: usize,
+    loading: bool,
+    opens: Vec<u64>,
+    reads: Vec<(u64, serde_json::Value)>,
 }
 
 impl Deployment {
@@ -33,7 +38,7 @@ impl Deployment {
         };
         let control = super::store::convex_id(CONTROL_ID);
         let mut members = vec![format!(r#"{{"table":"watch","rowId":"{control}"}}"#)];
-        let mut changes = vec![field(&control, CONTROL, 0, "0:c")];
+        let mut changes = vec![field(&control, CONTROL, 0, &format!("{}:c", self.control))];
         for at in 0..self.rows {
             let id = Self::row(at);
             members.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
@@ -53,16 +58,27 @@ impl Deployment {
             Some("ModifyQuerySet") => {
                 let mut updates = Vec::new();
                 for add in frame["modifications"].as_array().into_iter().flatten() {
+                    let query = add["queryId"].as_u64().unwrap_or(0);
+                    if add["type"] == "Remove" {
+                        self.opens.retain(|open| *open != query);
+                        self.reads.retain(|(read, _)| *read != query);
+                    }
                     if add["type"] != "Add" {
                         continue;
                     }
-                    let query = add["queryId"].as_u64().unwrap_or(0);
                     let request = &add["args"][0]["request"];
                     let value = match request["kind"].as_str() {
+                        Some("open")
+                            if self.loading && request["functionName"] == "watch:points" =>
+                        {
+                            continue;
+                        }
                         Some("open" | "rerun") => {
+                            self.opens.push(query);
                             format!(r#"{{"pages":[{}],"spans":[{{"at":0}}]}}"#, self.page())
                         }
                         Some("rows") => {
+                            self.reads.push((query, request.clone()));
                             let page = serde_json::from_str(&self.page())
                                 .map_err(|error| error.to_string())?;
                             super::driver::fetched(&page, request)?
@@ -88,6 +104,37 @@ impl Deployment {
             }
             _ => Ok(Vec::new()),
         }
+    }
+
+    fn slide(&mut self, driven: &mut Driven, at: usize) -> Result<(), String> {
+        self.control = at;
+        let page: serde_json::Value =
+            serde_json::from_str(&self.page()).map_err(|error| error.to_string())?;
+        let mut updates = Vec::new();
+        for query in &self.opens {
+            updates.push(format!(
+                r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{page}],"spans":[{{"at":0}}]}},"logLines":[]}}"#
+            ));
+        }
+        for (query, request) in &self.reads {
+            updates.push(format!(
+                r#"{{"type":"QueryUpdated","queryId":{query},"value":{},"logLines":[]}}"#,
+                super::driver::fetched(&page, request)?
+            ));
+        }
+        let text = format!(
+            r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"modifications":[{}]}}"#,
+            super::driver::timestamp(self.version),
+            super::driver::timestamp(self.version + 1),
+            updates.join(","),
+            set = self.set,
+        );
+        self.version += 1;
+        driven.drive(vec![CoreInput::Frame {
+            socket: self.socket,
+            text: text.into(),
+        }])?;
+        self.answer(driven)
     }
 
     fn answer(&mut self, driven: &mut Driven) -> Result<(), String> {
@@ -158,10 +205,8 @@ fn slid(pack: &str, dir: &Path, written: usize) -> Result<Slid, String> {
         &|_| Ok(()),
     )?;
     let mut deployment = Deployment {
-        socket: 0,
-        version: 0,
-        set: 0,
         rows: written + 1,
+        ..Deployment::default()
     };
     driven.drive(vec![CoreInput::Watch {
         watch: 1,
@@ -186,6 +231,43 @@ fn slid(pack: &str, dir: &Path, written: usize) -> Result<Slid, String> {
         runs: driven.core.watch_runs() - runs,
         held: driven.core.watch_held(),
     })
+}
+
+fn loading(pack: &str, dir: &Path, slides: usize) -> Result<u64, String> {
+    let mut driven = Driven::opened(pack, &dir.join(format!("loading-{slides}")), true, &|_| {
+        Ok(())
+    })?;
+    let mut deployment = Deployment {
+        rows: slides + 1,
+        loading: true,
+        ..Deployment::default()
+    };
+    driven.drive(vec![CoreInput::Watch {
+        watch: 2,
+        provider: 0,
+        request: request(
+            CallKind::Query,
+            "watch:window",
+            &watch_args(RUN, &[("lo", 0.0), ("hi", 1.0)]),
+        ),
+        hosted: true,
+    }])?;
+    deployment.answer(&mut driven)?;
+    driven.drive(vec![CoreInput::Watch {
+        watch: 1,
+        provider: 0,
+        request: request(
+            CallKind::Query,
+            "watch:points",
+            &watch_args(RUN, &[("count", 1.0)]),
+        ),
+        hosted: true,
+    }])?;
+    deployment.answer(&mut driven)?;
+    for at in 1..=slides {
+        deployment.slide(&mut driven, at)?;
+    }
+    Ok(driven.core.watch_held())
 }
 
 fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
@@ -227,6 +309,19 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         m,
         small.held,
         large.held,
+    );
+    let (small, large) = (loading(pack, dir, M)?, loading(pack, dir, 10 * M)?);
+    println!(
+        "slid: a loading watch after {M} and {} slides holds {small} and {large} rows",
+        10 * M
+    );
+    pass &= super::flat(
+        "D24",
+        "rows a sliding watch keeps asking of",
+        "rows held while its page loads",
+        m,
+        small,
+        large,
     );
     Ok(pass)
 }

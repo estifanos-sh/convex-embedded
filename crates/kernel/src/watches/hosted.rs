@@ -1287,6 +1287,7 @@ impl Watches {
                 let mut outcome = Err(StorageError::Ended);
                 let job = store.job(&mut |_| {
                     outcome = self.hosted(watch, (&bytes, value.as_ref()), reads, scoped, lens);
+                    self.prune(watch);
                 });
                 match job.and(outcome) {
                     Ok(Ok(served)) => self.shown(watch, bytes, reads, served),
@@ -1352,7 +1353,6 @@ impl Watches {
                 withheld = self.unreturned(watch, (key, lens), own)?;
             }
             if (own || archived && !withheld) && !reads.unpinned() {
-                self.prune(watch);
                 return Ok(Ok(Served {
                     cache: None,
                     complete: true,
@@ -1361,7 +1361,6 @@ impl Watches {
                 }));
             }
             if let Some(refused) = self.refusal(watch) {
-                self.prune(watch);
                 return Ok(Err(refused));
             }
         }
