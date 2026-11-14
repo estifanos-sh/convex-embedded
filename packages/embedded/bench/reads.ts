@@ -90,6 +90,7 @@ class Answers {
  *    deployment's refusal while row `BLOCKER` exists; the device moves the row out of the range
  *    the query reads. The held watch must answer the move while its push is unanswered, and hand
  *    no refusal after it while the device pushes `STREAM` more writes to the moved row.
+ *    `fresh`: a call and a reopened watch after the move answer it, never the earlier refusal.
  * 6. `heavy`: cut, the device writes `BULK` rows; a query reading all of them is refused
  *    `limitExceeded` on the device as a page's run of it is on the deployment, one reading fewer
  *    answers; healed, the deployment's page answers the same refusal.
@@ -289,12 +290,34 @@ export class ReadsCheck {
     );
     const moving = blocks.seen.length;
     await device.mutation(shift, { run, from: BLOCKER, to: BLOCKER + 1 });
+    stage = "fresh";
+    const called = await asked(blocked, { run, n: BLOCKER });
+    const reopened = watched(blocked, { run, n: BLOCKER });
+    await bounded(
+      "a newly opened blocked watch to answer",
+      reopened.until(() => true),
+    );
+    expect("a fresh blocked call answers the move", called.value === "clear", called);
+    expect(
+      "a newly opened blocked watch answers the move",
+      reopened.latest?.value === "clear",
+      reopened.seen,
+    );
+    stage = "moved";
     await bounded(
       "blocked to answer the move",
       blocks.until((answer) => answer.value === "clear"),
     );
     for (let at = 0; at < STREAM; at += 1)
       await device.mutation(bump, { run, n: BLOCKER + 1, body: `stream ${at}` });
+    stage = "fresh";
+    const streaming = await asked(blocked, { run, n: BLOCKER });
+    expect(
+      "a blocked call answers the move while its row's writes stream",
+      streaming.value === "clear",
+      streaming,
+    );
+    stage = "moved";
     await bounded("the moves to settle", device.idle());
     const since = blocks.seen.slice(moving);
     const lifted = since.findIndex((answer) => answer.value === "clear");
@@ -309,6 +332,7 @@ export class ReadsCheck {
       since,
     );
     blocks.stop();
+    reopened.stop();
     keeps.stop();
 
     stage = "heavy";

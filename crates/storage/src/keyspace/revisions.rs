@@ -187,6 +187,16 @@ impl Keys<'_> {
         Ok(self.read(self.dirty_key(identity, row)?)?.is_some())
     }
 
+    pub(crate) fn dirty_in(&mut self, identity: &str, table: &str) -> Result<bool, StorageError> {
+        let prefix = self.table_named(self.scoped(Table::DirtyHeads, identity)?, table)?;
+        let mut held = false;
+        self.range(&prefix, None, lsm::Order::Asc, 1, &mut |_, _| {
+            held = true;
+            Ok(false)
+        })?;
+        Ok(held)
+    }
+
     /// Records a change to `row` at `commit_seq`: a row with no pending change starts one, and one
     /// with a change keeps its first sequence and creation time. A `base` replaces the server
     /// base the head records; without one a new head records none and an old one keeps its own.

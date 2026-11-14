@@ -1640,6 +1640,27 @@ impl Txn<'_> {
         }
     }
 
+    pub(super) fn remote_settled_written(
+        &self,
+        tables: &[&str],
+        after: Option<i64>,
+    ) -> Result<bool, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            for table in tables {
+                if keys.dirty_in(&identity, table)? {
+                    return Ok(true);
+                }
+            }
+            match after {
+                Some(after) => {
+                    keys.settled_after(&identity, after, &|table| tables.contains(&table))
+                }
+                None => Ok(false),
+            }
+        })
+    }
+
     pub(super) fn remote_settled_at(
         &self,
         table: &str,

@@ -682,6 +682,31 @@ impl Keys<'_> {
         Ok(out)
     }
 
+    pub(crate) fn settled_after(
+        &mut self,
+        identity: &str,
+        after: i64,
+        wanted: &dyn Fn(&str) -> bool,
+    ) -> Result<bool, StorageError> {
+        let queue = self.settled(identity)?;
+        let keys = &*self;
+        let mut found = false;
+        self.queue_range(
+            &queue,
+            None,
+            lsm::Order::Desc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                if fields.int()? <= after {
+                    return Ok(false);
+                }
+                found = wanted(&keys.table_of(&mut fields)?);
+                Ok(!found)
+            },
+        )?;
+        Ok(found)
+    }
+
     /// Whether any settled row waits under `identity`.
     pub(crate) fn settled_any(&mut self, identity: &str) -> Result<bool, StorageError> {
         let queue = self.settled(identity)?;

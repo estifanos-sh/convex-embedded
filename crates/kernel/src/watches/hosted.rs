@@ -1399,6 +1399,11 @@ impl Watches {
             },
             Hold::Archived | Hold::Free => false,
         };
+        let own = own
+            || match refused {
+                Some(at) => store.remote().settled().written(&ranged(&reads.set), at)?,
+                None => false,
+            };
         Ok((own, archived))
     }
 
@@ -2552,6 +2557,19 @@ fn refused(path: &str, refusal: &QueryRefusal) -> binding::CoreAnswer {
             path: Some(path.to_owned()),
         },
     }
+}
+
+fn ranged(set: &ReadSet) -> Vec<&str> {
+    let mut tables: Vec<&str> = set
+        .whole
+        .iter()
+        .chain(set.points.iter().map(|point| &point.table))
+        .chain(set.windows.iter().map(|window| &window.table))
+        .map(String::as_str)
+        .collect();
+    tables.sort_unstable();
+    tables.dedup();
+    tables
 }
 
 /// Whether the store holds the retained result `key`, decoded into `view` only when the store

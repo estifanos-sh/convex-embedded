@@ -946,6 +946,16 @@ impl Settled<'_> {
             .read(|txn| txn.atomic(|| txn.remote_settled_release(through, limit)))
     }
 
+    /// docs/spec/queries/watches.yaml, `OwnWrites`
+    pub fn written(&self, tables: &[&str], after: Option<i64>) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            for table in tables {
+                Ident::decode(table)?;
+            }
+            txn.remote_settled_written(tables, after)
+        })
+    }
+
     /// The commit of the newest applied write of this device holding the row `hosted`
     /// (docs/spec/sync/pages.yaml, Applied).
     pub fn at(&self, table: &str, hosted: &str) -> Result<Option<i64>, StorageError> {
