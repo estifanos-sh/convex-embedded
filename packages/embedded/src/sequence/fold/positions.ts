@@ -112,8 +112,11 @@ export class Positions {
   }
 
   /** {@link Seed} */
-  sow(node: number, row: number): void {
-    this.node(node).row = row;
+  sow(row: (node: number) => number): void {
+    for (const run of this.stretches)
+      if (run.shown)
+        for (let node = run.first; node < run.first + run.len; node++)
+          this.node(node).row = row(node);
   }
 
   get stretches(): readonly Run[] {

@@ -157,6 +157,12 @@ impl Rows {
         row
     }
 
+    pub(super) fn reserve(&mut self, rows: usize) {
+        self.metas.reserve_exact(rows);
+        self.sown
+            .reserve_exact((self.metas.len() + rows).saturating_sub(self.sown.len()));
+    }
+
     pub(super) fn dot(&self, row: u32) -> Dot {
         let meta = &self.metas[row as usize];
         (meta.writer, meta.counter)

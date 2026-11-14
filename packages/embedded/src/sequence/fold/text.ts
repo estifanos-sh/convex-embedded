@@ -196,19 +196,18 @@ export class Text {
     const out = new Text();
     out.pos = Positions.decode(reader, ids);
     const scalars = reader.str()[Symbol.iterator]();
-    const live: number[] = [];
     for (const run of out.pos.stretches)
       for (let node = run.first; node < run.first + run.len; node++) {
-        if (run.shown) {
-          live.push(node);
-          out.#scalars[node] = String(scalars.next().value ?? "\0");
-        } else {
+        if (run.shown) out.#scalars[node] = String(scalars.next().value ?? "\0");
+        else {
           out.#scalars[node] = "\0";
           out.#deleters.set(node, [FLOOR]);
         }
       }
-    out.#sow(rows, reader, ids, live);
+    out.#sow(rows, reader, ids);
+    let index: number[] | undefined;
     for (let keys = reader.count(); keys > 0; keys--) {
+      const live = (index ??= out.#live());
       const key = reader.str();
       const entries: (readonly [number, number, Value | undefined])[] = [];
       let last: readonly [number, string, number, number] | undefined;
@@ -247,27 +246,37 @@ export class Text {
   }
 
   /** {@link Seed} */
-  #sow(rows: Rows, reader: Reader, ids: Writers, live: readonly number[]): void {
-    let next = 0;
-    for (let runs = reader.count(); runs > 0; runs--) {
-      const writer = ids.readWriter(reader);
-      const packed = Codec.number(reader, "a counter per live scalar");
-      const len = Codec.number(reader, "a counter per live scalar");
-      const [first, step] = [Math.floor(packed / 4), packed % 4];
-      const start = live[next];
-      if (start === undefined || len === 0 || step > FALL || first + len > Number.MAX_SAFE_INTEGER)
-        reader.refuse("a counter per live scalar");
-      const row =
-        step === SAME
-          ? rows.seed(writer, first, 0)
-          : rows.sow(writer, first, [start, step === RISE]);
-      const stop = start + len;
-      for (let node = live[next]; node !== undefined && node < stop; node = live[++next]) {
-        if (step === FALL && first < node - start) reader.refuse("a counter per live scalar");
-        this.pos.sow(node, row);
+  #sow(rows: Rows, reader: Reader, ids: Writers): void {
+    let runs = reader.count();
+    let run: readonly [number, number, number, number, number] | undefined;
+    this.pos.sow((node) => {
+      if (run === undefined || node >= run[1]) {
+        if (runs === 0) reader.refuse("a counter per live scalar");
+        runs--;
+        const writer = ids.readWriter(reader);
+        const packed = Codec.number(reader, "a counter per live scalar");
+        const len = Codec.number(reader, "a counter per live scalar");
+        const [first, step] = [Math.floor(packed / 4), packed % 4];
+        if (len === 0 || step > FALL || first + len > Number.MAX_SAFE_INTEGER)
+          reader.refuse("a counter per live scalar");
+        const row =
+          step === SAME
+            ? rows.seed(writer, first, 0)
+            : rows.sow(writer, first, [node, step === RISE]);
+        run = [node, node + len, first, step, row];
       }
-    }
-    if (next !== live.length) reader.refuse("a counter per live scalar");
+      const [start, , first, step, row] = run;
+      if (step === FALL && first < node - start) reader.refuse("a counter per live scalar");
+      return row;
+    });
+    if (runs > 0) reader.refuse("a counter per live scalar");
+  }
+
+  #live(): number[] {
+    const live: number[] = [];
+    for (const run of this.pos.stretches)
+      if (run.shown) for (let node = run.first; node < run.first + run.len; node++) live.push(node);
+    return live;
   }
 
   #minted(rows: Rows, node: number): Dot {

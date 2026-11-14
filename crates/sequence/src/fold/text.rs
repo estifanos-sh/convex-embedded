@@ -260,6 +260,10 @@ impl Text {
         rows: &mut Rows,
         reader: &mut Reader<'_>,
         ids: &mut Writers,
+        #[cfg_attr(
+            not(feature = "bench"),
+            expect(unused_variables, reason = "round 3's seed is the bench's control arm")
+        )]
         plain: bool,
     ) -> Result<Self, Refusal> {
         let mut out = Self::new();
@@ -267,25 +271,36 @@ impl Text {
         out.scalars.resize(out.pos.handles(), '\0');
         let text = reader.text()?;
         let mut scalars = text.chars();
-        let mut live = Vec::with_capacity(usize::try_from(out.pos.shown()).unwrap_or(0));
+        let shown = usize::try_from(out.pos.shown()).unwrap_or(0);
+        out.deleters
+            .reserve(out.pos.handles().saturating_sub(shown + 1));
         for (node, shown) in out.pos.ahead() {
-            if shown {
-                live.push(node);
-                if let Some(scalar) = scalars.next() {
-                    out.scalars[node as usize] = scalar;
-                }
-            } else {
+            if !shown {
                 out.deleters.insert(node, vec![FLOOR]);
+            } else if let Some(scalar) = scalars.next() {
+                out.scalars[node as usize] = scalar;
             }
         }
+        let live = |pos: &Positions| {
+            let mut live = Vec::with_capacity(shown);
+            live.extend(
+                pos.ahead()
+                    .filter_map(|(node, shown)| shown.then_some(node)),
+            );
+            live
+        };
+        #[cfg(feature = "bench")]
         if plain {
-            out.marks_plain(reader, &live)?;
+            out.marks_plain(reader, &live(&out.pos))?;
             return Ok(out);
         }
-        out.sow(rows, reader, ids, &live)?;
+        out.sow(rows, reader, ids)?;
+        let mut index = None;
         for _ in 0..reader.count()? {
+            let live: &Vec<u32> = index.get_or_insert_with(|| live(&out.pos));
             let key: Arc<str> = Arc::from(reader.text()?);
             let count = reader.count()?;
+            rows.reserve(count);
             let mut entries = Vec::with_capacity(count);
             let mut last: Option<(u64, Writer, u64, u32)> = None;
             for _ in 0..count {
@@ -338,38 +353,44 @@ impl Text {
         rows: &mut Rows,
         reader: &mut Reader<'_>,
         ids: &mut Writers,
-        live: &[u32],
     ) -> Result<(), Refusal> {
-        let mut next = live.iter().copied().peekable();
-        for _ in 0..reader.count()? {
-            let writer = ids.read_writer(reader)?;
-            let (packed, len) = (reader.u64()?, reader.u64()?);
-            let (first, step) = (packed >> 2, packed & 3);
-            let Some(start) = next
-                .peek()
-                .copied()
-                .filter(|_| len > 0 && step <= FALL && first.checked_add(len).is_some())
-            else {
-                return Err(reader.refusal_at(reader.at(), "a counter per live scalar"));
-            };
-            let past = u64::from(start).saturating_add(len);
-            let row = match step {
-                SAME => rows.seed(&writer, first, 0),
-                _ => rows.sow(&writer, first, (start, step == RISE)),
-            };
-            while let Some(node) = next.next_if(|node| u64::from(*node) < past) {
-                if step == FALL && first < u64::from(node - start) {
+        let mut runs = reader.count()?;
+        rows.reserve(runs);
+        let mut run: Option<(u32, u64, u64, u64, u32)> = None;
+        self.pos.sow(&mut |node| {
+            if run.is_none_or(|(_, past, ..)| u64::from(node) >= past) {
+                if runs == 0 {
                     return Err(reader.refusal_at(reader.at(), "a counter per live scalar"));
                 }
-                self.pos.sow(node, row);
+                runs -= 1;
+                let writer = ids.read_writer(reader)?;
+                let (packed, len) = (reader.u64()?, reader.u64()?);
+                let (first, step) = (packed >> 2, packed & 3);
+                if len == 0 || step > FALL || first.checked_add(len).is_none() {
+                    return Err(reader.refusal_at(reader.at(), "a counter per live scalar"));
+                }
+                let row = match step {
+                    SAME => rows.seed(&writer, first, 0),
+                    _ => rows.sow(&writer, first, (node, step == RISE)),
+                };
+                run = Some((node, u64::from(node).saturating_add(len), first, step, row));
             }
-        }
-        if next.next().is_some() {
+            match run {
+                Some((start, _, first, step, row))
+                    if step != FALL || first >= u64::from(node - start) =>
+                {
+                    Ok(row)
+                }
+                _ => Err(reader.refusal_at(reader.at(), "a counter per live scalar")),
+            }
+        })?;
+        if runs > 0 {
             return Err(reader.refusal_at(reader.at(), "a counter per live scalar"));
         }
         Ok(())
     }
 
+    #[cfg(feature = "bench")]
     fn marks_plain(&mut self, reader: &mut Reader<'_>, live: &[u32]) -> Result<(), Refusal> {
         for _ in 0..reader.count()? {
             let key: Arc<str> = Arc::from(reader.text()?);
