@@ -70,7 +70,9 @@ Claim:
     A record's claim is one digest (`record-claim`) over the record and its envelope: deployment,
     replica, mutation id, logical fingerprint, runtime, function, arguments, id paths, time, seed,
     schedules, uploads, revisions and inserts, so two sends are one record only when every input of
-    its run agrees.
+    its run agrees. Its arguments are the ones its handler is handed, each minted id bound as the
+    call binds it (storage/ids.md, Behind), whether the record is settled or refused, so a resend
+    meets the claim its receipt holds.
   from: [Verdict]
 
 Resend:

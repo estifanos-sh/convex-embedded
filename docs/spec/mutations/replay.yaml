@@ -127,8 +127,10 @@ Addressed:
 Runs:
   rule: >-
     Consecutive records of a call naming replicated functions of one module, carrying no file nor
-    the reserved argument and naming only rows the call has not written and the deployment holds,
-    are a run, which ends before the first record that is not; a record a run ended before runs
+    the reserved argument and naming, in their arguments or fields, only rows the call has not
+    written and the deployment holds, are a run, which ends before the first record that is not,
+    one naming a row an earlier record of the run inserts among them, whose id the call binds only
+    once that record ran (storage/ids.md, Behind); a record a run ended before runs
     alone, and the call reads no record twice to find a run (principles.Cost): one `_settle:rows` reads
     every row the run names on the snapshot, which the run is handed once and each record its own
     of, one `fields/walk` answers each record what its own

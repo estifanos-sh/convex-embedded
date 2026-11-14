@@ -226,13 +226,14 @@ export class Push {
       error: Refused,
       gone: Dropped[] = [],
     ): Promise<void> => {
+      const args = await lineages.bind(recordOf(pushed.args) ?? {});
       const { admitted, ...refused } = await guarded.runMutation(
         this.installation.component.receipts.refuse,
         {
           writer,
           ...(identity === undefined ? {} : { identity }),
           root: replicaRoot,
-          envelope: Envelopes.of(deployment, replicaId, runtime.contractId, pushed),
+          envelope: Envelopes.of(deployment, replicaId, runtime.contractId, { ...pushed, args }),
           clock: pushed.clock,
           minted: pushed.minted,
           rows: pushed.fields.map(({ row }) => row),
@@ -295,6 +296,7 @@ export class Push {
       const module = Transport.module(request.records[from]?.functionName ?? "");
       const key = ({ table, rowId }: { table: string; rowId: string }): string =>
         `${table}\u0000${rowId}`;
+      const inserted = new Set<string>();
       const scanned = await scan.take(
         from,
         request.records.length,
@@ -307,12 +309,15 @@ export class Push {
               ? "module"
               : Push.#unrun(pushed, through, lineages, manifest);
           if (unrun !== undefined) return { stop: unrun };
+          if (lineages.names([pushed.args, pushed.fields.map(({ rowId }) => rowId)], inserted))
+            return { stop: "inserted" };
           const fields = Bases.named(await lineages.bindFields(pushed.fields));
           if (fields.some((row) => written.has(key(row)))) return { stop: "written" };
           if (fields.some((row) => missing.has(key(row)))) return { stop: "missing" };
           const inserting = pushed.inserts.flatMap(({ localId }) =>
             localId === undefined ? [] : [localId],
           );
+          for (const id of inserting) inserted.add(id);
           return { entry: { at, fields, inserting } };
         },
       );

@@ -278,6 +278,13 @@ export class Lineages {
     await this.#look([...this.#mints(values).values()]);
   }
 
+  /** Whether `values` name a minted id of `ids`. */
+  names(values: unknown, ids: ReadonlySet<string>): boolean {
+    if (ids.size === 0) return false;
+    for (const id of this.#mints(values).keys()) if (ids.has(id)) return true;
+    return false;
+  }
+
   /** How many minted ids {@link find} of `values` would look up. */
   asked(values: unknown, inserting: readonly string[]): number {
     const own = new Set(inserting);
