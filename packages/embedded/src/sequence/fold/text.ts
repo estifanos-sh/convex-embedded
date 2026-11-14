@@ -825,7 +825,7 @@ export class Text {
       for (const register of marks.values()) register.purge(covered);
   }
 
-  shape(rows: Rows, out: Bytes, dot: (out: Bytes, row: number) => void): void {
+  shape(rows: Rows, out: Bytes): void {
     const compare = (
       a: readonly [string, number, ...unknown[]],
       b: readonly [string, number, ...unknown[]],
@@ -835,7 +835,9 @@ export class Text {
       out.raw(node.id.bytes);
       out.raw(this.pos.node(node.parent).id.bytes);
       out.bool(node.side === "left");
-      dot(out, node.row);
+      const minted = this.#minted(rows, at);
+      out.raw(rows.named(minted.writer).bytes);
+      out.count(minted.counter);
       const deleters = (this.#deleters.get(at) ?? [])
         .map((row) => {
           const [writer, counter] = rows.dot(row);

@@ -608,7 +608,7 @@ fn treed(row: &Row) -> bool {
     })
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         out.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
@@ -617,7 +617,7 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
-fn unhex(text: &str) -> Result<Vec<u8>, Fail> {
+pub(super) fn unhex(text: &str) -> Result<Vec<u8>, Fail> {
     (0..text.len())
         .step_by(2)
         .map(|at| {
@@ -6915,15 +6915,16 @@ fn replay(path: &str) -> Result<Vec<String>, Fail> {
         .map(|text| Ok(Row::decode(&unhex(text.as_str().unwrap_or_default())?)?))
         .collect::<Result<_, Fail>>()?;
     let count = usize::try_from(json["folds"].as_u64().ok_or("a trace's folds")?)?;
-    let mut folds: Vec<Fold> = (0..count)
-        .map(|at| {
-            let kind = match json["kinds"][at].as_str() {
-                Some(name) => named(name).ok_or("a trace's kind")?,
-                None => schema(),
-            };
-            Ok(Fold::new(kind, Fold::TOP))
+    let kinds: Vec<Kind> = (0..count)
+        .map(|at| match json["kinds"][at].as_str() {
+            Some(name) => Ok(named(name).ok_or("a trace's kind")?),
+            None => Ok(schema()),
         })
         .collect::<Result<_, Fail>>()?;
+    let mut folds: Vec<Fold> = kinds
+        .iter()
+        .map(|kind| Fold::new(kind.clone(), Fold::TOP))
+        .collect();
     let mut lines = Vec::new();
     let number = |json: &Json| -> Result<usize, Fail> {
         Ok(usize::try_from(json.as_u64().ok_or("a number")?)?)
@@ -7022,9 +7023,10 @@ fn replay(path: &str) -> Result<Vec<String>, Fail> {
                 }
             }
             "renew" => {
+                let kind = kinds.get(at).ok_or("an event's fold")?.clone();
                 let renewed = match event[2].as_str() {
-                    Some(text) => Fold::decode(schema(), Fold::TOP, &unhex(text)?).ok(),
-                    None => Some(Fold::new(schema(), Fold::TOP)),
+                    Some(text) => Fold::decode(kind, Fold::TOP, &unhex(text)?).ok(),
+                    None => Some(Fold::new(kind, Fold::TOP)),
                 };
                 if let Some(renewed) = renewed {
                     *fold = renewed;

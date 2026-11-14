@@ -157,16 +157,12 @@ export class FoldReplay {
     const trace = JSON.parse(readFileSync(path, "utf8")) as Trace;
     const writers = trace.writers.map((text) => new Writer(bytes(text)));
     const rows = trace.rows.map((text) => Row.decode(bytes(text)));
-    const folds = Array.from(
-      { length: trace.folds },
-      (_, at) =>
-        new Fold(
-          trace.kinds === undefined
-            ? SCHEMA
-            : (named(trace.kinds[at] ?? "") ?? invariant(`a trace's kind ${at}`)),
-          Fold.TOP,
-        ),
+    const kinds = Array.from({ length: trace.folds }, (_, at) =>
+      trace.kinds === undefined
+        ? SCHEMA
+        : (named(trace.kinds[at] ?? "") ?? invariant(`a trace's kind ${at}`)),
     );
+    const folds = kinds.map((kind) => new Fold(kind, Fold.TOP));
     const writer = (at: unknown): Writer =>
       writers[number(at)] ?? new Writer(new Uint8Array(writers[0]?.bytes.length ?? 0));
     const frontier = (held: unknown): Frontier | undefined =>
@@ -189,10 +185,11 @@ export class FoldReplay {
       switch (name) {
         case "renew": {
           const seeded = done(() => {
+            const kind = kinds[at] ?? SCHEMA;
             folds[at] =
               typeof event[2] === "string"
-                ? Fold.decode(SCHEMA, Fold.TOP, bytes(event[2]))
-                : new Fold(SCHEMA, Fold.TOP);
+                ? Fold.decode(kind, Fold.TOP, bytes(event[2]))
+                : new Fold(kind, Fold.TOP);
           });
           lines.push(`renew ${seeded}`);
           break;

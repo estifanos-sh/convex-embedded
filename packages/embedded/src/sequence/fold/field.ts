@@ -1937,7 +1937,7 @@ export class Fold {
           Bytes.encode((piece) => {
             switch (container.kind) {
               case "text":
-                container.text.shape(rows, piece, dot);
+                container.text.shape(rows, piece);
                 return;
               case "list":
                 container.list.shape(rows, piece, dot);

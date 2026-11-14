@@ -1269,6 +1269,9 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
   console.log(typing.trim());
   const folder = join(workspace.scratch, "folds");
   mkdirSync(folder, { recursive: true });
+  const seeded = workspace.outcome(harness, ["merge", "seed", "gate", "4", "300", folder]);
+  writeFileSync(at(prefix, "seed-gate.jsonl"), seeded.output);
+  console.log(seeded.output.trim());
   const paths = Folds.TRACES.map(([seed, steps, writers, purged]) => {
     const trace = join(folder, `fold-${seed}-${steps}-${writers}${purged ? "-purged" : ""}.json`);
     if (!existsSync(trace))
@@ -1302,9 +1305,9 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
   const cycles = join(folder, "fold-cycles.json");
   workspace.read(harness, ["merge", "fold", "trace", "3", "600", "3", cycles, "cycles"]);
   paths.push(cycles);
-  const seeded = join(folder, "fold-seeded.json");
-  workspace.read(harness, ["merge", "fold", "trace", "3", "1200", "3", seeded, "seeded"]);
-  paths.push(seeded);
+  const floored = join(folder, "fold-seeded.json");
+  workspace.read(harness, ["merge", "fold", "trace", "3", "1200", "3", floored, "seeded"]);
+  paths.push(floored, join(folder, "seed-text.json"), join(folder, "seed-rich.json"));
   const reopened = join(folder, "fold-reopened.json");
   workspace.read(harness, ["merge", "fold", "trace", "5", "1200", "3", reopened, "reopened"]);
   paths.push(reopened);
@@ -1316,7 +1319,7 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
   const folds = new Folds(rust, typescript);
   console.log(folds.table().text);
   fail("the fold's ports part", folds.failures);
-  return gate.code;
+  return gate.code === 0 ? seeded.code : gate.code;
 };
 
 /**
@@ -1374,7 +1377,10 @@ const mergeRace = async (prefix: string): Promise<void> => {
     console.log(table.text);
   }
   quiet(before);
-  fail("the fold's gate is red", gated === 0 ? [] : [at(prefix, "fold-gate.jsonl")]);
+  fail(
+    "the fold's gate is red",
+    gated === 0 ? [] : [at(prefix, "fold-gate.jsonl"), at(prefix, "seed-gate.jsonl")],
+  );
 };
 
 /**
