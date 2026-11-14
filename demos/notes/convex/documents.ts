@@ -12,7 +12,7 @@ import { rebase } from "../lib/title";
 const documentValidator = v.object({
   _creationTime: v.number(),
   _id: v.id("documents"),
-  body: v.object({ blocks: v.optional(v.array(v.id("blocks"))) }),
+  body: v.array(v.id("blocks")),
   reviewer: v.optional(v.string()),
   slug: v.string(),
   status: v.optional(v.union(v.literal("draft"), v.literal("review"), v.literal("published"))),
@@ -112,7 +112,7 @@ function documentLimit(value: number | undefined): number {
 
 /**
  * Persist a document's metadata. Without `id`, inserts a new document whose `title` seeds the merge
- * string and whose `body` starts as an empty document. With `id`, the arguments must carry
+ * string and whose `body` starts as an empty list. With `id`, the arguments must carry
  * exactly one write intent: `splices` against the collaborative `title`, a `slug` change, or an
  * `updatedAt` patch. Combining intents throws rather than silently dropping the extra fields, and
  * an `id` that names no intent throws too. `title` is create-only once a document exists — an
@@ -131,7 +131,7 @@ export const write = replicated.mutation({
   handler: async (ctx, args) => {
     if (args.id === undefined) {
       const id = await ctx.db.insert("documents", {
-        body: {},
+        body: [],
         slug: args.slug ?? "untitled",
         title: args.title ?? "Untitled",
         updatedAt: args.updatedAt ?? readTime(),
@@ -218,7 +218,7 @@ export const outline = replicated.query({
   handler: async (ctx, args) => {
     const document = await ctx.db.get(args.id);
     requireCanEdit(document);
-    return document.body.blocks ?? [];
+    return document.body;
   },
 });
 

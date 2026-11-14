@@ -5,7 +5,8 @@ description: Full-text search indexes on the device, ranked with Convex's algori
 
 A `searchIndex` on a replicated or local table is kept on the device too, and `withSearchIndex`
 ranks rows with Convex's own algorithm over the rows the device holds. Its search field may be a
-collaborative `e.text()`:
+collaborative `e.text()`; a rich text (`e.rich()`) is no search field, and the schema refuses it
+`EMBEDDED_DEFINITION`:
 
 <!-- sample: demos/notes/convex/documents.ts -->
 

@@ -8,6 +8,7 @@ import type {
   EmbeddedSchemaPlacements,
 } from "./define";
 import type { EmbeddedMergeMeta } from "./meta";
+import { decodeShape } from "./shape";
 
 /** The analysis `_embedded/schema.ts` carries, read back from its JSON, or `undefined`. */
 export function decodeAnalysis(value: unknown): EmbeddedSchemaAnalysis | undefined {
@@ -138,15 +139,14 @@ function decodeMerge(merge: Record<string, unknown> | undefined): EmbeddedMergeM
       const member = decodeValidator(merge.member);
       return member === undefined ? undefined : { kind: "set", member };
     }
-    case "doc": {
-      const projection = decodeValidator(merge.projection);
-      if (projection === undefined) return undefined;
-      if (merge.shape === undefined) return { kind: "doc", projection };
-      const shape = record(merge.shape);
-      const keys = record(shape?.keys);
-      return shape?.kind === "map" && keys !== undefined
-        ? { kind: "doc", projection, shape: { kind: "map", keys } }
-        : undefined;
+    case "object":
+    case "list":
+    case "tree": {
+      const validator = decodeValidator(merge.validator);
+      const shape = decodeShape(merge.shape);
+      return validator === undefined || shape === undefined
+        ? undefined
+        : { kind: merge.kind, validator, shape };
     }
     default:
       return undefined;

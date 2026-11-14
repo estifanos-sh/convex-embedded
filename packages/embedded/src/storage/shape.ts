@@ -159,13 +159,15 @@ function encodeField(field: MergeFieldDef): Call.MergeFieldDef {
     case "rich":
     case "count":
       return { kind: field.kind, field: field.field, ...optional };
-    case "doc":
+    case "object":
+    case "list":
+    case "tree":
       return {
-        kind: "doc",
+        kind: field.kind,
         field: field.field,
-        projection: field.projection,
+        validator: field.validator,
+        shape: RuntimeValue.check(field.shape),
         ...optional,
-        ...(field.shape === undefined ? {} : { shape: RuntimeValue.check(field.shape) }),
       };
     case "set":
       return { kind: "set", field: field.field, member: field.member, ...optional };

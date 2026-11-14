@@ -191,7 +191,12 @@ export class Writes {
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${path} must be an array of members`);
       for (const [at, member] of value.entries())
         this.#valid(member, definition.member, `${path}[${at}]`);
-    } else if (definition?.kind === "doc") this.#valid(value, definition.projection, path);
+    } else if (
+      definition?.kind === "object" ||
+      definition?.kind === "list" ||
+      definition?.kind === "tree"
+    )
+      this.#valid(value, definition.validator, path);
     else if (definition?.kind === "count" && typeof value !== "number")
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${path} must be a number`);
     if (kind !== undefined) Writes.#limited(() => Fits.check(kind, value));

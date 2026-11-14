@@ -364,10 +364,10 @@ import type { Rendered } from "../../../docs/spec/fields/lineage.yaml";
  *   first page and after one deleted through the page each open and take a keystroke
  *   (`editor.ts`).
  * - `kinds`: three devices apply `crates/bench/src/merge/apps.rs`'s edit mix to one row holding
- *   every kind: rich text, text, count, set, map, a document with a list, a tree, a cell and a list
- *   of row ids, and a page of blocks, each edit written by a nested mutation after a caught one
- *   that threw; the first device's first write is a record its nested call carries past 256
- *   commands, which must be refused.
+ *   every kind: rich text, text, count, set, map, an object with a list, a tree, a plain key and a
+ *   list of row ids, a list of row ids of its own, and a page of blocks, each edit written by a
+ *   nested mutation after a caught one that threw; the first device's first write is a record its
+ *   nested call carries past 256 commands, which must be refused.
  * - `drain-kinds`: `kinds` with `drain`'s returning device: its offline edits go in pushes past one
  *   read-ahead segment, so each call folds a writer's records of every kind at its boundary.
  *
@@ -656,7 +656,19 @@ const convexCode = (error: unknown): string | undefined => {
 /** How far `shout` shifts a scalar on the deployment (`notes.ts`). */
 const SHIFT = 0x10000;
 const PAD = 4000;
-const KINDS = ["text", "rich", "list", "tree", "map", "set", "count", "cell", "doc", "ids"];
+const KINDS = [
+  "text",
+  "rich",
+  "list",
+  "tree",
+  "map",
+  "set",
+  "count",
+  "cell",
+  "doc",
+  "ids",
+  "order",
+];
 /** The collaborative fields of the tables the devices hold. */
 /** Every writer that types markers: the devices, and the deployment's own writer when it types. */
 const writers = spec.devices + (spec.hosted ? 1 : 0);
@@ -1738,6 +1750,8 @@ async function parent(): Promise<void> {
     const nested = (fields.nested ?? {}) as Record<string, unknown>;
     const held = nested.ids as string[] | undefined;
     if (held !== undefined) fields.nested = { ...nested, ids: held.map((id) => ids.indexOf(id)) };
+    const order = fields.order as string[] | undefined;
+    if (order !== undefined) fields.order = order.map((id) => ids.indexOf(id));
     return JSON.stringify(fields, sorted);
   };
   const ready = await all("ready");

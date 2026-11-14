@@ -218,7 +218,9 @@ fn remedy(table: &TableDef, detail: &str) -> String {
         let kind = match merge.kind {
             MergeFieldKind::Count => "count",
             MergeFieldKind::Set => "set",
-            MergeFieldKind::Doc => "doc",
+            MergeFieldKind::Object => "object",
+            MergeFieldKind::List => "list",
+            MergeFieldKind::Tree => "tree",
             MergeFieldKind::Text => "text",
             MergeFieldKind::Rich => "rich text",
         };

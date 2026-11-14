@@ -31,7 +31,7 @@ fn shaped(field: &str, kind: MergeFieldKind, shape: Option<&str>) -> MergeFieldD
         field: field.to_owned(),
         kind,
         optional: true,
-        projection: None,
+        validator: None,
         shape: shape.map(|shape| {
             let shape = storage::json::value(shape).unwrap_or(Value::Null);
             value::Encoded::from(&shape)
@@ -54,7 +54,7 @@ pub(super) fn kinds() -> Vec<MergeFieldDef> {
     let list = |field, item: &str| {
         shaped(
             field,
-            MergeFieldKind::Doc,
+            MergeFieldKind::List,
             Some(&format!(r#"{{"kind":"list","item":{item}}}"#)),
         )
     };
@@ -64,14 +64,14 @@ pub(super) fn kinds() -> Vec<MergeFieldDef> {
         list(MAPS, r#"{"kind":"map"}"#),
         shaped(
             TREE,
-            MergeFieldKind::Doc,
+            MergeFieldKind::Tree,
             Some(r#"{"kind":"tree","item":{"kind":"map"}}"#),
         ),
         shaped(COUNT, MergeFieldKind::Count, None),
         shaped(SET, MergeFieldKind::Set, None),
-        shaped(MAP, MergeFieldKind::Doc, None),
-        shaped(LIST, MergeFieldKind::Doc, Some(r#"{"kind":"list"}"#)),
-        shaped(RICH, MergeFieldKind::Rich, Some(r#"{"kind":"rich"}"#)),
+        shaped(MAP, MergeFieldKind::Object, None),
+        shaped(LIST, MergeFieldKind::List, Some(r#"{"kind":"list"}"#)),
+        shaped(RICH, MergeFieldKind::Rich, None),
     ]
 }
 

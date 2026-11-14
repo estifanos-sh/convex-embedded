@@ -36,6 +36,7 @@ export const seed = replicated.mutation({
       rich: { text: "", marks: [] },
       count: 0,
       set: [],
+      order: [],
       map: {},
       nested: {},
       page: {},
@@ -190,6 +191,7 @@ export const fill = replicated.mutation({
       rich: { text: "", marks: [] },
       count: 0,
       set: [],
+      order: [],
       map: {},
       nested: {
         list: Array.from({ length: list }, (_, at) => ({ n: at, v: at % 250 })),
@@ -215,6 +217,7 @@ export const own = replicated.mutation({
       rich: { text: "", marks: [] },
       count: 0,
       set: [],
+      order: [],
       map: {},
       nested: {},
       page: {},
@@ -308,8 +311,8 @@ export const notes = replicated.query({
 
 /**
  * One edit of `kind` with the mix's four numbers; answers the row as it wrote it. `ids` is the
- * plain-value list of the run's note ids (`e.list(v.id("notes"))`): the mix's values
- * (`Apps.IDS`) name the run's notes in order.
+ * plain-value list of the run's note ids (`e.list(v.id("notes"))`) nested in a document, `order`
+ * the same list as a field of its own: the mix's values (`Apps.IDS`) name the run's notes in order.
  */
 export const edit = replicated.mutation({
   args: {
@@ -330,22 +333,24 @@ export const edit = replicated.mutation({
     }
     const [p0 = 0, p1 = 0, p2 = 0, p3 = 0] = params;
     const numbers = [p0, p1, p2, p3] as const;
-    if (kind === "ids") {
+    if (kind === "ids" || kind === "order") {
       const pool = (
         await ctx.db
           .query("notes")
           .withIndex("by_run", (q) => q.eq("run", run))
           .take(6)
       ).map((note) => note._id);
-      const named = (row.nested.ids ?? []).map((id) => Apps.IDS[pool.indexOf(id)] ?? null);
-      const next = Apps.mutate(kind, named, numbers) as string[];
+      const held = kind === "ids" ? (row.nested.ids ?? []) : row.order;
+      const named = held.map((id) => Apps.IDS[pool.indexOf(id)] ?? null);
+      const next = Apps.mutate("ids", named, numbers) as string[];
       const ids = next.map((name) => pool[Apps.IDS.indexOf(name)] as GenericId<"notes">);
-      await ctx.runMutation(written, {
-        id: row._id,
-        field: "nested",
-        value: { ...row.nested, ids },
-      });
-      scribble(row.nested);
+      await ctx.runMutation(
+        written,
+        kind === "ids"
+          ? { id: row._id, field: "nested", value: { ...row.nested, ids } }
+          : { id: row._id, field: "order", value: ids },
+      );
+      scribble(held);
       return await ctx.db.get(row._id);
     }
     if (kind in NESTED) {

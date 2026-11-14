@@ -5,7 +5,6 @@ import type { GenericValidator, ObjectType, Validator, VObject } from "convex/va
 
 import { EmbeddedDefinitionError } from "../lib/error";
 import { Annotated, fieldMeta } from "./meta";
-import { nestedShape } from "./shape";
 
 /** Placement assigned to a table materialized by an embedded client. */
 export type EmbeddedTablePlacement = "replicated" | "local";
@@ -49,7 +48,7 @@ export function replicatedTable<DocumentSchema extends EmbeddedDocument>(
  * @param documentSchema The table's Convex field validators.
  * @returns A replicated table definition accepted by {@link defineEmbeddedSchema}.
  * @throws {@link EmbeddedError} `EMBEDDED_DEFINITION` for an `e.*` field below the top level of
- * the row, or a document-only kind outside `e.doc`.
+ * the row.
  */
 export function replicatedTable<DocumentSchema extends EmbeddedFields>(
   documentSchema: DocumentSchema,
@@ -103,18 +102,13 @@ function place<V extends GenericValidator, Placement extends EmbeddedTablePlacem
     const meta = fieldMeta.decode(validator);
     // A collaborative field's state is keyed by its path in every row of its table; a union
     // member's field is absent from the rows of every other member.
-    if (union && (meta !== undefined || nestedShape.decode(validator) !== undefined)) {
+    if (union && meta !== undefined) {
       throw new EmbeddedDefinitionError(
         `${helper} field ${field} is declared inside a union: a union table holds plain fields only`,
       );
     }
     if (placement === "local" && meta !== undefined) {
       throw new EmbeddedDefinitionError(`localTable field ${field} cannot use an e.* annotation`);
-    }
-    if (nestedShape.decode(validator) !== undefined) {
-      throw new EmbeddedDefinitionError(
-        `${field} declares a kind that lives inside a document: declare it inside e.doc`,
-      );
     }
     if (hasNestedEmbeddedAnnotation(validator)) {
       throw new EmbeddedDefinitionError(`embedded field annotation must be top-level: ${field}`);
@@ -148,23 +142,15 @@ function documentFields(
   throw new EmbeddedDefinitionError(`${helper} must declare an object or a union of objects`);
 }
 
-// A document declares its nested kinds with the same helpers, so a text, count or set inside an
-// `e.doc` is a nested kind rather than a misplaced field annotation.
+// A collaborative field declares its nested kinds with the same helpers, so an `e.*` inside one is
+// a nested kind rather than a misplaced field annotation.
 function hasNestedEmbeddedAnnotation(validator: GenericValidator): boolean {
+  if (fieldMeta.decode(validator) !== undefined) return false;
   const seen = new WeakSet<object>();
-  const document = fieldMeta.decode(validator) !== undefined;
   const visit = (value: unknown, root: boolean): boolean => {
     if (typeof value !== "object" || value === null || seen.has(value)) return false;
     seen.add(value);
-    const meta = fieldMeta.decode(value);
-    const nested =
-      document &&
-      meta !== undefined &&
-      (meta.merge.kind === "text" ||
-        meta.merge.kind === "rich" ||
-        meta.merge.kind === "count" ||
-        meta.merge.kind === "set");
-    if (!root && meta !== undefined && !nested) return true;
+    if (!root && fieldMeta.decode(value) !== undefined) return true;
     for (const child of Object.values(value)) {
       if (typeof child === "function") continue;
       if (visit(child, false)) return true;

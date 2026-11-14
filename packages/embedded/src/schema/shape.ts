@@ -1,6 +1,6 @@
 import type { GenericValidator } from "convex/values";
 
-import { Annotated, fieldMeta } from "./meta";
+import { fieldMeta } from "./meta";
 
 /**
  * How a document's value is written, key by key: a plain value is replaced whole, and a nested
@@ -8,7 +8,11 @@ import { Annotated, fieldMeta } from "./meta";
  */
 export type Shape =
   | { readonly kind: "value" }
-  | { readonly kind: "text" | "rich" | "count" | "set" | "cell" }
+  | { readonly kind: "text" | "rich" | "count" | "set" }
+  | Container;
+
+/** A shape that holds nested kinds: what `e.object`, `e.list` and `e.tree` declare. */
+export type Container =
   | { readonly kind: "map"; readonly keys: Readonly<Record<string, Shape>> }
   | {
       readonly kind: "list";
@@ -16,36 +20,32 @@ export type Shape =
     }
   | { readonly kind: "tree"; readonly item: Extract<Shape, { kind: "map" }> };
 
-/** A document shape as its metadata carries it, or `undefined` when it holds none. */
-export function decodeShape(value: unknown): Extract<Shape, { kind: "map" }> | undefined {
-  if (typeof value !== "object" || value === null || !("kind" in value) || !("keys" in value))
-    return undefined;
-  const { kind, keys } = value;
-  if (kind !== "map" || typeof keys !== "object" || keys === null) return undefined;
-  // Written by `mapOf` and carried as plain JSON: a map whose keys are shapes.
-  return { kind, keys: keys as Readonly<Record<string, Shape>> };
+/** A container shape as its metadata carries it, or `undefined` when it holds none. */
+export function decodeShape(value: unknown): Container | undefined {
+  if (typeof value !== "object" || value === null || !("kind" in value)) return undefined;
+  if (value.kind === "map")
+    return "keys" in value && typeof value.keys === "object" && value.keys !== null
+      ? // Written by `mapOf` and carried as plain JSON: a map whose keys are shapes.
+        { kind: "map", keys: value.keys as Readonly<Record<string, Shape>> }
+      : undefined;
+  if (!("item" in value)) return undefined;
+  const item = decodeShape(value.item);
+  if (value.kind === "tree") return item?.kind === "map" ? { kind: "tree", item } : undefined;
+  if (value.kind !== "list") return undefined;
+  if (item?.kind === "map") return { kind: "list", item };
+  const plain = value.item;
+  return typeof plain === "object" && plain !== null && "kind" in plain && plain.kind === "value"
+    ? { kind: "list", item: { kind: "value" } }
+    : undefined;
 }
-
-/** The nested kind a validator declares inside a document, when an `e.*` helper marked it. */
-export const nestedShape = new Annotated<Shape>("convex-embedded:nested");
 
 const VALUE: Shape = Object.freeze({ kind: "value" });
 
 /** The shape a validator declares: its nested kinds, or a plain value replaced whole. */
 export function shapeOf(validator: GenericValidator): Shape {
-  const nested = nestedShape.decode(validator);
-  if (nested !== undefined) return nested;
-  const merge = fieldMeta.decode(validator);
-  if (merge !== undefined) {
-    const meta = merge.merge;
-    if (
-      meta.kind === "text" ||
-      meta.kind === "rich" ||
-      meta.kind === "count" ||
-      meta.kind === "set"
-    )
-      return Object.freeze({ kind: meta.kind });
-  }
+  const merge = fieldMeta.decode(validator)?.merge;
+  if (merge !== undefined)
+    return "shape" in merge ? merge.shape : Object.freeze({ kind: merge.kind });
   if (validator.kind !== "object") return VALUE;
   const map = mapOf(validator);
   return Object.values(map.keys).some((shape) => shape.kind !== "value") ? map : VALUE;

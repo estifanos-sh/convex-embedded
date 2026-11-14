@@ -147,8 +147,8 @@ The view root is what makes a positional edit (an insertion, deletion, mark, pla
 or move) safe to merge: it is a place in the view the device authored it on, so the same bytes on
 another state are another write. A plain text's view root names the view as pieces of
 canonical(`S`) and runs of the ids its pending records minted, under canonical(`S`)'s visible root;
-any other kind's is its visible root. A keyed edit (an assignment, a set member, a count's
-difference, a cell's value) means the same on any `B`, so key-addressed kinds merge across bases.
+any other kind's is its visible root. A keyed edit (an assignment, a set member or a count's
+difference) means the same on any `B`, so key-addressed kinds merge across bases.
 Records pipelined behind a record of their own writer that Heads stood on its prediction, so in a
 positional kind they Head too: a Head cascades within the batch it came in.
 
@@ -212,21 +212,21 @@ on the snapshot and settles as any record does.
 
 Legend: **Y** = guaranteed. **U** = unsupported; the claim is not made. **—** = does not apply.
 
-| Event                                                    | cell | count | set | doc | list | text | tree |
-| -------------------------------------------------------- | ---- | ----- | --- | --- | ---- | ---- | ---- |
-| clean close and reopen keeps accepted bytes              | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
-| OPFS reopen keeps field bytes                            | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
-| process kill with a pending, settled or archived record  | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
-| offline edit, later join: merged or archived, never lost | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
-| a keyed edit authored on another base still merges       | Y    | Y     | Y   | Y   | —    | —    | —    |
-| a record of several fields settles once for all of them  | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
-| a hosted write is placed as a device's merged record is  | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
-| every replica converges on the deployment's value        | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
-| a record past a bound lands nothing                      | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
-| a retracted item never renders again                     | —    | —     | —   | —   | Y    | Y    | Y    |
-| a retracted item still anchors its neighbours            | —    | —     | —   | —   | Y    | Y    | Y    |
-| a tree move the cycle law refuses goes back              | —    | —     | —   | —   | —    | —    | Y    |
-| replica writer, counter and clock across restart         | Y    | Y     | Y   | Y   | Y    | Y    | Y    |
+| Event                                                    | count | set | object | list | text | tree |
+| -------------------------------------------------------- | ----- | --- | ------ | ---- | ---- | ---- |
+| clean close and reopen keeps accepted bytes              | Y     | Y   | Y      | Y    | Y    | Y    |
+| OPFS reopen keeps field bytes                            | Y     | Y   | Y      | Y    | Y    | Y    |
+| process kill with a pending, settled or archived record  | Y     | Y   | Y      | Y    | Y    | Y    |
+| offline edit, later join: merged or archived, never lost | Y     | Y   | Y      | Y    | Y    | Y    |
+| a keyed edit authored on another base still merges       | Y     | Y   | Y      | —    | —    | —    |
+| a record of several fields settles once for all of them  | Y     | Y   | Y      | Y    | Y    | Y    |
+| a hosted write is placed as a device's merged record is  | Y     | Y   | Y      | Y    | Y    | Y    |
+| every replica converges on the deployment's value        | Y     | Y   | Y      | Y    | Y    | Y    |
+| a record past a bound lands nothing                      | Y     | Y   | Y      | Y    | Y    | Y    |
+| a retracted item never renders again                     | —     | —   | —      | Y    | Y    | Y    |
+| a retracted item still anchors its neighbours            | —     | —   | —      | Y    | Y    | Y    |
+| a tree move the cycle law refuses goes back              | —     | —   | —      | —    | —    | Y    |
+| replica writer, counter and clock across restart         | Y     | Y   | Y      | Y    | Y    | Y    |
 
 A record commits in the same store transaction as its rows and envelope, so every crash law of the
 store ("Acknowledged writes are durable", below) holds for it as for a row, natively and on

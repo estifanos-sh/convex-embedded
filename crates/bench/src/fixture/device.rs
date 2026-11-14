@@ -16,7 +16,7 @@ pub(crate) fn schema() -> StoreSchema {
                 field: FIELD.to_owned(),
                 kind: MergeFieldKind::Text,
                 optional: false,
-                projection: None,
+                validator: None,
                 shape: None,
                 member: None,
             }],

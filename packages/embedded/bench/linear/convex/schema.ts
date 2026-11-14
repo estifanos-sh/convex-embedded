@@ -39,7 +39,7 @@ export default defineEmbeddedSchema({
     body: e.rich(),
     /** A plain text the `drain-text` check types into, as the others type into `body`. */
     plain: e.text(),
-    doc: e.doc(v.object({ items: v.optional(e.list(v.object({ n: v.number() }))) })),
+    doc: e.object(v.object({ items: v.optional(e.list(v.object({ n: v.number() }))) })),
     run: v.string().optional(),
     /** When a run's seed committed: no edit's snapshot reads it later (`notes:edit`). */
     at: v.commitTs().optional(),
@@ -157,7 +157,7 @@ export default defineEmbeddedSchema({
   // The `parts` check's list, whose value grows past a Convex document's bytes.
   parts: replicatedTable({
     run: v.string(),
-    doc: e.doc(v.object({ items: v.optional(e.list(v.object({ n: v.array(v.number()) }))) })),
+    doc: e.object(v.object({ items: v.optional(e.list(v.object({ n: v.array(v.number()) }))) })),
   }).index("by_run", ["run"]),
   // The `ceiling` check's rows (`bench/ceiling.ts`).
   ceilings: replicatedTable({
@@ -208,7 +208,8 @@ export default defineEmbeddedSchema({
     rich: e.rich(),
     count: e.count(),
     set: e.set(v.number()),
-    map: e.doc(
+    order: e.list(v.id("notes")),
+    map: e.object(
       v.object({
         a: v.optional(v.number()),
         b: v.optional(v.number()),
@@ -219,11 +220,11 @@ export default defineEmbeddedSchema({
         tags: v.optional(v.array(v.number())),
       }),
     ),
-    nested: e.doc(
+    nested: e.object(
       v.object({
         list: v.optional(e.list(v.object({ n: v.number(), v: v.number() }))),
         tree: v.optional(e.tree(v.object({ v: v.number() }))),
-        cell: e.cell(v.union(v.string(), v.number())).optional(),
+        cell: v.optional(v.union(v.string(), v.number())),
         ids: e.list(v.id("notes")).optional(),
         members: e.set(v.id("notes")).optional(),
         staffed: v.optional(
@@ -233,16 +234,16 @@ export default defineEmbeddedSchema({
         tally: v.optional(e.count()),
       }),
     ),
-    page: e.doc(
+    page: e.object(
       v.object({
         title: v.optional(e.rich()),
         blocks: v.optional(e.tree(v.object({ type: v.string(), content: e.rich() }))),
         owned: v.optional(e.tree(v.object({ owner: v.id("notes") }))),
       }),
     ),
-    pair: v.optional(e.doc(v.object({ a: v.optional(e.text()), b: v.optional(e.text()) }))),
+    pair: v.optional(e.object(v.object({ a: v.optional(e.text()), b: v.optional(e.text()) }))),
     deep: v.optional(
-      e.doc(
+      e.object(
         v.object({
           items: v.optional(
             e.list(
@@ -268,7 +269,7 @@ export default defineEmbeddedSchema({
     run: v.string(),
     tag: v.string().optional(),
     text: v.optional(e.text()),
-    doc: v.optional(e.doc(v.object({ items: v.optional(e.list(v.object({ n: v.number() }))) }))),
+    doc: v.optional(e.object(v.object({ items: v.optional(e.list(v.object({ n: v.number() }))) }))),
     count: v.optional(e.count()),
   }).index("by_run", ["run"]),
   spend: replicatedTable({ run: v.string() }).index("by_run", ["run"]),
@@ -279,10 +280,10 @@ export default defineEmbeddedSchema({
   spreads: replicatedTable({
     run: v.string(),
     content: e.rich(),
-    children: e.doc(
+    children: e.object(
       v.object({ blocks: v.optional(e.list(v.id("spreads"))), stamp: v.optional(v.number()) }),
     ),
-    nested: e.doc(
+    nested: e.object(
       v.object({
         inner: v.optional(v.object({ n: v.number() })),
         items: v.optional(e.list(v.object({ n: v.number() }))),
@@ -298,7 +299,7 @@ export default defineEmbeddedSchema({
     run: v.string(),
     name: v.string(),
     title: e.text(),
-    body: e.doc(v.object({ blocks: v.optional(e.list(v.id("blocks"))) })),
+    body: e.object(v.object({ blocks: v.optional(e.list(v.id("blocks"))) })),
   }).index("by_run", ["run"]),
   blocks: replicatedTable({
     run: v.string(),
@@ -312,12 +313,12 @@ export default defineEmbeddedSchema({
    */
   papers: replicatedTable({
     run: v.string(),
-    body: e.doc(v.object({ blocks: v.optional(e.list(v.id("paragraphs"))) })),
+    body: e.object(v.object({ blocks: v.optional(e.list(v.id("paragraphs"))) })),
   }),
   paragraphs: replicatedTable({
     paper: v.id("papers"),
     content: e.rich(),
-    children: e.doc(
+    children: e.object(
       v.object({ blocks: v.optional(e.list(v.id("paragraphs"))), stamp: v.optional(v.number()) }),
     ),
     stamp: v.optional(v.number()),

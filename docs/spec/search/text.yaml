@@ -9,3 +9,9 @@ Rendered:
     filter values and keeps the terms.
   from: [principles.Deterministic, principles.Cost]
   checked: [search]
+
+Rich:
+  rule: >-
+    A rich text is no search field: a search index over an `e.rich()` is `EMBEDDED_DEFINITION` at
+    schema time, as Convex tokenizes string values only.
+  from: [principles.Convex, principles.Typed]

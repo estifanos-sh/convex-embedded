@@ -58,7 +58,7 @@
       "mergeFields": [
         {
           "field": "page",
-          "kind": "doc",
+          "kind": "object",
           "shape": {
             "kind": "map",
             "keys": {
@@ -199,7 +199,7 @@
       "mergeFields": [
         {
           "field": "items",
-          "kind": "doc",
+          "kind": "object",
           "shape": {
             "kind": "map",
             "keys": {

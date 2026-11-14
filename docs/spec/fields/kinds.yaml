@@ -1,10 +1,11 @@
 # Kinds: what a write to a collaborative field authors, per kind: the write law. `sequence`
-# replicates one field: a typed root of `text` (marks optional), `list`, `tree`, `map` (`doc`),
-# `set`, `count` and `cell` containers. A `record` is one replica's atomic write of every field one
-# mutation writes; an `edit` one change at a container's `path`, positional on the view it was
-# authored on; an `entry` one place in a field's log, its `seq` its commit's ordinal; an `op` one
-# canonical change, positional at the state before it, carrying the ids it expects; a `writer`
-# authors records; an `Id` (writer, clock) names what it minted. None is application surface.
+# replicates one field: a typed root of `text`, `rich`, `list`, `tree`, `map` (`e.object`), `set`
+# and `count` containers, and the `cell` that holds a field's presence (fields/log.yaml, Removed). A
+# `record` is one replica's atomic write of every field one mutation writes; an `edit` one change at
+# a container's `path`, positional on the view it was authored on; an `entry` one place in a field's
+# log, its `seq` its commit's ordinal; an `op` one canonical change, positional at the state before
+# it, carrying the ids it expects; a `writer` authors records; an `Id` (writer, clock) names what it
+# minted. None is application surface.
 
 Plain:
   rule: >-
@@ -30,9 +31,8 @@ Diff:
       otherwise); none when equal.
     - `set` (an array): `Remove` of dropped members, then `Add` of new ones, by Convex's index key,
       rendered in Convex's value order.
-    - `map`, `doc` (an object): `Assign` per changed plain key, `Unset` per dropped key; a plain
-      value replaced whole, a nested-kind key diffed by its kind (a dropped nested cell cleared).
-    - `cell` (any value): a `Cell` when it differs.
+    - `map` (an object): `Assign` per changed plain key, `Unset` per dropped key; a plain value
+      replaced whole, a nested-kind key diffed by its kind.
     - `list` (an array of objects): identity by reserved `_id`: a new item placed after its
       predecessor (else first), a dropped one retracted, only items outside the base's longest
       ordered run moved (O(n log n)); other keys as a map.
@@ -55,14 +55,14 @@ Opaque:
 
 Nesting:
   rule: >-
-    A `doc` declares nested kinds in its projection validator, every other value plain; `e.list`,
-    `e.tree` and `e.cell` nest only in an `e.doc` (`EMBEDDED_DEFINITION` otherwise), while `e.text`,
-    `e.rich`, `e.count` and `e.set` also stand alone.
+    Every kind stands alone as a field, and nests as a key of an `e.object`, a list item or a tree
+    node, which declare their nested kinds in their validators, every other value plain; an `e.*`
+    anywhere else in a row is `EMBEDDED_DEFINITION`.
   from: []
 
 Unwritten:
   rule: >-
-    A field a `doc` declares renders only once a row its view knows reached it: until then the value
+    A field an `e.object` declares renders only once a row its view knows reached it: until then the value
     omits it, as the row does, never its kind's empty value. A write of the empty value on a field
     no known row reached, which no other change authors, reaches it by a map `Assign` of that empty
     value under the field's key, the one value an `Assign` on a declared key may carry, and a write

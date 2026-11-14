@@ -33,6 +33,7 @@ export const seed = replicated.mutation({
       rich: { text, marks: [] },
       count: n,
       set: [n],
+      order: [],
       map: { a: n },
       nested: {
         list: Array.from({ length: items }, (_, at) => ({ n, v: at + 1 })),

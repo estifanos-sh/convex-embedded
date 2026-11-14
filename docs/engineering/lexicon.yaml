@@ -77,3 +77,11 @@ Epochs:
     The outbox file's header counter keeps the name its frozen layout gives it
     (docs/spec/storage/outbox.md).
   from: []
+
+Kinds:
+  rule: >-
+    A collaborative kind is named for the Convex validator its value is (`e.object` a `v.object`,
+    `e.text` a `v.string`, `e.count` a `v.number`), or for its merge where no validator names it
+    (`e.rich`, `e.list`, `e.tree`, `e.set`); "document" means a row, as in Convex, never a field's
+    value.
+  from: [principles.Convex]

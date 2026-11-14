@@ -75,9 +75,11 @@ const fn kind_tag(kind: MergeFieldKind) -> i64 {
     match kind {
         MergeFieldKind::Count => 0,
         MergeFieldKind::Set => 1,
-        MergeFieldKind::Doc => 2,
+        MergeFieldKind::Object => 2,
         MergeFieldKind::Text => 3,
         MergeFieldKind::Rich => 4,
+        MergeFieldKind::List => 5,
+        MergeFieldKind::Tree => 6,
     }
 }
 
@@ -96,7 +98,7 @@ fn table(mut record: Record, table: &TableDef) -> Record {
                 .text(&field.field)
                 .int(kind_tag(field.kind))
                 .flag(field.optional),
-            field.projection.as_ref(),
+            field.validator.as_ref(),
         );
         record = validator(record, field.member.as_ref());
         record = validator(record, field.shape.as_ref());
@@ -127,13 +129,15 @@ fn read_table(values: &mut Values<'_>) -> Result<TableDef, StorageError> {
                 kind: match values.int()? {
                     0 => MergeFieldKind::Count,
                     1 => MergeFieldKind::Set,
-                    2 => MergeFieldKind::Doc,
+                    2 => MergeFieldKind::Object,
                     3 => MergeFieldKind::Text,
                     4 => MergeFieldKind::Rich,
+                    5 => MergeFieldKind::List,
+                    6 => MergeFieldKind::Tree,
                     _ => return Err(corrupt("merge field kind")),
                 },
                 optional: values.flag()?,
-                projection: read_validator(values)?,
+                validator: read_validator(values)?,
                 member: read_validator(values)?,
                 shape: read_validator(values)?,
             })

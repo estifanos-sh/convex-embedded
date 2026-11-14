@@ -14,7 +14,7 @@ const schema = defineEmbeddedSchema({
     title: e.text(),
     views: e.count(),
     tags: e.set(v.string()),
-    body: e.doc(v.object({ blocks: v.optional(e.list(v.id("blocks"))) })),
+    body: e.list(v.id("blocks")),
   }),
   blocks: replicatedTable({
     documentId: v.id("documents"),
@@ -30,16 +30,15 @@ export const rename = replicated.mutation({
 });
 ```
 
-| Kind                | Value                                         | A write merges as                                            |
-| ------------------- | --------------------------------------------- | ------------------------------------------------------------ |
-| `e.text()`          | a string                                      | character inserts and removals                               |
-| `e.rich()`          | `{ text, marks: { from, to, key, value }[] }` | characters, then each mark over the characters it changed    |
-| `e.count()`         | a number                                      | the difference added                                         |
-| `e.set(member)`     | an array, in Convex's value order             | members added and removed                                    |
-| `e.doc(projection)` | an object                                     | key by key; a key typed as a nested kind merges by that kind |
-| `e.list(item)`      | items with `_id`, or plain values             | inserts, removals and moves                                  |
-| `e.tree(node)`      | nodes with `_id` and `children`               | inserts, removals, moves and new parents                     |
-| `e.cell(value)`     | any value                                     | replaced whole                                               |
+| Kind               | Value                                         | A write merges as                                                                   |
+| ------------------ | --------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `e.text()`         | a string                                      | character inserts and removals                                                      |
+| `e.rich()`         | `{ text, marks: { from, to, key, value }[] }` | characters, then each mark over the characters it changed                           |
+| `e.count()`        | a number                                      | the difference added                                                                |
+| `e.set(member)`    | an array, in Convex's value order             | members added and removed                                                           |
+| `e.object(fields)` | an object                                     | key by key: a key typed as a kind merges by that kind, any other key replaced whole |
+| `e.list(item)`     | items with `_id`, or plain values             | inserts, removals and moves                                                         |
+| `e.tree(node)`     | nodes with `_id` and `children`               | inserts, removals, moves and new parents                                            |
 
 A list or tree item carries the engine's identity as `_id`, as a Convex document carries its own:
 write an item without `_id` to add it, leave one out to remove it, and reorder the array to move.
@@ -58,8 +57,8 @@ a plain column, so concurrent moves of one row behave as plain Convex does: each
 on the deployment in arrival order and the last one stands, and a device whose move ran on a
 different order than it showed shows the deployment's row once the move settles.
 
-`e.list`, `e.tree` and `e.cell` are declared inside an `e.doc` projection only;
-`e.text`, `e.rich`, `e.count` and `e.set` are fields of their own too. Offline, a mutation runs on the device
+Every kind is a field of its own, and every kind nests as a key of an `e.object`, a list item or a
+tree node; a plain key beside them is replaced whole, the last write standing. Offline, a mutation runs on the device
 and its change merges when it reaches the deployment; a scheduled or internal mutation writes the
 same way on the deployment. When the deployment's run of the mutation writes the field differently
 from the device's run, the deployment's write stands and the device keeps what it showed as a

@@ -6,11 +6,6 @@ import {
 import { v } from "convex/values";
 import { e } from "@estifanos-sh/convex-embedded/values";
 
-// A document's body is its blocks, each a row with its own rich text; the document and each
-// block hold the order of the blocks beneath them as a list of their ids, so two writers who
-// add, drop or move blocks at once merge rather than overwrite.
-const order = () => e.doc(v.object({ blocks: v.optional(e.list(v.id("blocks"))) }));
-
 const schema = defineEmbeddedSchema({
   attachments: replicatedTable({
     contentType: v.string(),
@@ -26,9 +21,10 @@ const schema = defineEmbeddedSchema({
   blocks: replicatedTable({
     content: e.rich(),
     // `stamp` beside the order: the stamp of the text as this writer last saw it (see `stamp`).
-    children: e.doc(
-      v.object({ blocks: v.optional(e.list(v.id("blocks"))), stamp: v.optional(v.number()) }),
-    ),
+    children: e.object({
+      blocks: v.optional(e.list(v.id("blocks"))),
+      stamp: v.optional(v.number()),
+    }),
     documentId: v.id("documents"),
     // The block whose children order holds this one; absent at the top level. A replay reads it
     // as the deployment holds it, so `blocks.ts` finds where a block is now, not where it was.
@@ -44,7 +40,10 @@ const schema = defineEmbeddedSchema({
     .index("by_documentId", ["documentId"])
     .index("by_parent", ["parent"]),
   documents: replicatedTable({
-    body: order(),
+    // A document's body is its blocks, each a row with its own rich text; the document and each
+    // block hold the order of the blocks beneath them as a list of their ids, so two writers who
+    // add, drop or move blocks at once merge rather than overwrite.
+    body: e.list(v.id("blocks")),
     // A plain field: the deployment's run of each write decides it, and a write the app's own
     // rule refuses there (a published document is final) is kept as a revision of the document.
     status: v.optional(v.union(v.literal("draft"), v.literal("review"), v.literal("published"))),

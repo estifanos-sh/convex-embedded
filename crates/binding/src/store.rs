@@ -243,38 +243,12 @@ impl TryFrom<Schema> for storage::StoreSchema {
                     indexes.push(index);
                 }
             }
-            let mut merge_fields = Vec::new();
-            for field in table.merge_fields.unwrap_or_default() {
-                merge_fields.push(match field {
-                    crate::MergeFieldDef::Text { field, optional } => {
-                        merge_field(field, storage::MergeFieldKind::Text, optional)
-                    }
-                    crate::MergeFieldDef::Rich { field, optional } => {
-                        merge_field(field, storage::MergeFieldKind::Rich, optional)
-                    }
-                    crate::MergeFieldDef::Count { field, optional } => {
-                        merge_field(field, storage::MergeFieldKind::Count, optional)
-                    }
-                    crate::MergeFieldDef::Doc {
-                        field,
-                        optional,
-                        projection,
-                        shape,
-                    } => storage::MergeFieldDef {
-                        projection: Some(projection),
-                        shape,
-                        ..merge_field(field, storage::MergeFieldKind::Doc, optional)
-                    },
-                    crate::MergeFieldDef::Set {
-                        field,
-                        optional,
-                        member,
-                    } => storage::MergeFieldDef {
-                        member: Some(member),
-                        ..merge_field(field, storage::MergeFieldKind::Set, optional)
-                    },
-                });
-            }
+            let merge_fields = table
+                .merge_fields
+                .unwrap_or_default()
+                .into_iter()
+                .map(merge_def)
+                .collect();
             tables.push(std::sync::Arc::new(storage::TableDef {
                 search_indexes,
                 name: table.name,
@@ -302,6 +276,64 @@ impl TryFrom<Schema> for storage::StoreSchema {
     }
 }
 
+fn merge_def(field: crate::MergeFieldDef) -> storage::MergeFieldDef {
+    match field {
+        crate::MergeFieldDef::Text { field, optional } => {
+            merge_field(field, storage::MergeFieldKind::Text, optional)
+        }
+        crate::MergeFieldDef::Rich { field, optional } => {
+            merge_field(field, storage::MergeFieldKind::Rich, optional)
+        }
+        crate::MergeFieldDef::Count { field, optional } => {
+            merge_field(field, storage::MergeFieldKind::Count, optional)
+        }
+        crate::MergeFieldDef::Object {
+            field,
+            optional,
+            validator,
+            shape,
+        } => shaped(
+            field,
+            storage::MergeFieldKind::Object,
+            optional,
+            validator,
+            shape,
+        ),
+        crate::MergeFieldDef::List {
+            field,
+            optional,
+            validator,
+            shape,
+        } => shaped(
+            field,
+            storage::MergeFieldKind::List,
+            optional,
+            validator,
+            shape,
+        ),
+        crate::MergeFieldDef::Tree {
+            field,
+            optional,
+            validator,
+            shape,
+        } => shaped(
+            field,
+            storage::MergeFieldKind::Tree,
+            optional,
+            validator,
+            shape,
+        ),
+        crate::MergeFieldDef::Set {
+            field,
+            optional,
+            member,
+        } => storage::MergeFieldDef {
+            member: Some(member),
+            ..merge_field(field, storage::MergeFieldKind::Set, optional)
+        },
+    }
+}
+
 fn merge_field(
     field: String,
     kind: storage::MergeFieldKind,
@@ -311,9 +343,23 @@ fn merge_field(
         field,
         kind,
         optional,
-        projection: None,
+        validator: None,
         member: None,
         shape: None,
+    }
+}
+
+fn shaped(
+    field: String,
+    kind: storage::MergeFieldKind,
+    optional: bool,
+    validator: value::Encoded,
+    shape: value::Encoded,
+) -> storage::MergeFieldDef {
+    storage::MergeFieldDef {
+        validator: Some(validator),
+        shape: Some(shape),
+        ..merge_field(field, kind, optional)
     }
 }
 

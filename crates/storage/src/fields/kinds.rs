@@ -11,8 +11,9 @@ use crate::types::MergeFieldKind;
 pub struct Kinds;
 
 impl Kinds {
-    /// The kind a schema's field declares: a `doc` by its shape (`schema/shape.ts`), each key the
-    /// shape names a nested kind that container and every other key plain.
+    /// The kind a schema's field declares: an `object`, `list` or `tree` by its shape
+    /// (`schema/shape.ts`), each key the shape names a nested kind that container and every other
+    /// key plain.
     #[must_use]
     #[cfg_attr(
         not(feature = "bench"),
@@ -24,7 +25,7 @@ impl Kinds {
             (MergeFieldKind::Rich, _) => Kind::Rich,
             (MergeFieldKind::Count, _) => Kind::Count,
             (MergeFieldKind::Set, _) => Kind::Set,
-            (MergeFieldKind::Doc, shape) => shape
+            (MergeFieldKind::Object | MergeFieldKind::List | MergeFieldKind::Tree, shape) => shape
                 .and_then(Self::shape)
                 .unwrap_or_else(|| Kind::Map(Vec::new())),
         }
@@ -49,7 +50,6 @@ impl Kinds {
             "rich" => Kind::Rich,
             "count" => Kind::Count,
             "set" => Kind::Set,
-            "cell" => Kind::Cell,
             "list" => Kind::List(Box::new(item())),
             "tree" => Kind::Tree(Box::new(item())),
             "map" => {

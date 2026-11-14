@@ -384,11 +384,11 @@ pub struct MergeFieldDef {
     /// its kind's empty value when no causal state exists; an optional one stays absent so an
     /// application can still tell "never initialized" from "initialized and empty".
     pub optional: bool,
-    /// A `doc` field's projection validator, carried for the same reason as
+    /// An `object`, `list` or `tree` field's validator, carried for the same reason as
     /// [`TableDef::document`].
-    pub projection: Option<value::Encoded>,
-    /// A `doc` field's nested kinds, key by key, as `e.doc` reads them off its projection: where
-    /// a nested text reads rich.
+    pub validator: Option<value::Encoded>,
+    /// An `object`, `list` or `tree` field's nested kinds, as `e.object`, `e.list` and `e.tree`
+    /// read them off their validators.
     pub shape: Option<value::Encoded>,
     /// A `set` field's member validator, carried for the same reason as [`TableDef::document`].
     pub member: Option<value::Encoded>,
@@ -398,9 +398,11 @@ pub struct MergeFieldDef {
 pub enum MergeFieldKind {
     Count,
     Set,
-    Doc,
+    Object,
     Text,
     Rich,
+    List,
+    Tree,
 }
 
 /// The full schema handed to `setup`. Mirrors the TS `StoreSchema`.

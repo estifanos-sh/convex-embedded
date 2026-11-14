@@ -139,6 +139,7 @@ export const sorts = replicated.mutation({
         rich: { text: "r", marks: [] },
         count: 1,
         set: [n],
+        order: [],
         map: { a: n, tags: [n] },
         nested: { list: [{ n, v: n }], cell: "c", title: "t", tally: 1 },
         page: { title: { text: "p", marks: [] } },

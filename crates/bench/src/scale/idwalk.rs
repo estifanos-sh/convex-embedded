@@ -10,7 +10,9 @@ fn merged(field: &Value) -> Option<(String, Kind)> {
     let kind = match field.get("kind")?.as_str()? {
         "count" => MergeFieldKind::Count,
         "set" => MergeFieldKind::Set,
-        "doc" => MergeFieldKind::Doc,
+        "object" => MergeFieldKind::Object,
+        "list" => MergeFieldKind::List,
+        "tree" => MergeFieldKind::Tree,
         "text" => MergeFieldKind::Text,
         _ => return None,
     };

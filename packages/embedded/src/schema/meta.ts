@@ -1,4 +1,6 @@
 import { convexToJson } from "convex/values";
+
+import type { Container } from "./shape";
 import type {
   GenericValidator,
   ObjectFieldType,
@@ -23,17 +25,8 @@ export type EmbeddedMergeMeta =
   | { kind: "text" }
   | { kind: "rich" }
   | { kind: "count" }
-  | { kind: "doc"; projection: ValidatorJSON; shape?: DocumentShape }
-  | { kind: "set"; member: ValidatorJSON };
-
-/**
- * A document's nested kinds, key by key, as `e.doc` reads them off its projection validator:
- * the same data `Shape` in `./shape` names, spelled here so the metadata stays plain JSON.
- */
-export type DocumentShape = {
-  readonly kind: "map";
-  readonly keys: Readonly<Record<string, unknown>>;
-};
+  | { kind: "set"; member: ValidatorJSON }
+  | { kind: "object" | "list" | "tree"; validator: ValidatorJSON; shape: Container };
 
 export interface EmbeddedFieldMeta {
   merge: EmbeddedMergeMeta;

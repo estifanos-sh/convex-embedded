@@ -1,12 +1,12 @@
 import type { MergeField } from "../schema/define";
-import { decodeShape, type Shape } from "../schema/shape";
+import type { Shape } from "../schema/shape";
 import type { Kind } from "../sequence/schema";
 
 /**
  * A collaborative field's kind as the sequenced engine reads it (`sequence/schema.ts`), from what
- * its schema declares: a text, a rich text, a count, a set, or a document whose shape names the
- * nested kinds of its keys, each list or tree item a map of its own (a list of plain values when
- * its items are plain). `crates/storage` derives the same from the schema the device holds.
+ * its schema declares: a text, a rich text, a count, a set, or an object, list or tree whose shape
+ * names the nested kinds of its keys, each list or tree item a map of its own (a list of plain
+ * values when its items are plain). `crates/storage` derives the same from the schema the device holds.
  */
 export class Kinds {
   static of(this: void, definition: MergeField): Kind {
@@ -18,10 +18,10 @@ export class Kinds {
         return { kind: "count" };
       case "set":
         return { kind: "set" };
-      case "doc": {
-        const shape = decodeShape(definition.shape);
-        return shape === undefined ? { kind: "map", fields: [] } : Kinds.#shape(shape);
-      }
+      case "object":
+      case "list":
+      case "tree":
+        return Kinds.#shape(definition.shape);
     }
   }
 
@@ -33,7 +33,6 @@ export class Kinds {
       case "rich":
       case "count":
       case "set":
-      case "cell":
         return { kind: shape.kind };
       case "map":
         return {

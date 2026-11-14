@@ -20,7 +20,7 @@ type DocumentId = DocumentByName<DataModel, "documents">["_id"];
 
 // Every intent an editor sends about a document's body. A block's place is its `parent` (absent
 // at the top level) and its id in that parent's order, `children.blocks` or the document's
-// `body.blocks`. A replay reads a collaborative order as the device read it, and a plain field and
+// `body`. A replay reads a collaborative order as the device read it, and a plain field and
 // an index as the deployment holds them, so each write that takes a block from an order checks the
 // two agree: where a concurrent writer moved the block first they part, and the write throws
 // rather than leave the block in two orders or none; its device keeps it as a rejected revision.
@@ -87,8 +87,8 @@ async function level(
     const document = await ctx.db.get(documentId);
     if (document === null) throw missing(documentId);
     return {
-      ids: [...(document.body.blocks ?? [])],
-      write: (ids) => ctx.db.patch(documentId, { body: { blocks: ids } }),
+      ids: [...document.body],
+      write: (ids) => ctx.db.patch(documentId, { body: ids }),
     };
   }
   const row = await sibling(ctx, parent, documentId);

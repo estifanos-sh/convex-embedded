@@ -191,7 +191,7 @@ export const list = replicated.query({
 
 export const outline = replicated.query({
   args: { id: v.id("documents") },
-  handler: async (ctx, { id }) => (await ctx.db.get(id))?.body.blocks ?? [],
+  handler: async (ctx, { id }) => (await ctx.db.get(id))?.body ?? [],
 });
 ```
 

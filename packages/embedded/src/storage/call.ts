@@ -122,7 +122,15 @@ export type MergeFieldDef =
   | { kind: "text"; field: string; optional?: boolean }
   | { kind: "rich"; field: string; optional?: boolean }
   | { kind: "count"; field: string; optional?: boolean }
-  | { kind: "doc"; field: string; optional?: boolean; projection: ConvexValue; shape?: ConvexValue }
+  | {
+      kind: "object";
+      field: string;
+      optional?: boolean;
+      validator: ConvexValue;
+      shape: ConvexValue;
+    }
+  | { kind: "list"; field: string; optional?: boolean; validator: ConvexValue; shape: ConvexValue }
+  | { kind: "tree"; field: string; optional?: boolean; validator: ConvexValue; shape: ConvexValue }
   | { kind: "set"; field: string; optional?: boolean; member: ConvexValue };
 export interface TableDef {
   name: string;
@@ -870,19 +878,29 @@ function writeMergeFieldDef(out: Writer, value: MergeFieldDef): void {
       out.str(value.field);
       out.bool(value.optional === true);
       return;
-    case "doc":
+    case "object":
       out.u32(3);
       out.str(value.field);
       out.bool(value.optional === true);
-      out.value(value.projection);
-      if (value.shape === undefined) out.byte(0);
-      else {
-        out.byte(1);
-        out.value(value.shape);
-      }
+      out.value(value.validator);
+      out.value(value.shape);
+      return;
+    case "list":
+      out.u32(4);
+      out.str(value.field);
+      out.bool(value.optional === true);
+      out.value(value.validator);
+      out.value(value.shape);
+      return;
+    case "tree":
+      out.u32(5);
+      out.str(value.field);
+      out.bool(value.optional === true);
+      out.value(value.validator);
+      out.value(value.shape);
       return;
     case "set":
-      out.u32(4);
+      out.u32(6);
       out.str(value.field);
       out.bool(value.optional === true);
       out.value(value.member);

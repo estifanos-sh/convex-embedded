@@ -206,7 +206,9 @@ extension Wire {
     case text(field: String, optional: Bool = false)
     case rich(field: String, optional: Bool = false)
     case count(field: String, optional: Bool = false)
-    case doc(field: String, optional: Bool = false, projection: Value, shape: Value? = nil)
+    case object(field: String, optional: Bool = false, validator: Value, shape: Value)
+    case list(field: String, optional: Bool = false, validator: Value, shape: Value)
+    case tree(field: String, optional: Bool = false, validator: Value, shape: Value)
     case set(field: String, optional: Bool = false, member: Value)
   }
 
@@ -1277,14 +1279,26 @@ extension Wire {
       out.u32(2)
       out.str(f_field)
       out.bool(f_optional)
-      case .doc(let f_field, let f_optional, let f_projection, let f_shape):
+      case .object(let f_field, let f_optional, let f_validator, let f_shape):
       out.u32(3)
       out.str(f_field)
       out.bool(f_optional)
-      try out.value(f_projection)
-      try out.option(f_shape) { o0 in try out.value(o0) }
-      case .set(let f_field, let f_optional, let f_member):
+      try out.value(f_validator)
+      try out.value(f_shape)
+      case .list(let f_field, let f_optional, let f_validator, let f_shape):
       out.u32(4)
+      out.str(f_field)
+      out.bool(f_optional)
+      try out.value(f_validator)
+      try out.value(f_shape)
+      case .tree(let f_field, let f_optional, let f_validator, let f_shape):
+      out.u32(5)
+      out.str(f_field)
+      out.bool(f_optional)
+      try out.value(f_validator)
+      try out.value(f_shape)
+      case .set(let f_field, let f_optional, let f_member):
+      out.u32(6)
       out.str(f_field)
       out.bool(f_optional)
       try out.value(f_member)
@@ -1292,7 +1306,7 @@ extension Wire {
   }
 
   static func readMergeFieldDef(_ input: Reader) throws -> MergeFieldDef {
-    switch try input.tag(5) {
+    switch try input.tag(7) {
       case 0:
       let f_field = try input.str()
       let f_optional = try input.bool()
@@ -1308,9 +1322,21 @@ extension Wire {
       case 3:
       let f_field = try input.str()
       let f_optional = try input.bool()
-      let f_projection = try input.value()
-      let f_shape = try input.option { try input.value() }
-      return .doc(field: f_field, optional: f_optional, projection: f_projection, shape: f_shape)
+      let f_validator = try input.value()
+      let f_shape = try input.value()
+      return .object(field: f_field, optional: f_optional, validator: f_validator, shape: f_shape)
+      case 4:
+      let f_field = try input.str()
+      let f_optional = try input.bool()
+      let f_validator = try input.value()
+      let f_shape = try input.value()
+      return .list(field: f_field, optional: f_optional, validator: f_validator, shape: f_shape)
+      case 5:
+      let f_field = try input.str()
+      let f_optional = try input.bool()
+      let f_validator = try input.value()
+      let f_shape = try input.value()
+      return .tree(field: f_field, optional: f_optional, validator: f_validator, shape: f_shape)
       default:
       let f_field = try input.str()
       let f_optional = try input.bool()

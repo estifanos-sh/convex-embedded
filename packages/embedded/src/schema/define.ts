@@ -493,7 +493,7 @@ function projectTableForServer(
   let result: TableDefinition = defineTable(hostedValidator(table.validator));
   for (const index of exportedIndexes(exported)) {
     const kind = fieldMeta.decode(fields[root(index.paths[0] ?? "")])?.merge.kind;
-    const searched = index.kind === "search" && (kind === "text" || kind === "rich");
+    const searched = index.kind === "search" && kind === "text";
     for (const field of index.paths) {
       if (searched && field === index.paths[0]) continue;
       if (fieldMeta.decode(fields[root(field)]) !== undefined) {
@@ -600,9 +600,7 @@ function storeTable(
     .filter((index) => !remoteIndexes.includes(index.indexDescriptor))
     .map(({ indexDescriptor, searchField, filterFields }) => {
       // A collaborative text is searched by its rendered text; no other collaborative field is.
-      const text = mergeFields.some(
-        (held) => held.field === searchField && (held.kind === "text" || held.kind === "rich"),
-      );
+      const text = mergeFields.some((held) => held.field === searchField && held.kind === "text");
       for (const field of [searchField, ...filterFields]) {
         if (merge.has(root(field)) && !(text && field === searchField)) {
           throw new EmbeddedDefinitionError(
@@ -693,36 +691,36 @@ function mergeFieldsForValidator(validator: GenericValidator): MergeField[] {
     if (field.includes(".")) {
       throw new EmbeddedDefinitionError(`collaborative field ${field} cannot contain a dot`);
     }
-    if (meta.merge.kind === "doc") assertEmptyDocument(field, meta.merge.projection);
+    if (meta.merge.kind === "object") assertEmptyObject(field, meta.merge.validator);
     const optional = child.isOptional === "optional";
     return [{ field, ...meta.merge, ...(optional ? { optional: true as const } : {}) }];
   });
 }
 
 /**
- * A structural document holds no containers until the application authors one, so `{}` is the value
- * every `e.doc` field materializes before its first edit. A projection that rejects `{}` therefore
- * declares a field no reader can ever return; refuse it here rather than at the first read.
+ * A collaborative object holds no keys until the application writes one, so `{}` is the value every
+ * `e.object` field materializes before its first edit. Fields that reject `{}` therefore declare a
+ * field no reader can ever return; refuse it here rather than at the first read.
  */
-function assertEmptyDocument(field: string, projection: ValidatorJSON): void {
-  const missing = requiredPath(projection, field);
+function assertEmptyObject(field: string, validator: ValidatorJSON): void {
+  const missing = requiredPath(validator, field);
   if (missing !== undefined) {
     throw new EmbeddedDefinitionError(
-      `Collaborative document field ${field} declares a projection an empty document does not satisfy: ${missing} is required but absent`,
+      `Collaborative object field ${field} declares fields an empty object does not satisfy: ${missing} is required but absent`,
     );
   }
 }
 
 /**
- * The first path in a projection an empty object cannot supply, or `undefined` when it admits `{}`.
+ * The first path in a validator an empty object cannot supply, or `undefined` when it admits `{}`.
  *
  * @remarks
  * This answers the same question `validateJson` would, but the schema zone may not reach the
  * runtime one, so the two change together.
  */
-function requiredPath(projection: ValidatorJSON, path: string): string | undefined {
-  if (projection.type !== "object") return undefined;
-  for (const [name, child] of Object.entries(projection.value)) {
+function requiredPath(validator: ValidatorJSON, path: string): string | undefined {
+  if (validator.type !== "object") return undefined;
+  for (const [name, child] of Object.entries(validator.value)) {
     if (child.optional) continue;
     const nested = `${path}.${name}`;
     return child.fieldType.type === "object"

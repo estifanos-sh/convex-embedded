@@ -1383,25 +1383,23 @@ fn initial(runtime: &TableRuntime, fields: &Object) -> Result<(), StorageError> 
         };
         let wrong = match meta.kind {
             MergeFieldKind::Count => {
-                !matches!(initial, Value::Float64(number) if number.is_finite())
+                (!matches!(initial, Value::Float64(number) if number.is_finite()))
+                    .then_some("initial count must be a finite number")
             }
-            MergeFieldKind::Rich => !matches!(
+            MergeFieldKind::Rich => (!matches!(
                 initial.get("marks"),
                 Some(Value::Array(marks)) if marks.is_empty()
-            ),
-            MergeFieldKind::Doc => !matches!(initial, Value::Object(_)),
-            MergeFieldKind::Text | MergeFieldKind::Set => false,
+            ))
+            .then_some("initial rich text carries no marks; mark it in a later mutation"),
+            MergeFieldKind::Object => {
+                (!matches!(initial, Value::Object(_))).then_some("initial object must be an object")
+            }
+            MergeFieldKind::List | MergeFieldKind::Tree => {
+                (!matches!(initial, Value::Array(_))).then_some("initial list must be an array")
+            }
+            MergeFieldKind::Text | MergeFieldKind::Set => None,
         };
-        if wrong {
-            let what = match meta.kind {
-                MergeFieldKind::Count => "initial count must be a finite number",
-                MergeFieldKind::Rich => {
-                    "initial rich text carries no marks; mark it in a later mutation"
-                }
-                MergeFieldKind::Doc | MergeFieldKind::Set | MergeFieldKind::Text => {
-                    "initial document must be an object"
-                }
-            };
+        if let Some(what) = wrong {
             return Err(refused(format!(
                 "insert: {}.{} {what}",
                 runtime.def.name, meta.field

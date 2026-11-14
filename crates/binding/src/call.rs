@@ -767,11 +767,23 @@ pub enum MergeFieldDef {
         field: String,
         optional: bool,
     },
-    Doc {
+    Object {
         field: String,
         optional: bool,
-        projection: Encoded,
-        shape: Option<Encoded>,
+        validator: Encoded,
+        shape: Encoded,
+    },
+    List {
+        field: String,
+        optional: bool,
+        validator: Encoded,
+        shape: Encoded,
+    },
+    Tree {
+        field: String,
+        optional: bool,
+        validator: Encoded,
+        shape: Encoded,
     },
     Set {
         field: String,
@@ -782,7 +794,7 @@ pub enum MergeFieldDef {
 
 impl MergeFieldDef {
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(5)? {
+        Ok(match input.tag(7)? {
             0 => Self::Text {
                 field: input.str()?,
                 optional: input.bool()?,
@@ -795,11 +807,23 @@ impl MergeFieldDef {
                 field: input.str()?,
                 optional: input.bool()?,
             },
-            3 => Self::Doc {
+            3 => Self::Object {
                 field: input.str()?,
                 optional: input.bool()?,
-                projection: Encoded::read(input)?,
-                shape: input.option(&mut |input| Encoded::read(input))?,
+                validator: Encoded::read(input)?,
+                shape: Encoded::read(input)?,
+            },
+            4 => Self::List {
+                field: input.str()?,
+                optional: input.bool()?,
+                validator: Encoded::read(input)?,
+                shape: Encoded::read(input)?,
+            },
+            5 => Self::Tree {
+                field: input.str()?,
+                optional: input.bool()?,
+                validator: Encoded::read(input)?,
+                shape: Encoded::read(input)?,
             },
             _ => Self::Set {
                 field: input.str()?,

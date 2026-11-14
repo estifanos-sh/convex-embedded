@@ -84,7 +84,7 @@ pub(super) fn schema() -> StoreSchema {
         field: field.to_owned(),
         kind: MergeFieldKind::Text,
         optional,
-        projection: None,
+        validator: None,
         shape: None,
         member: None,
     };
@@ -129,7 +129,7 @@ pub(super) fn schema() -> StoreSchema {
                     field: BODY.to_owned(),
                     kind: MergeFieldKind::Text,
                     optional: true,
-                    projection: None,
+                    validator: None,
                     shape: None,
                     member: None,
                 }],
@@ -142,9 +142,9 @@ pub(super) fn schema() -> StoreSchema {
                     text(NOTE, true),
                     MergeFieldDef {
                         field: OUTLINE.to_owned(),
-                        kind: MergeFieldKind::Doc,
+                        kind: MergeFieldKind::Tree,
                         optional: true,
-                        projection: None,
+                        validator: None,
                         shape: Some(value::Encoded::from(&Value::Object(Object::from([
                             ("kind".to_owned(), Value::String("tree".to_owned())),
                             (

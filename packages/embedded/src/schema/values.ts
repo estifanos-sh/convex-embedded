@@ -2,6 +2,7 @@ import { EmbeddedDefinitionError } from "../lib/error";
 import { v } from "convex/values";
 import type {
   GenericValidator,
+  ObjectType,
   PropertyValidators,
   VArray,
   VFloat64,
@@ -10,7 +11,8 @@ import type {
   Value,
 } from "convex/values";
 
-import { mapOf, nestedShape, type Shape } from "./shape";
+import { mapOf, type Shape } from "./shape";
+import { convexValidator } from "./table";
 import {
   fieldMeta,
   type EmbeddedAnnotatedValidator,
@@ -93,22 +95,24 @@ function count(): EmbeddedValue<VFloat64> {
 }
 
 /**
- * A collaborative document: an object whose concurrent writes merge key by key, where a key
- * declared with `e.list`, `e.tree`, `e.cell`, or a nested kind merges by that kind. Its value is
- * `{}` until a first write, so the projection must accept an empty object.
+ * A collaborative object: an object whose concurrent writes merge key by key, where a key
+ * declared with an `e.*` kind merges by that kind and every other key is replaced whole. Its value
+ * is `{}` until a first write, so its fields must accept an empty object.
  *
- * @typeParam T The validator describing the materialized document projection.
- * @param projection The document projection validator.
+ * @param fields The object's field validators, as `v.object` takes them, or a `v.object(...)`.
  */
-function doc<T extends GenericValidator & { isOptional: "required" }>(
-  projection: T,
-): EmbeddedValue<T> {
-  return annotate(projection, {
-    merge: {
-      kind: "doc" as const,
-      projection: validatorJson(projection),
-      shape: mapOf(projection),
-    },
+function object<Fields extends PropertyValidators>(
+  fields: Fields,
+): EmbeddedValue<VObject<ObjectType<Fields>, Fields>>;
+function object<T extends VObject<Record<string, unknown>, PropertyValidators, "required">>(
+  fields: T,
+): EmbeddedValue<T>;
+function object(
+  fields: PropertyValidators | VObject<Record<string, unknown>, PropertyValidators, "required">,
+): EmbeddedValue<VObject<Record<string, unknown>, PropertyValidators, "required">> {
+  const validator = convexValidator(fields) ? fields : v.object(fields);
+  return annotate(validator, {
+    merge: { kind: "object", validator: validatorJson(validator), shape: mapOf(validator) },
   });
 }
 
@@ -127,65 +131,47 @@ function set<T extends GenericValidator & { isOptional: "required" }>(
   });
 }
 
-/** Marks a validator with the nested kind it declares, its optional copy marked too. */
-function nest<T extends GenericValidator>(validator: T, shape: Shape): T {
-  const base: unknown = Reflect.get(validator, "optional");
-  if (typeof base !== "function") throw new EmbeddedDefinitionError("validator has no optional");
-  const optional = () => nest(base.call(validator), shape);
-  Object.defineProperty(validator, "asOptional", { value: optional });
-  Object.defineProperty(validator, "optional", { value: optional });
-  return nestedShape.write<T>(validator, shape);
-}
-
 /**
- * A list nested in a document: an array of objects, each carrying its engine identity as `_id`,
- * or of plain values (ids of rows, say), each its own identity. An item written without one is
- * new, one missing is removed, and a reorder is a move. Declared inside an `e.doc` projection
- * only; an `_id` the field does not hold is `EMBEDDED_INVALID_ARGUMENT`.
+ * A collaborative list: an array of objects, each carrying its engine identity as `_id`, or of
+ * plain values (ids of rows, say), each its own identity. An item written without one is new, one
+ * missing is removed, and a reorder is a move; an `_id` the field does not hold is
+ * `EMBEDDED_INVALID_ARGUMENT`.
  *
- * @param item The item validator, an object.
+ * @param item The item validator.
  */
 function list<T extends VObject<Record<string, unknown>, PropertyValidators>>(
   item: T,
-): VArray<(T["type"] & { _id?: string })[], GenericValidator>;
+): EmbeddedValue<VArray<(T["type"] & { _id?: string })[], GenericValidator>>;
 function list<T extends GenericValidator & { isOptional: "required" }>(
   item: T,
-): VArray<T["type"][], T>;
-function list(item: GenericValidator): VArray<unknown[], GenericValidator> {
-  if (item.kind !== "object")
-    return nest(
-      v.array(item),
-      Object.freeze({ kind: "list" as const, item: { kind: "value" as const } }),
-    );
-  const validator = v.array(v.object({ ...item.fields, _id: v.optional(v.string()) }));
-  return nest(validator, Object.freeze({ kind: "list", item: mapOf(item) }));
+): EmbeddedValue<VArray<T["type"][], T>>;
+function list(item: GenericValidator): EmbeddedValue<VArray<unknown[], GenericValidator>> {
+  const plain = item.kind !== "object";
+  const validator = plain
+    ? v.array(item)
+    : v.array(v.object({ ...item.fields, _id: v.optional(v.string()) }));
+  const shape: Shape = { kind: "list", item: plain ? { kind: "value" } : mapOf(item) };
+  return annotate(validator, {
+    merge: { kind: "list", validator: validatorJson(validator), shape: Object.freeze(shape) },
+  });
 }
 
 /**
- * A tree nested in a document: an array of objects, each carrying `_id` and its `children`,
- * nested the same way. A node that changes parent or place among its siblings is a move.
- * Declared inside an `e.doc` projection only.
+ * A collaborative tree: an array of objects, each carrying `_id` and its `children`, nested the
+ * same way. A node that changes parent or place among its siblings is a move.
  *
  * @param node The node validator, an object.
  */
 function tree<T extends VObject<Record<string, unknown>, PropertyValidators>>(
   node: T,
-): VArray<(T["type"] & { _id?: string; children: unknown[] })[], GenericValidator> {
+): EmbeddedValue<VArray<(T["type"] & { _id?: string; children: unknown[] })[], GenericValidator>> {
   const validator = v.array(
     v.object({ ...node.fields, _id: v.optional(v.string()), children: v.array(v.any()) }),
   );
-  return nest(validator, Object.freeze({ kind: "tree", item: mapOf(node) }));
-}
-
-/**
- * A cell nested in a document: one value, replaced whole by a write, whose concurrent writes are
- * not merged: it renders the last of them in canonical order. It marks the validator it is given.
- * Declared inside an `e.doc` projection only.
- *
- * @param value The value validator.
- */
-function cell<T extends GenericValidator>(value: T): T {
-  return nest(value, Object.freeze({ kind: "cell" }));
+  const shape: Shape = Object.freeze({ kind: "tree", item: mapOf(node) });
+  return annotate(validator, {
+    merge: { kind: "tree", validator: validatorJson(validator), shape },
+  });
 }
 
 /**
@@ -193,9 +179,9 @@ function cell<T extends GenericValidator>(value: T): T {
  * read and written as a plain value, and its kind decides how concurrent writes merge.
  *
  * @remarks Each helper records the field's declared merge kind alongside the underlying Convex
- * validator. `text`, `count`, `set` and `doc` are top-level fields of a replicated table (not of a
- * union table or a `localTable`); `list`, `tree` and `cell` live inside an `e.doc` projection. A
- * write past a field's bounds is refused `EMBEDDED_INADMISSIBLE` (`/features/collaborative-fields`).
+ * validator. Each is a top-level field of a replicated table (not of a union table or a
+ * `localTable`), or a key of an `e.object`, a list item or a tree node. A write past a field's
+ * bounds is refused `EMBEDDED_INADMISSIBLE` (`/features/collaborative-fields`).
  * @example
  * ```ts
  * import { v } from "convex/values";
@@ -205,4 +191,4 @@ function cell<T extends GenericValidator>(value: T): T {
  * });
  * ```
  */
-export const e = Object.freeze({ cell, count, doc, list, rich, set, text, tree });
+export const e = Object.freeze({ count, list, object, rich, set, text, tree });

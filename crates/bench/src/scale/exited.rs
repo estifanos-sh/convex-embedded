@@ -36,7 +36,7 @@ fn schema() -> StoreSchema {
             field: (*field).to_owned(),
             kind: MergeFieldKind::Text,
             optional: true,
-            projection: None,
+            validator: None,
             shape: None,
             member: None,
         })

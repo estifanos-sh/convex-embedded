@@ -113,7 +113,9 @@ sealed interface MergeFieldDef {
   data class Text(val field: String, val optional: Boolean = false) : MergeFieldDef
   data class Rich(val field: String, val optional: Boolean = false) : MergeFieldDef
   data class Count(val field: String, val optional: Boolean = false) : MergeFieldDef
-  data class Doc(val field: String, val projection: dev.convex.embedded.wire.Value, val optional: Boolean = false, val shape: dev.convex.embedded.wire.Value? = null) : MergeFieldDef
+  data class Object(val field: String, val validator: dev.convex.embedded.wire.Value, val shape: dev.convex.embedded.wire.Value, val optional: Boolean = false) : MergeFieldDef
+  data class List(val field: String, val validator: dev.convex.embedded.wire.Value, val shape: dev.convex.embedded.wire.Value, val optional: Boolean = false) : MergeFieldDef
+  data class Tree(val field: String, val validator: dev.convex.embedded.wire.Value, val shape: dev.convex.embedded.wire.Value, val optional: Boolean = false) : MergeFieldDef
   data class Set(val field: String, val member: dev.convex.embedded.wire.Value, val optional: Boolean = false) : MergeFieldDef
 }
 
@@ -854,15 +856,29 @@ internal fun writeMergeFieldDef(out: Writer, value: MergeFieldDef) {
       out.str(value.field)
       out.bool(value.optional)
     }
-    is MergeFieldDef.Doc -> {
+    is MergeFieldDef.Object -> {
       out.u32(3L)
       out.str(value.field)
       out.bool(value.optional)
-      out.value(value.projection)
-      out.option(value.shape) { o0 -> out.value(o0) }
+      out.value(value.validator)
+      out.value(value.shape)
+    }
+    is MergeFieldDef.List -> {
+      out.u32(4L)
+      out.str(value.field)
+      out.bool(value.optional)
+      out.value(value.validator)
+      out.value(value.shape)
+    }
+    is MergeFieldDef.Tree -> {
+      out.u32(5L)
+      out.str(value.field)
+      out.bool(value.optional)
+      out.value(value.validator)
+      out.value(value.shape)
     }
     is MergeFieldDef.Set -> {
-      out.u32(4L)
+      out.u32(6L)
       out.str(value.field)
       out.bool(value.optional)
       out.value(value.member)
@@ -871,7 +887,7 @@ internal fun writeMergeFieldDef(out: Writer, value: MergeFieldDef) {
 }
 
 internal fun readMergeFieldDef(input: Reader): MergeFieldDef {
-  return when (input.tag(5)) {
+  return when (input.tag(7)) {
     0 -> {
       val f_field = input.str()
       val f_optional = input.bool()
@@ -890,9 +906,23 @@ internal fun readMergeFieldDef(input: Reader): MergeFieldDef {
     3 -> {
       val f_field = input.str()
       val f_optional = input.bool()
-      val f_projection = input.value()
-      val f_shape = input.option { input.value() }
-      MergeFieldDef.Doc(field = f_field, optional = f_optional, projection = f_projection, shape = f_shape)
+      val f_validator = input.value()
+      val f_shape = input.value()
+      MergeFieldDef.Object(field = f_field, optional = f_optional, validator = f_validator, shape = f_shape)
+    }
+    4 -> {
+      val f_field = input.str()
+      val f_optional = input.bool()
+      val f_validator = input.value()
+      val f_shape = input.value()
+      MergeFieldDef.List(field = f_field, optional = f_optional, validator = f_validator, shape = f_shape)
+    }
+    5 -> {
+      val f_field = input.str()
+      val f_optional = input.bool()
+      val f_validator = input.value()
+      val f_shape = input.value()
+      MergeFieldDef.Tree(field = f_field, optional = f_optional, validator = f_validator, shape = f_shape)
     }
     else -> {
       val f_field = input.str()

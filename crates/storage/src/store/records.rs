@@ -116,10 +116,12 @@ fn statuses() -> impl Iterator<Item = MutationStatus> {
 fn field_kinds() -> impl Iterator<Item = MergeFieldKind> {
     successors(Some(MergeFieldKind::Count), |kind| match kind {
         MergeFieldKind::Count => Some(MergeFieldKind::Set),
-        MergeFieldKind::Set => Some(MergeFieldKind::Doc),
-        MergeFieldKind::Doc => Some(MergeFieldKind::Text),
+        MergeFieldKind::Set => Some(MergeFieldKind::Object),
+        MergeFieldKind::Object => Some(MergeFieldKind::Text),
         MergeFieldKind::Text => Some(MergeFieldKind::Rich),
-        MergeFieldKind::Rich => None,
+        MergeFieldKind::Rich => Some(MergeFieldKind::List),
+        MergeFieldKind::List => Some(MergeFieldKind::Tree),
+        MergeFieldKind::Tree => None,
     })
 }
 
@@ -591,7 +593,7 @@ fn tables_declared() -> Vec<TableDef> {
                             field: format!("{kind:?}:{full}"),
                             kind,
                             optional: full,
-                            projection: full.then(|| value::Encoded::from(&value())),
+                            validator: full.then(|| value::Encoded::from(&value())),
                             shape: full.then(|| value::Encoded::from(&value())),
                             member: full.then(|| value::Encoded::from(&value())),
                         })
