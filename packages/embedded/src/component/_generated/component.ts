@@ -45,7 +45,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         { fields: Array<{ field: string; kind: any }> },
-        Array<string>,
+        null,
         Name
       >;
       collect: FunctionReference<
@@ -76,6 +76,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         string | null,
         Name
       >;
+      driving: FunctionReference<
+        "query",
+        "internal",
+        { field: string },
+        null | {
+          bound?: bigint;
+          job?: string;
+          next?: { ts: bigint; wake?: string };
+          owner: { name: string; rowId: string; table: string };
+          stepping: boolean;
+          term: number;
+        },
+        Name
+      >;
       flip: FunctionReference<
         "mutation",
         "internal",
@@ -97,6 +111,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             value?: any;
           };
+          job?: string;
           kind: any;
           limit?: number;
           seen: string;
@@ -379,6 +394,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             >;
             started: boolean;
             upTo?: bigint;
+            wake?: string;
           }>;
           identity?: string;
           inserted: Array<{
@@ -559,7 +575,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               shown: ArrayBuffer;
             };
           }>;
-          unlogged: Array<string>;
         },
         Name
       >;

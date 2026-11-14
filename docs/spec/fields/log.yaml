@@ -455,11 +455,11 @@ Born:
     concurrent start, push or open that reads the field meets the control document's unique read and
     runs again past the commit, a feed answers only committed rows, and a row the call inserted has
     an id only the call holds. So the call folds those rows itself, the fold a settle runs (Root), once
-    after its last record, and wakes no settle for them. The fold reads the field's rows unbounded, for
+    after its last record, and the wake each record scheduled (Woken) finds them folded and exits. The fold reads the field's rows unbounded, for
     no bound at its snapshot reads its own transaction (Snapshot), and it is one slice, so it takes
     what a record rendered and stops before the first row not shown (Slice): it raises nothing shown,
     moves no value and reads no other writer's row, and a deferred or refused row after it, or the
-    rest of a slice cut, wakes a settle at the call's end. A deferred record that starts a field folds
+    rest of a slice cut, is that wake's to fold. A deferred record that starts a field folds
     nothing, for its row is not yet in the application's row, and a field an adoption started has its
     settle. The cursor and a list's stored rows take the placeholder of the transaction's commit
     timestamp, which is what the rows themselves hold and which a later read in the transaction reads
@@ -486,6 +486,7 @@ Born:
       Faithful,
       Dead,
       Listed,
+      Woken,
       sync/push.Untyped,
       runtime/limits/transactions.Line,
       principles.Cost,
@@ -878,20 +879,27 @@ Seeded:
 Control:
   rule: >-
     Folds of a row are serialized by OCC on the field's control document, which every fold reads and
-    writes. A fold reads the log only at or below its snapshot, and a row a later push logs carries
-    its commit timestamp, past every snapshot a running transaction holds, so no push's insert enters
-    a fold's read set. The root and the rendered document are read in the transaction and a push
-    writes neither. The application's row is read on the snapshot, and in the transaction only by a
-    fold that adopts or renders, a settle that finds it absent there, and the successor a stale
-    fold hands (Unmoved), so a push or a plain mutation that writes the row conflicts that fold, as
-    two plain mutations of one document conflict, and no other; a hosted run meets a fold by the
-    row, and by what it compiled from only where its compile's snapshot was older than its own
-    (Hosted). Every push that inserts log
-    rows its call does not fold (Born) schedules a settle. A
-    settle that finds a live owner on a snapshot at or past its own exits writing nothing else (Exit); one that finds a failed owner takes over. A fold that folds a row,
-    buries pages or adopts hands a successor, so only a fold that found nothing commits without one,
-    past Idle's read, and no row waits on a wake that never comes while no job has failed. The settle
-    is total (Settled).
+    writes. A log row's `ts` is its commit timestamp, save the first row of a field its own
+    transaction starts: a seed's row is stamped with its open's snapshot (Seeded), which is safe only
+    there, for no link's bound predates the start that row is part of. A fold reads the log only at or
+    below its snapshot, and a row a later push logs carries its commit timestamp, past every snapshot a
+    running transaction holds, so no push's insert enters a fold's read set. The root and the rendered
+    document are read in the transaction and a push writes neither. The application's row is read on
+    the snapshot, and in the transaction only by a fold that adopts or renders, a settle that finds it
+    absent there, and the successor a stale fold hands (Unmoved), so a push or a plain mutation that
+    writes the row conflicts that fold, as two plain mutations of one document conflict, and no other;
+    a hosted run meets a fold by the row, and by what it compiled from only where its compile's
+    snapshot was older than its own (Hosted). A fold that folds a row, files a moving key, buries pages
+    or adopts hands a successor, a link: the handing transaction writes the link's job and its own
+    commit timestamp, the link's bound, into the control. A link is the owner while the control names
+    its job, which a settle knows by its `scheduledFunctionId`; the owner folds only rows at or below
+    its bound, a row past it being its own push's wake's, so only a fold that found nothing commits
+    without a successor, and it writes nothing (Idle). The control's term orders only a flip
+    (Unshown). Every push that inserts log rows schedules a wake its rows name (Woken). A wake exits
+    only on a job certain to fold its oldest unfolded row or to hand a link bounded past it (Exit), so
+    no row waits on a wake that never comes while no job has failed; a job that ends without its commit,
+    a developer error or a cancel, leaves the rows a wake exited on to the field's next write, as
+    Wedged does. The settle is total (Settled).
   from:
     [
       principles.Events,
@@ -912,16 +920,20 @@ Control:
         a commit conflicts only on a later write whose index key falls in an interval the
         transaction read
       url: https://github.com/get-convex/convex-backend/blob/f302bd47/crates/database/src/reads.rs
+    - name: Convex RequestMetadata.scheduledFunctionId
+      what: >-
+        a scheduled function and every function it calls read the id of its `_scheduled_functions`
+        document, which `runAfter` returned to the transaction that scheduled it
+      url: https://docs.convex.dev/api/interfaces/server.MutationMeta
 
 Idle:
   rule: >-
-    A fold that finds no row past its cursor at or below its snapshot, and that clears an owner,
-    reads the log past its cursor unbounded before it commits without a successor. A push committing
-    a row first conflicts it, and the retry finds that row in its slice, folds it on bounded reads
-    and hands a successor, so it is retried at most once. A push after it has a wake of its own,
-    which finds no owner. It is the one unbounded read a settle makes, in a transaction that folds and
-    buries nothing. An empty fold with no owner to clear writes nothing and reads no further than its
-    snapshot: no wake exited on it.
+    A link with no row past its cursor at or below its bound, and no key moving or pages to bury,
+    exits from its stale query (Exit): it reads nothing in its transaction, writes nothing and hands
+    no successor. A fold that finds no row in its slice and no step commits without a successor and
+    writes nothing, the owner it leaves named in the control being no longer live. No settle reads the
+    log past its snapshot: a row a later push logs is folded by that push's wake or by a link whose
+    bound covers it, so no push meets a settle that found nothing.
   from: [Control]
 
 Unmoved:
@@ -945,34 +957,42 @@ Unmoved:
 
 Exit:
   rule: >-
-    A settle's fold reads the control document and its owner's job off the transaction, with
-    `useStaleSnapshot`, and exits when that job is live on a snapshot at or past its own, which it
-    hands that query: a query on an older one answers no live owner, so the settle folds,
-    serialized by Control, for an owner live there may have committed before the row that woke it
-    (runtime/meta.yaml, Stale). A fold that does not exit reads its owner's row in the same query,
-    on the same snapshot, for it to judge (Unmoved), but for a successor handed in its transaction
-    (Unmoved) and a flip, which judges no row, so a settle makes one stale query and the row
-    crosses once. An owner live
-    there commits after the row that woke this settle, and either it folded and hands a successor
-    whose snapshot is past that commit, or it found nothing and its unbounded read covers that row
-    (Idle). A read off the transaction meets no writer, so a settle that finds the control there
-    takes no conflict. A stale snapshot may predate the push that started the field and woke this
-    settle, so a settle that finds no control there reads it in the transaction and exits only when
-    it is gone there too (Collected). That read is in the settle's read set: a concurrent start of
-    the field conflicts with it and the settle runs again, finding the control. A settle that finds
-    the control only there takes its owner as failed, and a fold it duplicates is serialized by
-    Control.
-  from: [Control, Idle, Snapshot, Collected, Started, runtime/meta.Stale]
+    A settle reads the control document, the field's root and its oldest unfolded row, the first past
+    the root's cursor, off the transaction, with `useStaleSnapshot`, and the jobs they name. The owner
+    (Control) trusts a snapshot at or past its bound, and exits when no row past its cursor is at or
+    below its bound and no key is moving and no pages are owed a bury (Idle). Any other settle trusts
+    a snapshot at or past its own, which it hands that query, and exits when no row is unfolded there;
+    when the owner's job is live and that row is at or below its bound, or a key is moving or a bury
+    owed; or when that row names a wake other than this settle and that wake is live. Each exit names
+    a job certain to fold that row or hand a link bounded past this snapshot: the owner folds every row
+    at or below its bound, filing and burying first, and hands, committing after this snapshot, where
+    it was seen live; the row's wake folds and hands, or exits on a job for which the same holds, and
+    that descends only to an older row, so it ends. A query on an older snapshot than the one trusted
+    answers no exit, so the settle folds in its transaction, serialized by Control, for a job live
+    there may have committed before the row that woke it (runtime/meta.yaml, Stale). A fold that does
+    not exit reads its owner's row in the same query, on the same snapshot, for it to judge (Unmoved),
+    but for a successor handed in its transaction (Unmoved) and a flip, which judges no row, so a
+    settle makes one stale query and the row crosses once. A read off the transaction meets no writer,
+    so a settle that finds the control there takes no conflict. A stale snapshot may predate the push
+    that started the field and woke this settle, so a settle that finds no control there reads it in
+    the transaction and exits only when it is gone there too (Collected). That read is in the
+    settle's read set: a concurrent start of the field conflicts with it and the settle runs again,
+    finding the control. A settle that finds the control only there takes its owner as failed, and a
+    fold it duplicates is serialized by Control.
+  from: [Control, Idle, Woken, Snapshot, Collected, Started, Split, Dead, runtime/meta.Stale]
 
 Woken:
   rule: >-
-    A push wakes each field it logs rows to once a call, however many of its records wrote it, a
-    field it folds whole (Born) not at all, and a run no device made wakes each field it started or
-    logged a row to (Hosted): the job names the field's ref alone, and the
-    control document, which names the row and field its value renders into from the field's start,
-    gives the settle the rest. A wake is never skipped, for only a read in the push's own read set
-    could order it against a settle's idle commit, and that read is a push-side conflict (Idle).
-  from: [Control, Started, Idle, Exit, Hosted]
+    A record schedules a wake for each field it names that its call has not woken yet, before it
+    logs, and each row it logs names that wake's job, as the rows of later records of the call that
+    name the field do; scheduled in the record, the wake rolls back with it and its rows. A field the
+    call folds itself (Born) is woken the same way, and its wake finds its rows folded. A run no device
+    made wakes each field it started or logged a row to (Hosted), and an open each field it seeded
+    (Seeded); their rows name no wake. The job names the field's ref alone, and the control document,
+    which names the row and field its value renders into from the field's start, gives the settle the
+    rest. A wake is never skipped: no push's row enters a settle's read set (Control), so only its own
+    wake, or a link whose bound covers it, folds it.
+  from: [Control, Started, Hosted, Seeded]
 
 Settled:
   rule: >-
@@ -980,8 +1000,8 @@ Settled:
     once no key of the field is moving (Split): a fold's limits meet only its own rows' pages. A
     row deleted since is Collected. When a fold fails on a typed refusal, a Convex limit, Convex's
     user timeout among them, or a row the fold cannot place, the row's slice narrows, halving from
-    1,024 rows to one, each attempt its own settle; a fold of one row that still fails hands a settle
-    of its own that flips that row to an empty refused row, for a failed call's reads stay counted
+    1,024 rows to one, each attempt a link of its own, bounded by the commit that handed it (Control);
+    a fold of one row that still fails hands a link of its own that flips that row to an empty refused row, for a failed call's reads stay counted
     and a flip reads the row and its writer's rows above it, and the next settle goes on from there,
     doubling back. Every limit a settle meets is met inside a call it set limits on, so it ends in a
     successor or in Wedged. The flip is sound because a flipped row is not

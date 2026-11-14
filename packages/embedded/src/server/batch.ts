@@ -103,7 +103,7 @@ const rowValidator = v.object({ table: v.string(), rowId: v.string() });
 const leftValidator = {
   written: v.array(rowValidator),
   tails: v.array(v.object({ field: v.string(), tail: tailValidator })),
-  woken: v.array(v.string()),
+  woken: v.array(v.object({ field: v.string(), job: v.string() })),
   born: v.array(v.object({ field: v.string(), kind: v.any() })),
   named: v.array(namedValidator),
   numbers: v.array(v.object({ table: v.string(), number: v.number() })),

@@ -195,7 +195,7 @@ export class Push {
     let through = -1;
     const written = new Map<string, { table: string; rowId: string }>();
     const tails = new Map<string, Handed>();
-    const woken = new Set<string>();
+    const woken = new Map<string, string>();
     const born = new Map<string, unknown>();
     let folds: Partial<Usage> = {};
     let hold: Partial<Usage> = {};
@@ -334,7 +334,10 @@ export class Push {
                     const tail = tails.get(field);
                     return tail === undefined ? [] : [{ field, tail: tail.wire }];
                   }),
-                  woken: [...refs].filter((field) => woken.has(field)),
+                  woken: [...refs].flatMap((field) => {
+                    const job = woken.get(field);
+                    return job === undefined ? [] : [{ field, job }];
+                  }),
                   named: lineages.known(),
                   numbers: lineages.numbers,
                   unmetered,
@@ -366,7 +369,7 @@ export class Push {
           tails.set(field, (tails.get(field) ?? new Handed()).merge(tail));
           if (!named.has(field)) unnamed.add(field);
         }
-        for (const field of moved) woken.add(field);
+        for (const { field, job } of moved) woken.set(field, job);
         for (const { field, kind } of started) born.set(field, kind);
         if ([...named, ...started.map(({ field }) => field)].some((field) => born.has(field)))
           folds = Meter.plus(folds, rows);
@@ -407,12 +410,11 @@ export class Push {
     const all = [...born].map(([field, kind]) => ({ field, kind }));
     try {
       for (let at = 0; at < all.length; at += LIMITS.arrayItems)
-        for (const field of await ctx.runMutation(
+        await ctx.runMutation(
           fields.born,
           { fields: all.slice(at, at + LIMITS.arrayItems) },
           { transactionLimits: await meter.residual(Meter.SETTLE) },
-        ))
-          await Settle.wake(ctx, field);
+        );
     } catch (error) {
       throw (await meter.refuse(error)) ?? error;
     }

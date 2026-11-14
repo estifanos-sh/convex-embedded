@@ -37,6 +37,7 @@ export default defineSchema({
     refused: v.optional(v.literal(true)),
     rendered: v.optional(v.literal(true)),
     digest: v.optional(v.string()),
+    wake: v.optional(v.string()),
   })
     .index("by_cursor", ["field", "ts", "seq"])
     .index("by_dot", ["field", "writer", "counter"])
@@ -76,6 +77,7 @@ export default defineSchema({
     name: v.string(),
     term: v.number(),
     job: v.optional(v.string()),
+    bound: v.optional(v.commitTs()),
     failure: v.optional(v.object({ code: v.string(), message: v.string() })),
   }).index("by_field", ["field"]),
   fieldFences: defineTable({ table: v.string(), rowId: v.string(), n: v.number() }).index(

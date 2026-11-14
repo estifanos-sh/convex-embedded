@@ -76,6 +76,7 @@ type Folded = Infer<typeof foldReturns>;
 const drivingArgs = {
   ref: v.string(),
   at: v.int64(),
+  job: v.optional(v.string()),
   term: v.optional(v.number()),
   entered: v.optional(v.literal(true)),
   flip: v.optional(v.literal(true)),
@@ -165,17 +166,30 @@ export class Settle {
       args: drivingArgs,
       handler: async (
         ctx: GenericQueryCtx<GenericDataModel>,
-        { ref, at, term, entered, flip },
+        { ref, at, job: self, term, entered, flip },
       ): Promise<Driving> => {
-        const control = await ctx.runQuery(component.fields.control, { field: ref });
+        const control = await ctx.runQuery(component.fields.driving, { field: ref });
         if (control === null) return { exit: false };
-        const { owner, term: held, job } = control;
-        if (ctx.meta.getSnapshotTs() < at) return { exit: false, owner };
-        const id =
-          job === undefined ? null : ctx.db.system.normalizeId("_scheduled_functions", job);
-        const scheduled = id === null ? null : await ctx.db.system.get("_scheduled_functions", id);
-        const live = scheduled?.state.kind === "pending" || scheduled?.state.kind === "inProgress";
-        if (live && term !== held) return { exit: true, owner };
+        const { owner, term: held, job, bound, stepping, next } = control;
+        const live = async (named: string | undefined): Promise<boolean> => {
+          const id =
+            named === undefined ? null : ctx.db.system.normalizeId("_scheduled_functions", named);
+          const scheduled =
+            id === null ? null : await ctx.db.system.get("_scheduled_functions", id);
+          return scheduled?.state.kind === "pending" || scheduled?.state.kind === "inProgress";
+        };
+        const snapshot = ctx.meta.getSnapshotTs();
+        const owns = job !== undefined && job === self;
+        if (owns && bound !== undefined && snapshot >= bound) {
+          if (!stepping && (next === undefined || next.ts > bound)) return { exit: true, owner };
+        } else if (!owns && snapshot >= at) {
+          if (next === undefined) return { exit: true, owner };
+          if ((stepping || (bound !== undefined && next.ts <= bound)) && (await live(job)))
+            return { exit: true, owner };
+          if (next.wake !== undefined && next.wake !== self && (await live(next.wake)))
+            return { exit: true, owner };
+        }
+        if (snapshot < at) return { exit: false, owner };
         const judged = entered !== true && !(flip === true && term === held);
         const rowId = judged ? ctx.db.normalizeId(owner.table, owner.rowId) : null;
         const row = rowId === null ? null : await ctx.db.get(owner.table, rowId);
@@ -186,11 +200,13 @@ export class Settle {
       args: foldArgs,
       returns: foldReturns,
       handler: async (ctx: Ctx, { ref, term: asked, limit, entered }): Promise<Folded> => {
+        const job = (await ctx.meta.getRequestMetadata()).scheduledFunctionId ?? undefined;
         const view = await ctx.runQuery(
           makeFunctionReference<"query", Asking, Driving>(`${MODULE}:driving`),
           {
             ref,
             at: ctx.meta.getSnapshotTs(),
+            ...(job === undefined ? {} : { job }),
             ...(asked === undefined ? {} : { term: asked }),
             ...(entered === undefined ? {} : { entered }),
             ...(limit === FLIP ? { flip: true as const } : {}),
@@ -243,6 +259,7 @@ export class Settle {
             field: ref,
             kind,
             seen,
+            ...(job === undefined ? {} : { job }),
             ...(limit === undefined ? {} : { limit: Math.max(limit, 1) }),
             held: {
               ...(value === undefined ? {} : { value }),
@@ -364,8 +381,10 @@ export class Settle {
   }
 
   /** {@link Woken} */
-  static async wake(this: void, ctx: Pick<Ctx, "scheduler">, ref: string): Promise<void> {
-    await ctx.scheduler.runAfter(0, makeFunctionReference<"mutation">(`${MODULE}:run`), { ref });
+  static async wake(this: void, ctx: Pick<Ctx, "scheduler">, ref: string): Promise<string> {
+    return await ctx.scheduler.runAfter(0, makeFunctionReference<"mutation">(`${MODULE}:run`), {
+      ref,
+    });
   }
 
   /** {@link Seeded}, {@link Capability} */

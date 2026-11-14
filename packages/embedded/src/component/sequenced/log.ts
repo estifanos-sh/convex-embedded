@@ -11,7 +11,6 @@ import type {
   Born,
   Cursor,
   Feed,
-  Idle,
   Listed,
   Moved,
   Settled,
@@ -50,6 +49,7 @@ export interface Mark {
   readonly rendered?: boolean;
   readonly digest?: string;
   readonly ts?: bigint;
+  readonly wake?: string | undefined;
 }
 
 /** {@link Cursor} */
@@ -92,7 +92,7 @@ export class Log {
     field: string,
     row: Row,
     seq: number,
-    { refused, rendered, digest, ts }: Mark = {},
+    { refused, rendered, digest, ts, wake }: Mark = {},
   ): Promise<Id<"fieldLog">> {
     const bytes = row.encode();
     return await db.insert("fieldLog", {
@@ -105,6 +105,7 @@ export class Log {
       ...(refused === true ? { refused } : {}),
       ...(rendered === true ? { rendered } : {}),
       ...(digest === undefined ? {} : { digest }),
+      ...(wake === undefined ? {} : { wake }),
     });
   }
 
@@ -216,7 +217,7 @@ export class Log {
     this: void,
     db: QueryCtx["db"],
     field: string,
-  ): Promise<{ slice: Logged[]; shown: View; more: boolean }> {
+  ): Promise<{ slice: Logged[]; shown: View }> {
     const docs = await db
       .query("fieldLog")
       .withIndex("by_cursor", (q) => q.eq("field", field))
@@ -225,8 +226,7 @@ export class Log {
     const shown = new View();
     for (const { rendered, writer, counter } of docs)
       if (rendered === true) shown.raise(writer, counter);
-    const slice = await Log.#cut(docs, shown);
-    return { slice, shown, more: slice.length < docs.length };
+    return { slice: await Log.#cut(docs, shown), shown };
   }
 
   /** {@link Born}: a row its own transaction logged stands at that transaction's commit. */
@@ -271,24 +271,6 @@ export class Log {
         .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", past.ts).lte("ts", snapshot))
         .first(),
     ]);
-    return same !== null || later !== null;
-  }
-
-  /** {@link Idle} */
-  static async pending(
-    this: void,
-    db: QueryCtx["db"],
-    field: string,
-    past: Past,
-  ): Promise<boolean> {
-    const later = await db
-      .query("fieldLog")
-      .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", past.ts))
-      .first();
-    const same = await db
-      .query("fieldLog")
-      .withIndex("by_cursor", (q) => q.eq("field", field).eq("ts", past.ts).gt("seq", past.seq))
-      .first();
     return same !== null || later !== null;
   }
 

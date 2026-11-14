@@ -58,6 +58,7 @@ import type {
   Control,
   Dead,
   Delta,
+  Exit,
   Faithful,
   Fence,
   Hosted,
@@ -91,6 +92,7 @@ const writeValidator = v.object({
   owner: ownerValidator,
   kind: v.any(),
   started: v.boolean(),
+  wake: v.optional(v.string()),
   at: v.optional(v.number()),
   compile: v.optional(
     v.object({
@@ -319,7 +321,6 @@ export const push = mutation({
         digest: v.optional(v.string()),
       }),
     ),
-    unlogged: v.array(v.string()),
     tails: v.array(v.object({ field: v.string(), tail: tailValidator })),
     born: v.array(v.string()),
   }),
@@ -358,7 +359,6 @@ export const push = mutation({
       if (passed && unmoved) await writing.unmoved(log);
       rendered.push({ field, cuts, log, passed, digest });
     };
-    const unlogged: string[] = [];
     const tails = await Writing.handed(ctx.db, snapshot, args.tails);
     const tailed = (field: string): Tail => {
       const held = tails.get(field) ?? new Tail();
@@ -430,9 +430,8 @@ export const push = mutation({
       else if (refused === true) {
         const disclosed = capabilities.refusal(args.identity, named.field, upTo, cap) === undefined;
         const row = await closed(at, named.field);
-        const stood = await writing.refuse(named, row, args.seq, disclosed, tailed(named.field));
+        await writing.refuse(named, row, args.seq, disclosed, tailed(named.field));
         committed.push({ field: named.field });
-        if (!stood) unlogged.push(named.field);
       } else {
         const row = await closed(at, named.field);
         const tail = tailed(named.field);
@@ -470,7 +469,6 @@ export const push = mutation({
           }),
       stamp: now,
       rendered,
-      unlogged,
       tails: [...tails].map(([field, tail]) => ({ field, tail: tail.delta })),
       born: [...writing.born],
     };
@@ -493,17 +491,15 @@ export const state = internalQuery({
 /** {@link Born} */
 export const born = mutation({
   args: { fields: v.array(v.object({ field: v.string(), kind: v.any() })) },
-  returns: v.array(v.string()),
+  returns: v.null(),
   handler: async (ctx, { fields }) => {
     const snapshot = ctx.meta.getSnapshotTs();
-    const left: string[] = [];
     for (const { field, kind } of fields) {
-      const { slice, shown, more } = await Log.born(ctx.db, field);
+      const { slice, shown } = await Log.born(ctx.db, field);
       const tail = new Tail(new View(), new View(), [], shown, undefined, [], snapshot);
       await (await Field.open(ctx.db, field, kind, snapshot, tail)).fold(ctx.db, slice, false);
-      if (more) left.push(field);
     }
-    return left;
+    return null;
   },
 });
 
@@ -752,6 +748,48 @@ export const control = query({
   },
 });
 
+/** {@link Exit}, {@link Idle} */
+export const driving = query({
+  args: { field: v.string() },
+  returns: v.union(
+    v.null(),
+    v.object({
+      owner: ownerValidator,
+      term: v.number(),
+      job: v.optional(v.string()),
+      bound: v.optional(v.int64()),
+      stepping: v.boolean(),
+      next: v.optional(v.object({ ts: v.int64(), wake: v.optional(v.string()) })),
+    }),
+  ),
+  handler: async (ctx, { field }) => {
+    const [held, root] = await Promise.all([
+      controlled(ctx, field),
+      ctx.db
+        .query("fieldRoots")
+        .withIndex("by_field", (q) => q.eq("field", field))
+        .unique(),
+    ]);
+    if (held === null) return null;
+    const next = root === null ? null : await Log.next(ctx.db, field, Log.past(root.upTo));
+    return {
+      owner: { table: held.table, rowId: held.rowId, name: held.name },
+      term: held.term,
+      ...(held.job === undefined ? {} : { job: held.job }),
+      ...(typeof held.bound === "bigint" ? { bound: held.bound } : {}),
+      stepping: root !== null && Field.stepping(root),
+      ...(next === null
+        ? {}
+        : {
+            next: {
+              ts: typeof next.ts === "bigint" ? next.ts : Log.OWN,
+              ...(next.wake === undefined ? {} : { wake: next.wake }),
+            },
+          }),
+    };
+  },
+});
+
 const cleared = ({ field, table, rowId, name }: Doc<"fieldControl">, term: number) => ({
   field,
   table,
@@ -781,22 +819,27 @@ export const fold = mutation({
     field: v.string(),
     kind: v.any(),
     seen: v.string(),
+    job: v.optional(v.string()),
     limit: v.optional(v.number()),
     held: v.object({ value: v.optional(v.any()), heads: v.array(positionsValidator) }),
   },
   returns: foldedValidator,
   handler: async (
     ctx,
-    { field, kind, seen, limit, held },
+    { field, kind, seen, job, limit, held },
   ): Promise<Infer<typeof foldedValidator>> => {
     const [stamp, control] = await Promise.all([new Stamp(ctx.db).read(), controlled(ctx, field)]);
     if (stamp !== "current" || control === null)
       return { cuts: [], more: false, term: 0, named: [] };
     const snapshot = ctx.meta.getSnapshotTs();
+    const upTo =
+      job !== undefined && control.job === job && typeof control.bound === "bigint"
+        ? control.bound
+        : snapshot;
     const opened = await Field.open(ctx.db, field, kind, snapshot, new Tail());
     if (opened.rendered === null) return { cuts: [], more: false, term: control.term, named: [] };
     if ((opened.digest ?? NOTHING) === seen)
-      return await folding(ctx, opened, control, snapshot, limit);
+      return await folding(ctx, opened, control, { snapshot, upTo }, limit);
     await Secret.open(ctx.db);
     const owner = { table: control.table, rowId: control.rowId, name: control.name };
     const tail = new Tail();
@@ -810,7 +853,7 @@ export const fold = mutation({
     const folded =
       adopted.rendered === null
         ? { cuts: [], more: false, term: control.term, named: [] }
-        : await folding(ctx, adopted, control, snapshot, limit);
+        : await folding(ctx, adopted, control, { snapshot, upTo }, limit);
     return { ...folded, more: true, adopted: true };
   },
 });
@@ -819,7 +862,7 @@ const folding = async (
   ctx: MutationCtx,
   opened: Field,
   held: Doc<"fieldControl">,
-  snapshot: bigint,
+  { snapshot, upTo }: { snapshot: bigint; upTo: bigint },
   limit: number | undefined,
 ): Promise<Infer<typeof foldedValidator>> => {
   const { field } = held;
@@ -836,7 +879,7 @@ const folding = async (
     await ctx.db.replace("fieldControl", held._id, cleared(held, term));
     return await answer([], true, term);
   }
-  const slice = await Log.slice(ctx.db, field, opened.past, snapshot, opened.shown, limit);
+  const slice = await Log.slice(ctx.db, field, opened.past, upTo, opened.shown, limit);
   if (slice.length === 0) {
     if (opened.burying) {
       await opened.bury(ctx.db);
@@ -844,10 +887,7 @@ const folding = async (
       await ctx.db.replace("fieldControl", held._id, cleared(held, term));
       return await answer([], true, term);
     }
-    if (held.job === undefined && held.failure === undefined)
-      return await answer([], false, held.term);
-    await ctx.db.replace("fieldControl", held._id, cleared(held, held.term));
-    return await answer([], await Log.pending(ctx.db, field, opened.past), held.term);
+    return await answer([], false, held.term);
   }
   const last = slice[slice.length - 1];
   const past = last === undefined ? opened.past : { ts: last.ts, seq: last.seq };
@@ -864,7 +904,8 @@ export const hand = mutation({
   returns: v.null(),
   handler: async (ctx, { field, term, job, digest }) => {
     const held = await controlled(ctx, field);
-    if (held !== null) await ctx.db.patch("fieldControl", held._id, { term, job });
+    if (held !== null)
+      await ctx.db.patch("fieldControl", held._id, { term, job, bound: ctx.db.vars.commitTs });
     if (digest !== undefined)
       await new Writing(ctx.db, ctx.meta.getSnapshotTs()).shown(field, digest);
     return null;

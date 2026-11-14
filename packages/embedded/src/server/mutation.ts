@@ -322,71 +322,70 @@ export class Mutation {
         : "none";
     const merged = new Map<string, Merged>();
     const viewed = await this.#viewed(rendering, verdicts, run);
-    const { rendered, unlogged, tails, born, ...answered } = await ctx.runMutation(
-      component.fields.push,
-      {
-        writer,
-        ...(identity === undefined ? {} : { identity }),
-        root: replay.replicaRoot,
-        envelope: Envelopes.of(replay.deployment, replay.replicaId, runtime.contractId, {
-          ...pushed,
-          args: authored,
-          functionName,
-        } satisfies Pushed),
-        clock: pushed.clock,
-        minted: pushed.minted,
-        rows: pushed.fields.map(({ row }) => row),
-        acked: replay.acked,
-        epoch: replay.epoch,
-        outcome,
-        effects: {
-          inserts: inserts.taken.map(({ ordinal, table, id }) => ({ ordinal, table, id })),
-          schedules: run.schedules.list().map((id, ordinal) => ({ ordinal, id })),
-          uploads: run.uploads.list().map((url, ordinal) => ({ ordinal, url })),
-          revisions: run.revisions.named(),
-        },
-        inserted: inserts.taken.flatMap(({ ordinal, table, id, localId }) =>
-          localId === undefined ? [] : [{ table, id, ordinal, lineage: localId }],
-        ),
-        seq: replay.seq,
-        fields: await Promise.all(
-          verdicts.map(async (verdict) => {
-            const cuts = viewed.get(verdict);
-            return Mutation.#field(
-              verdict,
-              started.has(verdict.ref),
-              verdict.verdict === "head" ? await author.hosting(verdict) : undefined,
-              cuts,
-              rendering ? await this.#held(capture, run.source, verdict, cuts, merged) : undefined,
-            );
-          }),
-        ),
-        rendering,
-        fence: rendering ? [] : named.filter(({ table, rowId }) => capture.handed(table, rowId)),
-        bump: capture.fenced(),
-        tails: Mutation.#handed(run.source?.tails(names) ?? [], verdicts, replay.replicaId),
-        adopted: (run.source?.adopted ?? []).map(({ table, rowId, field, ref, kind, step }) => ({
-          field: ref,
-          owner: { table, rowId, name: field },
-          kind,
-          step,
-        })),
+    const woken = new Map(replay.woken.map(({ field, job }) => [field, job]));
+    const fresh: { field: string; job: string }[] = [];
+    for (const { ref } of [...verdicts, ...(run.source?.adopted ?? [])])
+      if (!woken.has(ref)) {
+        const job = await Settle.wake(ctx, ref);
+        woken.set(ref, job);
+        fresh.push({ field: ref, job });
+      }
+    const { rendered, tails, born, ...answered } = await ctx.runMutation(component.fields.push, {
+      writer,
+      ...(identity === undefined ? {} : { identity }),
+      root: replay.replicaRoot,
+      envelope: Envelopes.of(replay.deployment, replay.replicaId, runtime.contractId, {
+        ...pushed,
+        args: authored,
+        functionName,
+      } satisfies Pushed),
+      clock: pushed.clock,
+      minted: pushed.minted,
+      rows: pushed.fields.map(({ row }) => row),
+      acked: replay.acked,
+      epoch: replay.epoch,
+      outcome,
+      effects: {
+        inserts: inserts.taken.map(({ ordinal, table, id }) => ({ ordinal, table, id })),
+        schedules: run.schedules.list().map((id, ordinal) => ({ ordinal, id })),
+        uploads: run.uploads.list().map((url, ordinal) => ({ ordinal, url })),
+        revisions: run.revisions.named(),
       },
-    );
+      inserted: inserts.taken.flatMap(({ ordinal, table, id, localId }) =>
+        localId === undefined ? [] : [{ table, id, ordinal, lineage: localId }],
+      ),
+      seq: replay.seq,
+      fields: await Promise.all(
+        verdicts.map(async (verdict) => {
+          const cuts = viewed.get(verdict);
+          return Mutation.#field(
+            verdict,
+            started.has(verdict.ref),
+            verdict.verdict === "head" ? await author.hosting(verdict) : undefined,
+            cuts,
+            rendering ? await this.#held(capture, run.source, verdict, cuts, merged) : undefined,
+            woken.get(verdict.ref),
+          );
+        }),
+      ),
+      rendering,
+      fence: rendering ? [] : named.filter(({ table, rowId }) => capture.handed(table, rowId)),
+      bump: capture.fenced(),
+      tails: Mutation.#handed(run.source?.tails(names) ?? [], verdicts, replay.replicaId),
+      adopted: (run.source?.adopted ?? []).map(({ table, rowId, field, ref, kind, step }) => ({
+        field: ref,
+        owner: { table, rowId, name: field },
+        kind,
+        step,
+      })),
+    });
     const digests = new Map<string, string>();
     if (rendering) {
       const writes = await this.#store(capture, verdicts, rendered, digests, merged);
       await capture.unseat();
       if (writes.length > 0) await ctx.runMutation(component.fields.rendered, { writes });
     }
-    const woken = new Set([...replay.woken, ...unlogged]);
-    const fresh = [
-      ...new Map(
-        [...verdicts, ...(run.source?.adopted ?? [])].map((held) => [held.ref, held]),
-      ).values(),
-    ].filter(({ ref }) => !woken.has(ref));
     const births = new Set(born);
-    for (const { ref } of fresh) if (!births.has(ref)) await Settle.wake(ctx, ref);
     return {
       ...answered,
       rows: await capture.changes(),
@@ -397,7 +396,7 @@ export class Mutation {
         const digest = digests.get(field);
         return { field, tail: digest === undefined ? tail : { ...tail, digest } };
       }),
-      woken: fresh.map(({ ref }) => ref),
+      woken: fresh,
       born: verdicts.flatMap(({ ref, kind }) => (births.has(ref) ? [{ field: ref, kind }] : [])),
       named: capture.lineages.learned(replay.named),
       numbers: capture.lineages.numbers,
@@ -501,6 +500,7 @@ export class Mutation {
     hosting: Hosting | undefined,
     rendered: Cut[] | undefined,
     held: { value?: Value } | { digest: string; unmoved: boolean } | undefined,
+    wake: string | undefined,
   ) {
     const { ref, kind, table, rowId, field } = verdict;
     const base = {
@@ -508,6 +508,7 @@ export class Mutation {
       owner: { table, rowId, name: field },
       kind,
       started,
+      ...(wake === undefined ? {} : { wake }),
       ...(held === undefined ? {} : { held }),
       ...(verdict.cap === undefined ? {} : { cap: verdict.cap }),
       ...(verdict.upTo === undefined ? {} : { upTo: verdict.upTo }),

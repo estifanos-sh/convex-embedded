@@ -225,25 +225,30 @@ export class Field {
     return this.floor.past(stated).length > 0 || (ranged && this.seeded.past(stated).length > 0);
   }
 
-  /** {@link Dead} */
-  get #deleted(): number {
-    return (this.#folded ?? this.root?.containers ?? []).reduce(
+  /** {@link Dead}, {@link Released} */
+  get burying(): boolean {
+    const { root } = this;
+    return root !== null && Field.#buries(root, this.#folded ?? root.containers);
+  }
+
+  /** {@link Split}, {@link Dead}, {@link Control} */
+  static stepping(this: void, root: Doc<"fieldRoots">): boolean {
+    return (root.moving?.length ?? 0) > 0 || Field.#buries(root, root.containers);
+  }
+
+  /** {@link Dead}, {@link Released} */
+  static #buries(this: void, root: Doc<"fieldRoots">, containers: readonly Container[]): boolean {
+    const deleted = containers.reduce(
       (sum, { entries }) =>
         sum + entries.reduce((held, { n, live, vis }) => held + (live ?? n) - vis, 0),
       0,
     );
-  }
-
-  /** {@link Dead}, {@link Released} */
-  get burying(): boolean {
-    const { root } = this;
     return (
-      root !== null &&
-      (root.purging !== undefined ||
-        this.#deleted >= 2 * (root.remainder ?? 0) + PAGE_SCALARS ||
-        (root.pinned !== undefined &&
-          root.pinners?.length === 0 &&
-          (root.remainder ?? 0) >= PAGE_SCALARS))
+      root.purging !== undefined ||
+      deleted >= 2 * (root.remainder ?? 0) + PAGE_SCALARS ||
+      (root.pinned !== undefined &&
+        root.pinners?.length === 0 &&
+        (root.remainder ?? 0) >= PAGE_SCALARS)
     );
   }
 

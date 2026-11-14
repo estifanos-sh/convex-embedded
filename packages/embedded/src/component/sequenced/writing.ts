@@ -53,6 +53,7 @@ export interface Named {
   readonly kind: Kind;
   readonly started: boolean;
   readonly owner: Owner;
+  readonly wake?: string | undefined;
 }
 
 /** {@link Adopted} */
@@ -164,24 +165,17 @@ export class Writing {
   /** {@link Fence} */
   async defer(named: Named, row: Row, seq: number, tail: Tail): Promise<void> {
     await this.#started(named);
-    await Log.append(this.db, named.field, row, seq);
+    await Log.append(this.db, named.field, row, seq, { wake: named.wake });
     tail.logged(row, seq);
   }
 
   /** {@link Refused} */
-  async refuse(
-    named: Named,
-    row: Row,
-    seq: number,
-    disclosed: boolean,
-    tail: Tail,
-  ): Promise<boolean> {
+  async refuse(named: Named, row: Row, seq: number, disclosed: boolean, tail: Tail): Promise<void> {
     const { root } = await Field.open(this.db, named.field, named.kind, this.snapshot, tail);
-    if (root === null || !disclosed) return false;
+    if (root === null || !disclosed) return;
     const empty = new Row(row.writer, row.counter, row.stamp, row.frontier, []);
-    await Log.append(this.db, named.field, empty, seq, { refused: true });
+    await Log.append(this.db, named.field, empty, seq, { refused: true, wake: named.wake });
     tail.logged(empty, seq, true);
-    return true;
   }
 
   /** {@link Root}, {@link Shown}, {@link Snapshot}, {@link Born} */
@@ -203,6 +197,7 @@ export class Writing {
     await tail.enter(async (missing) => await Log.dots(this.db, named.field, missing));
     const log = await Log.append(this.db, named.field, row, seq, {
       rendered: true,
+      wake: named.wake,
       ...(digest === undefined ? {} : { digest }),
     });
     tail.logged(row, seq, false, true);
@@ -250,6 +245,7 @@ export class Writing {
       await Log.append(this.db, named.field, row, seq, {
         rendered: true,
         digest,
+        wake: named.wake,
         ...(ts === undefined ? {} : { ts }),
       });
       tail.logged(row, seq, false, true);
@@ -336,6 +332,7 @@ export class Writing {
     const cuts = await field.view(after, row);
     const log = await Log.append(this.db, named.field, row, seq, {
       rendered: true,
+      wake: named.wake,
       ...(digest === undefined ? {} : { digest }),
     });
     tail.logged(row, seq, false, true);
