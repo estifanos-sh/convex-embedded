@@ -94,6 +94,7 @@ import { ForeignCheck } from "./foreign";
 import { TerminalCheck } from "./terminal";
 import { SettledCheck } from "./settled";
 import { HandshakeCheck } from "./handshake";
+import { OpeningCheck } from "./opening";
 import { ReadsCheck } from "./reads";
 import { StoredCheck } from "./stored";
 import { CarriedCheck } from "./carried";
@@ -517,6 +518,7 @@ const SPECS: Record<string, Spec> = {
   settled: { devices: 1, notes: 0, into: one },
   handshake: { devices: 1, notes: 0, into: one },
   reads: { devices: 1, notes: 0, into: one },
+  opening: { devices: 1, notes: 0, into: one },
   stored: { devices: 1, notes: 0, into: one },
   idle: { devices: 1, notes: 0, into: one },
   ended: { devices: 1, notes: 0, into: one },
@@ -843,6 +845,8 @@ if (workload === "search") {
   ).run();
 } else if (workload === "reads") {
   await new ReadsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "opening") {
+  await new OpeningCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "stored") {
   await new StoredCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reload") {

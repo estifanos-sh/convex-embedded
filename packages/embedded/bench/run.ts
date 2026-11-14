@@ -151,6 +151,7 @@ const CHECKS = [
   "settled",
   "handshake",
   "reads",
+  "opening",
   "stored",
   "idle",
   "ended",
