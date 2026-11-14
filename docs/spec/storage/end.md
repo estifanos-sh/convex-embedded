@@ -18,13 +18,13 @@ with no step of its own; the reopened store decides whether the commit landed.
 
 A checksum or structure failure the engine raises at any time (a segment block a read or a merge
 meets, an arena record, a log frame at open) ends the instance as an unreadable store does at open:
-that call answers `EMBEDDED_STORE_INCOMPATIBLE`, and the core's reopen deletes the store's files
+that call answers `EMBEDDED_STORE_ENDED`, and the core's reopen deletes the store's files
 first, its outbox kept and replayed (storage/outbox.md, Recovery); its unreadable bytes keep
 nothing else (storage/outbox.md, Kept). The calls in flight and those
 taken after are carried to the reopened instance as an emptying reset carries them (sync/reset.md,
 Carried), a scheduled job's run excepted.
 Once: damage met again in an instance whose open emptied the store refuses the next open
-`EMBEDDED_STORE_INCOMPATIBLE`. The refusal lasts as long as the path is held: a launch that meets
+`EMBEDDED_STORE_ENDED`. The refusal lasts as long as the path is held: a launch that meets
 damage again empties once more, since a refusal kept across launches would need an event to end it
 and would leave a device with one bad write unusable.
 

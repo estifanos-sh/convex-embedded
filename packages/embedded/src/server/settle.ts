@@ -22,7 +22,7 @@ import { Meter } from "../component/meter";
 import { Cuts, type Cut } from "../component/sequenced/cut";
 import { Lineage } from "../component/sequenced/lineage";
 import { Domain } from "../lib/domain";
-import { errorMessage, hostedError } from "../lib/error";
+import { EMBEDDED_SNAPSHOT_STALE, errorMessage, hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import type { Usage } from "../lib/limit";
 import { fieldValue } from "../schema/field";
@@ -272,9 +272,9 @@ export class Settle {
         if (shows === true || adopted === true) {
           row = await ctx.db.get(table, id);
           if (row === null)
-            throw hostedError("EMBEDDED_SNAPSHOT_STALE", `${table} ${rowId} is gone since`);
+            throw hostedError(EMBEDDED_SNAPSHOT_STALE, `${table} ${rowId} is gone since`);
           if (hashValue(Domain.PLAIN, valueOf(row) ?? null) !== seen)
-            throw hostedError("EMBEDDED_SNAPSHOT_STALE", `${table} ${rowId} moved since`);
+            throw hostedError(EMBEDDED_SNAPSHOT_STALE, `${table} ${rowId} moved since`);
         }
         const digest = await Settle.#render(ctx, lineages, table, id, field, cuts, {
           row,
@@ -331,7 +331,7 @@ export class Settle {
             throw hostedError("EMBEDDED_INVARIANT", failure ?? "a row no fold passes");
         } catch (error) {
           const control = await ctx.runQuery(component.fields.control, { field: ref });
-          if (Settle.#code(error) === "EMBEDDED_SNAPSHOT_STALE") {
+          if (Settle.#code(error) === EMBEDDED_SNAPSHOT_STALE) {
             await again(limit, control?.term ?? 0, undefined, undefined, true);
             return null;
           }

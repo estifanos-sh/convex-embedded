@@ -76,7 +76,7 @@ process; it survives a power cut once a later `client.flush()` or `close()` retu
 Online, a run that throws on the device commits nothing: the deployment runs the call, after the
 device's earlier writes, and its answer is the call's, as for a plain Convex mutation. A call whose
 arguments name a hosted row the device does not hold yet runs nothing on the device: online the
-deployment decides it the same way, and offline it is refused `EMBEDDED_UNSUPPORTED`
+deployment decides it the same way, and offline it is refused `EMBEDDED_PENDING`
 (`docs/spec/mutations/online.yaml`, Deployment, Unheld).
 
 The device pushes its writes in order, and the deployment admits each once, by its replica and
@@ -201,8 +201,8 @@ Offline:
 | What the device holds                                         | A query over the row               | A mutation naming the row           |
 | ------------------------------------------------------------- | ---------------------------------- | ----------------------------------- |
 | The row, returned whole by a query held now                   | runs and shows the device's writes | runs, and replays on the deployment |
-| Only a projection, no write of this device moved what it read | answers its last result            | refused `EMBEDDED_FIELD_PENDING`    |
-| Only a projection, a write of this device moved what it read  | refused `EMBEDDED_FIELD_PENDING`   | refused `EMBEDDED_FIELD_PENDING`    |
+| Only a projection, no write of this device moved what it read | answers its last result            | refused `EMBEDDED_PENDING`          |
+| Only a projection, a write of this device moved what it read  | refused `EMBEDDED_PENDING`         | refused `EMBEDDED_PENDING`          |
 
 `outline` above needs no list of its own: while `list` or any other held query returns the document,
 it runs offline over the stored row. Drop the last such query and the row leaves the store, and

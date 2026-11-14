@@ -452,6 +452,6 @@ export class DraftsCheck {
 
   private static refusal(error: unknown): Outcome {
     const text = String(error);
-    return text.includes("EMBEDDED_FIELD_PENDING") ? "pending" : text.slice(0, 200);
+    return text.includes("EMBEDDED_PENDING") ? "pending" : text.slice(0, 200);
   }
 }

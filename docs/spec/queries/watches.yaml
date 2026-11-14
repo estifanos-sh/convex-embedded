@@ -161,7 +161,7 @@ Unreturned:
     a watch is never covered and no run of it answers. Online it answers the deployment's copy.
     Offline the result stands until a write of this device moves what it read, a row a run of it
     reads or a row its page holds withheld that no run reads, and is then refused
-    `EMBEDDED_FIELD_PENDING` until the deployment's copy at or after the write lands; online it
+    `EMBEDDED_PENDING` until the deployment's copy at or after the write lands; online it
     holds its last answer meanwhile (Holds). A query that projects its rows thus goes pending
     offline where one returning them whole runs again: the cost of holding only what queries
     return.
@@ -212,7 +212,7 @@ Upgraded:
 Named:
   rule: >-
     A read by id of a row a held page withholds that the store does not hold, whether its id's
-    mapping is known or was kept past a release, refuses `EMBEDDED_FIELD_PENDING` offline and
+    mapping is known or was kept past a release, refuses `EMBEDDED_PENDING` offline and
     answers the deployment's copy online (Throws), a query of the device alone, with no copy to
     show, loading until a held query returns the row: `null` would say the row is gone, and a
     retained result of another query is no answer for this one. A row this device's own pending

@@ -50,7 +50,7 @@ const REWRITES = 3;
  * In each, the page returns none of the row, so the device holds it withheld: online, a mutation
  * reading the plain text goes to the deployment, which answers the text the hosted write started,
  * never an empty value ({@link Forwarded}). Reopened offline, a query of each note's plain text is refused
- * `EMBEDDED_FIELD_PENDING`, never answered empty; reopened online, it loads and answers the
+ * `EMBEDDED_PENDING`, never answered empty; reopened online, it loads and answers the
  * deployment's text.
  *
  * 6. `absent`: online, the device inserts a card whose optional note no write sets, and a
@@ -394,7 +394,7 @@ export class UnreadCheck {
         const read = await device.query(text, { id, plain: true });
         failures.push(`offline: a plain text no page discloses read ${JSON.stringify(read)}`);
       } catch (error) {
-        if (!(error instanceof EmbeddedError && error.code === "EMBEDDED_FIELD_PENDING"))
+        if (!(error instanceof EmbeddedError && error.code === "EMBEDDED_PENDING"))
           failures.push(`offline: a read failed untyped: ${String(error).slice(0, 200)}`);
       }
 

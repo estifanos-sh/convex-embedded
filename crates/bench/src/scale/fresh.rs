@@ -17,7 +17,7 @@
 //!
 //! Each installs, its store standing bootstrapped, and a mutation of the pack runs; and nothing
 //! the core answered before the install was a refusal the store's setup owed (a layout every
-//! setup refuses, `EMBEDDED_STORE_INCOMPATIBLE`, or a write the unset store refused,
+//! setup refuses, `EMBEDDED_STORE_ENDED`, or a write the unset store refused,
 //! `EMBEDDED_INVARIANT`) but a leader fence's: a fence is the store's own write, which every host
 //! asks only once its install has set the store up (`packages/embedded/src/node/thread.ts`,
 //! `packages/embedded/src/browser/coordinator/runtime.ts`).
@@ -129,7 +129,7 @@ fn unset(answer: &CoreAnswer) -> Option<&str> {
         return None;
     };
     let owed = match failure.code.as_deref() {
-        Some("EMBEDDED_STORE_INCOMPATIBLE") => true,
+        Some("EMBEDDED_STORE_ENDED") => true,
         // A call before the install is refused as no handler is installed: not the store's.
         Some("EMBEDDED_INVARIANT") => failure.message.contains("laid out"),
         _ => false,

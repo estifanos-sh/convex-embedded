@@ -168,7 +168,7 @@ impl Core {
     /// (docs/spec/fields/disclosure.yaml, Forwarded), as is a call naming a hosted row the store does
     /// not hold (docs/spec/mutations/online.yaml, Unheld).
     fn decides(&self, request: &CallRequest, ran: &Ran) -> bool {
-        const PENDING: Option<&str> = Some("EMBEDDED_FIELD_PENDING");
+        const PENDING: Option<&str> = Some("EMBEDDED_PENDING");
         let deployment = ran.unheld
             || match &ran.done {
                 Done::Threw(failure) => matches!(

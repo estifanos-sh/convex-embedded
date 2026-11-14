@@ -158,7 +158,7 @@ Rules:
 | Why did a record merge, Head, or settle `none`?                   | `docs/spec/fields/merge.yaml`, `docs/spec/mutations/admission.yaml` |
 | What does a concurrent edit render as?                            | `docs/spec/fields/conflicts.yaml`          |
 | Which error code or refusal do I return?                          | `docs/spec/errors/`, `docs/spec/runtime/limits/` |
-| Why is a watch `undefined`, or a field `EMBEDDED_FIELD_PENDING`?  | `docs/spec/queries/watches.yaml`, `docs/spec/fields/disclosure.yaml` |
+| Why is a watch `undefined`, or a field `EMBEDDED_PENDING`?  | `docs/spec/queries/watches.yaml`, `docs/spec/fields/disclosure.yaml` |
 | When does a row, field or file leave the device?                  | `docs/spec/sync/pages.yaml` (Held), `docs/spec/files/hosted.yaml` |
 | What happens to a refused write?                                  | `docs/spec/mutations/revisions.yaml`       |
 | What survives a crash, a closed tab, a power cut?                 | `docs/spec/storage/durability.md`, `docs/spec/storage/end.md`, `docs/spec/runtime/tabs.yaml` |

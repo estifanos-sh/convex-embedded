@@ -402,7 +402,7 @@ export class EmbeddedClient implements QuerySource {
    * session is online a replicated one first waits until the deployment's copy of what it reads has
    * landed. A plain Convex query waits for the deployment's answer.
    * @throws {@link EmbeddedError} `EMBEDDED_OFFLINE` for a plain Convex query on a client with no
-   * `url`; `EMBEDDED_FIELD_PENDING` when, offline, it reads a collaborative field the device holds
+   * `url`; `EMBEDDED_PENDING` when, offline, it reads a collaborative field the device holds
    * only as a manifest, or a file a held row names whose bytes have not arrived; `EMBEDDED_CLOSED`
    * after `close()`. The handler's own errors are rethrown as Convex's client rethrows them.
    */
@@ -436,7 +436,7 @@ export class EmbeddedClient implements QuerySource {
    * @param args Mutation arguments when required by `mutation`.
    * @returns The mutation's result after local commit or hosted completion.
    * @throws {@link EmbeddedError} `EMBEDDED_INADMISSIBLE` when a replicated write would cross a
-   * Convex limit or a record's bound (nothing is written); `EMBEDDED_FIELD_PENDING` when it writes
+   * Convex limit or a record's bound (nothing is written); `EMBEDDED_PENDING` when it writes
    * a collaborative field not yet on the device; `EMBEDDED_OFFLINE` for a plain Convex mutation on
    * a client with no `url`; `EMBEDDED_HOSTED_INDETERMINATE` when the client closes after a socket
    * took a plain Convex mutation and before its answer; `EMBEDDED_CLOSED` after `close()`, or when

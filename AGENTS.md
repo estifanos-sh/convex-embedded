@@ -76,8 +76,8 @@ it; never work around the check.
 - Generated, never hand-edited; `node tools/generate.ts` writes them all: every `_generated/`
   directory; in `packages/embedded/src`, `contract/generated.ts`, `lib/limits.ts`,
   `lib/domain.ts`, `lib/icu.ts`, `bundler/contract.ts` and `storage/call.ts`; `packages/kotlin/src/main/kotlin/dev/convex/embedded/wire/Wire.kt`,
-  `Limits.kt` and `Contract.kt`; `packages/swift/Sources/ConvexMobile/Wire/Wire.swift`,
-  `Limits.swift` and `Contract.swift`; `crates/value/src/limits.rs`,
+  `Limits.kt` and `Contract.kt`; `packages/kotlin/src/main/kotlin/dev/convex/android/EmbeddedErrorCode.kt`; `packages/swift/Sources/ConvexMobile/Wire/Wire.swift`,
+  `Limits.swift` and `Contract.swift`; `packages/swift/Sources/ConvexMobile/ErrorCode.swift`; `crates/value/src/limits.rs`,
   `crates/value/src/domain.rs`, `crates/value/src/digests.txt`, `crates/storage/src/types/push.rs`, `crates/binding/src/call.rs`, `packages/embedded/cpp/ConvexEmbeddedPerformed.hpp`,
   `crates/storage/src/keyspace/records.txt`, `crates/host/include/convex_embedded_host.h`;
   each application's `embedded.generated.ts`, and
@@ -110,7 +110,7 @@ existing one fits, a paid service or credential, or shared infrastructure goes t
 4. **Reads are deterministic.** Online, an answer is the deployment's copy, loading (`undefined`)
    until it lands; offline, the store is the device's whole truth. A page appears whole, a list is
    the in-order prefix of loaded pages, and nothing renders a stand-in that later swaps. A field
-   held only as a manifest is waited for online and refused `EMBEDDED_FIELD_PENDING` offline.
+   held only as a manifest is waited for online and refused `EMBEDDED_PENDING` offline.
 5. **No write is lost.** A write is applied, or refused with a typed code and kept on its device
    as a `rejected` revision; never vanished, silently partial, or retried forever.
 6. **Authorization is the application's code.** A query discloses exactly what its handler

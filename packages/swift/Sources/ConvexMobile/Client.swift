@@ -15,8 +15,8 @@ public enum ClientError {
   /// Any other error a function's handler threw, with its message.
   case ServerError(msg: String)
   /// A failure that carries one of Convex Embedded's error codes, and the refusal it names when
-  /// it names one. Not in convex-swift; branch on `code`, never on `msg`.
-  case EmbeddedError(msg: String, code: String, refusal: String?)
+  /// it names one. Not in convex-swift; switch on `code`, never on `msg`.
+  case EmbeddedError(msg: String, code: EmbeddedErrorCode, refusal: String?)
 }
 
 extension ClientError: Equatable, Hashable {}

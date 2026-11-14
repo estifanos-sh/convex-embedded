@@ -58,10 +58,10 @@ pub enum StorageError {
     #[error("{0}")]
     Rejected(String),
 
-    /// A field whose row this replica holds while it holds only the manifest a pull disclosed,
-    /// not the field's state: a read or a write of it would see the empty field, never its value.
+    /// What a held page disclosed or a write names that this device does not hold yet: a field held
+    /// only as a manifest, a row, a file's bytes (docs/spec/errors/codes.yaml, Pending).
     #[error("{0} is not held on this device; its state has not been loaded")]
-    FieldPending(String),
+    Pending(String),
 
     /// Input the caller passed that the API does not accept: a plan naming an identity outside
     /// the field it edits.
@@ -118,18 +118,18 @@ impl StorageError {
         match self {
             Self::Desync { .. } => "EMBEDDED_DESYNC",
             Self::CommitIndeterminate(_) => "EMBEDDED_COMMIT_INDETERMINATE",
-            Self::Ended => "EMBEDDED_STORE_ENDED",
             Self::Closed => "EMBEDDED_CLOSED",
             Self::Invariant(_) => "EMBEDDED_INVARIANT",
             Self::Inadmissible(..) | Self::Exceeded(_) | Self::Engine(lsm::Error::Limit { .. }) => {
                 "EMBEDDED_INADMISSIBLE"
             }
             Self::InvalidArgument(_) | Self::Convex(_) => "EMBEDDED_INVALID_ARGUMENT",
-            Self::FieldPending(_) => "EMBEDDED_FIELD_PENDING",
-            Self::IncompatibleStore(_)
+            Self::Pending(_) => "EMBEDDED_PENDING",
+            Self::Outbox(_) => "EMBEDDED_STORE_INCOMPATIBLE",
+            Self::Ended
+            | Self::IncompatibleStore(_)
             | Self::Layout(_)
-            | Self::Outbox(_)
-            | Self::Engine(lsm::Error::Corrupt { .. }) => "EMBEDDED_STORE_INCOMPATIBLE",
+            | Self::Engine(lsm::Error::Corrupt { .. }) => "EMBEDDED_STORE_ENDED",
             _ => "EMBEDDED_STORAGE",
         }
     }
@@ -183,7 +183,7 @@ impl StorageError {
             | Self::Layout(_)
             | Self::Outbox(_)
             | Self::InvalidIdent(_)
-            | Self::FieldPending(_)
+            | Self::Pending(_)
             | Self::ReservedColumn(_)
             | Self::Unsatisfiable(_)
             | Self::Rejected(_) => false,
@@ -200,7 +200,7 @@ impl StorageError {
             | Self::ReservedColumn(_)
             | Self::Unsatisfiable(_)
             | Self::Rejected(_)
-            | Self::FieldPending(_)
+            | Self::Pending(_)
             | Self::InvalidArgument(_)
             | Self::Convex(_)
             | Self::Inadmissible(..)

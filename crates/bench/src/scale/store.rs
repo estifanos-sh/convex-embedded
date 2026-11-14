@@ -2595,7 +2595,7 @@ pub(super) fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, Stor
     let refused = again
         && open(&path)
             .err()
-            .is_some_and(|error| error.code() == "EMBEDDED_STORE_INCOMPATIBLE");
+            .is_some_and(|error| error.code() == "EMBEDDED_STORE_ENDED");
     drop(store);
     Ok(Recovery {
         answered,

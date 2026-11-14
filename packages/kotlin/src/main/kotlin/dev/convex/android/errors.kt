@@ -12,7 +12,7 @@ import kotlin.Exception
 class ServerError(
     message: String,
     cause: Exception? = null,
-    val code: String? = null,
+    val code: EmbeddedErrorCode? = null,
     val refusal: String? = null,
 ) : Exception(message, cause) {
     companion object {

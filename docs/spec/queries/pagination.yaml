@@ -14,7 +14,7 @@ Journal:
 
 Pending:
   rule: >-
-    A page refused `EMBEDDED_FIELD_PENDING` offline (queries/watches.yaml, Unreturned) makes
+    A page refused `EMBEDDED_PENDING` offline (queries/watches.yaml, Unreturned) makes
     `usePaginatedQuery` throw for the whole list, as Convex's hook throws any page's error: one
     page holding a withheld member the store lacks takes the list down offline until the
     deployment's copy lands.

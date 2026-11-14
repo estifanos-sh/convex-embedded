@@ -112,7 +112,7 @@ sealed class ClientException : Exception() {
     }
 
     /** A failure that carries one of Convex Embedded's error codes, and the refusal it names when it names one. */
-    class EmbeddedException(val msg: String, val code: String, val refusal: String? = null) : ClientException() {
+    class EmbeddedException(val msg: String, val code: EmbeddedErrorCode, val refusal: String? = null) : ClientException() {
         override val message: String
             get() = "msg=${msg}"
     }

@@ -425,6 +425,25 @@ export class Swift {
     return `${header}extension Wire {\n  enum Limits {\n${constants}  }\n}\n`;
   }
 
+  /** `EmbeddedErrorCode`: the codes a failure of the client carries, one case each. */
+  static codes(header: string, declared: Record<string, string>): string {
+    const name = (code: string): string => {
+      const [first, ...rest] = code
+        .replace(/^EMBEDDED_/, "")
+        .toLowerCase()
+        .split("_");
+      return first + rest.map((word) => word[0].toUpperCase() + word.slice(1)).join("");
+    };
+    const cases = Object.entries(declared)
+      .map(([code, about]) => `  /// ${about}.\n  case ${name(code)} = ${JSON.stringify(code)}\n`)
+      .join("");
+    return (
+      `${header}/// A stable machine-readable code of a failure of the client (\`ClientError.EmbeddedError\`), as\n` +
+      "/// Convex Embedded's errors reference lists it. Switch on it, never on the message.\n" +
+      `public enum EmbeddedErrorCode: String, Sendable, Hashable, CaseIterable {\n${cases}}\n`
+    );
+  }
+
   static contract(header: string, ids: { wire: string; storage: string; host: string }): string {
     return (
       `${header}extension Wire {\n` +

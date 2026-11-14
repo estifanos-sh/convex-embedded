@@ -73,7 +73,7 @@ and stores count toward Convex's file limits (`filesRead`, `fileReadBytes`, `fil
 A file created on the deployment or on another device reaches the device through the rows that
 name it: when a held page's rows name it, the device downloads it, checks its size and sha256, and
 installs it under the id the row names. Online, a query reading it loads (`undefined`) until it
-lands; offline, a read of it before its bytes arrive is refused `EMBEDDED_FIELD_PENDING`, never
+lands; offline, a read of it before its bytes arrive is refused `EMBEDDED_PENDING`, never
 answered `null`. It leaves the device once no held page names it,
 and a delete on the deployment takes it off every device.
 

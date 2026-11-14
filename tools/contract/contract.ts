@@ -50,6 +50,8 @@ export const FILES = {
   "Wire.swift": "packages/swift/Sources/ConvexMobile/Wire/Wire.swift",
   "Limits.swift": "packages/swift/Sources/ConvexMobile/Wire/Limits.swift",
   "Contract.swift": "packages/swift/Sources/ConvexMobile/Wire/Contract.swift",
+  "ErrorCode.swift": "packages/swift/Sources/ConvexMobile/ErrorCode.swift",
+  "ErrorCode.kt": "packages/kotlin/src/main/kotlin/dev/convex/android/EmbeddedErrorCode.kt",
 } as const;
 
 type Ids = Record<(typeof NAMES)[number], string>;
@@ -160,6 +162,8 @@ const render = (
     storage,
     host,
   });
+  outputs[join(root, FILES["ErrorCode.kt"])] = Kotlin.codes(data.codes);
+  outputs[join(root, FILES["ErrorCode.swift"])] = Swift.codes(HEADER, data.codes);
   outputs[join(root, FILES["Performed.hpp"])] = new Performer(declaration.binding, HEADER).source();
   outputs[join(root, FILES["Wire.swift"])] = new Swift(declaration.binding, HEADER).source();
   outputs[join(root, FILES["Limits.swift"])] = Swift.limits(HEADER, data.limits);

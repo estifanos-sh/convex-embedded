@@ -44,7 +44,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         (
             Flaw::Block,
             "block",
-            Some("EMBEDDED_STORE_INCOMPATIBLE"),
+            Some("EMBEDDED_STORE_ENDED"),
             2,
             true,
             true,
@@ -54,7 +54,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         (
             Flaw::Arena,
             "arena",
-            Some("EMBEDDED_STORE_INCOMPATIBLE"),
+            Some("EMBEDDED_STORE_ENDED"),
             2,
             true,
             true,

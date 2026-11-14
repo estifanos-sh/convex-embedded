@@ -72,6 +72,7 @@ export class Declaration {
         limits: await load("LIMITS_DECLARATION", "./limits.ts"),
         clocks: await load("CLOCKS_DECLARATION", "./limits.ts"),
         digest: await load("DIGEST_DECLARATION", "./digest.ts"),
+        codes: await load("EMBEDDED_ERROR_CODES", "./codes.ts"),
       }),
     );
     if (typeof data.surface === "object" && data.surface !== null) {
@@ -99,6 +100,8 @@ export class Declaration {
         Object.values(data.clocks.closes)
           .concat([data.clocks.clientMs, data.clocks.firstMs])
           .every((first) => Number(first) <= Number(data.clocks.longestMs)) &&
+        Object.keys(data.codes).length > 0 &&
+        Object.keys(data.codes).every((code) => /^EMBEDDED(_[A-Z]+)+$/.test(code)) &&
         Digests.decode(data.digest) !== undefined &&
         Binding.decode(data.binding) !== undefined &&
         Object.keys(RECORDS).every((name) => codec(data[name]) !== undefined);

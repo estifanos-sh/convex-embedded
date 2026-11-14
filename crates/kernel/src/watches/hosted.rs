@@ -1339,7 +1339,7 @@ impl Watches {
                 .watched
                 .get(&watch)
                 .map(|entry| entry.request.name.clone());
-            return Err(StorageError::FieldPending(name.unwrap_or_default()));
+            return Err(StorageError::Pending(name.unwrap_or_default()));
         }
         if scoped {
             let key = self.scoping(watch, lens);
@@ -1466,7 +1466,7 @@ impl Watches {
             None => kept.reading.insert(Reading::new(&kept.entry, &store)?),
         };
         if own || reading.moved(&store)? {
-            return Err(StorageError::FieldPending(entry.request.name.clone()));
+            return Err(StorageError::Pending(entry.request.name.clone()));
         }
         Ok(true)
     }
@@ -1742,7 +1742,7 @@ impl Watches {
         }
         Ok(match self.copy(watch, reads, kept, Some(value), lens)? {
             None if withheld && !self.online() => {
-                return Err(StorageError::FieldPending(kept.entry.key.clone()));
+                return Err(StorageError::Pending(kept.entry.key.clone()));
             }
             None => Served::run(false),
             Some(value) => Served {
@@ -1800,7 +1800,7 @@ impl Watches {
             Err(error) => {
                 entry.view.cover = Cover::Uncovered;
                 let seen = (result.key.clone(), result.skeleton_hash);
-                if !matches!(error, StorageError::FieldPending(_))
+                if !matches!(error, StorageError::Pending(_))
                     && entry.view.unresolved.as_deref() != Some(&seen)
                 {
                     entry.view.unresolved = Some(Box::new(seen));
@@ -2535,7 +2535,7 @@ fn untouched(reads: &Reads) -> bool {
 
 /// Whether the answer is a field the device holds only as a manifest.
 fn pending(answer: &binding::CoreAnswer) -> bool {
-    const CODE: &str = "EMBEDDED_FIELD_PENDING";
+    const CODE: &str = "EMBEDDED_PENDING";
     match answer {
         binding::CoreAnswer::Threw { failure } | binding::CoreAnswer::Failed { failure } => {
             failure.code.as_deref() == Some(CODE)

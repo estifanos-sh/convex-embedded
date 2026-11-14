@@ -6,6 +6,7 @@ import {
   type AdmissionCode,
   type CapabilityCode,
 } from "./refusal";
+import { EMBEDDED_ERROR_CODES } from "../contract/codes";
 import type { Cause, Failure } from "../storage/call";
 import type { Reopen } from "../../../../docs/spec/storage/end.md";
 
@@ -25,43 +26,7 @@ export function reportListenerError(error: unknown): void {
   });
 }
 
-/**
- * Stable error codes for local runtime, storage, and replication failures.
- *
- * @remarks Applications may branch on these keys. The mapped strings are diagnostic defaults,
- * not stable display copy.
- * @public
- */
-export const EMBEDDED_ERROR_CODES = {
-  EMBEDDED_NOT_OPEN: "method called before the client was opened",
-  EMBEDDED_CLOSED: "method called after shutdown began",
-  EMBEDDED_OFFLINE: "hosted-only work has no reachable deployment",
-  EMBEDDED_DEPENDENCY_FAILED: "required insert, upload, or schedule producer cannot apply",
-  EMBEDDED_PROTOCOL_MISMATCH: "client and deployment wire contracts differ",
-  EMBEDDED_STORAGE: "local durable storage could not open or commit",
-  EMBEDDED_COMMIT_INDETERMINATE: "local commit outcome requires reopening and mutation-id recovery",
-  EMBEDDED_STORE_ENDED:
-    "the local store instance ended after a durable sync failed or a store job panicked, and must reopen",
-  EMBEDDED_STORE_INCOMPATIBLE:
-    "the local store's outbox of unsent writes cannot be read; it was preserved and opens only after a reset",
-  EMBEDDED_RUNTIME: "the device-local runtime could not start, or has since failed",
-  EMBEDDED_REPLICATION: "replication failed while the device-local runtime stayed usable",
-  EMBEDDED_DESYNC: "the deployment's disclosed members cannot be resolved by this replica",
-  EMBEDDED_UNSUPPORTED:
-    "the device cannot honour this part of Convex's surface: a refused option, a browser without OPFS, or a replicated function reaching a table not replicated",
-  EMBEDDED_FIELD_PENDING:
-    "a collaborative field's state has not reached this device; it is read or written once it has",
-  EMBEDDED_INVALID_ARGUMENT: "a caller passed input the called API does not accept",
-  EMBEDDED_INVARIANT: "an internal engine or binding assumption broke; this is a bug",
-  EMBEDDED_SNAPSHOT_STALE:
-    "a settle's fold judged a row on a stale view that its transaction reads otherwise; it wrote nothing and handed a successor",
-  EMBEDDED_DEFINITION: "a schema or function definition is invalid, or could not be bundled",
-  EMBEDDED_REJECTED: "the application's own handler refused the write on the deployment",
-  EMBEDDED_INADMISSIBLE: "the write crossed a bound, which its refusal names",
-  EMBEDDED_REPLAY_RECLAIMED: "the deployment already settled and reclaimed the write",
-  EMBEDDED_HOSTED_INDETERMINATE:
-    "a hosted write returned no definitive result; the deployment may have committed it",
-} as const;
+export { EMBEDDED_ERROR_CODES };
 
 /**
  * A stable machine-readable code carried by an {@link EmbeddedError}, and by the `data.code` of the
@@ -341,14 +306,6 @@ export class EmbeddedClosedError extends EmbeddedError {
 }
 
 /** @internal */
-export class EmbeddedNotOpenError extends EmbeddedError {
-  constructor(message = "Call await client.open() before using ConvexEmbeddedClient.") {
-    super("EMBEDDED_NOT_OPEN", message);
-    this.name = "ConvexEmbeddedNotOpenError";
-  }
-}
-
-/** @internal */
 export class EmbeddedOfflineError extends EmbeddedError {
   constructor(message = "This Convex function requires a configured hosted deployment.") {
     super("EMBEDDED_OFFLINE", message);
@@ -452,15 +409,23 @@ export class EmbeddedDefinitionError extends EmbeddedError {
 }
 
 /**
+ * The code of a settle's fold whose stale view judged a row its transaction reads otherwise
+ * (docs/spec/errors/codes.yaml, Stale): it crosses only the deployment's own nested call.
+ *
+ * @internal
+ */
+export const EMBEDDED_SNAPSHOT_STALE = "EMBEDDED_SNAPSHOT_STALE";
+
+/**
  * The error deployment code throws: Convex forwards a `ConvexError`'s data to the caller, and
  * redacts any other error, so the code crosses the wire only this way.
  *
  * @internal
  */
 export function hostedError(
-  code: EmbeddedErrorCode,
+  code: EmbeddedErrorCode | typeof EMBEDDED_SNAPSHOT_STALE,
   message: string,
-): ConvexError<{ code: EmbeddedErrorCode; message: string }> {
+): ConvexError<{ code: EmbeddedErrorCode | typeof EMBEDDED_SNAPSHOT_STALE; message: string }> {
   return new ConvexError({ code, message });
 }
 

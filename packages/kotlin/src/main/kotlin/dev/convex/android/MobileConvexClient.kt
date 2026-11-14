@@ -283,7 +283,7 @@ class MobileConvexClient(
             } catch (error: Exception) {
                 val failure = failure(error)
                 val coded = failure as? ClientException.EmbeddedException
-                deliver(Held.Error(coded?.msg ?: failure.message ?: "", null, coded?.code, coded?.refusal))
+                deliver(Held.Error(coded?.msg ?: failure.message ?: "", null, coded?.code?.code, coded?.refusal))
             }
         }
 
@@ -337,7 +337,7 @@ class MobileConvexClient(
 
         /** The exception for `message` under `code`: the typed one a coded failure is, plain for none. */
         fun coded(code: String, message: String, refusal: String? = null): ClientException.EmbeddedException =
-            ClientException.EmbeddedException(message, code, refusal)
+            ClientException.EmbeddedException(message, EmbeddedErrorCode.of(code), refusal)
 
         /** A failure as the message the official SDK's exceptions carry: its words alone, as the deployment's own error message reads. */
         fun text(failure: Failure): String = failure.message

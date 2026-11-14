@@ -1,0 +1,35 @@
+/**
+ * Stable error codes for local runtime, storage, and replication failures.
+ *
+ * @remarks Applications may branch on these keys. The mapped strings are diagnostic defaults,
+ * not stable display copy. `tools/generate.ts` evaluates this module and generates the Swift and
+ * Kotlin `EmbeddedErrorCode` from its keys.
+ * @public
+ */
+export const EMBEDDED_ERROR_CODES = {
+  EMBEDDED_CLOSED: "method called after shutdown began",
+  EMBEDDED_OFFLINE: "hosted-only work has no reachable deployment",
+  EMBEDDED_DEPENDENCY_FAILED: "required insert, upload, or schedule producer cannot apply",
+  EMBEDDED_PROTOCOL_MISMATCH: "client and deployment wire contracts differ",
+  EMBEDDED_STORAGE: "local durable storage could not open or commit",
+  EMBEDDED_COMMIT_INDETERMINATE: "local commit outcome requires reopening and mutation-id recovery",
+  EMBEDDED_STORE_ENDED:
+    "the local store instance ended after a durable sync failed, a store job panicked or the engine met corrupt bytes, and must reopen; a corrupt store reopens emptied, its unsent writes replayed",
+  EMBEDDED_STORE_INCOMPATIBLE:
+    "the local store's outbox of unsent writes cannot be read; it was preserved and opens only after a reset",
+  EMBEDDED_RUNTIME: "the device-local runtime could not start, or has since failed",
+  EMBEDDED_REPLICATION: "replication failed while the device-local runtime stayed usable",
+  EMBEDDED_DESYNC: "the deployment's disclosed members cannot be resolved by this replica",
+  EMBEDDED_UNSUPPORTED:
+    "the device cannot honour this part of Convex's surface: a refused option, a browser without OPFS, or a replicated function reaching a table not replicated",
+  EMBEDDED_PENDING:
+    "a field, row or file the device does not hold yet is named offline; it is read or written once it has arrived",
+  EMBEDDED_INVALID_ARGUMENT: "a caller passed input the called API does not accept",
+  EMBEDDED_INVARIANT: "an internal engine or binding assumption broke; this is a bug",
+  EMBEDDED_DEFINITION: "a schema or function definition is invalid, or could not be bundled",
+  EMBEDDED_REJECTED: "the application's own handler refused the write on the deployment",
+  EMBEDDED_INADMISSIBLE: "the write crossed a bound, which its refusal names",
+  EMBEDDED_REPLAY_RECLAIMED: "the deployment already settled and reclaimed the write",
+  EMBEDDED_HOSTED_INDETERMINATE:
+    "a hosted write returned no definitive result; the deployment may have committed it",
+} as const;

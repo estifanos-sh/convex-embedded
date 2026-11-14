@@ -163,7 +163,7 @@ pub(super) struct Authored {
 #[cold]
 #[inline(never)]
 pub(super) fn pending(table: &str, row: &str, field: &str) -> StorageError {
-    StorageError::FieldPending(format!("{table}.{field} of {row}"))
+    StorageError::Pending(format!("{table}.{field} of {row}"))
 }
 
 #[cold]

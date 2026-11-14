@@ -163,7 +163,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
   }
 
   private static func coded(_ code: String, _ message: String, _ refusal: String? = nil) -> ClientError {
-    .EmbeddedError(msg: message, code: code, refusal: refusal)
+    .EmbeddedError(msg: message, code: EmbeddedErrorCode(rawValue: code) ?? .invariant, refusal: refusal)
   }
 
   /// What a subscriber hears for a watch's failed answer: Convex's server error, or a typed error
@@ -203,7 +203,7 @@ private actor Opening {
   func device() async throws -> Device {
     if closed {
       throw ClientError.EmbeddedError(
-        msg: "method called after shutdown began", code: "EMBEDDED_CLOSED", refusal: nil)
+        msg: "method called after shutdown began", code: .closed, refusal: nil)
     }
     if let opened { return try await opened.value }
     let (deployment, subscriber, store) = (deployment, subscriber, store)

@@ -2,7 +2,7 @@ import { Worker as Thread, type Transferable } from "node:worker_threads";
 
 import { failed } from "../client/connection";
 import type { ConvexEmbeddedRemoteOptions } from "../client/client";
-import { EmbeddedClosedError, EmbeddedError, EmbeddedNotOpenError } from "../lib/error";
+import { EmbeddedClosedError, EmbeddedError, EmbeddedInvariantError } from "../lib/error";
 import { Once } from "../lib/once";
 import { randomId } from "../lib/random";
 import { asError, PortRunner, type Link } from "../worker/port";
@@ -160,7 +160,7 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
   /** A thread over the store; `init` opens it at once, where a reset's thread only deletes it. */
   private spawn(init: boolean): ThreadLink {
     if (this.runtime === undefined)
-      throw new EmbeddedNotOpenError("ConvexEmbeddedClient has not been opened.");
+      throw new EmbeddedInvariantError("ConvexEmbeddedClient has not been opened.");
     const { identity: runtime, application } = this.runtime;
     const { path, remote, entry } = this.init;
     const start = this.init.start(application);

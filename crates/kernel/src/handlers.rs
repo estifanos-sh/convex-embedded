@@ -46,7 +46,7 @@ use crate::files::Urls;
 use self::ids::Ids;
 pub(crate) use self::query::stood;
 use self::registry::{canonical, Declared, Function, Placement, Registry};
-use self::session::{fault, thrown_name, typed, unsupported, Env, Fault, Requested, Session};
+use self::session::{fault, thrown_name, typed, Env, Fault, Requested, Session};
 use self::sleepers::Sleepers;
 use self::state::{Finished, Grant, Replay, State};
 pub(crate) use self::tracker::{Paged, ReadSet};
@@ -160,7 +160,7 @@ pub(crate) struct Ran {
     /// What `done` returned, when the run already decoded it: a caller that needs the value takes
     /// it rather than decoding the bytes again.
     pub(crate) value: Option<Value>,
-    /// A mutation refused `EMBEDDED_FIELD_PENDING` on a field a held page disclosed that the
+    /// A mutation refused `EMBEDDED_PENDING` on a field a held page disclosed that the
     /// device has not reached yet: it committed and recorded nothing, and while the deployment is
     /// reachable it runs again once the field lands (docs/spec/fields/disclosure.yaml, Landing).
     pub(crate) loading: bool,
@@ -453,10 +453,10 @@ fn prefix(entropy: &mut Entropy) -> u64 {
 }
 
 /// A thrown failure in the shape the store records it, which the deployment's replay reads.
-/// Whether `failure` is `EMBEDDED_FIELD_PENDING` raised while the run met a field a held page
+/// Whether `failure` is `EMBEDDED_PENDING` raised while the run met a field a held page
 /// disclosed that the device has not reached: the store's count of such reads moved from `loads`.
 fn loading(store: &EmbeddedStore, loads: u64, failure: &Failure) -> bool {
-    failure.code.as_deref() == Some("EMBEDDED_FIELD_PENDING") && store.fields().loads() != loads
+    failure.code.as_deref() == Some("EMBEDDED_PENDING") && store.fields().loads() != loads
 }
 
 fn record(failure: &Failure) -> String {
@@ -744,25 +744,17 @@ impl Handlers {
                     }
                 }
                 if !query {
-                    let (_, withheld) =
-                        unmapped.get_or_insert_with(|| (tables.join(" or "), false));
-                    for table in tables {
-                        *withheld = *withheld || store.remote().doc().named(table, id)?;
-                    }
+                    unmapped.get_or_insert_with(|| tables.join(" or "));
                 }
                 Ok(None)
             };
             walk.rewrite(&mut args, &mut bind).map_err(typed)?;
-            if let Some((tables, withheld)) = unmapped {
+            if let Some(tables) = unmapped {
                 let shown = format!(
                     "mutation argument references a hosted {tables} id that is not disclosed locally"
                 );
                 return Err(Refused {
-                    fault: if withheld {
-                        typed(StorageError::FieldPending(shown))
-                    } else {
-                        unsupported(&shown)
-                    },
+                    fault: typed(StorageError::Pending(shown)),
                     unheld: true,
                 });
             }
@@ -1106,7 +1098,7 @@ impl Handlers {
         let bytes = match finished {
             Some(Finished::Returned(_)) if state.forwarded => {
                 failure(cx);
-                let refused = StorageError::FieldPending(name.to_owned());
+                let refused = StorageError::Pending(name.to_owned());
                 return Ran::done(Done::Threw(typed(refused)));
             }
             Some(Finished::Returned(bytes)) => bytes,

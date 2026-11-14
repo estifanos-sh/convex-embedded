@@ -37,7 +37,7 @@ const Zero: Seen = { disclosed: 0, carried: 0 };
  * first row back whole with its title unread, `read` reads the first's title. Every
  * `embedded:pull` answer the device receives is counted for each row: the second row's title is
  * never disclosed at a seq nor carried, and offline a query of it is refused
- * `EMBEDDED_FIELD_PENDING`, as the first's is under `read`.
+ * `EMBEDDED_PENDING`, as the first's is under `read`.
  *
  * Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run by `EMBEDDED_BENCH_GUARD_MS`.
  * It writes `PREFIX.backend.SCALE.disclosed.json` and exits 1 when red.
@@ -101,7 +101,7 @@ export class DisclosedCheck {
       );
       if (!DisclosedCheck.pending(withheld))
         failures.push(
-          `${variant}: offline, the unreturned row's title answered ${JSON.stringify(String(withheld)).slice(0, 120)}, not EMBEDDED_FIELD_PENDING`,
+          `${variant}: offline, the unreturned row's title answered ${JSON.stringify(String(withheld)).slice(0, 120)}, not EMBEDDED_PENDING`,
         );
       const other = seen.get(second);
       if (other !== undefined && (other.disclosed > 0 || other.carried > 0))
@@ -155,7 +155,7 @@ export class DisclosedCheck {
   }
 
   private static pending(answer: unknown): boolean {
-    return answer instanceof EmbeddedError && answer.code === "EMBEDDED_FIELD_PENDING";
+    return answer instanceof EmbeddedError && answer.code === "EMBEDDED_PENDING";
   }
 
   /** Counts each change of frame `text` naming one of `seen`'s rows, at any depth of the frame. */

@@ -173,9 +173,9 @@ has started is absent, as Convex holds an optional field no write set: no page d
 device holds nothing of it, and every read, online or offline, answers the row without it. A
 required field at seq 0, one no write has started included, holds its kind's empty value, which
 discloses nothing the schema does not, with no capability while the deployment holds no secret. A
-query that read a withheld row loads while connected and is refused `EMBEDDED_FIELD_PENDING`
+query that read a withheld row loads while connected and is refused `EMBEDDED_PENDING`
 offline, and a mutation reading or writing one commits nothing on the device: while connected the
-deployment runs it, and offline it is refused `EMBEDDED_FIELD_PENDING`.
+deployment runs it, and offline it is refused `EMBEDDED_PENDING`.
 
 The deployment keeps a field's log from its floor up, with the bases that rebuild canonical state
 at every seq past it; it collects below the floor as its meter leaves room. The floor never passes

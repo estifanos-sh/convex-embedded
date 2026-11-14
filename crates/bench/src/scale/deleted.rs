@@ -8,7 +8,7 @@
 //! the device reopens without asking the query that read the first again:
 //! its result stays, still listing the note (docs/spec/sync/pages.yaml, Closing). The list's run on
 //! the device reads that note, whose rich text no page will ever load, and throws
-//! `EMBEDDED_FIELD_PENDING`, which online answers the deployment's copy all the same
+//! `EMBEDDED_PENDING`, which online answers the deployment's copy all the same
 //! (docs/spec/queries/watches.yaml, Throws); and the held page, pinned at a note the deployment
 //! deleted, holds none of the notes that stand, so the reloaded first page opens again and ends
 //! in the deployment's new page (docs/spec/queries/pagination.yaml, Reloaded).
@@ -21,7 +21,7 @@
 //!   the deployment's page lands and then its answers, never the store's page of the deleted notes
 //!   (docs/spec/sync/pages.yaml, `CatchUp`; docs/spec/queries/watches.yaml, Online).
 //! - `woken page reconnected`: reopened offline with no connection, the list's run reads the note
-//!   whose rich text is only a manifest and is refused `EMBEDDED_FIELD_PENDING`
+//!   whose rich text is only a manifest and is refused `EMBEDDED_PENDING`
 //!   (docs/spec/principles.yaml, Deterministic); once the network is up it loads, never refused,
 //!   until the deployment's page lands, and an offline page it answered it keeps until then
 //!   (docs/spec/queries/watches.yaml, Online).
@@ -31,7 +31,7 @@
 //! - `required field unheld`: a list over notes whose rich text no page carried or named, so the
 //!   store holds no state of a required field, answers no untyped refusal: online it loads or
 //!   answers the deployment's copy, and reopened offline its run is refused
-//!   `EMBEDDED_FIELD_PENDING` (docs/spec/fields/disclosure.yaml, Absent).
+//!   `EMBEDDED_PENDING` (docs/spec/fields/disclosure.yaml, Absent).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -636,9 +636,9 @@ fn bare(
 }
 
 /// Whether the list over notes holding no state of a required field answered no untyped refusal,
-/// and offline `EMBEDDED_FIELD_PENDING`.
+/// and offline `EMBEDDED_PENDING`.
 fn unheld(pack: &str, dir: &Path, n: u64) -> Result<bool, String> {
-    const PENDING: &str = "EMBEDDED_FIELD_PENDING";
+    const PENDING: &str = "EMBEDDED_PENDING";
     let code = |answer: &CoreAnswer| match answer {
         CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => Some(
             failure
@@ -743,7 +743,7 @@ fn woken(n: u64, [small, large, small_offline, large_offline]: [Answered<'_>; 4]
             let pending = |listed: &Result<usize, String>| {
                 listed
                     .as_ref()
-                    .is_err_and(|why| why.contains("EMBEDDED_FIELD_PENDING"))
+                    .is_err_and(|why| why.contains("EMBEDDED_PENDING"))
             };
             let paged = offline.iter().any(Result::is_ok);
             offline

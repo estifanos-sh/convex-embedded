@@ -2265,7 +2265,7 @@ fn returned(dir: &Path) -> Result<bool, Failed> {
             .store
             .doc()
             .returned(PAGES, std::slice::from_ref(&device.id), &[DOC.to_owned()]);
-    let pass = whole.is_ok() && matches!(keyed, Err(StorageError::FieldPending(_)));
+    let pass = whole.is_ok() && matches!(keyed, Err(StorageError::Pending(_)));
     println!(
         "returned: a held field whole {}, a lacking one under its key {}: {pass}",
         whole.map_or_else(|error| error.to_string(), |_| "answered".to_owned()),

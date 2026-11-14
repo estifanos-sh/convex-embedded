@@ -85,7 +85,7 @@ public class ConvexClient {
   ///
   /// - Throws: ``ClientError/ConvexError(data:)`` for a handler's `ConvexError`,
   ///   ``ClientError/EmbeddedError(msg:code:refusal:)`` for a coded failure (such as
-  ///   `EMBEDDED_INADMISSIBLE` with refusal `limitExceeded`, `EMBEDDED_FIELD_PENDING`,
+  ///   `EMBEDDED_INADMISSIBLE` with refusal `limitExceeded`, `EMBEDDED_PENDING`,
   ///   `EMBEDDED_OFFLINE` or `EMBEDDED_CLOSED`), ``ClientError/ServerError(msg:)`` for any other
   ///   error a handler threw, and a `DecodingError` when the result is not a `T`.
   ///

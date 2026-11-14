@@ -259,7 +259,7 @@ private class Parse(private val text: ByteArray) {
 }
 
 private fun unparsed(): ClientException = ClientException.EmbeddedException(
-    "the core's JSON does not parse", "EMBEDDED_INVARIANT", null)
+    "the core's JSON does not parse", EmbeddedErrorCode.INVARIANT, null)
 
 private fun order(a: String, b: String): Int {
     for (i in 0 until minOf(a.length, b.length)) {
@@ -464,7 +464,7 @@ private fun JsonElement.edited(
 }
 
 internal fun unlanded(): ClientException = ClientException.EmbeddedException(
-    "the core's watch edits do not land over the value the subscription holds", "EMBEDDED_INVARIANT", null)
+    "the core's watch edits do not land over the value the subscription holds", EmbeddedErrorCode.INVARIANT, null)
 
 private val JsonObject.flat: Boolean
     get() = fields.nodes.none { it is JsonObject || it is JsonArray }

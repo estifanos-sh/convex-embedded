@@ -10,7 +10,7 @@ Convex:
 Embedded:
   rule: >-
     An error with no Convex counterpart (a closed client, a store's, a refused call of a handler
-    such as `EMBEDDED_FIELD_PENDING`) is named `ConvexEmbedded...`; a handler sees a refused call as
+    such as `EMBEDDED_PENDING`) is named `ConvexEmbedded...`; a handler sees a refused call as
     a `ConvexEmbeddedError` with its `code` and `refusal`, which a throw lets through unchanged.
   from: [Convex, errors/codes.Typed]
 

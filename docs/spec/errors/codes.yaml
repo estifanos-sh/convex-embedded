@@ -49,9 +49,10 @@ Settled:
 
 Pending:
   rule: >-
-    `EMBEDDED_FIELD_PENDING` refuses offline, committing nothing, a read or write of what a held
-    page disclosed but the device does not hold: a field held only as a manifest, or a held file's
-    bytes (files/reads.yaml, Pending); online the reader waits and the deployment runs the mutation.
+    `EMBEDDED_PENDING` refuses offline, committing nothing, a read or write of what the device does
+    not hold yet: a field held only as a manifest, a hosted row an argument names that no page
+    delivered (mutations/online.yaml, Unheld), or a held file's bytes (files/reads.yaml, Pending);
+    online the reader waits and the deployment runs the mutation.
   from: [Typed, principles.Deterministic]
 
 Invariant:
@@ -70,8 +71,18 @@ Stale:
   rule: >-
     `EMBEDDED_SNAPSHOT_STALE` is a settle's fold whose stale view (`useStaleSnapshot`) judged a row
     its transaction reads otherwise (fields/log.yaml, Unmoved): the fold writes nothing and the
-    settle hands a successor, so no caller sees it, and no device path reaches it.
+    settle hands a successor. It is no `EmbeddedErrorCode`: it never leaves the deployment's own
+    nested call.
   from: [Typed]
+
+Store:
+  rule: >-
+    A store the build cannot read answers by what recovers it: `EMBEDDED_STORE_INCOMPATIBLE` is an
+    outbox of unsent writes it cannot read (storage/outbox.md, Incompatible), refused until the
+    app calls `reset()`; any other unreadable store, or corrupt bytes the engine meets
+    (storage/end.md, Corrupt), is `EMBEDDED_STORE_ENDED`, the core reopening it emptied with its
+    outbox kept, so the app issues the call again.
+  from: [Typed, principles.NoLoss]
 
 Runtime:
   rule: >-

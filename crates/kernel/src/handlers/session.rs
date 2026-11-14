@@ -204,7 +204,7 @@ pub(crate) fn invalid(message: &str) -> Fault {
 #[cold]
 #[inline(never)]
 fn pending_file(storage_id: &str) -> Fault {
-    typed(StorageError::FieldPending(format!("file {storage_id}")))
+    typed(StorageError::Pending(format!("file {storage_id}")))
 }
 
 #[cold]
@@ -337,7 +337,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// docs/spec/queries/watches.yaml, Fields
     pub(crate) fn unread(&mut self, def: &TableDef, error: StorageError) -> Fault {
-        if matches!(error, StorageError::FieldPending(_)) {
+        if matches!(error, StorageError::Pending(_)) {
             self.state.tracker.table(&def.name);
             for field in &def.merge_fields {
                 self.state.tracker.read(&def.name, &field.field);
@@ -701,9 +701,7 @@ impl<'a, 'e> Session<'a, 'e> {
             return Ok(());
         }
         self.state.forwarded = true;
-        Err(typed(StorageError::FieldPending(format!(
-            "{table} row {id}"
-        ))))
+        Err(typed(StorageError::Pending(format!("{table} row {id}"))))
     }
 
     /// `written`, a row of `failed` a held page withholds refused as one.

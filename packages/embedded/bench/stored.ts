@@ -135,14 +135,14 @@ type Folder = {
  * holds every file's bytes, and the first, offline, still reads each file its held rows name, by
  * its minted id and its hosted id. In step 7 a third device whose every download fails holds the
  * rows naming the five files ({@link Pending}): online its watch of `attachments:urls` answers no
- * `null`, offline the query is refused `EMBEDDED_FIELD_PENDING`, and once its downloads read and
+ * `null`, offline the query is refused `EMBEDDED_PENDING`, and once its downloads read and
  * its network returns the watch answers every URL, and a device-only query reading each file's
  * `_storage` document and catching its refusal never answers a stand-in online ({@link Pending}).
  * In step 8 a device whose uploads are garbled in flight stores a file: its binding is rejected,
  * the record settles `rejected` `EMBEDDED_REJECTED` after one POST, and neither side keeps the row
  * ({@link Bind}). In steps 9 and 10 a device whose downloads answer 404 ({@link Missing}), and one
  * whose downloads answer other bytes ({@link Refused}), each answer no watch online and are refused
- * `EMBEDDED_FIELD_PENDING` offline, `PULLS` local commits read none of their files again past one
+ * `EMBEDDED_PENDING` offline, `PULLS` local commits read none of their files again past one
  * walk ({@link Downloads}), and once the network returns and its downloads read, answer every URL.
  * In a step between, a device whose watch of `attachments:urls` answered a run's one URL meets a
  * second file of that run whose download answers 404: each of `PULLS` local commits after it
@@ -539,7 +539,7 @@ export class StoredCheck {
       );
     third.network.cut();
     const pendingOffline = await failed(() => third.query(urls, { run }));
-    if (pendingOffline !== "EMBEDDED_FIELD_PENDING")
+    if (pendingOffline !== "EMBEDDED_PENDING")
       failures.push(
         `pending: offline getUrl of a file whose bytes are withheld answered ${pendingOffline ?? "a value"}`,
       );
@@ -659,7 +659,7 @@ export class StoredCheck {
       };
       if (
         answers.some((answer) => answer.some(({ url }) => url === null)) ||
-        offline !== "EMBEDDED_FIELD_PENDING" ||
+        offline !== "EMBEDDED_PENDING" ||
         pulled > withFiles
       )
         failures.push(`${withholding} download: ${JSON.stringify(refusedDownloads[withholding])}`);

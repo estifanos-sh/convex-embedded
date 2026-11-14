@@ -3,7 +3,7 @@ import type { ConvexEmbeddedRemoteOptions } from "../client/client";
 import {
   EmbeddedClosedError,
   EmbeddedError,
-  EmbeddedNotOpenError,
+  EmbeddedInvariantError,
   StoreHeldError,
 } from "../lib/error";
 import { Signal } from "../lib/signal";
@@ -346,7 +346,7 @@ export class WorkerRunner extends PortRunner<Link> {
     this.unhear();
     const { runtime: identity } = this;
     if (identity === undefined)
-      throw new EmbeddedNotOpenError("ConvexEmbeddedClient has not been opened.");
+      throw new EmbeddedInvariantError("ConvexEmbeddedClient has not been opened.");
     const worker = this.started ?? WorkerRunner.source();
     this.started = undefined;
     const runnerId = randomId("runner");
