@@ -76,15 +76,32 @@ export class CaughtCost {
     return handed.visited;
   }
 
+  /** {@link Delta}: the rows a tail sends once merged again with the base it was handed. */
+  static sent(rows: number): number {
+    const base = new Handed().wire;
+    const held = {
+      ...base,
+      rows: Array.from({ length: rows }, (_, at) => ({
+        row: new ArrayBuffer(0),
+        ts: BigInt(at + 1),
+        seq: 0,
+      })),
+    };
+    return new Handed(held).merge(held).wire.rows.length;
+  }
+
   static async lines(): Promise<{ lines: string[]; flat: boolean }> {
     const n = 200;
     const [at, atM] = [await CaughtCost.run(n), await CaughtCost.run(10 * n)];
-    const pass = atM <= 2 * Math.max(at, 1);
+    const caught = atM <= 2 * Math.max(at, 1);
+    const [rows, rowsM] = [CaughtCost.sent(n), CaughtCost.sent(10 * n)];
+    const sent = rows === n && rowsM === 10 * n;
     return {
       lines: [
-        `gate ${JSON.stringify({ item: "C1", gate: "run caught (TS)", unit: "handed tails a behind record visits catching up", n, m: 10 * n, at, atM, bound: "<= 2x", pass })}`,
+        `gate ${JSON.stringify({ item: "C1", gate: "run caught (TS)", unit: "handed tails a behind record visits catching up", n, m: 10 * n, at, atM, bound: "<= 2x", pass: caught })}`,
+        `gate ${JSON.stringify({ item: "C1", gate: "run caught rows (TS)", unit: "rows a tail sends merged again with its base of n rows", n, m: 10 * n, at: rows, atM: rowsM, bound: "= n", pass: sent })}`,
       ],
-      flat: pass,
+      flat: caught && sent,
     };
   }
 }

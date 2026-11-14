@@ -93,6 +93,19 @@ export class Handed {
     return dot;
   }
 
+  /** {@link Delta} */
+  static #over<Entry>(
+    this: void,
+    base: readonly Entry[] | undefined,
+    key: (entry: Entry) => string,
+    merged: ReadonlyMap<string, Entry>,
+  ): Entry[] {
+    if (base === undefined || base.length === 0) return [...merged.values()];
+    const out = new Map(base.map((entry) => [key(entry), entry]));
+    for (const [at, entry] of merged) out.set(at, entry);
+    return [...out.values()];
+  }
+
   get wire(): Tailed {
     return {
       covered: this.#covered.bytes,
@@ -100,9 +113,9 @@ export class Handed {
       shown: this.#shown.bytes,
       ...(this.#digest === undefined ? {} : { digest: this.#digest }),
       ...(this.#opened === undefined ? {} : { opened: this.#opened }),
-      rows: this.#kept([...(this.base?.rows ?? []), ...this.#rows.values()]),
-      lists: [...(this.base?.lists ?? []), ...this.#lists.values()],
-      ids: [...(this.base?.ids ?? []), ...this.#ids.values()],
+      rows: this.#kept(Handed.#over(this.base?.rows, Tail.key, this.#rows)),
+      lists: Handed.#over(this.base?.lists, ({ slot }) => slot, this.#lists),
+      ids: Handed.#over(this.base?.ids, ({ id }) => id, this.#ids),
       ...(this.#absorbed.size === 0 ? {} : { absorbed: [...this.#absorbed.values()] }),
     };
   }
