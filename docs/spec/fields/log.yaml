@@ -961,8 +961,8 @@ Exit:
     the root's cursor, off the transaction, with `useStaleSnapshot`, and the jobs they name. The owner
     (Control) trusts a snapshot at or past its bound, and exits when no row past its cursor is at or
     below its bound and no key is moving and no pages are owed a bury (Idle). Any other settle trusts
-    a snapshot at or past its own, which it hands that query, and exits when no row is unfolded there;
-    when the owner's job is live and that row is at or below its bound, or a key is moving or a bury
+    a snapshot at or past its own, which it hands that query, and exits when no row is unfolded there
+    and no step is owed, a born fold's split or bury handing no link (Born); when the owner's job is live and that row is at or below its bound, or a key is moving or a bury
     owed; or when that row names a wake other than this settle and that wake is live. Each exit names
     a job certain to fold that row or hand a link bounded past this snapshot: the owner folds every row
     at or below its bound, filing and burying first, and hands, committing after this snapshot, where
@@ -979,7 +979,7 @@ Exit:
     settle's read set: a concurrent start of the field conflicts with it and the settle runs again,
     finding the control. A settle that finds the control only there takes its owner as failed, and a
     fold it duplicates is serialized by Control.
-  from: [Control, Idle, Woken, Snapshot, Collected, Started, Split, Dead, runtime/meta.Stale]
+  from: [Control, Idle, Woken, Born, Snapshot, Collected, Started, Split, Dead, runtime/meta.Stale]
 
 Woken:
   rule: >-

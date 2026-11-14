@@ -183,10 +183,10 @@ export class Settle {
         if (owns && bound !== undefined && snapshot >= bound) {
           if (!stepping && (next === undefined || next.ts > bound)) return { exit: true, owner };
         } else if (!owns && snapshot >= at) {
-          if (next === undefined) return { exit: true, owner };
-          if ((stepping || (bound !== undefined && next.ts <= bound)) && (await live(job)))
-            return { exit: true, owner };
-          if (next.wake !== undefined && next.wake !== self && (await live(next.wake)))
+          if (next === undefined && !stepping) return { exit: true, owner };
+          const covered = bound !== undefined && next !== undefined && next.ts <= bound;
+          if ((stepping || covered) && (await live(job))) return { exit: true, owner };
+          if (next?.wake !== undefined && next.wake !== self && (await live(next.wake)))
             return { exit: true, owner };
         }
         if (snapshot < at) return { exit: false, owner };
@@ -200,13 +200,14 @@ export class Settle {
       args: foldArgs,
       returns: foldReturns,
       handler: async (ctx: Ctx, { ref, term: asked, limit, entered }): Promise<Folded> => {
-        const job = (await ctx.meta.getRequestMetadata()).scheduledFunctionId ?? undefined;
+        const job = (await ctx.meta.getRequestMetadata()).scheduledFunctionId;
+        if (job === null) throw hostedError("EMBEDDED_INVARIANT", "a settle runs only as a job");
         const view = await ctx.runQuery(
           makeFunctionReference<"query", Asking, Driving>(`${MODULE}:driving`),
           {
             ref,
             at: ctx.meta.getSnapshotTs(),
-            ...(job === undefined ? {} : { job }),
+            job,
             ...(asked === undefined ? {} : { term: asked }),
             ...(entered === undefined ? {} : { entered }),
             ...(limit === FLIP ? { flip: true as const } : {}),
@@ -259,7 +260,7 @@ export class Settle {
             field: ref,
             kind,
             seen,
-            ...(job === undefined ? {} : { job }),
+            job,
             ...(limit === undefined ? {} : { limit: Math.max(limit, 1) }),
             held: {
               ...(value === undefined ? {} : { value }),
