@@ -223,7 +223,13 @@ export class PushCalls {
       lastQueries: spread(rows.map((row) => row.lastRun?.queries ?? 0)),
       largest,
       slowest,
-      all: rows.map((row) => [row.records, row.answered, row.executionMs, row.failed ? 1 : 0]),
+      all: rows.map((row) => [
+        row.records,
+        row.answered,
+        row.executionMs,
+        row.failed ? 1 : 0,
+        row.userMs,
+      ]),
     };
   }
 }

@@ -1,0 +1,423 @@
+import { type Json, record, records, text } from "./json.ts";
+import type { Functions, Window } from "./functions.ts";
+
+export interface Gate {
+  readonly item: string;
+  readonly gate: string;
+  readonly unit: string;
+  readonly n: number;
+  readonly m: number;
+  readonly at: number;
+  readonly atM: number;
+  readonly bound: string;
+  readonly pass: boolean;
+  readonly note?: string;
+}
+
+interface Push {
+  readonly at: number;
+  readonly records: number;
+  readonly readDocuments: number;
+  readonly readBytes: number;
+  readonly vDocuments: number;
+  readonly vBytes: number;
+  readonly cut: boolean;
+}
+
+const V = "embedded-bench-v";
+const SETTLE = /_settle:run$/;
+const round = (value: number): number => Math.round(value * 100) / 100;
+const sum = (values: readonly number[]): number =>
+  values.reduce((total, value) => total + value, 0);
+const usage = (event: Json, key: string): number =>
+  record(event.usageStats) ? Number(event.usageStats[key] ?? 0) : 0;
+
+/** The three gates' sides of an optimistic concurrency conflict: who wrote, who read. */
+const side = (source: string): "push" | "settle" | "app" =>
+  /embedded\.js:push|embedded:push/.test(source)
+    ? "push"
+    : /_settle/.test(source)
+      ? "settle"
+      : "app";
+
+/**
+ * The writers build's gates (`arch/writers/build2.md` §7), each counted from a workload's function
+ * log and report, and written to report per workload. A gate that needs two sizes takes them from
+ * one run (its first against its last tenth or half) or from two runs of one workload at 10 and
+ * 100 writers. Grown is `docs/spec/fields/cost.yaml`: at most 3x at 10x.
+ */
+export class Gates {
+  readonly #functions: Functions;
+  readonly #rows: readonly (readonly [string, Json])[];
+
+  constructor(functions: Functions, rows: readonly (readonly [string, Json])[]) {
+    this.#functions = functions;
+    this.#rows = rows;
+  }
+
+  of(name: string, report: Json): Gate[] {
+    const row = records(report.rows)[0];
+    const workload = text(row?.workload);
+    const window = this.#functions.windows.find((each) => each.name === name);
+    const check = record(report.check) ? report.check : {};
+    const writes = /^typists-|^converge|^hosted/.test(workload);
+    return [
+      ...(writes && window !== undefined ? this.#writes(name, workload, window) : []),
+      ...this.#jumps(check),
+      ...this.#drain(workload, report, window),
+      ...this.#nest(report),
+      ...this.#oracle(workload, check),
+    ];
+  }
+
+  #pushes(window: Window): Push[] {
+    return this.#functions
+      .within(window)
+      .filter(
+        (event) =>
+          event.identifier === "embedded:push" &&
+          !event.error &&
+          !event.occInfo &&
+          event.cachedResult !== true,
+      )
+      .map((event) => {
+        const lines = records(event.logLines);
+        let records_ = 0;
+        let vDocuments = 0;
+        let vBytes = 0;
+        for (const line of lines) {
+          const messages = (Array.isArray(line.messages) ? line.messages : []).map((message) =>
+            text(message).replaceAll("'", ""),
+          );
+          const at = messages.indexOf(V);
+          if (at < 0) continue;
+          records_ += 1;
+          vDocuments += Number(messages[at + 1] ?? 0);
+          vBytes += Number(messages[at + 2] ?? 0);
+        }
+        return {
+          at: Number(event.timestamp),
+          records: records_,
+          readDocuments: usage(event, "databaseReadDocuments"),
+          readBytes: usage(event, "databaseReadBytes"),
+          vDocuments,
+          vBytes,
+          cut: lines.length >= 256,
+        };
+      })
+      .filter((push) => push.records > 0 && !push.cut)
+      .sort((a, b) => a.at - b.at);
+  }
+
+  #grown(
+    item: string,
+    gate: string,
+    unit: string,
+    n: number,
+    m: number,
+    first: number,
+    last: number,
+    note: string,
+  ): Gate {
+    return {
+      item,
+      gate,
+      unit,
+      n,
+      m,
+      at: round(first),
+      atM: round(last),
+      bound: "last <= 3x first",
+      pass: last <= 3 * first || last === 0,
+      note,
+    };
+  }
+
+  #writes(name: string, workload: string, window: Window): Gate[] {
+    const pushes = this.#pushes(window);
+    const events = this.#functions.within(window);
+    const gates: Gate[] = [];
+    const tenth = Math.max(1, Math.ceil(pushes.length / 10));
+    const early = pushes.slice(0, tenth);
+    const late = pushes.slice(-tenth);
+    const per = (list: readonly Push[], pick: (push: Push) => number): number =>
+      sum(list.map(pick)) / Math.max(1, sum(list.map((push) => push.records)));
+    const total = sum(pushes.map((push) => push.records));
+    if (pushes.length > 0) {
+      gates.push({
+        item: "T1",
+        gate: `${workload}: V, the plain value a record's handler reads (called ${pushes.length} pushes)`,
+        unit: "documents V read per record",
+        n: total,
+        m: total,
+        at: round(per(pushes, (push) => push.vDocuments)),
+        atM: round(per(pushes, (push) => push.vBytes)),
+        bound: "documents per record == 1 (atM is V's bytes per record)",
+        pass: per(pushes, (push) => push.vDocuments) === 1,
+        note: `a call of k records reads V k times on main; per call the mean is ${round(total / pushes.length)} records`,
+      });
+      gates.push(
+        this.#grown(
+          "T1",
+          `${workload}: documents a check reads, net of V`,
+          "documents per record",
+          early.length,
+          late.length,
+          per(early, (push) => push.readDocuments - push.vDocuments),
+          per(late, (push) => push.readDocuments - push.vDocuments),
+          "a check is the whole push on main; n and m are the pushes of the first and last tenth",
+        ),
+        this.#grown(
+          "T1",
+          `${workload}: bytes a check reads, net of V`,
+          "bytes per record",
+          early.length,
+          late.length,
+          per(early, (push) => push.readBytes - push.vBytes),
+          per(late, (push) => push.readBytes - push.vBytes),
+          "own rows a check: not separated on main",
+        ),
+      );
+    }
+    const settles = events.filter(
+      (event) => SETTLE.test(text(event.identifier)) && !event.error && !event.occInfo,
+    );
+    const middle = (window.first + window.last) / 2;
+    const half = (from: number, to: number) => {
+      const pushed = pushes.filter((push) => push.at >= from && push.at < to);
+      const settled = settles.filter(
+        (event) => Number(event.timestamp) >= from && Number(event.timestamp) < to,
+      );
+      return { pushed, settled };
+    };
+    const [one, two] = [half(window.first, middle), half(middle, window.last + 1)];
+    const bytes = (part: ReturnType<typeof half>) =>
+      sum(part.settled.map((event) => usage(event, "databaseWriteBytes"))) /
+      Math.max(1, sum(part.pushed.map((push) => push.records)));
+    const mean = (values: readonly number[]) => sum(values) / Math.max(1, values.length);
+    if (pushes.length > 0) {
+      gates.push(
+        this.#grown(
+          "T2",
+          `${workload}: bytes a settle writes per settled record, the body splice included`,
+          "bytes per record",
+          sum(one.pushed.map((push) => push.records)),
+          sum(two.pushed.map((push) => push.records)),
+          bytes(one),
+          bytes(two),
+          "first against second half of the timed part",
+        ),
+        {
+          item: "T2",
+          gate: `${workload}: settle documents read a run (rows past the cursor: the backlog itself is not counted on main, this is the rows a fold reads)`,
+          unit: "documents read per settle run",
+          n: one.settled.length,
+          m: two.settled.length,
+          at: round(mean(one.settled.map((event) => usage(event, "databaseReadDocuments")))),
+          atM: round(mean(two.settled.map((event) => usage(event, "databaseReadDocuments")))),
+          bound: "second half <= first half",
+          pass:
+            mean(two.settled.map((event) => usage(event, "databaseReadDocuments"))) <=
+            mean(one.settled.map((event) => usage(event, "databaseReadDocuments"))),
+        },
+        this.#grown(
+          "T2",
+          `${workload}: settle runs a push (wakes)`,
+          "settle runs per record",
+          sum(one.pushed.map((push) => push.records)),
+          sum(two.pushed.map((push) => push.records)),
+          one.settled.length / Math.max(1, sum(one.pushed.map((push) => push.records))),
+          two.settled.length / Math.max(1, sum(two.pushed.map((push) => push.records))),
+          `${round(settles.length / Math.max(1, window.last - window.first))} jobs/s over the part; exits a job: not measured`,
+        ),
+      );
+    }
+    const pair = (a: string, b: string) =>
+      this.#functions.conflicts(window).filter((c) => {
+        const [w, r] = [side(c.writer), side(c.reader)];
+        return (w === a && r === b) || (w === b && r === a);
+      });
+    const occ = (label: string, pairs: ReturnType<typeof pair>): Gate => ({
+      item: "T3",
+      gate: `${workload}: OCC ${label}`,
+      unit: "conflicts (attempts that lost)",
+      n: 0,
+      m: 0,
+      at: sum(pairs.map((c) => c.count)),
+      atM: sum(pairs.map((c) => c.failed)),
+      bound: "0 (atM: mutations that failed after their retries)",
+      pass: sum(pairs.map((c) => c.count)) === 0,
+      note: pairs
+        .slice(0, 3)
+        .map((c) => `${c.reader} read ${c.table} written by ${c.writer}: ${c.count}`)
+        .join("; "),
+    });
+    const hosted = this.#functions
+      .conflicts(window)
+      .filter((c) => side(c.writer) === "app" || side(c.reader) === "app");
+    gates.push(
+      occ("push x push", pair("push", "push")),
+      occ("push x settle", pair("push", "settle")),
+      occ("settle x settle", pair("settle", "settle")),
+      occ("hosted x any", hosted),
+    );
+    gates.push(...this.#answers(name, workload));
+    return gates;
+  }
+
+  #answers(name: string, workload: string): Gate[] {
+    const check = (held: Json): { bytes: number; devices: number } | undefined => {
+      const devices = records(record(held.check) ? held.check.devices : []);
+      const got = devices.map((device) => Number(device.receivedBytes ?? 0));
+      return got.length === 0 ? undefined : { bytes: sum(got), devices: got.length };
+    };
+    const own = this.#rows.find(([each]) => each === name)?.[1];
+    const mine = own === undefined ? undefined : check(own);
+    if (mine === undefined) return [];
+    const keystrokes = Number(records(own?.rows)[0]?.ops ?? 0);
+    const perDevice = mine.bytes / mine.devices / Math.max(1, keystrokes);
+    const other = this.#rows.find(
+      ([each, held]) =>
+        each !== name &&
+        text(records(held.rows)[0]?.workload).replace(/-\d+/, "") ===
+          workload.replace(/-\d+/, "") &&
+        text(records(held.rows)[0]?.workload).endsWith("-edit") === workload.endsWith("-edit"),
+    );
+    const base = other === undefined ? undefined : check(other[1]);
+    const baseKeys = Number(records(other?.[1].rows)[0]?.ops ?? 0);
+    const basePer =
+      base === undefined ? undefined : base.bytes / base.devices / Math.max(1, baseKeys);
+    const writers = mine.devices;
+    const small = base === undefined ? writers : Math.min(writers, base.devices);
+    const lowFirst = basePer !== undefined && base !== undefined && base.devices < writers;
+    return [
+      {
+        item: "T4",
+        gate: `${workload}: bytes a device receives per keystroke written (every frame; page answers included)`,
+        unit: "bytes per device per keystroke",
+        n: lowFirst ? small : writers,
+        m: writers,
+        at: round(lowFirst ? basePer : perDevice),
+        atM: round(perDevice),
+        bound:
+          basePer === undefined
+            ? "reported: needs the 10-writer run beside it"
+            : "<= 3x at 10x writers",
+        pass: basePer === undefined || !lowFirst || perDevice <= 3 * basePer,
+        note: "device bytes counted over its whole socket, the feed's frames and its own pushes' answers together",
+      },
+    ];
+  }
+
+  #jumps(check: Json): Gate[] {
+    const clean = record(check.clean) ? check.clean : undefined;
+    if (clean === undefined) return [];
+    return [
+      {
+        item: "clean jumps",
+        gate: "visible states another device sees during a drain, against the drain's calls",
+        unit: "states",
+        n: Number(clean.calls),
+        m: Number(clean.states),
+        at: Number(clean.calls),
+        atM: Number(clean.states),
+        bound: "states <= calls",
+        pass: Number(clean.states) <= Number(clean.calls),
+      },
+    ];
+  }
+
+  #drain(workload: string, report: Json, window: Window | undefined): Gate[] {
+    const calls = records(report.drainCalls);
+    const model = record(report.drainModel) ? report.drainModel : undefined;
+    if (model === undefined || window === undefined || calls.length === 0) return [];
+    const events = this.#functions
+      .within({ name: "", first: window.first, last: window.last + 60 })
+      .filter((event) => event.identifier === "embedded:push" && !event.error && !event.occInfo);
+    const ran = calls.flatMap((call) => {
+      const from = Number(call.wall);
+      const to = from + Number(call.ms) / 1000;
+      const event = events.find((each) => {
+        const at = Number(each.timestamp);
+        return at >= from && at <= to + 0.25;
+      });
+      return event === undefined || call.failed === true
+        ? []
+        : [
+            {
+              records: Number(call.records),
+              ms: Number(event.executionTime) * 1000,
+              user: Number(event.userExecutionTime) * 1000,
+              read: usage(event, "databaseReadDocuments"),
+              write: usage(event, "databaseWriteDocuments"),
+            },
+          ];
+    });
+    const total = sum(ran.map((call) => call.records));
+    const msPer = total === 0 ? 0 : sum(ran.map((call) => call.ms)) / total;
+    const userPer = total === 0 ? 0 : sum(ran.map((call) => call.user)) / total;
+    const writes = sum(calls.map((call) => Number(call.records)));
+    const failed = calls.filter((call) => call.failed === true).length;
+    const rho = record(model.rho) ? Number(model.rho.mean) : 0;
+    const fixed = Number(model.F);
+    const drained = Number(model.drainMs);
+    const floor = calls.length * (fixed + rho) + total * msPer;
+    const target =
+      writes <= 1000
+        ? { bound: "1,000 writes in about 2 s on notes:write (owner)", ms: 2000 }
+        : { bound: "the counted floor of build2 section 1, about 2 ms a write", ms: 2.7 * writes };
+    return [
+      {
+        item: "drain",
+        gate: `${workload}: failed calls, and the drain against its target`,
+        unit: "ms from online to the last push answered",
+        n: calls.length,
+        m: writes,
+        at: failed,
+        atM: drained,
+        bound: `${target.bound}; failed calls 0 (no fail-and-halve)`,
+        pass: failed === 0 && drained <= target.ms,
+        note: `per record, completed calls only: execution ${round(msPer)} ms (user ${round(userPer)} ms: handler, replay and meter in JS; the rest ${round(msPer - userPer)} ms is the system: log, value reads, writes), ${total === 0 ? 0 : round(sum(ran.map((call) => call.read)) / total)} documents read and ${total === 0 ? 0 : round(sum(ran.map((call) => call.write)) / total)} written; rho ${round(rho)} ms; calls of ${calls.map((call) => `${text(call.records)}${call.failed === true ? " (failed)" : ""}`).join(", ")} records; model floor ${Math.round(floor)} ms for the calls that ran; the notes:write target falls back to a stated floor if its record costs more than 1.6 ms`,
+      },
+    ];
+  }
+
+  #nest(report: Json): Gate[] {
+    const sizes = records(report.nest);
+    const [small, large] = [sizes[0], sizes[1]];
+    if (small === undefined || large === undefined) return [];
+    return (["heldBytesPerWrite", "sentBytesPerWrite"] as const).map((key) => ({
+      item: "offline nest",
+      gate: `nest writes offline: ${key === "heldBytesPerWrite" ? "bytes the store holds unsent" : "row bytes sent"} a write. Cannot be red on main: its ids do not nest by key; this guards against minting at authoring`,
+      unit: `${key} (store bytes)`,
+      n: Number(small.keys),
+      m: Number(large.keys),
+      at: Number(small[key]),
+      atM: Number(large[key]),
+      bound: "at 1,000 <= 3x at 100 a write",
+      pass: Number(large[key]) <= 3 * Number(small[key]),
+    }));
+  }
+
+  #oracle(workload: string, check: Json): Gate[] {
+    const oracle = record(check.oracle) ? check.oracle : undefined;
+    if (oracle === undefined) return [];
+    const bad = ["lost", "duplicated", "resurrected", "foreignCharsReverted", "parted"].reduce(
+      (total, key) => total + Number(oracle[key] ?? 0),
+      0,
+    );
+    return [
+      {
+        item: "oracle",
+        gate: `${workload}: identity oracle (lost/duplicated/resurrected/foreignCharsReverted/parted views = ${["lost", "duplicated", "resurrected", "foreignCharsReverted", "parted"].map((key) => text(oracle[key])).join("/")})${workload.endsWith("-edit") ? "; the control: green on main, which places positional edits at the device's view, and it must go red on the H build" : ""}`,
+        unit: "violations",
+        n: 0,
+        m: 0,
+        at: bad,
+        atM: 0,
+        bound: "0",
+        pass: bad === 0,
+      },
+    ];
+  }
+}

@@ -36,6 +36,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       pad: "mutation",
       removals: "query",
       remove: "mutation",
+      retitle: "mutation",
       rows: "query",
       seed: "mutation",
       set: "mutation",
@@ -46,6 +47,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       type: "mutation",
       typeAll: "mutation",
       whole: "query",
+      write: "mutation",
     },
   },
 });

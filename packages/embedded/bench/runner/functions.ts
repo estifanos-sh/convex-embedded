@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 
 import { type Json, load, record, records, text } from "./json.ts";
+import { Gates, type Gate } from "./gates.ts";
 import { Table } from "./table.ts";
 import type { Line, Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Cost } from "../../../../docs/spec/sync/pages.yaml";
@@ -45,18 +46,6 @@ interface Conflict {
   count: number;
   failed: number;
   attempts: number;
-}
-
-interface Gate {
-  readonly item: string;
-  readonly gate: string;
-  readonly unit: string;
-  readonly n: number;
-  readonly m: number;
-  readonly at: number;
-  readonly atM: number;
-  readonly bound: string;
-  readonly pass: boolean;
 }
 
 interface Limit {
@@ -446,12 +435,16 @@ export class Verdicts {
       report.check.pass === true &&
       !this.red.has(name) &&
       this.lined(name, report).length === 0 &&
-      this.counted(report).every((gate) => gate.pass)
+      this.counted(report, name).every((gate) => gate.pass)
     );
   }
 
-  counted(report: Json): Gate[] {
-    return [...this.grown(report), ...this.touched(report)];
+  counted(report: Json, name?: string): Gate[] {
+    return [
+      ...this.grown(report),
+      ...this.touched(report),
+      ...(name === undefined ? [] : new Gates(this.functions, this.rows).of(name, report)),
+    ];
   }
 
   /** {@link Cost}: `embedded:pull`'s runs and documents over one change, beside plain Convex's. */
@@ -614,8 +607,10 @@ export class Verdicts {
   }
 
   get gates(): string[] {
-    return this.rows.flatMap(([, report]) =>
-      this.counted(report).map((gate) => `gate ${JSON.stringify(gate)}`),
+    return this.rows.flatMap(([name, report]) =>
+      this.counted(report, name).map(
+        (gate) => `gate ${JSON.stringify({ workload: name, ...gate })}`,
+      ),
     );
   }
 
@@ -641,7 +636,7 @@ export class Verdicts {
           const failures = [
             ...(Array.isArray(check.failures) ? check.failures.map(text) : []),
             ...this.lined(name, report),
-            ...this.counted(report)
+            ...this.counted(report, name)
               .filter((gate) => !gate.pass)
               .map(
                 (gate) =>

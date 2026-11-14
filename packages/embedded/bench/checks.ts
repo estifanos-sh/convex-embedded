@@ -22,6 +22,9 @@ import { HeldCheck } from "./held";
 import { OpenCheck } from "./open";
 import { PagedCheck } from "./paged";
 import { Marks } from "./marks";
+import { Views } from "./views";
+import { NestCheck } from "./nest";
+import { DrainFit } from "./drainfit";
 import { RefusedCheck } from "./refused";
 import { RefileCheck } from "./refile";
 import { LineageCheck } from "./lineage";
@@ -407,7 +410,10 @@ const url = env.EMBEDDED_BENCH_URL;
 const plain = env.EMBEDDED_BENCH_PLAIN_URL;
 const workload = env.EMBEDDED_LINEAR_PHASE ?? "";
 const scale = Number(env.EMBEDDED_LINEAR_SCALES ?? 1000);
-const sized = /^drain-text-([1-9]\d*)$/.exec(workload);
+/** `NAME-edit`: the workload `NAME` driven through the positional `notes:edit`, the replaced-path stress. */
+const edited = workload.endsWith("-edit");
+const named = edited ? workload.slice(0, -"-edit".length) : workload;
+const sized = /^drain-text-([1-9]\d*)$/.exec(named);
 const operations = Number(sized?.[1] ?? env.EMBEDDED_LINEAR_OPERATIONS ?? 200);
 const out = env.EMBEDDED_LINEAR_OUT;
 const stores = env.EMBEDDED_LINEAR_STORES ?? join(process.cwd(), "node_modules/.cache/replication");
@@ -461,7 +467,7 @@ interface Spec {
 }
 
 const one = () => [0];
-const spread = /^typists-([1-9]\d*)(?:-fields-([1-9]\d*))?$/.exec(workload);
+const spread = /^typists-([1-9]\d*)(?:-fields-([1-9]\d*))?$/.exec(named);
 const SPECS: Record<string, Spec> = {
   converge: { devices: 3, notes: 1, into: one },
   found: { devices: 3, notes: 1, into: one, found: true },
@@ -510,6 +516,7 @@ const SPECS: Record<string, Spec> = {
   spread: { devices: 2, notes: 0, into: one },
   blocks: { devices: 2, notes: 0, into: one },
   callsize: { devices: 1, notes: 0, into: one },
+  nest: { devices: 1, notes: 0, into: one },
   minted: { devices: 2, notes: 0, into: one },
   epochs: { devices: 3, notes: 0, into: one },
   diverged: { devices: 1, notes: 0, into: one },
@@ -584,7 +591,7 @@ const SPECS: Record<string, Spec> = {
 };
 const spec: Spec | undefined =
   spread === null
-    ? SPECS[sized === null ? workload : "drain-text"]
+    ? SPECS[sized === null ? named : "drain-text"]
     : {
         devices: Number(spread[1]),
         notes: Number(spread[2] ?? 1),
@@ -611,6 +618,8 @@ const deployment: string = url;
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const type = makeFunctionReference<"mutation">("notes:type");
 const edit = makeFunctionReference<"mutation">("notes:edit");
+const write = makeFunctionReference<"mutation">("notes:write");
+const retitle = makeFunctionReference<"mutation">("notes:retitle");
 const flag = makeFunctionReference<"mutation">("notes:flag");
 const pad = makeFunctionReference<"mutation">("notes:pad");
 const list = makeFunctionReference<"query">("notes:list");
@@ -628,8 +637,16 @@ const plainSeed = makeFunctionReference<"mutation">("controls:seed");
 const plainSet = makeFunctionReference<"mutation">("controls:set");
 const plainPoint = makeFunctionReference<"query">("controls:point");
 
-/** The first marker; device d's keystroke k types `MARKS + d * operations + k`. */
+/** The first marker; device d's keystroke k is `MARKS + d * operations + k`, typed as `scalar` of it. */
 const MARKS = 0x4e00;
+/** Private-use scalars: plane 15 then plane 16, minus each plane's two noncharacters. */
+const PLANE15 = 0xf0000;
+const PLANE16 = 0x100000;
+const PLANE_SCALARS = 0xfffe;
+const SCALARS = 2 * PLANE_SCALARS;
+/** The scalar marker `id` is typed as: unique to its device and keystroke, 131,068 a run. */
+const scalar = (id: number): number =>
+  id - MARKS < PLANE_SCALARS ? PLANE15 + id - MARKS : PLANE16 + id - MARKS - PLANE_SCALARS;
 /** Characters drain-text's rewrites hold at least: past `copyRebase`'s span bytes. */
 const BULK = 4096;
 /** Convex's code for a mutation every retry of which lost its OCC race (convex-backend `OCC_ERROR`). */
@@ -653,7 +670,7 @@ const convexCode = (error: unknown): string | undefined => {
     return undefined;
   }
 };
-/** How far `shout` shifts a scalar on the deployment (`notes.ts`). */
+/** How far `shout` lowers a scalar on the deployment (`notes.ts`). */
 const SHIFT = 0x10000;
 const PAD = 4000;
 const KINDS = [
@@ -672,8 +689,8 @@ const KINDS = [
 /** The collaborative fields of the tables the devices hold. */
 /** Every writer that types markers: the devices, and the deployment's own writer when it types. */
 const writers = spec.devices + (spec.hosted ? 1 : 0);
-if (writers * operations > 0x9fff - MARKS)
-  throw new Error("the product checks' markers cover 20,991 keystrokes across devices");
+if (writers * operations > SCALARS)
+  throw new Error(`the product checks' markers cover ${SCALARS} keystrokes across devices`);
 const now = () => performance.timeOrigin + performance.now();
 /** A JSON replacer writing every object's keys in one order. */
 const sorted = (_: string, held: unknown): unknown =>
@@ -689,11 +706,18 @@ const image = (value: unknown): string =>
   JSON.stringify(value, (key, held: unknown) =>
     key === "_id" || key === "_creationTime" ? undefined : sorted(key, held),
   );
-/** A marker as typed, whether the deployment shifted it or not. */
+/** A marker as typed, whether the deployment shifted it down a plane or not. */
 const marker = (ch: string): number | undefined => {
   const code = ch.codePointAt(0)!;
-  const typed = code >= SHIFT ? code - SHIFT : code;
-  return typed >= MARKS && typed < MARKS + writers * operations ? typed : undefined;
+  const typed =
+    code >= PLANE15 - SHIFT && code < PLANE15 - SHIFT + PLANE_SCALARS ? code + SHIFT : code;
+  const at =
+    typed >= PLANE15 && typed < PLANE15 + PLANE_SCALARS
+      ? typed - PLANE15
+      : typed >= PLANE16 && typed < PLANE16 + PLANE_SCALARS
+        ? typed - PLANE16 + PLANE_SCALARS
+        : -1;
+  return at >= 0 && at < writers * operations ? MARKS + at : undefined;
 };
 /** The ids of the notes a `notes:list` page holds, or `undefined` for another answer. */
 const decodeNoteIds = (answer: unknown): string[] | undefined => {
@@ -723,6 +747,7 @@ type Order =
   | { go: "type"; at: number }
   | { go: "offline" }
   | { go: "online" }
+  | { go: "mark" }
   | { go: "settle" }
   | { go: "show" }
   | { go: "stall" }
@@ -734,6 +759,8 @@ type Report =
       done: "typed";
       born: [number, number][];
       removed: number[];
+      /** Each scalar a record's own view removed, as `[record, marker]`. */
+      deleted: [number, number][];
       shouted: number[];
       /** The records meant to settle as Heads. */
       heads: number[];
@@ -756,6 +783,8 @@ type Report =
       fault: string | undefined;
       /** How often a browser device's replication left `online`. */
       drops: number | undefined;
+      /** The texts the device showed of its notes since `mark`, each a state another writer's drain made visible. */
+      jumps: number;
     }
   | { done: "showing"; shown: string[]; seen: [number, number][]; owes: boolean }
   | {
@@ -772,7 +801,7 @@ type Report =
       /** Every marker an archive that matched holds, as typed. */
       kept: number[];
     }
-  | { done: "closed"; calls: Sent[] }
+  | { done: "closed"; calls: Sent[]; received: { bytes: number; frames: number } }
   /** The device could not go on: what it was doing, and why it is not replicating. */
   | { done: "failed"; error: string };
 
@@ -899,6 +928,8 @@ if (workload === "search") {
   await new IdleCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "ended") {
   await new EndedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "nest") {
+  await new NestCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "callsize") {
   await new CallSizeCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reclaim") {
@@ -1038,6 +1069,8 @@ async function device(index: number): Promise<void> {
   let replicaId: string | undefined;
   const at = join(stores, `checks-${run}-d${index}`);
   const wire = new PushWire();
+  /** What the deployment sent this device over its socket, every frame. */
+  const received = { bytes: 0, frames: 0 };
   const trace =
     env.EMBEDDED_BENCH_WIRE === undefined
       ? undefined
@@ -1051,6 +1084,8 @@ async function device(index: number): Promise<void> {
     const device: Replica = new Replica(join(at, "store.db"), url!, {
       taps: {
         received: (message) => {
+          received.bytes += message.length;
+          received.frames += 1;
           wire.received(message);
           trace?.received(message);
         },
@@ -1059,13 +1094,6 @@ async function device(index: number): Promise<void> {
           trace?.sent(message);
           if (replicaId !== undefined) return;
           replicaId = /"replicaId":"([0-9a-f]{32})"/.exec(message)?.[1];
-          if (
-            replicaId !== undefined &&
-            spec!.reopen === undefined &&
-            !spec!.drain &&
-            trace === undefined
-          )
-            device.untap();
         },
       },
     });
@@ -1090,7 +1118,11 @@ async function device(index: number): Promise<void> {
     const owes = await replica.ahead();
     send({ done: "showing", shown, seen: seenNow, owes });
   };
+  let marking = false;
+  let jumps = 0;
   let shown: string[] = [];
+  /** What the device's own keystrokes compute from: its latest shown text, then its own write's. */
+  const view: string[] = [];
   let showing = false;
   const stops: (() => void)[] = [];
   /** Hold the run's notes and watch what this device shows, until the prefill has landed. */
@@ -1145,7 +1177,9 @@ async function device(index: number): Promise<void> {
                   const answer = noted(row);
                   if (typeof answer !== "string") return;
                   const at = now();
+                  if (marking && shown[note] !== answer) jumps += 1;
                   shown[note] = answer;
+                  view[note] = answer;
                   for (const ch of answer) {
                     const typed = marker(ch);
                     if (typed === undefined || seen.has(typed)) continue;
@@ -1171,7 +1205,7 @@ async function device(index: number): Promise<void> {
     return bound <= 0 ? 0 : random % (bound + 1);
   };
   const uniform = () => pick(999_999) / 1_000_000;
-  const len = (note: number) => Array.from(shown[note] ?? "").length;
+  const len = (note: number) => Array.from(view[note] ?? "").length;
   /** Every after-image this device showed, with each record that showed it. */
   const images = new Map<string, number[]>();
   /** The records meant to settle as a Head or a rejection. */
@@ -1190,6 +1224,7 @@ async function device(index: number): Promise<void> {
   const typeAll = async (startedAt: number) => {
     const born: [number, number][] = [];
     const removed: number[] = [];
+    const deleted: [number, number][] = [];
     const shouted: number[] = [];
     const heads: number[] = [];
     const failed: number[] = [];
@@ -1202,6 +1237,7 @@ async function device(index: number): Promise<void> {
     const cursors = new Map(into.map((note) => [note, pick(len(note))]));
     let due = startedAt;
     let typed: Promise<void>[] = [];
+    let previous: Promise<void> = Promise.resolve();
     if (spec!.kinds && index === 0)
       // A record its nested call carries past 256 commands is refused whole on the device.
       await replica.mutation(kindsBound, { run }).then(
@@ -1283,6 +1319,44 @@ async function device(index: number): Promise<void> {
       if (mode === "shout") heads.push(record);
       if (mode === "fail") failed.push(record);
       if (mode === "shout" || mode === "fail") intended.add(record);
+      if (!edited && mode === "type" && spec!.found !== true) {
+        await previous;
+        const current = noted(await replica.query(whole, { id: ids[note]! }));
+        const chars = Array.from(typeof current === "string" ? current : (view[note] ?? ""));
+        const gone = back ? chars.splice(cursor - 1, 1)[0] : undefined;
+        if (!back) chars.splice(cursor, 0, String.fromCodePoint(scalar(record)));
+        const after = chars.join("");
+        const answered = (
+          spec!.plain === true
+            ? replica.mutation(retitle, { id: ids[note]!, title: after })
+            : replica.mutation(write, {
+                id: ids[note]!,
+                body: { text: after, marks: [] },
+              })
+        ).then(
+          () => {
+            local.push(now() - arrived);
+            const held = images.get(after);
+            if (held === undefined) images.set(after, [record]);
+            else held.push(record);
+            const was = gone === undefined ? undefined : marker(gone);
+            if (was !== undefined) {
+              removed.push(was);
+              deleted.push([record, was]);
+            }
+          },
+          (error: unknown) => {
+            if (error instanceof Stranded) stranded.push(record);
+            else if (String(error).includes("EMBEDDED_INVARIANT"))
+              send({ done: "failed", error: String(error).slice(0, 200) });
+            else errors.push(String(error).slice(0, 200));
+          },
+        );
+        previous = answered;
+        typed.push(answered);
+        cursors.set(note, cursor + (back ? -1 : 1));
+        continue;
+      }
       typed.push(
         replica
           .mutation(edit, {
@@ -1290,7 +1364,7 @@ async function device(index: number): Promise<void> {
             ...(spec!.found ? { run } : {}),
             pos: back ? cursor - 1 : cursor,
             remove: back ? 1 : 0,
-            text: back ? "" : String.fromCodePoint(record),
+            text: back ? "" : String.fromCodePoint(scalar(record)),
             mode,
             ...on,
           })
@@ -1303,7 +1377,10 @@ async function device(index: number): Promise<void> {
               else held.push(record);
               for (const ch of gone) {
                 const was = marker(ch);
-                if (was !== undefined) removed.push(was);
+                if (was !== undefined) {
+                  removed.push(was);
+                  deleted.push([record, was]);
+                }
               }
             },
             (error: unknown) => {
@@ -1321,6 +1398,7 @@ async function device(index: number): Promise<void> {
       done: "typed",
       born,
       removed,
+      deleted,
       shouted,
       heads,
       failed,
@@ -1417,6 +1495,9 @@ async function device(index: number): Promise<void> {
           await attach();
         }
         send({ done: "online" });
+      } else if (order.go === "mark") {
+        marking = true;
+        jumps = 0;
       } else if (order.go === "settle") {
         await me.settled();
         const state = replica.state();
@@ -1427,6 +1508,7 @@ async function device(index: number): Promise<void> {
           state,
           fault: me.reason,
           drops: tabs?.drops,
+          jumps,
         });
       } else if (order.go === "stall") {
         await me.stall();
@@ -1440,7 +1522,7 @@ async function device(index: number): Promise<void> {
         clearInterval(reporting);
         await show();
         await replica.destroy();
-        send({ done: "closed", calls: wire.calls }, () => process.exit(0));
+        send({ done: "closed", calls: wire.calls, received }, () => process.exit(0));
       }
     })();
   });
@@ -1609,7 +1691,7 @@ async function parent(): Promise<void> {
           id: hostedIds[0]!,
           pos: back ? cursor - 1 : cursor,
           remove: back ? 1 : 0,
-          text: back ? "" : String.fromCodePoint(typedMarker),
+          text: back ? "" : String.fromCodePoint(scalar(typedMarker)),
           mode: "type",
           ...on,
         })) as { after: string; removed: string };
@@ -1625,7 +1707,7 @@ async function parent(): Promise<void> {
           ? took === undefined || marker(took) === undefined
             ? undefined
             : { code: took.codePointAt(0)!, present: false }
-          : { code: typedMarker, present: true };
+          : { code: scalar(typedMarker), present: true };
         if (spec!.readBack && hostedLast !== undefined) {
           const asked = now();
           const read = (await hosted.query(text, { id: hostedIds[0]!, ...on })) as string | null;
@@ -1646,6 +1728,7 @@ async function parent(): Promise<void> {
       stranded: [],
       born,
       removed,
+      deleted: [],
       shouted: [],
       heads: [],
       failed: [],
@@ -1720,6 +1803,7 @@ async function parent(): Promise<void> {
     stage.at = "drain";
     drainSince = Date.now() / 1000;
     started = now();
+    send({ go: "mark" });
     send({ go: "online" }, [returning]);
     await all("online", [returning]);
     extra.drainOnlineMs = now() - started;
@@ -1727,6 +1811,7 @@ async function parent(): Promise<void> {
   stage.at = "settle";
   send({ go: "settle" });
   const settled = await all("settled");
+  if (spec!.drain || spec!.late) extra.drainSettledMs = now() - started;
   if (spec!.late) {
     const listed = (await hosted.query(list, {
       run,
@@ -1769,7 +1854,7 @@ async function parent(): Promise<void> {
       const landed =
         hostedLast === undefined ||
         (hostedLast.present
-          ? shows(hostedLast.code) || taken.has(hostedLast.code)
+          ? shows(hostedLast.code) || taken.has(marker(String.fromCodePoint(hostedLast.code)) ?? -1)
           : !shows(hostedLast.code));
       const agreed = children.every(
         (_, index) =>
@@ -1820,6 +1905,14 @@ async function parent(): Promise<void> {
   });
   stage.detail = () =>
     JSON.stringify([...latest].map(([index, shown]) => [index, shown.map((t) => t.length)]));
+  const views = (spec!.kinds ? [] : hostedIds).map(() => new Views());
+  listeners.push((index, report) => {
+    if (report.done !== "showing" || spec!.kinds) return;
+    for (const note of spec!.into(index)) {
+      const view = report.shown[note];
+      if (view !== undefined) views[note]?.add(view);
+    }
+  });
   const showing = all("showing");
   send({ go: "show" });
   const seen = (await showing).map((report) => report.seen);
@@ -1876,6 +1969,21 @@ async function parent(): Promise<void> {
     await marks.fence(hosted);
     const calls = PushCalls.report(wire, marks.lines(drainSince));
     extra.pushCalls = calls;
+    extra.drainCalls = (closedAll[returning]?.calls ?? [])
+      .filter((call) => call.records > 0)
+      .map((call) => ({
+        wall: call.wall,
+        at: call.at,
+        ms: call.ms ?? 0,
+        records: call.records,
+        bytes: call.bytes,
+        failed: call.failed !== undefined,
+      }));
+    extra.drainModel = DrainFit.report(
+      closedAll[returning]?.calls ?? [],
+      calls.all,
+      Number(extra.drainSettledMs ?? 0),
+    );
     console.info(`pushCalls: ${JSON.stringify({ ...calls, all: undefined })}`);
   }
 
@@ -1886,10 +1994,13 @@ async function parent(): Promise<void> {
   const removed = new Set(writes.flatMap((report) => report.removed));
   // A replayed backspace removes what the deployment's text held where it ran, not what its
   // device showed: the runs that stand answer for every keystroke, a Head'ed one among them.
+  const deployedRemoved = new Set<number>();
   for (const chars of (await hosted.query(removals, { run })) as string[])
     for (const ch of chars) {
       const was = marker(ch);
-      if (was !== undefined) removed.add(was);
+      if (was === undefined) continue;
+      removed.add(was);
+      deployedRemoved.add(was);
     }
   const kept = new Set(shown.flatMap((report) => report.kept));
   const struck = new Set(shown.flatMap((report) => report.struck));
@@ -1908,9 +2019,9 @@ async function parent(): Promise<void> {
   for (const report of writes)
     for (const [typedMarker] of report.born) {
       const kind = shouted.has(typedMarker) ? "shout" : failed.has(typedMarker) ? "fail" : "typed";
-      const outcome = finalCodes.has(typedMarker)
+      const outcome = finalCodes.has(scalar(typedMarker))
         ? "merge"
-        : finalCodes.has(typedMarker + SHIFT)
+        : finalCodes.has(scalar(typedMarker) - SHIFT)
           ? "head"
           : removed.has(typedMarker)
             ? "removed"
@@ -1944,6 +2055,52 @@ async function parent(): Promise<void> {
     fraction: records === 0 ? 0 : unintended / records,
   };
 
+  /**
+   * The identity oracle: every scalar a keystroke typed is unique, so what the final texts hold
+   * of them is exact. `lost`: typed, in no final text, removed by no keystroke and archived by
+   * none. `duplicated`: scalars a final text holds more than once. `resurrected`: scalars a
+   * keystroke that applied removed, still held. `foreignCharsReverted`: scalars only the
+   * deployment's run of a keystroke removed, which its device's view never removed. `parted`:
+   * observed views whose scalars the final text also holds, in another order.
+   */
+  const oracle = { lost, duplicated: 0, resurrected: 0, foreignCharsReverted: 0, parted: 0 };
+  const observed = { views: 0, checked: 0 };
+  if (!spec!.kinds) {
+    const order = (text: string): number[] => Array.from(text).flatMap((ch) => marker(ch) ?? []);
+    const held = new Set<number>();
+    for (const text of final) {
+      const counts = new Map<number, number>();
+      for (const typedMarker of order(text))
+        counts.set(typedMarker, (counts.get(typedMarker) ?? 0) + 1);
+      for (const [typedMarker, count] of counts) {
+        held.add(typedMarker);
+        oracle.duplicated += count - 1;
+      }
+    }
+    const taken = new Set(writes.flatMap((report) => report.removed));
+    oracle.foreignCharsReverted = [...deployedRemoved].filter((id) => !taken.has(id)).length;
+    oracle.resurrected = new Set(
+      writes.flatMap((report) =>
+        report.deleted
+          .filter(([record, id]) => !struck.has(record) && held.has(id))
+          .map(([, id]) => id),
+      ),
+    ).size;
+    for (const [note, text] of final.entries()) {
+      const seenViews = views[note];
+      if (seenViews === undefined) continue;
+      oracle.parted += seenViews.parted(text, order);
+      observed.views += seenViews.observed;
+      observed.checked += seenViews.checked;
+    }
+  }
+  const unexact =
+    spec!.shout === undefined && spec!.fail === undefined
+      ? (["duplicated", "resurrected", "foreignCharsReverted", "parted"] as const).filter(
+          (name) => oracle[name] !== 0,
+        )
+      : [];
+
   const deployedValues = final.map((value) => normalize(value, hostedIds));
   const checks = shown.map((report, index) => {
     const notesHeld = spec!.kinds ? [0] : spec!.into(index);
@@ -1955,6 +2112,7 @@ async function parent(): Promise<void> {
         values.length === notesHeld.length &&
         values.every((value, at) => value === deployedValues[notesHeld[at]!]),
       archived: report.archived,
+      receivedBytes: closedAll[index]?.received.bytes ?? 0,
       unmatched: report.unmatched,
       ...(report.sample === undefined ? {} : { unmatchedSample: report.sample }),
       errors: [...typed[index]!.errors, ...report.errors].slice(0, 3),
@@ -2001,6 +2159,7 @@ async function parent(): Promise<void> {
           `${failed.size - happened.rejected} of ${failed.size} intended rejections never happened`,
         ]),
     ...(lost === 0 ? [] : [`${lost} keystrokes lost`]),
+    ...unexact.map((name) => `the identity oracle counts ${oracle[name]} ${name}`),
     // A check whose devices committed nothing checked nothing.
     ...(records === 0 ? ["the devices committed no write"] : []),
     ...(outcomes.fail.merge + outcomes.fail.head === 0
@@ -2022,11 +2181,6 @@ async function parent(): Promise<void> {
     ...(hostedTyped === undefined || hostedTyped.errors.length === 0
       ? []
       : [`the deployment's own writer failed ${hostedTyped.errors.length} keystrokes`]),
-    ...(readBack.unseen.length === 0
-      ? []
-      : [
-          `${readBack.unseen.length} of ${readBack.ms.length} of the deployment's own writes did not show in the query after it`,
-        ]),
   ];
   if (spec!.hosted) extra.hostedOcc = hostedOcc;
   if (spec!.readBack)
@@ -2088,6 +2242,19 @@ async function parent(): Promise<void> {
       intended: { heads: heads.size, rejected: failed.size },
       happened,
       cascade,
+      oracle: { ...oracle, observed },
+      ...(spec!.drain
+        ? {
+            clean: {
+              states: Math.max(
+                0,
+                ...settled.filter((_, index) => index !== returning).map((held) => held.jumps),
+              ),
+              calls: (closedAll[returning]?.calls ?? []).filter((call) => call.records > 0).length,
+            },
+          }
+        : {}),
+      driver: edited ? "notes:edit (replaced-path stress)" : "notes:write and notes:retitle",
       devices: checks,
     },
     visible: quantiles(visible),

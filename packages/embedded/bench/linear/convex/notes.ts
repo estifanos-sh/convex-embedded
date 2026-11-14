@@ -1,10 +1,17 @@
 import { makeFunctionReference, paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
+import { e } from "@estifanos-sh/convex-embedded/values";
+
 import { replicated, revisions } from "./_embedded/notes";
 
-/** How far `shout` shifts a scalar on the deployment: past every marker a check types. */
+/**
+ * How far `shout` lowers a scalar on the deployment: from plane 15 into plane 14, which no marker
+ * a check types (`bench/checks.ts`, planes 15 and 16) ever holds.
+ */
 const SHIFT = 0x10000;
+/** The line `write` and `retitle` log: the documents and bytes their patch read, the plain value V. */
+const READ = "embedded-bench-v";
 /** The `pad` rows a `heavy` keystroke reads on the deployment. */
 const PAD = 4000;
 const history = revisions("notes");
@@ -16,7 +23,42 @@ export const create = replicated.mutation({
   handler: (ctx) => ctx.db.insert("notes", { body: { text: "", marks: [] }, plain: "", doc: {} }),
 });
 
-/** One keystroke: `text` typed at the end of the note's rich text, or its plain text. */
+/**
+ * The note's rich text written whole, as a write-through: the device computes the value and the
+ * runtime sends the edit. The patch's own read of the row is the plain value V the T1 gate counts
+ * apart from a check's cost, logged as `READ`.
+ */
+export const write = replicated.mutation({
+  args: { id: v.id("notes"), body: e.rich() },
+  handler: async (ctx, { id, body }) => {
+    const before = await ctx.meta.getTransactionMetrics();
+    await ctx.db.patch(id, { body });
+    const after = await ctx.meta.getTransactionMetrics();
+    console.log(
+      READ,
+      after.documentsRead.used - before.documentsRead.used,
+      after.bytesRead.used - before.bytesRead.used,
+    );
+    return null;
+  },
+});
+
+/** The note's plain text written whole, the collaborative text `drain-text` types into. */
+export const retitle = replicated.mutation({
+  args: { id: v.id("notes"), title: e.text() },
+  handler: async (ctx, { id, title }) => {
+    const before = await ctx.meta.getTransactionMetrics();
+    await ctx.db.patch(id, { plain: title });
+    const after = await ctx.meta.getTransactionMetrics();
+    console.log(
+      READ,
+      after.documentsRead.used - before.documentsRead.used,
+      after.bytesRead.used - before.bytesRead.used,
+    );
+    return null;
+  },
+});
+
 /** Write a note's plain text whole: the `large` check's pastes. */
 export const set = replicated.mutation({
   args: { id: v.id("notes"), plain: v.string() },
@@ -34,6 +76,7 @@ export const setRun = replicated.mutation({
   },
 });
 
+/** One keystroke: `text` typed at the end of the note's rich text, or its plain text. */
 export const type = replicated.mutation({
   args: { id: v.id("notes"), text: v.string(), plain: v.optional(v.boolean()) },
   handler: async (ctx, { id, text, plain }) => {
@@ -141,7 +184,7 @@ export const edit = replicated.mutation({
         .take(PAD);
     const written =
       flagged && mode === "shout"
-        ? Array.from(text, (ch) => String.fromCodePoint(ch.codePointAt(0)! + SHIFT)).join("")
+        ? Array.from(text, (ch) => String.fromCodePoint(ch.codePointAt(0)! - SHIFT)).join("")
         : text;
     const chars = Array.from(plain === true ? note.plain : note.body.text);
     const removed = chars.splice(Math.min(pos, chars.length), remove, ...Array.from(written));

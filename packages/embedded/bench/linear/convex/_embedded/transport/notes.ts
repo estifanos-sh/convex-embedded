@@ -21,6 +21,7 @@ const $transports = Transport.of($app, "notes", [
   "pad",
   "removals",
   "remove",
+  "retitle",
   "rows",
   "seed",
   "set",
@@ -31,6 +32,7 @@ const $transports = Transport.of($app, "notes", [
   "type",
   "typeAll",
   "whole",
+  "write",
 ]);
 
 export const {
@@ -49,6 +51,7 @@ export const {
   pad,
   removals,
   remove,
+  retitle,
   rows,
   seed,
   set,
@@ -59,6 +62,7 @@ export const {
   type,
   typeAll,
   whole,
+  write,
 } = $transports;
 
 export const embeddedRun = Runs.of($app, "notes");
