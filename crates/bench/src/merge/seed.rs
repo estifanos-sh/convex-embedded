@@ -6,10 +6,13 @@
 //!   counter runs, mark stretches and distinct marks; `stamped` first raises every stamp by
 //!   `offset` and writes the raised log to `dir`;
 //! - `seed install <n>...` types `n` keys after a pasted base, forward and fragmented, and counts
-//!   the seed's bytes, its install and the rows it holds against round 3's seed and a replay.
+//!   the seed's bytes, its install and the rows it holds against round 3's seed and a replay;
+//! - `seed nested` writes 1,000 texts of 20 glyphs, then five glyphs into the middle of each in a
+//!   write of its own, once as a list of texts and once as one text, and counts each seed against
+//!   round 3's (docs/spec/fields/log.yaml, Sown: a nested text keeps the floor).
 use sequence::fold::{Fold, Op, Row};
 use sequence::{Kind, Writer};
-use value::Value;
+use value::{Object, Value};
 
 use crate::HEAP;
 
@@ -108,13 +111,17 @@ impl Typist {
     }
 
     fn write(&mut self, fold: &mut Fold, stamp: u64, text: &[char]) -> Result<Row, Fail> {
+        self.put(fold, stamp, &Value::String(text.iter().collect()))
+    }
+
+    fn put(&mut self, fold: &mut Fold, stamp: u64, written: &Value) -> Result<Row, Fail> {
         self.counter += 1;
         let frontier = fold.frontier();
         let ops = fold.write(
             None,
             (&self.writer, self.counter),
             (&self.writer, self.clock),
-            &Value::String(text.iter().collect()),
+            written,
         )?;
         self.clock += ops.iter().map(Op::minted).sum::<u64>();
         fold.settle(&self.writer, self.counter, stamp)?;
@@ -256,12 +263,77 @@ fn install(args: &[String]) -> Result<bool, Fail> {
     Ok(held)
 }
 
+fn nested() -> Result<bool, Fail> {
+    const TEXTS: usize = 1_000;
+    let (base, typed) = (20, 5);
+    let item = Kind::Map(vec![("body".to_owned(), Kind::Text)]);
+    for (name, kind) in [("nested", Kind::List(Box::new(item))), ("flat", Kind::Text)] {
+        let mut next = 0;
+        let mut bodies: Vec<Vec<char>> = (0..TEXTS)
+            .map(|_| {
+                (0..base)
+                    .map(|_| {
+                        next += 1;
+                        glyph(next - 1)
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut fold = Fold::new(kind.clone(), Fold::TOP);
+        let (mut paster, mut typist) = (Typist::new(1, 1, true), Typist::new(7, 11, true));
+        let mut written = whole(&kind, &bodies);
+        paster.put(&mut fold, 1, &written)?;
+        for at in 0..TEXTS {
+            let body = &mut bodies[at];
+            for offset in 0..typed {
+                body.insert(base / 2 + offset, glyph(next));
+                next += 1;
+            }
+            written = match fold.value(None)? {
+                Value::Array(mut items) => {
+                    if let Some(Value::Object(held)) = items.get_mut(at) {
+                        held.insert("body", Value::String(body.iter().collect()));
+                    }
+                    Value::Array(items)
+                }
+                _ => whole(&kind, &bodies),
+            };
+            typist.put(&mut fold, at as u64 + 2, &written)?;
+        }
+        let [runs, ..] = fold.sown();
+        println!(
+            "{{\"case\":\"{name}\",\"glyphs\":{},\"runs\":{runs},\"round3\":{},\"seed\":{}}}",
+            bodies.iter().map(Vec::len).sum::<usize>(),
+            fold.encode_plain()?.len(),
+            fold.encode()?.len(),
+        );
+    }
+    Ok(true)
+}
+
+fn whole(kind: &Kind, bodies: &[Vec<char>]) -> Value {
+    if matches!(kind, Kind::Text) {
+        return Value::String(bodies.iter().flatten().collect());
+    }
+    Value::Array(
+        bodies
+            .iter()
+            .map(|body| {
+                let mut item = Object::with_capacity(1);
+                item.insert("body", Value::String(body.iter().collect()));
+                Value::Object(item)
+            })
+            .collect(),
+    )
+}
+
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let result = match args.split_first() {
         Some((command, rest)) if command == "bytes" => bytes(rest),
         Some((command, rest)) if command == "install" => install(rest),
+        Some((command, [])) if command == "nested" => nested(),
         _ => Err(
-            "usage: bench merge seed bytes [stamped <offset> <dir>] <log>... | install <n>..."
+            "usage: bench merge seed bytes [stamped <offset> <dir>] <log>... | install <n>... | nested"
                 .into(),
         ),
     };
