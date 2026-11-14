@@ -292,7 +292,8 @@ Paged:
     A text's state is pages of runs in the engine's order, read by the interval a view names, each a
     document of at most half Convex's limit, split as it grows: past 32,768 scalars or 256 runs into
     pages of at most 16,384 scalars and 128 runs; a page holds its own writers, so a page costs what
-    its runs hold.
+    its runs hold. A page is filed under its field, its text's slot and its key in the tree, which it
+    keeps for life (Split), so the pages of a text read in order from its index without the tree.
   from: [principles.Cost]
 
 Filed:

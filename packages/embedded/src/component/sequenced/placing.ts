@@ -472,6 +472,7 @@ export class Placing {
     this: void,
     db: MutationCtx["db"],
     field: string,
+    slot: string,
     tree: Tree,
     hits: readonly Hit[],
     keep: Known,
@@ -484,7 +485,7 @@ export class Placing {
       const { runs } = Fragment.load([hit.body ?? EMPTY_PAGE]);
       const { body, n, vis, live } = Fragment.encode(runs, keep, floor, deleted);
       if (body === hit.body) continue;
-      const id = await db.insert("fieldPages", { field, body });
+      const id = await db.insert("fieldPages", { field, slot, k: hit.k, body });
       if (hit.id !== undefined) garbage.push(hit.id);
       hit.replace = [{ k: hit.k, id, n, vis, live, ts: db.vars.commitTs }];
     }
@@ -587,7 +588,7 @@ export class Placing {
         const moved = new Map<string, (readonly [number, number, string])[]>();
         for (const [part, { body, n, vis, live }] of encoded.entries()) {
           const k = keys[part] ?? hit.k;
-          const id = await db.insert("fieldPages", { field, body });
+          const id = await db.insert("fieldPages", { field, slot, k, body });
           entries.push({ k, id, n, vis, live, ts: db.vars.commitTs });
           for (const run of chunks[part] ?? []) {
             const span = [run.first.clock, run.first.clock + run.len - 1] as const;

@@ -306,7 +306,7 @@ export class Field {
       const tree = this.#tree(slot);
       const after = root.purging?.slot === slot ? root.purging.after : "";
       const hits = await tree.buried(after, left);
-      await Placing.bury(db, this.ref, tree, hits, keep, floor.knows, garbage, deleted);
+      await Placing.bury(db, this.ref, slot, tree, hits, keep, floor.knows, garbage, deleted);
       left -= hits.length;
       containers.set(slot, await tree.rewrite(db, garbage, slot));
       const last = hits.at(-1);

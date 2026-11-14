@@ -97,7 +97,7 @@ export class Collect {
     yield* db.query("fieldReached").withIndex("by_slot", (q) => q.eq("field", field));
     yield* db.query("fieldIds").withIndex("by_lo", (q) => q.eq("field", field));
     yield* db.query("fieldMoves").withIndex("by_k", (q) => q.eq("field", field));
-    yield* db.query("fieldPages").withIndex("by_field", (q) => q.eq("field", field));
+    yield* db.query("fieldPages").withIndex("by_key", (q) => q.eq("field", field));
     yield* db.query("fieldNodes").withIndex("by_field", (q) => q.eq("field", field));
     yield* db.query("fieldRoots").withIndex("by_field", (q) => q.eq("field", field));
     yield* db.query("fieldControl").withIndex("by_field", (q) => q.eq("field", field));

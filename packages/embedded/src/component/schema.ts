@@ -90,7 +90,12 @@ export default defineSchema({
     level: v.number(),
     entries: v.array(entryValidator),
   }).index("by_field", ["field"]),
-  fieldPages: defineTable({ field: v.string(), body: v.string() }).index("by_field", ["field"]),
+  fieldPages: defineTable({
+    field: v.string(),
+    slot: v.string(),
+    k: v.string(),
+    body: v.string(),
+  }).index("by_key", ["field", "slot", "k"]),
   fieldIds: defineTable({
     field: v.string(),
     writer: v.string(),
