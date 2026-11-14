@@ -234,7 +234,7 @@ export class Fold {
     );
     return Bytes.encode((out) => {
       const ids = new Writers();
-      this.#rows.encode(out, ids);
+      this.#rows.encode(out, ids, !this.#viewed);
       out.count(kept.length);
       for (const { path, container } of kept) {
         writePath(out, path, ids);
@@ -257,7 +257,7 @@ export class Fold {
     const fold = new Fold(kind, level);
     const reader = new Reader(bytes);
     const ids = new Writers();
-    fold.#rows = Rows.decode(reader, ids);
+    fold.#rows = Rows.decode(reader, ids, !fold.#viewed);
     for (let at = reader.count(); at > 0; at--) {
       const path = readPath(reader, ids);
       const held = Schema.at(kind, path)?.kind ?? mismatch("a path the schema does not declare");

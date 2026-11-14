@@ -205,7 +205,7 @@ impl Fold {
         }
         let mut out = Bytes::new();
         let mut ids = Writers::default();
-        self.rows.encode(&mut out, &mut ids);
+        self.rows.encode(&mut out, &mut ids, !self.viewed());
         let kept: Vec<_> = self
             .containers
             .iter()
@@ -243,7 +243,11 @@ impl Fold {
     ) -> Result<Self, Error> {
         let mut reader = Reader::new(bytes);
         let mut ids = Writers::default();
-        let mut rows = Rows::decode(&mut reader, &mut ids)?;
+        let mut rows = Rows::decode(
+            &mut reader,
+            &mut ids,
+            !matches!(kind, Kind::Text | Kind::Rich),
+        )?;
         let mut containers = BTreeMap::new();
         for _ in 0..reader.count()? {
             let path = Step::read(&mut reader, &mut ids)?;

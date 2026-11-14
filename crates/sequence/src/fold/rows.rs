@@ -89,7 +89,7 @@ fn read_counters(
 
 impl Rows {
     /// docs/spec/fields/merge.yaml, Seed
-    pub(super) fn encode(&self, out: &mut Bytes, ids: &mut Writers) {
+    pub(super) fn encode(&self, out: &mut Bytes, ids: &mut Writers, stamped: bool) {
         let frontier = self.frontier();
         write_counters(out, ids, frontier.entries());
         let mut spent: Vec<(Writer, u64)> = self
@@ -100,16 +100,22 @@ impl Rows {
             .collect();
         spent.sort_unstable();
         write_counters(out, ids, &spent);
-        let stamp = self
-            .dots
-            .values()
-            .map(|row| self.metas[*row as usize].stamp)
-            .max()
-            .unwrap_or(0);
-        out.u64(stamp.max(self.ground));
+        if stamped {
+            let stamp = self
+                .dots
+                .values()
+                .map(|row| self.metas[*row as usize].stamp)
+                .max()
+                .unwrap_or(0);
+            out.u64(stamp.max(self.ground));
+        }
     }
 
-    pub(super) fn decode(reader: &mut Reader<'_>, ids: &mut Writers) -> Result<Self, Refusal> {
+    pub(super) fn decode(
+        reader: &mut Reader<'_>,
+        ids: &mut Writers,
+        stamped: bool,
+    ) -> Result<Self, Refusal> {
         let mut rows = Self::default();
         let writer = rows.slot(&Writer([0; WRITER]));
         let floor = read_counters(reader, ids)?;
@@ -120,7 +126,9 @@ impl Rows {
         for (named, counter) in read_counters(reader, ids)? {
             rows.spend(&named, counter);
         }
-        rows.ground = reader.u64()?;
+        if stamped {
+            rows.ground = reader.u64()?;
+        }
         rows.metas.push(Meta {
             writer,
             counter: 0,

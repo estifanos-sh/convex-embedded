@@ -126,26 +126,27 @@ export class Rows {
   #ground = 0;
 
   /** {@link Seed} */
-  encode(out: Bytes, ids: Writers): void {
+  encode(out: Bytes, ids: Writers, stamped: boolean): void {
     const frontier = this.frontier();
     writeCounters(out, ids, frontier.entries);
     const spent = [...this.#spent.values()]
       .filter(([writer, counter]) => counter > frontier.get(writer))
       .sort(([a], [b]) => (a.hex < b.hex ? -1 : a.hex > b.hex ? 1 : 0));
     writeCounters(out, ids, spent);
+    if (!stamped) return;
     let stamp = this.#ground;
     for (const row of this.#dots.values()) stamp = Math.max(stamp, this.meta(row).stamp);
     out.count(stamp);
   }
 
-  static decode(reader: Reader, ids: Writers): Rows {
+  static decode(reader: Reader, ids: Writers, stamped: boolean): Rows {
     const rows = new Rows();
     const writer = rows.slot(new Writer(new Uint8Array(WRITER)));
     const floor = readCounters(reader, ids);
     for (const [named, counter] of floor)
       (rows.#counters[rows.slot(named)] ?? missing()).push(counter);
     for (const [named, counter] of readCounters(reader, ids)) rows.spend(named, counter);
-    rows.#ground = Codec.number(reader, "a stamp");
+    if (stamped) rows.#ground = Codec.number(reader, "a stamp");
     rows.#metas.push({ writer, counter: 0, stamp: rows.#ground, sum: 0, pending: false });
     rows.#floor = new Frontier(floor);
     return rows;
