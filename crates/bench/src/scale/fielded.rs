@@ -60,10 +60,7 @@ pub(super) fn kinds() -> Vec<MergeFieldDef> {
     };
     vec![
         list(TEXTS, r#"{"kind":"map","keys":{"text":{"kind":"text"}}}"#),
-        list(
-            RICHES,
-            r#"{"kind":"map","keys":{"text":{"kind":"text","marks":true}}}"#,
-        ),
+        list(RICHES, r#"{"kind":"map","keys":{"text":{"kind":"rich"}}}"#),
         list(MAPS, r#"{"kind":"map"}"#),
         shaped(
             TREE,
@@ -74,11 +71,7 @@ pub(super) fn kinds() -> Vec<MergeFieldDef> {
         shaped(SET, MergeFieldKind::Set, None),
         shaped(MAP, MergeFieldKind::Doc, None),
         shaped(LIST, MergeFieldKind::Doc, Some(r#"{"kind":"list"}"#)),
-        shaped(
-            RICH,
-            MergeFieldKind::Text,
-            Some(r#"{"kind":"text","marks":true}"#),
-        ),
+        shaped(RICH, MergeFieldKind::Rich, Some(r#"{"kind":"rich"}"#)),
     ]
 }
 
