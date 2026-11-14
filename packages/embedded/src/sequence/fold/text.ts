@@ -11,7 +11,7 @@ import { Values } from "../values";
 import { type Covered, type Entry, Register } from "./keyed";
 import { Positions, ROOT } from "./positions";
 import type { Form, Frontier, Side } from "./row";
-import { FLOOR, NONE, type Rows, type Scope, type Seen } from "./rows";
+import { type Dot, FLOOR, NONE, type Rows, type Scope, type Seen } from "./rows";
 import { Shifts } from "./shifts";
 import type { Work } from "./work";
 import type { Marks, Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
@@ -38,7 +38,7 @@ interface Range {
 export type Holds = (row: number, index: number) => readonly [Frontier, Form] | undefined;
 
 const stands = (frontier: Frontier, [by, index]: Cover, [row, at]: Cover, rows: Rows): boolean =>
-  by === row ? index > at : rows.names(frontier, by, row);
+  by === row ? index > at : rows.names(frontier, rows.meta(by), rows.meta(row));
 
 const compareCover = (a: Cover, b: Cover): number => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]);
 
@@ -161,7 +161,7 @@ export class Text {
       for (let node = run.first; node < run.first + run.len; node++) {
         const ordinal = live.length;
         live.push(this.#scalars[node] ?? "\0");
-        const [writer, counter] = rows.minted(this.pos.node(node).row);
+        const { writer, counter } = this.#minted(rows, node);
         const last = sown.at(-1);
         if (last === undefined || !takes(last, writer, counter, gap))
           sown.push({ writer, first: counter, len: 1, step: undefined });
@@ -222,7 +222,7 @@ export class Text {
         const row =
           last !== undefined && last[0] === stamp && last[1] === writer.hex && last[2] === counter
             ? last[3]
-            : rows.sow(writer, counter, stamp);
+            : rows.seed(writer, counter, stamp);
         last = [stamp, writer.hex, counter, row];
         entries.push([row, index, value]);
       }
@@ -255,17 +255,27 @@ export class Text {
       const len = Codec.number(reader, "a counter per live scalar");
       const [first, step] = [Math.floor(packed / 4), packed % 4];
       const start = live[next];
-      if (start === undefined || len === 0 || step > FALL)
+      if (start === undefined || len === 0 || step > FALL || first + len > Number.MAX_SAFE_INTEGER)
         reader.refuse("a counter per live scalar");
+      const row =
+        step === SAME
+          ? rows.seed(writer, first, 0)
+          : rows.sow(writer, first, [start, step === RISE]);
       const stop = start + len;
       for (let node = live[next]; node !== undefined && node < stop; node = live[++next]) {
-        const offset = node - start;
-        const counter = step === SAME ? first : step === RISE ? first + offset : first - offset;
-        if (counter < 0) reader.refuse("a counter per live scalar");
-        this.pos.sow(node, rows.sow(writer, counter, 0));
+        if (step === FALL && first < node - start) reader.refuse("a counter per live scalar");
+        this.pos.sow(node, row);
       }
     }
     if (next !== live.length) reader.refuse("a counter per live scalar");
+  }
+
+  #minted(rows: Rows, node: number): Dot {
+    return rows.minted(this.pos.node(node).row, node);
+  }
+
+  reached(rows: Rows, seen: Seen, work: Work): boolean {
+    return this.pos.reached((node) => seen.knows(this.#minted(rows, node)), work);
   }
 
   #shifted(lens: number): Shifts {
@@ -274,11 +284,11 @@ export class Text {
   }
 
   #deleted(rows: Rows, seen: Seen, node: number): boolean {
-    return (this.#deleters.get(node) ?? []).some((row) => seen.knows(rows, row));
+    return (this.#deleters.get(node) ?? []).some((row) => seen.knows(rows.meta(row)));
   }
 
   #visible(rows: Rows, seen: Seen, node: number): boolean {
-    return seen.knows(rows, this.pos.node(node).row) && !this.#deleted(rows, seen, node);
+    return seen.knows(this.#minted(rows, node)) && !this.#deleted(rows, seen, node);
   }
 
   holds(id: Id): boolean {
@@ -420,7 +430,7 @@ export class Text {
     this.#touch(row, start, scalars.length);
     this.#spread(start, scalars.length, scope.work);
     for (const [at, lens] of scope.lenses.entries())
-      if (!lens.seen.knows(scope.rows, row))
+      if (!lens.seen.knows(scope.rows.meta(row)))
         this.#shifted(at).set(this.pos, [start, scalars.length], false, scope.work);
     const dots = this.#covering(start);
     if (dots.length > 0)
@@ -539,10 +549,11 @@ export class Text {
     const [frontier, form] = held;
     if (form.kind !== "mark" || !stands(frontier, dot, changer, rows)) return;
     const [by, index] = dot;
+    const own = rows.meta(by);
     const visible =
-      rows.names(frontier, by, this.pos.node(node).row) &&
+      rows.names(frontier, own, this.#minted(rows, node)) &&
       !(this.#deleters.get(node) ?? []).some(
-        (row) => row !== by && rows.names(frontier, by, row),
+        (row) => row !== by && rows.names(frontier, own, rows.meta(row)),
       ) &&
       !(this.#covers.get(node) ?? []).some(
         (cover) =>
@@ -573,9 +584,9 @@ export class Text {
       this.#remark(node, [row, index], changer, holds, rows);
   }
 
-  minter(id: Id): number | undefined {
+  minter(rows: Rows, id: Id): Dot | undefined {
     const node = this.pos.find(id);
-    return node === undefined ? undefined : this.pos.node(node).row;
+    return node === undefined ? undefined : this.#minted(rows, node);
   }
 
   bare(first: Id, length: number, row: number): boolean {
@@ -619,7 +630,7 @@ export class Text {
     this.#open([row, index]);
     for (const node of this.range(first, last, scope.work)) {
       if (pending) this.#cover(node, [row, index]);
-      if (!seen.knows(scope.rows, this.pos.node(node).row)) continue;
+      if (!seen.knows(this.#minted(scope.rows, node))) continue;
       this.#strike(node, [row, index], scope);
       this.#remarks(node, [row, index], holds, scope.rows);
     }
@@ -736,7 +747,7 @@ export class Text {
     if (at === undefined) return undefined;
     const [left, right, side] = this.pos.origin(
       at,
-      (node) => seen.knows(rows, this.pos.node(node).row),
+      (node) => seen.knows(this.#minted(rows, node)),
       work,
     );
     const id = (node: number): Id | undefined =>

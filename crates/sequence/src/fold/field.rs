@@ -18,7 +18,7 @@ use crate::values::Values;
 use super::keyed::{Count, Entry, Map, Register, Set};
 use super::list::{List, Move, Overlay};
 use super::row::{Form, Frontier, Op, Row, Side};
-use super::rows::{Lens, Rows, Scope, Seen, NONE, PENDING};
+use super::rows::{Dot, Lens, Rows, Scope, Seen, NOBODY, NONE, PENDING};
 use super::text::Lifted as Marks;
 use super::text::Text;
 use super::view::View;
@@ -40,7 +40,7 @@ impl Container {
             return true;
         }
         match self {
-            Self::Text(text) => text.pos.reached(rows, seen, work),
+            Self::Text(text) => text.reached(rows, seen, work),
             Self::List(list) => list.reached(rows, seen, work),
             Self::Map(map) => map.reached(rows, seen, work),
             Self::Set(set) => set.reached(rows, seen, work),
@@ -90,8 +90,6 @@ enum Lifted {
     Marks(Path, Marks),
     Moves(Path, Vec<Move>, Vec<Id>),
 }
-
-type Dot = (u32, u64);
 
 #[derive(Clone, Copy)]
 enum Admit<'a> {
@@ -857,7 +855,7 @@ impl Fold {
             &mut leaving,
         );
         self.absorb(lens, &entering, &leaving);
-        self.lenses[lens].seen.own = at;
+        self.lenses[lens].seen.own = self.rows.dot(at);
         (self.rows.knows(frontier, at), Some(lens))
     }
 
@@ -865,8 +863,8 @@ impl Fold {
         let Some(lens) = lens else {
             return;
         };
-        self.lenses[lens].seen.own = NONE;
-        if !self.lenses[lens].seen.knows(&self.rows, at) {
+        self.lenses[lens].seen.own = NOBODY;
+        if !self.lenses[lens].seen.knows(self.rows.dot(at)) {
             self.absorb(lens, &[], &[at]);
         }
     }
@@ -1245,13 +1243,9 @@ impl Fold {
     /// docs/spec/fields/merge.yaml, Replaced
     fn above(&self, op: &Op, order: u64, replaced: Dot, into: &mut Vec<Dot>) {
         op.names(&mut |id, seated| {
-            let Some(meta) = self
-                .minter(op, &id, seated)
-                .map(|row| self.rows.metas[row as usize])
-            else {
+            let Some(dot) = self.minter(op, &id, seated) else {
                 return;
             };
-            let dot = (meta.writer, meta.counter);
             if dot != replaced
                 && self
                     .held
@@ -1263,11 +1257,13 @@ impl Fold {
         });
     }
 
-    fn minter(&self, op: &Op, id: &Id, seated: bool) -> Option<u32> {
+    fn minter(&self, op: &Op, id: &Id, seated: bool) -> Option<Dot> {
         if seated {
             return match self.containers.get(&op.path) {
-                Some(Container::Text(held)) => held.minter(id),
-                Some(Container::List(held)) => held.minter(op.parent(), id),
+                Some(Container::Text(held)) => held.minter(&self.rows, id),
+                Some(Container::List(held)) => {
+                    held.minter(op.parent(), id).map(|row| self.rows.dot(row))
+                }
                 _ => None,
             };
         }
@@ -1275,13 +1271,15 @@ impl Fold {
             .list(&op.path)
             .filter(|list| list.items.contains_key(id))
         {
-            return list.placer(id);
+            return list.placer(id).map(|row| self.rows.dot(row));
         }
         let at = op
             .path
             .iter()
             .position(|step| matches!(step, Step::Item(item) if item == id))?;
-        self.list(&op.path[..at])?.placer(id)
+        self.list(&op.path[..at])?
+            .placer(id)
+            .map(|row| self.rows.dot(row))
     }
 
     fn carries<'a>(&'a self, replaced: Dot, row: &Row, seats: &BTreeSet<Seat>) -> Vec<Carry<'a>> {
@@ -2604,7 +2602,7 @@ impl Fold {
             rows, containers, ..
         } = self;
         let dot = |out: &mut value::Writer, row: u32| {
-            let (writer, counter) = rows.dot(row);
+            let (writer, counter) = rows.name(rows.dot(row));
             out.raw(&writer.0);
             out.u64(counter);
         };
@@ -2671,7 +2669,7 @@ impl Fold {
     fn piece(rows: &Rows, container: &Container, dot: &dyn Fn(&mut value::Writer, u32)) -> Vec<u8> {
         let mut out = value::Writer::new();
         match container {
-            Container::Text(text) => text.shape(rows, &mut out, dot),
+            Container::Text(text) => text.shape(rows, &mut out),
             Container::List(list) => list.shape(rows, &mut out, dot),
             Container::Map(map) => {
                 for (key, register) in &map.0 {
@@ -2690,7 +2688,7 @@ impl Fold {
                 let mut entries: Vec<_> = count
                     .entries()
                     .iter()
-                    .map(|(row, at, diff)| (rows.dot(*row), *at, *diff))
+                    .map(|(row, at, diff)| (rows.name(rows.dot(*row)), *at, *diff))
                     .collect();
                 entries.sort_unstable();
                 for ((writer, counter), at, diff) in entries {
@@ -2709,7 +2707,13 @@ impl Fold {
         let mut entries: Vec<_> = register
             .entries()
             .iter()
-            .map(|entry| (rows.dot(entry.row), entry.index, entry.value.as_ref()))
+            .map(|entry| {
+                (
+                    rows.name(rows.dot(entry.row)),
+                    entry.index,
+                    entry.value.as_ref(),
+                )
+            })
             .collect();
         entries.sort_by_key(|entry| (entry.0, entry.1));
         for ((writer, counter), at, value) in entries {

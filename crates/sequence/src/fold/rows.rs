@@ -38,12 +38,13 @@ pub(super) struct Rows {
     free: Vec<u32>,
     floor: Frontier,
     ground: u64,
+    sown: Vec<Option<(u32, bool)>>,
 }
 
 /// docs/spec/fields/merge.yaml, Filter
 pub(super) struct Seen {
     through: Option<Vec<u64>>,
-    pub(super) own: u32,
+    pub(super) own: Dot,
     pub(super) unknown: Vec<u32>,
     pub(super) low: u32,
 }
@@ -62,6 +63,8 @@ pub(super) struct Scope<'a> {
 pub(super) type Order = (u64, Writer, u64, u32);
 
 pub(super) type Dot = (u32, u64);
+
+pub(super) const NOBODY: Dot = (NONE, 0);
 
 fn write_counters(out: &mut Bytes, ids: &mut Writers, counters: &[(Writer, u64)]) {
     out.count(counters.len());
@@ -130,7 +133,7 @@ impl Rows {
     }
 
     /// docs/spec/fields/merge.yaml, Seed
-    pub(super) fn sow(&mut self, writer: &Writer, counter: u64, stamp: u64) -> u32 {
+    pub(super) fn seed(&mut self, writer: &Writer, counter: u64, stamp: u64) -> u32 {
         let writer = self.slot(writer);
         self.metas.push(Meta {
             writer,
@@ -142,9 +145,31 @@ impl Rows {
         u32::try_from(self.metas.len() - 1).unwrap_or(NONE)
     }
 
-    pub(super) fn minted(&self, row: u32) -> Dot {
+    /// docs/spec/fields/merge.yaml, Seed: the scalars at handles from `base`, their counters
+    /// `counter` and then one up (`rise`) or down a handle.
+    pub(super) fn sow(&mut self, writer: &Writer, counter: u64, (base, rise): (u32, bool)) -> u32 {
+        let row = self.seed(writer, counter, 0);
+        let at = row as usize;
+        if self.sown.len() <= at {
+            self.sown.resize(at + 1, None);
+        }
+        self.sown[at] = Some((base, rise));
+        row
+    }
+
+    pub(super) fn dot(&self, row: u32) -> Dot {
         let meta = &self.metas[row as usize];
         (meta.writer, meta.counter)
+    }
+
+    /// The dot that minted the scalar at `node`, whose position holds `row`.
+    pub(super) fn minted(&self, row: u32, node: u32) -> Dot {
+        let (writer, counter) = self.dot(row);
+        match self.sown.get(row as usize).copied().flatten() {
+            Some((base, true)) => (writer, counter + u64::from(node - base)),
+            Some((base, false)) => (writer, counter - u64::from(node - base)),
+            None => (writer, counter),
+        }
     }
 
     pub(super) fn floored(&self, writer: &Writer, counter: u64) -> bool {
@@ -266,8 +291,8 @@ impl Rows {
     }
 
     #[cfg(feature = "bench")]
-    pub(super) fn dot(&self, row: u32) -> (Writer, u64) {
-        (*self.writer(row), self.metas[row as usize].counter)
+    pub(super) fn name(&self, (writer, counter): Dot) -> (Writer, u64) {
+        (self.writers[writer as usize], counter)
     }
 
     pub(super) fn named(&self, slot: u32) -> &Writer {
@@ -288,8 +313,8 @@ impl Rows {
             .then(at.cmp(&bt))
     }
 
-    pub(super) fn names(&self, frontier: &Frontier, own: u32, row: u32) -> bool {
-        row == own || frontier.get(self.writer(row)) >= self.metas[row as usize].counter
+    pub(super) fn names(&self, frontier: &Frontier, own: Dot, dot: Dot) -> bool {
+        dot == own || frontier.get(&self.writers[dot.0 as usize]) >= dot.1
     }
 
     pub(super) fn through(&self, frontier: &Frontier) -> Vec<u64> {
@@ -309,7 +334,7 @@ impl Rows {
                         .map(|held| held.last().copied().unwrap_or(0))
                         .collect(),
                 ),
-                own: NONE,
+                own: NOBODY,
                 unknown: Vec::new(),
                 low: NONE,
             },
@@ -358,9 +383,17 @@ impl Rows {
     pub(super) fn knows(&self, frontier: &Frontier, own: u32) -> Seen {
         Seen {
             through: Some(self.through(frontier)),
-            own,
+            own: self.owned(own),
             unknown: Vec::new(),
             low: NONE,
+        }
+    }
+
+    pub(super) fn owned(&self, own: u32) -> Dot {
+        if own == NONE {
+            NOBODY
+        } else {
+            self.dot(own)
         }
     }
 
@@ -389,7 +422,7 @@ impl Rows {
         }
         Seen {
             through: (!unknown.is_empty()).then_some(through),
-            own,
+            own: self.owned(own),
             unknown,
             low,
         }
@@ -408,7 +441,7 @@ impl Seen {
     pub(super) const fn all() -> Self {
         Self {
             through: None,
-            own: NONE,
+            own: NOBODY,
             unknown: Vec::new(),
             low: NONE,
         }
@@ -418,16 +451,15 @@ impl Seen {
         self.through.is_none()
     }
 
-    pub(super) fn knows(&self, rows: &Rows, row: u32) -> bool {
-        if row == self.own {
+    pub(super) fn knows(&self, dot: Dot) -> bool {
+        if dot == self.own {
             return true;
         }
         let Some(through) = &self.through else {
             return true;
         };
-        let meta = &rows.metas[row as usize];
         through
-            .get(meta.writer as usize)
-            .is_some_and(|known| meta.counter <= *known)
+            .get(dot.0 as usize)
+            .is_some_and(|known| dot.1 <= *known)
     }
 }

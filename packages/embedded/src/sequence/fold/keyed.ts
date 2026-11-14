@@ -114,7 +114,7 @@ export class Register {
     for (let at = this.entries.length - 1; at >= 0; at--) {
       const entry = this.entries[at];
       if (entry === undefined) continue;
-      if (seen.knows(rows, entry.row)) return entry;
+      if (seen.knows(rows.meta(entry.row))) return entry;
       work.corrected += 1;
     }
     return undefined;
@@ -332,7 +332,7 @@ export class Count {
   reached(rows: Rows, seen: Seen, work: Work): boolean {
     if (this.#collapsed) return true;
     for (const [row] of this.entries) {
-      if (seen.knows(rows, row)) return true;
+      if (seen.knows(rows.meta(row))) return true;
       work.corrected += 1;
     }
     return false;
@@ -347,7 +347,7 @@ export class Count {
         const [row, index, diff] = entry;
         if (rows.order(row, index, seen.low, 0) < 0) break;
         work.corrected += 1;
-        if (!seen.knows(rows, row)) sum -= BigInt(diff);
+        if (!seen.knows(rows.meta(row))) sum -= BigInt(diff);
       }
     }
     return Number(sum);

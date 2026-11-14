@@ -409,7 +409,7 @@ impl List {
             let newest = held.and_then(|held| {
                 held.placements
                     .iter()
-                    .filter(|placement| seen.knows(rows, placement.row))
+                    .filter(|placement| seen.knows(rows.dot(placement.row)))
                     .max_by(|a, b| rows.order((a.row, a.index), (b.row, b.index)))
                     .map(|placement| (placement.parent, placement.key))
             });
@@ -422,7 +422,7 @@ impl List {
         let Some(held) = held else {
             return;
         };
-        let retracted = held.retracts.iter().any(|row| seen.knows(rows, *row));
+        let retracted = held.retracts.iter().any(|row| seen.knows(rows.dot(*row)));
         let at_lens = look(&stance.places, current, item).copied();
         for placement in &held.placements {
             let (parent, key) = (placement.parent, placement.key);
@@ -433,7 +433,7 @@ impl List {
                 continue;
             };
             let flagged = current.get(item) == Some(&(parent, key)) && held.retracts.is_empty();
-            let visible = seen.knows(rows, sequence.row(node))
+            let visible = seen.knows(rows.dot(sequence.row(node)))
                 && at_lens.is_some_and(|place| place.1 == key)
                 && !retracted;
             let shifts = stance.shifts.entry(parent).or_insert_with(Shifts::new);
@@ -524,7 +524,7 @@ impl List {
         let key = scope.rows.key(row, index);
         for (lens, stance) in scope.lenses.iter().zip(stances.iter_mut()) {
             stance.lower(scope.rows, moves, current, at);
-            if lens.seen.knows(scope.rows, row) {
+            if lens.seen.knows(scope.rows.dot(row)) {
                 let from = stance.position(scope.rows, row, index);
                 stance.rewind(from, scope.work);
                 stance.log.splice(from..from, moved.iter().cloned());
@@ -558,7 +558,7 @@ impl List {
         } = self;
         for (lens, stance) in scope.lenses.iter().zip(stances.iter_mut()) {
             stance.lower(scope.rows, moves, current, at);
-            if !lens.seen.knows(scope.rows, row) {
+            if !lens.seen.knows(scope.rows.dot(row)) {
                 continue;
             }
             let from = stance.position(scope.rows, row, index);
@@ -1075,7 +1075,7 @@ impl List {
             } = self;
             for (lens, stance) in scope.lenses.iter().zip(stances.iter_mut()) {
                 stance.lower(rows, moves, current, into.min(low));
-                if lens.seen.knows(rows, row) {
+                if lens.seen.knows(rows.dot(row)) {
                     let from = stance.position(rows, row, 0);
                     stance.rewind(from, scope.work);
                     let mut kept = stance.log.split_off(from);
@@ -1165,7 +1165,7 @@ impl List {
             } = self;
             for (lens, stance) in scope.lenses.iter().zip(stances.iter_mut()) {
                 stance.start = Some(stance.start.map_or(key, |start| start.min(key)));
-                if lens.seen.knows(scope.rows, row) {
+                if lens.seen.knows(scope.rows.dot(row)) {
                     let from = stance.position(scope.rows, row, 0);
                     stance.rewind(from, scope.work);
                     stance
@@ -1320,7 +1320,7 @@ impl List {
                 }
             }
             for held in &self.moves[start..] {
-                if !seen.knows(rows, held.row) {
+                if !seen.knows(rows.dot(held.row)) {
                     continue;
                 }
                 work.replayed += 1;
@@ -1341,7 +1341,7 @@ impl List {
                     let newest = self.items.get(item).and_then(|held| {
                         held.placements
                             .iter()
-                            .filter(|placement| seen.knows(rows, placement.row))
+                            .filter(|placement| seen.knows(rows.dot(placement.row)))
                             .max_by(|a, b| rows.order((a.row, a.index), (b.row, b.index)))
                             .map(|placement| (placement.parent, placement.key))
                     });
@@ -1355,7 +1355,7 @@ impl List {
     fn retracted(&self, rows: &Rows, seen: &Seen, item: &Id) -> bool {
         self.items
             .get(item)
-            .is_none_or(|held| held.retracts.iter().any(|row| seen.knows(rows, *row)))
+            .is_none_or(|held| held.retracts.iter().any(|row| seen.knows(rows.dot(*row))))
     }
 
     /// docs/spec/fields/conflicts.yaml, Retracted
@@ -1401,7 +1401,7 @@ impl List {
         sequence: &Positions,
     ) -> Option<Id> {
         let item = self.keys.get(key)?;
-        let shown = seen.knows(rows, sequence.row(node))
+        let shown = seen.knows(rows.dot(sequence.row(node)))
             && look(overlay, &self.current, item).is_some_and(|place| place.1 == *key)
             && !self.retracted(rows, seen, item);
         shown.then_some(*item)
@@ -1410,7 +1410,7 @@ impl List {
     pub(super) fn reached(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> bool {
         self.sequences
             .get(&None)
-            .is_some_and(|root| root.reached(rows, seen, work))
+            .is_some_and(|root| root.reached(&|node| seen.knows(rows.dot(root.row(node))), work))
     }
 
     #[expect(
@@ -1507,7 +1507,7 @@ impl List {
         let Some(sequence) = self.sequences.get(&parent.copied()) else {
             return Some((None, None, Side::Right));
         };
-        let known = |node: u32| seen.knows(rows, sequence.row(node));
+        let known = |node: u32| seen.knows(rows.dot(sequence.row(node)));
         let (left, right, side) = sequence.origin(left, &known, work);
         let id = |node: u32| (node != ROOT && node != NONE).then(|| sequence.id(node));
         Some((id(left), id(right), side))
@@ -1603,7 +1603,11 @@ impl List {
         for (id, item) in items {
             out.raw(&id.bytes());
             out.option(item.value.as_ref(), &mut |out, value| value.write(out));
-            let mut retracts: Vec<_> = item.retracts.iter().map(|row| rows.dot(*row)).collect();
+            let mut retracts: Vec<_> = item
+                .retracts
+                .iter()
+                .map(|row| rows.name(rows.dot(*row)))
+                .collect();
             retracts.sort_unstable();
             for (writer, counter) in retracts {
                 out.raw(&writer.0);

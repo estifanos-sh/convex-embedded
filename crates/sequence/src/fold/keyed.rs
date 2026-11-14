@@ -103,7 +103,7 @@ impl Register {
             return self.0.last();
         }
         for entry in self.0.iter().rev() {
-            if seen.knows(rows, entry.row) {
+            if seen.knows(rows.dot(entry.row)) {
                 return Some(entry);
             }
             work.corrected += 1;
@@ -309,7 +309,7 @@ impl Count {
     pub(super) fn reached(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> bool {
         self.collapsed
             || self.entries.iter().any(|(row, _, _)| {
-                let known = seen.knows(rows, *row);
+                let known = seen.knows(rows.dot(*row));
                 work.corrected += u64::from(!known);
                 known
             })
@@ -327,7 +327,7 @@ impl Count {
                     break;
                 }
                 work.corrected += 1;
-                if !seen.knows(rows, *row) {
+                if !seen.knows(rows.dot(*row)) {
                     sum -= i128::from(*diff);
                 }
             }

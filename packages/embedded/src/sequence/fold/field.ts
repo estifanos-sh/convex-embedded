@@ -19,7 +19,7 @@ import { Count, Mapping, Members, Register } from "./keyed";
 import { List } from "./list";
 import type { Placed } from "./positions";
 import { type Form, type Frontier, type Op, Ops, type Row, type Side } from "./row";
-import { type Lens, NONE, PENDING, Rows, type Scope, Seen } from "./rows";
+import { type Dot, type Lens, NOBODY, NONE, PENDING, Rows, type Scope, Seen } from "./rows";
 import type { Overlay } from "./stance";
 import { type Cover, type Holds, Text } from "./text";
 import { View } from "./view";
@@ -707,7 +707,7 @@ export class Fold {
     const [entering, leaving]: readonly [number[], number[]] = [[], []];
     this.#rows.moved(old, through, entering, leaving);
     this.#absorb(lens, entering, leaving);
-    held.seen.own = at;
+    held.seen.own = this.#rows.owned(at);
     return [this.#rows.knows(frontier, at), lens];
   }
 
@@ -715,8 +715,8 @@ export class Fold {
     if (lens === undefined) return;
     const held = this.#lenses[lens];
     if (held === undefined) return;
-    held.seen.own = NONE;
-    if (!held.seen.knows(this.#rows, at)) this.#absorb(lens, [], [at]);
+    held.seen.own = NOBODY;
+    if (!held.seen.knows(this.#rows.meta(at))) this.#absorb(lens, [], [at]);
   }
 
   #absorb(lens: number, entering: readonly number[], leaving: readonly number[]): void {
@@ -959,29 +959,30 @@ export class Fold {
   /** {@link Replaced} */
   #above(op: Op, first: Holding, into: Holding[]): void {
     Ops.names(op, (id, seated) => {
-      const row = this.#minter(op, id, seated);
-      if (row === undefined) return;
-      const meta = this.#rows.meta(row);
-      const key = dot(meta.writer, meta.counter);
+      const minted = this.#minter(op, id, seated);
+      if (minted === undefined) return;
+      const key = dot(minted.writer, minted.counter);
       if (key === dot(first.slot, first.counter)) return;
       const minter = this.#held.get(key);
       if (minter !== undefined && minter.order >= first.order) into.push(minter);
     });
   }
 
-  #minter(op: Op, id: Id, seated: boolean): number | undefined {
+  #minter(op: Op, id: Id, seated: boolean): Dot | undefined {
+    const row = (held: number | undefined): Dot | undefined =>
+      held === undefined ? undefined : this.#rows.meta(held);
     if (seated) {
       const container = this.#containers.get(slot(op.path))?.container;
       return container?.kind === "text"
-        ? container.text.minter(id)
+        ? container.text.minter(this.#rows, id)
         : container?.kind === "list"
-          ? container.list.minter(Ops.parent(op), id)
+          ? row(container.list.minter(Ops.parent(op), id))
           : undefined;
     }
     const list = this.#list(op.path);
-    if (list?.items.has(id.key) === true) return list.placer(id);
+    if (list?.items.has(id.key) === true) return row(list.placer(id));
     const at = op.path.findIndex((step) => "item" in step && step.item.key === id.key);
-    return at < 0 ? undefined : this.#list(op.path.slice(0, at))?.placer(id);
+    return at < 0 ? undefined : row(this.#list(op.path.slice(0, at))?.placer(id));
   }
 
   /** {@link Rigid} */

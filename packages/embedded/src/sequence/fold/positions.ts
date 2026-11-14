@@ -6,7 +6,7 @@ import { Starts } from "../starts";
 import { type At, type Kind, Tree } from "../tree";
 import type { Writers } from "../v2/codec";
 import type { Side } from "./row";
-import { FLOOR, NONE, type Rows, type Seen } from "./rows";
+import { FLOOR, NONE } from "./rows";
 import type { Work } from "./work";
 import type { Replaced, Seed } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
@@ -298,10 +298,10 @@ export class Positions {
     return at === undefined ? NONE : this.#handle(at);
   }
 
-  reached(rows: Rows, seen: Seen, work: Work): boolean {
+  reached(known: (node: number) => boolean, work: Work): boolean {
     let reached = false;
     this.each(work, (node) => {
-      reached = seen.knows(rows, this.node(node).row);
+      reached = known(node);
       return !reached;
     });
     return reached;

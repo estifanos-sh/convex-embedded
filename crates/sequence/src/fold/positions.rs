@@ -9,7 +9,7 @@ use crate::tree::{At, Total, Tree, Unit, Write};
 use crate::v2::codec::Writers;
 
 use super::row::{read_side, write_side, Side};
-use super::rows::{Rows, Seen, FLOOR, NONE};
+use super::rows::{FLOOR, NONE};
 use super::Work;
 
 pub(super) const ROOT: u32 = 0;
@@ -668,10 +668,10 @@ impl Positions {
         self.order.total().shown
     }
 
-    pub(super) fn reached(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> bool {
+    pub(super) fn reached(&self, known: &dyn Fn(u32) -> bool, work: &mut Work) -> bool {
         let mut reached = false;
         self.each(work, &mut |node, _, _| {
-            reached = seen.knows(rows, self.row(node));
+            reached = known(node);
             !reached
         });
         reached

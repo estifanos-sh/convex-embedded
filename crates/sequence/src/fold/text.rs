@@ -175,7 +175,7 @@ impl Text {
                 continue;
             }
             live.push(self.scalars[node as usize]);
-            let minted = rows.minted(self.pos.row(node));
+            let minted = self.minted(rows, node);
             if !sown.last_mut().is_some_and(|run| run.takes(minted, gap)) {
                 sown.push(Sowing::new(minted));
             }
@@ -299,7 +299,7 @@ impl Text {
                 let value = reader.option(&mut |reader| Value::read(reader))?;
                 let row = match last {
                     Some((held, by, at, row)) if (held, by, at) == (stamp, writer, counter) => row,
-                    _ => rows.sow(&writer, counter, stamp),
+                    _ => rows.seed(&writer, counter, stamp),
                 };
                 last = Some((stamp, writer, counter, row));
                 entries.push((row, index, value));
@@ -345,19 +345,22 @@ impl Text {
             let writer = ids.read_writer(reader)?;
             let (packed, len) = (reader.u64()?, reader.u64()?);
             let (first, step) = (packed >> 2, packed & 3);
-            let Some(start) = next.peek().copied().filter(|_| len > 0 && step <= FALL) else {
+            let Some(start) = next
+                .peek()
+                .copied()
+                .filter(|_| len > 0 && step <= FALL && first.checked_add(len).is_some())
+            else {
                 return Err(reader.refusal_at(reader.at(), "a counter per live scalar"));
             };
             let past = u64::from(start).saturating_add(len);
+            let row = match step {
+                SAME => rows.seed(&writer, first, 0),
+                _ => rows.sow(&writer, first, (start, step == RISE)),
+            };
             while let Some(node) = next.next_if(|node| u64::from(*node) < past) {
-                let offset = u64::from(node - start);
-                let counter = match step {
-                    SAME => Some(first),
-                    RISE => first.checked_add(offset),
-                    _ => first.checked_sub(offset),
+                if step == FALL && first < u64::from(node - start) {
+                    return Err(reader.refusal_at(reader.at(), "a counter per live scalar"));
                 }
-                .ok_or_else(|| reader.refusal_at(reader.at(), "a counter per live scalar"))?;
-                let row = rows.sow(&writer, counter, 0);
                 self.pos.sow(node, row);
             }
         }
@@ -391,11 +394,21 @@ impl Text {
     fn deleted(&self, rows: &Rows, seen: &Seen, node: u32) -> bool {
         self.deleters
             .get(&node)
-            .is_some_and(|rows_by| rows_by.iter().any(|row| seen.knows(rows, *row)))
+            .is_some_and(|rows_by| rows_by.iter().any(|row| seen.knows(rows.dot(*row))))
+    }
+
+    /// docs/spec/fields/merge.yaml, Seed
+    fn minted(&self, rows: &Rows, node: u32) -> Dot {
+        rows.minted(self.pos.row(node), node)
     }
 
     fn visible(&self, rows: &Rows, seen: &Seen, node: u32) -> bool {
-        seen.knows(rows, self.pos.row(node)) && !self.deleted(rows, seen, node)
+        seen.knows(self.minted(rows, node)) && !self.deleted(rows, seen, node)
+    }
+
+    pub(super) fn reached(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> bool {
+        self.pos
+            .reached(&|node| seen.knows(self.minted(rows, node)), work)
     }
 
     pub(super) fn holds(&self, id: &Id) -> bool {
@@ -566,7 +579,7 @@ impl Text {
         self.touch(row, start, len);
         self.spread((start, len), scope.work)?;
         for (at, lens) in scope.lenses.iter().enumerate() {
-            if !lens.seen.knows(scope.rows, row) {
+            if !lens.seen.knows(scope.rows.dot(row)) {
                 let Self { pos, shifts, .. } = self;
                 shifted(shifts, at).set(pos, (start, len), Some(false), scope.work);
             }
@@ -614,7 +627,7 @@ impl Text {
         if by == row {
             index > at
         } else {
-            rows.names(frontier, by, row)
+            rows.names(frontier, rows.dot(by), rows.dot(row))
         }
     }
 
@@ -737,10 +750,11 @@ impl Text {
         if !Self::stands(frontier, (by, index), changer, rows) {
             return;
         }
-        let visible = rows.names(frontier, by, self.pos.row(node))
+        let own = rows.dot(by);
+        let visible = rows.names(frontier, own, self.minted(rows, node))
             && !self.deleters.get(&node).is_some_and(|held| {
                 held.iter()
-                    .any(|row| *row != by && rows.names(frontier, by, *row))
+                    .any(|row| *row != by && rows.names(frontier, own, rows.dot(*row)))
             })
             && !self.covers.get(&node).is_some_and(|covers| {
                 covers.iter().any(|(own, earlier)| {
@@ -774,8 +788,8 @@ impl Text {
         }
     }
 
-    pub(super) fn minter(&self, id: &Id) -> Option<u32> {
-        self.pos.find(id).map(|node| self.pos.row(node))
+    pub(super) fn minter(&self, rows: &Rows, id: &Id) -> Option<Dot> {
+        self.pos.find(id).map(|node| self.minted(rows, node))
     }
 
     /// Whether `uninsert` takes the run whole: every child of its nodes is `row`'s, taken first.
@@ -830,7 +844,7 @@ impl Text {
             if pending {
                 self.cover(node, (row, index))?;
             }
-            if seen.knows(scope.rows, self.pos.row(node)) {
+            if seen.knows(self.minted(scope.rows, node)) {
                 self.strike(node, (row, index), scope);
                 self.remarks(node, (row, index), holds, scope.rows);
             }
@@ -965,7 +979,7 @@ impl Text {
             0 => ROOT,
             _ => self.at(lens, rank - 1, work)?,
         };
-        let known = |node: u32| seen.knows(rows, self.pos.row(node));
+        let known = |node: u32| seen.knows(self.minted(rows, node));
         let (left, right, side) = self.pos.origin(left, &known, work);
         let id = |node: u32| (node != ROOT && node != NONE).then(|| self.pos.id(node));
         Some((id(left), id(right), side))
@@ -1123,22 +1137,18 @@ impl Text {
 
 #[cfg(feature = "bench")]
 impl Text {
-    pub(super) fn shape(
-        &self,
-        rows: &Rows,
-        out: &mut value::Writer,
-        dot: &dyn Fn(&mut value::Writer, u32),
-    ) {
+    pub(super) fn shape(&self, rows: &Rows, out: &mut value::Writer) {
         for at in self.pos.ordered() {
             let (parent, side) = self.pos.parent(at);
             out.raw(&self.pos.id(at).bytes());
             out.raw(&self.pos.id(parent).bytes());
             out.bool(side == Side::Left);
-            dot(out, self.pos.row(at));
-            let mut deleters: Vec<_> = self
-                .deleters
-                .get(&at)
-                .map_or_else(Vec::new, |by| by.iter().map(|row| rows.dot(*row)).collect());
+            let (writer, counter) = rows.name(self.minted(rows, at));
+            out.raw(&writer.0);
+            out.u64(counter);
+            let mut deleters: Vec<_> = self.deleters.get(&at).map_or_else(Vec::new, |by| {
+                by.iter().map(|row| rows.name(rows.dot(*row))).collect()
+            });
             deleters.sort_unstable();
             out.count(deleters.len());
             for (writer, counter) in deleters {
@@ -1152,7 +1162,12 @@ impl Text {
                 .flatten()
                 .flat_map(|(key, register)| {
                     register.entries().iter().map(move |entry| {
-                        (rows.dot(entry.row), entry.index, key, entry.value.as_ref())
+                        (
+                            rows.name(rows.dot(entry.row)),
+                            entry.index,
+                            key,
+                            entry.value.as_ref(),
+                        )
                     })
                 })
                 .collect();

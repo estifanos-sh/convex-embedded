@@ -133,7 +133,7 @@ export class View implements Base {
     if (seen.whole) return true;
     switch (held.kind) {
       case "text":
-        return held.text.pos.reached(rows, seen, work);
+        return held.text.reached(rows, seen, work);
       case "list":
         return held.list.reached(rows, seen, work);
       case "map":

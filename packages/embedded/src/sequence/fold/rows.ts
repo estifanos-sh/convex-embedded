@@ -30,7 +30,12 @@ interface Meta {
 
 export type Order = readonly [number, string, number, number];
 
-export type Dot = readonly [number, number];
+export interface Dot {
+  readonly writer: number;
+  readonly counter: number;
+}
+
+export const NOBODY: Dot = { writer: NONE, counter: 0 };
 
 const missing = (): never => {
   throw new EmbeddedInvariantError("a fold's row it does not hold");
@@ -71,24 +76,27 @@ const past = (held: readonly number[], counter: number): number => {
 export class Seen {
   constructor(
     public through: readonly number[] | undefined,
-    public own: number,
+    public own: Dot,
     readonly unknown: readonly number[],
     readonly low: number,
   ) {}
 
   static all(): Seen {
-    return new Seen(undefined, NONE, [], NONE);
+    return new Seen(undefined, NOBODY, [], NONE);
   }
 
   get whole(): boolean {
     return this.through === undefined;
   }
 
-  knows(rows: Rows, row: number): boolean {
-    if (row === this.own || this.through === undefined) return true;
-    const meta = rows.meta(row);
-    const known = this.through[meta.writer];
-    return known !== undefined && meta.counter <= known;
+  knows(dot: Dot): boolean {
+    if (
+      (dot.writer === this.own.writer && dot.counter === this.own.counter) ||
+      this.through === undefined
+    )
+      return true;
+    const known = this.through[dot.writer];
+    return known !== undefined && dot.counter <= known;
   }
 }
 
@@ -107,6 +115,7 @@ export class Rows {
   readonly #writers: Writer[] = [];
   readonly #slots = new Map<string, number>();
   readonly #metas: Meta[] = [];
+  readonly #sown = new Map<number, readonly [number, boolean]>();
   readonly #dots = new Map<string, number>();
   readonly #counters: number[][] = [];
   readonly #spent = new Map<string, readonly [Writer, number]>();
@@ -142,14 +151,28 @@ export class Rows {
   }
 
   /** {@link Seed} */
-  sow(writer: Writer, counter: number, stamp: number): number {
+  seed(writer: Writer, counter: number, stamp: number): number {
     this.#metas.push({ writer: this.slot(writer), counter, stamp, sum: 0, pending: false });
     return this.#metas.length - 1;
   }
 
-  minted(row: number): Dot {
+  /** {@link Seed} */
+  sow(writer: Writer, counter: number, sown: readonly [number, boolean]): number {
+    const row = this.seed(writer, counter, 0);
+    this.#sown.set(row, sown);
+    return row;
+  }
+
+  minted(row: number, node: number): Dot {
     const meta = this.meta(row);
-    return [meta.writer, meta.counter];
+    const sown = this.#sown.get(row);
+    if (sown === undefined) return meta;
+    const [base, rise] = sown;
+    return { writer: meta.writer, counter: meta.counter + (rise ? node - base : base - node) };
+  }
+
+  owned(own: number): Dot {
+    return own === NONE ? NOBODY : this.meta(own);
   }
 
   floored(writer: Writer, counter: number): boolean {
@@ -277,7 +300,7 @@ export class Rows {
 
   lens(slot: number): Lens {
     const through = this.#counters.map((held) => held.at(-1) ?? 0);
-    return { slot, seen: new Seen(through, NONE, [], NONE) };
+    return { slot, seen: new Seen(through, NOBODY, [], NONE) };
   }
 
   moved(
@@ -297,8 +320,11 @@ export class Rows {
     }
   }
 
-  names(frontier: Frontier, own: number, row: number): boolean {
-    return row === own || frontier.get(this.writer(row)) >= this.meta(row).counter;
+  names(frontier: Frontier, own: Dot, dot: Dot): boolean {
+    return (
+      (dot.writer === own.writer && dot.counter === own.counter) ||
+      frontier.get(this.named(dot.writer)) >= dot.counter
+    );
   }
 
   namesAll(frontier: Frontier, own: number): boolean {
@@ -328,7 +354,7 @@ export class Rows {
   knows(frontier: Frontier, own: number): Seen {
     return new Seen(
       this.#writers.map((writer) => frontier.get(writer)),
-      own,
+      this.owned(own),
       [],
       NONE,
     );
@@ -348,7 +374,7 @@ export class Rows {
         unknown.push(row);
       }
     }
-    return new Seen(unknown.length === 0 ? undefined : through, own, unknown, low);
+    return new Seen(unknown.length === 0 ? undefined : through, this.owned(own), unknown, low);
   }
 }
 

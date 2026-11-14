@@ -317,7 +317,7 @@ export class List {
     if (!this.tree) {
       let newest: Placement | undefined;
       for (const placement of held?.placements ?? []) {
-        if (!seen.knows(rows, placement.row)) continue;
+        if (!seen.knows(rows.meta(placement.row))) continue;
         if (
           newest === undefined ||
           rows.order(placement.row, placement.index, newest.row, newest.index) >= 0
@@ -329,7 +329,7 @@ export class List {
       else stance.places.set(item.key, landed);
     }
     if (held === undefined) return;
-    const retracted = held.retracts.some((row) => seen.knows(rows, row));
+    const retracted = held.retracts.some((row) => seen.knows(rows.meta(row)));
     const landed = look(stance.places, this.#current, item.key);
     const current = this.#current.get(item.key);
     for (const { key, parent } of held.placements) {
@@ -338,7 +338,9 @@ export class List {
       if (sequence === undefined || node === undefined) continue;
       const flagged = same(current, { parent, key }) && held.retracts.length === 0;
       const visible =
-        seen.knows(rows, sequence.node(node).row) && landed?.key.equals(key) === true && !retracted;
+        seen.knows(rows.meta(sequence.node(node).row)) &&
+        landed?.key.equals(key) === true &&
+        !retracted;
       stance
         .shifted(slot(parent))
         .set(sequence, [node, 1], visible === flagged ? undefined : visible, work);
@@ -402,7 +404,7 @@ export class List {
       const stance = this.#stances[place];
       if (stance === undefined) continue;
       stance.lower(rows, this.#moves, this.#current, at);
-      if (lens.seen.knows(rows, head.row)) {
+      if (lens.seen.knows(rows.meta(head.row))) {
         const from = stance.position(rows, head.row, head.index);
         stance.rewind(from, work);
         stance.rewrite(from, (above) => moved.map((held) => ({ ...held })).concat(above));
@@ -421,7 +423,7 @@ export class List {
       const stance = this.#stances[place];
       if (stance === undefined) continue;
       stance.lower(rows, this.#moves, this.#current, at);
-      if (!lens.seen.knows(rows, row)) continue;
+      if (!lens.seen.knows(rows.meta(row))) continue;
       const from = stance.position(rows, row, index);
       let offset = from;
       for (; offset < stance.log.length; offset++) {
@@ -766,7 +768,7 @@ export class List {
         const stance = this.#stances[place];
         if (stance === undefined) continue;
         stance.lower(rows, this.#moves, this.#current, Math.min(into, low));
-        if (!lens.seen.knows(rows, row)) continue;
+        if (!lens.seen.knows(rows.meta(row))) continue;
         const from = stance.position(rows, row, 0);
         stance.rewind(from, work);
         stance.rewrite(from, (above) => above.filter((held) => held.row !== row));
@@ -836,7 +838,7 @@ export class List {
         const stance = this.#stances[place];
         if (stance === undefined) continue;
         stance.from(key);
-        if (!lens.seen.knows(rows, row)) continue;
+        if (!lens.seen.knows(rows.meta(row))) continue;
         const from = stance.position(rows, row, 0);
         stance.rewind(from, work);
         stance.rewrite(from, (above) => block.map((held) => ({ ...held })).concat(above));
@@ -958,7 +960,7 @@ export class List {
       }
       for (let at = start; at < this.#moves.length; at++) {
         const held = this.#moves[at];
-        if (held === undefined || !seen.knows(rows, held.row)) continue;
+        if (held === undefined || !seen.knows(rows.meta(held.row))) continue;
         work.replayed += 1;
         if (!Stance.cycles(overlay, this.#current, held.item, held.parent, work))
           overlay.set(held.item.key, { parent: held.parent, key: held.key });
@@ -970,7 +972,7 @@ export class List {
         work.corrected += 1;
         let newest: Placement | undefined;
         for (const placement of this.items.get(item.key)?.[1].placements ?? []) {
-          if (!seen.knows(rows, placement.row)) continue;
+          if (!seen.knows(rows.meta(placement.row))) continue;
           if (
             newest === undefined ||
             rows.order(placement.row, placement.index, newest.row, newest.index) >= 0
@@ -984,7 +986,7 @@ export class List {
 
   #retracted(rows: Rows, seen: Seen, item: string): boolean {
     const held = this.items.get(item)?.[1];
-    return held === undefined || held.retracts.some((row) => seen.knows(rows, row));
+    return held === undefined || held.retracts.some((row) => seen.knows(rows.meta(row)));
   }
 
   /** {@link Retracted} */
@@ -1020,14 +1022,20 @@ export class List {
     const item = this.#keys.get(held.id.key);
     if (item === undefined) return undefined;
     const shown =
-      seen.knows(rows, held.row) &&
+      seen.knows(rows.meta(held.row)) &&
       look(overlay, this.#current, item.key)?.key.equals(held.id) === true &&
       !this.#retracted(rows, seen, item.key);
     return shown ? item : undefined;
   }
 
   reached(rows: Rows, seen: Seen, work: Work): boolean {
-    return this.#sequences.get(slot(undefined))?.positions.reached(rows, seen, work) === true;
+    const root = this.#sequences.get(slot(undefined));
+    return (
+      root?.positions.reached(
+        (node) => seen.knows(rows.meta(root.positions.node(node).row)),
+        work,
+      ) === true
+    );
   }
 
   rendered(
@@ -1097,7 +1105,7 @@ export class List {
     if (sequence === undefined) return [undefined, undefined, "right"];
     const [at, next, side] = sequence.origin(
       left,
-      (node) => seen.knows(rows, sequence.node(node).row),
+      (node) => seen.knows(rows.meta(sequence.node(node).row)),
       work,
     );
     const id = (node: number): Id | undefined =>
