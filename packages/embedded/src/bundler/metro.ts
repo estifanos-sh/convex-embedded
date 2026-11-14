@@ -101,7 +101,7 @@ class Metro {
     private readonly cache: string,
     private readonly previous: MetroResolveRequest | undefined,
   ) {
-    this.files = new Set([bundle.project.generatedPath, ...bundle.files]);
+    this.files = new Set([bundle.project.generatedPath, bundle.project.localPath, ...bundle.files]);
     this.registryPath = path.join(cache, "registry.js");
     this.identityPath = path.join(cache, "identity.js");
     const { pack } = bundle;
