@@ -12,6 +12,7 @@ import { FOREIGN } from "./linear/tamper";
 import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
 import type { Unheld } from "../../../docs/spec/mutations/online.yaml";
+import type { NoLoss } from "../../../docs/spec/principles.yaml";
 import type { Named } from "../../../docs/spec/storage/ids.md";
 import type { Unreturned } from "../../../docs/spec/sync/pages.yaml";
 import type { Settles } from "../../../docs/spec/sync/push.yaml";
@@ -41,8 +42,10 @@ const shown = (order: readonly string[], blocks: readonly Block[]): (string | nu
  * ({@link Unreturned}). Device A, as a typist presses Enter and types on, inserts a first block
  * and types into it a keystroke at a time, splits it, types into the block the split answered,
  * splits that, inserts an empty block after the last and types into it, never waiting for the
- * deployment. Once A reads `online` and `idle`, the deployment must hold every block A shows with
- * its text, and B's watch must answer the same, each ending on its event. Then the
+ * deployment. Once A reads `online` and `idle`, A, the deployment and B's watch must each show
+ * exactly the blocks typed, in the body's order and with every keystroke, each ending on its event,
+ * and no write of A's settles refused ({@link NoLoss}): its `lost` counts the refused writes and
+ * the blocks any side shows wrong. Then the
  * deployment's state is stamped with another contract while both stand open, and A, its network cut
  * so that it learns of the stamp only after them, types on into new blocks: its reset ran under the
  * store, which must replay those writes and converge again ({@link Epoch}), though the first
@@ -132,16 +135,23 @@ export class BlocksCheck {
       })) as Page;
       return { order, blocks, shown: shown(order, blocks) };
     };
-    /** A idle, then the deployment, A and B's watch showing the same blocks, `expected` among them. */
+    /** The blocks of `shows` whose text is not the one `expected` names at its place. */
+    const wrong = (shows: readonly (string | null)[], expected: readonly string[]): number =>
+      Math.max(shows.length, expected.length) -
+      expected.filter((text, at) => shows[at] === text).length;
+    /** A idle, then the deployment, A and B's watch each showing exactly the blocks `expected`. */
     const converged = async (expected: readonly string[]) => {
       await a.idle();
       const deviceA = await read((query, args) => a.query(query, args as never));
       const there = await read((query, args) => hosted.query(query, args as never));
-      const missing = expected.filter((text) => !deviceA.shown.includes(text));
-      if (missing.length > 0)
-        failures.push(
-          `${stage}: device A shows ${JSON.stringify(deviceA.shown)}, not ${JSON.stringify(missing)}`,
-        );
+      for (const [side, shows] of [
+        ["device A", deviceA.shown],
+        ["the deployment", there.shown],
+      ] as const)
+        if (wrong(shows, expected) > 0)
+          failures.push(
+            `${stage}: ${side} shows ${JSON.stringify(shows)}, not ${JSON.stringify(expected)}`,
+          );
       if (JSON.stringify(there.shown) !== JSON.stringify(deviceA.shown))
         failures.push(
           `${stage}: A reads idle while the deployment holds ${JSON.stringify(there.shown)} and A shows ${JSON.stringify(deviceA.shown)}`,
@@ -158,7 +168,16 @@ export class BlocksCheck {
         failures.push(
           `${stage}: B's watch answers ${JSON.stringify(deviceB)}, the deployment ${want}`,
         );
-      return { deviceA: deviceA.shown, hosted: there.shown, deviceB };
+      return {
+        deviceA: deviceA.shown,
+        hosted: there.shown,
+        deviceB,
+        wrong: Math.max(
+          wrong(deviceA.shown, expected),
+          wrong(there.shown, expected),
+          wrong(deviceB, expected),
+        ),
+      };
     };
     stage = "settle";
     const settled = await converged([
@@ -178,9 +197,16 @@ export class BlocksCheck {
     await typing(sixth, "", "and still typing");
     a.network.raise();
     ids.push(fifth, sixth);
-    const reset = await converged(["after the reset", "and still typing"]);
-    const lost = await a.tamper(null);
-    if (lost !== 1) failures.push(`${stage}: ${lost} Head'ed answers lost, not 1`);
+    const reset = await converged([
+      "after the reset",
+      "and still typing",
+      "This is someone typing",
+      "I am king",
+      "",
+      "this is not actually syncing",
+    ]);
+    const dropped = await a.tamper(null);
+    if (dropped !== 1) failures.push(`${stage}: ${dropped} Head'ed answers lost, not 1`);
 
     stage = "unheld";
     const other = String(await hosted.mutation(create, { run }));
@@ -200,6 +226,12 @@ export class BlocksCheck {
     clearTimeout(guard);
     await Promise.all([a.destroy(), b.destroy()]);
 
+    const refused = a.settled.filter(({ outcome }) => outcome !== "applied");
+    for (const { function: name, mutation, outcome, code, cause } of refused)
+      failures.push(
+        `${String(name)} ${String(mutation)} settled ${String(outcome)} ${String(code)}: ${String(cause)}`,
+      );
+    const lost = refused.length + settled.wrong + reset.wrong;
     for (const at of new Set(minted))
       failures.push(
         `${at}: B's watch answered ${minted.filter((was) => was === at).length} outlines naming a minted id`,
@@ -223,11 +255,17 @@ export class BlocksCheck {
       ids,
       settled,
       reset,
-      lost,
+      dropped,
       unheld,
       answers: answers.length,
       minted: minted.length,
-      check: { pass: failures.length === 0, failures },
+      check: {
+        pass: failures.length === 0,
+        failures,
+        lost,
+        intended: { rejected: 0 },
+        happened: { rejected: refused.length },
+      },
     };
     if (out !== undefined) {
       const path = `${out}.backend.${scale}.blocks.json`;
