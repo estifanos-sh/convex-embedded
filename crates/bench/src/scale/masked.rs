@@ -81,6 +81,8 @@ struct Deployment {
     query_set: u64,
     opens: Vec<u64>,
     listed: Option<&'static str>,
+    hi: f64,
+    body: Option<&'static str>,
     reads: Vec<(u64, serde_json::Value)>,
     lists: Vec<u64>,
     late: Vec<u64>,
@@ -211,11 +213,12 @@ impl Deployment {
         let held = self
             .rows
             .iter()
-            .filter(|(_, of, n)| of == run && (0.0..10.0).contains(n));
+            .filter(|(_, of, n)| of == run && (0.0..self.hi).contains(n));
         for (index, (id, _, n)) in held.enumerate() {
             members.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
             changes.push(format!(
-                r#"{{"table":"watch","rowId":"{id}","fields":{{"_creationTime":1,"run":"{run}","n":{n},"body":"{n}:xx"}}}}"#
+                r#"{{"table":"watch","rowId":"{id}","fields":{{"_creationTime":1,"run":"{run}","n":{n},"body":"{}"}}}}"#,
+                self.body.map_or_else(|| format!("{n}:xx"), str::to_owned)
             ));
             spliced.push(format!(
                 r#"{{"path":"/{index}","table":"watch","rowId":"{id}"}}"#
@@ -420,7 +423,7 @@ fn cases(pack: &str, dir: &Path) -> Result<bool, String> {
     checks.extend(released(pack, &dir.join("released"))?);
     checks.extend(restored(pack, &dir.join("restored"))?);
     let reported = report(&checks);
-    Ok(costs(pack, dir)? && reported)
+    Ok(kept(pack, dir)? && costs(pack, dir)? && reported)
 }
 
 fn costed(pack: &str, dir: &Path, n: usize) -> Result<(u64, u64), String> {
@@ -513,6 +516,7 @@ fn started(pack: &str, dir: &Path, answering: Opens) -> Result<(Driven, Deployme
         },
     ])?;
     let mut deployment = Deployment {
+        hi: 10.0,
         answering,
         ..Deployment::default()
     };
@@ -522,24 +526,25 @@ fn started(pack: &str, dir: &Path, answering: Opens) -> Result<(Driven, Deployme
 }
 
 fn watched(driven: &mut Driven, deployment: &mut Deployment) -> Result<(), String> {
-    windowed(driven, deployment, (WATCH, RUN))
+    windowed(driven, deployment, (WATCH, RUN), true)
 }
 
 fn windowed(
     driven: &mut Driven,
     deployment: &mut Deployment,
     (watch, run): (u32, &str),
+    hosted: bool,
 ) -> Result<(), String> {
     let window = object(vec![
         ("run", Value::String(run.to_owned())),
         ("lo", Value::Float64(0.0)),
-        ("hi", Value::Float64(10.0)),
+        ("hi", Value::Float64(deployment.hi)),
     ]);
     driven.drive(vec![CoreInput::Watch {
         watch,
         provider: 0,
         request: request(CallKind::Query, "watch:window", &window),
-        hosted: true,
+        hosted,
     }])?;
     deployment.answer(driven)
 }
@@ -732,12 +737,12 @@ fn restored(pack: &str, dir: &Path) -> Result<Vec<Check>, String> {
         .rows
         .push((super::store::convex_id(1 << 20), LISTED.to_owned(), 0.0));
     watched(&mut driven, &mut deployment)?;
-    windowed(&mut driven, &mut deployment, (WATCH + 1, LISTED))?;
+    windowed(&mut driven, &mut deployment, (WATCH + 1, LISTED), true)?;
     let commit = deployment.version + 10;
     deployment.commits.push_back(commit);
     seeded(&mut driven, LISTED)?;
     pushed(&mut driven, &mut deployment)?;
-    windowed(&mut driven, &mut deployment, (WATCH + 2, LATE))?;
+    windowed(&mut driven, &mut deployment, (WATCH + 2, LATE), true)?;
     deployment.relisted(&mut driven, commit)?;
     let held = answered(&driven);
     deployment.opened(&mut driven)?;
@@ -756,6 +761,106 @@ fn restored(pack: &str, dir: &Path) -> Result<Vec<Check>, String> {
             after,
         ),
     ])
+}
+
+fn bulk(driven: &mut Driven, deployment: &mut Deployment, rows: usize) -> Result<(), String> {
+    for from in (0..rows).step_by(100) {
+        let seed = object(vec![
+            ("run", Value::String(LISTED.to_owned())),
+            ("count", Value::Float64(100.0)),
+            ("bytes", Value::Float64(4.0)),
+            (
+                "from",
+                Value::Float64(f64::from(u32::try_from(from + 1).unwrap_or(u32::MAX))),
+            ),
+        ]);
+        let call = driven.next_call();
+        driven.drive(vec![CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, "watch:seed", &seed),
+        }])?;
+        pushed(driven, deployment)?;
+    }
+    Ok(())
+}
+
+fn bumped(driven: &mut Driven, deployment: &mut Deployment, rows: usize) -> Result<(), String> {
+    for n in 1..=rows {
+        let bump = object(vec![
+            ("run", Value::String(LISTED.to_owned())),
+            (
+                "n",
+                Value::Float64(f64::from(u32::try_from(n).unwrap_or(u32::MAX))),
+            ),
+            ("body", Value::String("edited".to_owned())),
+        ]);
+        let call = driven.next_call();
+        driven.drive(vec![CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, "watch:bump", &bump),
+        }])?;
+        pushed(driven, deployment)?;
+    }
+    Ok(())
+}
+
+/// The runs of a watch that is not refused while `rows` rows a held query lists, which this
+/// device inserted or edited, are released unchanged (docs/spec/queries/watches.yaml, `OwnWrites`).
+fn released_runs(pack: &str, dir: &Path, rows: usize, edited: bool) -> Result<u64, String> {
+    let (mut driven, mut deployment) = started(pack, dir, Opens::Withheld)?;
+    deployment.hi = f64::from(u32::try_from(rows + 1).unwrap_or(u32::MAX));
+    deployment.listed = Some(LISTED);
+    if edited {
+        deployment.body = Some("edited");
+        for n in 1..=rows {
+            deployment.rows.push((
+                super::store::convex_id((1 << 20) + n),
+                LISTED.to_owned(),
+                f64::from(u32::try_from(n).unwrap_or(u32::MAX)),
+            ));
+        }
+    }
+    windowed(&mut driven, &mut deployment, (WATCH + 1, LISTED), true)?;
+    if edited {
+        bumped(&mut driven, &mut deployment, rows)?;
+    } else {
+        bulk(&mut driven, &mut deployment, rows)?;
+    }
+    windowed(&mut driven, &mut deployment, (WATCH + 2, LATE), true)?;
+    let commit = deployment.version + 10;
+    let runs = driven.core.watch_runs();
+    deployment.relisted(&mut driven, commit)?;
+    deployment.opened(&mut driven)?;
+    for _ in 0..rows / 256 + 3 {
+        deployment.turn(&mut driven, None, false)?;
+    }
+    Ok(driven.core.watch_runs() - runs)
+}
+
+fn kept(pack: &str, dir: &Path) -> Result<bool, String> {
+    const N: usize = 300;
+    let mut pass = true;
+    for (edited, name) in [
+        (false, "inserted rows released unchanged"),
+        (true, "edited rows released unchanged"),
+    ] {
+        let small = released_runs(pack, &dir.join(format!("kept-{edited}-{N}")), N, edited)?;
+        let large = released_runs(
+            pack,
+            &dir.join(format!("kept-{edited}-{}", 10 * N)),
+            10 * N,
+            edited,
+        )?;
+        pass &= super::flat(
+            "D26",
+            &format!("runs of a watch not refused over {name}"),
+            "runs",
+            N as u64,
+            small,
+            large,
+        );
+    }
+    Ok(pass)
 }
 
 fn report(cases: &[Check]) -> bool {

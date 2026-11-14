@@ -259,6 +259,7 @@ export class ReadsCheck {
       "gated to answer the marker",
       gates.until((answer) => answer.value === "open"),
     );
+    if (grown) await bounded("all to answer its refusal", lists.until(limited));
     const listed = (await hosted.query(all, { run })) as Stored[];
     const healed = {
       view: await asked(view, { id: head }),

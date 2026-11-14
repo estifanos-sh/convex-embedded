@@ -412,6 +412,7 @@ impl Watches {
             }
         }));
         self.turned(tick);
+        self.kept(tick, outbox);
         self.named(&tick.named, outbox);
         if self.watched.is_empty() {
             return;
@@ -472,6 +473,36 @@ impl Watches {
             hit.extend(reached.into_iter().filter(|watch| self.paged(*watch)));
         }
         if moved || written || !hit.is_empty() {
+            self.owe(hit, outbox);
+        }
+    }
+
+    /// docs/spec/queries/watches.yaml, `OwnWrites`
+    fn kept(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
+        let tables: BTreeSet<&str> = tick
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                TickEvent::Kept(table) => Some(table.as_str()),
+                _ => None,
+            })
+            .collect();
+        if tables.is_empty() {
+            return;
+        }
+        let hit: BTreeSet<Reader> = self
+            .watched
+            .iter()
+            .filter(|(_, entry)| {
+                entry
+                    .view
+                    .ranging()
+                    .iter()
+                    .any(|table| tables.contains(table.as_str()))
+            })
+            .map(|(watch, _)| *watch)
+            .collect();
+        if !hit.is_empty() {
             self.owe(hit, outbox);
         }
     }
