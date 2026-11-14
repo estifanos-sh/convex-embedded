@@ -507,8 +507,9 @@ Refused:
     A row its device carried that the run did not write stands empty under its dot with the refused
     flag, closed as any row (fields/merge.yaml, Frontier), only on a started field and under a valid
     capability: whether the field started is its live mark, which only its start and its collect
-    write, so a refusal meets no fold (Root). The writer's next row's prefix holds and a feed answers the flag so the device
-    retracts it. On an unstarted field, or with no valid capability, nothing is logged, for a device
+    write, so a refusal meets no fold (Root). The writer's next row's prefix holds and a feed
+    answers the flag so the device retracts it. On an unstarted field, or with no valid capability,
+    nothing is logged, for a device
     holding no capability would otherwise start or write a field it was never shown, and the
     record's answer names the field with no row.
   from: [principles.NoLoss, Cursor, fields/disclosure.Capability]
@@ -1355,5 +1356,7 @@ Walk:
     The run's own rows reach its push only as rows it logs, and the walk answers nothing else it
     read, for its tail holds the run's rows before they are logged: the run's push reads in its
     transaction what its records' writes need (Tail), and a view later in the call reads again,
-    off the transaction, what the walk read, once a run.
+    off the transaction, what the walk read, once a run, over the tails the walk was asked with:
+    the run is handed them once, and each record those of the fields it names, raised by the rows
+    the run logged before it (mutations/replay.yaml, Runs).
   from: [Tail, Delta, Faithful, mutations/replay.Runs, principles.Cost]

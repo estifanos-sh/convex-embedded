@@ -186,7 +186,7 @@ const usageValidator = v.object({
 
 /** {@link Runs} */
 export const runValidator = v.object({
-  ...replayValidator.omit("seq", "pushed", "run", "tails").fields,
+  ...replayValidator.omit("seq", "pushed", "run").fields,
   bytes: v.number(),
   records: v.array(
     v.object({
@@ -194,7 +194,6 @@ export const runValidator = v.object({
       args: v.any(),
       seq: v.number(),
       pushed: pushedValidator.omit("args"),
-      tails: leftValidator.tails,
       need: usageValidator,
       rows: usageValidator,
       prepared: v.object({

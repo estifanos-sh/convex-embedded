@@ -70,7 +70,7 @@ export class Runs {
     });
   }
 
-  async run({ records, ...common }: RunRequest): Promise<Ran> {
+  async run({ records, tails, ...common }: RunRequest): Promise<Ran> {
     const opened: Opened = { count: 1, room: common.room };
     const guarded = Meter.guard(this.ctx, opened);
     const meter = new Meter(this.ctx);
@@ -89,9 +89,9 @@ export class Runs {
     let refused: Ran["refused"];
     const first =
       records[0] === undefined ? undefined : this.replaying.get(records[0].functionName);
-    const handed = new Map<string, Handed>();
-    const hand = (tails: readonly { field: string; tail: Tailed }[]): void => {
-      for (const { field, tail } of tails)
+    const handed = new Map(tails.map(({ field, tail }) => [field, new Handed(tail)]));
+    const hand = (logged: readonly { field: string; tail: Tailed }[]): void => {
+      for (const { field, tail } of logged)
         handed.set(field, (handed.get(field) ?? new Handed()).merge(tail));
     };
     const log = async (record?: Logging): Promise<Logs> => {
@@ -141,7 +141,9 @@ export class Runs {
         break;
       }
       const before = Runs.#writes(metrics);
-      hand(record.tails);
+      const refs = record.pushed.fields.map(({ table, rowId, field }) =>
+        Lineage.ref(table, rowId, field),
+      );
       const from = record.prepared.seen.flatMap(({ field, view }, j) => {
         const seen: Seen = view;
         if (seen.chained !== true) return [];
@@ -177,7 +179,10 @@ export class Runs {
             unmetered,
             seq: record.seq,
             pushed: record.pushed,
-            tails: record.tails,
+            tails: refs.flatMap((field) => {
+              const tail = handed.get(field);
+              return tail === undefined ? [] : [{ field, tail: tail.wire }];
+            }),
             run: { ...record.prepared, from, behind: pending.length > 0, defers: true },
           },
           opened,
@@ -199,9 +204,6 @@ export class Runs {
         unmetered = Meter.more(unmetered, replayed.unmetered);
         if ("deferred" in replayed) {
           pending.push(replayed);
-          const refs = record.pushed.fields.map(({ table, rowId, field }) =>
-            Lineage.ref(table, rowId, field),
-          );
           owed = Meter.plus(
             owed,
             refs.every((ref) => reserved.has(ref))

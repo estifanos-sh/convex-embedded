@@ -518,6 +518,7 @@ export class Push {
         if (prepared.has(at) && prepared.has(at + 1) && at + 1 < bound) {
           const records: RunRequest["records"] = [];
           const held: { pushed: Batch["records"][number]; rows: Partial<Usage> }[] = [];
+          const handed = new Set<string>();
           for (let next = at; next < bound; next += 1) {
             const record = request.records[next];
             const view = prepared.get(next);
@@ -525,25 +526,12 @@ export class Push {
             const { args: given, ...other } = record;
             const bound_ = next === at ? fields : await lineages.bindFields(record.fields);
             const used_ = next === at ? rows : this.#rows(record);
-            const refs_ = next === at ? refs : new Set([...Push.#refs(bound_), ...unnamed]);
+            for (const ref of Push.#refs(bound_)) handed.add(ref);
             records.push({
               functionName: record.functionName,
               args: next === at ? authored : await lineages.bind(recordOf(given) ?? {}),
               seq: next + 1,
               pushed: { ...other, fields: bound_ },
-              tails: [
-                ...view.seen.flatMap(({ field, view: seen }) =>
-                  seen.handed === undefined ? [] : [{ field, tail: seen.handed }],
-                ),
-                ...(next === at
-                  ? [...refs_].flatMap((field) => {
-                      const tail = tails.get(field);
-                      return tail === undefined || view.seen.some((seen) => seen.field === field)
-                        ? []
-                        : [{ field, tail: tail.wire }];
-                    })
-                  : []),
-              ],
               need: Meter.plus(Meter.plus(Meter.plus(Push.#LATER, folds), used_), Meter.record(0)),
               rows: used_,
               prepared: { rows: [...view.rows], seen: [...view.seen] },
@@ -566,6 +554,10 @@ export class Push {
             unmetered,
             room,
             bytes: LIMITS.functionResultBytes - result.bytes - result.largest,
+            tails: [...handed].flatMap((field) => {
+              const tail = tails.get(field);
+              return tail === undefined ? [] : [{ field, tail: tail.wire }];
+            }),
             records,
           };
           formed += 1;

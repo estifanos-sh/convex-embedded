@@ -370,7 +370,8 @@ export class Bases {
       throw hostedError("EMBEDDED_INVARIANT", "a run's record read behind records no push logs");
     Transport.why("logged");
     for (const [field, held] of await this.log())
-      this.#tails.set(field, (this.#tails.get(field) ?? new Handed()).merge(held.wire));
+      if (this.fields.some(({ ref }) => ref === field))
+        this.#tails.set(field, (this.#tails.get(field) ?? new Handed()).merge(held.wire));
     this.#behind = false;
   }
 
@@ -384,13 +385,18 @@ export class Bases {
   async rendered(
     asked: readonly { table: string; rowId: string; field: string }[],
   ): Promise<Cut[][]> {
-    await this.#caught();
     const named = asked.map(({ table, rowId, field }) => this.#named(table, rowId, field));
+    const unrendered = new Map(
+      named.flatMap((entry) =>
+        entry?.row === undefined || this.#rendered.has(entry.ref)
+          ? []
+          : [[entry.ref, { ...entry, row: entry.row }] as const],
+      ),
+    );
+    if (unrendered.size > 0) await this.#caught();
     const at = this.ctx.meta.getSnapshotTs();
     const viewing = new Map<string, Ask>();
-    for (const entry of named) {
-      if (entry?.row === undefined || this.#rendered.has(entry.ref)) continue;
-      const { ref, table, field, after, row } = entry;
+    for (const [ref, { table, field, after, row }] of unrendered) {
       const tail = this.#tails.get(ref)?.wire;
       viewing.set(ref, {
         field: ref,
@@ -411,7 +417,7 @@ export class Bases {
       const again: typeof pending = [];
       for (const [k, [ref, ask]] of pending.entries()) {
         const view = views[k] ?? Bases.#missing();
-        if (!entered && view.rendered === undefined && !view.below && !view.unstated) {
+        if (!entered && (view.unstated || (view.rendered === undefined && !view.below))) {
           again.push([ref, ask]);
           continue;
         }

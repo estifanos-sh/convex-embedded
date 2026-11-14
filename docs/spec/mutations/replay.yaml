@@ -134,10 +134,11 @@ Runs:
     view would with the run's earlier records logged (fields/log.yaml, Walk), and the module's
     run transport runs every record in one nested mutation, each under its own run, seed, clock,
     name and argument validation, its plain effects staying in the run's transaction, and logs them
-    in one `fields/push`. A record that renders, or reads a field in the transaction, behind
-    unlogged records logs them first in that push, is handed the tails the run's records were
-    handed and the rows that push logged, and ends the run after itself; a record renders from a
-    view on the snapshot (fields/log.yaml, Snapshot). A record that
+    in one `fields/push`. The run is handed once the call's tail of every field its records name,
+    the tails the walk was asked with, and each record those of the fields it names, raised by the
+    rows the run logged before it. A record that renders, or reads a field in the transaction,
+    behind unlogged records logs them first in that push and ends the run after itself; a record
+    renders from a view on the snapshot over its tails (fields/log.yaml, Snapshot). A record that
     throws before it wrote, scheduled or stored anything ends the run before itself and is refused;
     one that throws after it
     wrote fails the run with its index, the records before it run again as a run and it is refused
