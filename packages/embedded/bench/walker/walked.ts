@@ -1,0 +1,464 @@
+import type { Value } from "convex/values";
+
+import { digest, fold, push, walk } from "../../src/component/fields";
+import { type Cut, Cuts } from "../../src/component/sequenced/cut";
+import { Tail, type Tailed } from "../../src/component/sequenced/tail";
+import { View } from "../../src/component/sequenced/view";
+import { stamp, Writing } from "../../src/component/sequenced/writing";
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
+import { Domain } from "../../src/lib/domain";
+import { hashValue } from "../../src/lib/hash";
+import { Fold } from "../../src/sequence/fold/field";
+import { Frontier, Row } from "../../src/sequence/fold/row";
+import { Writer } from "../../src/sequence/id";
+import type { Kind } from "../../src/sequence/schema";
+import { Envelopes } from "../../src/server/batch";
+import { Ran } from "./ran";
+import { Store } from "./store";
+import type { Visits } from "./visits";
+import { Waves } from "./waves";
+
+const NOTHING = hashValue(Domain.PLAIN, null);
+const HOST = Writer.replica(`a${"0".repeat(31)}`);
+const DEVICE = Writer.replica(`b${"0".repeat(31)}`);
+const REPLICA = `b${"0".repeat(31)}`;
+const REF = "notes\u0000notes:1\u0000text";
+const OWNER = { table: "notes", rowId: "notes:1", name: "text" };
+const EMPTY: Tailed = {
+  covered: new View().bytes,
+  fixed: new View().bytes,
+  shown: new View().bytes,
+  rows: [],
+};
+
+export type Draw = (below: number) => number;
+
+export interface Shape {
+  readonly name: string;
+  readonly kind: Kind;
+  readonly seed: Value;
+  readonly next: (held: Value, draw: Draw, k: number) => Value;
+}
+
+export interface Written {
+  readonly row: Row;
+  readonly before: Value;
+  readonly after: Value;
+  readonly counter: number;
+  readonly clock: number;
+  readonly headed?: boolean;
+}
+
+export interface Answered {
+  readonly base: string;
+  readonly through: string;
+  readonly chained: boolean;
+}
+
+export interface Paths {
+  readonly walk: Answered[];
+  readonly view: Answered[];
+  readonly ended: { walk?: string; view?: string };
+  readonly handed: (Tailed | undefined)[];
+  readonly rendered: (Cut[] | undefined)[];
+  readonly bytes: number;
+}
+
+export interface Pushed {
+  readonly reads: number;
+  readonly waves: number;
+  readonly written: number;
+  readonly answers: {
+    tails: { field: string; tail: Tailed }[];
+    rendered: { digest?: string }[];
+  }[];
+}
+
+interface Viewed {
+  readonly answers: Answered[];
+  readonly ended?: string;
+  readonly handed: (Tailed | undefined)[];
+  readonly rendered: (Cut[] | undefined)[];
+}
+
+interface Rendering {
+  readonly at: number;
+  readonly cuts: Cut[];
+  readonly stated: boolean;
+}
+
+export const digested = (value: Value | undefined): string =>
+  hashValue(Domain.PLAIN, value ?? null);
+
+const handler = async <T>(fn: object, ctx: unknown, args: unknown): Promise<T> =>
+  await Reflect.apply(Reflect.get(fn, "_handler"), fn, [ctx, args]);
+
+export class Walked {
+  readonly store = new Store();
+  readonly waves: Waves;
+  readonly device: Fold;
+  readonly host: Fold;
+  readonly merged: Fold;
+  stored: Value | undefined;
+  readonly mismatches: string[] = [];
+  #k = 0;
+  #minted = 1;
+  #hosted = 1;
+  #known = 1;
+  #seen = 0;
+  #draw: Draw;
+  #learning: Row[] = [];
+
+  private constructor(readonly shape: Shape) {
+    this.waves = new Waves(this.store);
+    this.device = new Fold(shape.kind, 3);
+    this.host = new Fold(shape.kind, 3);
+    this.merged = new Fold(shape.kind, 3);
+    let seed = 12345;
+    this.#draw = (below) => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) % below;
+  }
+
+  static async open(shape: Shape): Promise<Walked> {
+    const walked = new Walked(shape);
+    await walked.store.run(async ({ db }) => {
+      await db.insert("contracts", { wire: CURRENT_WIRE_CONTRACT_ID });
+    });
+    const ops = walked.device.write(undefined, [HOST, 1], [HOST, 1], shape.seed);
+    for (const held of [walked.host, walked.merged])
+      held.write(undefined, [HOST, 1], [HOST, 1], shape.seed);
+    const at = await walked.#log(new Row(HOST, 1, 1, new Frontier([]), ops), false);
+    for (const held of [walked.device, walked.host, walked.merged]) held.settle(HOST, 1, at);
+    await walked.fold();
+    return walked;
+  }
+
+  async hosting(next: (held: Value) => Value): Promise<void> {
+    const counter = (this.#hosted += 1);
+    const ops = this.host.write(
+      undefined,
+      [HOST, counter],
+      [HOST, 100_000 + counter * 8_200],
+      next(this.host.value(undefined)),
+    );
+    const frontier = new Frontier([
+      [HOST, counter - 1],
+      ...(this.#seen === 0 ? [] : [[DEVICE, this.#seen] as const]),
+    ]);
+    const at = await this.#log(new Row(HOST, counter, 1, frontier, ops), true);
+    this.host.settle(HOST, counter, at);
+    const row = new Row(HOST, counter, at, frontier, ops);
+    this.merged.apply(row);
+    this.#learning.push(row);
+  }
+
+  learn(): void {
+    for (const row of this.#learning.splice(0)) {
+      this.device.apply(row);
+      this.#known = row.counter;
+    }
+  }
+
+  records(count: number, headed = false): Written[] {
+    const out: Written[] = [];
+    for (let at = 0; at < count; at++) {
+      const k = (this.#k += 1);
+      const before = this.device.value(undefined);
+      const ops = this.device.write(
+        undefined,
+        [DEVICE, k],
+        [DEVICE, this.#minted],
+        this.shape.next(before, this.#draw, k),
+      );
+      const after = this.device.value(undefined);
+      const frontier = new Frontier([
+        [HOST, this.#known],
+        ...(k === 1 ? [] : [[DEVICE, k - 1] as const]),
+      ]);
+      out.push({
+        row: new Row(DEVICE, k, Number.MAX_SAFE_INTEGER, frontier, ops),
+        before,
+        after,
+        counter: k - 1,
+        clock: this.#minted,
+        headed: headed && at === 0,
+      });
+      this.#minted += 8;
+    }
+    return out;
+  }
+
+  async answer(records: readonly Written[], both: boolean, visits?: Visits): Promise<Paths> {
+    return await this.store.run(async (ctx, snapshot) => {
+      const held = (await handler<string | null>(digest, ctx, { field: REF })) ?? NOTHING;
+      const walked = await this.#walk(ctx, snapshot, held, records).finally(() => visits?.close());
+      const viewed: Viewed = both
+        ? await this.#view(ctx, snapshot, held, records)
+        : { answers: [], handed: [], rendered: [] };
+      return {
+        walk: walked.answers,
+        view: viewed.answers,
+        ended: {
+          ...(walked.ended === undefined ? {} : { walk: walked.ended }),
+          ...(viewed.ended === undefined ? {} : { view: viewed.ended }),
+        },
+        handed: viewed.handed,
+        rendered: viewed.rendered,
+        bytes: walked.bytes,
+      };
+    });
+  }
+
+  async #walk(
+    ctx: unknown,
+    snapshot: bigint,
+    held: string,
+    records: readonly Written[],
+  ): Promise<{ answers: Answered[]; ended?: string; bytes: number }> {
+    const out: {
+      records: { step: Cut[]; own: Cut[]; chained: boolean }[][];
+      ended?: string;
+    } = await handler(walk, ctx, {
+      writer: DEVICE.bytes.slice().buffer,
+      at: snapshot,
+      inserting: [],
+      fields: [{ field: REF, kind: this.shape.kind, digest: held }],
+      records: records.map((written, at) => ({
+        counter: written.counter,
+        clock: written.clock,
+        minted: 8,
+        seq: at + 1,
+        rows: [{ field: 0, row: Walked.sent(written).encode().slice().buffer }],
+      })),
+    });
+    const answers: Answered[] = [];
+    let value = this.stored;
+    for (const [at, record] of out.records.entries()) {
+      const cuts = record[0];
+      const written = records[at];
+      if (cuts === undefined || written === undefined) break;
+      const base = Cuts.apply(cuts.chained ? value : this.stored, cuts.step);
+      const through = Cuts.apply(cuts.chained ? base : this.stored, cuts.own);
+      if (cuts.chained) value = through;
+      answers.push(this.#held("walk", at, written, base, through, cuts.chained));
+    }
+    return {
+      answers,
+      ...(out.ended === undefined ? {} : { ended: out.ended }),
+      bytes: JSON.stringify(out.records).length,
+    };
+  }
+
+  async #view(
+    ctx: object,
+    snapshot: bigint,
+    held: string,
+    records: readonly Written[],
+  ): Promise<Viewed> {
+    const out: {
+      fields: { cuts: Cut[]; through?: Cut[]; handed?: Tailed; rendered?: Cut[] }[];
+      ended?: string;
+    } = await Ran.run(
+      ctx,
+      records.map((written) => ({
+        field: REF,
+        kind: this.shape.kind,
+        after: View.of(Walked.sent(written).frontier).bytes,
+        holds: { digest: held },
+        at: snapshot,
+        row: Walked.sent(written).encode().slice().buffer,
+      })),
+      {
+        writer: DEVICE.bytes.slice().buffer,
+        at: snapshot,
+        records: records.map(({ counter, clock }, at) => ({
+          asks: 1,
+          counter,
+          clock,
+          minted: 8,
+          seq: at + 1,
+          inserting: [],
+        })),
+      },
+    );
+    const answers: Answered[] = [];
+    for (const [at, seen] of out.fields.entries()) {
+      const written = records[at];
+      if (written === undefined) break;
+      const base = Cuts.apply(this.stored, seen.cuts);
+      const through = Cuts.apply(this.stored, seen.through ?? []);
+      answers.push(this.#held("view", at, written, base, through, false));
+    }
+    return {
+      answers,
+      ...(out.ended === undefined ? {} : { ended: out.ended }),
+      handed: out.fields.map(({ handed }) => handed),
+      rendered: out.fields.map(({ rendered }) => rendered),
+    };
+  }
+
+  #held(
+    path: string,
+    at: number,
+    { before, after, counter }: Written,
+    base: Value | undefined,
+    through: Value | undefined,
+    chained: boolean,
+  ): Answered {
+    const answered = { base: digested(base), through: digested(through), chained };
+    if (answered.base !== digested(before))
+      this.mismatches.push(`${path} record ${at} (counter ${counter}): base is not the device's`);
+    if (answered.through !== digested(after))
+      this.mismatches.push(`${path} record ${at} (counter ${counter}): not faithful`);
+    return answered;
+  }
+
+  async push(
+    records: readonly Written[],
+    tails: readonly (Tailed | undefined)[] = [],
+    rendering?: Rendering,
+  ): Promise<Pushed> {
+    const before = {
+      reads: this.waves.reads,
+      waves: this.waves.waves,
+      written: this.waves.written,
+    };
+    let at = 0;
+    const out: { records: Pushed["answers"] } = await this.store.run(async (ctx, snapshot) => {
+      at = stamp(snapshot);
+      return await handler(push, ctx, {
+        records: records.map((written, at) => {
+          const { counter, clock } = written;
+          const renders = rendering?.at === at;
+          const rendered = renders ? Cuts.apply(this.stored, rendering.cuts) : undefined;
+          return {
+            writer: DEVICE.bytes.slice().buffer,
+            root: REPLICA,
+            envelope: Envelopes.of("walked", REPLICA, CURRENT_WIRE_CONTRACT_ID, {
+              functionName: "notes:edit",
+              args: { id: OWNER.rowId },
+              counter,
+              clock,
+              minted: 8,
+              fields: [],
+              logicalFingerprint: "walked",
+              mutationTime: 1,
+              randomSeed: "seed",
+              inserts: [],
+              schedules: [],
+              uploads: [],
+              files: [],
+              revisionCheckpoints: [],
+            }),
+            clock,
+            minted: 8,
+            rows: [Walked.sent(written).encode().slice().buffer],
+            acked: (records[0]?.counter ?? 0) - 1,
+            epoch: null,
+            outcome: "merge",
+            effects: { inserts: [], schedules: [], uploads: [], revisions: [] },
+            inserted: [],
+            seq: at + 1,
+            fields: [
+              {
+                field: REF,
+                owner: OWNER,
+                kind: this.shape.kind,
+                started: true,
+                at: 0,
+                ...(renders
+                  ? {
+                      rendered: rendering.cuts,
+                      ...(rendering.stated ? { digest: digested(rendered) } : {}),
+                      held: {
+                        digest: digested(rendered),
+                        unmoved: digested(rendered) === digested(this.stored),
+                      },
+                    }
+                  : {}),
+              },
+            ],
+            rendering: renders,
+            fence: [],
+            bump: [],
+            tails: [{ field: REF, tail: tails[at] ?? EMPTY }],
+            adopted: [],
+          };
+        }),
+      });
+    });
+    if (rendering !== undefined) this.stored = Cuts.apply(this.stored, rendering.cuts);
+    for (const { row } of records.filter(({ headed }) => headed === true)) {
+      const logged = [...this.store.table("fieldLog").values()].find(
+        (doc) => doc.writer === DEVICE.hex && doc.counter === row.counter,
+      );
+      const bytes = logged?.row;
+      const closed = bytes instanceof ArrayBuffer ? Row.decode(new Uint8Array(bytes)) : undefined;
+      if (closed === undefined) this.mismatches.push(`push logged no row at ${row.counter}`);
+      if (closed !== undefined && closed.frontier.get(DEVICE) < row.counter - 1)
+        this.mismatches.push(
+          `push closed counter ${row.counter} at its writer's ${closed.frontier.get(DEVICE)}, not its last row ${row.counter - 1}`,
+        );
+    }
+    for (const { row } of records) {
+      const learned = new Row(DEVICE, row.counter, at, row.frontier, row.ops);
+      this.device.settle(DEVICE, row.counter, at);
+      this.host.apply(learned);
+      this.merged.apply(learned);
+      this.#seen = row.counter;
+    }
+    return {
+      reads: this.waves.reads - before.reads,
+      waves: this.waves.waves - before.waves,
+      written: this.waves.written - before.written,
+      answers: out.records,
+    };
+  }
+
+  static sent(this: void, { row, headed }: Written): Row {
+    if (headed !== true) return row;
+    const others = row.frontier.entries.filter(([writer]) => writer.hex !== DEVICE.hex);
+    return new Row(row.writer, row.counter, row.stamp, new Frontier(others), row.ops);
+  }
+
+  async fold(): Promise<void> {
+    for (let more = true; more;) {
+      const folded: { more: boolean; cuts: Cut[] } = await this.store.run(async (ctx) => {
+        const seen = (await handler<string | null>(digest, ctx, { field: REF })) ?? NOTHING;
+        return await handler(fold, ctx, {
+          field: REF,
+          kind: this.shape.kind,
+          seen,
+          held: { heads: [] },
+        });
+      });
+      more = folded.more;
+      this.stored = Cuts.apply(this.stored, folded.cuts);
+    }
+    const merged = JSON.stringify(this.merged.value(undefined));
+    const stored = JSON.stringify(this.stored ?? null);
+    if (stored !== merged)
+      this.mismatches.push(
+        `fold after counter ${this.#k}: the stored value (${stored.length} B) is not the merge (${merged.length} B)`,
+      );
+  }
+
+  async digest(): Promise<string> {
+    return await this.store.run(
+      async (ctx) => (await handler<string | null>(digest, ctx, { field: REF })) ?? NOTHING,
+    );
+  }
+
+  async #log(row: Row, started: boolean): Promise<number> {
+    return await this.store.run(async ({ db }, snapshot) => {
+      const writing: Writing = Reflect.construct(Writing, [db, snapshot]);
+      const logged = new Row(row.writer, row.counter, stamp(snapshot), row.frontier, row.ops);
+      await writing.defer(
+        { field: REF, kind: this.shape.kind, started, owner: OWNER },
+        logged,
+        1,
+        new Tail(),
+      );
+      return logged.stamp;
+    });
+  }
+}

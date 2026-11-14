@@ -203,7 +203,7 @@ const CHECKS = [
   "typists-10",
   "typists-10-fields-5",
 ];
-const TYPISTS = /^typists-[1-9]\d*(-fields-[1-9]\d*)?$/;
+const TYPISTS = /^typists-[1-9]\d*(-fields-[1-9]\d*)?$|^drain-text-[1-9]\d*$/;
 // Convex's sync worker reruns an invalidated subscription and sends nothing when the rerun answers
 // what the last run did (`crates/sync/src/state.rs`, `complete_fetch`); this counts those reruns.
 // A restart of the backend zeroes it, so a workload that restarts it has no count.
@@ -1442,6 +1442,8 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["walker split", "node", ["--no-warnings", walker, "split"]],
     ["walker addressed", "node", ["--no-warnings", walker, "addressed"]],
     ["walker runs", "node", ["--no-warnings", walker, "runs"]],
+    ["walker walk", "node", ["--no-warnings", walker, "walk"]],
+    ["walker walk parity", "node", ["--no-warnings", walker, "walkparity"]],
     ["walker hosted", "node", ["--no-warnings", walker, "hosted"]],
     ["walker dots", "node", ["--no-warnings", walker, "dots"]],
     ["walker located", "node", ["--no-warnings", walker, "located"]],

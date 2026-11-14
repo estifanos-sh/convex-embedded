@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { ConvexClient, ConvexHttpClient } from "convex/browser";
+import { WireTrace } from "./wiretrace";
 import { makeFunctionReference, type FunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
@@ -405,7 +406,8 @@ const url = env.EMBEDDED_BENCH_URL;
 const plain = env.EMBEDDED_BENCH_PLAIN_URL;
 const workload = env.EMBEDDED_LINEAR_PHASE ?? "";
 const scale = Number(env.EMBEDDED_LINEAR_SCALES ?? 1000);
-const operations = Number(env.EMBEDDED_LINEAR_OPERATIONS ?? 200);
+const sized = /^drain-text-([1-9]\d*)$/.exec(workload);
+const operations = Number(sized?.[1] ?? env.EMBEDDED_LINEAR_OPERATIONS ?? 200);
 const out = env.EMBEDDED_LINEAR_OUT;
 const stores = env.EMBEDDED_LINEAR_STORES ?? join(process.cwd(), "node_modules/.cache/replication");
 const settleMs = Number(env.EMBEDDED_CHECKS_SETTLE_MS ?? 60_000);
@@ -580,7 +582,7 @@ const SPECS: Record<string, Spec> = {
 };
 const spec: Spec | undefined =
   spread === null
-    ? SPECS[workload]
+    ? SPECS[sized === null ? workload : "drain-text"]
     : {
         devices: Number(spread[1]),
         notes: Number(spread[2] ?? 1),
@@ -622,6 +624,7 @@ const kindsArchive = makeFunctionReference<"query">("kinds:archive");
 const kindsNotes = makeFunctionReference<"query">("kinds:notes");
 const plainSeed = makeFunctionReference<"mutation">("controls:seed");
 const plainSet = makeFunctionReference<"mutation">("controls:set");
+const plainPoint = makeFunctionReference<"query">("controls:point");
 
 /** The first marker; device d's keystroke k types `MARKS + d * operations + k`. */
 const MARKS = 0x4e00;
@@ -1019,6 +1022,10 @@ async function device(index: number): Promise<void> {
   let replicaId: string | undefined;
   const at = join(stores, `checks-${run}-d${index}`);
   const wire = new PushWire();
+  const trace =
+    env.EMBEDDED_BENCH_WIRE === undefined
+      ? undefined
+      : new WireTrace(env.EMBEDDED_BENCH_WIRE, index);
   const tabs =
     browser === undefined || built === undefined
       ? undefined
@@ -1027,12 +1034,22 @@ async function device(index: number): Promise<void> {
   const threaded = (): Replica => {
     const device: Replica = new Replica(join(at, "store.db"), url!, {
       taps: {
-        received: (message) => wire.received(message),
+        received: (message) => {
+          wire.received(message);
+          trace?.received(message);
+        },
         sent: (message) => {
           wire.sent(message);
+          trace?.sent(message);
           if (replicaId !== undefined) return;
           replicaId = /"replicaId":"([0-9a-f]{32})"/.exec(message)?.[1];
-          if (replicaId !== undefined && spec!.reopen === undefined && !spec!.drain) device.untap();
+          if (
+            replicaId !== undefined &&
+            spec!.reopen === undefined &&
+            !spec!.drain &&
+            trace === undefined
+          )
+            device.untap();
         },
       },
     });
@@ -1800,6 +1817,33 @@ async function parent(): Promise<void> {
     for (let at = 0; at < operations; at += 1)
       await control.mutation(plainSet, { id: seeded!, body: `${at}${body}` });
     extra.plainDrainMs = now() - began;
+    if (plain !== undefined) {
+      const writer = new ConvexClient(plain);
+      const watcher = new ConvexClient(plain);
+      const [row] = (await writer.mutation(plainSeed, { run: `${run}-ws`, count: 1 })) as string[];
+      const shown: number[] = [];
+      let from = 0;
+      const all = new Promise<void>((resolve) => {
+        watcher.onUpdate(plainPoint, { run: `${run}-ws`, nonce: 0 }, (held: unknown) => {
+          const at = Number.parseInt(String(Object(held).body), 10);
+          if (from === 0 || Number.isNaN(at) || !String(Object(held).body).includes("~")) return;
+          for (let next = shown.length; next <= at; next += 1) shown.push(now() - from);
+          if (shown.length >= operations) resolve();
+        });
+      });
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      from = now();
+      await Promise.all(
+        Array.from({ length: operations }, (_, at) =>
+          writer.mutation(plainSet, { id: row!, body: `${at}~${body}` }),
+        ),
+      );
+      const answered = now() - from;
+      await all;
+      extra.plainSocket = { answeredMs: answered, visible: quantiles(shown) };
+      await writer.close();
+      await watcher.close();
+    }
   }
 
   stage.at = "close";
@@ -1983,6 +2027,15 @@ async function parent(): Promise<void> {
       const from = born.get(typedMarker);
       if (from !== undefined) visible.push(at - from);
     }
+  if (spec!.drain)
+    extra.returned = seen.map((held) =>
+      quantiles(
+        held.flatMap(([typedMarker, at]) => {
+          const from = born.get(typedMarker);
+          return from === undefined ? [] : [at - Math.max(from, drainSince * 1000)];
+        }),
+      ),
+    );
   const keystrokes = spec!.drain ? operations : operations * (spec!.typists ?? count);
   if (spec!.found && plain !== undefined)
     extra.plain = await new FoundControl(
@@ -2031,7 +2084,7 @@ async function parent(): Promise<void> {
     await writeFile(path, JSON.stringify(report, null, 2));
     await writeFile(
       `${out}.backend.${scale}.${workload}.phases.json`,
-      JSON.stringify({ operations, born: [...born], seen, ...phases }),
+      JSON.stringify({ operations, drainSince, born: [...born], seen, ...phases }),
     );
   }
   console.info(`check ${workload}: ${JSON.stringify(report.check)}`);

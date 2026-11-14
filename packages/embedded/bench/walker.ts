@@ -25,6 +25,7 @@
  *   `walker/publish.ts` does (H1, H7, H8);
  * - `runs` counts the runs one push's placing holds and its pages store at `n` and `10n` typed or
  *   wholly replaced records, as `walker/runs.ts` does;
+ * - `walk` and `walkparity`: a run's cost a record at `n` and `10n`, and its two paths' parity;
  * - `hosted` counts the runs, writers and bytes a text's pages hold after `n` and `10n` hosted
  *   single-character writes, as `walker/hosted.ts` does;
  * - `dots` counts the deployment dots and ids minted twice over a stale tail and a field written
@@ -67,6 +68,8 @@ import { Race } from "./walker/v2";
 import { PublishCost } from "./walker/publish";
 import { ShellCost } from "./walker/shells";
 import { RunsCost } from "./walker/runs";
+import { WalkCost } from "./walker/walkcost";
+import { WalkParity } from "./walker/walkparity";
 import { HostedCost } from "./walker/hosted";
 import { DotReuse } from "./walker/dots";
 import { LocatedCheck } from "./walker/located";
@@ -132,6 +135,14 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
   if (!flat) process.exitCode = 1;
 } else if (command === "runs") {
   const { lines, flat } = RunsCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "walk") {
+  const { lines, flat } = await WalkCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "walkparity") {
+  const { lines, flat } = await WalkParity.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "hosted") {
