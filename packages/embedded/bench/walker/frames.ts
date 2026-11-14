@@ -31,6 +31,8 @@ import {
 } from "../../src/sequence/op";
 import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
+import { Fold } from "../../src/sequence/fold/field";
+import type { Seed } from "../../../../docs/spec/fields/merge.yaml";
 import { Field } from "../../src/sequence/v2/field";
 import { FOLD } from "../../src/sequence/v2/integrate";
 import { Writers } from "../../src/sequence/v2/codec";
@@ -222,6 +224,41 @@ function persisted(writer: Writer, line: Line, lines: string[]): void {
   for (let level = 0; level < 40; level++) nested = [{ children: nested }];
   wrote(deep, nested, writer, { at: 5000 }, "deep", line, lines);
 }
+
+/** A fold's seeds, which the deployment keeps ({@link Seed}), as `frames.rs` writes them. */
+const seeds = (
+  writer: Writer,
+  line: (name: string, bytes: Uint8Array) => void,
+  lines: string[],
+): void => {
+  const other = Writer.replica("other");
+  const rich = (text: string, value: Value): Value => ({
+    marks: [{ from: 1, key: "b", to: 3, value }],
+    text,
+  });
+  const nested: Kind = {
+    kind: "list",
+    item: { kind: "map", fields: [["body", { kind: "text" }]] },
+  };
+  const cases: [string, Kind, Value[]][] = [
+    ["seed.text", { kind: "text" }, ["hello", "hel-lo!"]],
+    ["seed.rich", { kind: "rich" }, [rich("hello", true), rich("hel-lo", null)]],
+    ["seed.nested", nested, [[{ body: "ab" }, { body: "cd" }]]],
+  ];
+  for (const [name, kind, written] of cases) {
+    const fold = new Fold(kind, Fold.TOP);
+    try {
+      written.forEach((value, at) => {
+        const by = at === 0 ? writer : other;
+        fold.write(undefined, [by, 1], [by, 0], value);
+        fold.settle(by, 1, at + 1);
+      });
+      line(name, fold.encode());
+    } catch {
+      lines.push(`${name} refused`);
+    }
+  }
+};
 
 export async function frames(): Promise<string[]> {
   const lines: string[] = [];
@@ -497,5 +534,6 @@ export async function frames(): Promise<string[]> {
     wrote(new Field(kind), written, writer, { at: 1000 }, name, line, lines);
   }
   persisted(writer, line, lines);
+  seeds(writer, line, lines);
   return lines;
 }

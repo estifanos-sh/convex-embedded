@@ -3,7 +3,7 @@ use std::hash::Hasher;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHasher};
-use value::{Limits, Object, Reader, Value, Writer as Bytes};
+use value::{Limits, Object, Reader, Refusal, Value, Writer as Bytes};
 
 use crate::diff::Diff;
 use crate::error::Error;
@@ -20,6 +20,8 @@ use super::list::{List, Move, Overlay};
 use super::row::{Form, Frontier, Op, Row, Side};
 use super::rows::{Dot, Lens, Rows, Scope, Seen, NOBODY, NONE, PENDING};
 use super::text::Lifted as Marks;
+#[cfg(feature = "bench")]
+use super::text::Sown;
 use super::text::Text;
 use super::view::View;
 use super::Work;
@@ -177,27 +179,26 @@ impl Fold {
 
     /// docs/spec/fields/merge.yaml, Seed
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
-        self.spell(false)
+        self.spell(Text::encode)
     }
 
     /// Round 3's seed (live text and value marks alone), the merge race's control arm.
     #[cfg(feature = "bench")]
     pub fn encode_plain(&self) -> Result<Vec<u8>, Error> {
-        self.spell(true)
+        self.spell(|text, _, out, ids| {
+            text.encode_plain(out, ids);
+            Ok(())
+        })
     }
 
     #[cfg(feature = "bench")]
     pub fn decode_plain(kind: Kind, level: usize, bytes: &[u8]) -> Result<Self, Error> {
-        Self::load(kind, level, bytes, true)
+        Self::load(kind, level, bytes, Text::decode_plain)
     }
 
     fn spell(
         &self,
-        #[cfg_attr(
-            not(feature = "bench"),
-            expect(unused_variables, reason = "round 3's seed is the bench's control arm")
-        )]
-        plain: bool,
+        spelled: fn(&Text, &Rows, &mut Bytes, &mut Writers) -> Result<(), Error>,
     ) -> Result<Vec<u8>, Error> {
         if !self.held.is_empty() {
             return Err(Error::mismatch("a snapshot of a pending row"));
@@ -214,9 +215,7 @@ impl Fold {
         for (path, container) in kept {
             Step::write(path, &mut out, &mut ids);
             match container {
-                #[cfg(feature = "bench")]
-                Container::Text(text) if plain => text.encode_plain(&mut out, &mut ids),
-                Container::Text(text) => text.encode(&self.rows, &mut out, &mut ids),
+                Container::Text(text) => spelled(text, &self.rows, &mut out, &mut ids)?,
                 Container::List(list) => list.encode(&mut out, &mut ids),
                 Container::Map(map) => {
                     let kind = Kind::at(&self.kind, path);
@@ -233,10 +232,15 @@ impl Fold {
     }
 
     pub fn decode(kind: Kind, level: usize, bytes: &[u8]) -> Result<Self, Error> {
-        Self::load(kind, level, bytes, false)
+        Self::load(kind, level, bytes, Text::decode)
     }
 
-    fn load(kind: Kind, level: usize, bytes: &[u8], plain: bool) -> Result<Self, Error> {
+    fn load(
+        kind: Kind,
+        level: usize,
+        bytes: &[u8],
+        loaded: fn(&mut Rows, &mut Reader<'_>, &mut Writers) -> Result<Text, Refusal>,
+    ) -> Result<Self, Error> {
         let mut reader = Reader::new(bytes);
         let mut ids = Writers::default();
         let mut rows = Rows::decode(&mut reader, &mut ids)?;
@@ -244,12 +248,9 @@ impl Fold {
         for _ in 0..reader.count()? {
             let path = Step::read(&mut reader, &mut ids)?;
             let container = match Kind::at(&kind, &path) {
-                Some(Kind::Text | Kind::Rich) => Container::Text(Box::new(Text::decode(
-                    &mut rows,
-                    &mut reader,
-                    &mut ids,
-                    plain,
-                )?)),
+                Some(Kind::Text | Kind::Rich) => {
+                    Container::Text(Box::new(loaded(&mut rows, &mut reader, &mut ids)?))
+                }
                 Some(Kind::List(_)) => Container::List(List::decode(&mut reader, &mut ids, false)?),
                 Some(Kind::Tree(_)) => Container::List(List::decode(&mut reader, &mut ids, true)?),
                 Some(Kind::Set) => Container::Set(Set::decode(&mut reader)?),
@@ -2623,16 +2624,16 @@ impl Fold {
         })
     }
 
-    /// A seed's counter runs, mark stretches and distinct marks.
     #[cfg(feature = "bench")]
     #[must_use]
-    pub fn sown(&self) -> [usize; 3] {
-        let mut out = [0; 3];
+    pub fn sown(&self) -> Sown {
+        let mut out = Sown::default();
         for container in self.containers.values() {
             if let Container::Text(text) = container {
-                for (total, count) in out.iter_mut().zip(text.tally(&self.rows)) {
-                    *total += count;
-                }
+                let tally = text.tally(&self.rows);
+                out.runs += tally.runs;
+                out.stretches += tally.stretches;
+                out.marks += tally.marks;
             }
         }
         out

@@ -145,8 +145,7 @@ impl Rows {
         u32::try_from(self.metas.len() - 1).unwrap_or(NONE)
     }
 
-    /// docs/spec/fields/merge.yaml, Seed: the scalars at handles from `base`, their counters
-    /// `counter` and then one up (`rise`) or down a handle.
+    /// docs/spec/fields/merge.yaml, Seed
     pub(super) fn sow(&mut self, writer: &Writer, counter: u64, (base, rise): (u32, bool)) -> u32 {
         let row = self.seed(writer, counter, 0);
         let at = row as usize;
@@ -158,9 +157,13 @@ impl Rows {
     }
 
     pub(super) fn reserve(&mut self, rows: usize) {
-        self.metas.reserve_exact(rows);
+        self.metas.reserve(rows);
+    }
+
+    pub(super) fn reserve_sown(&mut self, runs: usize) {
+        self.reserve(runs);
         self.sown
-            .reserve_exact((self.metas.len() + rows).saturating_sub(self.sown.len()));
+            .reserve((self.metas.len() + runs).saturating_sub(self.sown.len()));
     }
 
     pub(super) fn dot(&self, row: u32) -> Dot {
@@ -168,7 +171,7 @@ impl Rows {
         (meta.writer, meta.counter)
     }
 
-    /// The dot that minted the scalar at `node`, whose position holds `row`.
+    /// docs/spec/fields/merge.yaml, Seed
     pub(super) fn minted(&self, row: u32, node: u32) -> Dot {
         let (writer, counter) = self.dot(row);
         match self.sown.get(row as usize).copied().flatten() {

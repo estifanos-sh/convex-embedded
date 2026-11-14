@@ -41,6 +41,9 @@
 //!   key that steps over the others' stretches shows.
 //! - `reopened` (M2): that text persisted, opened again and typed into inside every stretch:
 //!   within `n log n` too.
+//! - `nested decode` (M3): the seed of a list of `n` items, each holding a text 20 long, decoded
+//!   (docs/spec/fields/merge.yaml, Seed): linear in `n`, in allocations and bytes, as each text's
+//!   rows join the field's one table at an amortized cost.
 //! - `leaves` (Q10): a value of `n` and `10n` bytes written by a mark, a set add, a map assign, a
 //!   list insert, a tree node's placement (`cycle`) and a record's size check, in the copies of its
 //!   encoding each allocates and peaks at: a leaf encodes a value once, into its own buffer.
@@ -49,6 +52,7 @@
     reason = "a measurement harness: its sizes and counts stay far below 2^52"
 )]
 
+use sequence::fold::Fold;
 use sequence::v2::{
     Edit, Field, Hashes, Held, Interval, KeyedEdit, ListEdit, Map, MarkOp, Memory, Mint, Op,
     OpForm, Placing, Range, Set, Tag, Text, TextOp,
@@ -789,6 +793,7 @@ fn linear(item: &str, name: &str, n: u64, small: Cost, large: Cost) -> Vec<Strin
     [
         ("order reads", small.reads, large.reads),
         ("allocations", small.blocks, large.blocks),
+        ("bytes allocated", small.bytes, large.bytes),
         ("view steps", small.steps, large.steps),
     ]
     .into_iter()
@@ -805,6 +810,27 @@ fn linear(item: &str, name: &str, n: u64, small: Cost, large: Cost) -> Vec<Strin
         )
     })
     .collect()
+}
+
+fn nested(n: u64) -> Result<Cost, String> {
+    let kind = Kind::List(Box::new(Kind::Map(vec![("body".to_owned(), Kind::Text)])));
+    let mut fold = Fold::new(kind.clone(), Fold::TOP);
+    let items = (0..n)
+        .map(|at| Value::Object(Object::from([("body", Value::String(format!("{at:020}")))])))
+        .collect();
+    let writer = typist();
+    fold.write(None, (&writer, 1), (&writer, 0), &Value::Array(items))
+        .map_err(fail)?;
+    fold.settle(&writer, 1, 1).map_err(fail)?;
+    let seed = fold.encode().map_err(fail)?;
+    let (usage, decoded) = HEAP.measure(|| Fold::decode(kind.clone(), Fold::TOP, &seed));
+    decoded.map_err(fail)?;
+    Ok(Cost {
+        reads: 0,
+        blocks: usage.blocks,
+        bytes: usage.allocated,
+        steps: 0,
+    })
 }
 
 /// A text of `n` characters typed apart and persisted, cloned, typed into once and persisted again: what the clone and the write
@@ -1105,6 +1131,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         linear("Q9", "settle", 1_000, settles(1_000)?, settles(10_000)?),
         linear("M1", "overlaps", 50, overlaps(50)?, overlaps(500)?),
         linear("M2", "reopened", 50, reopened(50)?, reopened(500)?),
+        linear("M3", "nested decode", 800, nested(800)?, nested(8_000)?),
         leaf_lines(1_000)?,
     ]
     .concat())

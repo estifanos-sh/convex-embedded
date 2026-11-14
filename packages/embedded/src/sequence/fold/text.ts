@@ -1,6 +1,6 @@
 import type { Value } from "convex/values";
 
-import { EmbeddedInvariantError } from "../../lib/error";
+import { EmbeddedInadmissibleError, EmbeddedInvariantError } from "../../lib/error";
 
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
@@ -113,6 +113,8 @@ const spell = (marked: Marked, rows: Rows, out: Bytes, ids: Writers): void => {
   for (const held of order) {
     const { row, index, value } = entry(held);
     const [at, , counter] = rows.key(row, index);
+    if (at > Number.MAX_SAFE_INTEGER || counter > Number.MAX_SAFE_INTEGER)
+      refuse("a seed's mark past a safe integer");
     out.count(at - stamp);
     stamp = at;
     ids.writer(out, rows.writer(row));
@@ -129,6 +131,12 @@ const spell = (marked: Marked, rows: Rows, out: Bytes, ids: Writers): void => {
     out.u32(rank[held] ?? missing());
     end = start + len;
   }
+};
+
+const PACKED = Math.floor(Number.MAX_SAFE_INTEGER / 4);
+
+const refuse = (message: string): never => {
+  throw new EmbeddedInadmissibleError("limitExceeded", { message });
 };
 
 const missing = (): never => {
@@ -181,6 +189,7 @@ export class Text {
     out.str(live.join(""));
     out.count(sown.length);
     for (const run of sown) {
+      if (run.first > PACKED) refuse("a seed's counter past its packing");
       ids.writer(out, rows.named(run.writer));
       out.count(run.first * 4 + (run.step ?? SAME));
       out.count(run.len);

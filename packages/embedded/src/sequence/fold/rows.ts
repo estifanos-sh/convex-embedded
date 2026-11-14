@@ -116,6 +116,7 @@ export class Rows {
   readonly #slots = new Map<string, number>();
   readonly #metas: Meta[] = [];
   readonly #sown = new Map<number, readonly [number, boolean]>();
+  readonly #minted: { writer: number; counter: number } = { writer: NONE, counter: 0 };
   readonly #dots = new Map<string, number>();
   readonly #counters: number[][] = [];
   readonly #spent = new Map<string, readonly [Writer, number]>();
@@ -163,12 +164,15 @@ export class Rows {
     return row;
   }
 
+  /** The dot holds until the next call, so a caller reads it before minting again. */
   minted(row: number, node: number): Dot {
     const meta = this.meta(row);
     const sown = this.#sown.get(row);
     if (sown === undefined) return meta;
     const [base, rise] = sown;
-    return { writer: meta.writer, counter: meta.counter + (rise ? node - base : base - node) };
+    this.#minted.writer = meta.writer;
+    this.#minted.counter = meta.counter + (rise ? node - base : base - node);
+    return this.#minted;
   }
 
   owned(own: number): Dot {

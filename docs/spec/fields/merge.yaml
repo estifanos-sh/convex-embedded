@@ -308,7 +308,10 @@ Seed:
     stamped at or below the seed, is folded, never refused. A deleted scalar keeps its position
     alone: every view of the fold hides it, so no row above the seed tells who inserted it. Such a
     fold renders and authors at no frontier below its seed. A text under a map key or in a list item
-    is spelled by the same codec while its fold keeps the floor.
+    is spelled by the same codec while its fold keeps the floor. A run packs its first counter with
+    its step as one integer both ports hold exactly, so a seed whose run starts past 2^51 - 1, or
+    whose mark's stamp or counter is past 2^53 - 1, is refused at encode `EMBEDDED_INADMISSIBLE`
+    `limitExceeded`, and nothing is written.
   from:
     [
       Floor,

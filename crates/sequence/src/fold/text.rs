@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 use value::{Object, Reader, Refusal, Value, Writer as Bytes};
 
 use crate::error::Error;
-use crate::id::{Id, Writer};
+use crate::id::{Id, Writer, SAFE};
 use crate::v2::codec::Writers;
 use crate::v2::Rendered;
 use crate::values::Values;
@@ -33,6 +33,14 @@ struct Range {
 const SAME: u64 = 0;
 const RISE: u64 = 1;
 const FALL: u64 = 2;
+
+#[cfg(feature = "bench")]
+#[derive(Clone, Copy, Default)]
+pub struct Sown {
+    pub runs: usize,
+    pub stretches: usize,
+    pub marks: usize,
+}
 
 /// docs/spec/fields/merge.yaml, Seed
 struct Sowing {
@@ -96,7 +104,7 @@ impl<'a> Marked<'a> {
         }
     }
 
-    fn encode(self, rows: &Rows, out: &mut Bytes, ids: &mut Writers) {
+    fn encode(self, rows: &Rows, out: &mut Bytes, ids: &mut Writers) -> Result<(), Error> {
         let mut order: Vec<u32> = (0..u32::try_from(self.entries.len()).unwrap_or(NONE)).collect();
         let dot = |at: &u32| {
             let entry = self.entries[*at as usize];
@@ -112,6 +120,9 @@ impl<'a> Marked<'a> {
         for held in order {
             let entry = self.entries[held as usize];
             let (at, writer, counter, index) = rows.key(entry.row, entry.index);
+            if at > SAFE || counter > SAFE {
+                return Err(Error::limit("a seed's mark past a safe integer"));
+            }
             out.u64(at - stamp);
             stamp = at;
             ids.writer(out, &writer);
@@ -127,6 +138,7 @@ impl<'a> Marked<'a> {
             out.u32(rank[held as usize]);
             end = start + len;
         }
+        Ok(())
     }
 }
 
@@ -191,12 +203,20 @@ impl Text {
     }
 
     /// docs/spec/fields/merge.yaml, Seed
-    pub(super) fn encode(&self, rows: &Rows, out: &mut Bytes, ids: &mut Writers) {
+    pub(super) fn encode(
+        &self,
+        rows: &Rows,
+        out: &mut Bytes,
+        ids: &mut Writers,
+    ) -> Result<(), Error> {
         self.pos.encode(out, ids);
         let (live, sown, marks) = self.spelled(rows);
         out.str(&live);
         out.count(sown.len());
         for run in sown {
+            if run.first > SAFE >> 2 {
+                return Err(Error::limit("a seed's counter past its packing"));
+            }
             ids.writer(out, rows.named(run.writer));
             out.u64(run.first << 2 | run.step.unwrap_or(SAME));
             out.u64(run.len);
@@ -204,16 +224,19 @@ impl Text {
         out.count(marks.len());
         for (key, marked) in marks {
             out.str(key);
-            marked.encode(rows, out, ids);
+            marked.encode(rows, out, ids)?;
         }
+        Ok(())
     }
 
     #[cfg(feature = "bench")]
-    pub(super) fn tally(&self, rows: &Rows) -> [usize; 3] {
+    pub(super) fn tally(&self, rows: &Rows) -> Sown {
         let (_, sown, marks) = self.spelled(rows);
-        let stretches = marks.values().map(|marked| marked.stretches.len()).sum();
-        let entries = marks.values().map(|marked| marked.entries.len()).sum();
-        [sown.len(), stretches, entries]
+        Sown {
+            runs: sown.len(),
+            stretches: marks.values().map(|marked| marked.stretches.len()).sum(),
+            marks: marks.values().map(|marked| marked.entries.len()).sum(),
+        }
     }
 
     #[cfg(feature = "bench")]
@@ -256,16 +279,7 @@ impl Text {
         }
     }
 
-    pub(super) fn decode(
-        rows: &mut Rows,
-        reader: &mut Reader<'_>,
-        ids: &mut Writers,
-        #[cfg_attr(
-            not(feature = "bench"),
-            expect(unused_variables, reason = "round 3's seed is the bench's control arm")
-        )]
-        plain: bool,
-    ) -> Result<Self, Refusal> {
+    fn read(reader: &mut Reader<'_>, ids: &mut Writers) -> Result<(Self, usize), Refusal> {
         let mut out = Self::new();
         out.pos = Positions::decode(reader, ids)?;
         out.scalars.resize(out.pos.handles(), '\0');
@@ -281,23 +295,41 @@ impl Text {
                 out.scalars[node as usize] = scalar;
             }
         }
-        let live = |pos: &Positions| {
-            let mut live = Vec::with_capacity(shown);
-            live.extend(
-                pos.ahead()
-                    .filter_map(|(node, shown)| shown.then_some(node)),
-            );
-            live
-        };
-        #[cfg(feature = "bench")]
-        if plain {
-            out.marks_plain(reader, &live(&out.pos))?;
-            return Ok(out);
-        }
+        Ok((out, shown))
+    }
+
+    fn live(&self, shown: usize) -> Vec<u32> {
+        let mut live = Vec::with_capacity(shown);
+        live.extend(
+            self.pos
+                .ahead()
+                .filter_map(|(node, shown)| shown.then_some(node)),
+        );
+        live
+    }
+
+    #[cfg(feature = "bench")]
+    pub(super) fn decode_plain(
+        _: &mut Rows,
+        reader: &mut Reader<'_>,
+        ids: &mut Writers,
+    ) -> Result<Self, Refusal> {
+        let (mut out, shown) = Self::read(reader, ids)?;
+        let live = out.live(shown);
+        out.marks_plain(reader, &live)?;
+        Ok(out)
+    }
+
+    pub(super) fn decode(
+        rows: &mut Rows,
+        reader: &mut Reader<'_>,
+        ids: &mut Writers,
+    ) -> Result<Self, Refusal> {
+        let (mut out, shown) = Self::read(reader, ids)?;
         out.sow(rows, reader, ids)?;
         let mut index = None;
         for _ in 0..reader.count()? {
-            let live: &Vec<u32> = index.get_or_insert_with(|| live(&out.pos));
+            let live: &Vec<u32> = index.get_or_insert_with(|| out.live(shown));
             let key: Arc<str> = Arc::from(reader.text()?);
             let count = reader.count()?;
             rows.reserve(count);
@@ -355,7 +387,7 @@ impl Text {
         ids: &mut Writers,
     ) -> Result<(), Refusal> {
         let mut runs = reader.count()?;
-        rows.reserve(runs);
+        rows.reserve_sown(runs);
         let mut run: Option<(u32, u64, u64, u64, u32)> = None;
         self.pos.sow(&mut |node| {
             if run.is_none_or(|(_, past, ..)| u64::from(node) >= past) {

@@ -3,6 +3,7 @@
 //! languages derive, one line each as `name hex`. `tools/generate.ts` digests this output;
 //! `bench/walker.ts frames` prints the same lines from the TypeScript port, so a codec or digest
 //! the two ports part on shows as a line.
+use sequence::fold::Fold;
 use sequence::v2::{
     self, Content, EditForm, Interval, KeyedEdit, ListEdit, ListOp, MarkEdit, MarkOp, OpForm,
     Range, TextEdit, TextOp,
@@ -282,6 +283,61 @@ fn persisted(writer: Writer) {
     }
     let mut clock = 5000;
     wrote(&mut deep, &nested, writer, &mut clock, "deep");
+}
+
+/// A fold's seeds, which the deployment keeps (docs/spec/fields/merge.yaml, Seed): a text another
+/// writer typed into, a rich text marked and unmarked, and a list of texts, each a line.
+fn seeds(writer: Writer) {
+    let other = Writer::replica("other");
+    let rich = |text: &str, value: Value| {
+        object(vec![
+            (
+                "marks",
+                Value::Array(vec![object(vec![
+                    ("from", Value::Float64(1.0)),
+                    ("key", string("b")),
+                    ("to", Value::Float64(3.0)),
+                    ("value", value),
+                ])]),
+            ),
+            ("text", string(text)),
+        ])
+    };
+    let item = |body: &str| object(vec![("body", string(body))]);
+    let nested = Kind::List(Box::new(Kind::Map(vec![("body".to_owned(), Kind::Text)])));
+    for (name, kind, written) in [
+        (
+            "seed.text",
+            Kind::Text,
+            vec![string("hello"), string("hel-lo!")],
+        ),
+        (
+            "seed.rich",
+            Kind::Rich,
+            vec![
+                rich("hello", Value::Boolean(true)),
+                rich("hel-lo", Value::Null),
+            ],
+        ),
+        (
+            "seed.nested",
+            nested,
+            vec![Value::Array(vec![item("ab"), item("cd")])],
+        ),
+    ] {
+        let mut fold = Fold::new(kind, Fold::TOP);
+        let mut seeded = Ok(());
+        for (at, value) in written.iter().enumerate() {
+            let by = if at == 0 { &writer } else { &other };
+            seeded = seeded
+                .and_then(|()| fold.write(None, (by, 1), (by, 0), value))
+                .and_then(|_| fold.settle(by, 1, at as u64 + 1));
+        }
+        match seeded.and_then(|()| fold.encode()) {
+            Ok(bytes) => line(name, &bytes),
+            Err(_) => println!("{name} refused"),
+        }
+    }
 }
 
 #[expect(
@@ -739,4 +795,5 @@ pub(crate) fn run() {
         wrote(&mut field, &written, writer, &mut 1000, name);
     }
     persisted(writer);
+    seeds(writer);
 }

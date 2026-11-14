@@ -14,6 +14,8 @@ pub use field::Fold;
 pub use positions::Placed;
 pub use row::{Form, Frontier, Op, Row, Side};
 pub use rows::PENDING;
+#[cfg(feature = "bench")]
+pub use text::Sown;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Work {

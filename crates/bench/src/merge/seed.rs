@@ -18,7 +18,7 @@
 //!   round 3's (docs/spec/fields/log.yaml, Sown: a nested text keeps the floor).
 use std::collections::{BTreeMap, VecDeque};
 
-use sequence::fold::{Fold, Frontier, Op, Row};
+use sequence::fold::{Fold, Frontier, Op, Row, Sown};
 use sequence::{Kind, Writer};
 use serde_json::{json, Value as Json};
 use value::{Object, Value};
@@ -207,7 +207,11 @@ fn bytes(args: &[String]) -> Result<bool, Fail> {
             std::fs::write(format!("{dir}/{name}"), format!("kind {kind}\n{log}"))?;
         }
         let mut fold = fold.ok_or("an empty log")?;
-        let [runs, stretches, marks] = fold.sown();
+        let Sown {
+            runs,
+            stretches,
+            marks,
+        } = fold.sown();
         println!(
             "{{\"log\":\"{name}\",\"offset\":{offset},\"rows\":{rows},\"live\":{},\"round3\":{},\"seed\":{},\"runs\":{runs},\"stretches\":{stretches},\"marks\":{marks}}}",
             live(&mut fold)?,
@@ -230,7 +234,7 @@ fn install(args: &[String]) -> Result<bool, Fail> {
             let loaded = loaded?;
             let (floored, _) = HEAP.measure(|| Fold::decode_plain(Kind::Text, Fold::TOP, &plain));
             let (replayed, _) = HEAP.measure(|| replay(&Kind::Text, &rows));
-            let [runs, ..] = log.sown();
+            let Sown { runs, .. } = log.sown();
             let equal = loaded.encode()? == seed;
             held &= equal;
             println!(
@@ -295,12 +299,26 @@ fn nested() -> Result<bool, Fail> {
             };
             typist.put(&mut fold, at as u64 + 2, &written)?;
         }
-        let [runs, ..] = fold.sown();
+        let Sown { runs, .. } = fold.sown();
+        let (seed, plain) = (fold.encode()?, fold.encode_plain()?);
+        let (viewed, loaded) = HEAP.measure(|| Fold::decode(kind.clone(), Fold::TOP, &seed));
+        loaded?;
+        let (floored, loaded) =
+            HEAP.measure(|| Fold::decode_plain(kind.clone(), Fold::TOP, &plain));
+        loaded?;
         println!(
-            "{{\"case\":\"{name}\",\"glyphs\":{},\"runs\":{runs},\"round3\":{},\"seed\":{}}}",
+            "{{\"case\":\"{name}\",\"glyphs\":{},\"runs\":{runs},\"round3\":{},\"seed\":{},\"round3Decode\":[{},{},{},{}],\"decode\":[{},{},{},{}]}}",
             bodies.iter().map(Vec::len).sum::<usize>(),
-            fold.encode_plain()?.len(),
-            fold.encode()?.len(),
+            plain.len(),
+            seed.len(),
+            floored.blocks,
+            floored.allocated,
+            floored.live,
+            floored.peak,
+            viewed.blocks,
+            viewed.allocated,
+            viewed.live,
+            viewed.peak,
         );
     }
     Ok(true)
@@ -491,8 +509,6 @@ struct Device {
     back: bool,
 }
 
-/// Review4's adversarial log: `writers` devices, the last two first writing past half of it,
-/// each applying a random prefix of what others wrote before it types.
 fn adversarial(seed: u64, n: usize, writers: usize, rich: bool) -> Result<Vec<Row>, Fail> {
     let kind = if rich { Kind::Rich } else { Kind::Text };
     let mut draw = Draw(seed);
@@ -594,39 +610,53 @@ struct Tally {
     refused: u64,
     renders: u64,
     misrendered: u64,
+    lost: u64,
     reseeded: u64,
     late: u64,
+    sunk: u64,
 }
 
-/// One cut's tail folded on a seed: whether every row took, the bytes it ends at, and the renders
-/// at each later row's frontier that differ from the whole fold's.
+fn names(frontier: &Frontier, floor: &Frontier) -> bool {
+    floor
+        .entries()
+        .iter()
+        .all(|(writer, counter)| frontier.get(writer) >= *counter)
+}
+
 fn tail(
-    fold: &mut Fold,
+    mut fold: Fold,
     rows: &[Row],
-    renders: &[Option<Vec<u8>>],
+    (renders, whole): (&[Option<Vec<u8>>], &[u8]),
+    mut floor: Frontier,
     reseed: Option<&Kind>,
     tally: &mut Tally,
-) -> Result<Option<Vec<u8>>, Fail> {
+) -> Result<bool, Fail> {
     let middle = rows.len() / 2;
     for (at, row) in rows.iter().enumerate() {
         if let Some(kind) = reseed.filter(|_| at == middle && at > 0) {
-            *fold = Fold::decode(kind.clone(), Fold::TOP, &fold.encode()?)?;
+            floor = fold.frontier();
+            fold = Fold::decode(kind.clone(), Fold::TOP, &fold.encode()?)?;
             tally.reseeded += 1;
         }
         if fold.apply(row).is_err() {
             tally.refused += 1;
-            return Ok(None);
+            return Ok(false);
         }
     }
-    for (row, whole) in rows.iter().zip(renders) {
-        if let Ok(value) = fold.value(Some(&row.frontier)) {
-            tally.renders += 1;
-            if whole.as_deref() != Some(value.encode().as_slice()) {
-                tally.misrendered += 1;
+    let (misrendered, lost) = (tally.misrendered, tally.lost);
+    for (row, render) in rows.iter().zip(renders) {
+        match fold.value(Some(&row.frontier)) {
+            Ok(value) => {
+                tally.renders += 1;
+                if render.as_deref() != Some(value.encode().as_slice()) {
+                    tally.misrendered += 1;
+                }
             }
+            Err(_) if names(&row.frontier, &floor) => tally.lost += 1,
+            Err(_) => {}
         }
     }
-    Ok(Some(fold.encode()?))
+    Ok(fold.encode()? == whole && tally.misrendered == misrendered && tally.lost == lost)
 }
 
 #[derive(Default)]
@@ -637,9 +667,6 @@ struct Pending {
     errors: u64,
 }
 
-/// A device that wrote below the cut, its rows pending, beside a fold of the whole prefix: both
-/// write the same edits, settle them at stamps below the next row's, take the same rows, and must
-/// render and end alike.
 fn pending(
     kind: &Kind,
     rich: bool,
@@ -709,9 +736,16 @@ fn pending(
                 }
             }
         }
-        if whole.apply(row).is_err() || seeded.apply(row).is_err() {
-            out.errors += 1;
-            return Ok(());
+        match (whole.apply(row).is_ok(), seeded.apply(row).is_ok()) {
+            (true, true) => {}
+            (false, false) => {
+                out.errors += 1;
+                return Ok(());
+            }
+            _ => {
+                out.parted += 1;
+                return Ok(());
+            }
         }
         out.steps += 1;
         if whole.value(None)? != seeded.value(None)? {
@@ -736,8 +770,6 @@ fn pending(
     Ok(())
 }
 
-/// A trace for `fold replay`: fold 0 takes every row and spells its seed at each cut; fold 1 is
-/// renewed from Rust's seed there, takes the rest and renders at each later row's frontier.
 fn trace(kind: &str, log: &[Row], every: usize) -> Result<Json, Fail> {
     let named = if kind == "rich" {
         Kind::Rich
@@ -788,6 +820,48 @@ fn trace(kind: &str, log: &[Row], every: usize) -> Result<Json, Fail> {
     }))
 }
 
+fn cuts(
+    kind: &Kind,
+    log: &[Row],
+    (renders, bytes): (&[Option<Vec<u8>>], &[u8]),
+    (viewed, control, device): (&mut Tally, &mut Tally, &mut Pending),
+) -> Result<(), Fail> {
+    let rich = matches!(kind, Kind::Rich);
+    let mut prefix = Fold::new(kind.clone(), Fold::TOP);
+    let mut ground = 0;
+    for cut in 1..log.len() {
+        prefix.apply(&log[cut - 1])?;
+        ground = ground.max(log[cut - 1].stamp);
+        let floor = prefix.frontier();
+        viewed.late += log[cut..]
+            .iter()
+            .filter(|row| {
+                floor.entries().iter().any(|(writer, counter)| {
+                    *writer != row.writer && row.frontier.get(writer) < *counter
+                })
+            })
+            .count() as u64;
+        viewed.sunk += log[cut..].iter().filter(|row| row.stamp <= ground).count() as u64;
+        let rest = (&renders[cut..], bytes);
+        let seeded = prefix.encode()?;
+        viewed.cuts += 1;
+        let mut held = true;
+        for reseed in [None, Some(kind)] {
+            let fold = Fold::decode(kind.clone(), Fold::TOP, &seeded)?;
+            held &= tail(fold, &log[cut..], rest, floor.clone(), reseed, viewed)?;
+        }
+        viewed.parted += u64::from(!held);
+        control.cuts += 1;
+        let fold = Fold::decode_plain(kind.clone(), Fold::TOP, &prefix.encode_plain()?)?;
+        let held = tail(fold, &log[cut..], rest, floor, None, control)?;
+        control.parted += u64::from(!held);
+        if cut % 5 == 1 {
+            pending(kind, rich, log, cut, device)?;
+        }
+    }
+    Ok(())
+}
+
 fn gate(args: &[String]) -> Result<bool, Fail> {
     let (seeds, n, dir): (u64, usize, Option<&String>) = match args {
         [seeds, n, rest @ ..] => (seeds.parse()?, n.parse()?, rest.first()),
@@ -810,36 +884,12 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
                         .map(|value| value.encode())
                 })
                 .collect::<Vec<_>>();
-            let mut prefix = Fold::new(kind.clone(), Fold::TOP);
-            for cut in 1..log.len() {
-                prefix.apply(&log[cut - 1])?;
-                let floor = prefix.frontier();
-                viewed.late += log[cut..]
-                    .iter()
-                    .filter(|row| {
-                        floor.entries().iter().any(|(writer, counter)| {
-                            *writer != row.writer && row.frontier.get(writer) < *counter
-                        })
-                    })
-                    .count() as u64;
-                for (tally, plain) in [(&mut viewed, false), (&mut control, true)] {
-                    tally.cuts += 1;
-                    let mut fold = if plain {
-                        Fold::decode_plain(kind.clone(), Fold::TOP, &prefix.encode_plain()?)?
-                    } else {
-                        Fold::decode(kind.clone(), Fold::TOP, &prefix.encode()?)?
-                    };
-                    let misrendered = tally.misrendered;
-                    let reseed = (!plain).then_some(&kind);
-                    let ended = tail(&mut fold, &log[cut..], &renders[cut..], reseed, tally)?;
-                    if ended.as_ref() != Some(&bytes) || tally.misrendered > misrendered {
-                        tally.parted += 1;
-                    }
-                }
-                if cut % 5 == 1 {
-                    pending(&kind, rich, &log, cut, &mut device)?;
-                }
-            }
+            cuts(
+                &kind,
+                &log,
+                (&renders, &bytes),
+                (&mut viewed, &mut control, &mut device),
+            )?;
             if let (Some(dir), true) = (dir, seed == 0) {
                 let name = if rich { "rich" } else { "text" };
                 let path = format!("{dir}/seed-{name}.json");
@@ -854,8 +904,10 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
     let held = viewed.parted == 0
         && viewed.refused == 0
         && viewed.misrendered == 0
+        && viewed.lost == 0
         && control.parted > 0
-        && device.parted == 0;
+        && device.parted == 0
+        && device.errors == 0;
     println!(
         "{}",
         json!({
@@ -866,14 +918,17 @@ fn gate(args: &[String]) -> Result<bool, Fail> {
             "refused": viewed.refused,
             "renders": viewed.renders,
             "misrendered": viewed.misrendered,
+            "lost": viewed.lost,
             "reseeded": viewed.reseeded,
             "late": viewed.late,
+            "sunk": viewed.sunk,
             "control": {
                 "cuts": control.cuts,
                 "parted": control.parted,
                 "refused": control.refused,
                 "renders": control.renders,
                 "misrendered": control.misrendered,
+                "lost": control.lost,
             },
             "pending": {
                 "runs": device.runs,
