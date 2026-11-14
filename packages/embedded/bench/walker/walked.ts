@@ -21,9 +21,9 @@ import { Waves } from "./waves";
 
 const NOTHING = hashValue(Domain.PLAIN, null);
 const HOST = Writer.replica(`a${"0".repeat(31)}`);
-const DEVICE = Writer.replica(`b${"0".repeat(31)}`);
+export const DEVICE = Writer.replica(`b${"0".repeat(31)}`);
 const REPLICA = `b${"0".repeat(31)}`;
-const REF = "notes\u0000notes:1\u0000text";
+export const REF = "notes\u0000notes:1\u0000text";
 const OWNER = { table: "notes", rowId: "notes:1", name: "text" };
 const EMPTY: Tailed = {
   covered: new View().bytes,
@@ -64,6 +64,7 @@ export interface Paths {
   readonly rendered: (Cut[] | undefined)[];
   /** The value the walk's render of its first record leaves the row, and its view's. */
   readonly first: { readonly walk: string; readonly view: string };
+  readonly walked: { readonly rendered?: Cut[]; readonly tail?: Tailed };
   readonly bytes: number;
 }
 
@@ -214,9 +215,26 @@ export class Walked {
             viewed.rendered[0] === undefined ? null : Cuts.apply(this.stored, viewed.rendered[0]),
           ),
         },
+        walked: {
+          ...(walked.first === undefined ? {} : { rendered: walked.first }),
+          ...(walked.tail === undefined ? {} : { tail: walked.tail }),
+        },
         bytes: walked.bytes,
       };
     });
+  }
+
+  async first(
+    ctx: object,
+    snapshot: bigint,
+    records: readonly Written[],
+  ): Promise<{ rendered?: Cut[]; tail?: Tailed }> {
+    const held = (await handler<string | null>(digest, ctx, { field: REF })) ?? NOTHING;
+    const { first, tail } = await this.#walk(ctx, snapshot, held, records);
+    return {
+      ...(first === undefined ? {} : { rendered: first }),
+      ...(tail === undefined ? {} : { tail }),
+    };
   }
 
   async #walk(
@@ -224,9 +242,15 @@ export class Walked {
     snapshot: bigint,
     held: string,
     records: readonly Written[],
-  ): Promise<{ answers: Answered[]; ended?: string; bytes: number; first?: Cut[] | undefined }> {
+  ): Promise<{
+    answers: Answered[];
+    ended?: string;
+    bytes: number;
+    first?: Cut[] | undefined;
+    tail?: Tailed | undefined;
+  }> {
     const out: {
-      records: { step: Cut[]; own: Cut[]; chained: boolean; rendered?: Cut[] }[][];
+      records: { step: Cut[]; own: Cut[]; chained: boolean; rendered?: Cut[]; tail?: Tailed }[][];
       ended?: string;
     } = await handler(walk, ctx, {
       writer: DEVICE.bytes.slice().buffer,
@@ -256,6 +280,7 @@ export class Walked {
       answers,
       ...(out.ended === undefined ? {} : { ended: out.ended }),
       first: out.records[0]?.[0]?.rendered,
+      tail: out.records[0]?.[0]?.tail,
       bytes: JSON.stringify(out.records, (_, held: unknown) =>
         typeof held === "bigint" ? held.toString() : held,
       ).length,
@@ -328,8 +353,11 @@ export class Walked {
 
   async push(
     records: readonly Written[],
-    tails: readonly (Tailed | undefined)[] = [],
+    handed:
+      | readonly (Tailed | undefined)[]
+      | ((ctx: object, snapshot: bigint) => Promise<readonly (Tailed | undefined)[]>) = [],
     rendering?: Rendering,
+    heads: ReadonlySet<number> = new Set(),
   ): Promise<Pushed> {
     const before = {
       reads: this.waves.reads,
@@ -339,6 +367,7 @@ export class Walked {
     let at = 0;
     const out: { records: Pushed["answers"] } = await this.store.run(async (ctx, snapshot) => {
       at = stamp(snapshot);
+      const tails = typeof handed === "function" ? await handed(ctx, snapshot) : handed;
       return await handler(
         push,
         ctx,
@@ -382,6 +411,15 @@ export class Walked {
                   kind: this.shape.kind,
                   started: true,
                   at: 0,
+                  ...(heads.has(at)
+                    ? {
+                        compile: {
+                          head: written.before,
+                          digest: digested(written.before),
+                          written: written.after,
+                        },
+                      }
+                    : {}),
                   ...(renders
                     ? {
                         rendered: rendering.cuts,

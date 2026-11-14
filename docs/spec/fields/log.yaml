@@ -1375,5 +1375,7 @@ Walk:
     the run's rows, is answered too the render and the tail its own view would answer it (Rendered,
     Shown), from what is shown raised by its row, before its row is admitted, so a run whose first
     record renders views that record no more than a record alone, and its push opens no field its
-    view opened; a later record renders once the rows before it are logged.
+    view opened; a later record renders once the rows before it are logged. The record takes that
+    render and tail only when it renders: the tail was read off the transaction, and a record that
+    does not render hands its push no bound its call's other tails were not read to.
   from: [Tail, Delta, Faithful, mutations/replay.Runs, principles.Cost]

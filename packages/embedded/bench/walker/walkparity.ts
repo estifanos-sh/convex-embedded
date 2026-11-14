@@ -1,5 +1,6 @@
 import type { Value } from "convex/values";
 
+import { FirstTail } from "./firsttail";
 import { Shapes } from "./shapes";
 import { Visits } from "./visits";
 import { Handed } from "../../src/component/sequenced/handed";
@@ -158,6 +159,54 @@ export class WalkParity {
     return tally;
   }
 
+  static async headed(runs: number): Promise<Tally> {
+    const tally: Tally = { records: 0, pairs: 0, unequal: 0, chained: 0, groups: 0, problems: [] };
+    for (let run = 0; run < runs; run++) {
+      const values: string[] = [];
+      for (const together of [true, false]) {
+        const walked = await Walked.open(Shapes.text);
+        let seed = 99_991 + run;
+        const draw: Draw = (below) => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) % below;
+        const shown = walked.records(2 + (run % 4));
+        const viewed = await walked.answer(shown, true);
+        const last = shown.length - 1;
+        const cuts = viewed.rendered[last];
+        if (cuts === undefined) {
+          tally.problems.push(`run ${run}: the last record's view rendered nothing`);
+          return tally;
+        }
+        await walked.push(shown, viewed.handed, { at: last, cuts, stated: false });
+        await rows(walked, 1 + (run % 3), (held, k) => Shapes.inserted(held, draw, k));
+        const records = walked.records(2);
+        if (together)
+          await walked.push(
+            records,
+            async (ctx, snapshot) => [
+              await FirstTail.sent(
+                walked.shape.kind,
+                walked.stored,
+                await walked.first(ctx, snapshot, records),
+              ),
+            ],
+            undefined,
+            new Set([1]),
+          );
+        else {
+          const [merge, head] = records;
+          if (merge !== undefined) await walked.push([merge]);
+          if (head !== undefined) await walked.push([head], [], undefined, new Set([0]));
+        }
+        values.push(await walked.digest());
+        tally.records += shown.length + records.length;
+      }
+      tally.pairs += 1;
+      if (values[0] === values[1]) continue;
+      tally.unequal += 1;
+      tally.first ??= `run ${run}: a head compiled beside a merge in one call leaves the field ${values[0]?.slice(0, 12)}, each alone ${values[1]?.slice(0, 12)}`;
+    }
+    return tally;
+  }
+
   static async lines(): Promise<{ lines: string[]; flat: boolean }> {
     const arms: [string, () => Promise<Tally>][] = [
       ["text", async () => await WalkParity.arm({ shape: Shapes.text })],
@@ -239,6 +288,10 @@ export class WalkParity {
       [
         "a later record of a run whose render states its digest, over an unfolded log",
         async () => await WalkParity.rendered(50, true, false),
+      ],
+      [
+        "a head after a merge in one run, another writer ahead",
+        async () => await WalkParity.headed(200),
       ],
     ];
     const lines: string[] = [];

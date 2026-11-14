@@ -96,6 +96,7 @@ export class Bases {
   readonly #fresh = new Map<string, Handed>();
   readonly #viewed = new Map<string, Viewed>();
   readonly #rendered = new Map<string, Cut[]>();
+  readonly #walked = new Map<string, { rendered: Cut[]; tail: Tailed }>();
   readonly #digests = new Map<string, { value: Value | undefined; digest: string }>();
   #asked: Promise<void> | undefined;
   #snapped: Promise<ReadonlyMap<string, GenericDocument | null>> | undefined;
@@ -389,6 +390,13 @@ export class Bases {
     asked: readonly { table: string; rowId: string; field: string }[],
   ): Promise<Cut[][]> {
     const named = asked.map(({ table, rowId, field }) => this.#named(table, rowId, field));
+    for (const entry of named) {
+      const walked = entry === undefined ? undefined : this.#walked.get(entry.ref);
+      if (entry === undefined || walked === undefined) continue;
+      this.#walked.delete(entry.ref);
+      this.#take(entry.ref, walked.tail);
+      this.#rendered.set(entry.ref, walked.rendered);
+    }
     const unrendered = new Map(
       named.flatMap((entry) =>
         entry?.row === undefined || this.#rendered.has(entry.ref)
@@ -496,6 +504,7 @@ export class Bases {
         };
       });
     const answered = new Map<(typeof asked)[number], Seen>();
+    const walked = new Set<(typeof asked)[number]>();
     let pending = asked;
     let entered = false;
     while (pending.length > 0) {
@@ -512,6 +521,7 @@ export class Bases {
       const again: (typeof asked)[number][] = [];
       for (const [at, entry] of pending.entries()) {
         const view = views[at] ?? Bases.#missing();
+        if (seen !== undefined) walked.add(entry);
         this.named(view.named ?? []);
         if (view.differs === true) this.#take(entry.named.ref, this.#kept(view).tail);
         if (!entered && (view.differs === true || view.unstated || view.lagged)) again.push(entry);
@@ -523,22 +533,35 @@ export class Bases {
     const out: Based[] = [];
     for (const entry of asked)
       out.push(
-        await this.#settled(entry.named, entry.value, answered.get(entry) ?? Bases.#missing()),
+        await this.#settled(
+          entry.named,
+          entry.value,
+          answered.get(entry) ?? Bases.#missing(),
+          walked.has(entry),
+        ),
       );
     return out;
   }
 
-  async #settled(named: RecordField, value: Value | undefined, view: Seen): Promise<Based> {
+  /** {@link Walk}: a walk's render and tail reach the record only once it renders. */
+  async #settled(
+    named: RecordField,
+    value: Value | undefined,
+    view: Seen,
+    walked: boolean,
+  ): Promise<Based> {
     const { table, rowId, field, ref, ranged } = named;
     const kind = this.installation.kinds.get(table)?.get(field);
     if (view.unstated)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a row's frontier names a row never logged");
-    this.#take(ref, view.tail);
+    if (walked && view.rendered !== undefined)
+      this.#walked.set(ref, { rendered: view.rendered, tail: view.tail });
+    else this.#take(ref, view.tail);
     if (view.adopted !== undefined)
       this.#adopted.push({ table, rowId, field, ref, kind, step: view.adopted });
     if (view.full && ranged)
       throw inadmissible("limitExceeded", `${table}.${field} holds too much to fold a range over`);
-    if (view.rendered !== undefined) this.#rendered.set(ref, view.rendered);
+    if (!walked && view.rendered !== undefined) this.#rendered.set(ref, view.rendered);
     const { started, cuts, through, below, chained } = view;
     const answered = {
       field: ref,
