@@ -753,6 +753,7 @@ impl Core {
         self.watches.runs()
     }
 
+    /// The rows the watches' hosted views keep asking the store of, which the scale gates count.
     #[cfg(feature = "bench")]
     #[must_use]
     pub fn watch_held(&self) -> u64 {

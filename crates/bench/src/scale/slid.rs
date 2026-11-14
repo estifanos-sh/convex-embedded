@@ -11,6 +11,7 @@ use crate::HEAP;
 
 const RUN: &str = "slid";
 const CONTROL: &str = "slid:ctl";
+const CONTROL_ID: usize = 1 << 20;
 
 struct Deployment {
     socket: u32,
@@ -30,7 +31,7 @@ impl Deployment {
                 r#"{{"table":"watch","rowId":"{id}","fields":{{"_creationTime":{n},"run":"{run}","n":{n},"body":"{body}"}}}}"#
             )
         };
-        let control = super::store::convex_id(0);
+        let control = super::store::convex_id(CONTROL_ID);
         let mut members = vec![format!(r#"{{"table":"watch","rowId":"{control}"}}"#)];
         let mut changes = vec![field(&control, CONTROL, 0, "0:c")];
         for at in 0..self.rows {
@@ -84,34 +85,6 @@ impl Deployment {
                 self.version += 1;
                 self.set = frame["newVersion"].as_u64().unwrap_or(0);
                 Ok(vec![text])
-            }
-            Some("Mutation") => {
-                let answers = frame["args"][0]["request"]["records"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|record| {
-                        format!(
-                            r#"{{"outcome":"none","readyThrough":{},"rows":[],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
-                            record["counter"].as_i64().unwrap_or(-1)
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                self.version += 1;
-                Ok(vec![
-                    format!(
-                        r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192}},"ts":"{}"}}"#,
-                        frame["requestId"].as_u64().unwrap_or(0),
-                        answers.join(","),
-                        super::driver::timestamp(self.version)
-                    ),
-                    format!(
-                        r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{set},"identity":0,"ts":"{}"}},"modifications":[]}}"#,
-                        super::driver::timestamp(self.version - 1),
-                        super::driver::timestamp(self.version),
-                        set = self.set
-                    ),
-                ])
             }
             _ => Ok(Vec::new()),
         }
@@ -250,7 +223,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     pass &= super::flat(
         "D24",
         "rows a sliding watch keeps asking of",
-        "rows held after its own commits answered every run",
+        "rows held while every write it read stays pending",
         m,
         small.held,
         large.held,
