@@ -214,9 +214,10 @@ Tail:
     head write's among them, by the one it was committed at, for a `seq` alone repeats across
     pushes and a key holds one row, and a row the push logged keeps its own key when a later
     record reads it back. A record is handed the tails of the fields it names, a row an earlier
-    record inserted named by its hosted id, and of the fields an earlier record wrote unnamed; a
-    nested call views nothing (mutations/nested.yaml, Seated), so no call adopts under a dot
-    another spent. A view reads from the log only the dots the tail lacks: off the
+    record inserted named by its hosted id, and, run alone, of the fields an earlier record wrote
+    unnamed; a record of a run is handed only those of the fields it names, its run logging every
+    record in one `fields.push` (mutations/replay.yaml, Runs); a nested call views nothing
+    (mutations/nested.yaml, Seated), so no call adopts under a dot another spent. A view reads from the log only the dots the tail lacks: off the
     transaction, those past what it covers; in it, those past what it holds as the transaction reads
     them, which is every row read in it, every row it logged, and a row read off it that its
     snapshot already showed, for a row flips only while unshown (Unshown) and nothing else rewrites
