@@ -32,11 +32,11 @@ Waiting:
     committed writes stay in the store and the outbox, counted in flight, until a push whose answer
     the attach takes up settles them, or for a store a build of the deployment's contract opens. A
     start's first push goes beside the identity read, its answer held (sync/auth/switch.yaml,
-    Paused); an identity read answering another contract drops it, never taking it up: a held
-    answer goes, a later one is stale on the socket that carries it, and no later connection sends
-    the call again. No push goes until a read accepts this build's contract, so its records go then
-    and no failure a deployment of another contract answered spends a halving (sync/push.yaml,
-    Untyped) or a reconnect.
+    Paused); an identity answer other than an accept (another contract, a failure, a reset) drops
+    it, never taking it up: a held answer goes, a later one is stale on the socket that carries it,
+    no later connection sends the call again, and its records stay queued, no push going until a
+    read accepts, so no write fails and no halving (sync/push.yaml, Untyped) or reconnect is spent
+    on an answer no accept was sent under.
   from:
     [
       Mismatch,

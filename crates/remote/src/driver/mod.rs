@@ -383,6 +383,8 @@ pub struct RemoteDriver {
     fenced: bool,
     /// docs/spec/sync/auth/switch.yaml, Paused
     authenticating: bool,
+    /// docs/spec/sync/replication.yaml, Waiting: the last identity answer was no accept.
+    unaccepted: bool,
     held: Vec<(Waiter, FunctionResult, Option<Timestamp>)>,
     /// The host's call the session's identity reads answer.
     reader: u64,
@@ -435,6 +437,7 @@ impl RemoteDriver {
             landed: false,
             fenced: false,
             authenticating: true,
+            unaccepted: false,
             held: Vec::new(),
             reader,
             reset_refused: false,
@@ -1254,6 +1257,21 @@ impl RemoteDriver {
         self.continued(waiter, answered.result, at, tick)
     }
 
+    /// docs/spec/sync/replication.yaml, Waiting
+    fn identified(&mut self, subscriber: &crate::sync::SubscriberId) {
+        self.unaccepted = self
+            .session
+            .base
+            .latest_results()
+            .get(subscriber)
+            .is_none_or(|result| Session::identity_answer(result).is_err());
+        if self.unaccepted {
+            self.held
+                .retain(|(waiter, ..)| !matches!(waiter, Waiter::Push));
+            self.pushes.forget(&mut self.session);
+        }
+    }
+
     /// Takes up each query round trip whose result a transition brought.
     fn ready(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         while self.ended.is_none() {
@@ -1270,6 +1288,10 @@ impl RemoteDriver {
                 waiter,
                 Waiter::Identity { .. } | Waiter::Stamp | Waiter::Epoch
             );
+            if matches!(waiter, Waiter::Identity { .. }) {
+                self.identified(&subscriber);
+            }
+            let results = self.session.base.latest_results();
             if identity && Session::resetting(results.get(&subscriber)) {
                 let stamp = results.stamp(&subscriber).unwrap_or_default();
                 let first = !std::mem::replace(&mut self.reset_answered, true) || !parked;
@@ -1299,9 +1321,6 @@ impl RemoteDriver {
                     let stamp = results.stamp(&subscriber).unwrap_or_default();
                     self.session.ops.park(subscriber, waiter, stamp);
                     self.session.ops.mismatched = true;
-                    self.held
-                        .retain(|(waiter, ..)| !matches!(waiter, Waiter::Push));
-                    self.pushes.forget(&mut self.session);
                     self.answer(call, Err(mismatch));
                     continue;
                 }
@@ -1567,7 +1586,7 @@ impl RemoteDriver {
                 self.rows
                     .advance(&mut self.session, &mut self.pulls, true)?,
             );
-            if !self.fenced {
+            if !self.fenced && !self.unaccepted {
                 tick.merge(self.pushes.dispatch(&mut self.session)?);
             }
             return Ok(());

@@ -146,6 +146,8 @@ struct Deployment {
     unbound: u64,
     admitted: u64,
     refused: u64,
+    /// Records a push carries as failed.
+    failed: u64,
     connects: u64,
 }
 
@@ -180,6 +182,7 @@ impl Deployment {
             unbound: 0,
             admitted: 0,
             refused: 0,
+            failed: 0,
             connects: 0,
         }
     }
@@ -190,10 +193,21 @@ impl Deployment {
             return;
         }
         self.early += u64::from(self.holding);
-        if self.fault == Fault::Foreign {
+        let records = request["records"].as_array().into_iter().flatten();
+        self.failed += records.filter(|record| !record["failed"].is_null()).count() as u64;
+        let refusal = match self.fault {
+            Fault::Foreign => Some(
+                r#""result":"mismatch","errorData":{"code":"EMBEDDED_PROTOCOL_MISMATCH","message":"mismatch"}"#,
+            ),
+            Fault::Apart => {
+                Some(r#""result":"ArgumentValidationError: Object contains extra field `request`""#)
+            }
+            Fault::None | Fault::Tokens => None,
+        };
+        if let Some(refusal) = refusal {
             self.refused += 1;
             self.responses.push(format!(
-                r#"{{"type":"MutationResponse","requestId":{},"success":false,"result":"mismatch","errorData":{{"code":"EMBEDDED_PROTOCOL_MISMATCH","message":"mismatch"}}}}"#,
+                r#"{{"type":"MutationResponse","requestId":{},"success":false,{refusal}}}"#,
                 frame["requestId"].as_u64().unwrap_or(0)
             ));
             self.dirty = true;
@@ -955,6 +969,7 @@ fn queued(db: &str, schema: &storage::StoreSchema) -> Result<u64, String> {
 
 struct Crossed {
     refused: u64,
+    failed: u64,
     settled: u64,
     connects: u64,
     steps: u64,
@@ -967,7 +982,7 @@ struct Crossed {
 /// relaunches against a deployment of another contract, whose refusal of the push reaches the
 /// device after the identity read's, then the deployment comes to the device's contract on that
 /// socket.
-fn crossed(pack: &str, dir: &Path) -> Result<Crossed, String> {
+fn crossed(pack: &str, dir: &Path, fault: Fault) -> Result<Crossed, String> {
     let Established {
         db, root, schema, ..
     } = unpushed(pack, dir)?;
@@ -975,7 +990,7 @@ fn crossed(pack: &str, dir: &Path) -> Result<Crossed, String> {
     let provider = client(&mut driven, &root)?;
     let mut deployment = Deployment::new(User::A);
     deployment.pushing = Pushing::Late;
-    deployment.fault = Fault::Foreign;
+    deployment.fault = fault;
     let mut inputs = vec![window(1, provider), source(&mut driven, provider)];
     inputs.extend(start(&mut driven, &root)?);
     driven.drive(inputs)?;
@@ -987,6 +1002,7 @@ fn crossed(pack: &str, dir: &Path) -> Result<Crossed, String> {
     drop(driven);
     Ok(Crossed {
         refused: deployment.refused,
+        failed: deployment.failed,
         settled,
         connects: deployment.connects,
         steps,
@@ -997,8 +1013,20 @@ fn crossed(pack: &str, dir: &Path) -> Result<Crossed, String> {
 }
 
 fn refuted(pack: &str, dir: &Path) -> Result<bool, String> {
-    let crossed = crossed(pack, dir)?;
+    let mut pass = true;
+    for (fault, name) in [
+        (Fault::Foreign, "another contract's typed refusal"),
+        (Fault::Apart, "a release apart's untyped refusal"),
+    ] {
+        pass &= refuted_by(pack, &dir.join(name.replace(' ', "-")), fault, name)?;
+    }
+    Ok(pass)
+}
+
+fn refuted_by(pack: &str, dir: &Path, fault: Fault, name: &str) -> Result<bool, String> {
+    let crossed = crossed(pack, dir, fault)?;
     let held = crossed.refused == 1
+        && crossed.failed == 0
         && crossed.settled == 0
         && crossed.connects == 1
         && crossed.steps == 0
@@ -1009,13 +1037,14 @@ fn refuted(pack: &str, dir: &Path) -> Result<bool, String> {
         "{}",
         super::gate(
             "E7",
-            "relaunch, the store's one unpushed write, its push refused by another contract after the identity read, then a deploy",
+            &format!("relaunch, the store's one unpushed write, its push answered by {name} after the identity read's, then a deploy"),
             "sockets connected",
             (1, 1),
             (crossed.connects, crossed.connects),
             &format!(
-                "= 1, {} pushes refused (= 1), {} settled before the deploy (= 0), {} reconnect clock steps (= 0), then {} records admitted (= 1), {} settled (= 1), {} still queued (= 0)",
+                "= 1, {} pushes refused (= 1), {} records sent again as failed (= 0), {} settled before the deploy (= 0), {} reconnect clock steps (= 0), then {} records admitted (= 1), {} settled (= 1), {} still queued (= 0)",
                 crossed.refused,
+                crossed.failed,
                 crossed.settled,
                 crossed.steps,
                 crossed.admitted,
