@@ -2,11 +2,9 @@ import { revisionValidator } from "@estifanos-sh/convex-embedded/server";
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
-import { components } from "./_generated/api";
 import { replicated, revisions } from "./_embedded/rev";
 
 const history = revisions("documents");
-const { rev } = components.embedded;
 
 /** A revision as a result: its row named by the table's id, so a replay maps it as the device's. */
 const revisionResult = v.object({ ...revisionValidator.fields, rowId: v.id("documents") });
@@ -68,18 +66,8 @@ export const restore = replicated.mutation({
   returns: revisionResult,
   handler: async (ctx, { id, revId }) => {
     if ((await ctx.db.get(id)) === null) throw new Error("Document not found.");
-    const revision = await ctx.runMutation(rev.restore, { table: "documents", rowId: id, revId });
-    if (revision.deleted) {
-      await ctx.db.delete(id);
-      return { ...revision, rowId: id };
-    }
-    if (revision.origin !== "savepoint") {
-      // A refused write holds the row's whole after-image: it is written again as a patch, so
-      // each collaborative value is diffed against the field as it stands.
-      await ctx.db.patch(id, revision.value);
-      return { ...revision, rowId: id };
-    }
-    await ctx.db.replace(id, revision.value);
+    const revision = await history.restore(ctx, id, revId);
+    if (revision.deleted || revision.origin !== "savepoint") return revision;
     const saved = await ctx.db
       .query("savedBlocks")
       .withIndex("by_revId", (q) => q.eq("revId", revId))
@@ -95,6 +83,6 @@ export const restore = replicated.mutation({
       .withIndex("by_documentId", (q) => q.eq("documentId", id))
       .collect();
     for (const block of blocks) if (!kept.has(block._id)) await ctx.db.delete(block._id);
-    return { ...revision, rowId: id };
+    return revision;
   },
 });

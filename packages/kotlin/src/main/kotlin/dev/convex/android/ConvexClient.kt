@@ -298,7 +298,11 @@ open class ConvexClient(
      * [ServerError.code] `EMBEDDED_CLOSED`.
      */
     suspend fun close() {
-        ffiClient.close()
+        try {
+            ffiClient.close()
+        } catch (e: ClientException) {
+            throw e.toError()
+        }
     }
 }
 

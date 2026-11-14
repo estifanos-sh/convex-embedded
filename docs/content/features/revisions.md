@@ -3,7 +3,7 @@ title: Revisions
 description: Keep, list, restore and remove the states of a replicated row, the writes the deployment refused among them.
 ---
 
-`revisions(table)`, from `defineEmbedded`, returns the revision helpers of a replicated table.
+`revisions(table)`, from the module's generated builders (`convex/_embedded/<module>.ts`), returns the revision helpers of a replicated table.
 They are not functions of their own: the application calls them from inside its own replicated
 queries and mutations, after checking that the caller may reach the row, as it checks any other
 read or write.
