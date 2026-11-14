@@ -15,23 +15,25 @@ export default defineConfig({
 The adapter finds the application as Convex's CLI does from Vite's root: the functions directory
 is `convex.json`'s `functions` (default `convex/`, or `src/convex/` in a `react-scripts` app), the schema is its `schema.ts`, which the
 adapter evaluates again whenever it changes, and the device-only functions are those under
-`local/` beside the functions directory when it exists. It discovers device-capable functions and writes, beside the schema:
+`local/` beside the functions directory when it exists. It discovers device-capable functions and writes `convex/_embedded/`, the one place an application imports generated code from:
 
-- `convex/embedded.generated.ts`, the contract: the schema's layout, the function manifest, the
-  module graph's hash, and the `local` builder device-only functions import;
-- `convex/_embedded/`, for each module of replicated functions its builders, which it imports
+- `_embedded/contract.ts`, the contract: the schema's layout, the function manifest and the
+  module graph's hash;
+- `_embedded/local.ts`, the `local` builder device-only functions import;
+- for each module of replicated functions its builders, which it imports
   `replicated` and `revisions` from, and under `_embedded/transport/` the internal query each
   page runs through on the deployment and the internal mutation each device write runs through,
-  and the schema's analysis they read, `_embedded/schema.ts`.
+  and the schema's analysis they read, `_embedded/schema.ts`. A replicated module's file also
+  exports `QueryCtx`, `MutationCtx` and `DataModel` over the replicated tables, as Convex's
+  `_generated/server` does for the whole schema.
 
 Commit them, and never edit them by hand. The adapter reads `convex/_generated`, so the first
 `convex dev --once` comes before the first build.
 
 Its options override what it finds: `schema` (the default export of `convex/schema.ts`), `local`
-(the device-only function directories), `convexDir`, `schemaPath` and `generatedPath`, and
+(the device-only function directories), `convexDir` and `schemaPath`, and
 `pack.signingKey`, the key the build signs the pack with ([Shipping updates](/guide/updates#signing-the-pack)).
-`generatedPath` is relative to `convexDir`; the adapter refuses a path inside `_generated/`, which
-Convex's code generator empties of every file it did not write. `convexEmbeddedUnplugin.vite` in `/unplugin` is the bare
+`convexEmbeddedUnplugin.vite` in `/unplugin` is the bare
 unplugin output without the worker format and chunk, function allowance, SSR externals,
 dependency pre-bundling settings and end-of-build service worker this adapter adds, so a Vite
 application uses `/vite`.

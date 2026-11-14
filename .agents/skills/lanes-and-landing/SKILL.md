@@ -68,7 +68,7 @@ jj status                                  # the working copy must hold nothing;
 jj rebase -b rift/<name> -d main
 ```
 
-- **A generated-file conflict** (any `_generated/`, `embedded.generated.ts`,
+- **A generated-file conflict** (any `_generated/`,
   `embeddedTransport/`, `_embedded/`, the contract outputs) is regenerated, never hand-merged. Leave
   the conflicted commits in the stack and run the generator in every commit of the lane, oldest
   first, each in a private working copy that `jj run` rewrites into the commit:

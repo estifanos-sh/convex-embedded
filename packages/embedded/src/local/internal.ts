@@ -17,7 +17,7 @@ import type { LocalBuilder } from "./types";
 /**
  * The builders for functions that execute only in the device runtime. Each takes a Convex-style
  * definition and returns the registration the generated device manifest carries. The generated
- * `convex/embedded.generated.ts` exports one as `local`; its functions live in the directories
+ * `convex/_embedded/local.ts` exports one as `local`; its functions live in the directories
  * the bundler's `local` option names, outside `convex/`, are never deployed, and run online or
  * offline. Each is a Convex `FunctionReference`, imported from its module, so Convex's hooks and
  * client take it as they take `api.module.name`: `useQuery(pinned)`,

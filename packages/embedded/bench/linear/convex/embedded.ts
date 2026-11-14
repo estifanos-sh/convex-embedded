@@ -2,7 +2,7 @@ import { defineEmbedded } from "@estifanos-sh/convex-embedded/server";
 
 import { components } from "./mount";
 import { Calls } from "./calls";
-import { embeddedManifest } from "./embedded.generated";
+import { embeddedManifest } from "./_embedded/contract";
 import schema from "./schema";
 
 const embedded = defineEmbedded({

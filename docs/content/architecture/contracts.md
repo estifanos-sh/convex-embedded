@@ -101,17 +101,18 @@ does not check Convex's own `_generated` output or the application files.
 
 ## The application's generated files
 
-For each application, the bundler writes four things into its `convex/` directory:
+For each application, the bundler writes these into `convex/_embedded/`, the one place an application imports generated code from:
 
-- **`embedded.generated.ts`**: the schema, the device manifest, the module graph's hash, which
-  modules are device-only, and the `local` builders. The manifest carries the builders' analysis,
+- **`_embedded/contract.ts`**: the schema, the device manifest, the module graph's hash and which
+  modules are device-only. The manifest carries the builders' analysis,
   and `defineEmbedded` refuses `EMBEDDED_DEFINITION` when the schema it is handed analyzes
   otherwise, so a `schema.ts` deployed without regenerating fails at deploy.
+- **`_embedded/local.ts`**: the `local` builders of the device-only functions.
 - **`_embedded/transport/<module>.ts`**: one module per application module with replicated
   functions, exporting each function's transport, which a device's records replay through; a
   deploy of an application module it was not generated from fails as Convex analyzes it.
 - **`_embedded/<module>.ts`**: the builders the application module imports, `replicated` and
-  `revisions`, over a manifest of the module's own functions and every function a reference in its
+  `revisions` and the types `QueryCtx`, `MutationCtx` and `DataModel` over the replicated tables, over a manifest of the module's own functions and every function a reference in its
   import closure can name, each by its kind (`"query"`, `"mutation"`, or `"remote "` and its kind).
   Convex deploys it as a module that registers no function, and a function added to one module
   changes only that module's bundle, its transport's and `embedded.ts`'s.

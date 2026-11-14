@@ -2,7 +2,7 @@ import Foundation
 import PackagePlugin
 
 /// Writes the files the bundler generates beside the application's Convex functions
-/// (`embedded.generated.ts`, `_embedded/`), as the Vite and Metro
+/// (`_embedded/`), as the Vite and Metro
 /// adapters do, by running the installed package's `platform.mjs` with `node` (22.12 or later). Run it
 /// after changing the functions, then push them with `npx convex dev`. ``Application`` says which
 /// application. The plugin may write the package directory alone (the Xcode project's, in Xcode);

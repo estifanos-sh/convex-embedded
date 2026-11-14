@@ -1,9 +1,10 @@
-import type { EmbeddedSchema } from "../schema/define";
+import type { EmbeddedSchema, ReplicatedDataModel } from "../schema/define";
 import type { EmbeddedComponent } from "./define";
 import { Deployment } from "./deployment";
 import { Installation } from "./installation";
 import { Serialized } from "./serialized";
 import type { Placements } from "./query";
+import type { EmbeddedMutationCtx, EmbeddedQueryCtx } from "./replicated";
 import { Surface } from "./surface";
 
 export { Settle } from "./settle";
@@ -23,6 +24,18 @@ const PLACED = {
  * kind, any other by `remote` and its kind.
  */
 export type Placed = keyof typeof PLACED;
+
+/**
+ * A replicated function's context over `Schema`'s replicated tables, as the generated
+ * `_embedded/<module>.ts` exports it. Written over the schema, so a data model that is not
+ * assignable to Convex's `GenericDataModel` where a table's type recurses (`e.tree`) still names it.
+ */
+export type QueryCtxOf<Schema extends EmbeddedSchema> = EmbeddedQueryCtx<
+  ReplicatedDataModel<Schema>
+>;
+export type MutationCtxOf<Schema extends EmbeddedSchema> = EmbeddedMutationCtx<
+  ReplicatedDataModel<Schema>
+>;
 
 /**
  * What a module's generated builders pass: the component `defineEmbedded` takes, its schema's

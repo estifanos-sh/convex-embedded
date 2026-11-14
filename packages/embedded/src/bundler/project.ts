@@ -52,17 +52,6 @@ export interface ProjectInput {
    * the same sources directly.
    */
   local?: string | string[];
-
-  /**
-   * Checked-in generated Embedded contract, relative to `convexDir`.
-   *
-   * This lives beside the application entrypoint, outside Convex's reserved
-   * `_generated` directory. Convex owns and rewrites that directory whenever
-   * its own code generator runs.
-   *
-   * @defaultValue `"embedded.generated.ts"`
-   */
-  generatedPath?: string;
 }
 
 /** Schema analysis serialized into the generated embedded application contract. */
@@ -77,6 +66,8 @@ export interface EmbeddedGeneratedSchema extends EmbeddedSchemaAnalysis {
  * in a module path.
  */
 const BUILDERS = "_embedded";
+export const CONTRACT = "contract";
+export const LOCAL = "local";
 const SOURCE_EXTENSIONS = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const DECLARATION_EXTENSIONS = /\.d\.(?:ts|mts|cts)$/;
 const TS_EXTENSIONS = /\.(?:ts|tsx|mts|cts)$/;
@@ -107,6 +98,7 @@ export class Project {
   readonly schemaPath: string;
   readonly embeddedPath: string;
   readonly generatedPath: string;
+  readonly localPath: string;
   /** The generated Convex modules holding each replicated function's transport (`Transport`). */
   readonly transportDir: string;
   /** The generated modules holding each replicated module's builders (`Module`). */
@@ -119,14 +111,10 @@ export class Project {
     this.convexDir = under(this.root, input.convexDir ?? "convex");
     this.schemaPath = under(this.convexDir, input.schemaPath ?? "schema.ts");
     this.embeddedPath = under(this.convexDir, "embedded.ts");
-    this.generatedPath = under(this.convexDir, input.generatedPath ?? "embedded.generated.ts");
     this.transportDir = under(this.convexDir, Transport.MODULE);
     this.buildersDir = under(this.convexDir, BUILDERS);
-    if (path.relative(this.convexDir, this.generatedPath).split(path.sep).includes("_generated")) {
-      throw new EmbeddedDefinitionError(
-        `generatedPath ${this.generatedPath} must live outside Convex's _generated directory, which Convex's code generator empties of files it did not write; place it beside the schema, as the default embedded.generated.ts does`,
-      );
-    }
+    this.generatedPath = path.join(this.buildersDir, `${CONTRACT}.ts`);
+    this.localPath = path.join(this.buildersDir, `${LOCAL}.ts`);
     const local = input.local === undefined ? [] : [input.local].flat();
     this.localDirs = local.map((dir) => under(this.root, dir));
     for (const [index, localDir] of this.localDirs.entries()) {
@@ -168,15 +156,15 @@ export class Project {
       .every((part) => part !== "_generated");
   }
 
-  /** Whether a relative or absolute `specifier` from `importer` names the generated contract. */
+  /** Whether a relative or absolute `specifier` from `importer` names the generated contract or `local`. */
   generated(importer: string, specifier: string): boolean {
     if (!specifier.startsWith(".") && !path.isAbsolute(specifier)) return false;
     const base = path.resolve(path.dirname(importer), specifier);
-    if (base === this.generatedPath) return true;
-    if (base.replace(/\.[^.]+$/, "") === this.generatedPath.replace(/\.[^.]+$/, "")) return true;
-    return PROJECT_SOURCE_EXTENSIONS.some(
-      (extension) => `${base}${extension}` === this.generatedPath,
-    );
+    return [this.generatedPath, this.localPath].some((file) => {
+      if (base === file) return true;
+      if (base.replace(/\.[^.]+$/, "") === file.replace(/\.[^.]+$/, "")) return true;
+      return PROJECT_SOURCE_EXTENSIONS.some((extension) => `${base}${extension}` === file);
+    });
   }
 
   /**
@@ -202,7 +190,7 @@ export class Project {
     if (!specifier.startsWith(".") && !path.isAbsolute(specifier)) return undefined;
     const base = path.resolve(path.dirname(importer), specifier).replace(/\.[cm]?[jt]sx?$/, "");
     if (!inside(base, this.buildersDir) || base === this.buildersDir) return undefined;
-    if (inside(base, this.transportDir)) return undefined;
+    if (inside(base, this.transportDir) || this.generated(importer, specifier)) return undefined;
     return posix(path.relative(this.buildersDir, base));
   }
 

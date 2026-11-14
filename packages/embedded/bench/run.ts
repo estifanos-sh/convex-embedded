@@ -1403,7 +1403,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
   await workspace.must(workspace.vp, ["build", "--config", "bench/node.config.ts"], {
     cwd: workspace.package,
   });
-  const pack = join(workspace.package, "bench/linear/convex/embedded.generated.pack");
+  const pack = join(workspace.package, "bench/linear/convex/_embedded/contract.pack");
   await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
     cwd: workspace.package,
   });

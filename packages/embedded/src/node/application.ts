@@ -40,7 +40,7 @@ export class Application {
     const decoded = Application.decode(exports, url);
     if (decoded === undefined) {
       throw new EmbeddedDefinitionError(
-        `ConvexEmbeddedClient's application ${url} is not the bundler's embedded.generated module; regenerate it.`,
+        `ConvexEmbeddedClient's application ${url} is not the bundler's _embedded/contract module; regenerate it.`,
       );
     }
     return new Application(

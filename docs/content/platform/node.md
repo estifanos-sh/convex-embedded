@@ -9,7 +9,7 @@ native addon. Your program's
 main thread only posts calls to it and receives their answers, as a browser page does with its
 worker, so it never waits on the store.
 
-The worker loads the application from `convex/embedded.generated.ts`, the contract the bundler
+The worker loads the application from `convex/_embedded/contract.ts`, the contract the bundler
 writes: its schema, its Convex modules, its device-only modules and its module graph hash. A
 bundler adapter writes it as it builds (`@estifanos-sh/convex-embedded/unplugin` for esbuild,
 Rollup, Rolldown, Rspack, webpack or `Bun.build`, or the Vite adapter); commit it, and never edit
@@ -19,7 +19,7 @@ it by hand.
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/node";
 
 const client = new ConvexEmbeddedClient(process.env.CONVEX_URL, {
-  application: new URL("./convex/embedded.generated.js", import.meta.url),
+  application: new URL("./convex/_embedded/contract.js", import.meta.url),
   path: ".convex-embedded/app.store",
 });
 
@@ -30,7 +30,7 @@ await client.open();
 from the working directory. Both threads import it at run time, and with it the modules it names,
 from where they sit beside it, so run the sources as they are laid out: Bun runs them directly,
 and Node runs what a TypeScript build that keeps the layout emits. Beside the generated module the
-bundler writes the device pack, `embedded.generated.pack/`, which the worker reads from beside the
+bundler writes the device pack, `_embedded/contract.pack/`, which the worker reads from beside the
 module it runs: a build that emits elsewhere copies it there, or the client fails
 `EMBEDDED_DEFINITION`. The first argument is
 the Convex deployment's URL, `undefined` for a device-only client; `path` is the store's file,
@@ -57,9 +57,9 @@ await Bun.build({
 });
 ```
 
-The plugin writes `convex/embedded.generated.ts` as every adapter does, and adds the store's
+The plugin writes `convex/_embedded/contract.ts` as every adapter does, and adds the store's
 worker, that module and each device-only module it names as entrypoints of the binary. It then
-points the program's `new URL("./convex/embedded.generated.js", import.meta.url)` and the client's
+points the program's `new URL("./convex/_embedded/contract.js", import.meta.url)` and the client's
 worker at their places inside the binary, so the client's options do not change; pass
 `application` in that `new URL(…, import.meta.url)` form, since a path string resolves from the
 working directory, outside the binary. The addon for the build's target is embedded with the

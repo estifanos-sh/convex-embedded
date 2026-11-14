@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import { local } from "../convex/embedded.generated";
+import { local } from "../convex/_embedded/local";
 
 /** How many of the run's `nests` rows the store holds. */
 export const held = local.query({

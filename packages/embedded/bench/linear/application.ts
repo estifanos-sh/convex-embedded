@@ -19,7 +19,7 @@ export function benchApplication(): Application {
   const data = packaged("icu", "icu.dat");
   if (data === undefined)
     throw new Error("the bench needs dist/icu/icu.dat: node tools/build.ts icu");
-  const dir = join(data, "../../../bench/linear/convex/embedded.generated.pack");
+  const dir = join(data, "../../../bench/linear/convex/_embedded/contract.pack");
   const functions = Functions.decode(embeddedFunctions);
   if (functions === undefined) throw new Error("the bench application has no function manifest");
   return new Application(

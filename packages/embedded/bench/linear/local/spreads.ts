@@ -1,7 +1,7 @@
 import { makeFunctionReference } from "convex/server";
 import { v } from "convex/values";
 
-import { local } from "../convex/embedded.generated";
+import { local } from "../convex/_embedded/local";
 
 const placed = makeFunctionReference<"mutation">("spreads:place");
 

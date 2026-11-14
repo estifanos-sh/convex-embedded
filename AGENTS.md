@@ -80,9 +80,8 @@ it; never work around the check.
   `Limits.swift` and `Contract.swift`; `packages/swift/Sources/ConvexMobile/ErrorCode.swift`; `crates/value/src/limits.rs`,
   `crates/value/src/domain.rs`, `crates/value/src/digests.txt`, `crates/storage/src/types/push.rs`, `crates/binding/src/call.rs`, `packages/embedded/cpp/ConvexEmbeddedPerformed.hpp`,
   `crates/storage/src/keyspace/records.txt`, `crates/host/include/convex_embedded_host.h`;
-  each application's `embedded.generated.ts`, and
-  `_embedded/` (each module's builders, and its transports under `_embedded/transport/`)
-  (`demos/notes/convex/embedded.generated.ts`).
+  each application's `_embedded/` (its contract, `local`, each module's builders, and its
+  transports under `_embedded/transport/`) (`demos/notes/convex/_embedded/contract.ts`).
 
 ## Principles
 

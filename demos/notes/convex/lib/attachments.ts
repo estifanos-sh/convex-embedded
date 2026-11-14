@@ -1,10 +1,6 @@
-import type { ReplicatedDataModel } from "@estifanos-sh/convex-embedded/schema";
-import type { EmbeddedMutationCtx, EmbeddedQueryCtx } from "@estifanos-sh/convex-embedded/server";
 import type { GenericId } from "convex/values";
 
-import type schema from "../schema";
-
-type QueryCtx = EmbeddedQueryCtx<Pick<ReplicatedDataModel<typeof schema>, "attachments">>;
+import type { MutationCtx, QueryCtx } from "../_embedded/blocks";
 
 export async function attachmentByToken(db: Pick<QueryCtx["db"], "query">, token: string) {
   return await db
@@ -21,10 +17,6 @@ export async function attachmentUrl(
   const attachment = await attachmentByToken(db, token);
   return attachment ? await storage.getUrl(attachment.storageId) : null;
 }
-
-type MutationCtx = EmbeddedMutationCtx<
-  Pick<ReplicatedDataModel<typeof schema>, "attachments" | "documents">
->;
 
 /** A stored file attached to a document under a client's token. */
 export type Attachment = {

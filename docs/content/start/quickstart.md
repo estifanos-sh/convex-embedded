@@ -93,7 +93,7 @@ rows never leave the device, and `defineTable` rows stay on the deployment
 import { defineEmbedded } from "@estifanos-sh/convex-embedded/server";
 
 import { components } from "./_generated/api";
-import { embeddedManifest } from "./embedded.generated";
+import { embeddedManifest } from "./_embedded/contract";
 import schema from "./schema";
 
 const embedded = defineEmbedded({
@@ -108,7 +108,7 @@ export const { push, pull } = embedded;
 Devices replicate through `embedded:push` and `embedded:pull`, so the module is
 `convex/embedded.ts` and exports `push` and `pull` under these names. Its manifest
 names every function a device may run, which a device's write or page names.
-`convex/embedded.generated.ts` does not exist yet: the bundler writes it in step 9. Commit it, and
+`convex/_embedded/contract.ts` does not exist yet: the bundler writes it in step 9. Commit it, and
 never edit it by hand.
 
 **5. Write functions.** `replicated.query` and `replicated.mutation` take a Convex definition and
@@ -178,7 +178,7 @@ read and write `localTable` rows, read replicated ones, and never reach the depl
 <!-- sample: demos/notes/local/pins.ts -->
 
 ```ts
-import { local } from "../convex/embedded.generated.js";
+import { local } from "../convex/_embedded/local.js";
 import { v } from "convex/values";
 
 export const toggle = local.mutation({
@@ -300,7 +300,7 @@ A device-only function is a Convex function reference too, imported from its mod
 **9. Generate, deploy and run**, in this order:
 
 ```sh
-npx vite build   # writes convex/embedded.generated.ts and convex/_embedded/
+npx vite build   # writes convex/_embedded/
 npx convex dev   # pushes the schema and functions; keep it running
 npx vite         # in a second terminal; open the URL it prints
 ```

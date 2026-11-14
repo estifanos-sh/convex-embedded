@@ -1,7 +1,7 @@
 import { makeFunctionReference } from "convex/server";
 import { v, type GenericId } from "convex/values";
 
-import { local } from "../convex/embedded.generated";
+import { local } from "../convex/_embedded/local";
 
 const issue = v.object({
   key: v.string(),

@@ -1,11 +1,8 @@
-import type { ReplicatedDataModel } from "@estifanos-sh/convex-embedded/schema";
-import type { EmbeddedMutationCtx } from "@estifanos-sh/convex-embedded/server";
 import type { DocumentByName } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
-import { replicated } from "./_embedded/blocks";
+import { replicated, type DataModel, type MutationCtx } from "./_embedded/blocks";
 import { attach, attachmentPath } from "./lib/attachments";
-import type schema from "./schema";
 import {
   clipped,
   mapped,
@@ -17,8 +14,6 @@ import {
   type Mark,
 } from "../lib/rich";
 
-type DataModel = ReplicatedDataModel<typeof schema>;
-type MutationCtx = EmbeddedMutationCtx<DataModel>;
 type Block = DocumentByName<DataModel, "blocks">;
 type BlockId = Block["_id"];
 type DocumentId = DocumentByName<DataModel, "documents">["_id"];

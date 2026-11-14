@@ -311,10 +311,7 @@ export class Evaluator {
       const { project } = this;
       if (project !== undefined && (specifier.startsWith(".") || path.isAbsolute(specifier))) {
         const target = this.spelled(path.resolve(resolveDir, specifier));
-        const generated = stem(project.generatedPath);
-        // `./embedded.generated` names the contract with no extension, which `stem` would strip.
-        if (target === generated || stem(target) === generated)
-          return { namespace: CONTRACT, path: project.generatedPath };
+        if (project.generated(importer, specifier)) return { namespace: CONTRACT, path: target };
         if (project.builders(importer, specifier) !== undefined)
           return { namespace: BUILDERS, path: target };
       }
@@ -388,8 +385,4 @@ function source(file: string): ResolveResult {
  */
 function nodeModule(): typeof import("node:module") {
   return process.getBuiltinModule("node:module");
-}
-
-function stem(file: string): string {
-  return file.replace(/\.[^./]+$/, "");
 }

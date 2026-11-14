@@ -10,7 +10,7 @@ when they differ.
 
 ## Build, then deploy
 
-Every build writes `convex/embedded.generated.ts` and `convex/_embedded/` from the functions as
+Every build writes `convex/_embedded/` from the functions as
 they stand ([Browser and Vite](/platform/browser)). Commit them and deploy them with the
 functions. Each `_embedded/transport/<module>.ts` refuses an application module it was not
 generated from, so a deploy of functions changed since the last build fails as Convex analyzes it:

@@ -22,7 +22,7 @@ export type DefineEmbeddedOptions<Schema extends EmbeddedSchema> = {
   /** The installed component: `components.embedded`, after `app.use(embedded)` in `convex.config.ts`. */
   component: EmbeddedComponent;
   /**
-   * `embeddedManifest` from the generated `convex/embedded.generated.ts`: the functions the
+   * `embeddedManifest` from the generated `convex/_embedded/contract.ts`: the functions the
    * bundler found a device may run, and so the only ones a device's write replays through.
    */
   manifest?: FunctionManifest;
@@ -50,7 +50,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
     const written = decodeStamp(options.manifest);
     if (written !== undefined && written !== JSON.stringify(options.schema.analysis))
       throw new EmbeddedDefinitionError(
-        "convex/schema.ts changed since the bundler wrote convex/embedded.generated.ts and convex/_embedded/: rebuild to regenerate them.",
+        "convex/schema.ts changed since the bundler wrote convex/_embedded/: rebuild to regenerate them.",
       );
     const installation = new Installation(options);
     super(installation, new Deployment());
@@ -68,7 +68,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
  * Creates the endpoints an embedded app replicates through, in `convex/embedded.ts`. A module
  * takes its builders, `replicated` and `revisions`, from its generated
  * `convex/_embedded/<module>.ts`, and the device-only builders, `local`, from the generated
- * `convex/embedded.generated.ts`; a plain Convex function is hosted. See `/guide/functions`.
+ * `convex/_embedded/local.ts`; a plain Convex function is hosted. See `/guide/functions`.
  *
  * @typeParam Schema The placement-aware application schema.
  * @param options Component, schema, and optional function manifest bindings.

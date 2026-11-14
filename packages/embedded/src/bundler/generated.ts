@@ -8,7 +8,7 @@ import { Transport } from "../server/transport";
 
 import type { EmbeddedFunctionManifest, EmbeddedFunctionManifestEntry } from "./bundle";
 import { Mount } from "./mount";
-import type { Project } from "./project";
+import { CONTRACT, LOCAL, type Project } from "./project";
 import type { Analysis } from "../../../../docs/engineering/size.yaml";
 
 const SOURCE_EXTENSION = /\.([mc]?)(?:tsx?|jsx?)$/;
@@ -52,6 +52,7 @@ export class Generated {
       | "buildersPath"
       | "embeddedPath"
       | "generatedPath"
+      | "localPath"
       | "schemaPath"
       | "transportDir"
     >,
@@ -80,8 +81,14 @@ export class Generated {
     const stamped = this.#replicated().length > 0;
     const manifest = `${literal(graph.manifest)} as const`;
     return `${HEADER}
-import { defineLocal${stamped ? ", stampManifest" : ""} } from "@estifanos-sh/convex-embedded/internal/local";
-${stamped ? `\nimport { analysis } from "${this.specifier(this.project.buildersPath(ANALYSIS))}";\n` : ""}import schema from "${this.specifier(this.project.schemaPath)}";
+${
+  stamped
+    ? `import { stampManifest } from "@estifanos-sh/convex-embedded/internal/local";
+
+import { analysis } from "${this.specifier(this.project.buildersPath(ANALYSIS))}";
+`
+    : ""
+}import schema from "${this.specifier(this.project.schemaPath)}";
 
 export { schema };
 
@@ -108,10 +115,16 @@ export const packKey = ${JSON.stringify(graph.pack.key)};
 // follows a literal \`import()\` even where nothing calls it, and this module is in the
 // deployment's bundle, where device-only code never goes.
 export const localModules = {${localModules === "" ? "" : `\n${localModules}\n`}};
+`;
+  }
 
-// Pure, so a deployment module that imports only the manifest leaves the device's builders out.
-export const local: ReturnType<typeof defineLocal<typeof schema>> =
-  /* @__PURE__ */ defineLocal(schema);
+  local(): string {
+    return `${HEADER}
+import { defineLocal } from "@estifanos-sh/convex-embedded/internal/local";
+
+import schema from "${Generated.#specifier(this.project.localPath, this.project.schemaPath)}";
+
+export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(schema);
 `;
   }
 
@@ -190,11 +203,20 @@ ${exported.join("\n\n")}
       sources.set(
         at,
         `${HEADER}
-import { Module } from "@estifanos-sh/convex-embedded/internal/replicated";
+import type { ReplicatedDataModel } from "@estifanos-sh/convex-embedded/schema";
+import {
+  Module,
+  type MutationCtxOf,
+  type QueryCtxOf,
+} from "@estifanos-sh/convex-embedded/internal/replicated";
 
 import { components } from "${mount.specifier(at)}";
 import type schema from "${Generated.#specifier(at, this.project.schemaPath)}";
 import { analysis } from "${Generated.#specifier(at, analysis)}";
+
+export type DataModel = ReplicatedDataModel<typeof schema>;
+export type QueryCtx = QueryCtxOf<typeof schema>;
+export type MutationCtx = MutationCtxOf<typeof schema>;
 
 export const { replicated, revisions } = new Module<typeof schema>({
   component: ${mount.reference},
@@ -247,6 +269,11 @@ export const analysis =
       throw new EmbeddedDefinitionError(
         `the replicated module ${ANALYSIS} would generate its builders where the schema's analysis lives: rename it`,
       );
+    for (const reserved of [CONTRACT, LOCAL])
+      if (modules.includes(reserved))
+        throw new EmbeddedDefinitionError(
+          `the replicated module ${reserved} would generate its builders where the generated ${reserved} lives: rename it`,
+        );
     if (modules.includes(SETTLE))
       throw new EmbeddedDefinitionError(
         `the replicated module ${SETTLE} would generate its transport where a field's settle lives (${Transport.MODULE}): rename it`,
@@ -308,6 +335,7 @@ export const analysis =
    */
   async write(): Promise<void> {
     await Generated.#replace(this.path, this.render());
+    await Generated.#replace(this.project.localPath, this.local());
     const replicated = this.#replicated();
     const mount = replicated.length === 0 ? undefined : await Mount.open(this.project.embeddedPath);
     const transports = this.transports();
@@ -316,7 +344,16 @@ export const analysis =
       await Generated.#replace(file, source);
     for (const dir of [this.project.transportDir, this.project.buildersDir])
       for (const file of await Generated.#files(dir))
-        if (!transports.has(file) && !builders.has(file)) await rm(file, { force: true });
+        if (!this.#kept(file, transports, builders)) await rm(file, { force: true });
+  }
+
+  #kept(file: string, ...written: Array<ReadonlyMap<string, string>>): boolean {
+    return (
+      file === this.path ||
+      file === this.project.localPath ||
+      path.relative(this.pack, file).split(path.sep)[0] !== ".." ||
+      written.some((files) => files.has(file))
+    );
   }
 
   /** Every file under `dir`; a missing directory holds none. */

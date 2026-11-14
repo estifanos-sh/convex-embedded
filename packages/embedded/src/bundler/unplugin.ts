@@ -179,8 +179,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions | undefine
 
 /**
  * Bundler adapters that generate the embedded registry and identity modules, and write the
- * checked-in generated files beside the schema (`convex/embedded.generated.ts`,
- * `convex/_embedded/`); commit them and never edit them. The
+ * checked-in generated files in `convex/_embedded/`; commit them and never edit them. The
  * adapter finds the application as Convex's CLI does from the bundler's root: the functions
  * directory `convex.json` names (default `convex/`), its `schema.ts`, and the device-only
  * functions under `local/` beside it when it exists; each option overrides what it finds. It reads

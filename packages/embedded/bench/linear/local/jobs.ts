@@ -1,6 +1,6 @@
 import { v, type GenericId } from "convex/values";
 
-import { local } from "../convex/embedded.generated";
+import { local } from "../convex/_embedded/local";
 
 /** A year out, so a scheduled job stays pending for the whole of a gate. */
 const FAR = 31_536_000_000;

@@ -1,6 +1,6 @@
 import { api } from "../convex/_generated/api.js";
 import type { Id } from "../convex/_generated/dataModel.js";
-import { local } from "../convex/embedded.generated.js";
+import { local } from "../convex/_embedded/local.js";
 import { v } from "convex/values";
 
 /** Stores the bytes on this device, checked against what was chosen. */

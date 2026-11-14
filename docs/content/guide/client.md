@@ -99,7 +99,7 @@ takes its own:
 | Entrypoint      | Options                                                                                                                                    |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `/browser`      | none; the bundler supplies the functions and the worker                                                                                    |
-| `/node`, `/bun` | `application` (the generated `convex/embedded.generated.ts`, which the worker thread loads), `path?` (default `"embedded.store"`), `otel?` |
+| `/node`, `/bun` | `application` (the generated `convex/_embedded/contract.ts`, which the worker thread loads), `path?` (default `"embedded.store"`), `otel?` |
 | `/native`       | `path?` (default `"embedded.store"`), `otel?`; the Metro adapter supplies the functions                                                    |
 
 Omit the URL (`undefined`) for a device-only client: hosted calls and `client.url` then fail

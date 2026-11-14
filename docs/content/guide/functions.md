@@ -28,9 +28,10 @@ a replicated function's `ctx` names only the replicated tables.
 
 ## Shared helpers
 
-A replicated function's `ctx` is `EmbeddedQueryCtx` or `EmbeddedMutationCtx` over the schema's
-`ReplicatedDataModel`. A helper that both a replicated function and a plain Convex one call is
-typed on the replicated tables it reads, and a plain function's `ctx` passes for it. A hosted row
+A replicated function's `ctx` is `QueryCtx` or `MutationCtx`, which each module's generated
+`convex/_embedded/<module>.ts` exports over the schema's replicated tables, with their `DataModel`,
+as `_generated/server` does for the whole schema. A helper that both a replicated function and a
+plain Convex one call is typed on them, and a plain function's `ctx` passes for it. A hosted row
 holds no collaborative field, so such a helper reads one only from a replicated `ctx`. A helper typed
 on the deployment's whole data model (`QueryCtx` from `_generated/server`) refuses a replicated
 `ctx`, whose functions cannot reach a hosted-only table.
@@ -38,8 +39,6 @@ on the deployment's whole data model (`QueryCtx` from `_generated/server`) refus
 <!-- sample: demos/notes/convex/lib/attachments.ts -->
 
 ```ts
-type QueryCtx = EmbeddedQueryCtx<Pick<ReplicatedDataModel<typeof schema>, "attachments">>;
-
 export async function attachmentByToken(db: Pick<QueryCtx["db"], "query">, token: string) {
   return await db
     .query("attachments")
@@ -55,7 +54,7 @@ Each module imports `replicated` and `revisions` from its generated builders,
 (`api.notes.list`, `internal.notes.archive`, `makeFunctionReference("notes:list")`; a computed
 reference such as `api.notes[name]` names every function of `notes`). `convex/embedded.ts`
 exports the `push` and `pull` endpoints, over the whole manifest. The generated
-`convex/embedded.generated.ts` exports `local`.
+`convex/_embedded/local.ts` exports `local`.
 
 | Builder                                          | Runs                                                                        |
 | ------------------------------------------------ | --------------------------------------------------------------------------- |

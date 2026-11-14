@@ -145,7 +145,7 @@ export default defineConfig(async ({ mode }) => {
       watch: {
         // This file is an output of the Embedded plugin. Schema and function
         // sources already invalidate the virtual modules that consume it.
-        ignored: [resolve(convexDir, "embedded.generated.ts")],
+        ignored: [resolve(convexDir, "_embedded/contract.ts")],
       },
     },
     plugins: [

@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 
-import { local } from "../convex/embedded.generated";
+import { local } from "../convex/_embedded/local";
 
 /** Late note `n`'s note as the device holds it, `null` when it has none. */
 export const one = local.query({

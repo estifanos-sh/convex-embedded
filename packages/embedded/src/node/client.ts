@@ -19,7 +19,7 @@ const DEFAULT_PATH = "embedded.store";
  */
 export interface ConvexEmbeddedClientOptions extends BaseConvexClientOptions {
   /**
-   * The application's generated module, `convex/embedded.generated.ts` as the build emits it: a
+   * The application's generated module, `convex/_embedded/contract.ts` as the build emits it: a
    * `file:` URL, or a path resolved from the working directory. The store's worker thread loads
    * the application's schema and functions from it.
    */
@@ -81,7 +81,7 @@ export class ThreadClient extends EmbeddedClient {
  * @example
  * ```ts
  * const client = new ConvexEmbeddedClient(process.env.CONVEX_URL, {
- *   application: new URL("./convex/embedded.generated.js", import.meta.url),
+ *   application: new URL("./convex/_embedded/contract.js", import.meta.url),
  * });
  *
  * await client.open();

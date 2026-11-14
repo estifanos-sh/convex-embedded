@@ -71,7 +71,7 @@
   "ignoreExportsUsedInFile": true,
   "ignoreExports": [
     {
-      "file": "**/embedded.generated.ts",
+      "file": "**/_embedded/contract.ts",
       "exports": ["schema", "modules", "localModules", "moduleGraphHash", "schemaHash"]
     }
   ],

@@ -557,7 +557,7 @@ fn seeded(pack: &str, dir: &Path) -> Result<(), String> {
         Ok(Some(_)) => Ok(()),
         Ok(None) => Err(format!("{SEED} never settled over the pack {pack}")),
         Err(failure) => Err(format!(
-            "{failure}: build the bench application's pack with `vp build --config bench/node.config.ts` in packages/embedded and pass bench/linear/convex/embedded.generated.pack"
+            "{failure}: build the bench application's pack with `vp build --config bench/node.config.ts` in packages/embedded and pass bench/linear/convex/_embedded/contract.pack"
         )),
     }
 }

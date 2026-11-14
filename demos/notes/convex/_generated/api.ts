@@ -9,8 +9,10 @@
  */
 
 import type * as _embedded_blocks from "../_embedded/blocks.js";
+import type * as _embedded_contract from "../_embedded/contract.js";
 import type * as _embedded_documents from "../_embedded/documents.js";
 import type * as _embedded_files from "../_embedded/files.js";
+import type * as _embedded_local from "../_embedded/local.js";
 import type * as _embedded_meta from "../_embedded/meta.js";
 import type * as _embedded_rev from "../_embedded/rev.js";
 import type * as _embedded_review from "../_embedded/review.js";
@@ -42,8 +44,10 @@ import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
   "_embedded/blocks": typeof _embedded_blocks;
+  "_embedded/contract": typeof _embedded_contract;
   "_embedded/documents": typeof _embedded_documents;
   "_embedded/files": typeof _embedded_files;
+  "_embedded/local": typeof _embedded_local;
   "_embedded/meta": typeof _embedded_meta;
   "_embedded/rev": typeof _embedded_rev;
   "_embedded/review": typeof _embedded_review;

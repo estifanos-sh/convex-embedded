@@ -1,7 +1,7 @@
 import { createFunctionHandle, log, makeFunctionReference } from "convex/server";
 import { v, type GenericId } from "convex/values";
 
-import { local } from "../convex/embedded.generated";
+import { local } from "../convex/_embedded/local";
 import type { Handles } from "../../../../../docs/spec/errors/unsupported.yaml";
 
 /**

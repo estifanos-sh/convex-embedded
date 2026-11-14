@@ -1,7 +1,7 @@
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
-import { local } from "../convex/embedded.generated";
+import { local } from "../convex/_embedded/local";
 
 export const insert = local.mutation({
   args: { run: v.string(), from: v.number(), count: v.number(), bytes: v.number() },

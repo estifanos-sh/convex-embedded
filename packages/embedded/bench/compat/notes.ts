@@ -53,7 +53,6 @@ export const notes = async (paths: Paths): Promise<Application> => {
       analysis,
       root,
       convexDir: "convex",
-      generatedPath: "embedded.generated.ts",
       local: join(root, "local"),
     },
   ]);

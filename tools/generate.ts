@@ -1,6 +1,6 @@
 // Regenerates everything derived from the package's source: the name of Convex's ICU data file
 // (`tools/icu.ts`), the contract identities and every output they write, the component API (Convex codegen against a private backend), `dist`, each
-// application's checked-in `embedded.generated.ts` and `_embedded/` (builders and transports), and the root
+// application's checked-in `_embedded/` (contract, builders and transports), and the root
 // application's API (Convex codegen again).
 //
 //   node tools/generate.ts                 regenerate; print what was rewritten
@@ -35,7 +35,7 @@ const vp = process.env.CONVEX_EMBEDDED_VP ?? bin(root, "vp");
 // The root application's functions, which the root `convex.json` names.
 const APP_FUNCTIONS = "demos/notes/convex";
 
-// Each application with a checked-in `embedded.generated.ts`, laid out as its build's plugin lays
+// Each application with a checked-in `_embedded/`, laid out as its build's plugin lays
 // it out: its root, Convex directory, device-only directory and schema module.
 const APPLICATIONS = [
   ["demos/notes/web", "demos/notes/convex", "demos/notes/local", "demos/notes/convex/schema.ts"],
@@ -124,15 +124,12 @@ const application = (): Promise<void> =>
  */
 const applications = async (): Promise<string[]> => {
   const listed = (): string[] =>
-    APPLICATIONS.flatMap(([, convex]) => [
-      join(root, convex, "embedded.generated.ts"),
-      ...["_embedded"].flatMap((generated) => {
-        const dir = join(root, convex, generated);
-        return existsSync(dir)
-          ? readdirSync(dir, { recursive: true, encoding: "utf8" }).map((file) => join(dir, file))
-          : [];
-      }),
-    ]);
+    APPLICATIONS.flatMap(([, convex]) => {
+      const dir = join(root, convex, "_embedded");
+      return existsSync(dir)
+        ? readdirSync(dir, { recursive: true, encoding: "utf8" }).map((file) => join(dir, file))
+        : [];
+    });
   const read = (path: string): string | undefined =>
     existsSync(path) && statSync(path).isFile() ? readFileSync(path, "utf8") : undefined;
   const before = new Map(listed().map((path) => [path, read(path)]));
