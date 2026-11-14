@@ -236,13 +236,14 @@ OwnWrites:
     rows are released, as Convex's optimistic update holds until results reach the mutation, and the
     refusal then answers; an applied write reads back over no refusal answered at or after its commit
     (Refused). Its rows include a row it moved out of what the run reads, which the run no longer
-    names, so the store, not the watch, answers whether one stands: a pending write, or one applied
-    after the refusal and not yet released, to a table the run reads by a range (whole, or through an
-    index) reads back over the refusal in a held watch, a newly opened one and a call alike. That
-    holds the refusal back for a write to another row of that table too, until it is released; a
-    row the run reads by id alone counts only while the run reads it. Release takes 256 rows a turn, oldest first, and a refused page lists none of them, so
-    a run over more applied rows than that, or over a stream of writes, reads back fewer rows each
-    turn until the refusal answers.
+    names: a pending write, or one applied after the refusal and not yet released, to a table the
+    run reads by a range (whole, or through an index) reads back over a refusal that carries its
+    time, and a run so refused reads each such table whole, so each such write and each release runs
+    it again and the refusal answers once the last is released. The trade: a write to another row
+    of that table holds the refusal back too, until it is released; a row the run reads by id alone
+    counts only while the run reads it. Release takes 256 rows a turn,
+    oldest first, and a refused page lists none of them, so a run over more applied rows than that,
+    or over a stream of writes, reads back fewer rows each turn until the refusal answers.
   from: [Unreturned, Refused, sync/pages.Applied, principles.Convex, principles.Deterministic]
   checked: [reads]
 
@@ -273,7 +274,7 @@ Settled:
     its page waited on (sync/pages.yaml, Watch), the writes settled since answering over it until
     released (OwnWrites).
   from: [principles.Deterministic, mutations/settlement.Answered]
-  checked: [reread, settled]
+  checked: [reread, settled, opening]
 
 Writer:
   rule: >-

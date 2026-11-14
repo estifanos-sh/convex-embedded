@@ -57,10 +57,8 @@ Watch:
     snapshot, so it lands alone once its transition is past the device's own pushes' fence. The
     fence is the page's: held, the page waits on the newest push the deployment had then answered
     and lands, at the first transition that reaches it, the latest answer it holds, even one held
-    under a push answered since, whose rows answer over it until released (Applied). So a device
-    pushing faster than transitions reach its pushes lands each page once results pass the push it
-    waited on, often several transitions on, never only once it stops writing; and a
-    row that changes again never holds it back; the page has answered at that transition
+    under a push answered since, whose rows answer over it until released (Applied). A row that
+    changes again never holds it back; the page has answered at that transition
     (Applied) once an answer names what the store then holds. A row whose field needs a later bound
     than any change handed (fields/log.yaml, Reread; fields/feeds.yaml, Unrevoked) is read again
     with its fingerprint left out of those the watch names. So a change reruns
