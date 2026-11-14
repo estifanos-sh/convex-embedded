@@ -431,14 +431,14 @@ export class EditorCheck {
     let holding = false;
     try {
       if (pace === "unwritten") {
-        await this.hold(page, undefined, ["blocks:type"]);
+        await this.hold(page, undefined, ["blocks:edit"]);
         holding = true;
       }
       for (const key of each.keys) {
         if (holds !== undefined && !holding && INTENTS.has(key)) {
           await this.settled(device);
           if (pace === "refiled") this.gate.pause();
-          await this.hold(page, holds, pace === "refiled" ? ["blocks:type"] : []);
+          await this.hold(page, holds, pace === "refiled" ? ["blocks:edit"] : []);
           holding = true;
         }
         if (pace === "awaiting" && !holding && INTENTS.has(key)) {

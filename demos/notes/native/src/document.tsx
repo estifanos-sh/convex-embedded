@@ -28,7 +28,7 @@ import { documentStatus, type DocumentSaveState } from "./status";
 import { colors, fontSize, radius, spacing } from "./theme";
 
 import { Signal } from "../../lib/signal";
-import { Title } from "../../lib/title";
+import { rebase, Title } from "../../lib/title";
 
 export type DocumentScreenHandle = {
   requestClose: () => void;
@@ -175,10 +175,11 @@ export const DocumentScreen = memo(
     useEffect(() => {
       if (openedDocumentId === undefined) return;
       const id = openedDocumentId;
-      const title = new Title(
-        (edit) => client.mutation(api.documents.editTitle, { id, ...edit }),
-        titleValueRef.current,
-      );
+      const title = new Title(async (edit) => {
+        const next = rebase(edit.view, edit.base, edit.next);
+        await client.mutation(api.documents.editTitle, { id, title: next });
+        return next;
+      }, titleValueRef.current);
       titleRef.current = { title };
       const stop = title.subscribe(() => {
         titleValueRef.current = title.draft;

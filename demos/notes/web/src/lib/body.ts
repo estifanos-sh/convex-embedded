@@ -5,7 +5,7 @@ import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
 import { Pages } from "../../../lib/pages";
-import { utf16, type Mark } from "../../../lib/rich";
+import { marked, mapped, scalarAt, utf16, type Mark } from "../../../lib/rich";
 import {
   lists,
   matching,
@@ -132,7 +132,7 @@ function decodeCopied(input: unknown): Copied[] | undefined {
 
 /**
  * A document's body as its rows of blocks, each shown by its own native input and written by the
- * block functions (`demos/notes/convex/blocks.ts`): a keystroke is one `blocks:type` of its block,
+ * block functions (`demos/notes/convex/blocks.ts`): a keystroke is one `blocks:edit` of its block,
  * and Enter, Backspace at a block's start, indenting, moving, formatting and uploads are each one
  * intent the handler carries out on the rows. The editor renders what the rows hold and keeps the
  * caret; it never computes text, marks or placement itself.
@@ -633,11 +633,8 @@ export class Body implements Holder {
       if (block === undefined)
         this.#blocks.set(
           row._id,
-          new Block(this, row, (id, text, base) =>
-            this.client.mutation(
-              api.blocks.type,
-              base === undefined ? { id, text } : { id, text, base },
-            ),
+          new Block(this, row, (id, content) =>
+            this.client.mutation(api.blocks.edit, { id, content }),
           ),
         );
       else {
@@ -1111,15 +1108,14 @@ export class Body implements Holder {
   mark(block: Block, caret: Caret, key: string, value: Value = true): void {
     if (caret.start === caret.end) return;
     const clear = value === true && this.marked(block, key, caret);
-    const base = block.text;
+    const { text, marks } = block.view;
+    const [from, to] = [caret.start, caret.end].map((at) =>
+      scalarAt(text, mapped(text, block.text, at)),
+    );
     void this.#run(() =>
-      this.client.mutation(api.blocks.mark, {
+      this.client.mutation(api.blocks.edit, {
         id: block.id,
-        from: caret.start,
-        to: caret.end,
-        key,
-        value: clear ? null : value,
-        base,
+        content: { text, marks: marked(marks, from ?? 0, to ?? 0, key, clear ? null : value) },
       }),
     );
   }

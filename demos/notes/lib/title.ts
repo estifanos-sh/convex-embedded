@@ -1,11 +1,15 @@
-/** One title write, as `documents.editTitle` takes it: the text the draft showed, and the next. */
-export type TitleEdit = { readonly base?: string; readonly next: string };
+/**
+ * One title edit: the text the draft showed (`base`), the next, and the title as the store holds
+ * it (`view`), which the writer lays the edit onto.
+ */
+export type TitleEdit = { readonly base?: string; readonly next: string; readonly view: string };
 
 /**
- * A title edited as a whole string: each write is one mutation that patches the collaborative
- * title with the edit rebased onto the title it finds, so concurrent edits to the same title
- * merge rather than overwrite. It holds the draft an input shows: what was typed, and each read
- * of the title once no typed value is still to be authored.
+ * A title edited as a whole string: each write is one mutation of the title with the edit rebased
+ * onto the title the device holds, so concurrent edits to the same title merge rather than
+ * overwrite. It holds the draft an input shows: what was typed, and each read of the title once no
+ * typed value is still to be authored. The edit resolves the string it wrote, which stands as the
+ * device's title until a read newer than the write arrives.
  */
 export class Title {
   #desired: { next: string; base: string | undefined } | undefined;
@@ -13,14 +17,17 @@ export class Title {
   /** The base of a write that failed: the draft it was typed over is still unauthored. */
   #failed: { base: string | undefined } | undefined;
   #draft: string;
+  #view: string;
+  #reads = 0;
   readonly #listeners = new Set<() => void>();
   // Plain fields, not parameter properties: the deployment bundler evaluates this module, which
   // `documents.ts` imports, with Node's strip-only TypeScript.
-  readonly #edit: (edit: TitleEdit) => Promise<unknown>;
+  readonly #edit: (edit: TitleEdit) => Promise<string | undefined>;
 
-  constructor(edit: (edit: TitleEdit) => Promise<unknown>, draft = "") {
+  constructor(edit: (edit: TitleEdit) => Promise<string | undefined>, draft = "") {
     this.#edit = edit;
     this.#draft = draft;
+    this.#view = draft;
   }
 
   /** Whether a written value is still to be authored. */
@@ -63,6 +70,8 @@ export class Title {
    * was typed.
    */
   read(title: string): void {
+    this.#view = title;
+    this.#reads++;
     if (this.pending || this.#failed !== undefined) return;
     this.#show(title);
   }
@@ -94,8 +103,12 @@ export class Title {
     while (this.#desired !== undefined) {
       const { next, base } = this.#desired;
       this.#desired = undefined;
+      const reads = this.#reads;
       try {
-        await this.#edit(base === undefined ? { next } : { base, next });
+        const written = await this.#edit(
+          base === undefined ? { next, view: this.#view } : { base, next, view: this.#view },
+        );
+        if (written !== undefined && this.#reads === reads) this.#view = written;
       } catch (error) {
         this.#desired = undefined;
         this.#failed = { base };

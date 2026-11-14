@@ -67,10 +67,11 @@ from the device's run, the deployment's write stands and the device keeps what i
 **The stale-view hazard.** The diff is taken against the field as the mutation finds it, not
 against what the caller last saw, so a change the device has not received yet is never
 overwritten: it merges. But a long-lived editor that sends its whole text, computed from a view older than
-the field, writes that old view back and removes what other writers added since. Send the edit
-instead (the text the editor started from and the text it shows now, rebased in the mutation onto
-the field as it stands), or apply incoming changes before writing. The demo's `editTitle`
-mutation (`demos/notes/convex/documents.ts`) does the rebase.
+the field, writes that old view back and removes what other writers added since. Lay the edit
+onto the view instead (the text the editor started from and the text it shows now, rebased onto
+the field as the device holds it), or apply incoming changes before writing. The demos do the
+rebase on the device (`demos/notes/lib/title.ts`) and call `editTitle`
+(`demos/notes/convex/documents.ts`) with the whole title.
 
 ## Limits
 

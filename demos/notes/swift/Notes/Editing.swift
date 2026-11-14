@@ -3,9 +3,11 @@ import Foundation
 import Observation
 
 /// A document's title as the field shows it, each keystroke written by `documents:editTitle` as
-/// the edit from what the field showed before, as the web and Expo demos write it
-/// (`demos/notes/lib/title.ts`). A keystroke typed while a write runs is written once that write
-/// commits, so writes never overlap and the latest text always lands.
+/// the whole title, the edit from what the field showed before laid onto the title the device
+/// holds, as the web and Expo demos write it (`demos/notes/lib/title.ts`). A keystroke typed while
+/// a write runs is written once that write commits, so writes never overlap and the latest text
+/// always lands. The title written stands as the device's title until a read newer than the write
+/// arrives.
 @MainActor @Observable
 final class Title {
   private(set) var draft = ""
@@ -15,10 +17,12 @@ final class Title {
   @ObservationIgnored private var desired: (next: String, base: String?, since: ContinuousClock.Instant)?
   /// The base of a write that failed: the draft it was typed over is still unwritten.
   @ObservationIgnored private var failedBase: String??
+  @ObservationIgnored private var view = ""
+  @ObservationIgnored private var reads = 0
   @ObservationIgnored private var drain: Task<Void, Never>?
-  @ObservationIgnored private let edit: (_ base: String?, _ next: String) async throws -> Void
+  @ObservationIgnored private let edit: (_ view: String, _ base: String?, _ next: String) async throws -> String
 
-  init(edit: @escaping (_ base: String?, _ next: String) async throws -> Void) {
+  init(edit: @escaping (_ view: String, _ base: String?, _ next: String) async throws -> String) {
     self.edit = edit
   }
 
@@ -32,6 +36,8 @@ final class Title {
 
   /// A read of the title, shown unless a typed value is still to be written.
   func read(_ title: String) {
+    view = title
+    reads += 1
     if !saving && failedBase == nil && title != draft { draft = title }
   }
 
@@ -57,8 +63,10 @@ final class Title {
   private func run() async {
     while let job = desired {
       desired = nil
+      let before = reads
       do {
-        try await edit(job.base, job.next)
+        let written = try await edit(view, job.base, job.next)
+        if reads == before { view = written }
         committed?(job.since)
       } catch {
         desired = nil

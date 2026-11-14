@@ -261,7 +261,7 @@ export class DraftsCheck {
       await input.pressSequentially(" edited");
       await device.until(READ, { id: opened }, (row) => titleOf(row) === `${TITLE} edited`);
     });
-    await attempt("title edited", () => device.mutation(EDIT_TITLE, { id: opened, next: EDITED }));
+    await attempt("title edited", () => device.mutation(EDIT_TITLE, { id: opened, title: EDITED }));
     await attempt("block typed", async () => {
       await device.page.locator("[data-block] [contenteditable]").first().click();
       await device.page.keyboard.type(TYPED);

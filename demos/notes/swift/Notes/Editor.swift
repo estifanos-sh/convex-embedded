@@ -494,11 +494,9 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     }
     if let typed, !armed.isEmpty, typed.length > 0 {
       for (key, value) in armed.sorted(by: { $0.key < $1.key }) {
-        content.post("blocks:mark", [
-          "id": .string(input.id), "from": .number(Double(typed.location)),
-          "to": .number(Double(typed.location + typed.length)), "key": .string(key), "value": value,
-          "base": .string(text),
-        ])
+        content.mark(
+          input.id, from: typed.location, to: typed.location + typed.length, key: key, value: value,
+          base: text)
       }
     }
     typed = nil
@@ -560,7 +558,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   }
 
   /// What a character typed at the caret shows until its row lands: a mark it is strictly inside,
-  /// as `blocks:type` gives it.
+  /// as `Edits.typed` gives it.
   private func typing(_ input: BlockTextView, _ row: BlockRow) -> [NSAttributedString.Key: Any] {
     let storage = input.textStorage
     let at = input.selectedRange.location
@@ -772,14 +770,13 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
         update(input)
         return
       }
-      content.post("blocks:mark", [
-        "id": .string(id), "from": .number(Double(range.location)), "to": .number(Double(range.location + range.length)),
-        "key": .string(key), "value": on ? .bool(true) : .null, "base": .string(Self.owned(input.text ?? "")),
-      ])
+      content.mark(
+        id, from: range.location, to: range.location + range.length, key: key,
+        value: on ? .bool(true) : .null, base: Self.owned(input.text ?? ""))
     case .link:
       let range = input.selectedRange
       guard range.length > 0 else { return }
-      let base = JSON.string(Self.owned(input.text ?? ""))
+      let base = Self.owned(input.text ?? "")
       let alert = UIAlertController(title: "Link", message: nil, preferredStyle: .alert)
       alert.addTextField { field in
         field.placeholder = "https://"
@@ -787,18 +784,14 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
         field.text = self.selected(input)["link"]?.string
       }
       alert.addAction(UIAlertAction(title: "Remove", style: .destructive) { [content] _ in
-        content.post("blocks:mark", [
-          "id": .string(id), "from": .number(Double(range.location)), "to": .number(Double(range.location + range.length)),
-          "key": .string("link"), "value": .null, "base": base,
-        ])
+        content.mark(id, from: range.location, to: range.location + range.length, key: "link", value: .null, base: base)
       })
       alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
       alert.addAction(UIAlertAction(title: "Save", style: .default) { [content] _ in
         guard let address = alert.textFields?.first?.text, !address.isEmpty else { return }
-        content.post("blocks:mark", [
-          "id": .string(id), "from": .number(Double(range.location)), "to": .number(Double(range.location + range.length)),
-          "key": .string("link"), "value": .string(address), "base": base,
-        ])
+        content.mark(
+          id, from: range.location, to: range.location + range.length, key: "link", value: .string(address),
+          base: base)
       })
       present(alert, animated: true)
     case .turn(let kind):

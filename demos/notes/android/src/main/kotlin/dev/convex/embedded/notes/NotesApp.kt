@@ -292,12 +292,10 @@ class NoteModel(val id: String, private val app: AppModel) {
     /** Told once, when the reads first settle: the note loaded, or why it cannot be shown. */
     var settled: (() -> Unit)? = null
     val read = client.live<List<Summary>>(scope, "documents:read", mapOf("id" to id))
-    val title = Title(scope) { base, next ->
-        client.mutation("documents:editTitle", buildMap {
-            put("id", id)
-            put("next", next)
-            if (base != null) put("base", base)
-        })
+    val title = Title(scope) { base, next, view ->
+        val written = rebase(view, base, next)
+        client.mutation("documents:editTitle", mapOf("id" to id, "title" to written))
+        written
     }
     val body = Body(scope, client, id)
     val meta = client.live<Meta?>(scope, "meta:get", mapOf("id" to id))

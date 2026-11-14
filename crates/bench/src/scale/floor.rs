@@ -135,7 +135,7 @@ const OPERATIONS: [&str; 14] = [
     "cold open, store fresh: publish (host decodes the page)",
     "open a note (5 watches landed)",
     "title keystroke (documents:editTitle)",
-    "body keystroke (blocks:type)",
+    "body keystroke (blocks:edit)",
     "search (documents:search landed)",
     "a list page (next page landed)",
     "remote change applied (list answered)",

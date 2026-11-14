@@ -86,7 +86,7 @@ const rtts: number[] = [];
 let edits = 0;
 const edit = async (id: string): Promise<void> => {
   const started = Date.now();
-  await hosted.mutation(editTitle, { id, next: `remote ${started}` });
+  await hosted.mutation(editTitle, { id, title: `remote ${started}` });
   rtts.push(Date.now() - started);
   edits += 1;
 };

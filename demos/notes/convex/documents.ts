@@ -3,11 +3,11 @@ import {
   paginationResultValidator,
   type PaginationOptions,
 } from "convex/server";
+import { e } from "@estifanos-sh/convex-embedded/values";
 import { type GenericId, type Infer, v } from "convex/values";
 
 import { replicated } from "./_embedded/documents";
 import { read as readTime } from "./time";
-import { rebase } from "../lib/title";
 
 const documentValidator = v.object({
   _creationTime: v.number(),
@@ -173,17 +173,16 @@ export const write = replicated.mutation({
 });
 
 /**
- * One edit of the title: the change from `base`, the text the editor showed, to `next`, rebased
- * onto the title as it stands and written back; the engine merges the write with every concurrent
- * one.
+ * The title as the editor shows it, written whole: the engine writes what changed, and merges it
+ * with every concurrent edit.
  */
 export const editTitle = replicated.mutation({
-  args: { id: v.id("documents"), base: v.optional(v.string()), next: v.string() },
+  args: { id: v.id("documents"), title: e.text() },
   returns: v.null(),
   handler: async (ctx, args) => {
     const document = await ctx.db.get(args.id);
     requireCanEdit(document);
-    await ctx.db.patch(args.id, { title: rebase(document.title, args.base, args.next) });
+    await ctx.db.patch(args.id, { title: args.title });
     return null;
   },
 });

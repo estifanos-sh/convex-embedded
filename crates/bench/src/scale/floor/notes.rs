@@ -463,11 +463,7 @@ fn operations(run: &mut Run, device: &mut dyn Device, played: &mut Played) -> Re
             char::from(b'a' + u8::try_from(round % 26).unwrap_or(0))
         );
         let called = device.next();
-        let args = object(vec![
-            ("id", text(&id)),
-            ("base", text(&shown)),
-            ("next", text(&next)),
-        ]);
+        let args = object(vec![("id", text(&id)), ("title", text(&next))]);
         measured(run, "title keystroke (documents:editTitle)", &mut || {
             device.run(
                 played,
@@ -489,15 +485,15 @@ fn operations(run: &mut Run, device: &mut dyn Device, played: &mut Played) -> Re
             char::from(b'a' + u8::try_from(round % 26).unwrap_or(0))
         );
         let called = device.next();
-        let args = object(vec![
-            ("id", text(&block)),
+        let content = object(vec![
             ("text", text(&next)),
-            ("base", text(&body)),
+            ("marks", Value::Array(Vec::new())),
         ]);
-        measured(run, "body keystroke (blocks:type)", &mut || {
+        let args = object(vec![("id", text(&block)), ("content", content)]);
+        measured(run, "body keystroke (blocks:edit)", &mut || {
             device.run(
                 played,
-                vec![call(called, "blocks:type", &args)],
+                vec![call(called, "blocks:edit", &args)],
                 &[Until::Settled(called), Until::Landed(BLOCKS)],
             )
         })?;

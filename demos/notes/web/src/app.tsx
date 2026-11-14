@@ -52,7 +52,7 @@ import { revisionSections } from "./lib/revisions";
 import { DocumentMeta } from "./document-meta";
 import { RevisionsPanel } from "./revisions-panel";
 import { SignInBar, useSession } from "./sign-in";
-import { Title } from "../../lib/title";
+import { rebase, Title } from "../../lib/title";
 
 type UploadNotice = {
   fileName: string;
@@ -212,10 +212,11 @@ export function App(): ReactElement {
     const id = selectedDocumentId;
     const held = titlesRef.current.get(id);
     if (held !== undefined) return held;
-    const created = new Title(
-      (edit) => client.mutation(api.documents.editTitle, { id, ...edit }),
-      seedTitle,
-    );
+    const created = new Title(async (edit) => {
+      const title = rebase(edit.view, edit.base, edit.next);
+      await client.mutation(api.documents.editTitle, { id, title });
+      return title;
+    }, seedTitle);
     titlesRef.current.set(id, created);
     return created;
   }, [seedTitle, selectedDocumentId]);

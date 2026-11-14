@@ -11,30 +11,15 @@ const $transports = Transport.of($app, "blocks", [
   "image",
   "indent",
   "insert",
-  "mark",
   "merge",
   "move",
   "outdent",
   "remove",
   "set",
   "split",
-  "type",
 ]);
 
-export const {
-  convert,
-  edit,
-  image,
-  indent,
-  insert,
-  mark,
-  merge,
-  move,
-  outdent,
-  remove,
-  set,
-  split,
-  type,
-} = $transports;
+export const { convert, edit, image, indent, insert, merge, move, outdent, remove, set, split } =
+  $transports;
 
 export const embeddedRun = Runs.of($app, "blocks");

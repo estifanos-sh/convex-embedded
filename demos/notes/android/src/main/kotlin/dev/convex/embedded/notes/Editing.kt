@@ -14,13 +14,15 @@ import kotlinx.serialization.json.JsonElement
 
 /**
  * A document's title as the field shows it, each keystroke written by `documents:editTitle` as
- * the edit from what the field showed before, as the web and Expo demos write it
- * (`demos/notes/lib/title.ts`). A keystroke typed while a write runs is written once that write
- * commits, so writes never overlap and the latest text always lands.
+ * the edit from what the field showed before, laid onto the title the device holds, as the web and
+ * Expo demos write it (`demos/notes/lib/title.ts`). A keystroke typed while a write runs is written
+ * once that write commits, so writes never overlap and the latest text always lands. The edit
+ * returns the string it wrote, which stands as the held title until a read newer than the write
+ * arrives.
  */
 class Title(
     private val scope: CoroutineScope,
-    private val edit: suspend (base: String?, next: String) -> Unit,
+    private val edit: suspend (base: String?, next: String, view: String) -> String?,
 ) {
     private class Desired(val next: String, val base: String?, val since: Long)
 
@@ -40,6 +42,8 @@ class Title(
     private var desired: Desired? = null
     private var failed: Failed? = null
     private var drain: Job? = null
+    private var view = ""
+    private var reads = 0
 
     /** A keystroke: the field now shows [next]. */
     fun type(next: String) {
@@ -51,6 +55,8 @@ class Title(
 
     /** A read of the title, shown unless a typed value is still to be written. */
     fun read(title: String) {
+        view = title
+        reads++
         if (!saving && failed == null && title != draft) draft = title
     }
 
@@ -76,8 +82,10 @@ class Title(
         while (true) {
             val job = desired ?: break
             desired = null
+            val seen = reads
             try {
-                edit(job.base, job.next)
+                val written = edit(job.base, job.next, view)
+                if (written != null && reads == seen) view = written
                 committed?.invoke(job.since)
             } catch (error: CancellationException) {
                 throw error

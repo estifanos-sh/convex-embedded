@@ -653,7 +653,7 @@ What each operation of the notes demo costs the core alone, with no platform aro
 process holding `--n` documents and then ten times as many, and each operation (a cold open of a
 held and of a fresh store, split into store open, pack load and install, the first run to the
 list, and the host's decode of the page; opening a note; a title keystroke; a body keystroke
-through `blocks:type`; a search; a list page; a remote change applied) run `--rounds` times, first
+through `blocks:edit`; a search; a list page; a remote change applied) run `--rounds` times, first
 on the kernel driven in the bench's thread as a host drives it, then through `crates/host`'s C
 ABI as Swift reaches it. Each row reports wall time to the event the app waits for (median and
 p95) and to idle, allocations and bytes, store lookups and scans (the kernel's), the bytes the

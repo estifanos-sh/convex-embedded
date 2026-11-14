@@ -12,7 +12,7 @@ import type { DocumentSaveState } from "./status";
 
 import { lists, paragraph, shortcuts, solid, turned, type Kind, type Props } from "../../lib/kinds";
 import { Pages } from "../../lib/pages";
-import { clipped, mapped, scalarAt, typed, utf16, type Rich } from "../../lib/rich";
+import { clipped, marked, mapped, scalarAt, typed, utf16, type Rich } from "../../lib/rich";
 import { Signal } from "../../lib/signal";
 import { Title } from "../../lib/title";
 
@@ -135,21 +135,23 @@ export class Block {
   failed = false;
   readonly writer: Title;
   readonly view: Signal<View>;
+  /** The content the device holds: the row as last read, or what this block last wrote since. */
+  held: Rich;
+  #reads = 0;
 
   constructor(row: Row) {
     this.key = row._id;
     this.minted = row._id;
     this.row = row;
     this.view = new Signal<View>({ row, rich: row.content, epoch: 0 });
-    this.writer = new Title(
-      ({ base, next }) =>
-        client.mutation(api.blocks.type, {
-          id: this.id,
-          text: next,
-          ...(base === undefined ? {} : { base }),
-        }),
-      row.content.text,
-    );
+    this.held = row.content;
+    this.writer = new Title(async ({ base, next }) => {
+      const reads = this.#reads;
+      const content = typed(this.held, base, next);
+      await client.mutation(api.blocks.edit, { id: this.id, content });
+      if (this.#reads === reads) this.held = content;
+      return undefined;
+    }, row.content.text);
   }
 
   get id(): BlockId {
@@ -182,6 +184,10 @@ export class Block {
   read(row: Row, again = false): void {
     if (row === this.row && !again) return;
     if (row._id !== this.row._id) this.minted = this.row._id;
+    if (row !== this.row) {
+      this.held = row.content;
+      this.#reads++;
+    }
     this.row = row;
     this.writer.read(row.content.text);
     const view = this.view.get();
@@ -980,15 +986,12 @@ export class Body {
     const { start, end } = block.selection;
     if (start >= end) return;
     const clear = value === true && this.marked(block, key);
-    const base = block.text;
+    const { text, marks } = block.held;
+    const [from, to] = [start, end].map((at) => scalarAt(text, mapped(text, block.text, at)));
     void this.#intent(() =>
-      client.mutation(api.blocks.mark, {
+      client.mutation(api.blocks.edit, {
         id: block.id,
-        from: start,
-        to: end,
-        key,
-        value: clear ? null : value,
-        base,
+        content: { text, marks: marked(marks, from ?? 0, to ?? 0, key, clear ? null : value) },
       }),
     );
   }

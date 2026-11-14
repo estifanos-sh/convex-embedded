@@ -304,10 +304,10 @@ final class NoteModel {
     let client = app.client
     self.client = client
     read = Live(client, "documents:read", ["id": id])
-    title = Title { base, next in
-      var args: [String: ConvexEncodable?] = ["id": id, "next": next]
-      if let base { args["base"] = base }
-      try await client.mutation("documents:editTitle", with: args)
+    title = Title { view, base, next in
+      let written = Edits.rebase(view, base, next)
+      try await client.mutation("documents:editTitle", with: ["id": id, "title": written])
+      return written
     }
     body = Body(client: client, documentId: id)
     meta = Live(client, "meta:get", ["id": id])

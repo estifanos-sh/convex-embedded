@@ -297,10 +297,14 @@ enum Drill {
             "props": JSON.object(item.1), "text": item.2,
           ])
       else { return nil }
-      for (from, to, key, value) in item.4 {
+      if !item.4.isEmpty {
+        let marks = item.4.reduce([Mark]()) { marks, mark in
+          let (from, to, key, value) = mark
+          return Edits.marked(
+            marks, Edits.scalarAt(item.2, from), Edits.scalarAt(item.2, to), key, value)
+        }
         try? await client.mutation(
-          "blocks:mark",
-          with: ["id": made, "from": Double(from), "to": Double(to), "key": key, "value": value])
+          "blocks:edit", with: ["id": made, "content": Rich(text: item.2, marks: marks).json])
       }
       last[parent ?? ""] = made
       parents = Array(parents.prefix(depth + 1)) + [made]

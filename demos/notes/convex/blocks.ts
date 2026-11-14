@@ -1,18 +1,10 @@
 import type { DocumentByName } from "convex/server";
+import { e } from "@estifanos-sh/convex-embedded/values";
 import { ConvexError, v } from "convex/values";
 
 import { replicated, type DataModel, type MutationCtx } from "./_embedded/blocks";
 import { attach, attachmentPath } from "./lib/attachments";
-import {
-  clipped,
-  mapped,
-  marked,
-  rewritten,
-  scalarAt,
-  scalars,
-  typed,
-  type Mark,
-} from "../lib/rich";
+import { clipped, mapped, rewritten, scalarAt, scalars, typed, type Mark } from "../lib/rich";
 
 type Block = DocumentByName<DataModel, "blocks">;
 type BlockId = Block["_id"];
@@ -30,13 +22,6 @@ type DocumentId = DocumentByName<DataModel, "documents">["_id"];
 // Offsets an editor sends count UTF-16 units, as its native input does; a row's marks count
 // scalars. With `base`, the text the editor showed, an offset follows any change made since.
 
-const markValidator = v.object({
-  from: v.number(),
-  to: v.number(),
-  key: v.string(),
-  value: v.any(),
-});
-const contentValidator = v.object({ text: v.string(), marks: v.array(markValidator) });
 const kindValidator = { type: v.string(), props: v.record(v.string(), v.any()) };
 
 /** An order a block sits in: the document's body, or a block's children. */
@@ -180,53 +165,11 @@ async function drop(ctx: MutationCtx, block: Block): Promise<void> {
  * (`docs/spec/fields/conflicts.yaml, Marks`).
  */
 export const edit = replicated.mutation({
-  args: { id: v.id("blocks"), content: contentValidator },
+  args: { id: v.id("blocks"), content: e.rich() },
   returns: v.null(),
   handler: async (ctx, { id, content }) => {
     const block = await editable(ctx, id);
     await ctx.db.patch(id, rewritten(block.children, content));
-    return null;
-  },
-});
-
-/**
- * A keystroke: the block's input changed from `base`, the text it showed, to `text`. The change
- * lands on the row where `base` still stands, so a concurrent writer's edit the input had not yet
- * shown stays, and the row's marks follow the text: typed strictly inside a mark, a character
- * takes it; typed at its edge, it is plain.
- */
-export const type = replicated.mutation({
-  args: { id: v.id("blocks"), text: v.string(), base: v.optional(v.string()) },
-  returns: v.null(),
-  handler: async (ctx, { id, text, base }) => {
-    const block = await editable(ctx, id);
-    await ctx.db.patch(id, rewritten(block.children, typed(block.content, base, text)));
-    return null;
-  },
-});
-
-/**
- * Sets `key` to `value` over the UTF-16 range `from` to `to` of the text the editor showed
- * (`base`), or clears it on `null`.
- */
-export const mark = replicated.mutation({
-  args: {
-    id: v.id("blocks"),
-    from: v.number(),
-    to: v.number(),
-    key: v.string(),
-    value: v.any(),
-    base: v.optional(v.string()),
-  },
-  returns: v.null(),
-  handler: async (ctx, { id, from, to, key, value, base }) => {
-    const block = await editable(ctx, id);
-    const { text, marks } = block.content;
-    const [start, end] = [from, to].map((at) => scalarAt(text, mapped(text, base, at)));
-    await ctx.db.patch(
-      id,
-      rewritten(block.children, { text, marks: marked(marks, start ?? 0, end ?? 0, key, value) }),
-    );
     return null;
   },
 });

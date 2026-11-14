@@ -3,6 +3,7 @@ import type { FunctionReturnType } from "convex/server";
 import type { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
+import { typed, type Rich } from "../../../lib/rich";
 import { Title } from "../../../lib/title";
 import { caretOf, lay, place, textOf, type Caret } from "../editor/text";
 import { Signal } from "../../../lib/signal";
@@ -56,7 +57,7 @@ function looks(left: Look, right: BlockRow): boolean {
 
 /**
  * One block: its row as last read, and the native input that shows and edits its text. A
- * keystroke is one `blocks:type`, the latest text winning while one is in flight ({@link Title});
+ * keystroke is one `blocks:edit` of the content it makes on this device's view of the row, the latest text winning while one is in flight ({@link Title});
  * a row is laid into the input once no keystroke is still to be written, the caret kept on its
  * character.
  */
@@ -68,6 +69,9 @@ export class Block {
   /** The id the block was read under before its last read. */
   #previous: Id<"blocks">;
   #row: BlockRow;
+  /** The content the device holds: the row as last read, or what this block last wrote since. */
+  #view: Rich;
+  #reads = 0;
   #element: HTMLElement | null = null;
   /** The content last laid into the input: a row equal to it is not news. */
   #shown: string | undefined;
@@ -80,13 +84,25 @@ export class Block {
   constructor(
     private readonly holder: Holder,
     row: BlockRow,
-    write: (id: Id<"blocks">, text: string, base: string | undefined) => Promise<unknown>,
+    write: (id: Id<"blocks">, content: Rich) => Promise<unknown>,
   ) {
     this.#row = row;
+    this.#view = row.content;
     this.key = row._id;
     this.#previous = row._id;
     this.look = new Signal<Look>({ type: row.type, props: row.props, table: row.table });
-    this.title = new Title((edit) => write(this.id, edit.next, edit.base), row.content.text);
+    this.title = new Title(async (edit) => {
+      const reads = this.#reads;
+      const content = typed(this.#view, edit.base, edit.next);
+      await write(this.id, content);
+      if (this.#reads === reads) this.#view = content;
+      return undefined;
+    }, row.content.text);
+  }
+
+  /** The content the device holds for the block. */
+  get view(): Rich {
+    return this.#view;
   }
 
   get id(): Id<"blocks"> {
@@ -133,6 +149,8 @@ export class Block {
     if (row !== this.#row) {
       this.#previous = this.#row._id;
       this.#row = row;
+      this.#view = row.content;
+      this.#reads++;
       if (!looks(this.look.get(), row))
         this.look.write({ type: row.type, props: row.props, table: row.table });
     }

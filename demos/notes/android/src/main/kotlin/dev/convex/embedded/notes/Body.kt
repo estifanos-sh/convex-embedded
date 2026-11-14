@@ -37,7 +37,7 @@ import kotlinx.serialization.json.doubleOrNull
 
 /**
  * A document's body as its rows of blocks, each shown by its own text field and written by the
- * block functions (`demos/notes/convex/blocks.ts`): a keystroke is one `blocks:type` of its block,
+ * block functions (`demos/notes/convex/blocks.ts`): a keystroke is one `blocks:edit` of its block,
  * and Enter, Backspace at a block's start, indenting, moving and formatting are each one intent the
  * deployment's handler carries out on the rows. The editor renders what the rows hold and keeps
  * the cursor; it never computes text, marks or placement itself.
@@ -170,15 +170,20 @@ class Body(
             private set
         val field = TextFieldState()
 
-        /** The block's text as written: each keystroke one `blocks:type`, the latest text winning. */
-        val title = Title(scope) { base, next ->
+        /** The content the device holds: the row as last read, or what this block last wrote since. */
+        var held = Content("", emptyList())
+            private set
+        private var reads = 0
+
+        /** The block's text as written: each keystroke one `blocks:edit` of the content it makes on [held], the latest text winning. */
+        val title = Title(scope) { base, next, _ ->
             serial.withLock {
-                call<Unit?>("blocks:type", buildMap {
-                    put("id", id)
-                    put("text", next)
-                    if (base != null) put("base", base)
-                })
+                val seen = reads
+                val written = typed(held, base, next)
+                call<Unit?>("blocks:edit", mapOf("id" to id, "content" to written.wire()))
+                if (reads == seen) held = written
             }
+            null
         }
 
         /** What the field showed when the row was last laid into it: a row equal to it is not news. */
@@ -233,7 +238,11 @@ class Body(
         /** The row as read: shown unless a keystroke is still to be written, the cursor kept on its character. */
         @OptIn(ExperimentalFoundationApi::class)
         fun read(next: BlockRow) {
-            if (next != row) row = next
+            if (next != row) {
+                row = next
+                held = content(next.content)
+                reads++
+            }
             // A keystroke the field holds and has yet to hand to its writer: the row is older than it.
             if (field.text.toString() != title.draft) return
             title.read(next.content.text)
@@ -477,11 +486,7 @@ class Body(
 
     /** A block's whole rich text: the one place this editor sends marks (`blocks:split`'s rest, a paste). */
     private suspend fun edit(id: String, text: String, marks: List<Mark>) {
-        val content = mapOf(
-            "text" to text,
-            "marks" to marks.map { mapOf("from" to it.from.toDouble(), "to" to it.to.toDouble(), "key" to it.key, "value" to it.value.plain()) },
-        )
-        intent<Unit?>("blocks:edit", mapOf("id" to id, "content" to content))
+        intent<Unit?>("blocks:edit", mapOf("id" to id, "content" to Content(text, marks).wire()))
     }
 
     /** What Enter makes after [row]: a list continues its list, anything else is followed by a paragraph. */
@@ -521,19 +526,22 @@ class Body(
         val selection = block.field.selection
         if (selection.collapsed) return
         val clear = marked(block, key, selection)
-        scope.launch {
-            intent<Unit?>(
-                "blocks:mark",
-                mapOf(
-                    "id" to block.id,
-                    "from" to selection.min.toDouble(),
-                    "to" to selection.max.toDouble(),
-                    "key" to key,
-                    "value" to if (clear) null else value,
-                    "base" to block.field.text.toString(),
-                ),
-            )
+        val set: JsonElement? = when {
+            clear || value == null -> null
+            value is Boolean -> JsonPrimitive(value)
+            value is String -> JsonPrimitive(value)
+            else -> return
         }
+        scope.launch {
+            intent<Unit?>("blocks:edit", mapOf("id" to block.id, "content" to restyled(block, selection, key, set).wire()))
+        }
+    }
+
+    private fun restyled(block: Block, selection: TextRange, key: String, value: JsonElement?): Content {
+        val (text, marks) = block.held
+        val base = block.field.text.toString()
+        val (from, to) = listOf(selection.min, selection.max).map { scalarAt(text, mapped(text, base, it)) }
+        return Content(text, marked(marks, from, to, key, value))
     }
 
     /** Whether [key] covers every character of [selection] in the block's row. */
