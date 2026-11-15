@@ -1,9 +1,9 @@
 //! hybrid.md's typists over the chunk core, counted with the real codec: a 2,000-char seed, two
 //! keystrokes a push (3% caret jumps, 5% deletes, or 50% under churn), a fold a round, 30% of
 //! syncs skipped. It counts chunk bytes a live char (the gate: 1.80 at most on typing, build2.md
-//! §6), the writer table's share of them, row bytes a record, and what a check reads: the head
-//! chunk holding the router (the field's control, build3.md §8), the chunks its spans route to
-//! and its own row, with the plain value counted apart.
+//! §6), row bytes a record, and what a check reads: the head chunk holding the router (the field's
+//! control, build3.md §8), the chunks its spans route to, its own row, and its writer's dictionary
+//! entry until it has an index, with the plain value counted apart.
 
 use std::collections::BTreeSet;
 
@@ -13,7 +13,7 @@ use sequence::chunk::key::{levels, El};
 use sequence::chunk::op::Row;
 use serde_json::json;
 
-use super::world::{ratio, Dev, Out, Random, World};
+use super::world::{ratio, Dev, Out, Random, World, DICTIONARY_ENTRY};
 
 pub(super) struct Typists {
     pub(super) writers: usize,
@@ -56,6 +56,7 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
     }
     let (mut pushes, mut records, mut row_bytes) = (0usize, 0usize, 0usize);
     let (mut check_docs, mut check_bytes, mut routed_total) = (0usize, 0usize, 0usize);
+    let mut looked = 0usize;
     for _ in 0..run.ops / 2 {
         for (index, d) in devices.iter_mut().enumerate() {
             let caret = carets.get_mut(index).ok_or("caret")?;
@@ -102,6 +103,11 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
             world.field.router.write(&mut control);
             let mut bytes = control.finish().len() + row;
             let mut docs = 4;
+            if d.index.is_none() {
+                docs += 1;
+                looked += 1;
+                bytes += DICTIONARY_ENTRY;
+            }
             for inc in
                 std::iter::once(head).chain(routed.iter().copied().filter(|inc| *inc != head))
             {
@@ -124,24 +130,16 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
         }
     }
     world.fold()?;
-    let (mut chunk_bytes, mut table_bytes, mut deepest, mut segments) =
-        (0usize, 0usize, 0usize, 0usize);
+    let (mut chunk_bytes, mut deepest, mut segments) = (0usize, 0usize, 0usize);
     for entry in world.field.router.entries() {
         let Some(chunk) = world.field.store.chunks.get(&entry.inc) else {
             continue;
         };
         chunk_bytes += chunk.encode().map_err(super::world::fault)?.len();
-        let mut writers = FxHashSet::default();
         for seg in &chunk.text.segs {
             segments += 1;
             deepest = deepest.max(levels(&seg.run));
-            for element in seg.run.iter() {
-                if let El::At(_, author) = element {
-                    writers.insert(author.writer);
-                }
-            }
         }
-        table_bytes += 1 + 17 * writers.len();
     }
     let mut router = value::Writer::new();
     world.field.router.write(&mut router);
@@ -160,8 +158,11 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
         "segments": segments,
         "deepest": deepest,
         "rekeys": world.field.rekeys,
+        "most segments a chunk held": world.field.most_segments,
+        "router entries renumbered a re-key": ratio(world.field.renumbered, world.field.rekeys),
         "chunkBytes/liveChar": ratio(chunk_bytes, live),
-        "writerTableBytes/liveChar": ratio(table_bytes, live),
+        "dictionary: writers": world.writers.given(),
+        "dictionary: reads a push": ratio(looked, pushes),
         "routerBytes": router,
         "row: bytes/record": ratio(row_bytes, records),
         "check: docs/push": ratio(check_docs, pushes),

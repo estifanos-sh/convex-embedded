@@ -13,7 +13,6 @@ use value::{Reader, Refusal, Writer as Bytes};
 
 use crate::error::Error;
 
-use super::codec::Spelling;
 use super::key::{El, Inc, Key, Run};
 use super::text::{count, Seg, Span};
 
@@ -137,7 +136,6 @@ impl Map {
     pub fn write(&self, out: &mut Bytes) {
         out.u32(self.inc);
         out.u32(self.at);
-        let mut spelling = Spelling::default();
         let segs: Vec<Seg> = self
             .entries
             .iter()
@@ -148,9 +146,7 @@ impl Map {
                 text: String::new(),
             })
             .collect();
-        let body = spelling.segments(&segs);
-        spelling.writers(out);
-        out.raw(&body);
+        super::codec::segments(out, &segs);
         for entry in &self.entries {
             out.u32(entry.inc);
             out.i64(entry.to);
@@ -160,8 +156,7 @@ impl Map {
     pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
         let inc = reader.u32()?;
         let at = reader.u32()?;
-        let mut spelling = Spelling::read(reader)?;
-        let segs = spelling.read_segments(reader, inc)?;
+        let segs = super::codec::read_segments(reader, inc)?;
         let mut entries = Vec::with_capacity(segs.len());
         for seg in segs {
             entries.push(Moved {

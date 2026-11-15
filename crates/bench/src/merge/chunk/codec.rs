@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::key::{Author, El, Key, Run};
+use sequence::chunk::key::{Author, El, Key, Run, Who};
 use sequence::chunk::marks::{Marks, Stretch};
 use sequence::chunk::mint::mint;
 use sequence::chunk::op::{Answer, Logged, Op, Row};
@@ -15,10 +15,15 @@ use sequence::chunk::text::{Seg, Span, Text};
 use serde_json::json;
 use value::Value;
 
-use super::world::{fault, writer, Out, Random};
+use super::world::{fault, Out, Random};
 
 const SEEDS: u32 = 64;
 const KEYS: [&str; 3] = ["bold", "italic", "link"];
+
+/// Writer `who`'s index: past 63, so two-byte references are spelled too.
+fn index(who: usize) -> u32 {
+    u32::try_from(who * 40).unwrap_or(u32::MAX)
+}
 
 fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -44,9 +49,9 @@ fn typed(r: &mut Random, router: &Router) -> Out<Text> {
         let who = r.below(4);
         let deployed = r.next() < 0.25;
         let author = if deployed {
-            Author::deployment(writer(who + 1))
+            Author::deployment(Who::Index(index(who)))
         } else {
-            Author::device(writer(who + 1))
+            Author::device(Who::Index(index(who)))
         };
         let slot = who + if deployed { 4 } else { 0 };
         let n = text.chars();
@@ -137,6 +142,10 @@ fn spans(r: &mut Random, text: &Text) -> Vec<Span> {
     out
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture: a chunk, a row and an answer"
+)]
 fn line(seed: u32) -> Out<serde_json::Value> {
     let mut r = Random::new(seed);
     let router = Router::new(vec![Entry {
@@ -162,7 +171,24 @@ fn line(seed: u32) -> Out<serde_json::Value> {
     }
     let mut marked = spans(&mut r, &text);
     marked.reverse();
-    let inserted = spans(&mut r, &text);
+    let at = r.below(text.chars() + 1);
+    let left = at.checked_sub(1).and_then(|at| text.at(at));
+    let right = text.at(at);
+    let len = 1 + r.below(3);
+    let made = mint(
+        left.as_ref().map(|s| Key::char(&s.run, s.off)).as_ref(),
+        right.as_ref().map(|s| Key::char(&s.run, s.off)).as_ref(),
+        len,
+        Author::device(Who::Own),
+        &mut 1,
+        &router,
+    )
+    .map_err(fault)?;
+    let inserted = vec![Span {
+        run: made.run,
+        off: made.off,
+        len,
+    }];
     let ops = vec![
         Op::Delete {
             spans: spans(&mut r, &text),

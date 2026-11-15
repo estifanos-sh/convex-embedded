@@ -2,11 +2,11 @@
  * A record's ops in keys, and the answer that carries what was logged.
  *
  * ```text
- * row     = writers uv(ops) op*
+ * row     = uv(ops) op*
  * op      = 0 spans lp(text)                  -- an insert: its chars in span order
  *         | 1 spans                           -- a delete
  *         | 2 lp(mark key) opt(value) spans   -- a mark; none clears
- * answer  = writers uv(records) (zig(counter) uv(ops) op*)* router
+ * answer  = uv(records) (zig(counter) uv(ops) op*)* router
  * ```
  *
  * One span codec serves the three (spikes-review F12). An answer carries each record's logged ops
@@ -38,72 +38,64 @@ export interface Logged {
   readonly ops: readonly Op[];
 }
 
-const write = (out: Bytes, spelling: Spelling, ops: readonly Op[]): void => {
+const write = (out: Bytes, ops: readonly Op[]): void => {
   out.count(ops.length);
   for (const op of ops) {
     switch (op.kind) {
       case "insert":
         out.u32(0);
-        spelling.spans(out, op.spans);
+        Spelling.spans(out, op.spans);
         out.str(op.text);
         break;
       case "delete":
         out.u32(1);
-        spelling.spans(out, op.spans);
+        Spelling.spans(out, op.spans);
         break;
       case "mark":
         out.u32(2);
         out.str(op.key);
         Codec.optValue(out, op.value);
-        spelling.spans(out, op.spans);
+        Spelling.spans(out, op.spans);
     }
   }
 };
 
-const read = (reader: Reader, spelling: Spelling): Op[] => {
+const read = (reader: Reader): Op[] => {
   const n = reader.count();
   const ops: Op[] = [];
   for (let at = 0; at < n; at++) {
     const tag = reader.tag(3);
     if (tag === 0) {
-      const spans = spelling.readSpans(reader);
+      const spans = Spelling.readSpans(reader);
       const text = reader.str();
       let len = 0;
       for (const span of spans) len += span.len;
       if (Scalars.count(text) !== len) reader.refuse("an insert's text as long as its spans");
       ops.push({ kind: "insert", spans, text });
-    } else if (tag === 1) ops.push({ kind: "delete", spans: spelling.readSpans(reader) });
+    } else if (tag === 1) ops.push({ kind: "delete", spans: Spelling.readSpans(reader) });
     else {
       const key = reader.str();
       const value = Codec.readOptValue(reader);
-      ops.push({ kind: "mark", key, value, spans: spelling.readSpans(reader) });
+      ops.push({ kind: "mark", key, value, spans: Spelling.readSpans(reader) });
     }
   }
   return ops;
 };
 
-const framed = (spelling: Spelling, body: Uint8Array): Uint8Array => {
-  const out = new Bytes();
-  spelling.writers(out);
-  out.raw(body);
-  return out.finish();
-};
-
-/** One record's ops as a row spells them. */
+/** One record's ops as a row spells them. Its writer is the push's, so the row names it as `own`
+ * until the field gives it an index, and every other writer by index. */
 export class Row {
   constructor(readonly ops: readonly Op[]) {}
 
   encode(): Uint8Array {
-    const spelling = new Spelling();
-    const body = new Bytes();
-    write(body, spelling, this.ops);
-    return framed(spelling, body.finish());
+    const out = new Bytes();
+    write(out, this.ops);
+    return out.finish();
   }
 
   static decode(this: void, bytes: Uint8Array): Row {
     const reader = new Reader(bytes);
-    const spelling = Spelling.read(reader);
-    const ops = read(reader, spelling);
+    const ops = read(reader);
     reader.finish();
     return new Row(ops);
   }
@@ -117,25 +109,23 @@ export class Answer {
   ) {}
 
   encode(): Uint8Array {
-    const spelling = new Spelling();
-    const body = new Bytes();
-    body.count(this.logged.length);
+    const out = new Bytes();
+    out.count(this.logged.length);
     for (const logged of this.logged) {
-      body.i64(logged.counter);
-      write(body, spelling, logged.ops);
+      out.i64(logged.counter);
+      write(out, logged.ops);
     }
-    new Router(this.router).write(body);
-    return framed(spelling, body.finish());
+    new Router(this.router).write(out);
+    return out.finish();
   }
 
   static decode(this: void, bytes: Uint8Array): Answer {
     const reader = new Reader(bytes);
-    const spelling = Spelling.read(reader);
     const n = reader.count();
     const logged: Logged[] = [];
     for (let at = 0; at < n; at++) {
       const counter = reader.i64();
-      logged.push({ counter, ops: read(reader, spelling) });
+      logged.push({ counter, ops: read(reader) });
     }
     const router = Router.read(reader).entries;
     reader.finish();

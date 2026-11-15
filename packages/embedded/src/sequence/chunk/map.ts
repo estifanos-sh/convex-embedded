@@ -88,12 +88,10 @@ export class KeyMap {
   write(out: Bytes): void {
     out.u32(this.inc);
     out.u32(this.at);
-    const spelling = new Spelling();
-    const body = spelling.segments(
+    Spelling.segments(
+      out,
       this.entries.map((entry) => new Seg(entry.run, entry.off, entry.len, "")),
     );
-    spelling.writers(out);
-    out.raw(body);
     for (const entry of this.entries) {
       out.u32(entry.inc);
       out.i64(entry.to);
@@ -103,8 +101,7 @@ export class KeyMap {
   static read(this: void, reader: Reader): KeyMap {
     const inc = reader.u32();
     const at = reader.u32();
-    const spelling = Spelling.read(reader);
-    const segs = spelling.readSegments(reader, inc);
+    const segs = Spelling.readSegments(reader, inc);
     const entries: Moved[] = segs.map((seg) => ({
       run: seg.run,
       off: seg.off,

@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::error::Error;
 
 use super::codec::Chunk;
-use super::key::{El, Inc, Key};
+use super::key::{resolve, El, Inc, Key};
 use super::map::{Map, Maps, Moved};
 use super::marks::{Marks, Stretch};
 use super::mint::{mint, Minted};
@@ -134,13 +134,19 @@ impl<'a> Fold<'a> {
             .ok_or_else(|| Error::mismatch("a chunk the fold read"))
     }
 
-    /// A span in the keys of the standing incarnations.
-    pub fn current(&mut self, span: &Span) -> Result<Vec<Span>, Error> {
-        self.maps.current(span, u32::MAX, &mut self.translated)
+    /// A span of a record by the writer of index `own`, in the keys of the standing
+    /// incarnations.
+    pub fn current(&mut self, span: &Span, own: u32) -> Result<Vec<Span>, Error> {
+        let span = Span {
+            run: resolve(&span.run, own),
+            off: span.off,
+            len: span.len,
+        };
+        self.maps.current(&span, u32::MAX, &mut self.translated)
     }
 
-    /// One op, in commit order.
-    pub fn step(&mut self, op: &Op) -> Result<(), Error> {
+    /// One op of a record by the writer of index `own`, in commit order.
+    pub fn step(&mut self, op: &Op, own: u32) -> Result<(), Error> {
         if self.content != Content::Text {
             return Err(unbuilt(self.content));
         }
@@ -152,7 +158,7 @@ impl<'a> Fold<'a> {
                     let (head, tail) = rest.split_at(cut);
                     rest = tail;
                     let mut from = head;
-                    for piece in self.current(span)? {
+                    for piece in self.current(span, own)? {
                         let cut = super::text::byte(from, piece.len);
                         let (part, after) = from.split_at(cut);
                         from = after;
@@ -168,7 +174,7 @@ impl<'a> Fold<'a> {
             }
             Op::Delete { spans } => {
                 for span in spans {
-                    for piece in self.current(span)? {
+                    for piece in self.current(span, own)? {
                         self.held(&piece.run)?;
                         if let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) {
                             chunk.text.strike(&self.router, &piece)?;

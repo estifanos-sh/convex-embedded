@@ -6,8 +6,6 @@
  * (fix 4); an escape's old incarnation is compared as a number.
  * `crates/sequence/src/chunk/key.rs` is the same.
  */
-import type { Writer } from "../id";
-
 /** A chunk's incarnation, a counter of its field. 0 is never minted: it names the floor a run
  * descends through where no position is left under a char. */
 export type Inc = number;
@@ -16,35 +14,42 @@ export type Inc = number;
  * (spikes-review F2). A device's run sorts before the deployment's at one writer and position. */
 export type Minter = "device" | "deployment";
 
+/** A writer as a key names it: its index in the field's dictionary (`writers.ts`), or `own`, the
+ * record's own writer before the field gave it one, which sorts after every index: the index a
+ * fold gives is past every index a head the writer minted against holds. */
+export type Who = number | "own";
+
 export class Author {
   constructor(
-    readonly writer: Writer,
+    readonly who: Who,
     readonly minter: Minter,
   ) {}
 
-  static device(writer: Writer): Author {
-    return new Author(writer, "device");
+  static device(who: Who): Author {
+    return new Author(who, "device");
   }
 
-  static deployment(writer: Writer): Author {
-    return new Author(writer, "deployment");
+  static deployment(who: Who): Author {
+    return new Author(who, "deployment");
   }
 
-  /** The jitter a dense position takes from its writer: four of its id's bytes. */
+  /** The jitter a dense position takes from its writer. */
   get seed(): number {
-    const bytes = this.writer.bytes;
-    return (
-      (((bytes[1] ?? 0) << 24) |
-        ((bytes[2] ?? 0) << 16) |
-        ((bytes[3] ?? 0) << 8) |
-        (bytes[4] ?? 0)) >>>
-      0
-    );
+    return this.who === "own" ? 0 : (this.who + 1) >>> 0;
   }
 
   order(other: Author): number {
-    if (this.writer.hex !== other.writer.hex) return this.writer.hex < other.writer.hex ? -1 : 1;
+    if (this.who !== other.who) {
+      if (this.who === "own") return 1;
+      if (other.who === "own") return -1;
+      return this.who < other.who ? -1 : 1;
+    }
     return this.minter === other.minter ? 0 : this.minter === "device" ? -1 : 1;
+  }
+
+  /** The author with `own` read as the writer's index. */
+  resolved(own: number): Author {
+    return this.who === "own" ? new Author(own, this.minter) : this;
   }
 }
 
@@ -157,6 +162,16 @@ export class Runs {
   /** A run's levels: 1 for an incarnation's own run, and one for each place under it. */
   static levels(this: void, run: Run): number {
     return 1 + Math.floor(run.length / 2);
+  }
+
+  /** `run` with every `own` read as the writer's index `own`; the run itself when it names none. */
+  static resolve(this: void, run: Run, own: number): Run {
+    if (!run.some((element) => element.kind === "at" && element.author.who === "own")) return run;
+    return run.map((element) =>
+      element.kind === "at"
+        ? { kind: "at", position: element.position, author: element.author.resolved(own) }
+        : element,
+    );
   }
 
   /** Whether `key` is a char of `run` or under one. */

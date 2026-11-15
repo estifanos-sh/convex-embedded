@@ -7,14 +7,16 @@
 use std::collections::{HashMap, HashSet};
 
 use sequence::chunk::fold::Bound;
-use sequence::chunk::key::{Author, El, Key};
+use sequence::chunk::key::{Author, Key, Who};
 use sequence::chunk::mint::mint;
 use sequence::chunk::op::Op;
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::Span;
+use sequence::chunk::writers::Writers;
+use sequence::Writer;
 use serde_json::json;
 
-use super::world::{fault, ratio, writer, Container, Out, Random};
+use super::world::{fault, ratio, writer, Container, Out, Random, DICTIONARY_ENTRY};
 
 const ITEM_BYTES: usize = 30;
 const ITEM_CHUNK: usize = 4096;
@@ -77,22 +79,29 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
     }
     let mut next_id = nodes0;
     let mut counters = vec![1i64; writers];
-    let authors: Vec<Author> = (0..writers)
-        .map(|w| Author::device(writer(w + 1)))
-        .collect();
+    let ids_of: Vec<Writer> = (0..writers).map(|w| writer(w + 1)).collect();
+    let mut dictionary = Writers::default();
+    let (mut looked, mut entries_written) = (0usize, 0usize);
     let item_chunks = |live: usize| 1.max((live * ITEM_BYTES).div_ceil(ITEM_CHUNK));
     let (mut checks, mut check_docs, mut check_chunk, mut check_router) = (0, 0, 0, 0);
     let (mut folds, mut fold_docs, mut written_total, mut records) =
         (0usize, 0usize, 0usize, 0usize);
     for _ in 0..ops_each / 2 {
         let mut touched: Vec<usize> = Vec::new();
-        let mut rows: HashMap<usize, Vec<Vec<Op>>> = HashMap::new();
+        let mut rows: HashMap<usize, Vec<(Writer, Vec<Op>)>> = HashMap::new();
         let mut items: HashSet<usize> = HashSet::new();
         let mut row_docs = 0;
         for w in 0..writers {
             row_docs += 1;
             checks += 1;
             let mut docs = 1;
+            let me = *ids_of.get(w).ok_or("a writer")?;
+            let author = Author::device(dictionary.get(&me).map_or(Who::Own, Who::Index));
+            if author.who == Who::Own {
+                docs += 1;
+                looked += 1;
+                check_chunk += DICTIONARY_ENTRY;
+            }
             let ids = live.clone();
             for _ in 0..2 {
                 records += 1;
@@ -119,7 +128,7 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
                             left.as_ref().map(|s| Key::char(&s.run, s.off)).as_ref(),
                             right.as_ref().map(|s| Key::char(&s.run, s.off)).as_ref(),
                             1,
-                            *authors.get(w).ok_or("an author")?,
+                            author,
                             counter,
                             &node.content.router,
                         )
@@ -141,7 +150,9 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
                     if !touched.contains(&id) {
                         touched.push(id);
                     }
-                    rows.entry(id).or_default().push(op.into_iter().collect());
+                    rows.entry(id)
+                        .or_default()
+                        .push((me, op.into_iter().collect()));
                 } else if x < 0.95 {
                     let to = if r.next() < 0.2 {
                         -1
@@ -186,15 +197,18 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
             check_docs += docs;
         }
         folds += 1;
-        fold_docs += 2 + row_docs + touched.len() + items.len();
+        let given = dictionary.given();
         let mut written = 0;
         for id in &touched {
             let Some(node) = nodes.get_mut(id) else {
                 continue;
             };
             if let Some(ops) = rows.get(id) {
-                let ops: Vec<&[Op]> = ops.iter().map(Vec::as_slice).collect();
-                node.content.fold(&ops)?;
+                let ops: Vec<(Writer, &[Op])> = ops
+                    .iter()
+                    .map(|(writer, ops)| (*writer, ops.as_slice()))
+                    .collect();
+                node.content.fold(&ops, &mut dictionary)?;
             }
             if live.contains(id) {
                 written += head_bytes(node)?;
@@ -209,9 +223,13 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
         .write(&mut control);
         written += control.finish().len();
         written += items.len() * ITEM_CHUNK;
+        let admitted = usize::try_from(dictionary.given() - given).unwrap_or(0);
+        entries_written += admitted;
+        written += admitted * DICTIONARY_ENTRY;
+        fold_docs += 2 + row_docs + touched.len() + items.len() + admitted;
         written_total += written;
     }
-    let (mut chars, mut chunks, mut content_bytes, mut table_bytes, mut segments) = (0, 0, 0, 0, 0);
+    let (mut chars, mut chunks, mut content_bytes, mut segments) = (0, 0, 0, 0);
     for id in &live {
         if let Some(node) = nodes.get(id) {
             let head = node.content.head();
@@ -219,15 +237,6 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
             segments += head.segs.len();
             chunks += node.content.router.entries().len();
             content_bytes += head_bytes(node)?;
-            let mut writers = HashSet::new();
-            for seg in &head.segs {
-                for element in seg.run.iter() {
-                    if let El::At(_, author) = element {
-                        writers.insert(author.writer);
-                    }
-                }
-            }
-            table_bytes += 1 + 17 * writers.len();
             let _ = node.parent;
         }
     }
@@ -243,7 +252,9 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
         "docsAFold": ratio(fold_docs, folds),
         "bytesWrittenARecord": ratio(written_total, records),
         "contentBytes/liveChar": ratio(content_bytes, chars),
-        "writerTableBytes/liveChar": ratio(table_bytes, chars),
+        "dictionary: writers": dictionary.given(),
+        "dictionary: entries written": entries_written,
+        "dictionary: reads a check": ratio(looked, checks),
         "segments/node": ratio(segments, live.len()),
     }))
 }

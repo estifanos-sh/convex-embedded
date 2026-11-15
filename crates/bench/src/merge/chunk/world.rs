@@ -10,15 +10,19 @@ use std::rc::Rc;
 use rustc_hash::FxHashSet;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
-use sequence::chunk::key::{levels, Author, El, Inc, Key, Run};
+use sequence::chunk::key::{levels, resolve, Author, El, Inc, Key, Run, Who};
 use sequence::chunk::map::Maps;
 use sequence::chunk::mint::mint;
 use sequence::chunk::op::Op;
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{count, Seg, Span, Text};
+use sequence::chunk::writers::Writers;
 use sequence::Writer;
 
 pub(super) type Out<T> = Result<T, String>;
+
+/// A dictionary entry as a check reads it: its writer's 17 bytes and its index.
+pub(super) const DICTIONARY_ENTRY: usize = 19;
 
 #[expect(
     clippy::needless_pass_by_value,
@@ -81,6 +85,7 @@ pub(super) fn writer(index: usize) -> Writer {
 #[derive(Clone)]
 pub(super) struct Rec {
     pub(super) id: usize,
+    pub(super) writer: Writer,
     pub(super) ops: Vec<Op>,
     pub(super) ins: Vec<u32>,
     pub(super) del: Vec<u32>,
@@ -117,6 +122,11 @@ pub(super) struct Container {
     pub(super) rekeys: usize,
     pub(super) by_levels: usize,
     pub(super) translated: usize,
+    /// The most segments a chunk held as a fold wrote or re-keyed it: what one place or strike
+    /// moves at most.
+    pub(super) most_segments: usize,
+    /// The router entries a re-key's seat renumbered, counted on the router the fold wrote.
+    pub(super) renumbered: usize,
 }
 
 impl Container {
@@ -146,20 +156,28 @@ impl Container {
             rekeys: 0,
             by_levels: 0,
             translated: 0,
+            most_segments: 0,
+            renumbered: 0,
         }
     }
 
     /// One fold over records in commit order; a record's ops apply in order.
-    pub(super) fn fold(&mut self, records: &[&[Op]]) -> Out<()> {
+    /// One fold, giving each record's writer an index in the field's dictionary `writers` at its
+    /// first record.
+    pub(super) fn fold(&mut self, records: &[(Writer, &[Op])], writers: &mut Writers) -> Out<()> {
+        let owns: Vec<u32> = records
+            .iter()
+            .map(|(writer, _)| writers.admit(*writer))
+            .collect();
         let mut fold = Fold::new(
             Content::Text,
             self.router.clone(),
             &self.maps,
             &mut self.store,
         );
-        for ops in records {
+        for ((_, ops), own) in records.iter().zip(owns) {
             for op in *ops {
-                fold.step(op).map_err(fault)?;
+                fold.step(op, own).map_err(fault)?;
             }
         }
         let folded = fold
@@ -174,6 +192,19 @@ impl Container {
             .map(|entry| entry.inc)
             .collect();
         self.by_levels += folded.by_levels;
+        for chunk in &folded.chunks {
+            self.most_segments = self.most_segments.max(chunk.text.segs.len());
+        }
+        for map in &folded.maps {
+            self.most_segments = self.most_segments.max(map.entries.len());
+            let seated = map
+                .entries
+                .iter()
+                .filter_map(|entry| folded.router.rank(entry.inc).ok())
+                .min()
+                .unwrap_or(0);
+            self.renumbered += folded.router.entries().len() - seated;
+        }
         for chunk in folded.chunks {
             self.store.chunks.insert(chunk.inc, chunk);
         }
@@ -228,21 +259,34 @@ impl Container {
 
 /// A record's ops in the keys of the incarnations that stand at `upto`: its deletes, then its
 /// insert's pieces.
-pub(super) fn translate(maps: &Maps, ops: &[Op], upto: u32) -> Out<(Vec<Span>, Vec<Seg>)> {
+pub(super) fn translate(
+    maps: &Maps,
+    ops: &[Op],
+    upto: u32,
+    own: Option<u32>,
+) -> Out<(Vec<Span>, Vec<Seg>)> {
     let mut read = FxHashSet::default();
+    let named = |span: &Span| match own {
+        Some(own) => Span {
+            run: resolve(&span.run, own),
+            off: span.off,
+            len: span.len,
+        },
+        None => span.clone(),
+    };
     let mut dels = Vec::new();
     let mut ins = Vec::new();
     for op in ops {
         match op {
             Op::Delete { spans } => {
                 for span in spans {
-                    dels.extend(maps.current(span, upto, &mut read).map_err(fault)?);
+                    dels.extend(maps.current(&named(span), upto, &mut read).map_err(fault)?);
                 }
             }
             Op::Insert { spans, text } => {
                 let mut rest: &str = text;
                 for span in spans {
-                    for piece in maps.current(span, upto, &mut read).map_err(fault)? {
+                    for piece in maps.current(&named(span), upto, &mut read).map_err(fault)? {
                         let cut = sequence::chunk::text::byte(rest, piece.len);
                         let (head, tail) = rest.split_at(cut);
                         rest = tail;
@@ -258,6 +302,7 @@ pub(super) fn translate(maps: &Maps, ops: &[Op], upto: u32) -> Out<(Vec<Span>, V
 
 pub(super) struct World {
     pub(super) field: Container,
+    pub(super) writers: Writers,
     pub(super) rows: Vec<Rec>,
     pub(super) folded: HashSet<usize>,
     pub(super) applied: Vec<Rec>,
@@ -293,6 +338,7 @@ impl World {
         }
         Self {
             field: Container::new(&seed, bound, append),
+            writers: Writers::default(),
             rows: Vec::new(),
             folded: HashSet::new(),
             applied: Vec::new(),
@@ -310,8 +356,11 @@ impl World {
 
     pub(super) fn fold(&mut self) -> Out<()> {
         let rows = std::mem::take(&mut self.rows);
-        let ops: Vec<&[Op]> = rows.iter().map(|rec| rec.ops.as_slice()).collect();
-        self.field.fold(&ops)?;
+        let ops: Vec<(Writer, &[Op])> = rows
+            .iter()
+            .map(|rec| (rec.writer, rec.ops.as_slice()))
+            .collect();
+        self.field.fold(&ops, &mut self.writers)?;
         for rec in rows {
             self.folded.insert(rec.id);
             self.applied.push(rec);
@@ -324,7 +373,11 @@ impl World {
 }
 
 pub(super) struct Dev {
-    pub(super) author: Author,
+    pub(super) writer: Writer,
+    /// Its index in the field's dictionary, once a check read it.
+    pub(super) index: Option<u32>,
+    /// The dictionary entries its checks read.
+    pub(super) looked: usize,
     pub(super) chars: i64,
     pub(super) head: Text,
     pub(super) router: Router,
@@ -341,7 +394,9 @@ fn key_of(span: &Span) -> Key<'_> {
 impl Dev {
     pub(super) fn new(index: usize, world: &World) -> Self {
         Self {
-            author: Author::device(writer(index)),
+            writer: writer(index),
+            index: None,
+            looked: 0,
             chars: 1,
             head: world.field.head(),
             router: world.field.router.clone(),
@@ -352,11 +407,18 @@ impl Dev {
         }
     }
 
+    pub(super) const fn author(&self) -> Author {
+        Author::device(match self.index {
+            Some(index) => Who::Index(index),
+            None => Who::Own,
+        })
+    }
+
     pub(super) fn view(&mut self, world: &World) -> Out<&Text> {
         let (mut text, mut count) = self.seen.take().unwrap_or_else(|| (self.head.clone(), 0));
         while count < self.pending.len() {
             if let Some(rec) = self.pending.get(count) {
-                let (dels, ins) = translate(&world.field.maps, &rec.ops, self.since)?;
+                let (dels, ins) = translate(&world.field.maps, &rec.ops, self.since, self.index)?;
                 for span in &dels {
                     text.strike(&self.router, span).map_err(fault)?;
                 }
@@ -405,7 +467,7 @@ impl Dev {
             left.as_ref().map(key_of).as_ref(),
             right.as_ref().map(key_of).as_ref(),
             len,
-            self.author,
+            self.author(),
             &mut self.chars,
             &self.router,
         )
@@ -414,6 +476,7 @@ impl Dev {
         world.next_rec += 1;
         self.pending.push(Rec {
             id,
+            writer: self.writer,
             ops: vec![Op::Insert {
                 spans: vec![Span {
                     run: made.run,
@@ -457,6 +520,7 @@ impl Dev {
         world.next_rec += 1;
         self.pending.push(Rec {
             id,
+            writer: self.writer,
             ops: vec![Op::Delete { spans }],
             ins: Vec::new(),
             del: ids,
@@ -501,6 +565,10 @@ impl Dev {
         self.head = world.field.head();
         self.router = world.field.router.clone();
         self.since = world.field.version;
+        if self.index.is_none() {
+            self.looked += 1;
+            self.index = world.writers.get(&self.writer);
+        }
         self.pending.retain(|rec| !world.folded.contains(&rec.id));
         self.seen = None;
         self.remint(world)?;
@@ -520,7 +588,7 @@ impl Dev {
         let mut now: HashMap<(Run, i64), Span> = HashMap::new();
         let mut pending = std::mem::take(&mut self.pending);
         for rec in &mut pending {
-            let (dels, ins) = translate(maps, &rec.ops, self.since)?;
+            let (dels, ins) = translate(maps, &rec.ops, self.since, self.index)?;
             if rec.sent {
                 for span in &dels {
                     esc.strike(&self.router, span).map_err(fault)?;
@@ -578,7 +646,7 @@ impl Dev {
                     left.as_ref().map(key_of).as_ref(),
                     right.as_ref().map(key_of).as_ref(),
                     len,
-                    self.author,
+                    self.author(),
                     &mut self.chars,
                     &self.router,
                 )

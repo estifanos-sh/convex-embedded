@@ -7,7 +7,7 @@
  */
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Chunk } from "./codec";
-import { type Author, Element, type Inc, Key, type Run } from "./key";
+import { type Author, Element, type Inc, Key, type Run, Runs } from "./key";
 import { KeyMap, type KeyMaps, type Moved } from "./map";
 import { Marks, type Stretch } from "./marks";
 import { type Counter, Mint } from "./mint";
@@ -141,13 +141,17 @@ export class Fold {
     return chunk;
   }
 
-  /** A span in the keys of the standing incarnations. */
-  current(span: Span): Span[] {
-    return this.maps.current(span, Number.MAX_SAFE_INTEGER, this.#translated);
+  /** A span of a record by the writer of index `own`, in the keys of the standing incarnations. */
+  current(span: Span, own: number): Span[] {
+    return this.maps.current(
+      { run: Runs.resolve(span.run, own), off: span.off, len: span.len },
+      Number.MAX_SAFE_INTEGER,
+      this.#translated,
+    );
   }
 
-  /** One op, in commit order. */
-  step(op: Op): void {
+  /** One op of a record by the writer of index `own`, in commit order. */
+  step(op: Op, own: number): void {
     if (this.content !== "text") unbuilt(this.content);
     switch (op.kind) {
       case "insert": {
@@ -156,7 +160,7 @@ export class Fold {
           const cut = Scalars.unit(rest, span.len);
           let from = rest.slice(0, cut);
           rest = rest.slice(cut);
-          for (const piece of this.current(span)) {
+          for (const piece of this.current(span, own)) {
             const at = Scalars.unit(from, piece.len);
             const part = from.slice(0, at);
             from = from.slice(at);
@@ -170,7 +174,7 @@ export class Fold {
       }
       case "delete":
         for (const span of op.spans)
-          for (const piece of this.current(span))
+          for (const piece of this.current(span, own))
             this.chunk(incOf(piece.run)).text.strike(this.router, piece);
         return;
       case "mark":

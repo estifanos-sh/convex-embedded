@@ -19,6 +19,7 @@ import { Marks, type Stretch } from "../../src/sequence/chunk/marks";
 import { type Counter, Mint } from "../../src/sequence/chunk/mint";
 import { Answer, type Op, Row } from "../../src/sequence/chunk/op";
 import { type Entry, Router } from "../../src/sequence/chunk/router";
+import { Writers } from "../../src/sequence/chunk/writers";
 import { Scalars, Seg, type Span, Text } from "../../src/sequence/chunk/text";
 
 /** k4fix's seeded generator, the same in both ports. */
@@ -54,7 +55,7 @@ const runKey = (run: Run): string =>
   run
     .map((element) =>
       element.kind === "at"
-        ? `a${element.position}${element.author.writer.hex}${element.author.minter}`
+        ? `a${element.position}w${element.author.who}${element.author.minter}`
         : element.kind === "off"
           ? `o${element.off}`
           : `${element.kind}${element.inc}`,
@@ -63,6 +64,7 @@ const runKey = (run: Run): string =>
 
 interface Rec {
   readonly id: number;
+  readonly writer: Writer;
   ops: Op[];
   readonly ins: number[];
   readonly del: number[];
@@ -102,9 +104,14 @@ class Container {
     this.router = new Router([{ inc: 1, version: 0, chars: chunk.text.chars }]);
   }
 
-  fold(records: readonly (readonly Op[])[]): void {
+  /** One fold, giving each record's writer an index in the field's dictionary `writers` at its
+   * first record. */
+  fold(records: readonly (readonly [Writer, readonly Op[]])[], writers: Writers): void {
+    const owns = records.map(([writer]) => writers.admit(writer));
     const fold = new Fold("text", this.router.clone(), this.maps, this.store);
-    for (const ops of records) for (const op of ops) fold.step(op);
+    records.forEach(([, ops], at) => {
+      for (const op of ops) fold.step(op, owns[at] ?? 0);
+    });
     const folded = fold.finish(this.bound, this.next, this.version);
     this.translated += folded.translated;
     this.rekeys += folded.maps.length;
@@ -153,17 +160,24 @@ class Container {
   }
 }
 
-const translate = (maps: KeyMaps, ops: readonly Op[], upto: number): [Span[], Seg[]] => {
+const translate = (
+  maps: KeyMaps,
+  ops: readonly Op[],
+  upto: number,
+  own: number | undefined,
+): [Span[], Seg[]] => {
   const read = new Set<Inc>();
+  const held = (span: Span): Span =>
+    own === undefined ? span : { run: Runs.resolve(span.run, own), off: span.off, len: span.len };
   const dels: Span[] = [];
   const ins: Seg[] = [];
   for (const op of ops) {
     if (op.kind === "delete")
-      for (const span of op.spans) dels.push(...maps.current(span, upto, read));
+      for (const span of op.spans) dels.push(...maps.current(held(span), upto, read));
     else if (op.kind === "insert") {
       let rest = op.text;
       for (const span of op.spans)
-        for (const piece of maps.current(span, upto, read)) {
+        for (const piece of maps.current(held(span), upto, read)) {
           const cut = Scalars.unit(rest, piece.len);
           ins.push(Seg.of(piece.run, piece.off, rest.slice(0, cut)));
           rest = rest.slice(cut);
@@ -175,6 +189,7 @@ const translate = (maps: KeyMaps, ops: readonly Op[], upto: number): [Span[], Se
 
 class World {
   readonly field: Container;
+  readonly writers = new Writers();
   rows: Rec[] = [];
   readonly folded = new Set<number>();
   readonly applied: Rec[] = [];
@@ -203,7 +218,10 @@ class World {
   fold(): void {
     const rows = this.rows;
     this.rows = [];
-    this.field.fold(rows.map((rec) => rec.ops));
+    this.field.fold(
+      rows.map((rec) => [rec.writer, rec.ops] as const),
+      this.writers,
+    );
     for (const rec of rows) {
       this.folded.add(rec.id);
       this.applied.push(rec);
@@ -223,7 +241,9 @@ const keyOf = (span: Span | undefined): Key | undefined =>
   span === undefined ? undefined : Key.char(span.run, span.off);
 
 class Dev {
-  readonly author: Author;
+  readonly writer: Writer;
+  /** Its index in the field's dictionary, once a check read it. */
+  index: number | undefined;
   readonly chars: Counter = { next: 1 };
   head: Text;
   router: Router;
@@ -233,10 +253,14 @@ class Dev {
   offline = false;
 
   constructor(index: number, world: World) {
-    this.author = Author.device(writer(index));
+    this.writer = writer(index);
     this.head = world.field.head();
     this.router = world.field.router.clone();
     this.since = world.field.version;
+  }
+
+  get author(): Author {
+    return Author.device(this.index ?? "own");
   }
 
   view(world: World): Text {
@@ -244,7 +268,7 @@ class Dev {
     for (; count < this.pending.length; count++) {
       const rec = this.pending[count];
       if (rec === undefined) continue;
-      const [dels, ins] = translate(world.field.maps, rec.ops, this.since);
+      const [dels, ins] = translate(world.field.maps, rec.ops, this.since, this.index);
       for (const span of dels) text.strike(this.router, span);
       for (const seg of ins) text.place(this.router, seg);
     }
@@ -275,6 +299,7 @@ class Dev {
     const made = Mint.run(keyOf(left), keyOf(right), len, this.author, this.chars, this.router);
     this.pending.push({
       id: world.nextRec++,
+      writer: this.writer,
       ops: [{ kind: "insert", spans: [{ run: made.run, off: made.off, len }], text }],
       ins: ids,
       del: [],
@@ -300,6 +325,7 @@ class Dev {
     }
     this.pending.push({
       id: world.nextRec++,
+      writer: this.writer,
       ops: [{ kind: "delete", spans }],
       ins: [],
       del: ids,
@@ -339,6 +365,7 @@ class Dev {
     this.head = world.field.head();
     this.router = world.field.router.clone();
     this.since = world.field.version;
+    this.index ??= world.writers.get(this.writer);
     this.pending = this.pending.filter((rec) => !world.folded.has(rec.id));
     this.#seen = undefined;
     this.#remint(world);
@@ -353,7 +380,7 @@ class Dev {
     const fresh = this.head.clone();
     const now = new Map<string, Span>();
     for (const rec of this.pending) {
-      const [dels, ins] = translate(maps, rec.ops, this.since);
+      const [dels, ins] = translate(maps, rec.ops, this.since, this.index);
       if (rec.sent) {
         for (const span of dels) {
           esc.strike(this.router, span);
@@ -655,7 +682,7 @@ const typed = (r: Random, router: Router): Text => {
   for (let step = 0, steps = r.below(24); step < steps; step++) {
     const who = r.below(4);
     const deployed = r.next() < 0.25;
-    const author = deployed ? Author.deployment(writer(who + 1)) : Author.device(writer(who + 1));
+    const author = deployed ? Author.deployment(who * 40) : Author.device(who * 40);
     const counter = counters[who + (deployed ? 4 : 0)] ?? { next: 1 };
     const n = text.chars;
     const pos = r.below(n + 1);
@@ -726,7 +753,18 @@ const codecLine = (seed: number): Record<string, unknown> => {
   if (!same(Chunk.decode(bytes, 1).encode(), bytes))
     throw new EmbeddedInvariantError(`seed ${seed}: a chunk read back spelled apart`);
   const marked = spans(r, text).reverse();
-  const inserted = spans(r, text);
+  const at = r.below(text.chars + 1);
+  const len = 1 + r.below(3);
+  const left = at > 0 ? text.at(at - 1) : undefined;
+  const made = Mint.run(
+    keyOf(left),
+    keyOf(text.at(at)),
+    len,
+    Author.device("own"),
+    { next: 1 },
+    router,
+  );
+  const inserted: Span[] = [{ run: made.run, off: made.off, len }];
   const deleted = spans(r, text);
   const ops: Op[] = [
     { kind: "delete", spans: deleted },

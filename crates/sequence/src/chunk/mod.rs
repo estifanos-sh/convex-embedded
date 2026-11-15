@@ -11,6 +11,7 @@
 //! - `marks`, `codec`: a chunk's mark section and its bytes.
 //! - `op`: a record's ops and the answer that carries them.
 //! - `fold`: the kind-generic fold, view and diff.
+//! - `writers`: the field's writer dictionary, which keys name by index.
 //!
 //! `packages/embedded/src/sequence/chunk` is the same core in TypeScript.
 
@@ -23,3 +24,4 @@ pub mod mint;
 pub mod op;
 pub mod router;
 pub mod text;
+pub mod writers;

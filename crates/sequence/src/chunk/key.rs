@@ -7,8 +7,6 @@
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use crate::id::Writer;
-
 /// A chunk's incarnation, a counter of its field. 0 is never minted: it names the floor a run
 /// descends through where no position is left under a char.
 pub type Inc = u32;
@@ -22,40 +20,73 @@ pub enum Minter {
     Deployment,
 }
 
+/// A writer as a key names it: its index in the field's dictionary ([`super::writers`]), or
+/// `Own`, the record's own writer before the field gave it one. `Own` sorts after every index:
+/// the index a fold gives is past every index a head the writer minted against holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum Who {
+    Index(u32),
+    Own,
+}
+
+impl Who {
+    fn order(self, other: Self) -> Ordering {
+        match (self, other) {
+            (Self::Index(a), Self::Index(b)) => a.cmp(&b),
+            (Self::Index(_), Self::Own) => Ordering::Less,
+            (Self::Own, Self::Index(_)) => Ordering::Greater,
+            (Self::Own, Self::Own) => Ordering::Equal,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Author {
-    pub writer: Writer,
+    pub who: Who,
     pub minter: Minter,
 }
 
 impl Author {
     #[must_use]
-    pub const fn device(writer: Writer) -> Self {
+    pub const fn device(who: Who) -> Self {
         Self {
-            writer,
+            who,
             minter: Minter::Device,
         }
     }
 
     #[must_use]
-    pub const fn deployment(writer: Writer) -> Self {
+    pub const fn deployment(who: Who) -> Self {
         Self {
-            writer,
+            who,
             minter: Minter::Deployment,
         }
     }
 
-    /// The jitter a dense position takes from its writer: four of its id's bytes.
+    /// The jitter a dense position takes from its writer.
     pub(crate) const fn seed(&self) -> u32 {
-        let bytes = self.writer.0;
-        u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]])
+        match self.who {
+            Who::Index(index) => index.wrapping_add(1),
+            Who::Own => 0,
+        }
     }
 
     fn order(&self, other: &Self) -> Ordering {
-        self.writer
-            .0
-            .cmp(&other.writer.0)
+        self.who
+            .order(other.who)
             .then(self.minter.cmp(&other.minter))
+    }
+
+    /// The author with `Own` read as the writer's index.
+    #[must_use]
+    pub const fn resolved(self, own: u32) -> Self {
+        match self.who {
+            Who::Own => Self {
+                who: Who::Index(own),
+                minter: self.minter,
+            },
+            Who::Index(_) => self,
+        }
     }
 }
 
@@ -196,4 +227,21 @@ pub const fn levels(run: &[El]) -> usize {
 #[must_use]
 pub fn within(key: &Key<'_>, run: &[El]) -> bool {
     key.len() > run.len() && key.run.get(..run.len()).is_some_and(|head| head == run)
+}
+
+/// `run` with every `Own` read as the writer's index `own`; the run itself when it names none.
+#[must_use]
+pub fn resolve(run: &Run, own: u32) -> Run {
+    if !run
+        .iter()
+        .any(|element| matches!(element, El::At(_, author) if author.who == Who::Own))
+    {
+        return Run::clone(run);
+    }
+    run.iter()
+        .map(|element| match element {
+            El::At(position, author) => El::At(*position, author.resolved(own)),
+            other => other.clone(),
+        })
+        .collect()
 }

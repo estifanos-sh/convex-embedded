@@ -1,11 +1,11 @@
 //! A record's ops in keys, and the answer that carries what was logged.
 //!
 //! ```text
-//! row     = writers uv(ops) op*
+//! row     = uv(ops) op*
 //! op      = 0 spans lp(text)                  -- an insert: its chars in span order
 //!         | 1 spans                           -- a delete
 //!         | 2 lp(mark key) opt(value) spans   -- a mark; none clears
-//! answer  = writers uv(records) (zig(counter) uv(ops) op*)* router
+//! answer  = uv(records) (zig(counter) uv(ops) op*)* router
 //! ```
 //!
 //! One span codec serves the three (spikes-review F12). An answer carries each record's logged ops
@@ -16,7 +16,7 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use crate::v2::codec::{opt_value, read_opt_value};
 
-use super::codec::Spelling;
+use super::codec;
 use super::router::{Entry, Router};
 use super::text::Span;
 
@@ -44,30 +44,30 @@ impl Op {
         }
     }
 
-    fn write(&self, out: &mut Bytes, spelling: &mut Spelling) {
+    fn write(&self, out: &mut Bytes) {
         match self {
             Self::Insert { spans, text } => {
                 out.u32(0);
-                spelling.spans(out, spans);
+                codec::spans(out, spans);
                 out.str(text);
             }
             Self::Delete { spans } => {
                 out.u32(1);
-                spelling.spans(out, spans);
+                codec::spans(out, spans);
             }
             Self::Mark { key, value, spans } => {
                 out.u32(2);
                 out.str(key);
                 opt_value(out, value.as_ref());
-                spelling.spans(out, spans);
+                codec::spans(out, spans);
             }
         }
     }
 
-    fn read(reader: &mut Reader<'_>, spelling: &Spelling) -> Result<Self, Refusal> {
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
         match reader.tag(3)? {
             0 => {
-                let spans = spelling.read_spans(reader)?;
+                let spans = codec::read_spans(reader)?;
                 let at = reader.at();
                 let text = reader.str()?;
                 if text.chars().count() != spans.iter().map(|span| span.len).sum::<usize>() {
@@ -76,7 +76,7 @@ impl Op {
                 Ok(Self::Insert { spans, text })
             }
             1 => Ok(Self::Delete {
-                spans: spelling.read_spans(reader)?,
+                spans: codec::read_spans(reader)?,
             }),
             _ => {
                 let key = reader.str()?;
@@ -84,30 +84,31 @@ impl Op {
                 Ok(Self::Mark {
                     key,
                     value,
-                    spans: spelling.read_spans(reader)?,
+                    spans: codec::read_spans(reader)?,
                 })
             }
         }
     }
 }
 
-fn ops(out: &mut Bytes, spelling: &mut Spelling, ops: &[Op]) {
+fn ops(out: &mut Bytes, ops: &[Op]) {
     out.count(ops.len());
     for op in ops {
-        op.write(out, spelling);
+        op.write(out);
     }
 }
 
-fn read_ops(reader: &mut Reader<'_>, spelling: &Spelling) -> Result<Vec<Op>, Refusal> {
+fn read_ops(reader: &mut Reader<'_>) -> Result<Vec<Op>, Refusal> {
     let n = reader.count()?;
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
-        out.push(Op::read(reader, spelling)?);
+        out.push(Op::read(reader)?);
     }
     Ok(out)
 }
 
-/// One record's ops as a row spells them.
+/// One record's ops as a row spells them. Its writer is the push's, so the row names it as `Own`
+/// until the field gives it an index, and every other writer by index.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
     pub ops: Vec<Op>,
@@ -116,19 +117,14 @@ pub struct Row {
 impl Row {
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let mut spelling = Spelling::default();
-        let mut body = Bytes::new();
-        ops(&mut body, &mut spelling, &self.ops);
         let mut out = Bytes::new();
-        spelling.writers(&mut out);
-        out.raw(&body.finish());
+        ops(&mut out, &self.ops);
         out.finish()
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
-        let spelling = Spelling::read(&mut reader)?;
-        let ops = read_ops(&mut reader, &spelling)?;
+        let ops = read_ops(&mut reader)?;
         reader.finish()?;
         Ok(Self { ops })
     }
@@ -151,30 +147,25 @@ pub struct Answer {
 impl Answer {
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let mut spelling = Spelling::default();
-        let mut body = Bytes::new();
-        body.count(self.logged.len());
-        for logged in &self.logged {
-            body.i64(logged.counter);
-            ops(&mut body, &mut spelling, &logged.ops);
-        }
-        Router::new(self.router.clone()).write(&mut body);
         let mut out = Bytes::new();
-        spelling.writers(&mut out);
-        out.raw(&body.finish());
+        out.count(self.logged.len());
+        for logged in &self.logged {
+            out.i64(logged.counter);
+            ops(&mut out, &logged.ops);
+        }
+        Router::new(self.router.clone()).write(&mut out);
         out.finish()
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
-        let spelling = Spelling::read(&mut reader)?;
         let n = reader.count()?;
         let mut logged = Vec::with_capacity(n);
         for _ in 0..n {
             let counter = reader.i64()?;
             logged.push(Logged {
                 counter,
-                ops: read_ops(&mut reader, &spelling)?,
+                ops: read_ops(&mut reader)?,
             });
         }
         let router = Router::read(&mut reader)?.entries().to_vec();
