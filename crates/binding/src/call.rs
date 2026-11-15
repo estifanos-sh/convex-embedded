@@ -2111,6 +2111,7 @@ pub struct CallRequest {
     pub internal: bool,
     pub replay: Option<Replay>,
     pub job: Option<String>,
+    pub landed: Option<i64>,
 }
 
 impl CallRequest {
@@ -2126,6 +2127,9 @@ impl CallRequest {
         out.option(self.job.as_ref(), &mut |out, v0| {
             out.str(v0);
         });
+        out.option(self.landed.as_ref(), &mut |out, v0| {
+            out.i64(*v0);
+        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -2137,6 +2141,7 @@ impl CallRequest {
             internal: input.bool()?,
             replay: input.option(&mut |input| Replay::decode(input))?,
             job: input.option(&mut |input| input.str())?,
+            landed: input.option(&mut |input| input.i64())?,
         })
     }
 }
@@ -3088,6 +3093,9 @@ pub enum CoreEffect {
         span: String,
         error: String,
     },
+    Landed {
+        at: i64,
+    },
     Publish {
         watch: u32,
         subscribers: Vec<u32>,
@@ -3206,6 +3214,10 @@ impl CoreEffect {
                 out.str(span);
                 out.str(error);
             }
+            Self::Landed { at } => {
+                out.u64(15);
+                out.i64(*at);
+            }
             Self::Publish {
                 watch,
                 subscribers,
@@ -3214,7 +3226,7 @@ impl CoreEffect {
                 edits,
                 puts,
             } => {
-                out.u64(15);
+                out.u64(16);
                 out.u32(*watch);
                 out.list(subscribers, &mut |out, v0| {
                     out.u32(*v0);
@@ -3233,39 +3245,39 @@ impl CoreEffect {
                 });
             }
             Self::Fetch { op, request } => {
-                out.u64(16);
+                out.u64(17);
                 out.u32(*op);
                 request.encode(out);
             }
             Self::Log { provider, logged } => {
-                out.u64(17);
+                out.u64(18);
                 out.option(provider.as_ref(), &mut |out, v0| {
                     out.u32(*v0);
                 });
                 logged.encode(out);
             }
             Self::Tick { tick } => {
-                out.u64(18);
+                out.u64(19);
                 tick.encode(out);
             }
             Self::Status { status } => {
-                out.u64(19);
+                out.u64(20);
                 status.encode(out);
             }
             Self::Migrated { phase, records } => {
-                out.u64(20);
+                out.u64(21);
                 out.str(phase);
                 out.u32(*records);
             }
             Self::Ended { failure } => {
-                out.u64(21);
+                out.u64(22);
                 failure.encode(out);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(22)? {
+        Ok(match input.tag(23)? {
             0 => Self::Settle {
                 call: input.u32()?,
                 answer: CoreAnswer::decode(input)?,
@@ -3318,7 +3330,8 @@ impl CoreEffect {
                 span: input.str()?,
                 error: input.str()?,
             },
-            15 => Self::Publish {
+            15 => Self::Landed { at: input.i64()? },
+            16 => Self::Publish {
                 watch: input.u32()?,
                 subscribers: input.list(&mut |input| input.u32())?,
                 at: input.i64()?,
@@ -3327,21 +3340,21 @@ impl CoreEffect {
                     .option(&mut |input| input.list(&mut |input| WatchEdit::decode(input)))?,
                 puts: input.option(&mut |input| input.bytes())?,
             },
-            16 => Self::Fetch {
+            17 => Self::Fetch {
                 op: input.u32()?,
                 request: FetchRequest::decode(input)?,
             },
-            17 => Self::Log {
+            18 => Self::Log {
                 provider: input.option(&mut |input| input.u32())?,
                 logged: Logged::decode(input)?,
             },
-            18 => Self::Tick {
+            19 => Self::Tick {
                 tick: Tick::decode(input)?,
             },
-            19 => Self::Status {
+            20 => Self::Status {
                 status: Status::decode(input)?,
             },
-            20 => Self::Migrated {
+            21 => Self::Migrated {
                 phase: input.str()?,
                 records: input.u32()?,
             },
@@ -3367,7 +3380,7 @@ impl CoreEffect {
     /// Reads one effect, deciding from its tag how much of it to decode: an effect the loop
     /// answers is decoded, any other left unread.
     pub fn peek(input: &mut Reader<'_>) -> Result<Result<CoreEffect, Unread>, Refusal> {
-        Ok(match input.tag(22)? {
+        Ok(match input.tag(23)? {
             0 => Err(Unread::Settle { call: input.u32()? }),
             1 => {
                 input.u32()?;
@@ -3425,6 +3438,10 @@ impl CoreEffect {
                 Err(Unread::Passed)
             }
             15 => {
+                input.i64()?;
+                Err(Unread::Passed)
+            }
+            16 => {
                 input.u32()?;
                 for _ in 0..input.count()? {
                     input.u32()?;
@@ -3443,27 +3460,27 @@ impl CoreEffect {
                 }
                 Err(Unread::Passed)
             }
-            16 => {
+            17 => {
                 input.u32()?;
                 FetchRequest::skip(input)?;
                 Err(Unread::Platform)
             }
-            17 => {
+            18 => {
                 if input.bool()? {
                     input.u32()?;
                 }
                 Logged::skip(input)?;
                 Err(Unread::Passed)
             }
-            18 => {
+            19 => {
                 Tick::skip(input)?;
                 Err(Unread::Passed)
             }
-            19 => {
+            20 => {
                 Status::skip(input)?;
                 Err(Unread::Passed)
             }
-            20 => {
+            21 => {
                 input.slice()?;
                 input.u32()?;
                 Err(Unread::Passed)

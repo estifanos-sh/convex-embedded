@@ -22,6 +22,7 @@ import { Transition } from "../lib/transition";
 import { Trace } from "../client/trace";
 import { Patch, type WatchPatch } from "../client/patch";
 import type { Unheld } from "../../../../docs/spec/queries/watches.yaml";
+import type { Device } from "../../../../docs/spec/fields/base.yaml";
 import type { Receipt, Stranded, Suspended, Tokens } from "../../../../docs/spec/runtime/tabs.yaml";
 import { randomId } from "../lib/random";
 import {
@@ -103,6 +104,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   protected observed = false;
   private readonly pending = new Map<number, PendingRequest>();
   protected readonly watches = new Map<number, Watch>();
+  /** The landing of the last answers this page was handed, which its mutations name ({@link Device}). */
+  private landed: number | undefined;
   /**
    * The token source the page set last, none for a clear, which answers the worker's token
    * requests and which a worker that replaces the one it told is told; unset before the first.
@@ -156,8 +159,10 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     _options: RunMutationOptions = {},
   ): Promise<unknown> {
     const mutationId = `${this.client}:${this.nextId}`;
+    const { landed } = this;
+    const options = landed === undefined ? { mutationId } : { landed, mutationId };
     return this.keep(
-      { args: [functionName(ref), args, { mutationId }], op: "call", path: "mutation" },
+      { args: [functionName(ref), args, options], op: "call", path: "mutation" },
       mutationId,
     );
   }
@@ -498,8 +503,11 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   protected receive(link: L, message: WorkerResponse): void {
     switch (message.op) {
       case "result":
+        if (message.landed !== undefined && this.pending.has(message.id))
+          this.landed = message.landed;
         return this.settle(link, message.id, message.error, message.result);
       case "watches":
+        if (message.landed !== undefined) this.landed = message.landed;
         return this.land(message.answers);
       case "span":
         return this.trace.publish(message.span);

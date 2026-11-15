@@ -29,6 +29,9 @@ pub struct RunPush {
     pub id_paths: Vec<String>,
     pub schema_hash: String,
     pub module_graph_hash: String,
+    /// docs/spec/fields/base.yaml, Device: the landing of the last transition the caller's client
+    /// applied, none for a run no client made.
+    pub handed: Option<u64>,
 }
 
 /// A run's start: the store's clock, which the run reads as its time, and, for a call a worker

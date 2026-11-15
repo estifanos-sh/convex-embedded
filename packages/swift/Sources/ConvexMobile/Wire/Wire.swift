@@ -699,8 +699,9 @@ extension Wire {
     var `internal`: Bool
     var replay: Replay?
     var job: String?
+    var landed: Int64?
 
-    init(kind: CallKind, name: String, args: [UInt8], stand: Stand, `internal`: Bool = false, replay: Replay? = nil, job: String? = nil) {
+    init(kind: CallKind, name: String, args: [UInt8], stand: Stand, `internal`: Bool = false, replay: Replay? = nil, job: String? = nil, landed: Int64? = nil) {
       self.kind = kind
       self.name = name
       self.args = args
@@ -708,6 +709,7 @@ extension Wire {
       self.`internal` = `internal`
       self.replay = replay
       self.job = job
+      self.landed = landed
     }
   }
 
@@ -820,6 +822,7 @@ extension Wire {
     case deposed(failure: Failure)
     case moved(key: String)
     case trace(span: String, error: String)
+    case landed(at: Int64)
     case publish(watch: UInt32, subscribers: [UInt32], at: Int64, answer: CoreAnswer? = nil, edits: [WatchEdit]? = nil, puts: [UInt8]? = nil)
     case fetch(op: UInt32, request: FetchRequest)
     case log(provider: UInt32? = nil, logged: Logged)
@@ -2040,6 +2043,7 @@ extension Wire {
     out.bool(value.`internal`)
     try out.option(value.replay) { o0 in try Wire.writeReplay(out, o0) }
     try out.option(value.job) { o0 in out.str(o0) }
+    try out.option(value.landed) { o0 in out.i64(o0) }
   }
 
   static func readCallRequest(_ input: Reader) throws -> CallRequest {
@@ -2050,7 +2054,8 @@ extension Wire {
     let f_internal = try input.bool()
     let f_replay = try input.option { try Wire.readReplay(input) }
     let f_job = try input.option { try input.str() }
-    return CallRequest(kind: f_kind, name: f_name, args: f_args, stand: f_stand, internal: f_internal, replay: f_replay, job: f_job)
+    let f_landed = try input.option { try input.i64() }
+    return CallRequest(kind: f_kind, name: f_name, args: f_args, stand: f_stand, internal: f_internal, replay: f_replay, job: f_job, landed: f_landed)
   }
 
   static func writeHeader(_ out: Writer, _ value: Header) throws {
@@ -2540,8 +2545,11 @@ extension Wire {
       out.u32(14)
       out.str(f_span)
       out.str(f_error)
-      case .publish(let f_watch, let f_subscribers, let f_at, let f_answer, let f_edits, let f_puts):
+      case .landed(let f_at):
       out.u32(15)
+      out.i64(f_at)
+      case .publish(let f_watch, let f_subscribers, let f_at, let f_answer, let f_edits, let f_puts):
+      out.u32(16)
       out.u32(f_watch)
       try out.list(f_subscribers) { v0 in out.u32(v0) }
       out.i64(f_at)
@@ -2549,31 +2557,31 @@ extension Wire {
       try out.option(f_edits) { o0 in try out.list(o0) { v1 in try Wire.writeWatchEdit(out, v1) } }
       try out.option(f_puts) { o0 in out.bytes(o0) }
       case .fetch(let f_op, let f_request):
-      out.u32(16)
+      out.u32(17)
       out.u32(f_op)
       try Wire.writeFetchRequest(out, f_request)
       case .log(let f_provider, let f_logged):
-      out.u32(17)
+      out.u32(18)
       try out.option(f_provider) { o0 in out.u32(o0) }
       try Wire.writeLogged(out, f_logged)
       case .tick(let f_tick):
-      out.u32(18)
+      out.u32(19)
       try Wire.writeTick(out, f_tick)
       case .status(let f_status):
-      out.u32(19)
+      out.u32(20)
       try Wire.writeStatus(out, f_status)
       case .migrated(let f_phase, let f_records):
-      out.u32(20)
+      out.u32(21)
       out.str(f_phase)
       out.u32(f_records)
       case .ended(let f_failure):
-      out.u32(21)
+      out.u32(22)
       try Wire.writeFailure(out, f_failure)
     }
   }
 
   static func readCoreEffect(_ input: Reader) throws -> CoreEffect {
-    switch try input.tag(22) {
+    switch try input.tag(23) {
       case 0:
       let f_call = try input.u32()
       let f_answer = try Wire.readCoreAnswer(input)
@@ -2631,6 +2639,9 @@ extension Wire {
       let f_error = try input.str()
       return .trace(span: f_span, error: f_error)
       case 15:
+      let f_at = try input.i64()
+      return .landed(at: f_at)
+      case 16:
       let f_watch = try input.u32()
       let f_subscribers = try input.list { try input.u32() }
       let f_at = try input.i64()
@@ -2638,21 +2649,21 @@ extension Wire {
       let f_edits = try input.option { try input.list { try Wire.readWatchEdit(input) } }
       let f_puts = try input.option { try input.bytes() }
       return .publish(watch: f_watch, subscribers: f_subscribers, at: f_at, answer: f_answer, edits: f_edits, puts: f_puts)
-      case 16:
+      case 17:
       let f_op = try input.u32()
       let f_request = try Wire.readFetchRequest(input)
       return .fetch(op: f_op, request: f_request)
-      case 17:
+      case 18:
       let f_provider = try input.option { try input.u32() }
       let f_logged = try Wire.readLogged(input)
       return .log(provider: f_provider, logged: f_logged)
-      case 18:
+      case 19:
       let f_tick = try Wire.readTick(input)
       return .tick(tick: f_tick)
-      case 19:
+      case 20:
       let f_status = try Wire.readStatus(input)
       return .status(status: f_status)
-      case 20:
+      case 21:
       let f_phase = try input.str()
       let f_records = try input.u32()
       return .migrated(phase: f_phase, records: f_records)

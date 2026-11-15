@@ -21,6 +21,7 @@ import { Rows } from "./rows";
 import { describe } from "./tick";
 import type { Trace } from "./trace";
 import { Watch } from "./watch";
+import type { Device } from "../../../../docs/spec/fields/base.yaml";
 import type { OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./watch";
 
 interface RunnerOptions extends Omit<CoreOptions, "functions"> {
@@ -192,15 +193,21 @@ export class CoreRunner implements Runner {
     if (kind === "mutation" && options.mutationId !== undefined && options.receipt !== undefined)
       request.replay = { mutationId: options.mutationId, owner: options.receipt };
     if (options.job !== undefined) request.job = options.job;
+    const landed = options.provider === undefined ? this.store.calls.handed : options.landed;
+    if (kind === "mutation" && landed !== undefined) request.landed = landed;
     return request;
   }
 
+  /** {@link Device}: the answer's landing is the one the caller's next mutation names. */
   async query(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
-    const answer = await this.store.calls.call(
+    const { answer, landed } = await this.store.calls.answer(
       this.request("query", ref, args, options),
       options.signal,
     );
-    return await this.answers.value(answer);
+    const value = await this.answers.value(answer);
+    if (landed !== undefined && options.provider === undefined) this.store.calls.handed = landed;
+    if (landed !== undefined) options.landing?.(landed);
+    return value;
   }
 
   async mutation(

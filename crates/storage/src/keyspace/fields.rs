@@ -1,7 +1,7 @@
 //! The device's field logs (`crate::fields`), each under `[identity][table][row][field]`:
 //!
 //! - meta: `[FieldMeta]…` → a followed field's meta;
-//! - rows: `[FieldRows]…[ordinal]` → one row, in arrival order;
+//! - rows: `[FieldRows]…[ordinal]` → the landing it was filed at and one row, in arrival order;
 //! - held: `[FieldPending]…[writer][counter]` → the ordinal of a row the log has not answered;
 //! - grant: `[FieldCaps]…` → the capability and bound a page's row carried;
 //! - kept: `[FieldKept]…` → a grant a page handed over a pending row, with the base it came with;
@@ -46,6 +46,22 @@ fn corrupt(what: &'static str, refusal: &value::Refusal) -> StorageError {
         expected: what,
         index: 0,
         got: refusal.to_string(),
+    }
+}
+
+fn landed_row(value: &[u8]) -> Result<(u64, Logged), StorageError> {
+    let (landed, row) = value.split_first_chunk::<8>().ok_or_else(truncated)?;
+    let logged = Logged::decode(row).map_err(|refusal| corrupt("a field's row", &refusal))?;
+    Ok((u64::from_be_bytes(*landed), logged))
+}
+
+#[cold]
+#[inline(never)]
+fn truncated() -> StorageError {
+    StorageError::Decode {
+        expected: "a field's row",
+        index: 0,
+        got: "no landing".to_owned(),
     }
 }
 
@@ -111,6 +127,8 @@ impl Keys<'_> {
         Ok(out)
     }
 
+    /// A row rewritten where it stands, at the landing it was filed at, so the landings stay in
+    /// the order of the rows (`field_rows_back`).
     pub(crate) fn field_row_write(
         &mut self,
         place: Place<'_>,
@@ -120,7 +138,30 @@ impl Keys<'_> {
         let key = self
             .place(Table::FieldRows, place)?
             .fixed(&ordinal.to_be_bytes());
-        self.write(key, logged.encode());
+        let landed = self
+            .read(key)?
+            .and_then(|held| {
+                held.first_chunk::<8>()
+                    .map(|landed| u64::from_be_bytes(*landed))
+            })
+            .unwrap_or(0);
+        self.field_row_file(place, ordinal, landed, logged)
+    }
+
+    /// docs/spec/fields/base.yaml, Landed: a row filed with the landing it was filed at.
+    pub(crate) fn field_row_file(
+        &mut self,
+        place: Place<'_>,
+        ordinal: u64,
+        landed: u64,
+        logged: &Logged,
+    ) -> Result<(), StorageError> {
+        let key = self
+            .place(Table::FieldRows, place)?
+            .fixed(&ordinal.to_be_bytes());
+        let mut value = landed.to_be_bytes().to_vec();
+        value.extend_from_slice(&logged.encode());
+        self.write(key, value);
         Ok(())
     }
 
@@ -133,9 +174,7 @@ impl Keys<'_> {
             .place(Table::FieldRows, place)?
             .fixed(&ordinal.to_be_bytes());
         self.read(key)?
-            .map(|bytes| {
-                Logged::decode(&bytes).map_err(|refusal| corrupt("a field's row", &refusal))
-            })
+            .map(|bytes| landed_row(&bytes).map(|(_, logged)| logged))
             .transpose()
     }
 
@@ -164,10 +203,28 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |_, value| {
-                visit(
-                    Logged::decode(value).map_err(|refusal| corrupt("a field's row", &refusal))?,
-                )?;
+                visit(landed_row(value)?.1)?;
                 Ok(true)
+            },
+        )
+    }
+
+    /// Hands each row of `place` to `visit` with the landing it was filed at, newest first, while
+    /// `visit` answers `true`.
+    pub(crate) fn field_rows_back(
+        &self,
+        place: Place<'_>,
+        visit: &mut dyn FnMut(u64, Logged) -> Result<bool, StorageError>,
+    ) -> Result<(), StorageError> {
+        let prefix = self.place(Table::FieldRows, place)?;
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Desc,
+            usize::MAX,
+            &mut |_, value| {
+                let (landed, logged) = landed_row(value)?;
+                visit(landed, logged)
             },
         )
     }

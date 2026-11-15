@@ -5,8 +5,10 @@
 //! the store's outbox of unsent writes (`crates/storage/src/outbox.rs`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use binding::{CallRequest, CoreAnswer, CoreEffect, Writer};
+use storage::EmbeddedStore;
 
 use crate::edits;
 use crate::fan::Fan;
@@ -20,7 +22,18 @@ pub(crate) enum On {
 
 #[derive(Default)]
 pub struct Outbox {
+    /// The store whose landing a release names, none for an outbox no core holds.
+    store: Option<Arc<EmbeddedStore>>,
     released: Writer<'static>,
+    /// docs/spec/queries/watches.yaml, Landed: the answers a turn released, and the settlements
+    /// behind them, which leave at a turn's end once no watch owes a run.
+    waiting: Writer<'static>,
+    holding: bool,
+    /// The answer each watch of the core's own found for its call, by watch, settled with the
+    /// answers that wait; a run again before then replaces it, and one that loads withdraws it.
+    found: BTreeMap<u32, (u32, CoreAnswer)>,
+    /// The landing the last `landed` effect named.
+    stamped: Option<u64>,
     /// Each watch that owes an answer, with the commit sequence of the first change it owes one
     /// for.
     owed: BTreeMap<u32, u64>,
@@ -46,6 +59,59 @@ pub struct Outbox {
 }
 
 impl Outbox {
+    pub(crate) fn new(store: Arc<EmbeddedStore>) -> Self {
+        Self {
+            store: Some(store),
+            ..Self::default()
+        }
+    }
+
+    /// docs/spec/queries/watches.yaml, Landed: an answer, or a settlement behind one, waits for
+    /// the turn's end.
+    fn hand(&mut self, effect: &CoreEffect, answers: bool) {
+        if answers || self.holding {
+            effect.encode(&mut self.waiting);
+            self.holding = true;
+        } else {
+            effect.encode(&mut self.released);
+        }
+    }
+
+    fn stamp(&mut self) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        let mut read = Err(storage::StorageError::Ended);
+        let ran = store.job(&mut |store| read = store.fields().landed());
+        let Ok(landed) = ran.and(read) else {
+            return;
+        };
+        if self.stamped != Some(landed) {
+            self.stamped = Some(landed);
+            CoreEffect::Landed {
+                at: i64::try_from(landed).unwrap_or(i64::MAX),
+            }
+            .encode(&mut self.released);
+        }
+    }
+
+    /// docs/spec/queries/watches.yaml, Landed: at a turn's end where no watch owes a run, what
+    /// waited leaves behind the landing the store stands at, every answer of one version of it.
+    pub(crate) fn flush(&mut self) {
+        if !self.holding || !self.owed.is_empty() {
+            return;
+        }
+        self.holding = false;
+        self.stamp();
+        let waiting = std::mem::take(&mut self.waiting).finish();
+        self.released.raw(&waiting);
+        for (watch, (call, answer)) in std::mem::take(&mut self.found) {
+            self.firsts.remove(&watch);
+            self.answered.push(watch);
+            self.settle(call, answer);
+        }
+    }
+
     /// Answers the host's call `call`. The core's own replay of an input is answered to no host:
     /// a refusal of one is traced.
     pub fn settle(&mut self, call: u32, answer: CoreAnswer) {
@@ -67,15 +133,15 @@ impl Outbox {
                 self.unjoined.extend(joined);
             } else {
                 for (replay, _) in joined {
-                    CoreEffect::Settle {
+                    let settle = CoreEffect::Settle {
                         call: replay,
                         answer: answer.clone(),
-                    }
-                    .encode(&mut self.released);
+                    };
+                    self.hand(&settle, false);
                 }
             }
         }
-        CoreEffect::Settle { call, answer }.encode(&mut self.released);
+        self.hand(&CoreEffect::Settle { call, answer }, false);
     }
 
     pub(crate) fn join(&mut self, original: u32, call: u32, request: CallRequest) {
@@ -143,10 +209,14 @@ impl Outbox {
     /// (docs/spec/queries/watches.yaml, Shared).
     pub(crate) fn publish(&mut self, watch: u32, at: i64, answer: Option<CoreAnswer>) {
         if let Some(call) = self.firsts.get(&watch).copied() {
-            if let Some(answer) = answer {
-                self.firsts.remove(&watch);
-                self.answered.push(watch);
-                self.settle(call, answer);
+            match answer {
+                Some(answer) => {
+                    self.found.insert(watch, (call, answer));
+                    self.holding = true;
+                }
+                None => {
+                    self.found.remove(&watch);
+                }
             }
             return;
         }
@@ -171,7 +241,7 @@ impl Outbox {
             edits,
             puts,
         };
-        effect.encode(&mut self.released);
+        self.hand(&effect, true);
         if let CoreEffect::Publish { answer, .. } = effect {
             self.fan.published(watch, at, answer.or(edited));
         }
@@ -181,15 +251,15 @@ impl Outbox {
     /// (docs/spec/queries/watches.yaml, Unheld), the answer that watch last published.
     pub(crate) fn joined(&mut self, subscriber: u32) {
         if let Some((watch, at, answer)) = self.fan.held(subscriber) {
-            CoreEffect::Publish {
+            let effect = CoreEffect::Publish {
                 watch,
                 subscribers: vec![subscriber],
                 at,
                 answer: Some(answer),
                 edits: None,
                 puts: None,
-            }
-            .encode(&mut self.released);
+            };
+            self.hand(&effect, true);
         }
     }
 
@@ -197,15 +267,15 @@ impl Outbox {
     /// deployment's copy from now on (docs/spec/queries/watches.yaml, Joined; Principle 4).
     pub(crate) fn rescoped(&mut self, subscriber: u32) {
         if let Some((watch, at)) = self.fan.forget(subscriber) {
-            CoreEffect::Publish {
+            let effect = CoreEffect::Publish {
                 watch,
                 subscribers: vec![subscriber],
                 at,
                 answer: None,
                 edits: None,
                 puts: None,
-            }
-            .encode(&mut self.released);
+            };
+            self.hand(&effect, true);
         }
     }
 
@@ -226,17 +296,20 @@ impl Outbox {
             .iter()
             .find_map(|(watch, waiting)| (*waiting == call).then_some(*watch))?;
         self.firsts.remove(&watch);
+        self.found.remove(&watch);
         Some(watch)
     }
 
     /// Lets go of every watch of the core's own, with the call each still owes an answer.
     pub(crate) fn carry_firsts(&mut self) -> BTreeMap<u32, u32> {
+        self.found.clear();
         std::mem::take(&mut self.firsts)
     }
 
     /// Answers every call a watch of the core's own still owes with `answer`: the store closes.
     /// Answers those watches, which the core lets go of.
     pub(crate) fn end_firsts(&mut self, answer: &CoreAnswer) -> Vec<u32> {
+        self.found.clear();
         let firsts = std::mem::take(&mut self.firsts);
         for call in firsts.values() {
             self.settle(*call, answer.clone());

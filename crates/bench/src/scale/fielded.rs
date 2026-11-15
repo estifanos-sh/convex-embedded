@@ -662,6 +662,7 @@ fn written(dir: &Path, n: usize) -> Result<u64, Failed> {
                 id_paths: Vec::new(),
                 schema_hash: "0".repeat(64),
                 module_graph_hash: "0".repeat(64),
+                handed: None,
             }),
         })?;
         for at in 0..n {

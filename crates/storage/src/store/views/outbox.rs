@@ -229,6 +229,7 @@ impl Outbox<'_> {
                         now_ms,
                         author: None,
                         after_images_commit_ts: false,
+                        handed: None,
                     }),
                     changes: CommitChanges::Omit,
                     commit_ts: false,

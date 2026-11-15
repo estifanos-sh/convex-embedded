@@ -336,7 +336,20 @@ impl Device {
             time: None,
             root: true,
         };
-        self.run(&write, patch)
+        self.run(&write, patch, None)
+    }
+
+    /// A patch whose call names it as its argument and the landing its client was handed
+    /// (docs/spec/fields/base.yaml, Device).
+    pub(super) fn handed(&mut self, patch: Object, handed: u64) -> Result<Sent, Failed> {
+        let write = RunWrite::Patch {
+            table: self.table.to_owned(),
+            id: self.id.clone(),
+            unset: Vec::new(),
+            time: None,
+            root: true,
+        };
+        self.run(&write, patch, Some(handed))
     }
 
     /// Inserts a row under the minted id `id`, which the device's writes then name.
@@ -347,15 +360,21 @@ impl Device {
             root: true,
         };
         self.id = id;
-        self.run(&write, row)
+        self.run(&write, row, None)
     }
 
-    fn run(&mut self, write: &RunWrite, patch: Object) -> Result<Sent, Failed> {
+    fn run(
+        &mut self,
+        write: &RunWrite,
+        patch: Object,
+        handed: Option<u64>,
+    ) -> Result<Sent, Failed> {
         self.made += 1;
         let mutation = format!("m{}", self.made);
+        let args = handed.map_or_else(Object::new, |_| patch.clone());
         self.store.run().start(RunStart {
             device: false,
-            args: Some(Value::Object(Object::new())),
+            args: Some(Value::Object(args)),
             call: None,
             push: Some(RunPush {
                 mutation_id: mutation.clone(),
@@ -363,6 +382,7 @@ impl Device {
                 id_paths: Vec::new(),
                 schema_hash: "0".repeat(64),
                 module_graph_hash: "0".repeat(64),
+                handed,
             }),
         })?;
         self.store
@@ -543,7 +563,7 @@ impl Device {
         )
     }
 
-    fn feed(&mut self, rows: Vec<(&Row, bool)>) -> Result<usize, Failed> {
+    pub(super) fn feed(&mut self, rows: Vec<(&Row, bool)>) -> Result<usize, Failed> {
         Ok(self.page(rows, false)?.len())
     }
 
@@ -2374,6 +2394,7 @@ fn followed(dir: &Path, n: usize) -> Result<u64, String> {
                     id_paths: Vec::new(),
                     schema_hash: "0".repeat(64),
                     module_graph_hash: "0".repeat(64),
+                    handed: None,
                 }),
             })
             .map_err(failed)?;

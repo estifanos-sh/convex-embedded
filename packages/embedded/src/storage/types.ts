@@ -16,9 +16,11 @@ import type {
   WatchEdit,
 } from "./call";
 import type { Transition } from "../lib/transition";
+import type { Told } from "./performer";
 import type { Publish } from "../../../../docs/spec/queries/watches.yaml";
 import type { Answered as Settled } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Drained } from "../../../../docs/spec/storage/close.md";
+import type { Device } from "../../../../docs/spec/fields/base.yaml";
 import type { Answered } from "../../../../docs/spec/sync/auth/partitions.yaml";
 
 export interface PendingCommitTs {
@@ -349,6 +351,13 @@ export interface WatchSurface {
  */
 export interface CallSurface {
   call(request: CallRequest, signal?: AbortSignal): Promise<CoreAnswer>;
+  /** A call's answer with the landing of the turn that told it ({@link Device}). */
+  answer(request: CallRequest, signal?: AbortSignal): Promise<Told>;
+  /**
+   * The landing of the last answers this host's own client was handed, which its mutations name
+   * ({@link Device}).
+   */
+  handed: number | undefined;
   /** Where the store stands now, as `stand` needs it. */
   stood(stand: Stand): Promise<Grant & { serves: boolean }>;
   /** Told the partition the store moved to, ahead of the work that waits behind the move. */

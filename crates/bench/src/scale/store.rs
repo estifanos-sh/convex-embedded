@@ -333,6 +333,7 @@ fn mutate(
             id_paths: Vec::new(),
             schema_hash: "0".repeat(64),
             module_graph_hash: "0".repeat(64),
+            handed: None,
         }),
     })?;
     for at in 0..rows {
@@ -1212,6 +1213,7 @@ fn put(store: &EmbeddedStore, mutation: &str, at: usize) -> Result<i64, StorageE
             id_paths: Vec::new(),
             schema_hash: "0".repeat(64),
             module_graph_hash: "0".repeat(64),
+            handed: None,
         }),
     })?;
     let write = RunWrite::Insert {
@@ -2280,6 +2282,7 @@ pub(super) fn argued(
                     id_paths: Vec::new(),
                     schema_hash: "0".repeat(64),
                     module_graph_hash: "0".repeat(64),
+                    handed: None,
                 }),
             })?;
             let write = RunWrite::Insert {

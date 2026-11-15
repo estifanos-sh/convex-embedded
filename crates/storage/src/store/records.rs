@@ -1076,8 +1076,9 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         },
     )?;
     keys.field_row_write(place, 0, &crate::fields::Logged::Spent(writer, 1))?;
-    keys.field_row_write(
+    keys.field_row_file(
         place,
+        1,
         1,
         &crate::fields::Logged::Settled(
             sequence::fold::Row {
@@ -1129,6 +1130,7 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             next: 1,
             clock: 1,
             reclaimed: None,
+            landed: 1,
         },
     )
 }

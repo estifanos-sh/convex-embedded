@@ -324,6 +324,7 @@ pub(super) fn queue(
             id_paths: unresolved.map(|_| "/id".to_owned()).into_iter().collect(),
             schema_hash: "0".repeat(64),
             module_graph_hash: "0".repeat(64),
+            handed: None,
         }),
     })?;
     let mut row = Object::new();
@@ -451,6 +452,7 @@ fn bound(dir: &Path, k: usize) -> Result<u64, String> {
                 id_paths: (0..k).map(|at| format!("/ids/{at}")).collect(),
                 schema_hash: "0".repeat(64),
                 module_graph_hash: "0".repeat(64),
+                handed: None,
             }),
         })?;
         let mut row = Object::new();
@@ -522,6 +524,7 @@ fn queued(store: &EmbeddedStore, n: usize, args: usize, row: usize) -> Result<()
                     id_paths: Vec::new(),
                     schema_hash: "0".repeat(64),
                     module_graph_hash: "0".repeat(64),
+                    handed: None,
                 }),
             })?;
             let mut fields = Object::new();

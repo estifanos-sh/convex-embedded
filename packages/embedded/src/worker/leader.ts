@@ -246,19 +246,33 @@ export class Leader {
    * the runner asked after it, its departure least of all, reaches the core before it.
    */
   private run(runner: RunnerState, request: WorkerRequest): void {
-    const answered = this.answer(runner, request);
+    let landed: number | undefined;
+    const answered = this.answer(runner, request, (at) => {
+      landed = at;
+    });
     void answered.then(
-      (result) => runner.post({ id: request.id, op: "result", result }),
+      (result) => {
+        runner.post({
+          id: request.id,
+          op: "result",
+          result,
+          ...(landed === undefined ? {} : { landed }),
+        });
+      },
       (error: unknown) =>
         runner.post({ error: serializeError(error), id: request.id, op: "result" }),
     );
   }
 
-  private answer(runner: RunnerState, request: WorkerRequest): Promise<unknown> {
+  private answer(
+    runner: RunnerState,
+    request: WorkerRequest,
+    landing: (landed: number) => void,
+  ): Promise<unknown> {
     try {
       switch (request.op) {
         case "call":
-          return this.call(runner, request);
+          return this.call(runner, request, landing);
         case "install":
           return this.runtime.store.identity.set(
             this.provider(runner),
@@ -331,7 +345,11 @@ export class Leader {
    * A call made as the provider of its page; a mutation names its client, whose receipt keeps its
    * answer where the core says it may be replayed.
    */
-  private call(runner: RunnerState, request: Extract<WorkerRequest, { op: "call" }>) {
+  private call(
+    runner: RunnerState,
+    request: Extract<WorkerRequest, { op: "call" }>,
+    landing: (landed: number) => void,
+  ) {
     if (this.runtime.abandoned) {
       return Promise.reject(
         this.deadError ??
@@ -349,6 +367,7 @@ export class Leader {
         provider: this.provider(runner),
       };
       if (path === "mutation") options.receipt = runner.client;
+      if (path === "query") options.landing = landing;
       if (ABANDONABLE.has(path)) options.signal = runner.gone.signal;
       args = [...args.slice(0, -1), options];
     }
@@ -482,6 +501,7 @@ export class Leader {
   /** Posts `answer` with the rest of its transition's answers to the page, at the transition's end. */
   private land(runner: RunnerState, answer: WatchAnswer, transition: Transition | undefined): void {
     if (transition === undefined) return runner.post({ answers: [answer], op: "watches" });
+    const { landed } = transition;
     const landing = runner.landing.get(transition);
     if (landing !== undefined) {
       landing.push(answer);
@@ -491,7 +511,7 @@ export class Leader {
     runner.landing.set(transition, answers);
     transition.defer(() => {
       runner.landing.delete(transition);
-      runner.post({ answers, op: "watches" });
+      runner.post({ answers, op: "watches", ...(landed === undefined ? {} : { landed }) });
     });
   }
 

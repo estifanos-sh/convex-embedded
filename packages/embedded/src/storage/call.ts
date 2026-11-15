@@ -340,6 +340,7 @@ export interface CallRequest {
   internal?: boolean;
   replay?: Replay;
   job?: string;
+  landed?: number;
 }
 export interface Header {
   name: string;
@@ -441,6 +442,7 @@ export type CoreEffect =
   | { kind: "deposed"; failure: Failure }
   | { kind: "moved"; key: string }
   | { kind: "trace"; span: string; error: string }
+  | { kind: "landed"; at: number }
   | {
       kind: "publish";
       watch: number;
@@ -1484,6 +1486,11 @@ function writeCallRequest(out: Writer, value: CallRequest): void {
     out.byte(1);
     out.str(value.job);
   }
+  if (value.landed === undefined || value.landed === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.i64(value.landed);
+  }
 }
 function writeHeader(out: Writer, value: Header): void {
   out.str(value.name);
@@ -1848,7 +1855,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(22)) {
+  switch (input.tag(23)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -1975,6 +1982,11 @@ function readCoreEffect(input: Reader): CoreEffect {
       return result;
     }
     case 15: {
+      const $at = input.i64();
+      const result: Extract<CoreEffect, { kind: "landed" }> = { kind: "landed", at: $at };
+      return result;
+    }
+    case 16: {
       const $watch = input.u32();
       const $subscribers = input.list(() => input.u32());
       const $at = input.i64();
@@ -1992,7 +2004,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       if ($puts !== undefined) result.puts = $puts;
       return result;
     }
-    case 16: {
+    case 17: {
       const $op = input.u32();
       const $request = readFetchRequest(input);
       const result: Extract<CoreEffect, { kind: "fetch" }> = {
@@ -2002,24 +2014,24 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 17: {
+    case 18: {
       const $provider = input.bool() ? input.u32() : undefined;
       const $logged = readLogged(input);
       const result: Extract<CoreEffect, { kind: "log" }> = { kind: "log", logged: $logged };
       if ($provider !== undefined) result.provider = $provider;
       return result;
     }
-    case 18: {
+    case 19: {
       const $tick = readTick(input);
       const result: Extract<CoreEffect, { kind: "tick" }> = { kind: "tick", tick: $tick };
       return result;
     }
-    case 19: {
+    case 20: {
       const $status = readStatus(input);
       const result: Extract<CoreEffect, { kind: "status" }> = { kind: "status", status: $status };
       return result;
     }
-    case 20: {
+    case 21: {
       const $phase = input.str();
       const $records = input.u32();
       const result: Extract<CoreEffect, { kind: "migrated" }> = {

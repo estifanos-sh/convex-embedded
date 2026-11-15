@@ -124,7 +124,7 @@ inline void perform(const uint8_t *bytes, size_t size, Performer &performer) {
   in.boolean();
   if (in.boolean()) in.f64();
   while (!in.done()) {
-    switch (in.tag(22)) {
+    switch (in.tag(23)) {
       case 1: {
         auto socket = in.u32();
         auto url = in.str();
@@ -161,7 +161,7 @@ inline void perform(const uint8_t *bytes, size_t size, Performer &performer) {
         performer.cancel(op);
         break;
       }
-      case 16: {
+      case 17: {
         auto op = in.u32();
         auto request = readFetchRequest(in);
         performer.fetch(op, std::move(request));

@@ -359,6 +359,7 @@ impl Hosted {
             internal: false,
             replay: None,
             job: None,
+            landed: None,
         })
     }
 

@@ -133,13 +133,15 @@ export type WatchAnswer =
   | { error: SerializedError; watchId: number };
 
 export type WorkerResponse =
-  | { error?: SerializedError; id: number; op: "result"; result?: unknown }
+  /** A query's result names the landing the store stood at when it was answered. */
+  | { error?: SerializedError; id: number; landed?: number; op: "result"; result?: unknown }
   /**
    * The answers of one transition, each whole or as the edits from the one its subscriber holds,
    * posted in the order the core released them: before the result of any mutation whose commit
-   * changed them. The page lands every one before any listener hears.
+   * changed them. The page lands every one before any listener hears, and names the transition's
+   * landing in the mutations it makes after.
    */
-  | { answers: WatchAnswer[]; op: "watches" }
+  | { answers: WatchAnswer[]; landed?: number; op: "watches" }
   | { op: "span"; span: Span }
   | { frame: WorkerFrame; op: "connection" }
   /** `runner`'s page's provider holds the replication session of `leader`'s term, if any does. */

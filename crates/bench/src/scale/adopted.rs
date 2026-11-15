@@ -53,6 +53,7 @@ fn delete(store: &storage::EmbeddedStore, id: &str) -> Result<(), storage::Stora
             id_paths: Vec::new(),
             schema_hash: "0".repeat(64),
             module_graph_hash: "0".repeat(64),
+            handed: None,
         }),
     })?;
     store.run().write(

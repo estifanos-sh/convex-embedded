@@ -606,8 +606,9 @@ impl Txn<'_> {
         let held = self.fields_held_before(&writes)?;
         let authored = match &options.push {
             Some(push) => {
+                let base = push.handed.map(|handed| (handed, &push.record.args));
                 let authored =
-                    self.fields_commit(&push.mutation_id, &fresh, &absent, &held, writes)?;
+                    self.fields_commit(&push.mutation_id, &fresh, &absent, &held, writes, base)?;
                 Self::fields_rendered(&mut batch, &authored.rendered)?;
                 Some(authored)
             }

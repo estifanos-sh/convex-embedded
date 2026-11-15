@@ -442,6 +442,7 @@ pub(crate) fn request(kind: CallKind, name: &str, args: &Value) -> CallRequest {
         internal: false,
         replay: None,
         job: None,
+        landed: None,
     }
 }
 

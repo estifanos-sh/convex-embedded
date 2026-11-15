@@ -18,6 +18,8 @@ export interface RunOptions {
   hosted?: boolean;
   /** Ends the call before it begins: its caller is gone. */
   signal?: AbortSignal;
+  /** Told the landing a query's answer was released at, for the page that asked it. */
+  landing?: (landed: number) => void;
 }
 
 export interface RunMutationOptions extends RunOptions {
@@ -32,6 +34,11 @@ export interface RunMutationOptions extends RunOptions {
   parent?: string;
   /** The scheduled job this run is: its commit completes the job, so it runs at most once. */
   job?: string;
+  /**
+   * The landing of the last answers the page that made the call was handed, which a write of an
+   * argument is diffed from; a call made as no page's provider names this host's own.
+   */
+  landed?: number;
 }
 
 /** The port a client drives: the local runtime below, or a page's proxy to a worker's. */

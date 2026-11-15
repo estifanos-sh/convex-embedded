@@ -278,7 +278,7 @@ enum class Fate(val text: String) {
   }
 }
 
-data class CallRequest(val kind: dev.convex.embedded.wire.CallKind, val name: String, val args: ByteArray, val stand: dev.convex.embedded.wire.Stand, val internal: Boolean = false, val replay: dev.convex.embedded.wire.Replay? = null, val job: String? = null)
+data class CallRequest(val kind: dev.convex.embedded.wire.CallKind, val name: String, val args: ByteArray, val stand: dev.convex.embedded.wire.Stand, val internal: Boolean = false, val replay: dev.convex.embedded.wire.Replay? = null, val job: String? = null, val landed: Long? = null)
 
 data class Header(val name: String, val value: String)
 
@@ -355,6 +355,7 @@ sealed interface CoreEffect {
   data class Deposed(val failure: dev.convex.embedded.wire.Failure) : CoreEffect
   data class Moved(val key: String) : CoreEffect
   data class Trace(val span: String, val error: String) : CoreEffect
+  data class Landed(val at: Long) : CoreEffect
   data class Publish(val watch: Long, val subscribers: List<Long>, val at: Long, val answer: dev.convex.embedded.wire.CoreAnswer? = null, val edits: List<dev.convex.embedded.wire.WatchEdit>? = null, val puts: ByteArray? = null) : CoreEffect
   data class Fetch(val op: Long, val request: dev.convex.embedded.wire.FetchRequest) : CoreEffect
   data class Log(val logged: dev.convex.embedded.wire.Logged, val provider: Long? = null) : CoreEffect
@@ -1615,6 +1616,7 @@ internal fun writeCallRequest(out: Writer, value: CallRequest) {
   out.bool(value.internal)
   out.option(value.replay) { o0 -> writeReplay(out, o0) }
   out.option(value.job) { o0 -> out.str(o0) }
+  out.option(value.landed) { o0 -> out.i64(o0) }
 }
 
 internal fun readCallRequest(input: Reader): CallRequest {
@@ -1625,7 +1627,8 @@ internal fun readCallRequest(input: Reader): CallRequest {
   val f_internal = input.bool()
   val f_replay = input.option { readReplay(input) }
   val f_job = input.option { input.str() }
-  return CallRequest(kind = f_kind, name = f_name, args = f_args, stand = f_stand, internal = f_internal, replay = f_replay, job = f_job)
+  val f_landed = input.option { input.i64() }
+  return CallRequest(kind = f_kind, name = f_name, args = f_args, stand = f_stand, internal = f_internal, replay = f_replay, job = f_job, landed = f_landed)
 }
 
 internal fun writeHeader(out: Writer, value: Header) {
@@ -2224,8 +2227,12 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
       out.str(value.span)
       out.str(value.error)
     }
-    is CoreEffect.Publish -> {
+    is CoreEffect.Landed -> {
       out.u32(15L)
+      out.i64(value.at)
+    }
+    is CoreEffect.Publish -> {
+      out.u32(16L)
       out.u32(value.watch)
       out.list(value.subscribers) { v0 -> out.u32(v0) }
       out.i64(value.at)
@@ -2234,37 +2241,37 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
       out.option(value.puts) { o0 -> out.bytes(o0) }
     }
     is CoreEffect.Fetch -> {
-      out.u32(16L)
+      out.u32(17L)
       out.u32(value.op)
       writeFetchRequest(out, value.request)
     }
     is CoreEffect.Log -> {
-      out.u32(17L)
+      out.u32(18L)
       out.option(value.provider) { o0 -> out.u32(o0) }
       writeLogged(out, value.logged)
     }
     is CoreEffect.Tick -> {
-      out.u32(18L)
+      out.u32(19L)
       writeTick(out, value.tick)
     }
     is CoreEffect.Status -> {
-      out.u32(19L)
+      out.u32(20L)
       writeStatus(out, value.status)
     }
     is CoreEffect.Migrated -> {
-      out.u32(20L)
+      out.u32(21L)
       out.str(value.phase)
       out.u32(value.records)
     }
     is CoreEffect.Ended -> {
-      out.u32(21L)
+      out.u32(22L)
       writeFailure(out, value.failure)
     }
   }
 }
 
 internal fun readCoreEffect(input: Reader): CoreEffect {
-  return when (input.tag(22)) {
+  return when (input.tag(23)) {
     0 -> {
       val f_call = input.u32()
       val f_answer = readCoreAnswer(input)
@@ -2337,6 +2344,10 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       CoreEffect.Trace(span = f_span, error = f_error)
     }
     15 -> {
+      val f_at = input.i64()
+      CoreEffect.Landed(at = f_at)
+    }
+    16 -> {
       val f_watch = input.u32()
       val f_subscribers = input.list { input.u32() }
       val f_at = input.i64()
@@ -2345,25 +2356,25 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       val f_puts = input.option { input.bytes() }
       CoreEffect.Publish(watch = f_watch, subscribers = f_subscribers, at = f_at, answer = f_answer, edits = f_edits, puts = f_puts)
     }
-    16 -> {
+    17 -> {
       val f_op = input.u32()
       val f_request = readFetchRequest(input)
       CoreEffect.Fetch(op = f_op, request = f_request)
     }
-    17 -> {
+    18 -> {
       val f_provider = input.option { input.u32() }
       val f_logged = readLogged(input)
       CoreEffect.Log(provider = f_provider, logged = f_logged)
     }
-    18 -> {
+    19 -> {
       val f_tick = readTick(input)
       CoreEffect.Tick(tick = f_tick)
     }
-    19 -> {
+    20 -> {
       val f_status = readStatus(input)
       CoreEffect.Status(status = f_status)
     }
-    20 -> {
+    21 -> {
       val f_phase = input.str()
       val f_records = input.u32()
       CoreEffect.Migrated(phase = f_phase, records = f_records)

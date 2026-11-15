@@ -412,6 +412,9 @@ export const BINDING_DECLARATION = {
     // store must stand as, and what the call is beside that (a replay, a job). The core decides
     // where it runs and mints a replicated mutation's push id as it takes the call.
     // \`internal\` names the runtime's own calls, which may name an internal function.
+    // \`landed\`: the landing of the last \`landed\` effect the calling client applied, which a
+    // write of an argument is diffed from (docs/spec/fields/base.yaml, Device); none for a call
+    // no client's answers lead to.
     CallRequest: {
       fields: {
         kind: "CallKind",
@@ -421,6 +424,7 @@ export const BINDING_DECLARATION = {
         internal: "flag",
         replay: "Replay?",
         job: "str?",
+        landed: "i64?",
       },
     },
     Header: { fields: { name: "str", value: "str" } },
@@ -618,6 +622,10 @@ export const BINDING_DECLARATION = {
         moved: { key: "str" },
         // The core's own work failed in the span \`span\`: the host traces it with \`error\`.
         trace: { span: "str", error: "str" },
+        // Every answer released after it until the next stands at the store's landing \`at\`:
+        // released only where no watch owes a run, so a client that applied them holds each of its
+        // answers as its query reads at \`at\` (docs/spec/queries/watches.yaml, Landed).
+        landed: { at: "i64" },
         // The answer of the watch \`watch\` at the commit sequence \`at\`, encoded once for the
         // \`subscribers\` it reaches: what its query returned or threw, or, with neither, loading;
         // or \`edits\` from the value each of them holds, \`puts\` the encoded array of what they put.

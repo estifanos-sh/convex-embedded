@@ -50,6 +50,11 @@ final class Device: CorePerformer, @unchecked Sendable {
   private var watches: [UInt32: Watching] = [:]
   /// Whether `close` began, which a turn's block on the main thread reads before it hands anything.
   private let shut = Shut()
+  /// The landing the core's last `landed` effect named, on the core's thread.
+  private var stamp: Int64?
+  /// The landing of the last turn whose block the main thread ran, which a mutation names
+  /// (docs/spec/fields/base.yaml, Device).
+  private let handed = Handed()
   /// What the application's token provider reads from, nil before it set one or once it cleared it.
   private var source: TokenSource?
   /// The public key the build signed the pack with, nil for an unsigned build.
@@ -311,7 +316,9 @@ final class Device: CorePerformer, @unchecked Sendable {
 
   /// A call's request: its name, its arguments' encoding and what the store must stand as.
   func request(_ kind: Wire.CallKind, _ name: String, _ args: [UInt8]) -> Wire.CallRequest {
-    Wire.CallRequest(kind: kind, name: name, args: args, stand: stand)
+    Wire.CallRequest(
+      kind: kind, name: name, args: args, stand: stand,
+      landed: kind == .mutation ? handed.read() : nil)
   }
 
   var stand: Wire.Stand { provider == 0 ? .any : .provider(provider: provider) }
@@ -388,8 +395,9 @@ final class Device: CorePerformer, @unchecked Sendable {
       do {
         var landing: [() -> Void] = []
         var settled: [() -> Void] = []
+        let stood = self.stamp
         for effect in try Self.effects(reply) { self.perform(effect, &landing, &settled) }
-        self.land(landing)
+        self.land(landing, moved: self.stamp != stood)
         for settle in settled { settle() }
       } catch {
         self.fail(error)
@@ -399,12 +407,16 @@ final class Device: CorePerformer, @unchecked Sendable {
 
   /// Hands a turn's answers to their subscribers in one block on the main thread, so every watch
   /// holds its answer before any later main-thread work reads one (docs/spec/queries/watches.yaml,
-  /// Transition). A block still queued once `close` began hands nothing.
-  private func land(_ landing: [() -> Void]) {
-    guard !landing.isEmpty else { return }
+  /// Transition). A block still queued once `close` began hands nothing. The landing the turn stood
+  /// at is the one a call names once the block ran, whether or not it handed an answer.
+  private func land(_ landing: [() -> Void], moved: Bool) {
+    guard !landing.isEmpty || moved else { return }
     let shut = self.shut
+    let handed = self.handed
+    let at = stamp
     DispatchQueue.main.async {
       guard !shut.closed else { return }
+      handed.write(at)
       for hand in landing { hand() }
     }
   }
@@ -448,6 +460,8 @@ final class Device: CorePerformer, @unchecked Sendable {
         let hand = watches[subscriber]?.publish(answer, edits, puts) { give(.unheld(watch: subscriber)) }
         if let hand { landing.append(hand) }
       }
+    case .landed(let at):
+      stamp = at
     case .ended(let failure):
       Self.log.error("\(failure.message, privacy: .public)")
     case .connect, .send, .close, .auth, .upload, .download, .cancel, .fetch:
@@ -491,6 +505,23 @@ final class Device: CorePerformer, @unchecked Sendable {
 }
 
 /// Whether a device's `close` began: set on its queue, read on the main thread.
+private final class Handed: @unchecked Sendable {
+  private let lock = NSLock()
+  private var at: Int64?
+
+  func read() -> Int64? {
+    lock.lock()
+    defer { lock.unlock() }
+    return at
+  }
+
+  func write(_ landed: Int64?) {
+    lock.lock()
+    at = landed
+    lock.unlock()
+  }
+}
+
 private final class Shut: @unchecked Sendable {
   private let lock = NSLock()
   private var began = false

@@ -28,6 +28,8 @@ pub struct CommitPush {
     pub(crate) author: Option<String>,
     /// Resolve markers only in each after-image's value, preserving the logical replay record.
     pub after_images_commit_ts: bool,
+    /// docs/spec/fields/base.yaml, Device
+    pub(crate) handed: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -13,6 +13,9 @@ export class Transition {
   private readonly heard = new Set<() => void>();
   private ended = false;
 
+  /** `landed`: the landing the store stood at when the core released the turn, none before any. */
+  constructor(readonly landed?: number) {}
+
   /** Runs `land` at the transition's end before anything deferred, or now when it already ended. */
   stage(land: () => void): void {
     if (this.ended) Transition.run(land);

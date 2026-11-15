@@ -88,6 +88,9 @@ pub(crate) struct Options {
     /// The partition and identity the call was granted in.
     pub(crate) partition: String,
     pub(crate) identity: Option<Value>,
+    /// docs/spec/fields/base.yaml, Device: the landing of the last transition the calling client
+    /// applied.
+    pub(crate) handed: Option<u64>,
 }
 
 pub(crate) struct Call<'a> {
@@ -913,6 +916,7 @@ impl Handlers {
                     id_paths: paths.to_vec(),
                     schema_hash: push.schema_hash.clone(),
                     module_graph_hash: push.module_graph_hash.clone(),
+                    handed: call.options.handed,
                 }),
             })
             .map_err(typed)?;

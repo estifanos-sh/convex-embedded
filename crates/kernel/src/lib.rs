@@ -358,6 +358,7 @@ impl Core {
         let mut standing = Err(StorageError::Ended);
         store.job(&mut |store| standing = store.identity().read())?;
         let (key, identity) = standing?;
+        let outbox = Outbox::new(Arc::clone(&store));
         Ok(Self {
             owner: PhantomData,
             watches: Watches::new(Arc::clone(&store)),
@@ -379,7 +380,7 @@ impl Core {
             client: ClientState::default(),
             replication: Replication::default(),
             posted: VecDeque::new(),
-            outbox: Outbox::default(),
+            outbox,
             calls: Calls::new(Standing { key, identity }),
             hosted: Hosted::default(),
             identity: Identity::new(default_identity_key.to_owned()),
@@ -620,8 +621,10 @@ impl Core {
             // The instance's end is what every failure it raised says; the reopen answers it.
             self.failure = None;
         }
+        self.outbox.flush();
         self.release_firsts();
         self.coordinate();
+        self.outbox.flush();
         let effects = self.outbox.release();
         if effects.is_empty() {
             if let Some(error) = self.failure.take() {
@@ -861,7 +864,7 @@ impl Core {
             }
             Part::Client => self.client = ClientState::default(),
             Part::Rest => {
-                self.outbox = Outbox::default();
+                self.outbox = Outbox::new(Arc::clone(&self.store));
                 self.hosted = Hosted::default();
                 self.replication = Replication::default();
                 self.watches = Watches::new(Arc::clone(&self.store));

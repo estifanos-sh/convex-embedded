@@ -67,6 +67,8 @@ mod alone;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod auth;
 #[cfg(not(target_arch = "wasm32"))]
+mod based;
+#[cfg(not(target_arch = "wasm32"))]
 mod batching;
 #[cfg(not(target_arch = "wasm32"))]
 mod blind;
@@ -366,6 +368,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(not(target_arch = "wasm32"))]
         Some("stays") => stores(args, &|dir| {
             verdict(stays::run(dir), "a replay gate is not held")
+        }),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("based") => stores(args, &|dir| {
+            verdict(
+                based::run(dir),
+                "a write lost what its client was not handed",
+            )
         }),
         #[cfg(not(target_arch = "wasm32"))]
         Some("fielded") => stores(args, &|dir| {

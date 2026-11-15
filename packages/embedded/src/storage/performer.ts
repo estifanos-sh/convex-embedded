@@ -19,6 +19,7 @@ import type { Host } from "./host";
 import { Transition } from "../lib/transition";
 import { decodeTick } from "./shape";
 import type { Turn, Unknown } from "../../../../docs/spec/storage/end.md";
+import type { Device } from "../../../../docs/spec/fields/base.yaml";
 
 type State = { kind: "open" } | { kind: "closed"; error: Error };
 
@@ -27,8 +28,14 @@ interface Inputs {
 }
 
 interface Answer {
-  resolve(answer: CoreAnswer): void;
+  resolve(told: Told): void;
   reject(error: unknown): void;
+}
+
+/** A call's answer, with the landing of the turn that told it ({@link Device}). */
+export interface Told {
+  readonly answer: CoreAnswer;
+  readonly landed: number | undefined;
 }
 
 type Asked = Exclude<Extract<CoreInput, { call: number }>, { kind: "abandon" }>;
@@ -59,6 +66,13 @@ export class Performer {
   private delivering: Promise<void> | undefined;
   private readonly ordered = new Set<number>();
   private readonly writes = new Set<number>();
+  /** The landing the core's last `landed` effect named. */
+  private stamp: number | undefined;
+  /**
+   * The landing of the last turn whose publications or call answers were told, which a call of
+   * this host's own client names ({@link Device}).
+   */
+  handed: number | undefined;
 
   constructor(
     private readonly inputs: Inputs,
@@ -66,10 +80,10 @@ export class Performer {
   ) {}
 
   ask(request: Request): Promise<CoreAnswer> {
-    return this.open(request).answered;
+    return this.open(request).answered.then(({ answer }) => answer);
   }
 
-  open(request: Request): { call: number; answered: Promise<CoreAnswer> } {
+  open(request: Request): { call: number; answered: Promise<Told> } {
     if (this.state.kind === "closed")
       return { call: 0, answered: Promise.reject(this.state.error) };
     if (this.calls === 0xffff_ffff)
@@ -84,7 +98,7 @@ export class Performer {
     if (given.kind === "call" || given.kind === "commit") this.ordered.add(call);
     if (given.kind === "commit" || (given.kind === "call" && given.request.kind === "mutation"))
       this.writes.add(call);
-    const answered = new Promise<CoreAnswer>((resolve, reject) => {
+    const answered = new Promise<Told>((resolve, reject) => {
       this.answers.set(call, { resolve, reject });
       this.inputs.give(given);
     });
@@ -129,10 +143,14 @@ export class Performer {
       this.fail(error);
       return { busy: false };
     }
-    const transition = new Transition();
+    for (const effect of effects) if (effect.kind === "landed") this.stamp = effect.at;
+    const transition = new Transition(this.stamp);
+    const hand = () => {
+      this.handed = transition.landed;
+    };
     let thrown: { error: unknown } | undefined;
     try {
-      for (const effect of effects) this.perform(effect, transition);
+      for (const effect of effects) this.perform(effect, transition, hand);
     } catch (error) {
       thrown = { error };
     }
@@ -178,8 +196,10 @@ export class Performer {
    * Performs one effect of the turn `transition` holds: the settlement of a call or a commit is
    * told once the turn's publications are, as the core released it behind them.
    */
-  private perform(effect: CoreEffect, transition: Transition): void {
+  private perform(effect: CoreEffect, transition: Transition, hand: () => void): void {
     switch (effect.kind) {
+      case "landed":
+        return;
       case "settle": {
         const answer = this.answers.get(effect.call);
         this.answers.delete(effect.call);
@@ -187,10 +207,12 @@ export class Performer {
         const settle = () => {
           if (effect.answer.kind === "failed")
             answer?.reject(embeddedFailure(effect.answer.failure));
-          else answer?.resolve(effect.answer);
+          else answer?.resolve({ answer: effect.answer, landed: transition.landed });
         };
-        if (this.ordered.delete(effect.call)) transition.defer(settle);
-        else settle();
+        if (this.ordered.delete(effect.call)) {
+          transition.defer(hand);
+          transition.defer(settle);
+        } else settle();
         return;
       }
       case "connect":
@@ -251,6 +273,7 @@ export class Performer {
         void this.fetch(effect.op, effect.request);
         return;
       case "publish": {
+        transition.defer(hand);
         const delivery = this.host.publish(effect.subscribers, {
           answer: effect.answer,
           edits: effect.edits,

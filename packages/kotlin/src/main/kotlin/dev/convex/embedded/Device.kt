@@ -112,6 +112,13 @@ internal class Device private constructor(
   private val watches = HashMap<Long, Watching>()
   /** Whether [close] began, which a turn's block on the main thread reads before it hands anything. */
   @Volatile private var shut = false
+  /** The landing the core's last `landed` effect named, on this class's thread. */
+  private var stamp: Long? = null
+  /**
+   * The landing of the last turn whose block the main thread ran, which a mutation names
+   * (docs/spec/fields/base.yaml, Device).
+   */
+  @Volatile private var handed: Long? = null
 
   /** The state of the host. */
   var state: State = State.Open
@@ -194,8 +201,9 @@ internal class Device private constructor(
       try {
         val landing = ArrayList<() -> Unit>()
         val settled = ArrayList<() -> Unit>()
+        val stood = stamp
         for (effect in effects(reply)) perform(effect, landing, settled)
-        land(landing)
+        land(landing, stamp.takeIf { it != stood })
         for (settle in settled) settle()
       } catch (error: Exception) {
         fail(error)
@@ -258,7 +266,13 @@ internal class Device private constructor(
 
   /** A call's request: its name, its arguments' encoding and what the store must stand as. */
   fun request(kind: CallKind, name: String, args: ByteArray): CallRequest =
-    CallRequest(kind = kind, name = name, args = args, stand = identity.stand)
+    CallRequest(
+      kind = kind,
+      name = name,
+      args = args,
+      stand = identity.stand,
+      landed = if (kind == CallKind.Mutation) handed else null,
+    )
 
   /** The effects a turn released, behind the byte that says whether more is owed and the instant the core next wakes at. */
   private fun effects(reply: ByteArray): List<CoreEffect> {
@@ -274,11 +288,18 @@ internal class Device private constructor(
   /**
    * Hands a turn's answers to their subscribers in one block on the main thread, so every watch
    * holds its answer before any later main-thread work reads one (docs/spec/queries/watches.yaml,
-   * Transition). A block still queued once [close] began hands nothing.
+   * Transition). A block still queued once [close] began hands nothing. The landing the turn stood
+   * at, [stood] when it moved, is the one its calls name once the block ran.
    */
-  private fun land(landing: List<() -> Unit>) {
-    if (landing.isEmpty()) return
-    main { if (!shut) for (hand in landing) hand() }
+  private fun land(landing: List<() -> Unit>, stood: Long?) {
+    if (landing.isEmpty() && stood == null) return
+    val at = stamp
+    main {
+      if (!shut) {
+        handed = at
+        for (hand in landing) hand()
+      }
+    }
   }
 
   /**
@@ -343,6 +364,7 @@ internal class Device private constructor(
         }
       is CoreEffect.Fetch -> transfers.fetch(effect.op, effect.request)
       is CoreEffect.Ended -> Log.e("ConvexEmbedded", effect.failure.message)
+      is CoreEffect.Landed -> stamp = effect.at
     }
   }
 

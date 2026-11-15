@@ -32,6 +32,7 @@ fn patch(deployment: &Deployment, mutation_id: &str, id: &str, title: &str) -> R
                 id_paths: Vec::new(),
                 schema_hash: "0".repeat(64),
                 module_graph_hash: "0".repeat(64),
+                handed: None,
             }),
         })?;
         let mut row = Object::new();

@@ -553,6 +553,7 @@ fn put(store: &EmbeddedStore, at: usize, file: Option<&str>) -> Result<(), stora
             id_paths: Vec::new(),
             schema_hash: "0".repeat(64),
             module_graph_hash: "0".repeat(64),
+            handed: None,
         }),
     })?;
     let mut row = Object::new();

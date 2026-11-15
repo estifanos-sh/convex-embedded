@@ -327,6 +327,20 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.field_replica_write(&identity, replica))
     }
 
+    /// docs/spec/fields/base.yaml, Landed: the landing a transition the core releases now stands
+    /// at.
+    pub(crate) fn fields_landed(&self) -> Result<u64, StorageError> {
+        Ok(self.fields_replica()?.landed)
+    }
+
+    /// docs/spec/fields/base.yaml, Landed: the next landing, taken by a row filed now.
+    fn fields_landed_next(&self) -> Result<u64, StorageError> {
+        let mut replica = self.fields_replica()?;
+        replica.landed += 1;
+        self.fields_replica_write(&replica)?;
+        Ok(replica.landed)
+    }
+
     /// docs/spec/sync/reclaim.yaml, Refused
     pub(crate) fn fields_reclaimed(&self, through: u64) -> Result<(), StorageError> {
         let mut replica = self.fields_replica()?;
@@ -594,6 +608,7 @@ impl Txn<'_> {
         absent: &[bool],
         held: &[Option<Value>],
         edits: Vec<FieldWrite>,
+        client: Option<(u64, &Value)>,
     ) -> Result<Authored, StorageError> {
         let identity = self.fields_identity();
         let (mut replica, writer) = self.fields_writer()?;
@@ -653,15 +668,18 @@ impl Txn<'_> {
             let kind = self.fields_kind(&place.0, &place.2)?;
             // docs/spec/fields/merge.yaml, Frontier
             let own = meta.known.get(&writer);
-            let row = self.fields_landed_row(&place, &kind, (&writer, own, dot), clock, &value)?;
+            let handed = client.and_then(|(at, args)| declared(args, &value).then_some(at));
+            let row =
+                self.fields_landed_row(&place, &kind, (&writer, own, dot), clock, &value, handed)?;
             commands = counted(commands, row.ops.len())?;
             clock += row.ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
             let ordinal = meta.next;
             meta.next += 1;
             meta.known.raise(writer, dot);
+            replica.landed += 1;
             let bytes = row.encode();
             self.driver.keys(&mut |keys| {
-                keys.field_row_write(at, ordinal, &Logged::Held(row.clone()))?;
+                keys.field_row_file(at, ordinal, replica.landed, &Logged::Held(row.clone()))?;
                 keys.field_own_write(at, &writer, dot, ordinal)?;
                 keys.field_meta_write(at, &meta)
             })?;
@@ -761,6 +779,9 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// docs/spec/fields/base.yaml, Device: a write of the call's argument is diffed against the
+    /// field as the caller's client was handed it at the landing `handed`, with this writer's own
+    /// rows; any other against the field as it stands.
     fn fields_landed_row(
         &self,
         place: &FieldPlace,
@@ -768,12 +789,34 @@ impl Txn<'_> {
         (writer, own, dot): (&Writer, u64, u64),
         clock: u64,
         value: &Value,
+        handed: Option<u64>,
     ) -> Result<Row, StorageError> {
+        let since = match handed {
+            Some(handed) => self.fields_since(place, writer, handed)?,
+            None => Vec::new(),
+        };
         self.fields_fold(place, kind, &mut |fold| {
-            let mut frontier = fold.frontier();
+            let head = fold.frontier();
+            let mut frontier = if since.is_empty() {
+                head
+            } else {
+                Frontier::new(
+                    head.entries()
+                        .iter()
+                        .map(|(by, counter)| {
+                            let before = since
+                                .iter()
+                                .find(|(since, _)| since == by)
+                                .map_or(*counter, |(_, before)| (*before).min(*counter));
+                            (*by, before)
+                        })
+                        .collect(),
+                )
+            };
             frontier.raise(*writer, own);
+            let base = (!since.is_empty()).then_some(&frontier);
             let ops = fold
-                .write(None, (writer, dot), (writer, clock), value)
+                .write(base, (writer, dot), (writer, clock), value)
                 .map_err(engine)?;
             Ok(Row {
                 writer: *writer,
@@ -783,6 +826,63 @@ impl Txn<'_> {
                 ops,
             })
         })
+    }
+
+    #[cfg(feature = "bench")]
+    pub(crate) fn fields_work(
+        &self,
+        place: &FieldPlace,
+    ) -> Result<sequence::fold::Work, StorageError> {
+        let kind = self.fields_kind(&place.0, &place.2)?;
+        self.fields_fold(place, &kind, &mut |fold| Ok(fold.work))
+    }
+
+    /// docs/spec/fields/base.yaml, Landed: each other writer that filed a row of the field after
+    /// the landing `handed`, with its counter at `handed`: walked back from the newest row, a
+    /// settled row naming its writer's row before it (docs/spec/fields/merge.yaml, Frontier), a
+    /// spent one read back to its writer's row before it.
+    fn fields_since(
+        &self,
+        place: &FieldPlace,
+        writer: &Writer,
+        handed: u64,
+    ) -> Result<Vec<(Writer, u64)>, StorageError> {
+        let identity = self.fields_identity();
+        let at = at_place(&identity, place);
+        let mut since: Vec<(Writer, u64)> = Vec::new();
+        let mut open: Vec<Writer> = Vec::new();
+        self.driver.keys(&mut |keys| {
+            keys.field_rows_back(at, &mut |landed, logged| {
+                if landed <= handed && open.is_empty() {
+                    return Ok(false);
+                }
+                let (by, counter) = logged.dot();
+                if by == *writer {
+                    return Ok(true);
+                }
+                let before = if landed > handed {
+                    open.retain(|open| *open != by);
+                    match &logged {
+                        Logged::Settled(row, _) => row.frontier.get(&by),
+                        Logged::Held(_) | Logged::Spent(..) => {
+                            open.push(by);
+                            0
+                        }
+                    }
+                } else if open.contains(&by) {
+                    open.retain(|open| *open != by);
+                    counter
+                } else {
+                    return Ok(true);
+                };
+                match since.iter_mut().find(|(since, _)| *since == by) {
+                    Some(entry) => entry.1 = before,
+                    None => since.push((by, before)),
+                }
+                Ok(true)
+            })
+        })?;
+        Ok(since)
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: a write of a field whose log the device does not hold
@@ -2277,8 +2377,13 @@ impl Txn<'_> {
         let ordinal = meta.next;
         meta.next += 1;
         meta.known.raise(writer, counter);
+        let landed = if meta.landed {
+            self.fields_landed_next()?
+        } else {
+            0
+        };
         self.driver.keys(&mut |keys| {
-            keys.field_row_write(at, ordinal, logged)?;
+            keys.field_row_file(at, ordinal, landed, logged)?;
             if matches!(logged, Logged::Held(_)) {
                 keys.field_own_write(at, &writer, counter, ordinal)?;
             }
@@ -4045,6 +4150,11 @@ impl Parked {
             self.on.remove(&writer);
         }
     }
+}
+
+/// docs/spec/fields/base.yaml, Declared: the value a write puts is one of the call's arguments.
+fn declared(args: &Value, written: &Value) -> bool {
+    matches!(args, Value::Object(args) if args.values().any(|arg| arg == written))
 }
 
 fn view(base: &Frontier, writer: Writer, counter: u64) -> Frontier {

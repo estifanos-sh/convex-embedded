@@ -385,6 +385,16 @@ Publish:
     and before the settlement of any write that changed it, so hosts check nothing for staleness.
   from: [mutations/settlement.Answered, Fan]
 
+Landed:
+  rule: >-
+    The core releases answers, and the settlements behind them, at the end of a turn where no
+    watch owes a run: what a turn publishes waits until one ends so, in the order it came, and a
+    query call's answer is its watch's last before then, so every answer a turn hands a client is
+    of one version of the store. Each release is led by a `landed` effect naming the landing the
+    store stands at (fields/base.yaml, Landed) when it moved, which a host keeps once it lands the
+    turn and names in the mutations its client makes after (fields/base.yaml, Device).
+  from: [Publish, Transition, principles.Deterministic]
+
 Shared:
   rule: >-
     A publication's edits are from the answer each of its subscribers was handed last, the same for

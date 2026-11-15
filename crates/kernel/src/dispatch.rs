@@ -54,6 +54,7 @@ fn options_of(
         token,
         partition,
         identity,
+        handed: request.landed.and_then(|landed| u64::try_from(landed).ok()),
     }
 }
 
@@ -559,6 +560,7 @@ impl Core {
             internal: true,
             replay: None,
             job: Some(job_id.clone()),
+            landed: None,
         };
         let identity = self.calls.identity();
         self.running_job = Some((job_id, kind));

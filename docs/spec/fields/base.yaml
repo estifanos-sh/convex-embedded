@@ -3,8 +3,33 @@
 Device:
   rule: >-
     On the device `B` is the overlay: canonical(S) with the replica's pending records folded on in
-    counter order (storage/fields/overlay.md).
-  from: [principles.Convex, principles.Deterministic]
+    counter order (storage/fields/overlay.md). A write of a value the call names (Declared), to a
+    field the device holds landed, is diffed against the field as the calling client was handed it,
+    `B = F@V ⊔ own`: the field's rows filed at or before the landing `V` the call names (Landed),
+    with every row of the device's own writer, so a row a feed filed after the client read the field
+    is kept, and a whole value replaces exactly what its client was handed, a blind write included.
+    A call naming no landing, a value the handler made, or a field with
+    no row filed after `V`, is diffed against the field as it stands. Two tabs, or two clients of
+    one store, share the device's writer: a row one wrote after the landing another's call names is
+    in that call's `own`, so their writes may still cross.
+  from: [principles.Convex, principles.Deterministic, principles.NoLoss]
+
+Landed:
+  rule: >-
+    Each row the device files in a landed field, its own included, carries the store's landing: an
+    8 B sequence, durable with the store, one more for each row filed; a row rewritten where it
+    stands keeps its landing, and a row filed while its field was not landed carries none (0), so
+    every call reads it. A transition the core releases names the landing the store stands at
+    (queries/watches.yaml, Landed), and a mutation names the last its client applied, so a call
+    replayed across a core's restart or a tab's failover still names the same rows.
+  from: [principles.Deterministic, principles.NoLoss]
+
+Declared:
+  rule: >-
+    A written value is the call's when it equals one of the call's top-level arguments, the value
+    its client was handed and returns whole; a value the handler made (an increment, a text it
+    built from the store's) is diffed against the field as it stands, as it read it.
+  from: [Device]
 
 Replace:
   rule: >-

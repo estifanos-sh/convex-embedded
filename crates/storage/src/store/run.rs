@@ -519,6 +519,7 @@ impl Run {
             now_ms,
             author: self.call.as_ref().map(|call| call.owner.clone()),
             after_images_commit_ts,
+            handed: push.handed,
         })
     }
 }

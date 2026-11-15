@@ -195,6 +195,12 @@ impl Fields<'_> {
         })
     }
 
+    /// The work the field's fold did since it was built.
+    #[cfg(feature = "bench")]
+    pub fn work(&self, place: &FieldPlace) -> Result<sequence::fold::Work, StorageError> {
+        self.store.read(|txn| txn.fields_work(place))
+    }
+
     /// The writer this partition's records are named by, when it has authored one.
     pub fn writer(&self) -> Result<Option<Writer>, StorageError> {
         self.store.read(|txn| Ok(txn.fields_replica()?.writer))
@@ -251,6 +257,16 @@ impl Fields<'_> {
     /// docs/spec/fields/log.yaml, Seeded
     pub fn proof(&self, place: &FieldPlace) -> Result<String, StorageError> {
         self.store.read(|txn| txn.fields_proof(place))
+    }
+
+    /// docs/spec/fields/base.yaml, Landed: the landing the store stands at, which a transition the
+    /// core releases now is stamped with.
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
+    )]
+    pub fn landed(&self) -> Result<u64, StorageError> {
+        self.store.read(|txn| txn.fields_landed())
     }
 
     /// docs/spec/fields/log.yaml, Unlanded
