@@ -9,6 +9,7 @@
 //!
 //! Architecture: `docs/content/architecture/crates/sequence.md`.
 
+pub mod chunk;
 mod claim;
 mod diff;
 mod digest;

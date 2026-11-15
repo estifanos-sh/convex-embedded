@@ -1,0 +1,199 @@
+//! K2 keys with K4's incarnations (arch/writers keys.md, k4fix.md): a key is a list of elements
+//! compared one by one, a prefix before its extensions. A run is `inc (off place)*`: its chunk's
+//! incarnation, then for each level the offset of the char it hangs under and its place there. A
+//! char is its run and its own offset. Only the first element is compared through the router
+//! (fix 4); an escape's old incarnation is compared as a number.
+
+use std::cmp::Ordering;
+use std::rc::Rc;
+
+use crate::id::Writer;
+
+/// A chunk's incarnation, a counter of its field. 0 is never minted: it names the floor a run
+/// descends through where no position is left under a char.
+pub type Inc = u32;
+
+/// Who minted a run: its writer under its own counter, or the deployment for that writer
+/// (spikes-review F2). A device's run and the deployment's run of one writer at one position sort
+/// device first, and neither joins the other's run.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord, Hash)]
+pub enum Minter {
+    Device,
+    Deployment,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct Author {
+    pub writer: Writer,
+    pub minter: Minter,
+}
+
+impl Author {
+    #[must_use]
+    pub const fn device(writer: Writer) -> Self {
+        Self {
+            writer,
+            minter: Minter::Device,
+        }
+    }
+
+    #[must_use]
+    pub const fn deployment(writer: Writer) -> Self {
+        Self {
+            writer,
+            minter: Minter::Deployment,
+        }
+    }
+
+    /// The jitter a dense position takes from its writer: four of its id's bytes.
+    pub(crate) const fn seed(&self) -> u32 {
+        let bytes = self.writer.0;
+        u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]])
+    }
+
+    fn order(&self, other: &Self) -> Ordering {
+        self.writer
+            .0
+            .cmp(&other.writer.0)
+            .then(self.minter.cmp(&other.minter))
+    }
+}
+
+/// One element of a key. Index 0 is an `Inc`, odd indices an `Off`, even ones a place: `At` a
+/// position and its author, or `Escape`, the place under which a re-key keeps a key of the old
+/// incarnation it replaced, sorting before every position.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub enum El {
+    Inc(Inc),
+    Off(i64),
+    At(u32, Author),
+    Escape(Inc),
+}
+
+impl El {
+    /// A place as the position the allocation reads: an escape is -1, below every position.
+    pub(crate) const fn position(&self) -> Option<i64> {
+        match self {
+            Self::At(position, _) => Some(*position as i64),
+            Self::Escape(_) => Some(-1),
+            Self::Inc(_) | Self::Off(_) => None,
+        }
+    }
+
+    const fn kind(&self) -> u8 {
+        match self {
+            Self::Inc(_) => 0,
+            Self::Off(_) => 1,
+            Self::Escape(_) => 2,
+            Self::At(..) => 3,
+        }
+    }
+
+    /// Two elements at one index, the first excepted.
+    pub(crate) fn order(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Off(a), Self::Off(b)) => a.cmp(b),
+            (Self::Escape(a), Self::Escape(b)) | (Self::Inc(a), Self::Inc(b)) => a.cmp(b),
+            (Self::At(a, x), Self::At(b, y)) => a.cmp(b).then_with(|| x.order(y)),
+            _ => self.kind().cmp(&other.kind()),
+        }
+    }
+}
+
+/// A run: shared by every segment and map entry that holds its chars.
+pub type Run = Rc<[El]>;
+
+/// A char's key, its run and offset, or a whole key spelled as elements; compared without
+/// building either.
+#[derive(Clone, Copy, Debug)]
+pub struct Key<'a> {
+    pub run: &'a [El],
+    pub off: Option<i64>,
+}
+
+impl<'a> Key<'a> {
+    #[must_use]
+    pub const fn char(run: &'a [El], off: i64) -> Self {
+        Self {
+            run,
+            off: Some(off),
+        }
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.run.len() + usize::from(self.off.is_some())
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The element at `index`, the offset after the run.
+    #[must_use]
+    pub fn at(&self, index: usize) -> Option<El> {
+        self.run.get(index).cloned().or_else(|| {
+            (index == self.run.len())
+                .then_some(())
+                .and_then(|()| self.off.map(El::Off))
+        })
+    }
+
+    #[must_use]
+    pub fn inc(&self) -> Option<Inc> {
+        match self.run.first() {
+            Some(El::Inc(inc)) => Some(*inc),
+            _ => None,
+        }
+    }
+
+    /// The key as elements of its own.
+    #[must_use]
+    pub fn whole(&self) -> Vec<El> {
+        let mut out = self.run.to_vec();
+        if let Some(off) = self.off {
+            out.push(El::Off(off));
+        }
+        out
+    }
+
+    /// The two keys element by element past the first, a prefix before its extensions: their
+    /// incarnations are equal, or the caller ranked them already.
+    #[must_use]
+    pub fn raw(&self, other: &Self) -> Ordering {
+        let n = self.len().min(other.len());
+        for index in 1..n {
+            let (Some(a), Some(b)) = (self.at(index), other.at(index)) else {
+                break;
+            };
+            let order = a.order(&b);
+            if order != Ordering::Equal {
+                return order;
+            }
+        }
+        self.len().cmp(&other.len())
+    }
+}
+
+/// The author of a run's last level: the writer whose run it is, none for a run of a re-key or an
+/// escape.
+#[must_use]
+pub fn author(run: &[El]) -> Option<Author> {
+    match run.last() {
+        Some(El::At(_, author)) if run.len() >= 3 => Some(*author),
+        _ => None,
+    }
+}
+
+/// A run's levels: 1 for an incarnation's own run, and one for each place under it.
+#[must_use]
+pub const fn levels(run: &[El]) -> usize {
+    1 + run.len() / 2
+}
+
+/// Whether `key` is a char of `run` or under one.
+#[must_use]
+pub fn within(key: &Key<'_>, run: &[El]) -> bool {
+    key.len() > run.len() && key.run.get(..run.len()).is_some_and(|head| head == run)
+}

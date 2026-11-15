@@ -15,6 +15,9 @@
  *   `walker/chains.ts`);
  * - `kinds run <script.json>...` runs each kinds history through model A on the v2 field, as
  *   `crates/bench/src/merge/kinds.rs run` does (`walker/kinds.ts`): every line must match;
+ * - `chunk search <seeds> [control]` and `chunk codec` run the chunk core's adversarial search and
+ *   codec fixtures, as `crates/bench/src/merge/chunk.rs` does (`walker/chunk.ts`): every line
+ *   must match;
  * - `fold replay <trace.json>...` runs each trace through the order-independent fold, as
  *   `crates/bench/src/merge/fold.rs replay` does (`walker/fold.ts`): every line must match;
  * - `fence` holds `Marks.fence` to its log's events over a stand-in for `convex logs`: many fences
@@ -64,6 +67,7 @@ import { Kinds } from "./walker/kinds";
 import { FenceGate } from "./walker/fence";
 import { FieldLog } from "./walker/fieldlog";
 import { FoldReplay } from "./walker/fold";
+import { ChunkParity } from "./walker/chunk";
 import { Chains } from "./walker/chains";
 import { Race } from "./walker/v2";
 import { PublishCost } from "./walker/publish";
@@ -122,6 +126,8 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
     );
 } else if (command === "kinds" && rest[0] === "run") {
   if (!Kinds.run(rest.slice(1))) process.exitCode = 1;
+} else if (command === "chunk") {
+  if (!ChunkParity.run(rest)) process.exitCode = 1;
 } else if (command === "fold" && rest[0] === "replay") {
   FoldReplay.run(rest.slice(1));
 } else if (command === "fence" && rest[0] === "emit") {

@@ -1330,8 +1330,48 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
 };
 
 /**
+ * The chunk core's gates and its two ports' parity (`crates/bench/src/merge/chunk.rs`,
+ * `bench/walker/chunk.ts`): the adversarial search and its control, typing's bytes a live char and
+ * build2's containers in Rust, then the search, its control and the codec's fixtures in both
+ * ports, line for line. Answers each red gate and each line the ports part on.
+ */
+const chunkParity = async (runner: string, prefix: string): Promise<string[]> => {
+  const harness = join(workspace.target, "release/bench");
+  const red: string[] = [];
+  for (const args of [
+    ["search", "500"],
+    ["search", "200", "control"],
+    ["typing"],
+    ["containers"],
+  ]) {
+    const ran = workspace.outcome(harness, ["merge", "chunk", ...args]);
+    writeFileSync(at(prefix, `chunk-${args.join("-")}.jsonl`), ran.output);
+    console.log(ran.output.trim());
+    if (ran.code !== 0) red.push(`chunk ${args.join(" ")} exited ${ran.code}`);
+  }
+  for (const args of [["search", "100"], ["search", "50", "control"], ["codec"]]) {
+    const [rust, typescript] = await Promise.all([
+      workspace.capture(harness, ["merge", "chunk", ...args], {}, false),
+      workspace.capture("node", [runner, "chunk", ...args], {}, false),
+    ]);
+    const ours = rust.trim().split("\n");
+    const theirs = typescript.trim().split("\n");
+    for (let index = 0; index < Math.max(ours.length, theirs.length); index++) {
+      const [a, b] = [ours[index], theirs[index]];
+      if (
+        a === undefined ||
+        b === undefined ||
+        JSON.stringify(JSON.parse(a)) !== JSON.stringify(JSON.parse(b))
+      )
+        red.push(`chunk ${args.join(" ")} line ${index + 1}: rust ${a} typescript ${b}`);
+    }
+  }
+  return red;
+};
+
+/**
  * Editing traces through each merge engine natively (`crates/bench/src/merge/race.rs`), the engine,
- * kinds and fold parity between the Rust and TypeScript ports, the composite cases, then each browser
+ * kinds, fold and chunk parity between the Rust and TypeScript ports, the composite cases, then each browser
  * (`bench/merge.ts`).
  */
 const mergeRace = async (prefix: string): Promise<void> => {
@@ -1353,6 +1393,7 @@ const mergeRace = async (prefix: string): Promise<void> => {
   await engineParity(runner, named, prefix);
   await kindsParity(runner, prefix);
   const gated = await foldParity(runner, prefix);
+  const chunked = await chunkParity(runner, prefix);
   if (browsers.length > 0) {
     await workspace.build("bench");
   }
@@ -1384,6 +1425,7 @@ const mergeRace = async (prefix: string): Promise<void> => {
     console.log(table.text);
   }
   quiet(before);
+  fail("the chunk core's gates or parity are red", chunked);
   fail(
     "the fold's gate is red",
     gated === 0 ? [] : [at(prefix, "fold-gate.jsonl"), at(prefix, "seed-gate.jsonl")],

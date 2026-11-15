@@ -1,0 +1,172 @@
+/**
+ * K2 keys with K4's incarnations (arch/writers keys.md, k4fix.md): a key is a list of elements
+ * compared one by one, a prefix before its extensions. A run is `inc (off place)*`: its chunk's
+ * incarnation, then for each level the offset of the char it hangs under and its place there. A
+ * char is its run and its own offset. Only the first element is compared through the router
+ * (fix 4); an escape's old incarnation is compared as a number.
+ * `crates/sequence/src/chunk/key.rs` is the same.
+ */
+import type { Writer } from "../id";
+
+/** A chunk's incarnation, a counter of its field. 0 is never minted: it names the floor a run
+ * descends through where no position is left under a char. */
+export type Inc = number;
+
+/** Who minted a run: its writer under its own counter, or the deployment for that writer
+ * (spikes-review F2). A device's run sorts before the deployment's at one writer and position. */
+export type Minter = "device" | "deployment";
+
+export class Author {
+  constructor(
+    readonly writer: Writer,
+    readonly minter: Minter,
+  ) {}
+
+  static device(writer: Writer): Author {
+    return new Author(writer, "device");
+  }
+
+  static deployment(writer: Writer): Author {
+    return new Author(writer, "deployment");
+  }
+
+  /** The jitter a dense position takes from its writer: four of its id's bytes. */
+  get seed(): number {
+    const bytes = this.writer.bytes;
+    return (
+      (((bytes[1] ?? 0) << 24) |
+        ((bytes[2] ?? 0) << 16) |
+        ((bytes[3] ?? 0) << 8) |
+        (bytes[4] ?? 0)) >>>
+      0
+    );
+  }
+
+  order(other: Author): number {
+    if (this.writer.hex !== other.writer.hex) return this.writer.hex < other.writer.hex ? -1 : 1;
+    return this.minter === other.minter ? 0 : this.minter === "device" ? -1 : 1;
+  }
+}
+
+/** One element of a key. Index 0 is an `inc`, odd indices an `off`, even ones a place: `at` a
+ * position and its author, or `escape`, the place under which a re-key keeps a key of the old
+ * incarnation it replaced, sorting before every position. */
+export type El =
+  | { readonly kind: "inc"; readonly inc: Inc }
+  | { readonly kind: "off"; readonly off: number }
+  | { readonly kind: "escape"; readonly inc: Inc }
+  | { readonly kind: "at"; readonly position: number; readonly author: Author };
+
+/** A run: shared by every segment and map entry that holds its chars. */
+export type Run = readonly El[];
+
+const RANK = { inc: 0, off: 1, escape: 2, at: 3 } as const;
+
+const sign = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0);
+
+export class Element {
+  static inc(this: void, inc: Inc): El {
+    return { kind: "inc", inc };
+  }
+
+  static off(this: void, off: number): El {
+    return { kind: "off", off };
+  }
+
+  /** A place as the position the allocation reads: an escape is -1, below every position. */
+  static position(this: void, element: El | undefined): number | undefined {
+    if (element?.kind === "at") return element.position;
+    return element?.kind === "escape" ? -1 : undefined;
+  }
+
+  /** Two elements at one index, the first excepted. */
+  static order(this: void, a: El, b: El): number {
+    if (a.kind === "off" && b.kind === "off") return sign(a.off, b.off);
+    if ((a.kind === "inc" && b.kind === "inc") || (a.kind === "escape" && b.kind === "escape"))
+      return sign(a.inc, b.inc);
+    if (a.kind === "at" && b.kind === "at")
+      return sign(a.position, b.position) || a.author.order(b.author);
+    return sign(RANK[a.kind], RANK[b.kind]);
+  }
+
+  static equal(this: void, a: El, b: El): boolean {
+    return a.kind === b.kind && Element.order(a, b) === 0;
+  }
+}
+
+/** A char's key, its run and offset, or a whole key spelled as elements. */
+export class Key {
+  constructor(
+    readonly run: Run,
+    readonly off: number | undefined,
+  ) {}
+
+  static char(run: Run, off: number): Key {
+    return new Key(run, off);
+  }
+
+  get length(): number {
+    return this.run.length + (this.off === undefined ? 0 : 1);
+  }
+
+  /** The element at `index`, the offset after the run. */
+  at(index: number): El | undefined {
+    const element = this.run[index];
+    if (element !== undefined) return element;
+    return index === this.run.length && this.off !== undefined ? Element.off(this.off) : undefined;
+  }
+
+  get inc(): Inc | undefined {
+    const first = this.run[0];
+    return first?.kind === "inc" ? first.inc : undefined;
+  }
+
+  /** The two keys element by element past the first, a prefix before its extensions: their
+   * incarnations are equal, or the caller ranked them already. */
+  raw(other: Key): number {
+    const n = Math.min(this.length, other.length);
+    for (let index = 1; index < n; index++) {
+      const a = this.at(index);
+      const b = other.at(index);
+      if (a === undefined || b === undefined) break;
+      const order = Element.order(a, b);
+      if (order !== 0) return order;
+    }
+    return sign(this.length, other.length);
+  }
+}
+
+export class Runs {
+  static equal(this: void, a: Run, b: Run): boolean {
+    if (a === b) return true;
+    if (a.length !== b.length) return false;
+    for (let index = 0; index < a.length; index++) {
+      const x = a[index];
+      const y = b[index];
+      if (x === undefined || y === undefined || !Element.equal(x, y)) return false;
+    }
+    return true;
+  }
+
+  /** The author of a run's last level: none for a run of a re-key or an escape. */
+  static author(this: void, run: Run): Author | undefined {
+    const last = run[run.length - 1];
+    return last?.kind === "at" && run.length >= 3 ? last.author : undefined;
+  }
+
+  /** A run's levels: 1 for an incarnation's own run, and one for each place under it. */
+  static levels(this: void, run: Run): number {
+    return 1 + Math.floor(run.length / 2);
+  }
+
+  /** Whether `key` is a char of `run` or under one. */
+  static within(this: void, key: Key, run: Run): boolean {
+    if (key.length <= run.length) return false;
+    for (let index = 0; index < run.length; index++) {
+      const a = key.run[index];
+      const b = run[index];
+      if (a === undefined || b === undefined || !Element.equal(a, b)) return false;
+    }
+    return true;
+  }
+}

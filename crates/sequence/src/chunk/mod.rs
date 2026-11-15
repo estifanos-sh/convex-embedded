@@ -1,0 +1,25 @@
+//! The chunk core of the writers design (hybrid H with K2 keys, K4 re-keys and the chunk codec;
+//! arch/writers build2.md, build3.md): a collaborative container is a router of chunks, each an
+//! incarnation's live chars in key order with their marks, kept by a fold that applies records'
+//! ops in commit order and re-keys a chunk past its bound. Nothing in the product reaches it yet.
+//!
+//! - `key`: keys, runs, authors and their order.
+//! - `router`: a container's incarnations in order.
+//! - `mint`: K2's mint.
+//! - `map`: K4's re-key maps and the translation of a stale key.
+//! - `text`: a text's segments.
+//! - `marks`, `codec`: a chunk's mark section and its bytes.
+//! - `op`: a record's ops and the answer that carries them.
+//! - `fold`: the kind-generic fold, view and diff.
+//!
+//! `packages/embedded/src/sequence/chunk` is the same core in TypeScript.
+
+pub mod codec;
+pub mod fold;
+pub mod key;
+pub mod map;
+pub mod marks;
+pub mod mint;
+pub mod op;
+pub mod router;
+pub mod text;

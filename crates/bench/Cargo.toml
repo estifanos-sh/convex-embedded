@@ -32,6 +32,7 @@ runtime = ["dep:pack", "dep:runtime", "runtime/compile"]
 
 [dependencies]
 lsm = { workspace = true, features = ["bench"] }
+rustc-hash = { workspace = true }
 sequence = { workspace = true, features = ["bench"] }
 value = { workspace = true, features = ["bench"] }
 
