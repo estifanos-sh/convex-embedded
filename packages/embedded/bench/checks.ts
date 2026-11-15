@@ -414,8 +414,8 @@ const scale = Number(env.EMBEDDED_LINEAR_SCALES ?? 1000);
 /** `NAME-edit`: the workload `NAME` driven through the positional `notes:edit`, the replaced-path stress. */
 const edited = workload.endsWith("-edit");
 const named = edited ? workload.slice(0, -"-edit".length) : workload;
-const sized = /^drain-text-([1-9]\d*)$/.exec(named);
-const operations = Number(sized?.[1] ?? env.EMBEDDED_LINEAR_OPERATIONS ?? 200);
+const sized = /^(drain|drain-text)-([1-9]\d*)$/.exec(named);
+const operations = Number(sized?.[2] ?? env.EMBEDDED_LINEAR_OPERATIONS ?? 200);
 const out = env.EMBEDDED_LINEAR_OUT;
 const stores = env.EMBEDDED_LINEAR_STORES ?? join(process.cwd(), "node_modules/.cache/replication");
 const settleMs = Number(env.EMBEDDED_CHECKS_SETTLE_MS ?? 60_000);
@@ -592,7 +592,7 @@ const SPECS: Record<string, Spec> = {
 };
 const spec: Spec | undefined =
   spread === null
-    ? SPECS[sized === null ? named : "drain-text"]
+    ? SPECS[sized === null ? named : sized[1]!]
     : {
         devices: Number(spread[1]),
         notes: Number(spread[2] ?? 1),
@@ -749,6 +749,8 @@ type Order =
   | { go: "offline" }
   | { go: "online" }
   | { go: "mark" }
+  | { go: "count" }
+  | { go: "control"; id: string }
   | { go: "settle" }
   | { go: "show" }
   | { go: "stall" }
@@ -775,6 +777,9 @@ type Report =
     }
   | { done: "offline"; replicaId: string | undefined }
   | { done: "online" }
+  | { done: "counted"; jumps: number; ticks: number }
+  | { done: "watching" }
+  | { done: "controlled"; states: number }
   | {
       done: "settled";
       idle: boolean;
@@ -786,6 +791,8 @@ type Report =
       drops: number | undefined;
       /** The texts the device showed of its notes since `mark`, each a state another writer's drain made visible. */
       jumps: number;
+      /** The watch's answers since `mark`, changed or not: what the observer was told. */
+      ticks: number;
     }
   | { done: "showing"; shown: string[]; seen: [number, number][]; owes: boolean }
   | {
@@ -1121,6 +1128,7 @@ async function device(index: number): Promise<void> {
   };
   let marking = false;
   let jumps = 0;
+  let ticks = 0;
   let shown: string[] = [];
   /** What the device's own keystrokes compute from: its latest shown text, then its own write's. */
   const view: string[] = [];
@@ -1178,6 +1186,7 @@ async function device(index: number): Promise<void> {
                   const answer = noted(row);
                   if (typeof answer !== "string") return;
                   const at = now();
+                  if (marking) ticks += 1;
                   if (marking && shown[note] !== answer) jumps += 1;
                   shown[note] = answer;
                   view[note] = answer;
@@ -1238,7 +1247,6 @@ async function device(index: number): Promise<void> {
     const cursors = new Map(into.map((note) => [note, pick(len(note))]));
     let due = startedAt;
     let typed: Promise<void>[] = [];
-    let previous: Promise<void> = Promise.resolve();
     if (spec!.kinds && index === 0)
       // A record its nested call carries past 256 commands is refused whole on the device.
       await replica.mutation(kindsBound, { run }).then(
@@ -1321,12 +1329,11 @@ async function device(index: number): Promise<void> {
       if (mode === "fail") failed.push(record);
       if (mode === "shout" || mode === "fail") intended.add(record);
       if (!edited && mode === "type" && spec!.found !== true) {
-        await previous;
-        const current = noted(await replica.query(whole, { id: ids[note]! }));
-        const chars = Array.from(typeof current === "string" ? current : (view[note] ?? ""));
+        const chars = Array.from(view[note] ?? "");
         const gone = back ? chars.splice(cursor - 1, 1)[0] : undefined;
         if (!back) chars.splice(cursor, 0, String.fromCodePoint(scalar(record)));
         const after = chars.join("");
+        view[note] = after;
         const answered = (
           spec!.plain === true
             ? replica.mutation(retitle, { id: ids[note]!, title: after })
@@ -1353,7 +1360,6 @@ async function device(index: number): Promise<void> {
             else errors.push(String(error).slice(0, 200));
           },
         );
-        previous = answered;
         typed.push(answered);
         cursors.set(note, cursor + (back ? -1 : 1));
         continue;
@@ -1499,6 +1505,27 @@ async function device(index: number): Promise<void> {
       } else if (order.go === "mark") {
         marking = true;
         jumps = 0;
+        ticks = 0;
+      } else if (order.go === "count") {
+        send({ done: "counted", jumps, ticks });
+      } else if (order.go === "control") {
+        let states = 0;
+        let latest: string | undefined;
+        await new Promise<void>((ready) => {
+          stops.push(
+            replica.watch(whole, { id: order.id }, (row) => {
+              const answer = noted(row);
+              if (typeof answer !== "string") return;
+              if (latest !== undefined && latest !== answer) {
+                states += 1;
+                send({ done: "controlled", states });
+              }
+              latest = answer;
+              ready();
+            }),
+          );
+        });
+        send({ done: "watching" });
       } else if (order.go === "settle") {
         await me.settled();
         const state = replica.state();
@@ -1510,6 +1537,7 @@ async function device(index: number): Promise<void> {
           fault: me.reason,
           drops: tabs?.drops,
           jumps,
+          ticks,
         });
       } else if (order.go === "stall") {
         await me.stall();
@@ -1919,9 +1947,35 @@ async function parent(): Promise<void> {
   const seen = (await showing).map((report) => report.seen);
   await agree;
   for (const stop of watching) stop();
+  let control = 0;
+  let told = { jumps: 0, ticks: 0 };
+  if (spec!.drain) {
+    const observers = children.map((_, at) => at).filter((at) => at !== returning);
+    send({ go: "count" }, observers);
+    const counted = await all("counted", observers);
+    told = {
+      jumps: Math.max(...counted.map((held) => held.jumps)),
+      ticks: Math.max(...counted.map((held) => held.ticks)),
+    };
+    const [watched] = (await hosted.mutation(seed, {
+      run: `${run}-control`,
+      count: 1,
+    })) as string[];
+    send({ go: "control", id: watched! }, observers);
+    await all("watching", observers);
+    await hosted.mutation(edit, {
+      id: watched!,
+      pos: 0,
+      remove: 0,
+      text: "c",
+      mode: "type",
+      ...on,
+    });
+    control = Math.min(...(await all("controlled", observers)).map((held) => held.states));
+  }
   const ended = now();
   const final = await deployed();
-  if (spec!.drain && spec!.plain === true) {
+  if (spec!.drain && spec!.kinds !== true) {
     const control = plain === undefined ? hosted : new ConvexHttpClient(plain);
     const [seeded] = (await control.mutation(plainSeed, { run, count: 1 })) as string[];
     const body = final[0] ?? "";
@@ -1963,7 +2017,7 @@ async function parent(): Promise<void> {
   send({ go: "close" });
   const shown = await closed;
   const closedAll = await all("closed");
-  if (spec!.drain && spec!.plain === true) {
+  if (spec!.drain && spec!.kinds !== true) {
     const wire = new PushWire();
     wire.calls.push(...(closedAll[returning]?.calls ?? []));
     const marks = new Marks(`${out}.backend.functions.jsonl`);
@@ -2290,11 +2344,10 @@ async function parent(): Promise<void> {
       ...(spec!.drain
         ? {
             clean: {
-              states: Math.max(
-                0,
-                ...settled.filter((_, index) => index !== returning).map((held) => held.jumps),
-              ),
+              states: told.jumps,
               calls: (closedAll[returning]?.calls ?? []).filter((call) => call.records > 0).length,
+              ticks: told.ticks,
+              control,
             },
           }
         : {}),

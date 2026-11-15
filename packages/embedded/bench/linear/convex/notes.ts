@@ -10,7 +10,7 @@ import { replicated, revisions } from "./_embedded/notes";
  * a check types (`bench/checks.ts`, planes 15 and 16) ever holds.
  */
 const SHIFT = 0x10000;
-/** The line `write` and `retitle` log: the documents and bytes their patch read, the plain value V. */
+/** The line `write`, `retitle` and `edit` log: the documents and bytes their patch read, the plain value V. */
 const READ = "embedded-bench-v";
 /** The `pad` rows a `heavy` keystroke reads on the deployment. */
 const PAD = 4000;
@@ -144,6 +144,7 @@ export const edit = replicated.mutation({
     plain: v.optional(v.boolean()),
   },
   handler: async (ctx, { id, run, pos, remove, text, mode, plain }) => {
+    const before = await ctx.meta.getTransactionMetrics();
     const note =
       run === undefined
         ? await ctx.db.get(id)
@@ -192,6 +193,12 @@ export const edit = replicated.mutation({
     await ctx.db.patch(
       note._id,
       plain === true ? { plain: after } : { body: { text: after, marks: note.body.marks } },
+    );
+    const done = await ctx.meta.getTransactionMetrics();
+    console.log(
+      READ,
+      done.documentsRead.used - before.documentsRead.used,
+      done.bytesRead.used - before.bytesRead.used,
     );
     if (removed.length > 0 && note.run !== undefined)
       await ctx.db.insert("removals", { run: note.run, removed: removed.join("") });
@@ -253,6 +260,25 @@ export const archive = replicated.query({
       done = listed.isDone;
     }
     return texts;
+  },
+});
+
+/** Each retained revision of the note: its origin and the bytes of its rich text after-image. */
+export const revised = replicated.query({
+  args: { id: v.id("notes") },
+  handler: async (ctx, { id }) => {
+    const sizes: { origin: string; bytes: number }[] = [];
+    for (let cursor: string | null = null, done = false; !done;) {
+      const listed = await history.list(ctx, id, { numItems: 256, cursor });
+      for (const revision of listed.page)
+        sizes.push({
+          origin: revision.origin,
+          bytes: new TextEncoder().encode(revision.value?.body.text ?? "").length,
+        });
+      cursor = listed.continueCursor;
+      done = listed.isDone;
+    }
+    return sizes;
   },
 });
 

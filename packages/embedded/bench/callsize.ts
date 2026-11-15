@@ -29,7 +29,11 @@ export interface Sent {
 
 /** The batch calls a device's socket carried ({@link Untyped}). */
 export class PushWire {
+  constructor(private readonly keep = false) {}
+
   readonly calls: Sent[] = [];
+  /** The records of each call sent, kept when `keep` is set, for a count of what their bytes are. */
+  readonly records: unknown[][] = [];
   readonly #open = new Map<number, Sent>();
 
   sent(text: string): void {
@@ -49,6 +53,7 @@ export class PushWire {
       ms: undefined,
     };
     this.calls.push(call);
+    if (this.keep && Array.isArray(request.records)) this.records.push(request.records);
     this.#open.set(call.id, call);
   }
 

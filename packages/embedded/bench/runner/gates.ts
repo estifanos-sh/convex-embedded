@@ -315,14 +315,14 @@ export class Gates {
     return [
       {
         item: "clean jumps",
-        gate: "visible states another device sees during a drain, against the drain's calls",
+        gate: `visible states another device sees during a drain, against the drain's calls (its watch was told ${text(clean.ticks)} times; the control, a deployment write to a note the observer watches, was seen as ${text(clean.control)} states and must be at least 1, else the observer is blind)`,
         unit: "states",
         n: Number(clean.calls),
         m: Number(clean.states),
         at: Number(clean.calls),
         atM: Number(clean.states),
-        bound: "states <= calls",
-        pass: Number(clean.states) <= Number(clean.calls),
+        bound: "states <= calls, and the control sees >= 1",
+        pass: Number(clean.states) <= Number(clean.calls) && Number(clean.control) >= 1,
       },
     ];
   }
@@ -388,7 +388,7 @@ export class Gates {
     if (small === undefined || large === undefined) return [];
     return (["heldBytesPerWrite", "sentBytesPerWrite"] as const).map((key) => ({
       item: "offline nest",
-      gate: `nest writes offline: ${key === "heldBytesPerWrite" ? "bytes the store holds unsent" : "row bytes sent"} a write. Cannot be red on main: its ids do not nest by key; this guards against minting at authoring`,
+      gate: `nest writes offline: ${key === "heldBytesPerWrite" ? "bytes the store holds unsent" : "row bytes sent"} a write. Red on main by design of the write: each write carries the whole text so far (see the counts in the report)`,
       unit: `${key} (store bytes)`,
       n: Number(small.keys),
       m: Number(large.keys),
