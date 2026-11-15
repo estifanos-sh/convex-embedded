@@ -13,6 +13,7 @@ import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica, type ReplicaPort } from "./linear/replica";
 import { GoneCheck } from "./gone";
+import { LostTrace } from "./lost";
 import { ReconnectCheck } from "./reconnect";
 import { ResumeCheck } from "./resume";
 import { MidrunCheck } from "./midrun";
@@ -2014,6 +2015,7 @@ async function parent(): Promise<void> {
   };
   /** Each lost keystroke as `device:keystroke`, the deployment's own writer numbered last. */
   const gone: string[] = [];
+  const lostMarkers = new Map<number, string>();
   const stranded = new Set(typed.flatMap((report) => report.stranded));
   const strandedLands = { applied: 0, lost: 0 };
   for (const report of writes)
@@ -2036,9 +2038,38 @@ async function parent(): Promise<void> {
       if (outcome === "gone") {
         const typed = typedMarker - MARKS;
         gone.push(`${Math.floor(typed / operations)}:${typed % operations}`);
+        lostMarkers.set(typedMarker, gone.at(-1)!);
       }
     }
   const lost = outcomes.typed.gone + outcomes.shout.gone + outcomes.fail.gone;
+  const traces: LostTrace[] = [];
+  if (!spec!.kinds && lostMarkers.size > 0) {
+    const noteOf = (typedMarker: number): number => {
+      const typed = typedMarker - MARKS;
+      const device = Math.floor(typed / operations);
+      const into = device < spec!.devices ? spec!.into(device) : [0];
+      return into[(typed % operations) % into.length]!;
+    };
+    for (const [note, id] of hostedIds.entries()) {
+      const named = new Map([...lostMarkers].filter(([typed]) => noteOf(typed) === note));
+      if (named.size === 0) continue;
+      traces.push(
+        await LostTrace.open(
+          hosted,
+          spec!.plain === true
+            ? { table: "notes", id, name: "plain", kind: { kind: "text" } }
+            : { table: "notes", id, name: "body", kind: { kind: "rich" } },
+          named,
+          marker,
+          (typed) => {
+            const device = Math.floor((typed - MARKS) / operations);
+            return device < spec!.devices ? `device ${device}` : "the hosted writer";
+          },
+        ),
+      );
+    }
+  }
+  const causes = traces.flatMap((trace) => trace.causes);
   if (failover !== undefined) extra.strandedLands = strandedLands;
   const unwarned = promotions.reduce((sum, promotion) => sum + promotion.unwarned, 0);
   const happened = {
@@ -2158,7 +2189,11 @@ async function parent(): Promise<void> {
       : [
           `${failed.size - happened.rejected} of ${failed.size} intended rejections never happened`,
         ]),
-    ...(lost === 0 ? [] : [`${lost} keystrokes lost`]),
+    ...(lost === 0
+      ? []
+      : [
+          `${lost} keystrokes lost${causes.length === 0 ? "" : `: ${causes.map((held) => `${held.marker} ${held.cause}`).join("; ")}`}`,
+        ]),
     ...unexact.map((name) => `the identity oracle counts ${oracle[name]} ${name}`),
     // A check whose devices committed nothing checked nothing.
     ...(records === 0 ? ["the devices committed no write"] : []),
@@ -2239,6 +2274,15 @@ async function parent(): Promise<void> {
       outcomes,
       lost,
       ...(gone.length === 0 ? {} : { gone: gone.slice(0, 10) }),
+      ...(traces.length === 0
+        ? {}
+        : {
+            why: {
+              causes,
+              rows: traces.reduce((sum, trace) => sum + trace.rows, 0),
+              unfolded: traces.reduce((sum, trace) => sum + trace.unfolded, 0),
+            },
+          }),
       intended: { heads: heads.size, rejected: failed.size },
       happened,
       cascade,
