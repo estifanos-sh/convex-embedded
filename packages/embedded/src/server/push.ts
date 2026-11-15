@@ -225,8 +225,10 @@ export class Push {
       pushed: Batch["records"][number],
       error: Refused,
       gone: Dropped[] = [],
+      lookup = true,
     ): Promise<void> => {
-      const args = await lineages.bind(recordOf(pushed.args) ?? {});
+      const raw = recordOf(pushed.args) ?? {};
+      const args = lookup ? await lineages.bind(raw) : raw;
       const { admitted, ...refused } = await guarded.runMutation(
         this.installation.component.receipts.refuse,
         {
@@ -491,7 +493,8 @@ export class Push {
       const need = Meter.plus(reserve, Meter.record(looked));
       const short = Meter.short(await meter.metrics(), need);
       if (short !== undefined) {
-        if (at === 0) await refuse(pushed, Runs.limited(short));
+        // The lookup a bound claim needs is the cost the record is short of, so it claims raw.
+        if (at === 0) await refuse(pushed, Runs.limited(short), [], false);
         cut = true;
         break;
       }
