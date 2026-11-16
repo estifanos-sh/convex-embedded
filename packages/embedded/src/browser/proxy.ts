@@ -159,6 +159,8 @@ export class WorkerRunner extends PortRunner<Link> {
   private stamped: Stamp | undefined;
   /** The partition key the store's own identity stood in when the page last read it. */
   private store: string | undefined;
+  /** Settles once the page read where the store's identity stands since its worker attached. */
+  private known: Promise<void> = Promise.resolve();
   /** The ended clients this page carries, or waits on the lock of to carry. */
   private readonly carrying = new Set<string>();
 
@@ -259,7 +261,7 @@ export class WorkerRunner extends PortRunner<Link> {
 
   /** Each other client the stage holds frames of is carried once its page ends ({@link Carried}). */
   protected override attached(): void {
-    void this.identity
+    this.known = this.identity
       .read()
       .then((read) => {
         if (read === undefined) return;
@@ -332,6 +334,7 @@ export class WorkerRunner extends PortRunner<Link> {
       return;
     }
     const found = left;
+    await this.known;
     const staged = found.frames.map(({ mutationId }) => mutationId);
     for (const [epoch, install] of this.runnable(found)) {
       const frames = found.frames.filter((frame) => frame.epoch === epoch);

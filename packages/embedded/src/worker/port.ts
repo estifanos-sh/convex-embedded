@@ -23,7 +23,13 @@ import { Trace } from "../client/trace";
 import { Patch, type WatchPatch } from "../client/patch";
 import type { Unheld } from "../../../../docs/spec/queries/watches.yaml";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
-import type { Receipt, Stranded, Suspended, Tokens } from "../../../../docs/spec/runtime/tabs.yaml";
+import type {
+  Carried,
+  Receipt,
+  Stranded,
+  Suspended,
+  Tokens,
+} from "../../../../docs/spec/runtime/tabs.yaml";
 import { randomId } from "../lib/random";
 import {
   deserializeError,
@@ -527,7 +533,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
 
   /**
    * Takes another client for this page, its old one's mutations leaving its runner: whoever carries
-   * the old client answers them, each settled by the outcome here ({@link Stranded}).
+   * the old client answers them, each settled by the outcome here ({@link Carried}).
    */
   protected rotate(): Map<string, { resolve(value: unknown): void; reject(error: unknown): void }> {
     const old = `${this.client}:`;
