@@ -2,8 +2,11 @@
 //! §8). A fold step reads chunks through a [`Chunks`] reader, so a kind whose op reaches past its
 //! own chunk (a mark across chunks, a list move, a tree's ancestor walk) reads them the same way,
 //! each read counted against the slice. Text, rich text (`Content::Marks`, text with its
-//! marks), lists and trees (`nodes.rs`) are built here; every other kind refuses, so nothing
-//! passes as folded that was not.
+//! marks), lists, trees (`nodes.rs`) and keyed values (`keyed.rs`) are built here; every other kind
+//! refuses, so nothing passes as folded that was not.
+//!
+//! A keyed value's op (`keyed.rs`) reads the chunk of the names it touches through the
+//! container's directory.
 //!
 //! A list's op finds its item through the id index (`items.rs`) and applies in commit order: the
 //! last committed move stands, an op on an item the list does not hold is no work, and a set
@@ -17,13 +20,16 @@ use crate::error::Error;
 use super::codec::Chunk;
 use super::items::{Ids, Index, Item, ItemId, Items, Node, Placed, Shelf};
 use super::key::{resolve, El, Inc, Key, Run};
+use super::keyed::{Directory, Slots};
 use super::map::{Map, Maps, Moved};
 use super::marks::{Marks, Stretch};
 use super::mint::{mint, Minted};
 use super::op::Op;
 use super::router::{Entry, Router};
 use super::text::{count, Seg, Span, Text};
+use crate::schema::Kind;
 
+mod keyed;
 mod nodes;
 
 /// The kinds a container holds.
@@ -82,14 +88,20 @@ pub trait Chunks {
         let _ = number;
         Err(unindexed())
     }
+
+    fn slots(&mut self, number: Inc) -> Result<Slots, Error> {
+        let _ = number;
+        Err(unindexed())
+    }
 }
 
-/// A document an op read: a chunk, an index chunk or a map, each by its number.
+/// A document an op read: a chunk, an index chunk, a map or a keyed chunk, each by its number.
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Doc {
     Chunk(Inc),
     Ids(Inc),
     Map(Inc),
+    Slots(Inc),
 }
 
 /// Where a fold writes a chunk again as new incarnations: past `bytes` or `chars` in two, past
@@ -132,6 +144,9 @@ pub struct Folded {
     /// the nodes its ancestor walks climbed.
     pub cycles: usize,
     pub climbed: usize,
+    /// A keyed container's directory after it, and the chunks it wrote.
+    pub directory: Directory,
+    pub slots: Vec<Slots>,
 }
 
 /// What a record of a tree touched, as it stood before, so a record past Depth is put back whole.
@@ -164,6 +179,13 @@ pub struct Fold<'a> {
     journal: Option<Journal>,
     cycles: usize,
     climbed: usize,
+    /// A keyed container's kind, its directory, the chunks the fold read in the order it read them
+    /// and those an op changed.
+    kind: Kind,
+    directory: Directory,
+    slots: FxHashMap<Inc, Slots>,
+    filed: Vec<Inc>,
+    restocked: FxHashSet<Inc>,
     #[cfg(feature = "bench")]
     acyclic: bool,
 }
@@ -195,9 +217,22 @@ impl<'a> Fold<'a> {
             journal: None,
             cycles: 0,
             climbed: 0,
+            kind: Kind::Cell,
+            directory: Directory::default(),
+            slots: FxHashMap::default(),
+            filed: Vec::new(),
+            restocked: FxHashSet::default(),
             #[cfg(feature = "bench")]
             acyclic: true,
         }
+    }
+
+    /// The fold of a keyed container of `kind`, finding its entries through `directory`.
+    #[must_use]
+    pub fn keyed(mut self, directory: Directory, kind: Kind) -> Self {
+        self.directory = directory;
+        self.kind = kind;
+        self
     }
 
     /// The fold of a list, finding its items through `index`.
@@ -305,6 +340,9 @@ impl<'a> Fold<'a> {
         if self.content == Content::List {
             return self.list(op, own);
         }
+        if self.content == Content::Keyed {
+            return self.entry_op(op);
+        }
         if self.content == Content::Tree {
             return Err(Error::mismatch("a tree's op folded outside its record"));
         }
@@ -364,7 +402,8 @@ impl<'a> Fold<'a> {
             | Op::Move { .. }
             | Op::Set { .. }
             | Op::Nest { .. }
-            | Op::Hang { .. } => Err(unkinded(self.content)),
+            | Op::Hang { .. }
+            | Op::Keyed { .. } => Err(unkinded(self.content)),
         }
     }
 
@@ -571,7 +610,8 @@ impl<'a> Fold<'a> {
             | Op::Delete { .. }
             | Op::Mark { .. }
             | Op::Nest { .. }
-            | Op::Hang { .. } => {
+            | Op::Hang { .. }
+            | Op::Keyed { .. } => {
                 return Err(unkinded(self.content));
             }
         }
@@ -615,6 +655,7 @@ impl<'a> Fold<'a> {
                 Doc::Ids(_) => 0,
                 Doc::Chunk(_) => 1,
                 Doc::Map(_) => 2,
+                Doc::Slots(_) => 1,
             };
             if let Some(count) = self.parts.get_mut(part) {
                 *count += 1;
@@ -677,7 +718,9 @@ impl<'a> Fold<'a> {
         self.rekeyed(&maps)?;
         let mut queue = std::mem::take(&mut self.shelved);
         queue.retain(|number| self.changed.contains(number));
-        let (ids, splits) = shelve(&mut self.index, &mut self.ids, queue, bound, next, version)?;
+        let (ids, mut splits) =
+            shelve(&mut self.index, &mut self.ids, queue, bound, next, version)?;
+        let slots = self.restock(bound, next, version, &mut splits)?;
         Ok(Folded {
             router: self.router,
             chunks,
@@ -693,6 +736,8 @@ impl<'a> Fold<'a> {
             parts: self.parts,
             cycles: self.cycles,
             climbed: self.climbed,
+            directory: self.directory,
+            slots,
         })
     }
 }

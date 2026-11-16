@@ -9,6 +9,7 @@
 //! - `map`: K4's re-key maps and the translation of a stale key.
 //! - `text`: a text's segments.
 //! - `marks`, `codec`: a chunk's mark section and its bytes.
+//! - `keyed`: a map's keys, a set's members, a count and a cell: their entries, fold and diff.
 //! - `items`: a list's items, their ids and the id index.
 //! - `list`: a list's value, its diff and its ids minted again at a reset.
 //! - `tree`: a tree's value and its diff; `fold/nodes` its fold.
@@ -22,6 +23,7 @@ pub mod codec;
 pub mod fold;
 pub mod items;
 pub mod key;
+pub mod keyed;
 pub mod list;
 pub mod map;
 pub mod marks;

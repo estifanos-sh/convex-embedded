@@ -531,7 +531,8 @@ impl Oracle {
             | Op::Delete { .. }
             | Op::Mark { .. }
             | Op::Nest { .. }
-            | Op::Hang { .. } => {}
+            | Op::Hang { .. }
+            | Op::Keyed { .. } => {}
         }
     }
 
@@ -913,8 +914,9 @@ fn apply(
         | Op::Delete { .. }
         | Op::Mark { .. }
         | Op::Nest { .. }
-        | Op::Hang { .. } => {
-            return Err("a text or tree op in a list".to_owned());
+        | Op::Hang { .. }
+        | Op::Keyed { .. } => {
+            return Err("a text, tree or keyed op in a list".to_owned());
         }
     }
     Ok(())

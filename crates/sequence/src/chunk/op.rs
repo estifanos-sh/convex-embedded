@@ -11,6 +11,7 @@
 //!         | 6 slot zig(counter) lp(key) opt(value) -- a set: one key of the item; none unsets it
 //!         | 7 parent spans (slot zig(counter) value)* -- a tree's put: nodes of one parent
 //!         | 8 slot zig(counter) parent spans  -- a tree's move: the node under its parent, to one key
+//!         | 9 change                          -- a keyed value's (`keyed.rs`)
 //! parent  = opt(slot zig(counter))            -- none: a root
 //! answer  = uv(records) (zig(counter) uv(ops) op*)* router
 //! ```
@@ -25,6 +26,7 @@ use crate::v2::codec::{opt_value, read_opt_value};
 
 use super::codec::{self, Names};
 use super::items::{Item, ItemId};
+use super::keyed::Edit;
 use super::router::{Entry, Router};
 use super::text::Span;
 
@@ -75,6 +77,12 @@ pub enum Op {
         parent: Option<ItemId>,
         span: Span,
     },
+    /// A keyed value's edit at the path of declared keys and the key it names, none for the
+    /// container itself.
+    Keyed {
+        path: Vec<String>,
+        edit: Edit,
+    },
 }
 
 impl Op {
@@ -88,7 +96,7 @@ impl Op {
             | Self::Put { spans, .. }
             | Self::Nest { spans, .. } => spans,
             Self::Move { span, .. } | Self::Hang { span, .. } => std::slice::from_ref(span),
-            Self::Drop { .. } | Self::Set { .. } => &[],
+            Self::Drop { .. } | Self::Set { .. } | Self::Keyed { .. } => &[],
         }
     }
 
@@ -149,11 +157,19 @@ impl Op {
                 out.option(parent.as_ref(), &mut |out, parent| parent.write(out));
                 codec::spans(out, std::slice::from_ref(span));
             }
+            Self::Keyed { path, edit } => {
+                out.u32(9);
+                out.count(path.len());
+                for key in path {
+                    out.str(key);
+                }
+                edit.write(out);
+            }
         }
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        match reader.tag(9)? {
+        match reader.tag(10)? {
             0 => {
                 let spans = codec::read_spans(reader)?;
                 let at = reader.at();
@@ -203,13 +219,24 @@ impl Op {
                     items,
                 })
             }
-            _ => {
+            8 => {
                 let id = ItemId::read(reader, Names::Own)?;
                 let parent = parent(reader)?;
                 Ok(Self::Hang {
                     id,
                     parent,
                     span: one(reader)?,
+                })
+            }
+            _ => {
+                let n = reader.count()?;
+                let mut path = Vec::with_capacity(n.min(reader.rest().len()));
+                for _ in 0..n {
+                    path.push(reader.str()?);
+                }
+                Ok(Self::Keyed {
+                    path,
+                    edit: Edit::read(reader)?,
                 })
             }
         }

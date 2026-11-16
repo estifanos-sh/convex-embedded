@@ -41,7 +41,14 @@
 //!   prints the same lines;
 //! - `chunk treecost` counts arch/writers/wtree.md's trees with real chunks and whole-tree writes
 //!   at 2,000 and 20,000 nodes and 10 and 100 writers: documents an op within 1.5x of the spike's
-//!   5.65 and within 1.5x at 10x nodes, nothing lost, duplicated or misplaced.
+//!   5.65 and within 1.5x at 10x nodes, nothing lost, duplicated or misplaced;
+//! - `chunk keyed <seeds> [unordered]` runs the keyed search (`keyed.rs`) over every config with
+//!   its intent oracle (a count the sum of every increment meant, each set member and value as the
+//!   last committed write meant it) and prints one line each; `unordered` folds each round's rows
+//!   out of commit order, which must fail. `bench/walker.ts chunk keyed` prints the same lines;
+//! - `chunk keyedcost` counts an object holding a set of 2,000 and 20,000 members written by 10
+//!   and 100 writers: documents an op within 1.5x at 10x members and at 10x writers, the count
+//!   and the set exact.
 //!
 //! Each prints its report line last, the size beside its counted cause
 //! (`docs/engineering/size.yaml`: size is reported, never gated).
@@ -53,6 +60,7 @@ mod containers;
 #[cfg(not(target_arch = "wasm32"))]
 mod held;
 mod hostile;
+mod keyed;
 mod lists;
 #[cfg(not(target_arch = "wasm32"))]
 mod replica;
@@ -413,6 +421,68 @@ fn treecost() -> Result<(), String> {
     }
 }
 
+fn keyed(seeds: &str, flag: Option<&String>) -> Result<(), String> {
+    let seeds: u32 = seeds.parse().map_err(|error| format!("{seeds}: {error}"))?;
+    let unordered = match flag.map(String::as_str) {
+        None => false,
+        Some("unordered") => true,
+        Some(other) => return Err(format!("chunk keyed: no control {other}")),
+    };
+    let mut failed = 0;
+    for config in &keyed::CONFIGS {
+        let line = keyed::search(config, seeds, unordered)?;
+        failed += line
+            .get("failures")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(1);
+        println!("{line}");
+    }
+    match (unordered, failed) {
+        (false, 0) | (true, 1..) => Ok(()),
+        (false, _) => Err(format!("chunk keyed: {failed} failing runs")),
+        (true, 0) => Err("chunk keyed: the unordered control found nothing".to_owned()),
+    }
+}
+
+/// Documents an op at 2,000 and 20,000 members by 10 and 100 writers: red when 10x the members or
+/// the writers reads past 1.5x the documents an op, or the count or the set is not exact.
+fn keyedcost() -> Result<(), String> {
+    let mut red = Vec::new();
+    let mut lines = Vec::new();
+    for (members, writers) in [(2000, 10), (20000, 10), (2000, 100), (20000, 100)] {
+        let line = keyed::cost(members, writers)?;
+        println!("{line}");
+        for exact in ["countExact", "setExact"] {
+            if line.get(exact).and_then(serde_json::Value::as_bool) != Some(true) {
+                red.push(format!(
+                    "{members} members, {writers} writers: {exact} false"
+                ));
+            }
+        }
+        lines.push((members, writers, ratio(&line, "docsAnOp")));
+    }
+    for &(members, writers, docs) in &lines {
+        for (m, w, why) in [
+            (members / 10, writers, "10x members"),
+            (members, writers / 10, "10x writers"),
+        ] {
+            let few = lines.iter().find(|&&(a, b, _)| a == m && b == w);
+            if let Some(&(_, _, few)) = few {
+                if docs.is_nan() || docs > few * 1.5 {
+                    red.push(format!(
+                        "{members} members, {writers} writers: {docs} documents an op against {few} at {why} fewer"
+                    ));
+                }
+            }
+        }
+    }
+    if red.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("chunk keyedcost: {}", red.join("; ")))
+    }
+}
+
 /// build2.md §5's lists row: documents an op at 2,000 items and 100 writers.
 const LIST_SPIKE: f64 = 3.85;
 
@@ -499,8 +569,10 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command, rest @ ..] if command == "held" => held::run(rest),
         [command, seeds, rest @ ..] if command == "trees" => treed(seeds, rest.first()),
         [command] if command == "treecost" => treecost(),
+        [command, seeds, rest @ ..] if command == "keyed" => keyed(seeds, rest.first()),
+        [command] if command == "keyedcost" => keyedcost(),
         _ => Err(
-            "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost | chunk trees <seeds> [cycles] | chunk treecost"
+            "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost | chunk trees <seeds> [cycles] | chunk treecost | chunk keyed <seeds> [unordered] | chunk keyedcost"
                 .to_owned(),
         ),
     }

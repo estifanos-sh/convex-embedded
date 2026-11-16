@@ -54,7 +54,8 @@ impl Fold<'_> {
             | Op::Delete { .. }
             | Op::Mark { .. }
             | Op::Put { .. }
-            | Op::Move { .. } => return Err(unkinded(self.content)),
+            | Op::Move { .. }
+            | Op::Keyed { .. } => return Err(unkinded(self.content)),
         }
         self.tally(docs);
         Ok(())

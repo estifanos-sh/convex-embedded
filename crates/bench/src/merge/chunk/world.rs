@@ -476,8 +476,9 @@ pub(super) fn translate(maps: &Maps, ops: &[Op], upto: u32, own: Option<u32>) ->
             | Op::Move { .. }
             | Op::Set { .. }
             | Op::Nest { .. }
-            | Op::Hang { .. } => {
-                return Err("a list or tree op in a text".to_owned());
+            | Op::Hang { .. }
+            | Op::Keyed { .. } => {
+                return Err("a list, tree or keyed op in a text".to_owned());
             }
         }
     }
