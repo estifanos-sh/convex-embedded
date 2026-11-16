@@ -31,7 +31,7 @@ pub use saved::{Kept, Saved};
 pub use view::{Cell, Count, Handle, Keyed, Piece, State, View};
 
 use crate::error::StorageError;
-use view::{engine, inc_of, lost};
+use view::{inc_of, lost};
 
 /// Work a call did, counted: what the gates read in place of time.
 #[derive(Clone, Copy, Debug, Default)]
@@ -331,7 +331,10 @@ impl Field {
             off: span.off,
             len: span.len,
         };
-        let out = self.maps.current(&span, u32::MAX, read).map_err(engine)?;
+        let out = self
+            .maps
+            .current(&span, u32::MAX, read)
+            .map_err(crate::fields::engine)?;
         if out.len() != 1 || out.first().is_some_and(|piece| piece.run != span.run) {
             self.work.translated += 1;
         }
@@ -507,7 +510,7 @@ impl Field {
                     off,
                     len: len as usize,
                 };
-                moved.push((handle, map.moved(&span).map_err(engine)?));
+                moved.push((handle, map.moved(&span).map_err(crate::fields::engine)?));
             }
         }
         self.view.router = router;

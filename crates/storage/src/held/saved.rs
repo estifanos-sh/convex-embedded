@@ -14,7 +14,7 @@ use sequence::chunk::text::{Seg, Span, Text};
 use value::Writer as Bytes;
 
 use super::record::{Anchor, Delete, Insert, Phase, Record, Target};
-use super::view::{engine, inc_of, lost, Cell, Handle, State};
+use super::view::{inc_of, lost, Cell, Handle, State};
 use super::Field;
 use crate::error::StorageError;
 
@@ -210,7 +210,7 @@ impl Field {
         };
         self.maps
             .current(&span, u32::MAX, &mut FxHashSet::default())
-            .map_err(engine)
+            .map_err(crate::fields::engine)
     }
 
     /// The field its store held: the head, the minted rows by key, then the unsent records after

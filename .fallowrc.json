@@ -8,6 +8,7 @@
     "packages/embedded/src/server/device/index.ts",
     "packages/embedded/src/component/_generated/component.ts",
     "packages/embedded/src/component/protocol.ts",
+    "packages/embedded/src/component/chunks.ts",
     "packages/embedded/src/component/contracts.ts",
     "packages/embedded/src/component/fields.ts",
     "packages/embedded/src/component/receipts.ts",

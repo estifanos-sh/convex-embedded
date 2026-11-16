@@ -186,7 +186,7 @@ impl Field {
             &mut self.offs,
             &self.view.router,
         )
-        .map_err(super::view::engine)?;
+        .map_err(crate::fields::engine)?;
         #[cfg(feature = "bench")]
         let made = self.rooted(made, left.is_none() && right.is_none());
         for (k, (_, handle)) in cells.iter().enumerate() {

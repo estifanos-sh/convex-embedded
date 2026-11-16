@@ -12,7 +12,7 @@ use sequence::Change;
 use sequence::Diff;
 
 use super::record::{Delete, Insert, Record, Target};
-use super::view::{engine, lost, Cell, Handle};
+use super::view::{lost, Cell, Handle};
 use super::Field;
 use crate::error::StorageError;
 
@@ -146,7 +146,7 @@ impl Field {
             (cells.len(), once(text.as_str()), once(text.as_str())),
             argument,
         )
-        .map_err(engine)?;
+        .map_err(crate::fields::engine)?;
         let mut edit = Edit {
             cells,
             from: 0,

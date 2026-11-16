@@ -179,10 +179,6 @@ pub(super) fn lost(what: &str) -> StorageError {
     StorageError::Invariant(format!("the held view holds no {what}"))
 }
 
-pub(super) fn engine(error: sequence::Error) -> StorageError {
-    crate::fields::engine(error)
-}
-
 pub(super) fn inc_of(run: &[El]) -> Result<Inc, StorageError> {
     match run.first() {
         Some(El::Inc(inc)) => Ok(*inc),
@@ -289,7 +285,7 @@ impl View {
             match self
                 .router
                 .cmp(&Key::char(run, off + i64::from(item)), key)
-                .map_err(engine)?
+                .map_err(crate::fields::engine)?
             {
                 Ordering::Less => lo = mid + 1,
                 Ordering::Equal => {
@@ -370,7 +366,7 @@ impl View {
                     };
                     self.compared += 1;
                     rest.below(&self.router, &Key::char(run, off + i64::from(*item)))
-                        .map_err(engine)?
+                        .map_err(crate::fields::engine)?
                         .max(1)
                 }
                 None => rest.len,
