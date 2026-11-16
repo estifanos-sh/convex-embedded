@@ -46,12 +46,15 @@
 //! Each prints its report line last, the size beside its counted cause
 //! (`docs/engineering/size.yaml`: size is reported, never gated).
 
+#[cfg(not(target_arch = "wasm32"))]
 mod base;
 mod codec;
 mod containers;
+#[cfg(not(target_arch = "wasm32"))]
 mod held;
 mod hostile;
 mod lists;
+#[cfg(not(target_arch = "wasm32"))]
 mod replica;
 mod search;
 mod trees;
@@ -492,6 +495,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command] if command == "containers" => containers(),
         [command, seeds, rest @ ..] if command == "lists" => listed(seeds, rest.first()),
         [command] if command == "listcost" => listcost(),
+        #[cfg(not(target_arch = "wasm32"))]
         [command, rest @ ..] if command == "held" => held::run(rest),
         [command, seeds, rest @ ..] if command == "trees" => treed(seeds, rest.first()),
         [command] if command == "treecost" => treecost(),
