@@ -9,7 +9,7 @@
 //!
 //! The `key` control routes a drop, a move and a set by the key their author saw, a move as a
 //! drop there and a put under a new id (build2.md §5's "key only" arm): it must fail.
-//! `packages/embedded/bench/walker/lists.ts` is the same harness over the TypeScript core.
+//! `packages/embedded/bench/walker/chunklists.ts` is the same harness over the TypeScript core.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;

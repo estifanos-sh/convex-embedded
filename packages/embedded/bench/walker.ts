@@ -16,9 +16,10 @@
  * - `kinds run <script.json>...` runs each kinds history through model A on the v2 field, as
  *   `crates/bench/src/merge/kinds.rs run` does (`walker/kinds.ts`): every line must match;
  * - `chunk search <seeds> [control]`, `chunk marks <seeds> [untranslated|positional|reverse]`,
- *   `chunk hostile` and `chunk codec` run the chunk core's adversarial search, with and without
- *   marks, its hostile span and its codec fixtures, as `crates/bench/src/merge/chunk.rs` does
- *   (`walker/chunk.ts`): every line must match;
+ *   `chunk hostile`, `chunk codec` and `chunk lists <seeds> [key]` run the chunk core's
+ *   adversarial search, with and without marks, its hostile span, its codec fixtures and the
+ *   lists search, as `crates/bench/src/merge/chunk.rs` does (`walker/chunk.ts`,
+ *   `walker/chunklists.ts`): every line must match;
  * - `component [gate]` runs lane 6's gates of the chunked field's component code over a counted
  *   model of Convex's transactions (`walker/component.ts`);
  * - `chunkload <url> <log> [writers] [keys] [phases]` drives the bench app's chunked settle module

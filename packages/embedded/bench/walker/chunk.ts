@@ -4,8 +4,8 @@
  * k4fix.md's adversarial search over every config and prints one line each, with a digest of every
  * seed's final chunks and router; `marks <seeds> [untranslated|positional|reverse]` the same with
  * wmarkspike.md's mark ops and mark oracle; `hostile` one row naming 1,000,000 offsets over 10
- * chars; `codec` prints seeded chunks, rows and answers in hex. Every line must match the Rust
- * core's.
+ * chars; `codec` prints seeded chunks, rows and answers in hex; `lists <seeds> [key]` the lists
+ * search (`chunklists.ts`). Every line must match the Rust core's.
  */
 import type { Value } from "convex/values";
 
@@ -23,9 +23,10 @@ import { Answer, type Op, Row } from "../../src/sequence/chunk/op";
 import { type Entry, Router } from "../../src/sequence/chunk/router";
 import { Writers } from "../../src/sequence/chunk/writers";
 import { Scalars, Seg, type Span, Text } from "../../src/sequence/chunk/text";
+import { Lists } from "./chunklists";
 
 /** k4fix's seeded generator, the same in both ports. */
-class Random {
+export class Random {
   constructor(private state: number) {}
 
   next(): number {
@@ -51,7 +52,7 @@ const charId = (c: string): number => {
   return (code >= 0xe000 ? code - 0x800 : code) - 0x100;
 };
 
-const writer = (index: number): Writer => Writer.replica(`chunk writer ${index}`);
+export const writer = (index: number): Writer => Writer.replica(`chunk writer ${index}`);
 
 const runKey = (run: Run): string =>
   run
@@ -269,7 +270,7 @@ const translate = (
           ins.push(Seg.of(piece.run, piece.off, rest.slice(0, cut)));
           rest = rest.slice(cut);
         }
-    } else {
+    } else if (op.kind === "mark") {
       const spans: Span[] = [];
       for (const span of op.spans) spans.push(...maps.current(held(span), upto, read));
       marks.push([op.key, op.value, spans]);
@@ -1158,6 +1159,7 @@ export class ChunkParity {
       process.stdout.write(`${JSON.stringify(shortLine())}\n`);
       return true;
     }
+    if (command === "lists") return Lists.run(Number(seeds), flag);
     if (command === "hostile") {
       process.stdout.write(`${JSON.stringify(hostile())}\n`);
       return true;

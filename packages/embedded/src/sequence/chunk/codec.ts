@@ -3,6 +3,7 @@
  *
  * ```text
  * chunk    = segments | marks | text
+ *          | segments | items                     -- a list's (`items.ts`)
  * segments = uv(n) segment*
  * segment  = uv(shared) uv(more) element* zig(offset) uv(length)
  * marks    = uv(entries) [entry* uv(stretches) stretch*]   -- 0: no marks, 1 B
@@ -21,6 +22,8 @@ import type { Value } from "convex/values";
 
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
+import { EmbeddedInvariantError } from "../../lib/error";
+import { type Item, Items } from "./items";
 import { Author, type El, Element, type Inc, type Run, Runs, type Who } from "./key";
 import { Marks } from "./marks";
 import type { Router } from "./router";
@@ -39,12 +42,24 @@ export class Spelling {
         out.u32(0);
         out.u32(element.inc);
         return;
-      case "at": {
+      case "at":
         out.u32(element.position + 1);
-        const writer = element.author.who === "own" ? 0 : element.author.who + 1;
-        out.u32(writer * 2 + (element.author.minter === "deployment" ? 1 : 0));
-      }
+        Spelling.slot(out, element.author);
     }
+  }
+
+  /** An author as a place spells it: `writer << 1 | deployment`, its writer `0` for `own`. */
+  static slot(this: void, out: Bytes, author: Author): void {
+    const writer = author.who === "own" ? 0 : author.who + 1;
+    out.u32(writer * 2 + (author.minter === "deployment" ? 1 : 0));
+  }
+
+  static readSlot(this: void, reader: Reader, own: boolean): Author {
+    const slot = reader.u32();
+    const writer = Math.floor(slot / 2);
+    if (writer === 0 && !own) reader.refuse("a writer the field's dictionary indexes");
+    const who: Who = writer === 0 ? "own" : writer - 1;
+    return new Author(who, slot % 2 === 1 ? "deployment" : "device");
   }
 
   /** `own`: whether the run may name `own`, as a record's may and a chunk's or a map's may not. */
@@ -53,19 +68,11 @@ export class Spelling {
     if (index % 2 === 1) return Element.off(reader.i64());
     const place = reader.u32();
     if (place === 0) return { kind: "escape", inc: reader.u32() };
-    const slot = reader.u32();
-    const writer = Math.floor(slot / 2);
-    if (writer === 0 && !own) reader.refuse("a writer the field's dictionary indexes");
-    const who: Who = writer === 0 ? "own" : writer - 1;
-    return {
-      kind: "at",
-      position: place - 1,
-      author: new Author(who, slot % 2 === 1 ? "deployment" : "device"),
-    };
+    return { kind: "at", position: place - 1, author: Spelling.readSlot(reader, own) };
   }
 
   /** A run against the one before it, from element `from`. */
-  static #run(out: Bytes, run: Run, prev: Run | undefined, from: number): boolean {
+  static run(this: void, out: Bytes, run: Run, prev: Run | undefined, from: number): boolean {
     const tail = run.slice(from);
     const before = prev === undefined ? [] : prev.slice(from);
     let shared = 0;
@@ -81,7 +88,8 @@ export class Spelling {
     return prev !== undefined && shared === before.length && shared === tail.length;
   }
 
-  static #readRun(
+  static readRun(
+    this: void,
     reader: Reader,
     prev: Run | undefined,
     head: readonly El[],
@@ -103,7 +111,7 @@ export class Spelling {
     out.count(segs.length);
     let prev: Seg | undefined;
     for (const seg of segs) {
-      const same = Spelling.#run(out, seg.run, prev?.run, 1);
+      const same = Spelling.run(out, seg.run, prev?.run, 1);
       out.i64(same && prev !== undefined ? seg.off - prev.end : seg.off);
       out.count(seg.len);
       prev = seg;
@@ -117,7 +125,7 @@ export class Spelling {
     const segs: Seg[] = [];
     for (let at = 0; at < n; at++) {
       const prev = segs[segs.length - 1];
-      const [run, same] = Spelling.#readRun(reader, prev?.run, head, false);
+      const [run, same] = Spelling.readRun(reader, prev?.run, head, false);
       const raw = reader.i64();
       const off = same && prev !== undefined ? prev.end + raw : raw;
       // A length, not a count of items after it: a map's segments carry no text.
@@ -130,7 +138,7 @@ export class Spelling {
     out.count(spans.length);
     let prev: Span | undefined;
     for (const span of spans) {
-      Spelling.#run(out, span.run, prev?.run, 0);
+      Spelling.run(out, span.run, prev?.run, 0);
       out.i64(span.off);
       out.count(span.len);
       prev = span;
@@ -141,7 +149,7 @@ export class Spelling {
     const n = reader.count();
     const spans: Span[] = [];
     for (let at = 0; at < n; at++) {
-      const [run] = Spelling.#readRun(reader, spans[spans.length - 1]?.run, [], true);
+      const [run] = Spelling.readRun(reader, spans[spans.length - 1]?.run, [], true);
       const off = reader.i64();
       // A length, not a count of items after it: a final delete's span names chars the message
       // does not carry.
@@ -151,13 +159,50 @@ export class Spelling {
   }
 }
 
-/** One chunk: an incarnation's live text and its marks. */
+const unlisted = (): never => {
+  throw new EmbeddedInvariantError("sequence: a list's op on a chunk that holds no items");
+};
+
+/** One chunk: an incarnation's live text and its marks, or a list's keys and their items, its
+ * segments then holding no text. */
 export class Chunk {
   constructor(
     readonly inc: Inc,
     public text: Text,
     public marks: Marks = new Marks([]),
+    public items?: Item[],
   ) {}
+
+  /** A list chunk: `keys`' segments, one key a position of `items`. */
+  static list(this: void, inc: Inc, keys: Text, items: Item[]): Chunk {
+    return new Chunk(inc, keys, new Marks([]), items);
+  }
+
+  /** Places items at the keys of `keys`, a segment holding no text; a key held already is left as
+   * it is. Answers whether it placed them. */
+  put(router: Router, keys: Seg, items: readonly Item[]): boolean {
+    const list = this.items ?? unlisted();
+    const at = this.text.place(router, keys);
+    if (at === undefined) return false;
+    list.splice(Math.min(at, list.length), 0, ...items);
+    return true;
+  }
+
+  /** The item at `key`, taken out with its key; none when no item stands there. */
+  take(router: Router, key: Span): Item | undefined {
+    const list = this.items ?? unlisted();
+    const piece = this.text.strike(router, key).pieces[0];
+    if (piece === undefined) return undefined;
+    if (piece.at >= list.length) unlisted();
+    return list.splice(piece.at, 1)[0];
+  }
+
+  /** The item at `key`, if one stands there. */
+  item(router: Router, key: Span): Item | undefined {
+    const list = this.items ?? unlisted();
+    const piece = this.text.held(router, key).pieces[0];
+    return piece === undefined ? undefined : list[piece.at];
+  }
 
   /** Places an insert's chars, unmarked. Answers whether it placed them. */
   place(router: Router, ins: Seg): boolean {
@@ -194,6 +239,10 @@ export class Chunk {
   /** Its bytes; a mark section that names a char it does not hold is refused. */
   write(out: Bytes): void {
     Spelling.segments(out, this.text.segs);
+    if (this.items !== undefined) {
+      for (const item of this.items) Items.write(out, item);
+      return;
+    }
     this.marks.write(out, this.text.chars);
     out.str(this.text.render());
   }
@@ -229,6 +278,23 @@ export class Chunk {
     return chunk;
   }
 
+  /** A list chunk {@link write} wrote, of incarnation `inc`. */
+  static readList(this: void, reader: Reader, inc: Inc): Chunk {
+    const segs = Spelling.readSegments(reader, inc);
+    let n = 0;
+    for (const seg of segs) n += seg.len;
+    const items: Item[] = [];
+    for (let at = 0; at < n; at++) items.push(Items.read(reader, false));
+    return Chunk.list(inc, new Text(segs), items);
+  }
+
+  static decodeList(this: void, bytes: Uint8Array, inc: Inc): Chunk {
+    const reader = new Reader(bytes);
+    const chunk = Chunk.readList(reader, inc);
+    reader.finish();
+    return chunk;
+  }
+
   /** Its runs, and its deepest key's levels: what the run bound counts (k4fix.md, fix 2). */
   get runs(): readonly [number, number] {
     let deep = 0;
@@ -237,6 +303,11 @@ export class Chunk {
   }
 
   clone(): Chunk {
-    return new Chunk(this.inc, this.text.clone(), this.marks);
+    return new Chunk(
+      this.inc,
+      this.text.clone(),
+      this.marks,
+      this.items?.map((item) => ({ id: item.id, value: item.value })),
+    );
   }
 }

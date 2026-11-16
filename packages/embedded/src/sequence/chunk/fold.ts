@@ -2,11 +2,17 @@
  * The fold, view and diff of a container of any kind, over its chunks (build2.md §6, build3.md
  * §8). A fold step reads chunks through a {@link Chunks} reader, so a kind whose op reaches past
  * its own chunk (a mark across chunks, a list move, a tree's ancestor walk) reads them the same
- * way. Text and rich text (`marks`, text with its marks) are built here; every other kind refuses,
- * so nothing passes as folded that was not. `crates/sequence/src/chunk/fold.rs` is the same.
+ * way. Text, rich text (`marks`, text with its marks) and lists are built here; every other kind
+ * refuses, so nothing passes as folded that was not. `crates/sequence/src/chunk/fold.rs` is the
+ * same.
+ *
+ * A list's op finds its item through the id index (`items.ts`) and applies in commit order: the
+ * last committed move stands, an op on an item the list does not hold is no work, and a set
+ * replaces the item's plain value whole, as a Convex patch replaces a field.
  */
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Chunk } from "./codec";
+import { Ids, Index, type Item, type ItemId } from "./items";
 import { type Author, Element, type Inc, Key, type Run, Runs } from "./key";
 import { KeyMap, type KeyMaps, type Moved } from "./map";
 import { Marks, type Stretch } from "./marks";
@@ -22,10 +28,32 @@ const unbuilt = (content: Content): never => {
   throw new EmbeddedInvariantError(`sequence: the chunk fold does not fold ${content} yet`);
 };
 
-/** What a fold reads a container's chunks through. */
+/** What a fold reads a container's chunks through, and a list's index chunks. */
 export interface Chunks {
   read(inc: Inc): Chunk;
+  ids?(number: Inc): Ids;
 }
+
+const unindexed = (): never => {
+  throw new EmbeddedInvariantError("sequence: a container with no id index");
+};
+
+const unkinded = (content: Content): never => {
+  throw new EmbeddedInvariantError(`sequence: an op a ${content} container does not hold`);
+};
+
+const unkeyed = (): never => {
+  throw new EmbeddedInvariantError(
+    "sequence: an item's key that is not one key of the standing incarnations",
+  );
+};
+
+const unread = (): never => {
+  throw new EmbeddedInvariantError("sequence: a chunk the fold read");
+};
+
+/** A document an op read: a chunk, an index chunk or a map, each by its number. */
+type Doc = `c${number}` | `i${number}` | `m${number}`;
 
 /** Where a fold writes a chunk again as new incarnations: past `bytes` or `chars` in two, past
  * `runs` runs or levels in one ({@link Paged}; k4fix.md, fix 2). */
@@ -47,6 +75,14 @@ export interface Folded {
   readonly byLevels: number;
   /** The segments its deletes and marks walked. */
   readonly walked: number;
+  /** A list's id index after it, the index chunks it wrote and the splits that made some. */
+  readonly index: Index;
+  readonly ids: readonly Ids[];
+  readonly splits: number;
+  /** The documents each list op read, summed: the router, and every chunk, index chunk and map
+   * it reached; and the index chunks, chunks and maps among them. */
+  readonly documents: number;
+  readonly parts: readonly [number, number, number];
 }
 
 /** An author's next incarnation, which a fold's re-keys advance. */
@@ -84,6 +120,7 @@ const rekey = (chunk: Chunk, parts: number, next: Next, version: number): [Chunk
     incs.push(next.inc);
   }
   const texts = incs.map(() => "");
+  const lens = incs.map(() => 0);
   const entries: Moved[] = [];
   let done = 0;
   for (const seg of chunk.text.segs) {
@@ -101,16 +138,18 @@ const rekey = (chunk: Chunk, parts: number, next: Next, version: number): [Chunk
         to: part === 0 ? done : done - cut,
       });
       texts[part] += seg.part(from, from + n).text;
+      lens[part] = (lens[part] ?? 0) + n;
       from += n;
       done += n;
     }
   }
   const made = incs.map((inc, index) => {
     const text = texts[index] ?? "";
-    const segs = text.length === 0 ? [] : [Seg.of([Element.inc(inc)], 0, text)];
+    const len = lens[index] ?? 0;
+    const segs = len === 0 ? [] : [new Seg([Element.inc(inc)], 0, len, text)];
     const lo = index === 0 ? 0 : cut;
     const hi = index === 0 ? cut : total;
-    return new Chunk(inc, new Text(segs), slice(chunk.marks, lo, hi));
+    return new Chunk(inc, new Text(segs), slice(chunk.marks, lo, hi), chunk.items?.slice(lo, hi));
   });
   return [made, new KeyMap(chunk.inc, version, entries)];
 };
@@ -124,12 +163,18 @@ export class Fold {
   readonly #translated = new Set<Inc>();
   #reads = 0;
   #walked = 0;
+  readonly #ids = new Map<Inc, Ids>();
+  #shelved: Inc[] = [];
+  #documents = 0;
+  readonly #parts: [number, number, number] = [0, 0, 0];
 
+  /** `index`: a list's id index, through which its ops find their items. */
   constructor(
     readonly content: Content,
     readonly router: Router,
     readonly maps: KeyMaps,
     readonly reader: Chunks,
+    readonly index: Index = new Index(),
   ) {}
 
   /** A chunk of the container, read once a fold. */
@@ -155,6 +200,10 @@ export class Fold {
 
   /** One op of a record by the writer of index `own`, in commit order. */
   step(op: Op, own: number): void {
+    if (this.content === "list") {
+      this.#list(op, own);
+      return;
+    }
     if (this.content !== "text" && this.content !== "marks") unbuilt(this.content);
     switch (op.kind) {
       case "insert": {
@@ -189,7 +238,126 @@ export class Fold {
               op.value,
             );
         return;
+      case "put":
+      case "drop":
+      case "move":
+      case "set":
+        unkinded(this.content);
     }
+  }
+
+  /** A span of a record by the writer of index `own` in the standing keys, each map it went
+   * through named in `docs`. */
+  #translate(span: Span, own: number, docs: Set<Doc>): Span[] {
+    const read = new Set<Inc>();
+    const pieces = this.maps.current(
+      { run: Runs.resolve(span.run, own), off: span.off, len: span.len },
+      Number.MAX_SAFE_INTEGER,
+      read,
+    );
+    for (const inc of read) {
+      docs.add(`m${inc}`);
+      this.#translated.add(inc);
+    }
+    return pieces;
+  }
+
+  #shelf(id: ItemId, docs: Set<Doc>): Ids {
+    const number = this.index.find(id);
+    docs.add(`i${number}`);
+    const held = this.#ids.get(number);
+    if (held !== undefined) return held;
+    const ids = this.reader.ids?.(number) ?? unindexed();
+    this.#reads += 1;
+    this.#ids.set(number, ids);
+    this.#shelved.push(number);
+    return ids;
+  }
+
+  /** The key `id`'s item stands at, its chunk read; none when the list does not hold it. */
+  #locate(id: ItemId, docs: Set<Doc>): Span | undefined {
+    const placed = this.#shelf(id, docs).get(id);
+    if (placed === undefined) return undefined;
+    const pieces = this.#translate({ run: placed.run, off: placed.off, len: 1 }, 0, docs);
+    const key = pieces[0];
+    if (key === undefined || pieces.length !== 1) return unkeyed();
+    const inc = incOf(key.run);
+    docs.add(`c${inc}`);
+    this.chunk(inc);
+    return key;
+  }
+
+  /** A list's move: the item to the one key `span` names, when the list holds it and no item
+   * stands there. */
+  #moved(id: ItemId, span: Span, own: number, docs: Set<Doc>): void {
+    const pieces = this.#translate(span, own, docs);
+    const to = pieces[0];
+    if (to === undefined || pieces.length !== 1) return unkeyed();
+    const key = this.#locate(id, docs);
+    if (key === undefined) return;
+    const into = incOf(to.run);
+    docs.add(`c${into}`);
+    const target = this.chunk(into);
+    if (target.text.held(this.router, to).pieces.length > 0) return;
+    const item = (this.#held.get(incOf(key.run)) ?? unread()).take(this.router, key);
+    if (item === undefined) return;
+    target.put(this.router, new Seg(to.run, to.off, 1, ""), [item]);
+    this.#shelf(id, docs).set({ id, run: to.run, off: to.off });
+  }
+
+  #list(op: Op, own: number): void {
+    const docs = new Set<Doc>();
+    switch (op.kind) {
+      case "put": {
+        let next = 0;
+        for (const span of op.spans)
+          for (const piece of this.#translate(span, own, docs)) {
+            const placed: Item[] = [];
+            for (let at = 0; at < piece.len; at++) {
+              const item = op.items[next++];
+              if (item === undefined)
+                throw new EmbeddedInvariantError("sequence: a put's items as many as its keys");
+              placed.push({ id: item.id.resolved(own), value: item.value });
+            }
+            const inc = incOf(piece.run);
+            docs.add(`c${inc}`);
+            const chunk = this.chunk(inc);
+            if (!chunk.put(this.router, new Seg(piece.run, piece.off, piece.len, ""), placed))
+              continue;
+            placed.forEach((item, at) =>
+              this.#shelf(item.id, docs).set({ id: item.id, run: piece.run, off: piece.off + at }),
+            );
+          }
+        break;
+      }
+      case "drop": {
+        const id = op.id.resolved(own);
+        const key = this.#locate(id, docs);
+        if (key !== undefined) {
+          (this.#held.get(incOf(key.run)) ?? unread()).take(this.router, key);
+          this.#shelf(id, docs).remove(id);
+        }
+        break;
+      }
+      case "move": {
+        const [span, ...rest] = op.spans;
+        if (span === undefined || rest.length > 0) return unkeyed();
+        this.#moved(op.id.resolved(own), span, own, docs);
+        break;
+      }
+      case "set": {
+        const key = this.#locate(op.id.resolved(own), docs);
+        if (key !== undefined) {
+          const item = (this.#held.get(incOf(key.run)) ?? unread()).item(this.router, key);
+          if (item !== undefined) item.value = op.value;
+        }
+        break;
+      }
+      default:
+        unkinded(this.content);
+    }
+    this.#documents += docs.size + 1;
+    for (const doc of docs) this.#parts[doc[0] === "i" ? 0 : doc[0] === "c" ? 1 : 2] += 1;
   }
 
   /** Writes every chunk the fold touched, re-keying one past `bound`; new incarnations count from
@@ -235,6 +403,9 @@ export class Fold {
         this.#held.set(each.inc, each);
       }
     }
+    const shelved = this.#shelved;
+    this.#shelved = [];
+    const [ids, splits] = Fold.shelve(this.index, this.#ids, shelved, bound, next, version);
     return {
       router: this.router,
       chunks,
@@ -243,7 +414,48 @@ export class Fold {
       translated: this.#translated.size,
       byLevels,
       walked: this.#walked,
+      index: this.index,
+      ids,
+      splits,
+      documents: this.#documents,
+      parts: [...this.#parts],
     };
+  }
+
+  /** Every index chunk of `queue`, one past `bound`'s bytes split in two by id, new numbers
+   * counted from `next`. */
+  static shelve(
+    this: void,
+    index: Index,
+    held: Map<Inc, Ids>,
+    queue: Inc[],
+    bound: Bound,
+    next: Next,
+    version: number,
+  ): [Ids[], number] {
+    const out: Ids[] = [];
+    let splits = 0;
+    for (let number = queue.pop(); number !== undefined; number = queue.pop()) {
+      const ids = held.get(number);
+      if (ids === undefined) continue;
+      held.delete(number);
+      if (ids.entries.length >= 2 && ids.encode().length > bound.bytes) {
+        const half = ids.entries.splice(Math.floor(ids.entries.length / 2));
+        const first = half[0] ?? unread();
+        next.inc += 1;
+        index.seat(number, { number: next.inc, first: first.id, version, entries: 0 });
+        splits += 1;
+        queue.push(number, next.inc);
+        held.set(next.inc, new Ids(next.inc, half));
+        held.set(number, ids);
+        continue;
+      }
+      const shelf = index.shelf(number);
+      shelf.version = version;
+      shelf.entries = ids.entries.length;
+      out.push(ids);
+    }
+    return [out, splits];
   }
 
   /** A container's value, from its chunks in router order. */

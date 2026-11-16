@@ -6,6 +6,10 @@
  * op      = 0 spans lp(text)                  -- an insert: its chars in span order
  *         | 1 spans                           -- a delete
  *         | 2 lp(mark key) opt(value) spans   -- a mark; none clears
+ *         | 3 spans (slot zig(counter) value)* -- a list's put: an item a key, in span order
+ *         | 4 slot zig(counter)                -- a drop: the item, wherever it stands
+ *         | 5 slot zig(counter) spans          -- a move: the item to the one key it names
+ *         | 6 slot zig(counter) value          -- a set: the item's value, replaced whole
  * answer  = uv(records) (zig(counter) uv(ops) op*)* router
  * ```
  *
@@ -19,6 +23,7 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Codec } from "../v2/codec";
 import { Spelling } from "./codec";
+import { type Item, ItemId, Items } from "./items";
 import { type Entry, Router } from "./router";
 import { Scalars, type Span } from "./text";
 
@@ -29,6 +34,18 @@ export type Op =
       readonly kind: "mark";
       readonly key: string;
       readonly value: Value | undefined;
+      readonly spans: readonly Span[];
+    }
+  /** Items at the keys `spans` name, one an item. */
+  | { readonly kind: "put"; readonly spans: readonly Span[]; readonly items: readonly Item[] }
+  /** A drop and a set name their item by id alone: their spans are none. */
+  | { readonly kind: "drop"; readonly id: ItemId; readonly spans: readonly Span[] }
+  /** The item to the key its one span names, one long. */
+  | { readonly kind: "move"; readonly id: ItemId; readonly spans: readonly Span[] }
+  | {
+      readonly kind: "set";
+      readonly id: ItemId;
+      readonly value: Value;
       readonly spans: readonly Span[];
     };
 
@@ -56,6 +73,25 @@ const write = (out: Bytes, ops: readonly Op[]): void => {
         out.str(op.key);
         Codec.optValue(out, op.value);
         Spelling.spans(out, op.spans);
+        break;
+      case "put":
+        out.u32(3);
+        Spelling.spans(out, op.spans);
+        for (const item of op.items) Items.write(out, item);
+        break;
+      case "drop":
+        out.u32(4);
+        op.id.write(out);
+        break;
+      case "move":
+        out.u32(5);
+        op.id.write(out);
+        Spelling.spans(out, op.spans);
+        break;
+      case "set":
+        out.u32(6);
+        op.id.write(out);
+        out.value(op.value);
     }
   }
 };
@@ -64,7 +100,7 @@ const read = (reader: Reader): Op[] => {
   const n = reader.count();
   const ops: Op[] = [];
   for (let at = 0; at < n; at++) {
-    const tag = reader.tag(3);
+    const tag = reader.tag(7);
     if (tag === 0) {
       const spans = Spelling.readSpans(reader);
       const text = reader.str();
@@ -73,10 +109,26 @@ const read = (reader: Reader): Op[] => {
       if (Scalars.count(text) !== len) reader.refuse("an insert's text as long as its spans");
       ops.push({ kind: "insert", spans, text });
     } else if (tag === 1) ops.push({ kind: "delete", spans: Spelling.readSpans(reader) });
-    else {
+    else if (tag === 2) {
       const key = reader.str();
       const value = Codec.readOptValue(reader);
       ops.push({ kind: "mark", key, value, spans: Spelling.readSpans(reader) });
+    } else if (tag === 3) {
+      const spans = Spelling.readSpans(reader);
+      let n = 0;
+      for (const span of spans) n += span.len;
+      const items: Item[] = [];
+      for (let index = 0; index < n; index++) items.push(Items.read(reader, true));
+      ops.push({ kind: "put", spans, items });
+    } else if (tag === 4) ops.push({ kind: "drop", id: ItemId.read(reader, true), spans: [] });
+    else if (tag === 5) {
+      const id = ItemId.read(reader, true);
+      const [span, ...rest] = Spelling.readSpans(reader);
+      if (span?.len !== 1 || rest.length > 0) reader.refuse("a move's one key");
+      ops.push({ kind: "move", id, spans: [span] });
+    } else {
+      const id = ItemId.read(reader, true);
+      ops.push({ kind: "set", id, value: reader.value(), spans: [] });
     }
   }
   return ops;

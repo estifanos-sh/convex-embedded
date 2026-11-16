@@ -1,0 +1,250 @@
+/**
+ * A list's value, the ops a whole-array write authors against a view, and its ids minted again at
+ * a reset (build2.md §5, build3.md §8; docs/spec/fields/kinds.yaml, Diff and Values).
+ *
+ * The diff matches the written items to the view's, by `_id` for a list of objects and by value
+ * and occurrence for a list of plain values, keeps one longest run of matched items standing in
+ * their view order (O(n log n)), and moves only the others, so a write that moves one item authors
+ * one move. Items the write leaves out are dropped, new ones put with ids minted under the
+ * writer's counter, and a matched object item whose value changed is set.
+ * `crates/sequence/src/chunk/list.rs` is the same.
+ */
+import type { Value } from "convex/values";
+
+import { Hex } from "../../lib/digest";
+import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
+import { Writer as Bytes } from "../../lib/writer";
+import type { Chunk } from "./codec";
+import { type Bound, Fold, type Next } from "./fold";
+import { Ids, Index, type Item, ItemId, type Placed } from "./items";
+import { type Author, Key } from "./key";
+import { type Counter, Mint } from "./mint";
+import type { Op } from "./op";
+import type { Router } from "./router";
+import type { Span } from "./text";
+import type { Values } from "../../../../../docs/spec/fields/kinds.yaml";
+
+/** How a write's items are matched to the view's: by `_id`, or by value and occurrence
+ * ({@link Values}). */
+export type Identity = "id" | "value";
+
+/** One item of a whole-array write: the id it was read with, none for a new item. */
+export interface Written {
+  readonly id: ItemId | undefined;
+  readonly value: Value;
+}
+
+const spelled = (value: Value): string => {
+  const out = new Bytes();
+  out.value(value);
+  return Hex.encode(out.finish());
+};
+
+/** The indices of `seq` in one longest strictly increasing subsequence, the leftmost tails. */
+const increasing = (seq: readonly number[]): number[] => {
+  const tails: number[] = [];
+  const back: (number | undefined)[] = [];
+  seq.forEach((value, index) => {
+    let [lo, hi] = [0, tails.length];
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if ((seq[tails[mid] ?? 0] ?? 0) < value) lo = mid + 1;
+      else hi = mid;
+    }
+    back.push(lo > 0 ? tails[lo - 1] : undefined);
+    tails[lo] = index;
+  });
+  const out: number[] = [];
+  for (let at: number | undefined = tails.at(-1); at !== undefined; at = back[at]) out.push(at);
+  return out.reverse();
+};
+
+export class List {
+  /** A list's items in key order, each with its key, from its chunks in router order. */
+  static keyed(this: void, chunks: readonly Chunk[]): [Span, Item][] {
+    const out: [Span, Item][] = [];
+    for (const chunk of chunks) {
+      const items = chunk.items;
+      if (items === undefined) continue;
+      let next = 0;
+      for (const seg of chunk.text.segs)
+        for (let at = 0; at < seg.len; at++) {
+          const item = items[next++];
+          if (item !== undefined) out.push([{ run: seg.run, off: seg.off + at, len: 1 }, item]);
+        }
+    }
+    return out;
+  }
+
+  /** A list's items in key order. */
+  static render(this: void, chunks: readonly Chunk[]): Item[] {
+    const out: Item[] = [];
+    for (const chunk of chunks) out.push(...(chunk.items ?? []));
+    return out;
+  }
+
+  /** The view position each written item matches, none for a new one. */
+  static #matched(
+    view: readonly [Span, Item][],
+    written: readonly Written[],
+    identity: Identity,
+  ): (number | undefined)[] {
+    const out: (number | undefined)[] = [];
+    if (identity === "id") {
+      const at = new Map<string, number>();
+      view.forEach(([, item], index) => at.set(item.id.name, index));
+      for (const each of written) {
+        if (each.id === undefined) {
+          out.push(undefined);
+          continue;
+        }
+        const index = at.get(each.id.name);
+        if (index === undefined)
+          throw new EmbeddedInvalidArgumentError(
+            `a write naming an _id its base does not hold, or twice (${each.id.counter})`,
+          );
+        at.delete(each.id.name);
+        out.push(index);
+      }
+      return out;
+    }
+    const at = new Map<string, number[]>();
+    view.forEach(([, item], index) => {
+      const name = spelled(item.value);
+      const held = at.get(name);
+      if (held === undefined) at.set(name, [index]);
+      else held.push(index);
+    });
+    const taken = new Map<string, number>();
+    for (const each of written) {
+      const name = spelled(each.value);
+      const next = taken.get(name) ?? 0;
+      const index = at.get(name)?.[next];
+      if (index !== undefined) taken.set(name, next + 1);
+      out.push(index);
+    }
+    return out;
+  }
+
+  /** The ops that take the list of `chunks` (a view, in `router`'s keys) to `written`, minted
+   * under `author`'s `counter`: drops, then each stretch between two kept items as its moves and
+   * one put, then sets. */
+  static diff(
+    this: void,
+    chunks: readonly Chunk[],
+    written: readonly Written[],
+    identity: Identity,
+    author: Author,
+    counter: Counter,
+    router: Router,
+  ): Op[] {
+    const view = List.keyed(chunks);
+    const matched = List.#matched(view, written, identity);
+    const order: [number, number][] = [];
+    matched.forEach((index, at) => {
+      if (index !== undefined) order.push([at, index]);
+    });
+    const kept = written.map(() => false);
+    for (const index of increasing(order.map(([, index]) => index))) {
+      const at = order[index]?.[0];
+      if (at !== undefined) kept[at] = true;
+    }
+    const held = view.map(() => false);
+    for (const index of matched) if (index !== undefined) held[index] = true;
+    const ops: Op[] = [];
+    view.forEach(([, item], index) => {
+      if (!held[index]) ops.push({ kind: "drop", id: item.id, spans: [] });
+    });
+    const itemAt = (index: number): [Span, Item] | undefined => {
+      const at = matched[index];
+      return at === undefined ? undefined : view[at];
+    };
+    let left: Span | undefined;
+    let at = 0;
+    while (at < written.length) {
+      if (kept[at]) {
+        left = itemAt(at)?.[0];
+        at += 1;
+        continue;
+      }
+      let end = at;
+      while (end < written.length && !kept[end]) end += 1;
+      const right = itemAt(end)?.[0];
+      const made = Mint.run(
+        left === undefined ? undefined : Key.char(left.run, left.off),
+        right === undefined ? undefined : Key.char(right.run, right.off),
+        end - at,
+        author,
+        counter,
+        router,
+      );
+      const spans: Span[] = [];
+      const values: Value[] = [];
+      for (let index = at; index < end; index++) {
+        const key: Span = { run: made.run, off: made.off + index - at, len: 1 };
+        const moved = itemAt(index);
+        if (moved !== undefined) {
+          ops.push({ kind: "move", id: moved[1].id, spans: [key] });
+          continue;
+        }
+        const last = spans[spans.length - 1];
+        if (last !== undefined && last.off + last.len === key.off)
+          spans[spans.length - 1] = { run: last.run, off: last.off, len: last.len + 1 };
+        else spans.push(key);
+        const each = written[index];
+        if (each !== undefined) values.push(each.value);
+      }
+      if (values.length > 0) {
+        const items: Item[] = values.map((value) => ({
+          id: new ItemId(author, counter.next++),
+          value,
+        }));
+        ops.push({ kind: "put", spans, items });
+      }
+      at = end;
+    }
+    if (identity === "id")
+      written.forEach((each, index) => {
+        const item = itemAt(index)?.[1];
+        if (item !== undefined && spelled(item.value) !== spelled(each.value))
+          ops.push({ kind: "set", id: item.id, value: each.value, spans: [] });
+      });
+    return ops;
+  }
+
+  /** A reset's ids (docs/spec/sync/reset.md, Ids): every item of `chunks` (in router order) takes
+   * a new id under `author`, past its `counter`, in key order, keeping its key and value, and the
+   * id index is built again from nothing, its chunks numbered from `next`. Answers the index and
+   * its chunks. */
+  static remint(
+    this: void,
+    chunks: readonly Chunk[],
+    author: Author,
+    counter: Counter,
+    bound: Bound,
+    next: Next,
+    version: number,
+  ): [Index, Ids[]] {
+    const entries: Placed[] = [];
+    for (const chunk of chunks) {
+      const items = chunk.items;
+      if (items === undefined)
+        throw new EmbeddedInvariantError("sequence: a reset's ids for a chunk that holds no items");
+      let index = 0;
+      for (const seg of chunk.text.segs)
+        for (let at = 0; at < seg.len; at++) {
+          const item = items[index];
+          if (item === undefined) continue;
+          const id = new ItemId(author, counter.next++);
+          items[index++] = { id, value: item.value };
+          entries.push({ id, run: seg.run, off: seg.off + at });
+        }
+    }
+    next.inc += 1;
+    const first = entries[0]?.id ?? new ItemId(author, counter.next);
+    const index = new Index([{ number: next.inc, first, version, entries: 0 }]);
+    const held = new Map([[next.inc, new Ids(next.inc, entries)]]);
+    const [ids] = Fold.shelve(index, held, [next.inc], bound, next, version);
+    return [index, ids];
+  }
+}
