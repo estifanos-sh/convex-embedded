@@ -6,7 +6,7 @@ use der::asn1::UintRef;
 use der::{Decode, Encode};
 use rsa::pkcs1::{DecodeRsaPrivateKey, EncodeRsaPrivateKey};
 use rsa::traits::{PrivateKeyParts, PublicKeyParts};
-use rsa::{BoxedUint, Oaep, Pkcs1v15Sign, Pss, RsaPrivateKey, RsaPublicKey};
+use rsa::{BoxedUint, Oaep, Pkcs1v15Sign, PrivateKey, Pss, PublicKey};
 use sha1::Sha1;
 use sha2::{Sha256, Sha384, Sha512};
 
@@ -51,16 +51,16 @@ fn number(bytes: &[u8]) -> BoxedUint {
     BoxedUint::from_be_slice_vartime(bytes)
 }
 
-fn private(der: &[u8]) -> Option<RsaPrivateKey> {
-    RsaPrivateKey::from_pkcs1_der(der).ok()
+fn private(der: &[u8]) -> Option<PrivateKey> {
+    PrivateKey::from_pkcs1_der(der).ok()
 }
 
-fn verifier(n: &[u8], e: &[u8]) -> Option<RsaPublicKey> {
-    RsaPublicKey::new_with_max_size(number(n), number(e), 16384).ok()
+fn verifier(n: &[u8], e: &[u8]) -> Option<PublicKey> {
+    PublicKey::new_with_size_limits(number(n), number(e), PublicKey::MIN_SIZE..=16384).ok()
 }
 
 /// A private key's answer: its PKCS #1 document, modulus and exponent.
-fn answer(call: &Call<'_>, key: &RsaPrivateKey) -> Result<JSValue, Fault> {
+fn answer(call: &Call<'_>, key: &PrivateKey) -> Result<JSValue, Fault> {
     let der = key
         .to_pkcs1_der()
         .map_err(|_| failed("DataError", "invalid RSA PrivateKey"))?;
@@ -150,7 +150,7 @@ pub(super) fn jwk(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         _ => Vec::new(),
     };
     let checked = !primes.is_empty();
-    let key = RsaPrivateKey::from_components(modulus, exponent, private_exponent, primes)
+    let key = PrivateKey::from_components(modulus, exponent, private_exponent, primes)
         .map_err(|_| inconsistent())?;
     if checked {
         let agrees = |given: Option<BoxedUint>, actual: Option<&BoxedUint>| {
@@ -307,7 +307,7 @@ pub(super) fn generate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         return Err(refused());
     }
     let mut rng = entropy.rng();
-    let key = RsaPrivateKey::new_with_exp_unchecked(&mut rng, bits, number(given))
-        .map_err(|_| refused())?;
+    let key =
+        PrivateKey::new_with_exp_unchecked(&mut rng, bits, number(given)).map_err(|_| refused())?;
     answer(call, &key)
 }

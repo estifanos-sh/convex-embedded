@@ -1,6 +1,7 @@
 import { makeFunctionReference } from "convex/server";
 import { ConvexError, type GenericId, v } from "convex/values";
 
+import { AUDIENCE } from "../../../../../demos/notes/lib/signin";
 import { replicated } from "./_embedded/attachments";
 import type { Unreturned } from "../../../../../docs/spec/sync/pages.yaml";
 
@@ -159,5 +160,5 @@ export const read = replicated.mutation({
 export const sign = replicated.mutation({
   args: { subject: v.string() },
   handler: async (ctx, { subject }) =>
-    await ctx.auth.signJwt({ claims: { sub: subject }, expiresInSeconds: 60 }),
+    await ctx.auth.signJwt({ claims: { sub: subject, aud: AUDIENCE }, expiresInSeconds: 60 }),
 });

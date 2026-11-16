@@ -7,64 +7,64 @@ packages:
 catalogMode: prefer
 
 catalog:
-  "@types/node": ^26.6.5
+  "@types/node": ^26.6.6
   # The Rust port of TypeScript 7.1: type check, declarations, the spec's content mapper and, through
   # `tsrs-lint`, the type-aware rules and type errors of `vp check`.
-  tsrs: 0.22.0-ts7.1.0-beta
+  tsrs: 0.25.0-ts7.1.0-beta
   typescript: ~7.0.2
-  vite: npm:@voidzero-dev/vite-plus-core@^1.3.0
-  vitest: ^5.0.5
-  vite-plus: ^1.3.0
+  vite: npm:@voidzero-dev/vite-plus-core@^1.6.0
+  vitest: ^5.1.0
+  vite-plus: ^1.6.0
   # Optional peer of vite-plus/vitest, so nothing installs it implicitly and the bench fails
   # at config load without it.
-  "@vitest/browser-playwright": ^5.0.5
-  playwright: ^1.64.1
+  "@vitest/browser-playwright": ^5.1.0
+  playwright: ^1.65.1
   # A subject of the Linear bench alone (bench/); shipped code never imports it.
   "@tursodatabase/database-wasm": ^0.8.3
   # The engines the merge trace race (bench/merge) runs ours beside; shipped code never imports them.
   yjs: ^13.6.33
-  loro-crdt: ^1.16.4
+  loro-crdt: ^1.17.1
   "@automerge/automerge": ^3.5.0
   diamond-types-web: ^1.0.2
-  convex: ^1.49.0
+  convex: ^1.50.0
   # Convex's bundle report for the deployment-side modules: `vp exec bundle-analyzer summary`.
   "@convex-dev/bundle-analyzer": ^0.1.0
-  unplugin: ^3.4.0
+  unplugin: ^3.7.0
   # Node's and Bun's socket: it can pause reading, so TCP carries backpressure to the server.
-  ws: ^8.22.0
+  ws: ^8.23.0
   "@types/ws": ^8.18.2
   # wasm-opt, which `tools/build.ts wasm` runs over the browser module.
   binaryen: ^132.0.0
-  expo: ~58.0.14
+  expo: ~58.0.25
   # The Expo SDK fixes these to the versions `expo install --check` accepts; the browser demo
   # runs the same React.
-  react-native: 0.88.0
+  react-native: 0.88.1
   react: 19.3.0
   react-dom: 19.3.0
   "@types/react": ~19.3.0
   "@types/react-dom": ~19.3.0
-  expo-dev-client: ~58.0.14
-  expo-haptics: ~58.0.7
-  expo-splash-screen: ~58.0.10
-  expo-status-bar: ~58.0.3
-  expo-symbols: ~58.0.4
-  expo-system-ui: ~58.0.6
-  react-native-screens: ~4.30.0
-  react-native-safe-area-context: ~5.10.1
-  "@convex-dev/static-hosting": ^0.2.1
+  expo-dev-client: ~58.0.20
+  expo-haptics: ~58.0.8
+  expo-splash-screen: ~58.0.14
+  expo-status-bar: ~58.0.5
+  expo-symbols: ~58.0.5
+  expo-system-ui: ~58.0.7
+  react-native-screens: ~4.30.1
+  react-native-safe-area-context: ~5.11.1
+  "@convex-dev/static-hosting": ^0.2.2
   # The compatibility gate type-checks the embedded client as the client TanStack Query's Convex
   # adapter takes (`packages/embedded/bench/compat/react.ts`).
   "@convex-dev/react-query": ^0.1.0
-  "@tanstack/react-query": ^5.104.4
+  "@tanstack/react-query": ^5.107.1
   "@fontsource-variable/inter": ^5.3.0
-  "@tanstack/devtools": ^0.15.0
+  "@tanstack/devtools": ^0.16.0
   codemirror: ^6.0.2
   "@codemirror/lang-json": ^6.0.2
-  "@codemirror/lint": ^6.9.7
-  solid-js: ^1.9.17
-  fallow: ^3.33.1
+  "@codemirror/lint": ^6.9.8
+  solid-js: ^1.9.19
+  fallow: ^3.43.1
   cjs-module-lexer: ^2.3.0
-  oxc-parser: ^0.154.0
+  oxc-parser: ^0.158.0
   oxc-resolver: ^11.24.2
   # The bundler's device output: an application's device functions and the shim bundled as
   # Convex's CLI bundles them for its runtime, by the esbuild the convex package pins.
@@ -73,16 +73,16 @@ catalog:
   # (`udf-runtime/src/02_console.ts`).
   object-inspect: ^1.13.4
   "@types/object-inspect": ^1.13.0
-  "@ast-grep/cli": ^0.51.0
+  "@ast-grep/cli": ^0.51.2
   # The compiler types the unplugin adapter's webpack and Rspack hooks read.
-  webpack: ^5.112.0
-  "@rspack/core": ^2.2.9
+  webpack: ^5.112.2
+  "@rspack/core": ^2.3.2
   # The browser demo's menus, popovers and dialogs, and its icons.
   "@base-ui/react": ^1.9.0
-  lucide-react: ^1.58.0
-  "@vitejs/plugin-react": ^6.1.2
+  lucide-react: ^1.73.0
+  "@vitejs/plugin-react": ^6.3.0
   # The browser demo's React runtime: the Vite plugin aliases react and react-dom to it.
-  "@tanstack/redact": ^0.2.1
+  "@tanstack/redact": ^0.3.1
   # The device shim's Web Streams and AbortController: the packages and ranges Convex's runtime
   # bundles (`npm-packages/udf-runtime/package.json`), so the classes behave alike.
   web-streams-polyfill: ~3.3.0

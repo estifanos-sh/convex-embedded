@@ -195,10 +195,11 @@ p521 = { version = "0.14", default-features = false, features = [
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 pkcs8 = { version = "0.11", features = ["alloc"] }
 rand_core = "0.10"
-rsa = { version = "0.10.0-rc.19", default-features = false, features = [
+rsa = { version = "0.10", default-features = false, features = [
   "std",
   "encoding",
   "hazmat",
+  "pkcs1v15",
 ] }
 sec1 = { version = "0.8", default-features = false, features = ["der"] }
 sha1 = "0.11"

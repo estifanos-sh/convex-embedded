@@ -52,7 +52,7 @@
     "packages/embedded/bench/tabs/page.ts",
     "packages/embedded/bench/linear/entries/*.ts",
     "packages/embedded/bench/linear/worker/*.ts",
-    "packages/embedded/bench/linear/convex/*.ts",
+    "packages/embedded/bench/linear/convex/**/*.ts",
     "packages/embedded/bench/linear/convex/_embedded/transport/**/*.ts",
     "packages/embedded/bench/linear/local/*.ts",
     "crates/runtime/gate/convex/*.ts",
