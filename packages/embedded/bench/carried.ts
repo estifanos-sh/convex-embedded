@@ -38,6 +38,65 @@ const GATE = `{
   }
 }`;
 
+/**
+ * Every lock a page holds or asks for, released at once on `dropLocks()` while the page lives, its
+ * request rejected: what WebKit's `WebLockManager::suspend` does to a page entering the back-forward
+ * cache (`clientIsGoingAway`).
+ */
+const SUSPENDING = `{
+  const locks = navigator.locks;
+  if (locks) {
+    const request = locks.request.bind(locks);
+    const asked = new Set();
+    locks.request = (name, options, work) => {
+      if (typeof options === "function") [options, work] = [{}, options];
+      let drop;
+      const dropped = new Promise((_, reject) => { drop = reject; });
+      dropped.catch(() => undefined);
+      const entry = { drop, gone: false };
+      asked.add(entry);
+      const granted = request(name, options, (lock) => {
+        if (entry.gone) return undefined;
+        return Promise.race([Promise.resolve(work(lock)), dropped.catch(() => undefined)]);
+      }).finally(() => asked.delete(entry));
+      return Promise.race([granted, dropped]);
+    };
+    globalThis.dropLocks = () => {
+      for (const entry of asked) {
+        entry.gone = true;
+        entry.drop(new DOMException("The page was suspended.", "AbortError"));
+      }
+      asked.clear();
+    };
+  }
+}`;
+
+/** Every dedicated worker a page starts, kept where the page can end them. */
+const WORKERS = `{
+  const Started = Worker;
+  globalThis.Worker = class extends Started {
+    constructor(...args) {
+      super(...args);
+      (globalThis.started ??= []).push(this);
+    }
+  };
+}`;
+
+/** The carrying page's workers die at its `k`th removal of a staged frame, mid-carry. */
+const KILLER = (k: number) => {
+  const { prototype } = Storage;
+  const remove = Reflect.get(prototype, "removeItem");
+  let removed = 0;
+  prototype.removeItem = function (this: Storage, key: string) {
+    Reflect.apply(remove, this, [key]);
+    if (!key.includes(":outbox:") && !key.includes(":stage:")) return;
+    removed += 1;
+    if (removed !== k) return;
+    for (const worker of Object(globalThis).started ?? []) worker.terminate();
+    Object.assign(globalThis, { killed: true });
+  };
+};
+
 const HOLDER = `
 const held = [];
 const hold = async (directory) => {
@@ -302,6 +361,22 @@ export class CarriedCheck {
     return Math.round(performance.now() - start);
   }
 
+  /**
+   * Waits for the device to carry every frame the stage holds and push what it ran, so a write
+   * landing twice lands before the count: the frames the stage still holds at the guard.
+   */
+  private async spikeDrain(device: BrowserReplica): Promise<number> {
+    if (device.pages.length === 0) return -1;
+    let staged = await device.census();
+    for (let at = 0; at < 40 && staged > 0; at += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      staged = await device.census();
+    }
+    await Promise.race([device.idle(), new Promise((resolve) => setTimeout(resolve, 20_000))]);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    return staged;
+  }
+
   private async spikeCount(run: string, n: number) {
     const rows: unknown = await new ConvexHttpClient(this.setting.url).query(window, {
       run,
@@ -322,7 +397,7 @@ export class CarriedCheck {
   private async spikeRow(n: number, how: string, gap: number): Promise<unknown> {
     const { url, stores } = this.setting;
     const run = crypto.randomUUID().slice(0, 8);
-    const tabs = how === "handoff" ? 2 : 1;
+    const tabs = ["handoff", "follower", "back", "midcarry"].includes(how) ? 2 : 1;
     const device = new BrowserReplica(
       this.browser,
       join(stores, `r-${run}`),
@@ -336,11 +411,15 @@ export class CarriedCheck {
     const started = performance.now();
     let heard = 0;
     try {
+      if (how === "back") await device.before(SUSPENDING);
+      if (how === "midcarry") await device.before(WORKERS);
       await Promise.race([
         device.open(true),
         new Promise((_, reject) => setTimeout(() => reject(new Error("open stalled")), 90_000)),
       ]);
-      const page = device.pages[0];
+      const page = ["follower", "back", "midcarry"].includes(how)
+        ? device.pages[1]
+        : device.pages[0];
       if (page === undefined) throw new Error("no page");
       await page.exposeFunction("spikeHeard", () => {
         heard += 1;
@@ -357,6 +436,8 @@ export class CarriedCheck {
       const closed = page.waitForEvent("close").catch(() => undefined);
       const crashed = page.waitForEvent("crash").catch(() => undefined);
       const loaded = page.waitForEvent("load").catch(() => undefined);
+      if (how === "midcarry")
+        await device.pages[0]?.evaluate(KILLER, Math.max(1, Math.floor(n / 10)));
       const burst = page.evaluate(
         ([name, held, mode, wait]) => {
           const write = (one: string) =>
@@ -366,7 +447,12 @@ export class CarriedCheck {
             );
           for (const one of held) write(one);
           if (mode === "late") setTimeout(() => globalThis.close(), wait);
-          if (mode === "same" || mode === "handoff") globalThis.close();
+          if (["same", "handoff", "follower", "midcarry", "rotate"].includes(mode))
+            globalThis.close();
+          if (mode === "back") {
+            dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+            Object(globalThis).dropLocks();
+          }
           if (mode === "nav") location.assign("/elsewhere");
           if (mode === "reload") location.reload();
         },
@@ -374,12 +460,39 @@ export class CarriedCheck {
       );
       let beforeNext = -1;
       let reopen = true;
-      if (how === "same" || how === "late" || how === "handoff") {
+      let restored: boolean | undefined;
+      if (how === "back") {
+        await burst;
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        restored = await page.evaluate(() => {
+          dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+          return true;
+        });
+        reopen = false;
+      } else if (how === "midcarry" || how === "rotate") {
+        void burst.catch(() => undefined);
+        await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 3000))]);
+        if (!page.isClosed()) throw new Error("window.close did not close");
+        await device.drop(page).catch(() => undefined);
+        if (how === "midcarry") {
+          const carrier = device.pages[0];
+          await carrier
+            ?.waitForFunction(() => Object(globalThis).killed === true, undefined, {
+              timeout: 20_000,
+            })
+            .catch(() => undefined);
+          restored = await carrier?.evaluate(() => Object(globalThis).killed === true);
+          if (carrier !== undefined) await device.drop(carrier).catch(() => undefined);
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 3000));
+          console.error(`rotate: deleted ${JSON.stringify(await device.empty())}`);
+        }
+      } else if (how === "same" || how === "late" || how === "handoff" || how === "follower") {
         void burst.catch(() => undefined);
         await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 3000 + gap))]);
         if (!page.isClosed()) throw new Error("window.close did not close");
         await device.drop(page).catch(() => undefined);
-        if (how === "handoff") reopen = false;
+        if (how === "handoff" || how === "follower") reopen = false;
       } else if (how === "pw") {
         await burst;
         await device.drop(page);
@@ -416,6 +529,7 @@ export class CarriedCheck {
         await device.follow();
       }
       const ms = await this.spikeWait(run, n, 15_000 + n * 50);
+      const left = await this.spikeDrain(device);
       const { landed, twice } = await this.spikeCount(run, n);
       return {
         shape: process.env.SPIKE_SHAPE ?? "main",
@@ -429,6 +543,8 @@ export class CarriedCheck {
         heard: heardAtClose,
         twice,
         ms,
+        left,
+        ...(restored === undefined ? {} : { restored }),
         total: Math.round(performance.now() - started),
       };
     } catch (error) {

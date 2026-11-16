@@ -315,10 +315,31 @@ export class BrowserReplica implements ReplicaPort {
     const page = await (await this.launch()).newPage();
     await page.goto(`${this.origin}census`);
     const staged = await page.evaluate(
-      () => Object.keys(localStorage).filter((key) => key.includes(":outbox:")).length,
+      () =>
+        Object.keys(localStorage).filter(
+          (key) => key.includes(":outbox:") || /:stage:\d+:client:/.test(key),
+        ).length,
     );
     await page.close();
     return staged;
+  }
+
+  /**
+   * Deletes the origin's store files but the outbox's, as a build whose layout cannot read the
+   * store empties it (storage/outbox.md, Recovery): the names it deleted.
+   */
+  async empty(): Promise<string[]> {
+    const page = await (await this.launch()).newPage();
+    await page.goto(`${this.origin}census`);
+    const deleted = await page.evaluate(async () => {
+      const root = await navigator.storage.getDirectory();
+      const names: string[] = [];
+      for await (const name of root.keys()) if (!name.includes("-outbox-")) names.push(name);
+      for (const name of names) await root.removeEntry(name, { recursive: true });
+      return names;
+    });
+    await page.close();
+    return deleted;
   }
 
   async drop(page: Page): Promise<void> {
