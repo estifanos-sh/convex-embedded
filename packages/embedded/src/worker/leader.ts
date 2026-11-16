@@ -94,6 +94,11 @@ export class Leader {
   private tokenRequests = 0;
   /** The runner whose page's provider the replication session takes its tokens from. */
   private owner: string | undefined;
+  /**
+   * The clients whose ended page's frames a page carried: an original of theirs still in flight
+   * can reach the core after its carried copy, so each of their mutations reads its receipt first.
+   */
+  private readonly carried = new Set<string>();
   private readonly closing = new Once();
   private deadError: Error | undefined;
 
@@ -361,7 +366,12 @@ export class Leader {
         ...record(args.at(-1)),
         provider: this.provider(runner),
       };
-      if (path === "mutation") options.receipt ??= runner.client;
+      if (path === "mutation") {
+        options.receipt ??= runner.client;
+        const owner = String(options.receipt);
+        if (options.carried === true) this.carried.add(owner);
+        else if (this.carried.has(owner)) options.carried = true;
+      }
       if (path === "query") options.landing = landing;
       if (ABANDONABLE.has(path)) options.signal = runner.gone.signal;
       args = [...args.slice(0, -1), options];
