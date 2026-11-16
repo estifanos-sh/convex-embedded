@@ -330,6 +330,7 @@ export interface Carried {
   sent: boolean;
   mutationId?: string;
   fresh?: boolean;
+  owner: string;
 }
 export type Fate = "run" | "receipt" | "done" | "indeterminate" | "fresh" | "carried";
 export interface CallRequest {
@@ -1453,6 +1454,7 @@ function writeCarried(out: Writer, value: Carried): void {
     out.str(value.mutationId);
   }
   out.bool(value.fresh === true);
+  out.str(value.owner);
 }
 function readFate(input: Reader): Fate {
   switch (input.tag(6)) {

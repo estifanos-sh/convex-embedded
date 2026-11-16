@@ -126,13 +126,15 @@ export class Carrier extends PortRunner<Link> {
     if (this.state === "closed") return;
     this.state = "closed";
     const link = this.link;
-    this.link = undefined;
     if (link === undefined || link.ended !== undefined) {
+      this.link = undefined;
       this.abandon(new EmbeddedClosedError());
       return;
     }
+    // The link stays current until the worker's answer, which `receive` takes only from it.
     await this.request(link, { op: "close" }).catch(() => undefined);
-    this.dispose(link, new EmbeddedClosedError());
+    if (this.link === link) this.link = undefined;
+    if (link.ended === undefined) this.dispose(link, new EmbeddedClosedError());
   }
 
   /** {@link Carried}: names what the stage still holds of the client, whose receipts stay. */

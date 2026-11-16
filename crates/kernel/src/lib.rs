@@ -998,6 +998,9 @@ impl Core {
                         .settle(call, failed(&Failure::from(self.refused())));
                     return;
                 }
+                if let Some(failure) = scope::foreign(&client, &carried) {
+                    return self.outbox.settle(call, failed(&failure));
+                }
                 let provider = self.number(hosted);
                 let judged = self.scope.attach(&Attaching {
                     worker: &worker,

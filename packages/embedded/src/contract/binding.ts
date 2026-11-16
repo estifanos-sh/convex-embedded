@@ -399,10 +399,10 @@ export const BINDING_DECLARATION = {
     // \`reset\`, a \`watch\` it holds open, and the token source it \`install\`ed.
     Replays: { values: ["safe", "mutation", "unsafe", "reset", "watch", "install"] },
     // A request a worker carries to the term it attaches to, unsettled: \`sent\` when it reached
-    // a term before this one (a source the core took), and \`fresh\` an install the application
-    // set now.
+    // a term before this one (a source the core took), \`fresh\` an install the application
+    // set now, and \`owner\` the client whose receipt answers it, the attaching worker's own.
     Carried: {
-      fields: { kind: "Replays", sent: "bool", mutationId: "str?", fresh: "flag" },
+      fields: { kind: "Replays", sent: "bool", mutationId: "str?", fresh: "flag", owner: "str" },
     },
     // What the term does with each carried request, in order: \`run\` it, run it under its
     // \`receipt\`, answer it \`done\` (a reset the term's own reset answered), settle it

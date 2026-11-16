@@ -2033,6 +2033,7 @@ pub struct Carried {
     pub sent: bool,
     pub mutation_id: Option<String>,
     pub fresh: bool,
+    pub owner: String,
 }
 
 impl Carried {
@@ -2043,6 +2044,7 @@ impl Carried {
             out.str(v0);
         });
         out.bool(self.fresh);
+        out.str(&self.owner);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -2051,6 +2053,7 @@ impl Carried {
             sent: input.bool()?,
             mutation_id: input.option(&mut |input| input.str())?,
             fresh: input.bool()?,
+            owner: input.str()?,
         })
     }
 }

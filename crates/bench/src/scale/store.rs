@@ -1695,7 +1695,7 @@ pub(super) fn foreign(dir: &Path, held: usize) -> Result<(bool, u64), StorageErr
     drop(store);
     let (name, bytes) = newer(&path)?;
     let mut later = bytes.clone();
-    later[8] = 7;
+    later[8] = bytes[8].saturating_add(1);
     let sum = lsm::checksum(&later[..32]).to_be_bytes();
     later[32..36].copy_from_slice(&sum);
     std::fs::write(&name, &later).map_err(|error| io(&error))?;

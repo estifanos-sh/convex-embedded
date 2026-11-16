@@ -1111,6 +1111,7 @@ pub fn fenced(ordered: bool) -> Result<(u64, u64), StorageError> {
         args: "{}".to_owned(),
         inserts: Vec::new(),
         images: Vec::new(),
+        receipt: None,
     })?;
     driver.commit()?;
     let before = crate::FILES.read();
@@ -1244,6 +1245,7 @@ pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
             args: "{}".to_owned(),
             inserts: Vec::new(),
             images: Vec::new(),
+            receipt: None,
         })?;
         driver.commit()?;
     }
@@ -1309,6 +1311,7 @@ pub fn filled(calls: usize) -> Result<Filled, StorageError> {
             args: "{}".to_owned(),
             inserts: Vec::new(),
             images: Vec::new(),
+            receipt: None,
         })?;
         driver.commit()
     };

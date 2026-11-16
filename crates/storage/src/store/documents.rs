@@ -652,7 +652,7 @@ impl Txn<'_> {
             push.record.clock = authored.clock;
             push.record.minted = authored.minted;
             push.record.fields = authored.fields;
-            self.write_push_envelope(push, &result)?;
+            self.write_push_envelope(push, &options.mutation, &result)?;
         }
         result.commit_ts = timestamp;
         Ok(result)

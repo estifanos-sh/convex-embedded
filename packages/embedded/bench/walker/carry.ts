@@ -7,6 +7,7 @@ import type {
   Frame,
   LockManagerLike,
 } from "../../src/browser/coordinator/protocol";
+import { Carrier } from "../../src/browser/carrier";
 import { WorkerRunner, type BrowserGlobal, type PageLockManager } from "../../src/browser/proxy";
 import { EmbeddedClient } from "../../src/client/client";
 import { Functions } from "../../src/client/described";
@@ -172,7 +173,15 @@ class Locks {
         owner,
         run: () => {
           const released = Promise.withResolvers<void>();
-          this.holders.set(name, { owner, release: () => released.resolve() });
+          // A killed owner's lock passes on, but nothing of the dead page or worker hears its end.
+          let killed = false;
+          this.holders.set(name, {
+            owner,
+            release: () => {
+              killed = true;
+              released.resolve();
+            },
+          });
           const end = (settle: () => void) => {
             if (this.holders.get(name)?.owner === owner) this.holders.delete(name);
             const hand = () => {
@@ -182,7 +191,7 @@ class Locks {
             const unheard = [...this.unheard.keys()].find((held) => name.includes(held));
             if (unheard === undefined) hand();
             else this.unheard.get(unheard)?.push(hand);
-            settle();
+            if (!killed) settle();
           };
           void Promise.race([Promise.resolve({}).then(callback), released.promise]).then(
             (value) => end(() => resolve(value as T)),
@@ -321,6 +330,7 @@ class Core {
       },
       runner: {
         local: { ready: Promise.resolve(), configured: false },
+        identity: { read: async () => ({ identity: null, identityKey: "signed-out" }) },
         mutation: (_: string, args: { write: string }, options: Record<string, unknown>) =>
           this.mutation(args.write, options),
       },
@@ -346,6 +356,7 @@ class Core {
   private attach(_worker: string, attach: Attach) {
     if (attach.carries) this.attending(attach.client);
     const fates = attach.carried.map(({ kind, sent, mutationId }) => {
+      if (kind === "reset" && attach.reset) return "done" as const;
       if (kind !== "mutation" || !sent) return "run" as const;
       if (mutationId === undefined) return "indeterminate" as const;
       this.replays.add(mutationId);
@@ -424,6 +435,8 @@ class Thread {
   private inbox: WorkerRequest[] | undefined;
   private outbox: WorkerResponse[] | undefined;
   private ended = false;
+  /** A carrier's worker, which no page's generation counts (docs/spec/runtime/tabs.yaml, Carried). */
+  carries = false;
 
   constructor(private readonly world: World) {}
 
@@ -495,6 +508,7 @@ class Thread {
 
   private boot(init: InitRequest): void {
     this.id = init.runnerId;
+    this.carries = init.generation === Carrier.GENERATION;
     this.world.threads.set(this.id, this);
     const global = {
       close: () => this.kill(),
@@ -667,6 +681,34 @@ const workers = (world: World) =>
     }
   };
 
+/** The origin's localStorage, which every tab of the world shares, as the stage reads it. */
+class Origin {
+  private readonly items = new Map<string, string>();
+  private keys: string[] | undefined;
+
+  get length(): number {
+    return this.items.size;
+  }
+
+  getItem(key: string): string | null {
+    return this.items.get(key) ?? null;
+  }
+
+  key(index: number): string | null {
+    this.keys ??= [...this.items.keys()];
+    return this.keys[index] ?? null;
+  }
+
+  removeItem(key: string): void {
+    if (this.items.delete(key)) this.keys = undefined;
+  }
+
+  setItem(key: string, value: string): void {
+    if (!this.items.has(key)) this.keys = undefined;
+    this.items.set(key, value);
+  }
+}
+
 class World {
   readonly tasks = new Tasks();
   readonly channels = new Channels(this.tasks);
@@ -680,6 +722,7 @@ class World {
 
   constructor() {
     Reflect.set(globalThis, "Worker", workers(this));
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: new Origin() });
     Object.defineProperty(navigator, "storage", {
       configurable: true,
       value: {
@@ -718,10 +761,13 @@ class World {
       }
     }
     counted.receipts = this.disk.receipts.size;
-    for (const tab of this.tabs)
-      counted.lingering += tab.threads.filter(
-        (thread, at) => thread.alive && (tab.closed || at < tab.threads.length - 1),
+    for (const tab of this.tabs) {
+      const generations = tab.threads.filter(({ carries }) => !carries);
+      counted.lingering += generations.filter(
+        (thread, at) => thread.alive && (tab.closed || at < generations.length - 1),
       ).length;
+      counted.lingering += tab.threads.filter(({ carries, alive }) => carries && alive).length;
+    }
     return counted;
   }
 }

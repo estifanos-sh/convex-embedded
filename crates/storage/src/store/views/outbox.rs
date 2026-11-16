@@ -18,6 +18,7 @@ use crate::store::{
     WriteBatch,
 };
 use crate::types::{CommitChanges, CommitPush, OriginKind, TablePlacement};
+use value::Value;
 
 scoped! {
     /// The store's side of the unsent-writes outbox (`crates/storage/src/outbox.rs`), not the core's
@@ -76,7 +77,8 @@ impl Outbox<'_> {
                         continue;
                     }
                     if let Some(push) = txn.queued_push(id)? {
-                        txn.driver.outbox_stage(txn.carried(&push)?)?;
+                        txn.driver
+                            .outbox_stage(txn.carried(&push, &CommitMutation::None)?)?;
                     }
                 }
                 let held: FxHashSet<&str> = queued.iter().map(String::as_str).collect();
@@ -167,6 +169,7 @@ impl Outbox<'_> {
                     }
                 }
                 let after_images = txn.replayed_images(call.images, &minted)?;
+                let mutation = replayed_receipt(call.receipt, &minted);
                 if !minted.is_empty() {
                     txn.driver.outbox_stage(Frame::Bound {
                         identity: txn.identity_key.read().as_ref().to_owned(),
@@ -222,7 +225,7 @@ impl Outbox<'_> {
                 };
                 let options = CommitOptions {
                     source: CommitSource::Local,
-                    mutation: CommitMutation::None,
+                    mutation,
                     push: Some(CommitPush {
                         mutation_id: replayed.id.clone(),
                         record,
@@ -239,6 +242,21 @@ impl Outbox<'_> {
             })
         })
     }
+}
+
+/// docs/spec/storage/outbox.md, Reconcile
+fn replayed_receipt(
+    receipt: Option<(String, String, Value)>,
+    minted: &[(String, String)],
+) -> CommitMutation {
+    receipt.map_or(CommitMutation::None, |(owner, mutation_id, mut result)| {
+        rename(&mut result, &minted.iter().cloned().collect());
+        CommitMutation::Terminal {
+            owner,
+            mutation_id,
+            result,
+        }
+    })
 }
 
 impl Txn<'_> {

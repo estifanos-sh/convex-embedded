@@ -187,7 +187,13 @@ fn attach(call: u32, worker: &str, carried: Vec<Carried>) -> CoreInput<'static> 
         carries: true,
         held: false,
         reset: false,
-        carried,
+        carried: carried
+            .into_iter()
+            .map(|request| Carried {
+                owner: worker.to_owned(),
+                ..request
+            })
+            .collect(),
     }
 }
 
@@ -197,6 +203,7 @@ fn sent(mutation: &str) -> Carried {
         sent: true,
         mutation_id: Some(mutation.to_owned()),
         fresh: false,
+        owner: String::new(),
     }
 }
 
@@ -594,12 +601,14 @@ fn arriving(dir: &Path) -> Result<bool, String> {
                     sent: false,
                     mutation_id: Some("n1".to_owned()),
                     fresh: false,
+                    owner: "new".to_owned(),
                 },
                 Carried {
                     kind: Replays::Unsafe,
                     sent: false,
                     mutation_id: None,
                     fresh: false,
+                    owner: "new".to_owned(),
                 },
             ],
         )],
@@ -680,6 +689,7 @@ fn install(dir: &Path) -> Result<bool, String> {
         sent,
         mutation_id: None,
         fresh,
+        owner: String::new(),
     };
     let call = leading.next();
     leading.run(
@@ -705,7 +715,10 @@ fn install(dir: &Path) -> Result<bool, String> {
             carries: true,
             held: true,
             reset: false,
-            carried: vec![install(true, false)],
+            carried: vec![Carried {
+                owner: "h".to_owned(),
+                ..install(true, false)
+            }],
         }],
         &mut tally,
     )?;

@@ -673,12 +673,14 @@ extension Wire {
     var sent: Bool
     var mutationId: String?
     var fresh: Bool
+    var owner: String
 
-    init(kind: Replays, sent: Bool, mutationId: String? = nil, fresh: Bool = false) {
+    init(kind: Replays, sent: Bool, mutationId: String? = nil, fresh: Bool = false, owner: String) {
       self.kind = kind
       self.sent = sent
       self.mutationId = mutationId
       self.fresh = fresh
+      self.owner = owner
     }
   }
 
@@ -2003,6 +2005,7 @@ extension Wire {
     out.bool(value.sent)
     try out.option(value.mutationId) { o0 in out.str(o0) }
     out.bool(value.fresh)
+    out.str(value.owner)
   }
 
   static func readCarried(_ input: Reader) throws -> Carried {
@@ -2010,7 +2013,8 @@ extension Wire {
     let f_sent = try input.bool()
     let f_mutationId = try input.option { try input.str() }
     let f_fresh = try input.bool()
-    return Carried(kind: f_kind, sent: f_sent, mutationId: f_mutationId, fresh: f_fresh)
+    let f_owner = try input.str()
+    return Carried(kind: f_kind, sent: f_sent, mutationId: f_mutationId, fresh: f_fresh, owner: f_owner)
   }
 
   static func writeFate(_ out: Writer, _ value: Fate) throws {

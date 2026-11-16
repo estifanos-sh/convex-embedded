@@ -23,8 +23,10 @@ use crate::error::StorageError;
 use crate::json;
 use crate::push::Image;
 
-/// The format's version this build writes and reads.
-const VERSION: u8 = 6;
+/// The format's version this build writes; it reads this one and `READ`.
+const VERSION: u8 = 7;
+/// docs/spec/storage/outbox.md, Version
+const READ: u8 = 6;
 const MAGIC: &[u8; 8] = b"CEOUTBOX";
 /// Magic, version, three zero bytes, epoch, region length, region checksum, header checksum.
 const HEADER: usize = 36;
@@ -106,6 +108,7 @@ pub(crate) enum Frame {
         args: String,
         inserts: Vec<(String, String)>,
         images: Vec<Image>,
+        receipt: Option<Receipt>,
     },
     /// Writes the deployment answered, or that left the store unsent: none is replayed again.
     Settled(Vec<String>),
@@ -114,6 +117,27 @@ pub(crate) enum Frame {
         identity: String,
         pairs: Vec<(String, String)>,
     },
+}
+
+/// The receipt a call's client awaits (docs/spec/runtime/tabs.yaml, Receipt): the client, its
+/// mutation id, and the value the run returned, as Convex JSON.
+#[derive(Clone)]
+pub(crate) struct Receipt {
+    pub(crate) owner: String,
+    pub(crate) mutation: String,
+    pub(crate) result: String,
+}
+
+impl Receipt {
+    fn payload(&self, out: &mut String) {
+        out.push_str(",\"receipt\":[");
+        json::write_text(&self.owner, out);
+        out.push(',');
+        json::write_text(&self.mutation, out);
+        out.push(',');
+        out.push_str(&self.result);
+        out.push(']');
+    }
 }
 
 /// The row a base or an image is of: its partition, table and id as the frame names them.
@@ -136,7 +160,7 @@ struct Kept {
 enum Written<'a> {
     /// A call, its `images` the JSON text of its rows: `[table, id]` for a row it deleted, else
     /// `[table, id, creationTime, set, unset]`, the row's base with the fields `unset` names
-    /// removed and those `set` holds set.
+    /// removed and those `set` holds set; its `receipt` the JSON text `[owner, mutation, result]`.
     Call {
         id: Cow<'a, str>,
         identity: Cow<'a, str>,
@@ -144,6 +168,7 @@ enum Written<'a> {
         args: Cow<'a, str>,
         inserts: Cow<'a, [(String, String)]>,
         images: Cow<'a, str>,
+        receipt: Option<Cow<'a, str>>,
     },
     /// A row's base, the plain values a call's run left in it: each later image of the row in
     /// its partition is what its write changed against it.
@@ -172,11 +197,16 @@ impl Written<'_> {
                 args,
                 inserts,
                 images,
+                receipt,
             } => {
                 call_head(id, identity, path, out);
                 let at_args = out.len();
                 call_inserts(inserts, out);
                 let at_images = out.len();
+                if let Some(receipt) = receipt {
+                    out.push_str(",\"receipt\":");
+                    out.push_str(receipt);
+                }
                 out.push('}');
                 return [(at_args, args), (at_images, images)];
             }
@@ -241,6 +271,7 @@ impl Written<'_> {
                 args: Cow::Borrowed(required("args")?),
                 inserts: Cow::Owned(pairs_decode(required("inserts")?)?),
                 images: Cow::Borrowed(required("images")?),
+                receipt: field("receipt").map(Cow::Borrowed),
             });
         }
         if let Some(base) = field("base") {
@@ -588,7 +619,7 @@ impl Header {
         if &head[..8] != MAGIC || checksum(&head[..32]) != word(32) {
             return Ok(None);
         }
-        if head[8] != VERSION || head[9..12] != [0, 0, 0] {
+        if !matches!(head[8], VERSION | READ) || head[9..12] != [0, 0, 0] {
             return Err(unreadable(&format!(
                 "version {} is not one this build reads",
                 head[8]
@@ -1719,6 +1750,7 @@ impl Outbox {
                     args,
                     inserts,
                     images,
+                    receipt,
                 } => {
                     let shown = self.shown(identity, images, &mut staged, placing)?;
                     staged.starts.push(framed(&mut staged.text, &mut |out| {
@@ -1734,7 +1766,11 @@ impl Outbox {
                         }
                         image.write(out);
                     }
-                    out.push_str("]}");
+                    out.push(']');
+                    if let Some(receipt) = receipt {
+                        receipt.payload(out);
+                    }
+                    out.push('}');
                     staged.taken.push(Taken::Call {
                         id,
                         identity,
@@ -2042,6 +2078,7 @@ impl Outbox {
             args,
             inserts,
             images,
+            receipt,
         } = Written::decode(bytes.get(FRAME..).unwrap_or_default())?
         else {
             return Err(unreadable("a call's frame holds another kind"));
@@ -2055,6 +2092,7 @@ impl Outbox {
                 args,
                 inserts,
                 images,
+                receipt,
             });
         }
         let mut value = json::value(&args)?;
@@ -2072,6 +2110,9 @@ impl Outbox {
                 .map(|(table, row)| (table.clone(), resolve(bound, row).to_owned()))
                 .collect(),
             images: Cow::Owned(renamed(&images, bound)?),
+            receipt: receipt
+                .map(|receipt| renamed_receipt(&receipt, bound).map(Cow::Owned))
+                .transpose()?,
         };
         drop(bytes);
         work(frame)
@@ -2497,6 +2538,7 @@ impl Outbox {
                 args,
                 inserts,
                 images,
+                receipt,
                 ..
             } = frame
             else {
@@ -2508,6 +2550,7 @@ impl Outbox {
                 args: json::value(&args)?,
                 inserts: inserts.into_owned(),
                 images: self.images(rows, call, &images)?,
+                receipt: receipt.map(|receipt| received(&receipt)).transpose()?,
             });
             Ok(())
         })?;
@@ -2588,6 +2631,8 @@ pub struct Carried {
     /// The rows its run wrote, as `[table, row, creationTime, value]`, or `[table, row]` for a
     /// row it deleted.
     pub images: Vec<Image>,
+    /// The receipt its client awaits: the client, its mutation id and the value its run returned.
+    pub receipt: Option<(String, String, Value)>,
 }
 
 fn extend(runs: &mut Vec<Run>, identity: &str, at: u64, length: u64) {
@@ -2848,6 +2893,36 @@ fn rows(images: &str) -> Result<Vec<(String, String, bool)>, StorageError> {
 }
 
 /// A call's `images` text with each row and every id its values name read through `names`.
+/// A receipt's `[owner, mutation, result]` text, its result read through `names`.
+fn renamed_receipt(
+    receipt: &str,
+    names: &FxHashMap<String, String>,
+) -> Result<String, StorageError> {
+    let (owner, mutation, mut result) = received(receipt)?;
+    rename(&mut result, names);
+    let mut out = String::with_capacity(receipt.len());
+    out.push('[');
+    json::write_text(&owner, &mut out);
+    out.push(',');
+    json::write_text(&mutation, &mut out);
+    out.push(',');
+    json::write(&result, &mut out);
+    out.push(']');
+    Ok(out)
+}
+
+fn received(receipt: &str) -> Result<(String, String, Value), StorageError> {
+    let parts = json::array(receipt)?;
+    let [owner, mutation, result] = parts.as_slice() else {
+        return Err(unreadable("a receipt is not [owner, mutation, result]"));
+    };
+    Ok((
+        string(owner.get())?,
+        string(mutation.get())?,
+        json::value(result.get())?,
+    ))
+}
+
 fn renamed(images: &str, names: &FxHashMap<String, String>) -> Result<String, StorageError> {
     let mut out = String::from("[");
     for (index, item) in json::array(images)?.into_iter().enumerate() {
@@ -2945,6 +3020,7 @@ pub fn torn(stale: usize) -> Result<usize, StorageError> {
         args: "{}".to_owned(),
         inserts: Vec::new(),
         images: Vec::new(),
+        receipt: None,
     };
     let mut outbox = Outbox::open(files()?)?;
     outbox.probe(&[call("a".to_owned())])?;
@@ -3044,6 +3120,7 @@ pub fn refused(tries: usize, grow: bool) -> Result<(usize, usize), StorageError>
         args: "{\"title\":\"a title being typed\"}".to_owned(),
         inserts: Vec::new(),
         images: Vec::new(),
+        receipt: None,
     };
     let mut outbox = Outbox::open(files()?)?;
     let mut previous: Option<String> = None;
@@ -3119,6 +3196,7 @@ pub fn grown(n: usize) -> Result<(u64, u64, u64), StorageError> {
             args: format!("{{\"id\":\"{id}\",\"title\":\"a title being typed\"}}"),
             inserts: Vec::new(),
             images: Vec::new(),
+            receipt: None,
         }])?;
         outbox.reserve()?;
         outbox.probe(&[Frame::Settled(vec![id])])?;
@@ -3149,6 +3227,7 @@ pub fn reopened(
             args: args.clone(),
             inserts: Vec::new(),
             images: Vec::new(),
+            receipt: None,
         }])?;
     }
     drop(outbox);
@@ -3180,6 +3259,7 @@ pub fn rebound(n: usize) -> Result<(u64, u64), StorageError> {
             args: format!("{{\"id\":\"{id}\",\"title\":\"a title being typed\"}}"),
             inserts: Vec::new(),
             images: Vec::new(),
+            receipt: None,
         }])?;
         outbox.reserve()?;
         outbox.probe(&[
@@ -3267,6 +3347,7 @@ fn churned(outbox: &mut Outbox, at: &mut usize, refused: &mut u64) {
         args: format!("{{\"body\":\"{}\"}}", "y".repeat(16 * 1024)),
         inserts: Vec::new(),
         images: Vec::new(),
+        receipt: None,
     };
     *refused += u64::from(outbox.probe(&[call]).is_err());
     *refused += u64::from(outbox.probe(&[Frame::Settled(vec![id])]).is_err());
@@ -3414,6 +3495,7 @@ pub fn rebased(n: usize) -> Result<u64, StorageError> {
                 collaborative: Vec::new(),
                 creation_time: 1.0,
             }],
+            receipt: None,
         }
     };
     let mut pairs = Vec::with_capacity(n);
@@ -3475,6 +3557,7 @@ pub fn appended(
             args: args.clone(),
             inserts: Vec::new(),
             images: Vec::new(),
+            receipt: None,
         })
         .collect();
     let reach = (calls as u64 + 2) * (size as u64 + 1024) + RESERVE as u64;
@@ -3508,6 +3591,7 @@ pub fn compacted(
         args: format!("{{\"body\":\"{}\"}}", "x".repeat(size)),
         inserts: Vec::new(),
         images: Vec::new(),
+        receipt: None,
     }])?;
     if bound {
         outbox.probe(&[Frame::Bound {
@@ -3566,6 +3650,7 @@ pub fn typed(
                 collaborative: Vec::new(),
                 creation_time: 1.0,
             }],
+            receipt: None,
         }
     };
     outbox.probe(&[call(0, &heading, &body)])?;

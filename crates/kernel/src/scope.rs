@@ -104,6 +104,7 @@ impl Scope {
         let entry = self.clients.entry(attaching.client.to_owned()).or_default();
         let attend = attaching.carries && !entry.attended;
         entry.attended |= attend;
+        entry.ended &= !attaching.carries;
         entry.carries = attaching.carries;
         entry.provider = Some(attaching.provider);
         let fates = attaching
@@ -144,16 +145,13 @@ impl Scope {
     }
 
     /// The call `call` settled: answers the client whose receipts go now, one that ended while it
-    /// ran.
+    /// ran. An ended client stays for the term, so a later replay of it is told from one of a
+    /// client the term never saw.
     pub(crate) fn settled(&mut self, call: u32) -> Option<String> {
         let (owner, mutation) = self.running.remove(&call)?;
         let client = self.clients.get_mut(&owner)?;
         client.running.remove(&mutation);
-        if client.ended && client.running.is_empty() {
-            self.clients.remove(&owner);
-            return Some(owner);
-        }
-        None
+        (client.ended && client.running.is_empty()).then_some(owner)
     }
 
     pub(crate) fn provider(&self, client: &str) -> Option<u32> {
@@ -170,18 +168,23 @@ impl Scope {
         Some(provider)
     }
 
+    /// The client ended: it stays ended for the term, its receipts going once nothing of it runs,
+    /// and only a carrying attach enters it again (docs/spec/runtime/tabs.yaml, Superseded).
     pub(crate) fn ended(&mut self, client: &str) -> bool {
-        let Some(entry) = self.clients.get_mut(client) else {
-            return true;
-        };
+        let entry = self.clients.entry(client.to_owned()).or_default();
         entry.ended = true;
         entry.replays.clear();
-        let clear = entry.running.is_empty();
-        if clear {
-            self.clients.remove(client);
-        }
-        clear
+        entry.running.is_empty()
     }
+}
+
+/// A worker carries only its own client's requests, each answered by that client's receipt
+/// (docs/spec/runtime/tabs.yaml, Carried): one naming another owner refuses the attach.
+pub(crate) fn foreign(client: &str, carried: &[Carried]) -> Option<Failure> {
+    carried
+        .iter()
+        .any(|request| request.owner != client)
+        .then(foreign_owner)
 }
 
 /// What the term does with one carried request. A request that never reached a term runs as it
@@ -209,6 +212,15 @@ pub(crate) fn fate(request: &Carried, held: bool, reset: bool) -> Fate {
 /// How the fence `left` stands to `right`: fences are canonical decimals, so the longer is newer.
 fn newer(left: &str, right: &str) -> std::cmp::Ordering {
     left.len().cmp(&right.len()).then_with(|| left.cmp(right))
+}
+
+#[cold]
+#[inline(never)]
+fn foreign_owner() -> Failure {
+    Failure::coded(
+        "EMBEDDED_RUNTIME",
+        "A worker carried a request of another client than its own.",
+    )
 }
 
 #[cold]

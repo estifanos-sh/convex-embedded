@@ -152,7 +152,7 @@ export class Leader {
       client: runner.client,
       hosted: runner.remoteConfigured,
       ...attach,
-      carried: held.map(({ request, sent }) => carry(request, sent)),
+      carried: held.map(({ request, sent }) => ({ ...carry(request, sent), owner: runner.client })),
     });
     if (this.runners.get(runner.id) !== runner) {
       this.runtime.store.scope.gone(runner.id, provider);
@@ -544,7 +544,7 @@ export class Leader {
 }
 
 /** What `request` replays as when a worker carries it to a new term, the core's to judge. */
-function carry(request: WorkerRequest, sent: boolean): Carried {
+function carry(request: WorkerRequest, sent: boolean): Omit<Carried, "owner"> {
   switch (request.op) {
     case "call": {
       if (request.path !== "mutation")

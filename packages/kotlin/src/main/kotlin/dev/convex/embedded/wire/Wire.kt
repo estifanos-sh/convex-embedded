@@ -263,7 +263,7 @@ enum class Replays(val text: String) {
   }
 }
 
-data class Carried(val kind: dev.convex.embedded.wire.Replays, val sent: Boolean, val mutationId: String? = null, val fresh: Boolean = false)
+data class Carried(val kind: dev.convex.embedded.wire.Replays, val sent: Boolean, val owner: String, val mutationId: String? = null, val fresh: Boolean = false)
 
 enum class Fate(val text: String) {
   Run("run"),
@@ -1583,6 +1583,7 @@ internal fun writeCarried(out: Writer, value: Carried) {
   out.bool(value.sent)
   out.option(value.mutationId) { o0 -> out.str(o0) }
   out.bool(value.fresh)
+  out.str(value.owner)
 }
 
 internal fun readCarried(input: Reader): Carried {
@@ -1590,7 +1591,8 @@ internal fun readCarried(input: Reader): Carried {
   val f_sent = input.bool()
   val f_mutationId = input.option { input.str() }
   val f_fresh = input.bool()
-  return Carried(kind = f_kind, sent = f_sent, mutationId = f_mutationId, fresh = f_fresh)
+  val f_owner = input.str()
+  return Carried(kind = f_kind, sent = f_sent, mutationId = f_mutationId, fresh = f_fresh, owner = f_owner)
 }
 
 internal fun writeFate(out: Writer, value: Fate) {

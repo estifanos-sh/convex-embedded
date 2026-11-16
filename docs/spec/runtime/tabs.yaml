@@ -56,7 +56,10 @@ Receipt:
     keeps its answer as its client's receipt, written in the commit's own transaction, whichever
     worker leads, under the store's selector and no partition's: a client outlives its
     partition, so a replay after the store's identity moved or its partition was cleared is
-    answered from it, as Convex's request record is read whatever identity the session holds. A
+    answered from it, as Convex's request record is read whatever identity the session holds. Its
+    outbox call keeps it too (storage/outbox.md, Call), so a store emptied while the call is live
+    (a layout this build cannot read, an epoch reset) has it back as Reconcile queues the call
+    again, and a staged key outlives no receipt of a call still unanswered. A
     device run that threw is Convex's too: it committed nothing and keeps no answer, so a replay
     runs it again. A receipt goes only by an event, and never while its call is staged
     (storage/stage.yaml, Staged): the page takes the answer from its current worker, removes its
@@ -132,7 +135,10 @@ Superseded:
     or not until the client ends; what the older one handed the core before still commits, and a
     replay joins it or reads its receipt. A carrier attaches above every generation a page
     takes, so an ended client stays ended for the term: its late frames drop and its late attach
-    is refused.
+    is refused. The core keeps an ended client for the term too, told from one the term never
+    saw: a replay of it runs bare and only a carrying attach enters it again; a worker carries
+    only its own client's requests, each naming that owner, and one naming another is refused
+    `EMBEDDED_RUNTIME`.
   from: [Receipt, Channels]
 
 Carried:

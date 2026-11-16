@@ -13,8 +13,10 @@ unreadable.
 ## Call
 
 Each entry is the plain Convex call: the mutation's id, its identity partition, the function's path,
-its arguments as Convex JSON, the device ids of rows its run inserted, and the plain values it left
-in each row it wrote.
+its arguments as Convex JSON, the device ids of rows its run inserted, the plain values it left in
+each row it wrote, and for a call a client awaits the receipt its commit keeps (runtime/tabs.yaml,
+Receipt): the client, its mutation id and the value its run returned as Convex JSON, so a receipt
+lasts as long as the call that keeps it, whatever empties the store.
 
 ## Files
 
@@ -25,7 +27,8 @@ store leaves them.
 
 ## Version
 
-This version reads and writes format 6 alone (1 to 5 were never released): big-endian integers,
+This version writes format 7 and reads 6 and 7 (1 to 5 were never released), 6 being 7 with no
+call naming a receipt: big-endian integers,
 checksums the low 32 bits of XXH64 seed 0; a file of calls is a 36-byte header at byte 0, the same
 header again at byte 16384, zeros between, then frames from byte 16420; a kept file is frames alone,
 read in the format of the file of calls whose kept index names them. The copy is what orders the two
@@ -35,7 +38,7 @@ flash or of a 16 KiB kernel's cache holds both.
 | Bytes | Header field                                                       |
 | ----- | ------------------------------------------------------------------ |
 | 0–7   | `CEOUTBOX`                                                         |
-| 8     | the version, `0x06`                                                |
+| 8     | the version, `0x07`                                                |
 | 9–11  | zero                                                               |
 | 12–19 | the file's epoch, `u64`                                            |
 | 20–27 | the region's length in bytes, `u64`: the frames a compaction wrote |
@@ -47,13 +50,13 @@ flash or of a 16 KiB kernel's cache holds both.
 A frame is its payload's length (`u32`, never 0), the payload's checksum (`u32`), and its payload.
 In a file of calls the payload is one UTF-8 JSON object of one kind:
 
-| Payload                                                                                        | Holds                                                                                                        |
-| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `{"call":ID,"identity":KEY,"path":PATH,"args":ARGS,"inserts":[[TABLE,ID],...],"images":[...]}` | a committed write                                                                                            |
-| `{"base":[TABLE,ID,VALUE],"identity":KEY}`                                                     | a row's base, `VALUE` its plain fields                                                                       |
-| `{"settled":[ID,...]}`                                                                         | calls never to replay: answered, cut by a migration, or found settled by an open (Stale)                     |
-| `{"bound":[[FROM,TO],...],"identity":KEY}`                                                     | renames in `KEY`'s partition: a device id to its insert's hosted id, or a recorded insert id to its replay's |
-| `{"kept":[[KEY,AT,LENGTH],...],"in":F}`                                                        | the kept index (Shelved): the runs of kept file `F` that hold each partition's kept items                    |
+| Payload                                                                                                                           | Holds                                                                                                        |
+| --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `{"call":ID,"identity":KEY,"path":PATH,"args":ARGS,"inserts":[[TABLE,ID],...],"images":[...],"receipt":[CLIENT,MUTATION,RESULT]}` | a committed write, `receipt` only for a call a client awaits                                                 |
+| `{"base":[TABLE,ID,VALUE],"identity":KEY}`                                                                                        | a row's base, `VALUE` its plain fields                                                                       |
+| `{"settled":[ID,...]}`                                                                                                            | calls never to replay: answered, cut by a migration, or found settled by an open (Stale)                     |
+| `{"bound":[[FROM,TO],...],"identity":KEY}`                                                                                        | renames in `KEY`'s partition: a device id to its insert's hosted id, or a recorded insert id to its replay's |
+| `{"kept":[[KEY,AT,LENGTH],...],"in":F}`                                                                                           | the kept index (Shelved): the runs of kept file `F` that hold each partition's kept items                    |
 
 ## Items
 
@@ -284,8 +287,11 @@ Convex holds every stored document to its schema.
 With the application's functions and a partition, a queued push the outbox lacks is appended, each
 live call of the partition whose push a migration cut is settled (storage/migration.md, Policy), and
 each other live call of the partition the store lacks is queued again in written order as a push of
-no device run, under its mutation id, whichever way the store came to stand in the partition, the
-deployment's identity answer included.
+no device run, under its mutation id, its receipt written in the same commit with the result read
+through the ids minted now, whichever way the store came to stand in the partition, the
+deployment's identity answer included. A replay of its client's then reads that receipt as it
+would have read the one the store lost (runtime/tabs.yaml, Suspended); a call the deployment answered
+before the store was emptied is not live, and its receipt went with the store.
 
 ## Replay
 

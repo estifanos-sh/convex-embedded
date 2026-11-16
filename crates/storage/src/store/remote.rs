@@ -286,6 +286,7 @@ impl Txn<'_> {
     pub(super) fn write_push_envelope(
         &self,
         push: crate::types::CommitPush,
+        mutation: &crate::types::CommitMutation,
         result: &CommitResult,
     ) -> Result<(), StorageError> {
         let crate::types::CommitPush {
@@ -306,7 +307,7 @@ impl Txn<'_> {
             .driver
             .outbox_read(&mut |outbox| outbox.carrying(mutation_id))
         {
-            self.driver.outbox_stage(self.carried(&record)?)?;
+            self.driver.outbox_stage(self.carried(&record, mutation)?)?;
         }
         self.queued_hold(&mut record)?;
         record.mutation_id.clear();
@@ -331,20 +332,29 @@ impl Txn<'_> {
         )
     }
 
-    /// The outbox's record of the queued `push`: the call as Convex receives it and the plain
-    /// values its run left in each row it wrote, each id they name bound to the hosted id the
-    /// store maps it to, so it reads the same once the store is gone; an id no hosted id maps yet
-    /// is a row a write still queued inserts, which the outbox binds when that write settles.
-    pub(super) fn carried(&self, push: &Push) -> Result<crate::outbox::Frame, StorageError> {
-        let hosted = self.hosted_names(&push.args)?;
-        let mut text = String::with_capacity(push.args.size() + 256);
-        if hosted.is_empty() {
-            crate::json::write(&push.args, &mut text);
-        } else {
-            let mut args = push.args.clone();
-            args.rename(&|text| hosted.get(text).cloned());
-            crate::json::write(&args, &mut text);
-        }
+    /// The outbox's record of the queued `push`: the call as Convex receives it, the plain
+    /// values its run left in each row it wrote, and the receipt its commit keeps, each id they
+    /// name bound to the hosted id the store maps it to, so it reads the same once the store is
+    /// gone; an id no hosted id maps yet is a row a write still queued inserts, which the outbox
+    /// binds when that write settles. docs/spec/storage/outbox.md, Call
+    pub(super) fn carried(
+        &self,
+        push: &Push,
+        mutation: &crate::types::CommitMutation,
+    ) -> Result<crate::outbox::Frame, StorageError> {
+        let text = self.hosted_text(&push.args, push.args.size() + 256)?;
+        let receipt = match mutation {
+            crate::types::CommitMutation::Terminal {
+                owner,
+                mutation_id,
+                result,
+            } => Some(crate::outbox::Receipt {
+                owner: owner.clone(),
+                mutation: mutation_id.clone(),
+                result: self.hosted_text(result, result.size())?,
+            }),
+            crate::types::CommitMutation::None => None,
+        };
         let mut images = Vec::with_capacity(push.after_images.len());
         for image in &push.after_images {
             let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
@@ -381,7 +391,22 @@ impl Txn<'_> {
                 .map(|insert| (insert.table.clone(), insert.local_id.clone()))
                 .collect(),
             images,
+            receipt,
         })
+    }
+
+    /// `value` as Convex JSON, each id it names that a hosted id maps written as that id.
+    fn hosted_text(&self, value: &value::Value, capacity: usize) -> Result<String, StorageError> {
+        let hosted = self.hosted_names(value)?;
+        let mut text = String::with_capacity(capacity);
+        if hosted.is_empty() {
+            crate::json::write(value, &mut text);
+        } else {
+            let mut value = value.clone();
+            value.rename(&|text| hosted.get(text).cloned());
+            crate::json::write(&value, &mut text);
+        }
+        Ok(text)
     }
 
     /// Writes the queued `push` back under `mutation_id` as the store holds it.

@@ -330,6 +330,7 @@ impl Play {
             args: format!("{{\"body\":\"{}\"}}", "y".repeat(size)),
             inserts: Vec::new(),
             images: Vec::new(),
+            receipt: None,
         };
         if self.commit(vec![call]).is_ok() {
             return Some(id);
