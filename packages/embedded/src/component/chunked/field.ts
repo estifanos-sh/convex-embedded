@@ -21,7 +21,7 @@ import { Scalars, Seg, type Span, Text } from "../../sequence/chunk/text";
 import type { Doc } from "../server";
 import { Authors } from "./authors";
 import { type Fields, type Reads, stored } from "./store";
-import { Versions } from "./version";
+import { UNFOLDED, Versions } from "./version";
 import type { Paged } from "../../../../../docs/spec/fields/log.yaml";
 
 /** {@link Paged}: a chunk is written again past 4 KB (build2.md §5), or past its run bound. */
@@ -143,7 +143,7 @@ export class Field {
       writers: 0,
       bytes: utf8(value),
       seed: Field.digestSeed(value),
-      cursor: { ts: 0n, seq: -1 },
+      cursor: UNFOLDED,
     };
   }
 

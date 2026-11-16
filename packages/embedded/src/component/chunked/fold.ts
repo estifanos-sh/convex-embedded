@@ -19,7 +19,7 @@ import type { Doc, Id } from "../server";
 import { Field, type Judged } from "./field";
 import { Records } from "./records";
 import { type Store, stored } from "./store";
-import { type Cursor, type Version, Versions } from "./version";
+import { type Cursor, UNFOLDED, type Version, Versions } from "./version";
 import type { Collected, Settled, Wedged } from "../../../../../docs/spec/fields/log.yaml";
 
 /** Why a fold flips a record, and the code its marker carries (build4.md §4, build5.md §4.3). */
@@ -129,7 +129,7 @@ export class Folding {
         await this.store.delete("chunkNames", doc._id);
       await this.store.delete("chunkHeads", control._id);
     }
-    const rows = await this.store.rows(asked.field, { ts: 0n, seq: -1 }, this.store.snapshot, ROWS);
+    const rows = await this.store.rows(asked.field, UNFOLDED, this.store.snapshot, ROWS);
     for (const row of rows) {
       const records = Records.decode(row.records).records;
       await this.#mark(
@@ -154,7 +154,7 @@ export class Folding {
     let control = await this.store.head(asked.field);
     if (control === null) {
       if (asked.value === undefined) return await this.#orphans(asked, null);
-      if ((await this.store.oldest(asked.field)) === null) return { kind: "idle" };
+      if ((await this.store.oldest(asked.field, UNFOLDED)) === null) return { kind: "idle" };
       control = await this.#start(asked, asked.value);
     }
     const field = await Field.open(this.store, asked.field, false);

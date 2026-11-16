@@ -30,6 +30,9 @@ export const cursorValidator = v.object({
 });
 export type Cursor = Infer<typeof cursorValidator>;
 
+/** The cursor before a field's first row. */
+export const UNFOLDED: Cursor = { ts: 0n, seq: -1 };
+
 export class Versions {
   static equal(this: void, a: Version | undefined, b: Version | undefined): boolean {
     return a === undefined || b === undefined

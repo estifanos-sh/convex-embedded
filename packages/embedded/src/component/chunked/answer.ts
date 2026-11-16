@@ -15,7 +15,7 @@ import { Field } from "./field";
 import type { Doc } from "../server";
 import { Records } from "./records";
 import type { Reads } from "./store";
-import { type Cursor, type Version, Versions } from "./version";
+import { type Cursor, UNFOLDED, type Version, Versions } from "./version";
 
 export type Chunks =
   | { readonly kind: "unstarted" }
@@ -96,7 +96,7 @@ export class Answers {
 
   async driving(field: string): Promise<Driving> {
     const control = await this.reads.head(field);
-    const oldest = await this.reads.oldest(field);
+    const oldest = await this.reads.oldest(field, control?.cursor ?? UNFOLDED);
     const out: {
       control?: Driving["control"];
       oldest?: Driving["oldest"];

@@ -115,8 +115,8 @@ export class Recorded implements Reads {
     return docs;
   }
 
-  async oldest(field: string): Promise<Doc<"chunkRows"> | null> {
-    return this.#keep(this.held.rows, await this.reads.oldest(field));
+  async oldest(field: string, cursor: Cursor): Promise<Doc<"chunkRows"> | null> {
+    return this.#keep(this.held.rows, await this.reads.oldest(field, cursor));
   }
 
   async own(field: string, writer: string): Promise<Doc<"chunkRows">[]> {
@@ -205,8 +205,15 @@ export class Snapshot implements Reads {
     return Promise.resolve(this.#held.rows.filter((doc) => doc.field === field));
   }
 
-  oldest(field: string): Promise<Doc<"chunkRows"> | null> {
-    return Promise.resolve(this.#held.rows.find((doc) => doc.field === field) ?? null);
+  oldest(field: string, cursor: Cursor): Promise<Doc<"chunkRows"> | null> {
+    return Promise.resolve(
+      this.#held.rows.find(
+        (doc) =>
+          doc.field === field &&
+          (doc.ts !== cursor.ts || doc.seq > cursor.seq) &&
+          (typeof doc.ts !== "bigint" || doc.ts >= cursor.ts),
+      ) ?? null,
+    );
   }
 
   own(field: string, writer: string): Promise<Doc<"chunkRows">[]> {

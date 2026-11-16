@@ -119,15 +119,18 @@ class Device {
     this.client = new ConvexHttpClient(url, { logger: false });
   }
 
-  /** A call the transport dropped (an HTTP/2 GOAWAY) is sent again: a push that committed before
-   * its answer was lost is refused at its held keys the second time, so no char doubles. */
+  /** A call the transport dropped (an HTTP/2 GOAWAY) or the edge answered 502 is sent again: a
+   * push that committed before its answer was lost is refused at its held keys the second time, so
+   * no char doubles. */
   static async again<T>(call: () => Promise<T>): Promise<T> {
     for (let attempt = 0; ; attempt++)
       try {
         return await call();
       } catch (error) {
-        if (attempt >= 3 || !String(error).includes("fetch failed")) throw error;
-        process.stderr.write(`again: ${String(error)}\n`);
+        const text = String(error);
+        if (attempt >= 3 || !(text.includes("fetch failed") || text.includes("502: Bad gateway")))
+          throw error;
+        process.stderr.write(`again: ${text.slice(0, 120)}\n`);
       }
   }
 

@@ -45,8 +45,10 @@ export interface Reads {
   names(field: string): Promise<Doc<"chunkNames">[]>;
   /** The rows past `cursor` at or below `upto`, in cursor order, at most `limit`. */
   rows(field: string, cursor: Cursor, upto: bigint, limit: number): Promise<Doc<"chunkRows">[]>;
-  /** The field's oldest unfolded row. */
-  oldest(field: string): Promise<Doc<"chunkRows"> | null>;
+  /** The field's first row past `cursor`, its oldest unfolded row when `cursor` is the control's:
+   * every row at or before it is deleted, and a range from the cursor reads none of their index
+   * tombstones, which Convex keeps through its index retention window. */
+  oldest(field: string, cursor: Cursor): Promise<Doc<"chunkRows"> | null>;
   /** A writer's unfolded rows of the field, in cursor order, which is its counter order. */
   own(field: string, writer: string): Promise<Doc<"chunkRows">[]>;
   /** The writer's first unfolded row of the field, its status entry. */
@@ -71,11 +73,6 @@ export interface Writes {
 }
 
 export type Store = Reads & Writes;
-
-const first = async <T>(query: AsyncIterable<T>): Promise<T | null> => {
-  for await (const value of query) return value;
-  return null;
-};
 
 /** {@link Reads} over a Convex query's `ctx.db`. */
 export class ConvexReads implements Reads {
@@ -152,10 +149,12 @@ export class ConvexReads implements Reads {
     return out;
   }
 
-  oldest(field: string): Promise<Doc<"chunkRows"> | null> {
-    return first(
-      this.ctx.db.query("chunkRows").withIndex("by_cursor", (q) => q.eq("field", field)),
-    );
+  async oldest(field: string, cursor: Cursor): Promise<Doc<"chunkRows"> | null> {
+    const query = this.ctx.db
+      .query("chunkRows")
+      .withIndex("by_cursor", (q) => q.eq("field", field).gte("ts", cursor.ts));
+    for await (const row of query) if (row.ts !== cursor.ts || row.seq > cursor.seq) return row;
+    return null;
   }
 
   own(field: string, writer: string): Promise<Doc<"chunkRows">[]> {

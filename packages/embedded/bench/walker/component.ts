@@ -521,10 +521,13 @@ class ModelStore implements Store {
     );
   }
 
-  oldest(field: string) {
+  oldest(field: string, cursor: Cursor) {
     return this.#first(
       "chunkRows",
-      (doc) => doc.field === field,
+      (doc) =>
+        doc.field === field &&
+        (typeof doc.ts !== "bigint" || doc.ts >= cursor.ts) &&
+        !(doc.ts === cursor.ts && doc.seq <= cursor.seq),
       (doc) => [typeof doc.ts === "bigint" ? doc.ts : undefined, doc.seq],
     );
   }
