@@ -178,8 +178,34 @@ impl Field {
         version: u64,
         client: u32,
     ) -> Result<Option<i64>, StorageError> {
-        let _ = (argument, version, client);
-        Ok(None)
+        let edit = self.edit(argument, version, client)?;
+        if edit.from == edit.to && edit.text.is_empty() {
+            return Ok(None);
+        }
+        let mut record = self.commit(client);
+        for handle in edit.cells.get(edit.from..edit.to).unwrap_or_default() {
+            self.strike_cell(&mut record, *handle)?;
+        }
+        if !edit.text.is_empty() {
+            let after = edit.after();
+            let items = match after {
+                None => 0,
+                Some(handle) => self.view.locate(handle)? + 1,
+            };
+            let index = record.chars();
+            let handle = self
+                .view
+                .place_local(items, record.counter, index, &edit.text);
+            record.inserts.push(Insert {
+                after,
+                index,
+                len: u32::try_from(edit.text.chars().count()).map_err(|_| lost("length"))?,
+                handle,
+            });
+        }
+        let counter = record.counter;
+        self.records.insert(counter, record);
+        Ok(Some(counter))
     }
 
     /// A cell of B the write deletes. One the head no longer holds is hidden all the same, so
