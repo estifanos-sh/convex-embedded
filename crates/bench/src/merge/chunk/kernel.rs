@@ -95,6 +95,21 @@ fn floor(n: usize, close: bool) -> Out<(usize, usize, Token)> {
     Ok((before, after, acks.ack(stuck, 0)))
 }
 
+/// A client acknowledges the landing `n` and then, out of order, an older one: the floor stays at
+/// the newer.
+fn replayed(n: usize) -> Out<(u64, u64)> {
+    let mut field = Field::seed("ab").map_err(|error| held(&error))?;
+    let mut counter = 1;
+    let client = 3;
+    for _ in 0..n {
+        land(&mut field, &mut counter, Some("x"))?;
+    }
+    let newest = field.sequence;
+    field.ack(client, newest).map_err(|error| held(&error))?;
+    field.ack(client, 1).map_err(|error| held(&error))?;
+    Ok((newest, field.floor()))
+}
+
 /// Runs `argument` as `client`'s call against its base at the seed after `landings` passed,
 /// under a handler capping the value at `cap` chars, with or without the second run.
 fn capped(second: bool) -> Out<(String, Ran)> {
@@ -150,6 +165,16 @@ pub(super) fn gate(control: Option<&str>) -> Out<()> {
         if after != 0 || token != Token::Closed {
             red.push(format!("floor at {n}: {after} retained after the close"));
         }
+    }
+    let (newest, floor) = replayed(4)?;
+    println!(
+        "{}",
+        serde_json::json!({"driver": "replayed", "acked": newest, "floor": floor})
+    );
+    if floor != newest {
+        red.push(format!(
+            "replayed: floor {floor} after an older ack, not {newest}"
+        ));
     }
     let (value, ran) = capped(second)?;
     println!(

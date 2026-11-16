@@ -287,7 +287,8 @@ impl Field {
 
     /// `client` applied the transition at `sequence` (build5.md §9.2).
     pub fn ack(&mut self, client: u32, sequence: u64) -> Result<(), StorageError> {
-        self.acks.insert(client, sequence);
+        let held = self.acks.entry(client).or_insert(sequence);
+        *held = (*held).max(sequence);
         self.collect()
     }
 
