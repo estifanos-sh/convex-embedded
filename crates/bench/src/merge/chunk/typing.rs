@@ -1,7 +1,7 @@
 //! hybrid.md's typists over the chunk core, counted with the real codec: a 2,000-char seed, two
 //! keystrokes a push (3% caret jumps, 5% deletes, or 50% under churn), a fold a round, 30% of
-//! syncs skipped. It counts chunk bytes a live char (the gate: 1.80 at most on typing, build2.md
-//! §6), row bytes a record, and what a check reads: the head chunk holding the router (the field's
+//! syncs skipped. It reports chunk bytes a live char beside their cause (the segments section's
+//! bytes, apart from the text), row bytes a record, and what a check reads: the head chunk holding the router (the field's
 //! control, build3.md §8), the chunks its spans route to, its own row, and its writer's dictionary
 //! entry until it has an index, with the plain value counted apart.
 
@@ -13,7 +13,7 @@ use sequence::chunk::key::{levels, El};
 use sequence::chunk::op::Row;
 use serde_json::json;
 
-use super::world::{ratio, Dev, Out, Random, World, DICTIONARY_ENTRY};
+use super::world::{key_bytes, ratio, Dev, Out, Random, World, DICTIONARY_ENTRY};
 
 pub(super) struct Typists {
     pub(super) writers: usize,
@@ -130,12 +130,13 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
         }
     }
     world.fold()?;
-    let (mut chunk_bytes, mut deepest, mut segments) = (0usize, 0usize, 0usize);
+    let (mut chunk_bytes, mut keys, mut deepest, mut segments) = (0usize, 0usize, 0usize, 0usize);
     for entry in world.field.router.entries() {
         let Some(chunk) = world.field.store.chunks.get(&entry.inc) else {
             continue;
         };
         chunk_bytes += chunk.encode().map_err(super::world::fault)?.len();
+        keys += key_bytes(&chunk.text.segs);
         for seg in &chunk.text.segs {
             segments += 1;
             deepest = deepest.max(levels(&seg.run));
@@ -161,6 +162,8 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
         "most segments a chunk held": world.field.most_segments,
         "router entries renumbered a re-key": ratio(world.field.renumbered, world.field.rekeys),
         "chunkBytes/liveChar": ratio(chunk_bytes, live),
+        "keyBytes/liveChar": ratio(keys, live),
+        "keyBytes/segment": ratio(keys, segments),
         "dictionary: writers": world.writers.given(),
         "dictionary: reads a push": ratio(looked, pushes),
         "routerBytes": router,

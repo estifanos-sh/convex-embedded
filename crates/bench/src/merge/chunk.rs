@@ -8,9 +8,14 @@
 //! - `chunk codec` encodes chunks with mark sections from seeded stretches in any order, and rows
 //!   and answers, one line each with their bytes in hex; `bench/walker.ts chunk codec` prints the
 //!   same lines;
-//! - `chunk typing` counts typists with the real codec (bytes a live char, at most 1.80 on typing);
-//! - `chunk containers` counts build2.md §5's 2,000-node tree in its inline layout, within 1.5x of
-//!   the spike's counts.
+//! - `chunk typing` counts typists with the real codec, its documents a check flat in writers (100
+//!   writers within 1.5x of 10 at the same keystrokes); chunk bytes a live char are a report;
+//! - `chunk containers` counts build2.md §5's 2,000-node tree in its inline layout, its documents a
+//!   check and a fold, router bytes a check and bytes written a record within 1.5x of the spike's
+//!   counts and its documents a check flat in writers; chunk bytes a check are a report.
+//!
+//! Each prints its report line last, the size beside its counted cause
+//! (`docs/engineering/size.yaml`: size is reported, never gated).
 
 mod codec;
 mod containers;
@@ -29,6 +34,7 @@ fn ratio(value: &serde_json::Value, key: &str) -> f64 {
 
 fn typing() -> Result<(), String> {
     let mut red = Vec::new();
+    let mut report = Vec::new();
     for (rule, bound) in RULES {
         let rows: &[(usize, usize, f64)] = if rule == "1k" {
             &[(10, 2000, 0.05), (100, 200, 0.05)]
@@ -43,6 +49,7 @@ fn typing() -> Result<(), String> {
                 (100, 200, 0.5),
             ]
         };
+        let mut docs = Vec::new();
         for &(writers, ops, deletes) in rows {
             let line = typists(&Typists {
                 writers,
@@ -52,27 +59,55 @@ fn typing() -> Result<(), String> {
                 rule,
                 seed: 2000,
             })?;
-            let bytes = ratio(&line, "chunkBytes/liveChar");
-            if deletes < 0.5 && rule != "1k" && (bytes.is_nan() || bytes > 1.80) {
-                red.push(format!("{rule} {writers}w x {ops}: {bytes} B a live char"));
-            }
             println!("{line}");
+            docs.push((
+                writers * ops,
+                writers,
+                deletes,
+                ratio(&line, "check: docs/push"),
+            ));
+            report.push(serde_json::json!({
+                "typists": line.get("typists"),
+                "chunkBytes/liveChar": line.get("chunkBytes/liveChar"),
+                "keyBytes/liveChar": line.get("keyBytes/liveChar"),
+                "segments": line.get("segments"),
+                "keyBytes/segment": line.get("keyBytes/segment"),
+                "rekeys": line.get("rekeys"),
+            }));
+        }
+        for &(keystrokes, writers, deletes, many) in &docs {
+            let few = docs.iter().find(|&&(k, w, d, _)| {
+                k == keystrokes && w == writers / 10 && (d - deletes).abs() < f64::EPSILON
+            });
+            let Some(&(_, _, _, few)) = few else {
+                continue;
+            };
+            if many.is_nan() || many > few * 1.5 {
+                red.push(format!(
+                    "{rule} {writers}w x {}: {many} documents a check against {few} at {}w",
+                    keystrokes / writers,
+                    writers / 10
+                ));
+            }
         }
     }
+    println!(
+        "{}",
+        serde_json::json!({ "report": "chunk bytes a live char, beside their keys", "rows": report })
+    );
     if red.is_empty() {
         Ok(())
     } else {
         Err(format!(
-            "chunk typing past 1.80 B a live char: {}",
+            "chunk typing: documents a check grow with writers: {}",
             red.join("; ")
         ))
     }
 }
 
-/// build2.md's inline row at 2,000 nodes and 100 writers.
-const SPIKE: [(&str, f64); 5] = [
+/// build2.md's inline row at 2,000 nodes and 100 writers, for the counts that are cost, not size.
+const SPIKE: [(&str, f64); 4] = [
     ("docsACheck", 4.0),
-    ("chunkBytesACheck", 192.0),
     ("routerBytesACheck", 68.0),
     ("docsAFold", 278.8),
     ("bytesWrittenARecord", 358.0),
@@ -80,6 +115,7 @@ const SPIKE: [(&str, f64); 5] = [
 
 fn containers() -> Result<(), String> {
     let mut red = Vec::new();
+    let mut lines = Vec::new();
     for (nodes, writers) in [(200, 10), (2000, 10), (200, 100), (2000, 100)] {
         let line = containers::containers(nodes, writers, 200)?;
         println!("{line}");
@@ -91,12 +127,44 @@ fn containers() -> Result<(), String> {
                 }
             }
         }
+        lines.push((nodes, writers, line));
     }
+    for (nodes, writers, line) in &lines {
+        let few = lines
+            .iter()
+            .find(|(n, w, _)| n == nodes && *w == writers / 10);
+        if let Some((_, _, few)) = few {
+            let (many, few) = (ratio(line, "docsACheck"), ratio(few, "docsACheck"));
+            if many.is_nan() || many > few * 1.5 {
+                red.push(format!(
+                    "docsACheck {many} at {writers} writers against {few} at {}",
+                    writers / 10
+                ));
+            }
+        }
+    }
+    let report: Vec<_> = lines
+        .iter()
+        .map(|(_, _, line)| {
+            serde_json::json!({
+                "containers": line.get("containers"),
+                "chunkBytesACheck": line.get("chunkBytesACheck"),
+                "headsACheck": line.get("headsACheck"),
+                "segmentsAHeadRead": line.get("segmentsAHeadRead"),
+                "keyBytesAHeadRead": line.get("keyBytesAHeadRead"),
+                "keyBytesASegment": line.get("keyBytesASegment"),
+            })
+        })
+        .collect();
+    println!(
+        "{}",
+        serde_json::json!({ "report": "chunk bytes a check, beside the keys of the heads read", "rows": report })
+    );
     if red.is_empty() {
         Ok(())
     } else {
         Err(format!(
-            "chunk containers past 1.5x of build2 §5: {}",
+            "chunk containers past 1.5x of build2 §5 or growing with writers: {}",
             red.join("; ")
         ))
     }

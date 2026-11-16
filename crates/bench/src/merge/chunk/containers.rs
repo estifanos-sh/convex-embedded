@@ -2,7 +2,8 @@
 //! inline layout (one container a node, its router held in its head chunk), on the same seeded
 //! draws as `arch/writers/build2/spike.ts`, with every content byte the real chunk codec's: real
 //! keys minted by each writer's one counter, real chunks folded and encoded. Item chunks (lane 3)
-//! keep the spike's assumed 4 KB. The gate: each count within 1.5x of the spike's inline row.
+//! keep the spike's assumed 4 KB. Chunk bytes a check are reported beside their cause (the
+//! segments a head read and the bytes of its keys); the documents a check and a fold stay gated.
 
 use std::collections::{HashMap, HashSet};
 
@@ -16,7 +17,7 @@ use sequence::chunk::writers::Writers;
 use sequence::Writer;
 use serde_json::json;
 
-use super::world::{fault, ratio, writer, Container, Out, Random, DICTIONARY_ENTRY};
+use super::world::{fault, key_bytes, ratio, writer, Container, Out, Random, DICTIONARY_ENTRY};
 
 const ITEM_BYTES: usize = 30;
 const ITEM_CHUNK: usize = 4096;
@@ -26,13 +27,16 @@ struct Node {
     content: Container,
 }
 
-fn head_bytes(node: &Node) -> Out<usize> {
+/// The head chunk's bytes with its router, its segments and its segments section's bytes.
+fn head_bytes(node: &Node) -> Out<(usize, usize, usize)> {
     let mut out = value::Writer::new();
     node.content.router.write(&mut out);
-    let mut bytes = out.finish().len();
+    let mut bytes = (out.finish().len(), 0, 0);
     for entry in node.content.router.entries() {
         if let Some(chunk) = node.content.store.chunks.get(&entry.inc) {
-            bytes += chunk.encode().map_err(fault)?.len();
+            bytes.0 += chunk.encode().map_err(fault)?.len();
+            bytes.1 = chunk.text.segs.len();
+            bytes.2 = key_bytes(&chunk.text.segs);
             break;
         }
     }
@@ -84,6 +88,7 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
     let (mut looked, mut entries_written) = (0usize, 0usize);
     let item_chunks = |live: usize| 1.max((live * ITEM_BYTES).div_ceil(ITEM_CHUNK));
     let (mut checks, mut check_docs, mut check_chunk, mut check_router) = (0, 0, 0, 0);
+    let (mut heads, mut head_segments, mut head_keys) = (0usize, 0usize, 0usize);
     let (mut folds, mut fold_docs, mut written_total, mut records) =
         (0usize, 0usize, 0usize, 0usize);
     for _ in 0..ops_each / 2 {
@@ -111,7 +116,10 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
                     let insert = r.next() < 0.9;
                     let node = nodes.get_mut(&id).ok_or("a node")?;
                     docs += 1;
-                    let bytes = head_bytes(node)?;
+                    let (bytes, segs, keys) = head_bytes(node)?;
+                    heads += 1;
+                    head_segments += segs;
+                    head_keys += keys;
                     let mut out = value::Writer::new();
                     node.content.router.write(&mut out);
                     let router = out.finish().len();
@@ -211,7 +219,7 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
                 node.content.fold(&ops, &mut dictionary)?;
             }
             if live.contains(id) {
-                written += head_bytes(node)?;
+                written += head_bytes(node)?.0;
             }
         }
         let mut control = value::Writer::new();
@@ -236,7 +244,7 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
             chars += head.chars();
             segments += head.segs.len();
             chunks += node.content.router.entries().len();
-            content_bytes += head_bytes(node)?;
+            content_bytes += head_bytes(node)?.0;
             let _ = node.parent;
         }
     }
@@ -248,6 +256,10 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
         "storedDocs": 1 + chunks + item_chunks(live.len()),
         "docsACheck": ratio(check_docs, checks),
         "chunkBytesACheck": ratio(check_chunk, checks),
+        "headsACheck": ratio(heads, checks),
+        "segmentsAHeadRead": ratio(head_segments, heads),
+        "keyBytesAHeadRead": ratio(head_keys, heads),
+        "keyBytesASegment": ratio(head_keys, head_segments),
         "routerBytesACheck": ratio(check_router, checks),
         "docsAFold": ratio(fold_docs, folds),
         "bytesWrittenARecord": ratio(written_total, records),

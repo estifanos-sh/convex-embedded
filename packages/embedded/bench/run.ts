@@ -1331,9 +1331,10 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
 
 /**
  * The chunk core's gates and its two ports' parity (`crates/bench/src/merge/chunk.rs`,
- * `bench/walker/chunk.ts`): the adversarial search and its control, typing's bytes a live char and
- * build2's containers in Rust, then the search, its control and the codec's fixtures in both
- * ports, line for line. Answers each red gate and each line the ports part on.
+ * `bench/walker/chunk.ts`): the adversarial search and its control, typing's and build2's
+ * containers' documents a check and a fold in Rust (their chunk bytes a report), then the search,
+ * its control and the codec's fixtures in both ports, line for line. Answers each red gate and
+ * each line the ports part on.
  */
 const chunkParity = async (runner: string, prefix: string): Promise<string[]> => {
   const harness = join(workspace.target, "release/bench");

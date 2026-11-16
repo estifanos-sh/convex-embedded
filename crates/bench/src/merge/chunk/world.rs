@@ -78,6 +78,13 @@ pub(super) fn ratio(n: usize, d: usize) -> f64 {
     (n as f64 / d.max(1) as f64 * 100.0).round() / 100.0
 }
 
+/// The bytes of a chunk's segments section: its keys, apart from its marks and its chars.
+pub(super) fn key_bytes(segs: &[Seg]) -> usize {
+    let mut out = value::Writer::new();
+    sequence::chunk::codec::segments(&mut out, segs);
+    out.finish().len()
+}
+
 pub(super) fn writer(index: usize) -> Writer {
     Writer::replica(&format!("chunk writer {index}"))
 }
