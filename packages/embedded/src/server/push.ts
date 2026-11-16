@@ -313,7 +313,14 @@ export class Push {
           if (unrun !== undefined) return { stop: unrun };
           if (lineages.names([pushed.args, pushed.fields.map(({ rowId }) => rowId)], inserted))
             return { stop: "inserted" };
-          const fields = Bases.named(await lineages.bindFields(pushed.fields));
+          const bindings = await lineages.bindFields(pushed.fields);
+          let fields: RecordField[];
+          try {
+            fields = Bases.named(bindings);
+          } catch (error) {
+            if (error instanceof ConvexError) return { stop: "forged" };
+            throw error;
+          }
           if (fields.some((row) => written.has(key(row)))) return { stop: "written" };
           if (fields.some((row) => missing.has(key(row)))) return { stop: "missing" };
           const inserting = pushed.inserts.flatMap(({ localId }) =>
