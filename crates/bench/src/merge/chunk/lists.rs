@@ -27,7 +27,7 @@ use sequence::chunk::text::{Seg, Span, Text};
 use sequence::chunk::writers::Writers;
 use sequence::Writer;
 use serde_json::json;
-use value::Value;
+use value::{Object, Value};
 
 use super::world::{fault, ratio, writer, Out, Random};
 
@@ -85,38 +85,42 @@ fn seeder() -> Writer {
     writer(0)
 }
 
-/// An item's value: its identity, its state, padded to `pad` chars.
-fn valued(identity: u64, state: u64, pad: usize) -> Value {
-    let mut text = format!("{identity}.{state}");
-    while text.len() < pad {
-        text.push('-');
-    }
-    Value::String(text)
+/// An item's value: its identity `n`, two keys a write sets on its own, `a` and `b`, and `p`
+/// padded to `pad` chars.
+fn valued(identity: u64, pad: usize) -> Value {
+    let mut object = Object::new();
+    object.insert("a", Value::Float64(0.0));
+    object.insert("b", Value::Float64(0.0));
+    #[expect(clippy::cast_precision_loss, reason = "identities stay far below 2^53")]
+    object.insert("n", Value::Float64(identity as f64));
+    object.insert("p", Value::String("-".repeat(pad)));
+    Value::Object(object)
 }
 
 fn identity(value: &Value) -> Option<u64> {
     match value {
-        Value::String(text) => text.split('.').next().and_then(|head| head.parse().ok()),
+        Value::Object(object) => match object.get("n") {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "an identity this harness wrote"
+            )]
+            Some(Value::Float64(n)) => Some(*n as u64),
+            _ => None,
+        },
         _ => None,
     }
 }
 
-fn state(value: &Value) -> u64 {
-    match value {
-        Value::String(text) => text
-            .split('.')
-            .nth(1)
-            .and_then(|state| state.trim_end_matches('-').parse().ok())
-            .unwrap_or(0),
-        _ => 0,
-    }
-}
+/// The values a set writes, `-0` beside `0` and NaN among them, which only their bytes tell apart
+/// (docs/spec/fields/kinds.yaml, Diff).
+const PALETTE: [f64; 5] = [0.0, -0.0, f64::NAN, 1.5, 2.5];
 
-fn padding(value: &Value) -> usize {
-    match value {
-        Value::String(text) if text.ends_with('-') => text.len(),
-        _ => 0,
-    }
+/// A list of plain values: duplicates, floats, `-0` and NaN.
+const PLAIN: [f64; 6] = [1.0, 2.0, 2.0, -0.0, 0.0, f64::NAN];
+
+fn same(a: &Value, b: &Value) -> bool {
+    a.encode() == b.encode()
 }
 
 /// A list on the deployment: its router, key chunks, maps and id index.
@@ -322,6 +326,41 @@ impl List {
         Ok((chunks, index))
     }
 
+    /// Every chunk, index chunk and the directory read back from their bytes to the same bytes.
+    fn reread(&self) -> Out<()> {
+        for chunk in self.chunks() {
+            let bytes = chunk.encode().map_err(fault)?;
+            let again = Chunk::decode_list(&bytes, chunk.inc)
+                .map_err(|error| format!("chunk {}: {error}", chunk.inc))?
+                .encode()
+                .map_err(fault)?;
+            if again != bytes {
+                return Err(format!("chunk {} read back apart", chunk.inc));
+            }
+        }
+        for shelf in &self.index.shelves {
+            if let Some(ids) = self.store.ids.get(&shelf.number) {
+                let bytes = ids.encode();
+                let again = Ids::decode(&bytes, shelf.number)
+                    .map_err(|error| format!("index chunk {}: {error}", shelf.number))?
+                    .encode();
+                if again != bytes {
+                    return Err(format!("index chunk {} read back apart", shelf.number));
+                }
+            }
+        }
+        let mut out = value::Writer::new();
+        self.index.write(&mut out);
+        let bytes = out.finish();
+        let mut reader = value::Reader::new(&bytes);
+        let index = Index::read(&mut reader).map_err(|error| format!("directory: {error}"))?;
+        reader.finish().map_err(|error| error.to_string())?;
+        if index != self.index {
+            return Err("the id index's directory read back apart".to_owned());
+        }
+        Ok(())
+    }
+
     fn router_bytes(&self) -> usize {
         let mut out = value::Writer::new();
         self.router.write(&mut out);
@@ -399,6 +438,8 @@ pub(super) struct Rec {
     seen: Vec<Option<Span>>,
     /// The whole array it was diffed from, replayed after a reset.
     written: Vec<Written>,
+    /// The keys it set on items it read.
+    intent: Vec<Intent>,
     sent: bool,
 }
 
@@ -426,11 +467,13 @@ impl Faults {
     }
 }
 
-/// Each live identity's last committed key and value, in commit order.
+/// One key a write set on an item it read, as its author meant it: what the oracle applies.
+pub(super) type Intent = (ItemId, &'static str, Value);
+
+/// Each live item's last committed key, and its value with each key as last committed, by id.
 #[derive(Default)]
 pub(super) struct Oracle {
-    alive: HashMap<u64, (Run, i64, Value)>,
-    by_id: HashMap<ItemId, u64>,
+    alive: HashMap<ItemId, (Run, i64, Value)>,
     /// Ops whose item the list did not hold when they folded.
     pub(super) absent: usize,
 }
@@ -439,23 +482,12 @@ impl Oracle {
     fn seed(&mut self, list: &List) {
         let head = list.head();
         for (key, item) in list::keyed(&[&head]) {
-            if let Some(identity) = identity(&item.value) {
-                self.alive.insert(
-                    identity,
-                    (Run::clone(&key.run), key.off, item.value.clone()),
-                );
-                self.by_id.insert(item.id, identity);
-            }
+            self.alive
+                .insert(item.id, (Run::clone(&key.run), key.off, item.value.clone()));
         }
     }
 
     fn apply(&mut self, op: &Op, own: u32) {
-        let live = |by_id: &HashMap<ItemId, u64>, alive: &HashMap<u64, _>, id: &ItemId| {
-            by_id
-                .get(&id.resolved(own))
-                .copied()
-                .filter(|identity| alive.contains_key(identity))
-        };
         match op {
             Op::Put { spans, items } => {
                 let mut items = items.iter();
@@ -465,39 +497,41 @@ impl Oracle {
                         let Some(item) = items.next() else {
                             break;
                         };
-                        if let Some(identity) = identity(&item.value) {
-                            let off = span.off + i64::try_from(at).unwrap_or(0);
-                            self.alive
-                                .insert(identity, (Run::clone(&run), off, item.value.clone()));
-                            self.by_id.insert(item.id.resolved(own), identity);
-                        }
+                        let off = span.off + i64::try_from(at).unwrap_or(0);
+                        self.alive.insert(
+                            item.id.resolved(own),
+                            (Run::clone(&run), off, item.value.clone()),
+                        );
                     }
                 }
             }
-            Op::Drop { id } => match live(&self.by_id, &self.alive, id) {
-                Some(identity) => {
-                    self.alive.remove(&identity);
+            Op::Drop { id } => {
+                if self.alive.remove(&id.resolved(own)).is_none() {
+                    self.absent += 1;
+                }
+            }
+            Op::Move { id, span } => match self.alive.get_mut(&id.resolved(own)) {
+                Some(entry) => {
+                    entry.0 = resolve(&span.run, own);
+                    entry.1 = span.off;
                 }
                 None => self.absent += 1,
             },
-            Op::Move { id, span } => match live(&self.by_id, &self.alive, id) {
-                Some(identity) => {
-                    if let Some(entry) = self.alive.get_mut(&identity) {
-                        entry.0 = resolve(&span.run, own);
-                        entry.1 = span.off;
-                    }
+            Op::Set { id, .. } => {
+                if !self.alive.contains_key(&id.resolved(own)) {
+                    self.absent += 1;
                 }
-                None => self.absent += 1,
-            },
-            Op::Set { id, value } => match live(&self.by_id, &self.alive, id) {
-                Some(identity) => {
-                    if let Some(entry) = self.alive.get_mut(&identity) {
-                        entry.2 = value.clone();
-                    }
-                }
-                None => self.absent += 1,
-            },
+            }
             Op::Insert { .. } | Op::Delete { .. } | Op::Mark { .. } => {}
+        }
+    }
+
+    /// A record's sets, per key, on the items still live.
+    fn intend(&mut self, intent: &[Intent], own: u32) {
+        for (id, key, value) in intent {
+            if let Some((_, _, Value::Object(object))) = self.alive.get_mut(&id.resolved(own)) {
+                object.insert(*key, value.clone());
+            }
         }
     }
 
@@ -505,16 +539,19 @@ impl Oracle {
         let head = list.head();
         let mut faults = Faults::default();
         let mut seen = HashSet::new();
+        let mut identities = HashSet::new();
         for (key, item) in list::keyed(&[&head]) {
-            let Some(identity) = identity(&item.value) else {
-                faults.extra += 1;
-                continue;
-            };
-            if !seen.insert(identity) {
+            if !seen.insert(item.id) {
                 faults.dup += 1;
                 continue;
             }
-            let Some((run, off, value)) = self.alive.get(&identity) else {
+            if let Some(identity) = identity(&item.value) {
+                if !identities.insert(identity) {
+                    faults.dup += 1;
+                    continue;
+                }
+            }
+            let Some((run, off, value)) = self.alive.get(&item.id) else {
                 faults.extra += 1;
                 continue;
             };
@@ -534,25 +571,20 @@ impl Oracle {
             if expected.as_slice() != [key] {
                 faults.misplaced += 1;
             }
-            if *value != item.value {
+            if !same(value, &item.value) {
                 faults.wrong += 1;
             }
         }
-        faults.lost = self
-            .alive
-            .keys()
-            .filter(|identity| !seen.contains(identity))
-            .count();
+        faults.lost = self.alive.keys().filter(|id| !seen.contains(*id)).count();
         Ok(faults)
     }
 
-    /// After a reset: the head's ids are new, its keys and values unchanged.
-    fn reseat(&mut self, list: &List) {
-        self.by_id.clear();
+    /// After a reset: the head's ids are new, minted in key order, its keys and values unchanged.
+    fn reseat(&mut self, before: &[ItemId], list: &List) {
         let head = list.head();
-        for item in list::render(&[&head]) {
-            if let Some(identity) = identity(&item.value) {
-                self.by_id.insert(item.id, identity);
+        for (old, item) in before.iter().zip(list::render(&[&head])) {
+            if let Some(entry) = self.alive.remove(old) {
+                self.alive.insert(item.id, entry);
             }
         }
     }
@@ -567,6 +599,8 @@ pub(super) struct World {
     pub(super) at_folds: Faults,
     pub(super) random: Random,
     refuse: f64,
+    /// How written items match the view's: a list of plain values when by value.
+    identity: Identity,
     next_rec: usize,
     next_identity: u64,
     pad: usize,
@@ -595,9 +629,15 @@ impl World {
         random: Random,
         refuse: f64,
         routing: Routing,
+        identity: Identity,
     ) -> Out<Self> {
         let values: Vec<Value> = (0..seed)
-            .map(|at| valued(u64::try_from(at).unwrap_or(0), 0, pad))
+            .map(|at| match identity {
+                Identity::Id => valued(u64::try_from(at).unwrap_or(0), pad),
+                Identity::Value => {
+                    Value::Float64(PLAIN.get(at % PLAIN.len()).copied().unwrap_or(0.0))
+                }
+            })
             .collect();
         let list = List::new(&values, per, bound, routing)?;
         let mut writers = Writers::default();
@@ -613,6 +653,7 @@ impl World {
             at_folds: Faults::default(),
             random,
             refuse,
+            identity,
             next_rec: 0,
             next_identity: u64::try_from(seed).unwrap_or(0),
             pad,
@@ -641,7 +682,11 @@ impl World {
                 ops: rec.ops.clone(),
             }
             .encode();
-            if Row::decode(&bytes).map_err(|error| error.to_string())?.ops != rec.ops {
+            if Row::decode(&bytes)
+                .map_err(|error| error.to_string())?
+                .encode()
+                != bytes
+            {
                 return Err("a row read back apart".to_owned());
             }
             for byte in bytes {
@@ -659,6 +704,7 @@ impl World {
                     *count += 1;
                 }
             }
+            self.oracle.intend(&rec.intent, *own);
         }
         let records: Vec<(u32, &Rec)> = owns.iter().copied().zip(&rows).collect();
         self.list.fold(&records, &mut self.fresh)?;
@@ -680,9 +726,13 @@ impl World {
     fn reset(&mut self, devices: &mut [Dev]) -> Out<()> {
         self.fold()?;
         let before = self.list.head();
-        let old = list::render(&[&before]).first().map(|item| item.id);
+        let ids: Vec<ItemId> = list::render(&[&before])
+            .iter()
+            .map(|item| item.id)
+            .collect();
+        let old = ids.first().copied();
         self.list.reset()?;
-        self.oracle.reseat(&self.list);
+        self.oracle.reseat(&ids, &self.list);
         self.resets += 1;
         for d in devices.iter_mut() {
             d.sync(self);
@@ -693,7 +743,7 @@ impl World {
                 match list::diff(
                     &[&view],
                     &rec.written,
-                    Identity::Id,
+                    self.identity,
                     author,
                     &mut d.counter,
                     &d.router,
@@ -714,6 +764,7 @@ impl World {
                 ops: vec![Op::Drop { id }],
                 seen: vec![None],
                 written: Vec::new(),
+                intent: Vec::new(),
                 sent: true,
             };
             self.next_rec += 1;
@@ -723,6 +774,31 @@ impl World {
         }
         Ok(())
     }
+}
+
+/// The keys a write changed on the items it read, by their bytes against the view.
+fn intended(view: &Chunk, written: &[Written]) -> Vec<Intent> {
+    let held: HashMap<ItemId, &Value> = list::render(&[view])
+        .into_iter()
+        .map(|item| (item.id, &item.value))
+        .collect();
+    let mut out = Vec::new();
+    for each in written {
+        let (Some(id), Value::Object(now)) = (each.id, &each.value) else {
+            continue;
+        };
+        let Some(Value::Object(was)) = held.get(&id) else {
+            continue;
+        };
+        for key in ["a", "b"] {
+            if let (Some(now), Some(was)) = (now.get(key), was.get(key)) {
+                if !same(now, was) {
+                    out.push((id, key, now.clone()));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Each op's item's key in `view`: a drop's, a move's or a set's.
@@ -872,9 +948,16 @@ impl Dev {
         Ok(view)
     }
 
-    /// One whole-array write: `edits` changes to its view's items (a move, a drop, a put or a
-    /// set), diffed against the view. With `hot`, half the moves take the view's first item.
-    pub(super) fn write(&mut self, world: &mut World, edits: usize, hot: bool) -> Out<()> {
+    /// One whole-array write: `edits` changes to its view's items (a move, a drop, a put or, with
+    /// odds `sets`, one key of an item set), diffed against the view. With `hot`, half the moves
+    /// and sets take the view's first item.
+    pub(super) fn write(
+        &mut self,
+        world: &mut World,
+        edits: usize,
+        hot: bool,
+        sets: f64,
+    ) -> Out<()> {
         let view = self.view(world)?;
         let mut written: Vec<Written> = list::render(&[&view])
             .into_iter()
@@ -886,8 +969,26 @@ impl Dev {
         let mut moved = false;
         for _ in 0..edits {
             let n = written.len();
+            let set = world.random.next() < sets && world.identity == Identity::Id;
             let roll = world.random.next();
-            if roll < 0.45 && n > 0 {
+            if set && n > 0 {
+                let at = if hot && world.random.next() < 0.5 {
+                    0
+                } else {
+                    world.random.below(n)
+                };
+                let key = if world.random.next() < 0.5 { "a" } else { "b" };
+                let value = Value::Float64(
+                    PALETTE
+                        .get(world.random.below(PALETTE.len()))
+                        .copied()
+                        .unwrap_or(0.0),
+                );
+                if let Some(Value::Object(object)) = written.get_mut(at).map(|each| &mut each.value)
+                {
+                    object.insert(key, value);
+                }
+            } else if roll < 0.45 && n > 0 {
                 let from = if hot && world.random.next() < 0.5 {
                     0
                 } else {
@@ -899,30 +1000,28 @@ impl Dev {
                 moved |= from != to;
             } else if roll < 0.6 && n > 0 {
                 written.remove(world.random.below(n));
-            } else if roll < 0.85 || n == 0 {
+            } else {
                 let at = world.random.below(n + 1);
                 let identity = world.next_identity;
                 world.next_identity += 1;
-                written.insert(
-                    at,
-                    Written {
-                        id: None,
-                        value: valued(identity, 0, world.pad),
-                    },
-                );
-            } else {
-                let at = world.random.below(n);
-                if let Some(each) = written.get_mut(at) {
-                    let identity = identity(&each.value).unwrap_or(0);
-                    each.value = valued(identity, state(&each.value) + 1, padding(&each.value));
-                }
+                let value = match world.identity {
+                    Identity::Id => valued(identity, world.pad),
+                    Identity::Value => Value::Float64(
+                        PLAIN
+                            .get(world.random.below(PLAIN.len()))
+                            .copied()
+                            .unwrap_or(0.0),
+                    ),
+                };
+                written.insert(at, Written { id: None, value });
             }
         }
+        let intent = intended(&view, &written);
         let author = self.author();
         let ops = list::diff(
             &[&view],
             &written,
-            Identity::Id,
+            world.identity,
             author,
             &mut self.counter,
             &self.router,
@@ -936,7 +1035,7 @@ impl Dev {
                 .filter(|op| matches!(op, Op::Move { .. }))
                 .count();
         }
-        if ops.is_empty() {
+        if ops.is_empty() && intent.is_empty() {
             return Ok(());
         }
         let seen = seen(&view, &ops);
@@ -948,6 +1047,7 @@ impl Dev {
             ops,
             seen,
             written,
+            intent,
             sent: false,
         });
         Ok(())
@@ -1001,6 +1101,8 @@ pub(super) struct Config {
     hot: bool,
     reset: f64,
     multi: f64,
+    sets: f64,
+    identity: Identity,
 }
 
 const NONE: usize = usize::MAX;
@@ -1011,15 +1113,14 @@ const NONE: usize = usize::MAX;
 )]
 const fn config(
     name: &'static str,
-    devices: usize,
-    steps: usize,
-    runs: usize,
-    bytes: usize,
+    [devices, steps, runs, bytes]: [usize; 4],
     refuse: f64,
     seed: usize,
     hot: bool,
     reset: f64,
     multi: f64,
+    sets: f64,
+    identity: Identity,
 ) -> Config {
     Config {
         name,
@@ -1032,105 +1133,123 @@ const fn config(
         hot,
         reset,
         multi,
+        sets,
+        identity,
     }
 }
 
-pub(super) const CONFIGS: [Config; 8] = [
+const ID: Identity = Identity::Id;
+
+pub(super) const CONFIGS: [Config; 10] = [
     config(
         "single edits: 3 devices, 200 steps",
-        3,
-        200,
-        3,
-        96,
+        [3, 200, 3, 96],
         0.0,
         6,
         false,
         0.0,
         0.0,
+        0.15,
+        ID,
     ),
     config(
         "refusals: 4 devices, 240 steps",
-        4,
-        240,
-        3,
-        96,
+        [4, 240, 3, 96],
         0.15,
         6,
         false,
         0.0,
         0.0,
+        0.15,
+        ID,
     ),
     config(
         "hot item: 6 devices, 300 steps",
-        6,
-        300,
-        3,
-        128,
+        [6, 300, 3, 128],
         0.05,
         8,
         true,
         0.0,
         0.0,
+        0.15,
+        ID,
     ),
     config(
         "multi-edit writes: 4 devices, 300 steps",
-        4,
-        300,
-        3,
-        96,
+        [4, 300, 3, 96],
         0.1,
         8,
         false,
         0.0,
         0.3,
+        0.15,
+        ID,
     ),
     config(
         "size bound only: 4 devices, 400 steps, bytes 64",
-        4,
-        400,
-        NONE,
-        64,
+        [4, 400, NONE, 64],
         0.1,
         4,
         false,
         0.0,
         0.15,
+        0.15,
+        ID,
     ),
     config(
         "run bound only: 4 devices, 400 steps, runs 2",
-        4,
-        400,
-        2,
-        NONE,
+        [4, 400, 2, NONE],
         0.1,
         4,
         false,
         0.0,
         0.15,
+        0.15,
+        ID,
     ),
     config(
         "deep: 5 devices, 600 steps, runs 2 and bytes 80",
-        5,
-        600,
-        2,
-        80,
+        [5, 600, 2, 80],
         0.1,
         4,
         true,
         0.0,
         0.15,
+        0.15,
+        ID,
     ),
     config(
         "resets: 4 devices, 400 steps",
-        4,
-        400,
-        3,
-        96,
+        [4, 400, 3, 96],
         0.1,
         6,
         false,
         0.01,
         0.15,
+        0.15,
+        ID,
+    ),
+    config(
+        "keys: 2 devices set the keys of one item, 300 steps",
+        [2, 300, 3, 96],
+        0.0,
+        4,
+        true,
+        0.0,
+        0.3,
+        0.8,
+        ID,
+    ),
+    config(
+        "plain values: 4 devices, 300 steps, duplicates and floats",
+        [4, 300, 3, 96],
+        0.1,
+        8,
+        true,
+        0.0,
+        0.3,
+        0.0,
+        Identity::Value,
     ),
 ];
 
@@ -1146,7 +1265,16 @@ fn fuzz(seed: u32, o: &Config, routing: Routing) -> Out<Ran> {
         chars: NONE,
         runs: o.runs,
     };
-    let mut world = World::new(o.seed, NONE, 0, bound, Random::new(seed), o.refuse, routing)?;
+    let mut world = World::new(
+        o.seed,
+        NONE,
+        0,
+        bound,
+        Random::new(seed),
+        o.refuse,
+        routing,
+        o.identity,
+    )?;
     let mut devices: Vec<Dev> = (0..o.devices)
         .map(|index| Dev::new(index + 1, &world))
         .collect();
@@ -1166,7 +1294,7 @@ fn fuzz(seed: u32, o: &Config, routing: Routing) -> Out<Ran> {
             } else {
                 1
             };
-            d.write(&mut world, edits, o.hot)?;
+            d.write(&mut world, edits, o.hot, o.sets)?;
         } else if roll < 0.7 {
             if !d.offline {
                 let max = 1 + world.random.below(4);
@@ -1198,6 +1326,7 @@ fn fuzz(seed: u32, o: &Config, routing: Routing) -> Out<Ran> {
         }
     }
     world.fold()?;
+    world.list.reread()?;
     let head = world.list.head().encode().map_err(fault)?;
     let mut converged = true;
     for d in &mut devices {
@@ -1309,13 +1438,22 @@ pub(super) fn search(o: &Config, seeds: u32, routing: Routing) -> Out<serde_json
 /// stale key goes through), the duplicates left, and moves a moving write.
 #[expect(clippy::too_many_lines, reason = "one model and its counts")]
 pub(super) fn cost(items0: usize, writers: usize) -> Out<serde_json::Value> {
-    const PAD: usize = 28;
+    const PAD: usize = 8;
     let bound = Bound {
         bytes: 4096,
         chars: NONE,
         runs: Bound::RUNS,
     };
-    let mut world = World::new(items0, 100, PAD, bound, Random::new(11), 0.0, Routing::Id)?;
+    let mut world = World::new(
+        items0,
+        100,
+        PAD,
+        bound,
+        Random::new(11),
+        0.0,
+        Routing::Id,
+        Identity::Id,
+    )?;
     world.quiet = true;
     let mut devices: Vec<Dev> = (0..writers)
         .map(|index| Dev::new(index + 1, &world))
@@ -1362,7 +1500,7 @@ pub(super) fn cost(items0: usize, writers: usize) -> Out<serde_json::Value> {
                     at.min(put.len()),
                     Written {
                         id: None,
-                        value: valued(identity, 0, PAD),
+                        value: valued(identity, PAD),
                     },
                 );
                 batch.push((put, false));
@@ -1400,6 +1538,7 @@ pub(super) fn cost(items0: usize, writers: usize) -> Out<serde_json::Value> {
                     seen: vec![None; ops.len()],
                     ops,
                     written: Vec::new(),
+                    intent: Vec::new(),
                     sent: true,
                 });
             }
@@ -1448,5 +1587,161 @@ pub(super) fn cost(items0: usize, writers: usize) -> Out<serde_json::Value> {
         "chunkBytesAnItem": ratio(chunk_bytes, held),
         "indexBytesAnItem": ratio(index_bytes, held),
         "liveItems": held,
+    }))
+}
+
+/// The review's F2 rows: how documents an op hold over time when an item's index entry is old.
+/// `big`: one write puts 2,000 items at once, so their chunk is re-keyed many times in that
+/// fold, then 40 rounds of 20 writers each set a key of one of them. Otherwise: 2,000 items, and
+/// 40 rounds of 10 writers each putting 5 items at a random place (re-keying the chunks around
+/// them) beside 10 writers each setting a key of one of 100 items no write ever moves. Counted:
+/// documents and maps an op over the first and the last 10 rounds.
+pub(super) fn churn(big: bool) -> Out<serde_json::Value> {
+    const PAD: usize = 8;
+    const ROUNDS: usize = 40;
+    const WRITERS: usize = 20;
+    let bound = Bound {
+        bytes: 4096,
+        chars: NONE,
+        runs: Bound::RUNS,
+    };
+    let mut world = World::new(
+        if big { 0 } else { 2000 },
+        100,
+        PAD,
+        bound,
+        Random::new(13),
+        0.0,
+        Routing::Id,
+        Identity::Id,
+    )?;
+    world.quiet = true;
+    let mut devices: Vec<Dev> = (0..WRITERS)
+        .map(|index| Dev::new(index + 1, &world))
+        .collect();
+    let push = |world: &mut World, d: &mut Dev, written: &[Written]| -> Out<()> {
+        let view = world.list.head();
+        let author = d.author();
+        let ops = list::diff(
+            &[&view],
+            written,
+            Identity::Id,
+            author,
+            &mut d.counter,
+            &d.router,
+        )
+        .map_err(fault)?;
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let id = world.next_rec;
+        world.next_rec += 1;
+        world.rows.push(Rec {
+            id,
+            writer: d.writer,
+            seen: vec![None; ops.len()],
+            ops,
+            written: Vec::new(),
+            intent: Vec::new(),
+            sent: true,
+        });
+        Ok(())
+    };
+    let targets: Vec<ItemId> = if big {
+        let Some(d) = devices.first_mut() else {
+            return Err("no writer".to_owned());
+        };
+        d.sync(&world);
+        let written: Vec<Written> = (0..2000)
+            .map(|_| {
+                let identity = world.next_identity;
+                world.next_identity += 1;
+                Written {
+                    id: None,
+                    value: valued(identity, PAD),
+                }
+            })
+            .collect();
+        push(&mut world, d, &written)?;
+        world.fold()?;
+        list::render(&[&world.list.head()])
+            .iter()
+            .map(|item| item.id)
+            .collect()
+    } else {
+        list::render(&[&world.list.head()])
+            .iter()
+            .step_by(20)
+            .map(|item| item.id)
+            .collect()
+    };
+    let rekeys_before = world.list.rekeys;
+    let mut rounds = Vec::with_capacity(ROUNDS);
+    for round in 0..ROUNDS {
+        let (docs, ops, maps) = (world.list.documents, world.list.ops, world.list.parts[2]);
+        let view = world.list.head();
+        let base: Vec<Written> = list::render(&[&view])
+            .into_iter()
+            .map(|item| Written {
+                id: Some(item.id),
+                value: item.value.clone(),
+            })
+            .collect();
+        for (w, d) in devices.iter_mut().enumerate() {
+            d.sync(&world);
+            let mut written = base.clone();
+            if !big && w < WRITERS / 2 {
+                let at = world.random.below(written.len() + 1);
+                for _ in 0..5 {
+                    let identity = world.next_identity;
+                    world.next_identity += 1;
+                    written.insert(
+                        at,
+                        Written {
+                            id: None,
+                            value: valued(identity, PAD),
+                        },
+                    );
+                }
+            } else {
+                let target = targets.get(world.random.below(targets.len())).copied();
+                let each = written.iter_mut().find(|each| each.id == target);
+                if let Some(Value::Object(object)) = each.map(|each| &mut each.value) {
+                    let mark = u32::try_from(round * WRITERS + w).unwrap_or(0);
+                    object.insert("a", Value::Float64(f64::from(mark)));
+                }
+            }
+            push(&mut world, d, &written)?;
+        }
+        for at in (1..world.rows.len()).rev() {
+            let other = world.random.below(at + 1);
+            world.rows.swap(at, other);
+        }
+        world.fold()?;
+        rounds.push((
+            world.list.documents - docs,
+            world.list.ops - ops,
+            world.list.parts[2] - maps,
+        ));
+    }
+    let span = |range: std::ops::Range<usize>| {
+        let picked = rounds.get(range).unwrap_or_default();
+        let (docs, ops, maps) = picked.iter().fold((0, 0, 0), |sum, round| {
+            (sum.0 + round.0, sum.1 + round.1, sum.2 + round.2)
+        });
+        (ratio(docs, ops), ratio(maps, ops))
+    };
+    let (first, first_maps) = span(0..10);
+    let (last, last_maps) = span(ROUNDS - 10..ROUNDS);
+    Ok(json!({
+        "churn": if big { "one write puts 2,000 items, then sets" } else { "puts beside set-only items" },
+        "rounds": ROUNDS,
+        "writers": WRITERS,
+        "docsAnOp first": first,
+        "docsAnOp last": last,
+        "mapsAnOp first": first_maps,
+        "mapsAnOp last": last_maps,
+        "rekeys": world.list.rekeys - rekeys_before,
+        "rekeysOfThePut": rekeys_before,
     }))
 }

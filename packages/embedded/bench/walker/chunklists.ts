@@ -11,13 +11,14 @@
 import type { Value } from "convex/values";
 
 import { EmbeddedInvariantError, errorMessage } from "../../src/lib/error";
+import { Reader } from "../../src/lib/reader";
 import { Writer as Bytes } from "../../src/lib/writer";
 import type { Writer } from "../../src/sequence/id";
 import { Chunk } from "../../src/sequence/chunk/codec";
 import { type Bound, type Chunks, Fold, type Next } from "../../src/sequence/chunk/fold";
-import { type Ids, type Index, type Item, ItemId } from "../../src/sequence/chunk/items";
+import { Ids, Index, type Item, ItemId } from "../../src/sequence/chunk/items";
 import { Author, Element, type Inc, type Run, Runs } from "../../src/sequence/chunk/key";
-import { List, type Written } from "../../src/sequence/chunk/list";
+import { type Identity, List, type Written } from "../../src/sequence/chunk/list";
 import { KeyMaps } from "../../src/sequence/chunk/map";
 import type { Counter } from "../../src/sequence/chunk/mint";
 import { type Op, Row } from "../../src/sequence/chunk/op";
@@ -57,23 +58,48 @@ const fnv = (hash: number, bytes: Uint8Array): number => {
 
 const ratio = (n: number, d: number): number => Math.round((n / Math.max(d, 1)) * 100) / 100;
 
-const valued = (identity: number, state: number, pad: number): Value =>
-  `${identity}.${state}`.padEnd(pad, "-");
+/** An item's value: its identity `n`, two keys a write sets on its own, `a` and `b`, and `p`
+ * padded to `pad` chars. */
+const valued = (identity: number, pad: number): Value => ({
+  a: 0,
+  b: 0,
+  n: identity,
+  p: "-".repeat(pad),
+});
+
+const objectOf = (value: Value): Record<string, Value> | undefined =>
+  typeof value === "object" &&
+  value !== null &&
+  !Array.isArray(value) &&
+  !(value instanceof ArrayBuffer)
+    ? value
+    : undefined;
 
 const identity = (value: Value): number | undefined => {
-  if (typeof value !== "string") return undefined;
-  const head = value.split(".")[0] ?? "";
-  return /^\d+$/.test(head) ? Number(head) : undefined;
+  const n = objectOf(value)?.n;
+  return typeof n === "number" ? n : undefined;
 };
 
-const state = (value: Value): number => {
-  if (typeof value !== "string") return 0;
-  const raw = (value.split(".")[1] ?? "").replace(/-+$/, "");
-  return /^\d+$/.test(raw) ? Number(raw) : 0;
+/** The values a set writes, `-0` beside `0` and NaN among them, which only their bytes tell
+ * apart (docs/spec/fields/kinds.yaml, Diff). */
+const PALETTE: readonly number[] = [0, -0, Number.NaN, 1.5, 2.5];
+
+/** A list of plain values: duplicates, floats, `-0` and NaN. */
+const PLAIN: readonly number[] = [1, 2, 2, -0, 0, Number.NaN];
+
+const spelled = (value: Value): Uint8Array => {
+  const out = new Bytes();
+  out.value(value);
+  return out.finish();
 };
 
-const padding = (value: Value): number =>
-  typeof value === "string" && value.endsWith("-") ? value.length : 0;
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean =>
+  a.length === b.length && a.every((byte, index) => byte === b[index]);
+
+const same = (a: Value, b: Value): boolean => sameBytes(spelled(a), spelled(b));
+
+/** One key a write set on an item it read, as its author meant it: what the oracle applies. */
+type Intent = readonly [ItemId, "a" | "b", Value];
 
 const sameSpan = (a: Span, b: Span): boolean =>
   Runs.equal(a.run, b.run) && a.off === b.off && a.len === b.len;
@@ -86,6 +112,8 @@ interface Rec {
   readonly seen: readonly (Span | undefined)[];
   /** The whole array it was diffed from, replayed after a reset. */
   readonly written: readonly Written[];
+  /** The keys it set on items it read. */
+  readonly intent: readonly Intent[];
   sent: boolean;
 }
 
@@ -221,6 +249,31 @@ class Field {
     this.version += 1;
   }
 
+  /** Every chunk, index chunk and the directory read back from their bytes to the same bytes. */
+  reread(): void {
+    for (const chunk of this.chunks()) {
+      const bytes = chunk.encode();
+      if (!sameBytes(Chunk.decodeList(bytes, chunk.inc).encode(), bytes))
+        throw new EmbeddedInvariantError(`chunk ${chunk.inc} read back apart`);
+    }
+    for (const shelf of this.index.shelves) {
+      const ids = this.store.shelves.get(shelf.number);
+      if (ids === undefined) continue;
+      const bytes = ids.encode();
+      if (!sameBytes(Ids.decode(bytes, shelf.number).encode(), bytes))
+        throw new EmbeddedInvariantError(`index chunk ${shelf.number} read back apart`);
+    }
+    const out = new Bytes();
+    this.index.write(out);
+    const bytes = out.finish();
+    const reader = new Reader(bytes);
+    const again = new Bytes();
+    Index.read(reader).write(again);
+    reader.finish();
+    if (!sameBytes(again.finish(), bytes))
+      throw new EmbeddedInvariantError("the id index's directory read back apart");
+  }
+
   /** The router's, the directory's, every chunk's and every index chunk's bytes, FNV-1a, for the
    * ports to compare: the chunk bytes and the index bytes. */
   digest(hash: { value: number }): [number, number] {
@@ -257,25 +310,15 @@ const faultless = (): Faults => ({ dup: 0, lost: 0, extra: 0, misplaced: 0, wron
 
 const bad = (f: Faults): boolean => f.dup + f.lost + f.extra + f.misplaced + f.wrong > 0;
 
-/** Each live identity's last committed key and value, in commit order. */
+/** Each live item's last committed key, and its value with each key as last committed, by id. */
 class Oracle {
-  readonly alive = new Map<number, [Run, number, Value]>();
-  readonly byId = new Map<string, number>();
+  readonly alive = new Map<string, [Run, number, Value]>();
   /** Ops whose item the list did not hold when they folded. */
   absent = 0;
 
   seed(field: Field): void {
-    for (const [key, item] of List.keyed([field.head()])) {
-      const id = identity(item.value);
-      if (id === undefined) continue;
-      this.alive.set(id, [key.run, key.off, item.value]);
-      this.byId.set(item.id.name, id);
-    }
-  }
-
-  #live(id: ItemId, own: number): number | undefined {
-    const found = this.byId.get(id.resolved(own).name);
-    return found !== undefined && this.alive.has(found) ? found : undefined;
+    for (const [key, item] of List.keyed([field.head()]))
+      this.alive.set(item.id.name, [key.run, key.off, item.value]);
   }
 
   apply(op: Op, own: number): void {
@@ -287,53 +330,59 @@ class Oracle {
           for (let at = 0; at < span.len; at++) {
             const item = op.items[next++];
             if (item === undefined) break;
-            const id = identity(item.value);
-            if (id === undefined) continue;
-            this.alive.set(id, [run, span.off + at, item.value]);
-            this.byId.set(item.id.resolved(own).name, id);
+            this.alive.set(item.id.resolved(own).name, [run, span.off + at, item.value]);
           }
         }
         return;
       }
       case "drop":
-      case "move":
-      case "set": {
-        const id = this.#live(op.id, own);
-        if (id === undefined) {
-          this.absent += 1;
-          return;
-        }
-        const entry = this.alive.get(id);
-        if (entry === undefined) return;
-        if (op.kind === "drop") this.alive.delete(id);
-        else if (op.kind === "set") entry[2] = op.value;
-        else {
-          const [span] = op.spans;
-          if (span === undefined) return;
+        if (!this.alive.delete(op.id.resolved(own).name)) this.absent += 1;
+        return;
+      case "move": {
+        const entry = this.alive.get(op.id.resolved(own).name);
+        const [span] = op.spans;
+        if (entry === undefined) this.absent += 1;
+        else if (span !== undefined) {
           entry[0] = Runs.resolve(span.run, own);
           entry[1] = span.off;
         }
         return;
       }
+      case "set":
+        if (!this.alive.has(op.id.resolved(own).name)) this.absent += 1;
+        return;
       default:
+    }
+  }
+
+  /** A record's sets, per key, on the items still live. */
+  intend(intent: readonly Intent[], own: number): void {
+    for (const [id, key, value] of intent) {
+      const entry = this.alive.get(id.resolved(own).name);
+      const object = entry === undefined ? undefined : objectOf(entry[2]);
+      if (entry !== undefined && object !== undefined) entry[2] = { ...object, [key]: value };
     }
   }
 
   check(field: Field): Faults {
     const faults = faultless();
-    const seen = new Set<number>();
+    const seen = new Set<string>();
+    const identities = new Set<number>();
     for (const [key, item] of List.keyed([field.head()])) {
-      const id = identity(item.value);
-      if (id === undefined) {
-        faults.extra += 1;
-        continue;
-      }
-      if (seen.has(id)) {
+      if (seen.has(item.id.name)) {
         faults.dup += 1;
         continue;
       }
-      seen.add(id);
-      const held = this.alive.get(id);
+      seen.add(item.id.name);
+      const id = identity(item.value);
+      if (id !== undefined) {
+        if (identities.has(id)) {
+          faults.dup += 1;
+          continue;
+        }
+        identities.add(id);
+      }
+      const held = this.alive.get(item.id.name);
       if (held === undefined) {
         faults.extra += 1;
         continue;
@@ -343,21 +392,41 @@ class Oracle {
       const only = expected[0];
       if (expected.length !== 1 || only === undefined || !sameSpan(only, key))
         faults.misplaced += 1;
-      if (value !== item.value) faults.wrong += 1;
+      if (!same(value, item.value)) faults.wrong += 1;
     }
-    for (const id of this.alive.keys()) if (!seen.has(id)) faults.lost += 1;
+    for (const name of this.alive.keys()) if (!seen.has(name)) faults.lost += 1;
     return faults;
   }
 
-  /** After a reset: the head's ids are new, its keys and values unchanged. */
-  reseat(field: Field): void {
-    this.byId.clear();
-    for (const item of List.render([field.head()])) {
-      const id = identity(item.value);
-      if (id !== undefined) this.byId.set(item.id.name, id);
-    }
+  /** After a reset: the head's ids are new, minted in key order, its keys and values unchanged. */
+  reseat(before: readonly ItemId[], field: Field): void {
+    List.render([field.head()]).forEach((item, at) => {
+      const old = before[at];
+      if (old === undefined) return;
+      const entry = this.alive.get(old.name);
+      if (entry === undefined) return;
+      this.alive.delete(old.name);
+      this.alive.set(item.id.name, entry);
+    });
   }
 }
+
+/** The keys a write changed on the items it read, by their bytes against the view. */
+const intended = (view: Chunk, written: readonly Written[]): Intent[] => {
+  const held = new Map(List.render([view]).map((item) => [item.id.name, item.value] as const));
+  const out: Intent[] = [];
+  for (const each of written) {
+    const now = objectOf(each.value);
+    if (each.id === undefined || now === undefined) continue;
+    const was = objectOf(held.get(each.id.name) ?? null);
+    if (was === undefined) continue;
+    for (const key of ["a", "b"] as const) {
+      const [a, b] = [now[key], was[key]];
+      if (a !== undefined && b !== undefined && !same(a, b)) out.push([each.id, key, a]);
+    }
+  }
+  return out;
+};
 
 /** Each op's item's key in `view`: a drop's, a move's or a set's. */
 const seenIn = (view: Chunk, ops: readonly Op[]): (Span | undefined)[] => {
@@ -458,8 +527,12 @@ class World {
     readonly random: Random,
     readonly refuse: number,
     routing: Routing,
+    /** How written items match the view's: a list of plain values when by value. */
+    readonly identity: Identity,
   ) {
-    const values = Array.from({ length: seed }, (_, at) => valued(at, 0, pad));
+    const values = Array.from({ length: seed }, (_, at) =>
+      identity === "id" ? valued(at, pad) : (PLAIN[at % PLAIN.length] ?? 0),
+    );
     this.field = new Field(values, per, bound, routing);
     this.writers.admit(seeder());
     this.oracle.seed(this.field);
@@ -473,8 +546,7 @@ class World {
     rows.forEach((rec, at) => {
       const own = owns[at] ?? 0;
       const bytes = new Row(rec.ops).encode();
-      const again = new Row(Row.decode(bytes).ops).encode();
-      if (again.length !== bytes.length || again.some((byte, index) => byte !== bytes[index]))
+      if (!sameBytes(new Row(Row.decode(bytes).ops).encode(), bytes))
         throw new EmbeddedInvariantError("a row read back apart");
       this.rowsHash = fnv(this.rowsHash, bytes);
       for (const op of rec.ops) {
@@ -482,6 +554,7 @@ class World {
         const kind = op.kind === "put" ? 0 : op.kind === "drop" ? 1 : op.kind === "move" ? 2 : 3;
         this.kinds[kind] = (this.kinds[kind] ?? 0) + 1;
       }
+      this.oracle.intend(rec.intent, own);
     });
     this.field.fold(
       rows.map((rec, at) => [owns[at] ?? 0, rec] as const),
@@ -504,9 +577,10 @@ class World {
    * before. A stale row dropping an id read before the reset is then folded, and must be no work. */
   reset(devices: readonly Dev[]): void {
     this.fold();
-    const old = List.render([this.field.head()])[0]?.id;
+    const ids = List.render([this.field.head()]).map((item) => item.id);
+    const old = ids[0];
     this.field.reset();
-    this.oracle.reseat(this.field);
+    this.oracle.reseat(ids, this.field);
     this.resets += 1;
     for (const d of devices) {
       d.sync(this);
@@ -516,7 +590,7 @@ class World {
         const view = d.view(this);
         let ops: Op[];
         try {
-          ops = List.diff([view], rec.written, "id", d.author, d.counter, d.router);
+          ops = List.diff([view], rec.written, this.identity, d.author, d.counter, d.router);
         } catch {
           this.refusedAtReset += 1;
           continue;
@@ -531,6 +605,7 @@ class World {
         ops: [{ kind: "drop", id: old, spans: [] }],
         seen: [undefined],
         written: [],
+        intent: [],
         sent: true,
       });
       this.stale += 1;
@@ -568,9 +643,10 @@ class Dev {
     return view;
   }
 
-  /** One whole-array write: `edits` changes to its view's items (a move, a drop, a put or a set),
-   * diffed against the view. With `hot`, half the moves take the view's first item. */
-  write(world: World, edits: number, hot: boolean): void {
+  /** One whole-array write: `edits` changes to its view's items (a move, a drop, a put or, with
+   * odds `sets`, one key of an item set), diffed against the view. With `hot`, half the moves and
+   * sets take the view's first item. */
+  write(world: World, edits: number, hot: boolean, sets: number): void {
     const view = this.view(world);
     const written: Written[] = List.render([view]).map((item) => ({
       id: item.id,
@@ -579,41 +655,48 @@ class Dev {
     let moved = false;
     for (let edit = 0; edit < edits; edit++) {
       const n = written.length;
+      const set = world.random.next() < sets && world.identity === "id";
       const roll = world.random.next();
-      if (roll < 0.45 && n > 0) {
+      if (set && n > 0) {
+        const at = hot && world.random.next() < 0.5 ? 0 : world.random.below(n);
+        const key = world.random.next() < 0.5 ? "a" : "b";
+        const value = PALETTE[world.random.below(PALETTE.length)] ?? 0;
+        const each = written[at];
+        const object = each === undefined ? undefined : objectOf(each.value);
+        if (each !== undefined && object !== undefined)
+          written[at] = { id: each.id, value: { ...object, [key]: value } };
+      } else if (roll < 0.45 && n > 0) {
         const from = hot && world.random.next() < 0.5 ? 0 : world.random.below(n);
         const to = world.random.below(n);
         const [item] = written.splice(from, 1);
         if (item !== undefined) written.splice(Math.min(to, written.length), 0, item);
         moved ||= from !== to;
       } else if (roll < 0.6 && n > 0) written.splice(world.random.below(n), 1);
-      else if (roll < 0.85 || n === 0) {
+      else {
         const at = world.random.below(n + 1);
         const id = world.nextIdentity++;
-        written.splice(at, 0, { id: undefined, value: valued(id, 0, world.pad) });
-      } else {
-        const at = world.random.below(n);
-        const each = written[at];
-        if (each !== undefined)
-          written[at] = {
-            id: each.id,
-            value: valued(identity(each.value) ?? 0, state(each.value) + 1, padding(each.value)),
-          };
+        const value =
+          world.identity === "id"
+            ? valued(id, world.pad)
+            : (PLAIN[world.random.below(PLAIN.length)] ?? 0);
+        written.splice(at, 0, { id: undefined, value });
       }
     }
-    const ops = List.diff([view], written, "id", this.author, this.counter, this.router);
+    const intent = intended(view, written);
+    const ops = List.diff([view], written, world.identity, this.author, this.counter, this.router);
     world.writes += 1;
     if (edits === 1 && moved) {
       world.movedWrites += 1;
       world.movesAuthored += ops.filter((op) => op.kind === "move").length;
     }
-    if (ops.length === 0) return;
+    if (ops.length === 0 && intent.length === 0) return;
     this.pending.push({
       id: world.nextRec++,
       writer: this.writer,
       ops,
       seen: seenIn(view, ops),
       written,
+      intent,
       sent: false,
     });
   }
@@ -660,6 +743,8 @@ interface Config {
   readonly hot: boolean;
   readonly reset: number;
   readonly multi: number;
+  readonly sets: number;
+  readonly identity: Identity;
 }
 
 const NONE = Number.MAX_SAFE_INTEGER;
@@ -670,23 +755,44 @@ const config = (
   refuse: number,
   seed: number,
   hot: boolean,
-  reset: number,
-  multi: number,
-): Config => ({ name, devices, steps, runs, bytes, refuse, seed, hot, reset, multi });
+  [reset, multi, sets]: readonly [number, number, number],
+  identity: Identity,
+): Config => ({
+  name,
+  devices,
+  steps,
+  runs,
+  bytes,
+  refuse,
+  seed,
+  hot,
+  reset,
+  multi,
+  sets,
+  identity,
+});
 
 const CONFIGS: readonly Config[] = [
-  config("single edits: 3 devices, 200 steps", [3, 200, 3, 96], 0.0, 6, false, 0.0, 0.0),
-  config("refusals: 4 devices, 240 steps", [4, 240, 3, 96], 0.15, 6, false, 0.0, 0.0),
-  config("hot item: 6 devices, 300 steps", [6, 300, 3, 128], 0.05, 8, true, 0.0, 0.0),
-  config("multi-edit writes: 4 devices, 300 steps", [4, 300, 3, 96], 0.1, 8, false, 0.0, 0.3),
+  config("single edits: 3 devices, 200 steps", [3, 200, 3, 96], 0.0, 6, false, [0, 0, 0.15], "id"),
+  config("refusals: 4 devices, 240 steps", [4, 240, 3, 96], 0.15, 6, false, [0, 0, 0.15], "id"),
+  config("hot item: 6 devices, 300 steps", [6, 300, 3, 128], 0.05, 8, true, [0, 0, 0.15], "id"),
+  config(
+    "multi-edit writes: 4 devices, 300 steps",
+    [4, 300, 3, 96],
+    0.1,
+    8,
+    false,
+    [0, 0.3, 0.15],
+    "id",
+  ),
   config(
     "size bound only: 4 devices, 400 steps, bytes 64",
     [4, 400, NONE, 64],
     0.1,
     4,
     false,
-    0.0,
-    0.15,
+    [0, 0.15, 0.15],
+    "id",
   ),
   config(
     "run bound only: 4 devices, 400 steps, runs 2",
@@ -694,8 +800,8 @@ const CONFIGS: readonly Config[] = [
     0.1,
     4,
     false,
-    0.0,
-    0.15,
+    [0, 0.15, 0.15],
+    "id",
   ),
   config(
     "deep: 5 devices, 600 steps, runs 2 and bytes 80",
@@ -703,10 +809,28 @@ const CONFIGS: readonly Config[] = [
     0.1,
     4,
     true,
-    0.0,
-    0.15,
+    [0, 0.15, 0.15],
+    "id",
   ),
-  config("resets: 4 devices, 400 steps", [4, 400, 3, 96], 0.1, 6, false, 0.01, 0.15),
+  config("resets: 4 devices, 400 steps", [4, 400, 3, 96], 0.1, 6, false, [0.01, 0.15, 0.15], "id"),
+  config(
+    "keys: 2 devices set the keys of one item, 300 steps",
+    [2, 300, 3, 96],
+    0.0,
+    4,
+    true,
+    [0, 0.3, 0.8],
+    "id",
+  ),
+  config(
+    "plain values: 4 devices, 300 steps, duplicates and floats",
+    [4, 300, 3, 96],
+    0.1,
+    8,
+    true,
+    [0, 0.3, 0],
+    "value",
+  ),
 ];
 
 const fuzz = (
@@ -722,6 +846,7 @@ const fuzz = (
     new Random(seed),
     o.refuse,
     routing,
+    o.identity,
   );
   const devices = Array.from({ length: o.devices }, (_, index) => new Dev(index + 1, world));
   for (let step = 0; step < o.steps; step++) {
@@ -734,7 +859,7 @@ const fuzz = (
     const roll = world.random.next();
     if (roll < 0.55) {
       const edits = world.random.next() < o.multi ? 2 + world.random.below(2) : 1;
-      d.write(world, edits, o.hot);
+      d.write(world, edits, o.hot, o.sets);
     } else if (roll < 0.7) {
       if (!d.offline) d.send(world, 1 + world.random.below(4));
     } else if (roll < 0.82) world.fold();
@@ -750,6 +875,7 @@ const fuzz = (
     for (const d of devices) d.sync(world);
   }
   world.fold();
+  world.field.reread();
   const head = world.field.head().encode();
   let converged = true;
   for (const d of devices) {

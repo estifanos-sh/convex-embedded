@@ -28,7 +28,10 @@
 //!   `bench/walker.ts chunk lists` prints the same lines;
 //! - `chunk listcost` counts build2.md §5's lists with real chunks and whole-array writes at 2,000
 //!   and 20,000 items and 10 and 100 writers: documents an op within 1.5x of the spike's 3.85 and
-//!   within 1.5x at 10x items and at 10x writers, no duplicate, one move a moving write;
+//!   within 1.5x at 10x items and at 10x writers, no duplicate, one move a moving write; and two
+//!   rows over time (one write putting 2,000 items, then sets of them; set-only items beside puts
+//!   that re-key their chunks): documents an op within 1.5x of the spike's and the last rounds'
+//!   within 1.5x of the first's;
 //! - `chunk held` counts lane 7's held field (`storage::held`): install, view and read at N and
 //!   10N, pending records held as anchors, and the offline nest (`chunk/held.rs`).
 //!
@@ -351,6 +354,26 @@ fn listcost() -> Result<(), String> {
             ));
         }
         lines.push((items, writers, docs));
+    }
+    for big in [true, false] {
+        let line = lists::churn(big)?;
+        println!("{line}");
+        let (first, last) = (
+            ratio(&line, "docsAnOp first"),
+            ratio(&line, "docsAnOp last"),
+        );
+        if first.is_nan()
+            || last.is_nan()
+            || last > first * 1.5
+            || last.max(first) > LIST_SPIKE * 1.5
+        {
+            red.push(format!(
+                "{}: {first} documents an op in the first 10 rounds, {last} in the last",
+                line.get("churn")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("churn")
+            ));
+        }
     }
     for &(items, writers, docs) in &lines {
         for (i, w, why) in [
