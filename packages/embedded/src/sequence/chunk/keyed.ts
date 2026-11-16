@@ -341,9 +341,6 @@ export interface Plan {
     | { readonly kind: "none" };
 }
 
-/** A declared map's or set's head: it stands while the key does. */
-export const HEAD: Value = null;
-
 const keyless = new Set(["text", "rich", "list", "tree", "value"]);
 
 export class Keyeds {
