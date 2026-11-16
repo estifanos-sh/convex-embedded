@@ -18,6 +18,7 @@ import { ReclaimCheck, type Wire } from "./reclaim";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Bound, Partitioned, Unbound } from "../../../docs/spec/mutations/admission.yaml";
+import type { Room } from "../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Unpushed } from "../../../docs/spec/sync/auth/partitions.yaml";
 import type { Refused } from "../../../docs/spec/sync/auth/switch.yaml";
 
@@ -48,7 +49,8 @@ interface Answer {
  * writes made before the move land under the user's replica, those after it under the signed-out
  * partition's while it is signed out, and no record is answered `unbound`, rejected or out of
  * order. A row forged against a field's capability or frontier is `--race fields`'s
- * (`walker/fieldauth.ts`); here a record whose row cannot be decoded stands alone in its call.
+ * (`walker/fieldauth.ts`); here a record whose row cannot be decoded takes its call's whole room
+ * ({@link Room}), so the records after it go in the next call.
  */
 export class ForgedCheck {
   constructor(private readonly setting: Setting) {}
@@ -252,13 +254,19 @@ export class ForgedCheck {
       { counter: 2, functionName: "notes:flag", args: { run: `${run}-s2` } },
     ]);
     if (
-      mixed.length !== 3 ||
+      mixed.length !== 2 ||
       !refused(mixed[1], "EMBEDDED_INVALID_ARGUMENT") ||
-      mixed[0]?.outcome === "rejected" ||
-      mixed[2]?.outcome === "rejected"
+      mixed[0]?.outcome === "rejected"
     )
       failures.push(
-        `mixed: one call of three records, the second forged, answered ${JSON.stringify(mixed)}`,
+        `mixed: one call of three records, the second forged, answered ${JSON.stringify(mixed)}, not the first and the forged one`,
+      );
+    const alone = await batch(hosted, segment, segment, [
+      { counter: 2, functionName: "notes:flag", args: { run: `${run}-s2` } },
+    ]);
+    if (alone.length !== 1 || alone[0]?.outcome === "rejected")
+      failures.push(
+        `mixed: the record past the forged one, sent alone, answered ${JSON.stringify(alone)}`,
       );
     if (!(await raised("s0")) || !(await raised("s2")))
       failures.push("mixed: the records beside a forged one wrote no row");

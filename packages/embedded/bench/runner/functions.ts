@@ -464,12 +464,7 @@ export class Verdicts {
             });
       const runs = within
         .slice(within.findIndex((event) => event.identifier === change?.by) + 1)
-        .filter(
-          (event) =>
-            identifiers.includes(text(event.identifier)) &&
-            !event.error &&
-            event.cachedResult !== true,
-        );
+        .filter((event) => identifiers.includes(text(event.identifier)) && !event.error);
       return {
         runs: runs.length,
         documents: runs.reduce(
@@ -555,7 +550,7 @@ export class Verdicts {
     return [
       ...(["read", "written"] as const).map((metric) => ({
         item: "batched",
-        gate: `push call of ${sizes} records (known red: each later record of a push reads more, its own lane)`,
+        gate: `push call of ${sizes} records, ${calls.map((push) => push[metric]).join("/")} per record (known red: each later record of a push reads more, its own lane)`,
         unit: `documents ${metric} per record`,
         n: records1,
         m: recordsM,

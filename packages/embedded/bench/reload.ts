@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
+import { connect as connectTls } from "node:tls";
 import { dirname, join } from "node:path";
 
 import { ConvexHttpClient } from "convex/browser";
@@ -79,7 +80,9 @@ interface Trial {
 /**
  * The device's network as one TCP hop to the deployment, which the check cuts and raises: cut, it
  * ends every connection it carries and refuses new ones, so the browser's socket and HTTP both
- * fail while the page itself, served from another origin, still loads.
+ * fail while the page itself, served from another origin, still loads. A target on `https` (a
+ * cloud preview, which answers only TLS under its own host name) is dialed over TLS and each
+ * request the device sends names that host, so the device itself speaks plain HTTP to the hop.
  */
 export class Hop {
   private readonly live = new Set<Socket>();
@@ -106,17 +109,17 @@ export class Hop {
         inbound.destroy();
         return;
       }
-      const outbound = createConnection(Number(this.target.port), this.target.hostname);
+      const outbound = this.dial();
       for (const socket of [inbound, outbound]) {
         this.live.add(socket);
         socket.on("close", () => this.live.delete(socket));
         socket.on("error", () => undefined);
       }
-      if (this.up === 0) inbound.pipe(outbound);
-      else
-        inbound.on("data", (chunk: Buffer) => {
-          setTimeout(() => outbound.write(chunk), this.up);
-        });
+      inbound.on("data", (chunk: Buffer) => {
+        const sent = this.named(chunk);
+        if (this.up === 0) outbound.write(sent);
+        else setTimeout(() => outbound.write(sent), this.up);
+      });
       inbound.on("data", () => {
         for (const sent of this.sending.splice(0)) sent();
       });
@@ -136,6 +139,21 @@ export class Hop {
     const address = server.address();
     if (typeof address !== "object" || address === null) throw new Error("the hop has no port");
     return `http://127.0.0.1:${address.port}`;
+  }
+
+  private dial(): Socket {
+    const { protocol, hostname, port } = this.target;
+    return protocol === "https:"
+      ? connectTls({ host: hostname, port: Number(port === "" ? 443 : port), servername: hostname })
+      : createConnection(Number(port), hostname);
+  }
+
+  /** A request's head naming this hop becomes one naming the deployment. */
+  private named(chunk: Buffer): Buffer {
+    if (this.target.protocol !== "https:") return chunk;
+    const head = chunk.toString("latin1");
+    if (!/^(GET|POST|OPTIONS|PUT|HEAD) /.test(head)) return chunk;
+    return Buffer.from(head.replace(/^Host: .*$/im, `Host: ${this.target.host}`), "latin1");
   }
 
   /** Resolves once the device next sends the deployment bytes. */

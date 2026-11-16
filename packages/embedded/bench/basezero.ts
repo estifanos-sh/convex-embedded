@@ -11,6 +11,8 @@ import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Based } from "../../../docs/spec/mutations/admission.yaml";
 import type { Forwarded } from "../../../docs/spec/fields/disclosure.yaml";
+import type { Siblings } from "../../../docs/spec/fields/conflicts.yaml";
+import type { Writer } from "../../../docs/spec/fields/ids.yaml";
 import type { Deferred, Settled } from "../../../docs/spec/fields/log.yaml";
 import type { OwnWrites } from "../../../docs/spec/queries/watches.yaml";
 import type { Rotate } from "../../../docs/spec/sync/reclaim.yaml";
@@ -47,7 +49,7 @@ type Case = "absent" | "collected" | "pulled";
  * shows the deployment's note, never loading or a note without it ({@link OwnWrites}). Last, B
  * writes a note its run reads a plain tag into, which a hosted client set meanwhile, so its write
  * at base 0 is Head'ed with no follow: B archives exactly one revision and shows the deployment's
- * note. Then B holds a late note's row whole offline while only a device-only query reads the
+ * note, the Head's text (the deployment's writer) before A's ({@link Writer}, {@link Siblings}). Then B holds a late note's row whole offline while only a device-only query reads the
  * note, and comes back: that query shows B's write, then both writers' note, never loading,
  * through its settling and reopened, then its later write's, which is the device's and
  * sends no forward call ({@link Forwarded}), replacing the note it saw once the
@@ -238,7 +240,8 @@ export class BasezeroCheck {
       "B offline",
       b.replication(({ status }) => status !== "online").then(() => true),
     );
-    await write("A", a, { n, note: "hello" });
+    const mine = "hello";
+    await write("A", a, { n, note: mine });
     await bounded(
       "A's note placed",
       new Promise<true>((resolve) => {
@@ -250,7 +253,8 @@ export class BasezeroCheck {
         });
       }),
     );
-    await hosted.mutation(tag, { n, tag: "!" });
+    const suffix = "!";
+    await hosted.mutation(tag, { n, tag: suffix });
     const retained = b.retained.length;
     const shown: unknown[] = [];
     const stop = b.watch<unknown>(
@@ -272,9 +276,10 @@ export class BasezeroCheck {
     b.network.raise();
     await idle(b, "B's Head'ed note to settle");
     const deployed = note(await hosted.query(one, { n }));
-    if (deployed !== "helloworld!")
+    const head = `world${suffix}`;
+    if (deployed !== `${head}${mine}`)
       failures.push(
-        `headed: the deployment's note is ${JSON.stringify(deployed)}, not "helloworld!"`,
+        `headed: the deployment's note is ${JSON.stringify(deployed)}, not ${JSON.stringify(`${head}${mine}`)}`,
       );
     for (const [name, device] of [
       ["A", a],

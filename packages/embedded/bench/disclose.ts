@@ -58,6 +58,7 @@ interface Edge {
   cursors: number;
   answered: number;
   rows: number;
+  secret: number;
 }
 
 interface Redaction {
@@ -246,6 +247,7 @@ export class DiscloseCheck {
         `edge: ${edge.answered} cursors of bob's page name the row the page filtered out`,
       );
     if (edge.rows > 0) failures.push(`edge: bob received ${edge.rows} changes with the row's body`);
+    if (edge.secret > 0) failures.push(`edge: the frames carried ${edge.secret} bytes of the body`);
     for (const { name, answered, secret, bodies, held } of redacted) {
       if (!answered) failures.push(`${name}: the query did not answer`);
       if (secret > 0) failures.push(`${name}: the frames carried ${secret} bytes of the body`);
@@ -360,11 +362,22 @@ export class DiscloseCheck {
     if (hidden === undefined) throw new Error("disclose: the seed made no hidden note");
     await alice.mutation(annotate, { id: hidden, body: SECRET });
     const marks = [IndexKey.encode([HIDDEN]), IndexKey.encode([hidden])];
-    const edge: Edge = { bounds: 0, bytes: 0, named: 0, cursors: 0, answered: 0, rows: 0 };
+    const edge: Edge = {
+      bounds: 0,
+      bytes: 0,
+      named: 0,
+      cursors: 0,
+      answered: 0,
+      rows: 0,
+      secret: 0,
+    };
     const bob = new Replica(join(stores, `disclose-${run}-edge.db`), url, {
       taps: {
         sent: () => undefined,
-        received: (text) => DiscloseCheck.spans(text, hidden, marks, edge),
+        received: (text) => {
+          edge.secret += (text.split(SECRET).length - 1) * SECRET.length;
+          DiscloseCheck.spans(text, hidden, marks, edge);
+        },
       },
     });
     await bob.open(true);
@@ -726,12 +739,21 @@ export class DiscloseCheck {
     }
     const fields = record(value);
     if (fields === undefined) return;
-    if (fields.withheld === true && typeof fields.rowId === "string") {
+    if (DiscloseCheck.stub(fields)) {
       seen.withheld += 1;
       seen.withheldBytes += JSON.stringify(fields).length;
       return;
     }
     for (const field of Object.values(fields)) DiscloseCheck.withheld(field, seen);
+  }
+
+  /** {@link Unreturned}: a withheld change names its table and id alone. */
+  private static stub(fields: Record<string, unknown>): boolean {
+    return (
+      Object.keys(fields).length === 2 &&
+      typeof fields.table === "string" &&
+      typeof fields.rowId === "string"
+    );
   }
 
   private static bodies(text: string, id: string): number {
@@ -743,7 +765,7 @@ export class DiscloseCheck {
       }
       const fields = record(value);
       if (fields === undefined) return;
-      if (fields.rowId === id && fields.withheld !== true) count += 1;
+      if (fields.rowId === id && !DiscloseCheck.stub(fields)) count += 1;
       for (const field of Object.values(fields)) visit(field);
     };
     visit(JSON.parse(text));
@@ -781,7 +803,7 @@ export class DiscloseCheck {
         )
           edge.cursors += 1;
         else if (key === "rowId" && field === hidden) {
-          if (fields.withheld !== true) edge.rows += 1;
+          if (!DiscloseCheck.stub(fields)) edge.rows += 1;
         } else visit(field);
       }
     };

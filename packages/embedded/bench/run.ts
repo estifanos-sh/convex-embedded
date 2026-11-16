@@ -241,14 +241,13 @@ const REPLICATION = [
 ];
 const NAMED = ["shapes"];
 // The workloads a cloud preview cannot run, each with why: most dial their deployment through
-// `Hop`, a plain TCP relay on loopback, and a preview answers only TLS under its own host name.
-const HOP = "it dials through a loopback TCP hop";
+// `Hop`, a TCP relay on loopback, which `settled` and `reread` have run through to a preview over
+// TLS; the rest are not run that way yet.
+const HOP = "it dials through a loopback TCP hop, not yet run over TLS to a preview";
 const LOCAL_HOP: Record<string, string> = {
   handshake: HOP,
   open: HOP,
   paged: HOP,
-  reread: HOP,
-  settled: HOP,
   unlanded: HOP,
   written: HOP,
   resumed: "it restarts the backend",
@@ -864,9 +863,12 @@ const demoVenue = async (): Promise<{
   }
 };
 
+const EMPTY_ZIP = Buffer.concat([Buffer.from([0x50, 0x4b, 0x05, 0x06]), Buffer.alloc(18)]);
+
 /**
- * What the `foreign` check meets: a second private backend of the bench's application, whose
- * state is its own, as another deployment a device's store was not synced with.
+ * What the `foreign` check meets on a local backend: a second private backend of the bench's
+ * application, whose state is its own, as another deployment a device's store was not synced with;
+ * on a cloud venue the plain preview is that deployment.
  */
 const foreignVenue = async (): Promise<{
   env: Record<string, string>;
@@ -983,15 +985,13 @@ const backendRace = async (
     (names.includes("session") || names.includes("editor") || names.includes("drafts"))
       ? await demoVenue()
       : undefined;
-  const foreign = names.includes("foreign") ? await foreignVenue() : undefined;
+  const foreign =
+    names.includes("foreign") && cloud === undefined ? await foreignVenue() : undefined;
   try {
     project = await deploy(backend);
     if (plain !== undefined) plainProject = await deploy(plain);
     const empty = join(project, "empty.zip");
-    await workspace.must(workspace.bin("convex"), ["export", "--path", empty], {
-      cwd: project,
-      env: workspace.environment(backend.env),
-    });
+    writeFileSync(empty, EMPTY_ZIP);
     // Without `--history` the CLI drops its first poll's entries, a check's mark among them.
     const logs = LogTail.open(
       workspace.bin("convex"),
@@ -1026,6 +1026,9 @@ const backendRace = async (
         EMBEDDED_BENCH_EMPTY: empty,
         ...demo?.env,
         ...foreign?.env,
+        ...(cloud !== undefined && names.includes("foreign")
+          ? { EMBEDDED_BENCH_FOREIGN_URL: cloud[1].url }
+          : {}),
       });
       // The checks `restart` and `resumed` ask for the backend's restart over its channel, answered
       // once the backend answers again.

@@ -365,9 +365,12 @@ if (workload === "remote-edits") {
 } else if (workload === "catch-up") {
   await replica.close();
   for (let at = 0; at < operations; at += 1) {
-    for (let from = 0; from < hostedIds.length; from += TYPED_NOTES) {
-      await hosted.mutation(typeAll, { ids: hostedIds.slice(from, from + TYPED_NOTES), text: "h" });
-    }
+    const groups: Promise<unknown>[] = [];
+    for (let from = 0; from < hostedIds.length; from += TYPED_NOTES)
+      groups.push(
+        hosted.mutation(typeAll, { ids: hostedIds.slice(from, from + TYPED_NOTES), text: "h" }),
+      );
+    await Promise.all(groups);
   }
   expected = notes * operations;
   begin();

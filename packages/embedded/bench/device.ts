@@ -23,17 +23,18 @@ export class Device {
 
   /** `waiting`, or a throw naming `what` once the settle bound passes without it. */
   within<T>(what: () => string, waiting: Promise<T>): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     return Promise.race([
       waiting,
-      new Promise<never>((_, reject) =>
-        setTimeout(() => {
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
           const state = JSON.stringify(this.replica.state());
           void this.stall().then((said) =>
             reject(new Error(`${what()} within ${this.settleMs} ms: ${state}; ${said}`)),
           );
-        }, this.settleMs),
-      ),
-    ]);
+        }, this.settleMs);
+      }),
+    ]).finally(() => clearTimeout(timer));
   }
 
   /** `idle`, or a throw naming what the driver waits on once its state stands still. */

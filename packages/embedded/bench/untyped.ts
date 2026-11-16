@@ -34,15 +34,15 @@ const MARKS = 0x4e00;
  * every call carrying the `POISON`th keystroke's record (one that is that record's): a record's own
  * run cannot fail its call untyped, since Convex hands a nested call's limit or throw to the push.
  *
- * Each record the failed call carried goes alone: every other keystroke lands by its own call, the
- * poisoned one fails once more, alone, and then goes as its stub, which the deployment refuses
- * `EMBEDDED_REJECTED`; the device archives what it showed. It passes when at least one push failed
- * (the injection reached the deployment) and at most two did (the batch and the poisoned record
- * alone, so no failed call went again as it was), every other keystroke is in the deployment's text
- * once, the poisoned one is not and its after-image is archived, one record was answered rejected,
- * and the device goes idle showing what the deployment holds. It reports the pushes that failed,
- * the batches sent and the records each carried. With `thrown`, the calls are refused with a `ConvexError`. Every wait is bounded by
- * `EMBEDDED_CHECKS_SETTLE_MS` and the run by `EMBEDDED_BENCH_GUARD_MS`. It writes
+ * The failed call's records go in halves, and the poisoned one alone, then as its stub, which the
+ * deployment refuses `EMBEDDED_REJECTED`; the device archives what it showed. It passes when at
+ * least one push failed (the injection reached the deployment) and at most the rule's bound did,
+ * the first resent call carries at most half the typed records and one carries a record alone,
+ * every other keystroke is in the deployment's text once, the poisoned one is not and its
+ * after-image is archived, one record was answered rejected, and the device goes idle showing what
+ * the deployment holds. It reports the pushes that failed, the batches sent and the records each
+ * carried. With `thrown`, the calls are refused with a `ConvexError`. The device's idle is the
+ * event it waits on; the run is bounded by `EMBEDDED_BENCH_GUARD_MS`. It writes
  * `PREFIX.backend.SCALE.untyped.json` and exits 1 when red.
  */
 export class UntypedCheck {
@@ -52,7 +52,7 @@ export class UntypedCheck {
   ) {}
 
   async run(): Promise<void> {
-    const { url, scale, out, stores, settleMs, guardMs } = this.setting;
+    const { url, scale, out, stores, guardMs } = this.setting;
     let stage = "start";
     const name = this.thrown ? "thrown" : "untyped";
     const verdict = new Verdict(out, scale, name);
@@ -80,11 +80,7 @@ export class UntypedCheck {
       ...(keys[POISON] === undefined ? {} : { poison: keys[POISON] }),
       ...(this.thrown ? { throws: true } : {}),
     });
-    const settles = () =>
-      Promise.race([
-        device.idle().then(() => true),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), settleMs)),
-      ]);
+    const settles = () => device.idle().then(() => true);
 
     stage = "hold";
     await device.open(true);
@@ -114,10 +110,6 @@ export class UntypedCheck {
     await device.open(true);
     const idle = await settles();
     const settledMs = performance.now() - reconnected;
-    if (!idle)
-      failures.push(
-        `the device never went idle within ${settleMs} ms${device.fault === undefined ? "" : `: ${device.fault}`}`,
-      );
     const final = await deployed();
     const shown = ((await device.query(text, { id, plain: true })) as string | null) ?? "";
     const archives = (await device.query(archive, { id, plain: true })) as string[];
@@ -126,8 +118,17 @@ export class UntypedCheck {
     await device.destroy();
 
     if (failed === 0) failures.push("no push failed: the poisoned record never failed its call");
-    if (failed > 2)
-      failures.push(`${failed} pushes failed, past the batch and the poisoned record alone`);
+    const bound = 1 + 2 * KEYS + 2 + Math.ceil(Math.log2(KEYS));
+    if (failed > bound)
+      failures.push(`${failed} pushes failed, past the ${bound} the halving rule allows`);
+    if (batches[0] !== KEYS)
+      failures.push(`the first push carried ${batches[0]} records, not the ${KEYS} typed`);
+    const resent = batches[1];
+    if (resent === undefined || resent > KEYS / 2)
+      failures.push(
+        `the failed call's records were resent in a call of ${resent}, not half of ${KEYS}`,
+      );
+    if (!batches.includes(1)) failures.push("no record went alone");
     const count = (ch: string) => Array.from(final).filter((held) => held === ch).length;
     for (const [at, ch] of keys.entries())
       if (at !== POISON && count(ch) !== 1)

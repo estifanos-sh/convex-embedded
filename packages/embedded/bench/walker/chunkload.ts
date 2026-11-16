@@ -119,18 +119,18 @@ class Device {
     this.client = new ConvexHttpClient(url, { logger: false });
   }
 
-  /** A call the transport dropped (an HTTP/2 GOAWAY) or the edge answered 502 is sent again: a
-   * push that committed before its answer was lost is refused at its held keys the second time, so
-   * no char doubles. */
+  /** A call the transport dropped (an HTTP/2 GOAWAY, `fetch failed`) or the edge answered 5xx is
+   * sent again until it is answered: a push that committed before its answer was lost answers
+   * its held keys' verdicts the second time, so no char doubles. */
   static async again<T>(call: () => Promise<T>): Promise<T> {
-    for (let attempt = 0; ; attempt++)
+    for (let attempt = 1; ; attempt++)
       try {
         return await call();
       } catch (error) {
         const text = String(error);
-        if (attempt >= 3 || !(text.includes("fetch failed") || text.includes("502: Bad gateway")))
-          throw error;
-        process.stderr.write(`again: ${text.slice(0, 120)}\n`);
+        if (!ChunkLoad.transient(text)) throw error;
+        if (Number.isInteger(Math.log2(attempt)))
+          process.stderr.write(`again ${attempt}: ${text.slice(0, 120)}\n`);
       }
   }
 
@@ -248,6 +248,15 @@ export class ChunkLoad {
     const hosted = new ConvexHttpClient(url, { logger: false });
     const live = new ConvexClient(url, { logger: false });
     const phases: Phase[] = [];
+    const progress: { label: string; note: string; typed: string[] } = {
+      label: "",
+      note: "",
+      typed: [],
+    };
+    const alarm = (): void => {
+      void ChunkLoad.abandoned(hosted, progress).finally(() => process.exit(142));
+    };
+    process.once("SIGALRM", alarm);
     try {
       const planned: (readonly [string, number, number])[] =
         given === undefined
@@ -262,12 +271,15 @@ export class ChunkLoad {
             });
       for (const [label, w, k] of planned) {
         const run = `${label}-${Date.now()}`;
-        const [note] = await hosted.mutation(create, { run, count: 1 });
+        const [note] = await Device.again(() => hosted.mutation(create, { run, count: 1 }));
         if (note === undefined) return false;
         const last = phases[phases.length - 1];
         if (last !== undefined) last.until = Date.now() / 1000;
         const devices = Array.from({ length: w }, (_, at) => new Device(url, at, run, k));
         const typed: string[] = [];
+        progress.label = label;
+        progress.note = note;
+        progress.typed = typed;
         const from = Date.now() / 1000;
         let seed = 7;
         const random = (n: number): number => {
@@ -280,14 +292,8 @@ export class ChunkLoad {
               typed.push(await device.key(note, (len) => random(len + 1)));
           }),
         );
-        const body = await new Promise<string>((resolve) => {
-          const off = live.onUpdate(settled, { notes: [note] }, (answer) => {
-            const { unfolded, bodies } = answer;
-            if (unfolded !== 0 || answer.live !== 0) return;
-            off();
-            resolve(bodies[0] ?? "");
-          });
-        });
+        progress.typed = typed;
+        const body = await ChunkLoad.settle(live, note);
         const to = Date.now() / 1000;
         phases.push({
           label,
@@ -301,13 +307,13 @@ export class ChunkLoad {
           body,
         });
         process.stdout.write(
-          `${JSON.stringify({ phase: label, writers: w, keys: k, seconds: Math.round(to - from) })}\n`,
+          `${JSON.stringify({ phase: label, writers: w, keys: k, seconds: Math.round(to - from), ...ChunkLoad.oracle(typed, body) })}\n`,
         );
       }
       const before = tail.take().filter((event) => event.identifier === "sequencer:mark").length;
       const last = phases[phases.length - 1];
       if (last !== undefined) last.until = Date.now() / 1000;
-      await hosted.mutation(mark, {});
+      await Device.again(() => hosted.mutation(mark, {}));
       await tail.until(
         (events) => events.filter((event) => event.identifier === "sequencer:mark").length > before,
       );
@@ -318,10 +324,74 @@ export class ChunkLoad {
         process.stdout.write(`${JSON.stringify(line)}\n`);
       }
       return pass;
+    } catch (error) {
+      process.off("SIGALRM", alarm);
+      await ChunkLoad.abandoned(hosted, progress);
+      throw error;
     } finally {
+      process.off("SIGALRM", alarm);
       tail.close();
       await live.close();
     }
+  }
+
+  static transient(text: string): boolean {
+    return text.includes("fetch failed") || /\b50[234]\b/.test(text);
+  }
+
+  /** The settled answer of `note`, ended by the event: the subscription's answer with nothing
+   * unfolded and no job live. A transport failure of the subscription opens it again. */
+  static settle(live: ConvexClient, note: string): Promise<string> {
+    return new Promise<string>((resolve, reject) => {
+      const open = (): void => {
+        let off = (): void => undefined;
+        off = live.onUpdate(
+          settled,
+          { notes: [note] },
+          (answer) => {
+            const { unfolded, bodies } = answer;
+            if (unfolded !== 0 || answer.live !== 0) return;
+            off();
+            resolve(bodies[0] ?? "");
+          },
+          (error) => {
+            off();
+            if (ChunkLoad.transient(String(error))) open();
+            else reject(error);
+          },
+        );
+      };
+      open();
+    });
+  }
+
+  /** Every typed char in the body exactly once: how many are not, and the body's length against
+   * the chars typed. */
+  static oracle(
+    typed: readonly string[],
+    body: string,
+  ): { typed: number; chars: number; wrong: number } {
+    const chars = Array.from(body);
+    const counts = new Map<string, number>();
+    for (const c of chars) counts.set(c, (counts.get(c) ?? 0) + 1);
+    const wrong =
+      typed.filter((c) => counts.get(c) !== 1).length + (chars.length === typed.length ? 0 : 1);
+    return { typed: typed.length, chars: chars.length, wrong };
+  }
+
+  /** The harness's alarm: what the phase in flight holds, its oracle against the body read now. */
+  static async abandoned(
+    hosted: ConvexHttpClient,
+    progress: { label: string; note: string; typed: string[] },
+  ): Promise<void> {
+    const line: Record<string, unknown> = { alarm: progress.label, typed: progress.typed.length };
+    try {
+      const { unfolded, live, bodies } = await hosted.query(settled, { notes: [progress.note] });
+      Object.assign(line, { unfolded, live }, ChunkLoad.oracle(progress.typed, bodies[0] ?? ""));
+    } catch (error) {
+      line.unread = String(error).slice(0, 160);
+    }
+    process.stdout.write(`${JSON.stringify(line)}\n`);
   }
 
   static count(phase: Phase, all: readonly Event[]): Record<string, unknown> {
@@ -436,12 +506,7 @@ export class ChunkLoad {
     const lag = thirds(backlog, (n) => n);
     const [first = 0, second = 0, third = 0] = lag;
     const grows = first < second && second < third;
-    const chars = Array.from(phase.body);
-    const counts = new Map<string, number>();
-    for (const c of chars) counts.set(c, (counts.get(c) ?? 0) + 1);
-    const wrong =
-      phase.typed.filter((c) => counts.get(c) !== 1).length +
-      (chars.length === phase.typed.length ? 0 : 1);
+    const { wrong } = ChunkLoad.oracle(phase.typed, phase.body);
     return {
       gate: "chunkload",
       phase: phase.label,

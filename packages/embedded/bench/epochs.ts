@@ -16,7 +16,7 @@ import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
 import type { Mismatch } from "../../../docs/spec/queries/watches.yaml";
 import type { Waiting } from "../../../docs/spec/sync/replication.yaml";
-import type { Carried, Current, Epoch, Pushed } from "../../../docs/spec/sync/reset.md";
+import type { Carried, Current, Epoch, Pushed, Unreached } from "../../../docs/spec/sync/reset.md";
 
 const insertIssues = makeFunctionReference<"mutation">("local/linear:insertIssues");
 const issue = makeFunctionReference<"query">("local/linear:get");
@@ -26,6 +26,7 @@ const rows = makeFunctionReference<"query">("resets:rows");
 const create = makeFunctionReference<"mutation">("papers:create");
 const page = makeFunctionReference<"query">("papers:page");
 const mark = makeFunctionReference<"mutation">("sequencer:mark");
+const standing = makeFunctionReference<"query">("sequencer:standing");
 
 const MISMATCH = "EMBEDDED_PROTOCOL_MISMATCH";
 const ENDED = "EMBEDDED_STORE_ENDED";
@@ -57,7 +58,8 @@ type Kinds = { run: string; text: string };
  *    ({@link Pushed}, `tamper.ts`, `unnamed`).
  * 4. `closed`: the device's host closes the store while its epoch reopen waits on a device-only
  *    action, a mutation of the deployment's unanswered on the dropped socket: the close answers,
- *    and the mutation answers a refusal ({@link Carried}). A running session reads its identity
+ *    and the mutation answers a refusal ({@link Carried}); no device is reached when the stamp
+ *    moves, so a hosted write begins the reset ({@link Unreached}). A running session reads its identity
  *    once, so a replicated write made offline is what learns the moved epoch: its push is refused,
  *    and the identity read again names the epoch; the close goes once the device has taken it in.
  * 5. `failed`: a device whose write the deployment holds, so the state the stamp moves off is not
@@ -71,11 +73,14 @@ export class EpochsCheck {
   async run(): Promise<void> {
     const { url, scale, out, stores, guardMs } = this.setting;
     let stage = "open";
+    let stalled: () => Promise<string> = () => Promise.resolve("");
     const guard = setTimeout(() => {
-      console.error(
-        `epochs: stalled past its guard at ${stage}, after ${JSON.stringify(failures)}`,
-      );
-      process.exit(1);
+      void stalled().then((said) => {
+        console.error(
+          `epochs: stalled past its guard at ${stage}, after ${JSON.stringify(failures)}${said}`,
+        );
+        process.exit(1);
+      });
     }, guardMs);
     const failures: string[] = [];
     const started = performance.now();
@@ -84,6 +89,8 @@ export class EpochsCheck {
     await ResetCheck.fresh();
     const hosted = new ConvexHttpClient(url);
     const live = new ConvexClient(url);
+    stalled = async () =>
+      `; the component stands ${JSON.stringify(await hosted.query(standing, {}).catch(String))}`;
     const device = (name: string, speaks?: "rotated") =>
       new Replica(
         join(stores, `epochs-${run}`, `${name}.db`),
@@ -245,12 +252,17 @@ export class EpochsCheck {
 
     stage = "closed";
     const d = new Replica(join(stores, `epochs-${run}`, "d.db"), url);
+    stalled = async () =>
+      `; the component stands ${JSON.stringify(await hosted.query(standing, {}).catch(String))}, d ${JSON.stringify(d.state())}, tampered ${await d.tamper({ mutation: "sequencer:mark" })}`;
     await d.open(true);
     await d.idle();
     await d.online(false);
     reset = ResetCheck.current(live);
     await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
+    await hosted.mutation(seed, { run: `${run}:closed-begin`, n: 0, text: "begin" });
+    stage = "closed reset";
     await reset;
+    stage = "closed carried";
     // The deployment's mutation goes on the session's first socket, which drops it, so the epoch
     // reopen finds it unanswered and carries it.
     await d.tamper({ mutation: "sequencer:mark" });
@@ -262,13 +274,18 @@ export class EpochsCheck {
     const seeded = d
       .mutation(seed, { run: `${run}:closed`, n: 0, text: "closed" })
       .catch(() => undefined);
+    stage = "closed online";
     await d.online(true);
+    stage = "closed identity";
     // The close reaches the core behind the identity answer naming the moved epoch, while the
     // reopen waits on the action.
     await d.tampered(2);
+    stage = "closed close";
     await d.close();
+    stage = "closed answers";
     const closed = { closed: true, mutation: await marked };
     await Promise.all([sleeping, seeded]);
+    stage = "closed";
     if (closed.mutation === "answered")
       failures.push(`${stage}: the deployment's mutation answered after the store closed`);
 
@@ -290,6 +307,7 @@ export class EpochsCheck {
     await f.online(false);
     reset = ResetCheck.current(live);
     await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
+    await hosted.mutation(seed, { run: `${run}:failed-begin`, n: 0, text: "begin" });
     await reset;
     // A directory the store cannot remove its files from fails the reopen's emptying.
     await chmod(directory, 0o555);

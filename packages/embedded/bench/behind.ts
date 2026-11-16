@@ -252,6 +252,13 @@ export class BehindCheck {
     if (!(ratio <= LINEAR))
       failures.push(`a record reads ${ratio.toFixed(2)}x the documents at 10N rows: not linear`);
 
+    const costs = measured.map((held) => ({
+      records: held.records,
+      rows: held.rows,
+      pushes: held.pushes,
+      perCall: held.read / held.pushes,
+      perRecord: held.read / held.records,
+    }));
     const row: Row = {
       browser: "node",
       scale,
@@ -269,6 +276,7 @@ export class BehindCheck {
       scale,
       runs: measured,
       each: { small: each(ROWS), large: each(10 * ROWS), ratio },
+      costs,
       plain,
       settleMs,
       check: { pass: failures.length === 0, failures },
@@ -276,6 +284,10 @@ export class BehindCheck {
     for (const held of measured)
       console.log(
         `check behind: k ${held.records} n ${held.rows}: ${held.pushes} pushes, ${held.read} read, ${held.pushMs.toFixed(0)} ms push, ${held.ms.toFixed(0)} ms`,
+      );
+    for (const cost of costs)
+      console.log(
+        `check behind: k ${cost.records} n ${cost.rows}: ${cost.pushes} calls read ${cost.perCall.toFixed(0)} a call, ${cost.perRecord.toFixed(1)} a record`,
       );
     console.log(`check behind: plain ${JSON.stringify(plain)}`);
     console.log(`check behind: a record reads ${each(ROWS)}, at 10N rows ${each(10 * ROWS)}`);
