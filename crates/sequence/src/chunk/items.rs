@@ -5,9 +5,9 @@
 //!
 //! The id index finds an item wherever it stands: index chunks of `id → key` entries in id order,
 //! found through the index's directory, which the container's head holds beside its router. The
-//! index maps id to key, never to chunk, so a re-key rewrites no index chunk: a stale key is
-//! translated through the re-key's map, and the entry is written again by the next op that
-//! writes it anyway.
+//! index maps id to key, never to chunk, so a re-key need not rewrite every index chunk: a stale
+//! key is translated through the re-key's map where an op reads it and written again there, and a
+//! fold moves the entries it holds through the re-keys it made.
 //!
 //! ```text
 //! items     = (slot zig(counter) value)*        -- one a position, in key order
@@ -20,6 +20,7 @@
 
 use std::cmp::Ordering;
 
+use rustc_hash::FxHashMap;
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use crate::error::Error;
@@ -116,6 +117,13 @@ pub struct Placed {
 }
 
 impl Placed {
+    /// The entry spelled against the one before it in its index chunk.
+    pub fn write(&self, out: &mut Bytes, prev: Option<&Self>) {
+        self.id.write(out);
+        run(out, &self.run, prev.map(|prev| &*prev.run), 0);
+        out.i64(self.off);
+    }
+
     #[must_use]
     pub fn key(&self) -> Key<'_> {
         Key::char(&self.run, self.off)
@@ -168,9 +176,7 @@ impl Ids {
         out.count(self.entries.len());
         let mut prev: Option<&Placed> = None;
         for entry in &self.entries {
-            entry.id.write(out);
-            run(out, &entry.run, prev.map(|prev| &*prev.run), 0);
-            out.i64(entry.off);
+            entry.write(out, prev);
             prev = Some(entry);
         }
     }
@@ -221,16 +227,27 @@ pub struct Shelf {
 }
 
 /// The id index's directory: its chunks in id order, the first holding every id below the
-/// second's first.
+/// second's first, and each chunk's place in that order by its number.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Index {
-    pub shelves: Vec<Shelf>,
+    shelves: Vec<Shelf>,
+    ranks: FxHashMap<Inc, usize>,
 }
 
 impl Index {
     #[must_use]
-    pub const fn new(shelves: Vec<Shelf>) -> Self {
-        Self { shelves }
+    pub fn new(shelves: Vec<Shelf>) -> Self {
+        let ranks = shelves
+            .iter()
+            .enumerate()
+            .map(|(rank, shelf)| (shelf.number, rank))
+            .collect();
+        Self { shelves, ranks }
+    }
+
+    #[must_use]
+    pub fn shelves(&self) -> &[Shelf] {
+        &self.shelves
     }
 
     /// The index chunk that holds `id` if any does.
@@ -245,20 +262,17 @@ impl Index {
     }
 
     pub fn shelf(&mut self, number: Inc) -> Result<&mut Shelf, Error> {
-        self.shelves
-            .iter_mut()
-            .find(|shelf| shelf.number == number)
-            .ok_or_else(unshelved)
+        let rank = self.ranks.get(&number).copied().ok_or_else(unshelved)?;
+        self.shelves.get_mut(rank).ok_or_else(unshelved)
     }
 
     /// An index chunk split after `number`, the new one holding ids from `first`.
     pub fn seat(&mut self, number: Inc, made: Shelf) -> Result<(), Error> {
-        let at = self
-            .shelves
-            .iter()
-            .position(|shelf| shelf.number == number)
-            .ok_or_else(unshelved)?;
-        self.shelves.insert(at + 1, made);
+        let at = self.ranks.get(&number).copied().ok_or_else(unshelved)? + 1;
+        self.shelves.insert(at, made);
+        for (rank, shelf) in self.shelves.iter().enumerate().skip(at) {
+            self.ranks.insert(shelf.number, rank);
+        }
         Ok(())
     }
 
@@ -283,7 +297,7 @@ impl Index {
                 entries: reader.u32()?,
             });
         }
-        Ok(Self { shelves })
+        Ok(Self::new(shelves))
     }
 }
 

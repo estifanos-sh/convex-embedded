@@ -6,9 +6,9 @@
  *
  * The id index finds an item wherever it stands: index chunks of `id → key` entries in id order,
  * found through the index's directory, which the container's head holds beside its router. The
- * index maps id to key, never to chunk, so a re-key rewrites no index chunk: a stale key is
- * translated through the re-key's map, and the entry is written again by the next op that writes
- * it anyway.
+ * index maps id to key, never to chunk, so a re-key need not rewrite every index chunk: a stale key
+ * is translated through the re-key's map where an op reads it and written again there, and a fold
+ * moves the entries it holds through the re-keys it made.
  *
  * ```text
  * items     = (slot zig(counter) value)*        -- one a position, in key order
@@ -128,11 +128,16 @@ export class Ids {
     out.count(this.entries.length);
     let prev: Placed | undefined;
     for (const entry of this.entries) {
-      entry.id.write(out);
-      Spelling.run(out, entry.run, prev?.run, 0);
-      out.i64(entry.off);
+      Ids.place(out, entry, prev);
       prev = entry;
     }
+  }
+
+  /** One entry spelled against the one before it in its index chunk. */
+  static place(this: void, out: Bytes, entry: Placed, prev: Placed | undefined): void {
+    entry.id.write(out);
+    Spelling.run(out, entry.run, prev?.run, 0);
+    out.i64(entry.off);
   }
 
   encode(): Uint8Array {
@@ -178,9 +183,13 @@ const unshelved = (): never => {
 };
 
 /** The id index's directory: its chunks in id order, the first holding every id below the
- * second's first. */
+ * second's first, and each chunk's place in that order by its number. */
 export class Index {
-  constructor(public shelves: Shelf[] = []) {}
+  readonly #ranks = new Map<Inc, number>();
+
+  constructor(readonly shelves: Shelf[] = []) {
+    shelves.forEach((shelf, rank) => this.#ranks.set(shelf.number, rank));
+  }
 
   /** The index chunk that holds `id` if any does. */
   find(id: ItemId): Inc {
@@ -196,14 +205,17 @@ export class Index {
   }
 
   shelf(number: Inc): Shelf {
-    return this.shelves.find((shelf) => shelf.number === number) ?? unshelved();
+    return this.shelves[this.#ranks.get(number) ?? unshelved()] ?? unshelved();
   }
 
   /** An index chunk split after `number`, the new one holding ids from `first`. */
   seat(number: Inc, made: Shelf): void {
-    const at = this.shelves.findIndex((shelf) => shelf.number === number);
-    if (at < 0) unshelved();
-    this.shelves.splice(at + 1, 0, made);
+    const at = (this.#ranks.get(number) ?? unshelved()) + 1;
+    this.shelves.splice(at, 0, made);
+    for (let rank = at; rank < this.shelves.length; rank++) {
+      const shelf = this.shelves[rank];
+      if (shelf !== undefined) this.#ranks.set(shelf.number, rank);
+    }
   }
 
   clone(): Index {

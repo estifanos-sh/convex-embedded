@@ -313,7 +313,7 @@ impl List {
             chunks += encoded.len();
             all.extend(encoded);
         }
-        for shelf in &self.index.shelves {
+        for shelf in self.index.shelves() {
             if let Some(ids) = self.store.ids.get(&shelf.number) {
                 let encoded = ids.encode();
                 index += encoded.len();
@@ -338,7 +338,7 @@ impl List {
                 return Err(format!("chunk {} read back apart", chunk.inc));
             }
         }
-        for shelf in &self.index.shelves {
+        for shelf in self.index.shelves() {
             if let Some(ids) = self.store.ids.get(&shelf.number) {
                 let bytes = ids.encode();
                 let again = Ids::decode(&bytes, shelf.number)
@@ -1591,7 +1591,7 @@ pub(super) fn cost(items0: usize, writers: usize) -> Out<serde_json::Value> {
         "misplaced": faults.misplaced,
         "wrong": faults.wrong,
         "keyChunks": chunks.len(),
-        "indexChunks": list.index.shelves.len(),
+        "indexChunks": list.index.shelves().len(),
         "rekeys": list.rekeys,
         "indexSplits": list.splits,
         "rowBytesARow": ratio(row_bytes, rows),

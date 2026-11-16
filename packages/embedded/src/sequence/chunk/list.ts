@@ -16,8 +16,8 @@ import { Hex } from "../../lib/digest";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
 import { Writer as Bytes } from "../../lib/writer";
 import type { Chunk } from "./codec";
-import { type Bound, Fold, type Next } from "./fold";
-import { Ids, Index, type Item, ItemId, type Placed } from "./items";
+import type { Bound, Next } from "./fold";
+import { Ids, Index, type Item, ItemId, type Placed, type Shelf } from "./items";
 import { Values as Plain } from "../values";
 import { type Author, Key } from "./key";
 import { type Counter, Mint } from "./mint";
@@ -234,9 +234,10 @@ export class List {
   }
 
   /** A reset's ids (docs/spec/sync/reset.md, Ids): every item of `chunks` (in router order) takes
-   * a new id under `author`, past its `counter`, in key order, keeping its key and value, and the
-   * id index is built again from nothing, its chunks numbered from `next`. Answers the index and
-   * its chunks. */
+   * a new id under `author`, past its `counter` and past every id `author` minted before, in key
+   * order, keeping its key and value, and the id index is built again from nothing in one pass,
+   * its chunks filled to `bound` in id order and numbered from `next`. Answers the index and its
+   * chunks. */
   static remint(
     this: void,
     chunks: readonly Chunk[],
@@ -246,26 +247,80 @@ export class List {
     next: Next,
     version: number,
   ): [Index, Ids[]] {
-    const entries: Placed[] = [];
+    for (const chunk of chunks)
+      for (const item of chunk.items ?? itemless())
+        if (item.id.author.order(author) === 0)
+          counter.next = Math.max(counter.next, item.id.counter + 1);
+    const built = new Built(bound, next, version);
     for (const chunk of chunks) {
-      const items = chunk.items;
-      if (items === undefined)
-        throw new EmbeddedInvariantError("sequence: a reset's ids for a chunk that holds no items");
+      const items = chunk.items ?? itemless();
       let index = 0;
       for (const seg of chunk.text.segs)
         for (let at = 0; at < seg.len; at++) {
-          const item = items[index];
-          if (item === undefined) continue;
+          const item = items[index] ?? unitemed();
           const id = new ItemId(author, counter.next++);
           items[index++] = { id, value: item.value };
-          entries.push({ id, run: seg.run, off: seg.off + at });
+          built.place({ id, run: seg.run, off: seg.off + at });
         }
+      if (index !== items.length) unitemed();
     }
-    next.inc += 1;
-    const first = entries[0]?.id ?? new ItemId(author, counter.next);
-    const index = new Index([{ number: next.inc, first, version, entries: 0 }]);
-    const held = new Map([[next.inc, new Ids(next.inc, entries)]]);
-    const [ids] = Fold.shelve(index, held, [next.inc], bound, next, version);
-    return [index, ids];
+    built.close(new ItemId(author, counter.next));
+    return [new Index(built.shelves), built.ids];
   }
 }
+
+/** A reset's id index as it is built: the chunks closed so far and the entries of the one open. */
+class Built {
+  readonly shelves: Shelf[] = [];
+  readonly ids: Ids[] = [];
+  #entries: Placed[] = [];
+  #bytes = 0;
+
+  constructor(
+    readonly bound: Bound,
+    readonly next: Next,
+    readonly version: number,
+  ) {}
+
+  /** `placed` after every entry before it, in a new chunk when the open one would pass the bound. */
+  place(placed: Placed): void {
+    let size = Built.#spelled(placed, this.#entries[this.#entries.length - 1]);
+    const count = Bytes.width(this.#entries.length + 1);
+    if (this.#entries.length > 0 && count + this.#bytes + size > this.bound.bytes) {
+      this.close(placed.id);
+      size = Built.#spelled(placed, undefined);
+    }
+    this.#bytes += size;
+    this.#entries.push(placed);
+  }
+
+  /** The open chunk closed; `empty` is its least id when it holds none. */
+  close(empty: ItemId): void {
+    this.next.inc += 1;
+    const entries = this.#entries;
+    this.#entries = [];
+    this.#bytes = 0;
+    const number = this.next.inc;
+    this.shelves.push({
+      number,
+      first: entries[0]?.id ?? empty,
+      version: this.version,
+      entries: entries.length,
+    });
+    this.ids.push(new Ids(number, entries));
+  }
+
+  static #spelled(this: void, placed: Placed, prev: Placed | undefined): number {
+    const out = new Bytes();
+    Ids.place(out, placed, prev);
+    return out.finish().length;
+  }
+}
+
+const itemless = (): never => {
+  throw new EmbeddedInvariantError("sequence: a reset's ids for a chunk that holds no items");
+};
+
+const unitemed = (): never => {
+  throw new EmbeddedInvariantError("sequence: a chunk's items apart from its keys");
+};

@@ -11,12 +11,12 @@
 use std::collections::VecDeque;
 
 use rustc_hash::FxHashMap;
-use value::Value;
+use value::{Value, Writer as Bytes};
 
 use crate::error::Error;
 
 use super::codec::Chunk;
-use super::fold::{shelve, Bound};
+use super::fold::Bound;
 use super::items::{Ids, Index, Item, ItemId, Placed, Shelf};
 use super::key::{Author, Inc, Key, Run};
 use super::mint::mint;
@@ -304,9 +304,9 @@ fn assigned(item: &Item, now: &Value, ops: &mut Vec<Op>) -> Result<(), Error> {
 }
 
 /// A reset's ids (docs/spec/sync/reset.md, Ids): every item of `chunks` (in router order) takes a
-/// new id under `author`, past its `counter`, in key order, keeping its key and value, and the id
-/// index is built again from nothing, its chunks numbered from `next`. Answers the index and its
-/// chunks.
+/// new id under `author`, past its `counter` and past every id `author` minted before, in key
+/// order, keeping its key and value, and the id index is built again from nothing in one pass, its
+/// chunks filled to `bound` in id order and numbered from `next`. Answers the index and its chunks.
 pub fn remint(
     chunks: &mut [Chunk],
     author: Author,
@@ -315,47 +315,103 @@ pub fn remint(
     next: &mut Inc,
     version: u32,
 ) -> Result<(Index, Vec<Ids>), Error> {
-    let mut entries = Vec::new();
-    for chunk in chunks.iter_mut() {
-        let Some(items) = chunk.items.as_mut() else {
-            return Err(Error::invalid(
-                "a reset's ids for a chunk that holds no items",
-            ));
-        };
-        let mut list = items.list.iter_mut();
-        for seg in &chunk.text.segs {
-            for at in 0..seg.len {
-                if let Some(item) = list.next() {
-                    item.id = ItemId {
-                        author,
-                        counter: *counter,
-                    };
-                    *counter += 1;
-                    entries.push(Placed {
-                        id: item.id,
-                        run: Run::clone(&seg.run),
-                        off: seg.off + count(at),
-                    });
-                }
+    for chunk in chunks.iter() {
+        for item in &chunk.items.as_ref().ok_or_else(itemless)?.list {
+            if item.id.author == author {
+                *counter = (*counter).max(item.id.counter.saturating_add(1));
             }
         }
     }
-    *next += 1;
-    let first = entries.first().map_or(
+    let mut built = Built::default();
+    for chunk in chunks.iter_mut() {
+        let items = chunk.items.as_mut().ok_or_else(itemless)?;
+        let mut list = items.list.iter_mut();
+        for seg in &chunk.text.segs {
+            for at in 0..seg.len {
+                let item = list.next().ok_or_else(unitemed)?;
+                item.id = ItemId {
+                    author,
+                    counter: *counter,
+                };
+                *counter += 1;
+                built.place(
+                    Placed {
+                        id: item.id,
+                        run: Run::clone(&seg.run),
+                        off: seg.off + count(at),
+                    },
+                    bound,
+                    next,
+                    version,
+                );
+            }
+        }
+        if list.next().is_some() {
+            return Err(unitemed());
+        }
+    }
+    built.close(
         ItemId {
             author,
             counter: *counter,
         },
-        |placed| placed.id,
-    );
-    let mut index = Index::new(vec![Shelf {
-        number: *next,
-        first,
+        next,
         version,
-        entries: 0,
-    }]);
-    let mut held = FxHashMap::default();
-    held.insert(*next, Ids::new(*next, entries));
-    let (ids, _) = shelve(&mut index, &mut held, vec![*next], bound, next, version)?;
-    Ok((index, ids))
+    );
+    Ok((Index::new(built.shelves), built.ids))
+}
+
+/// A reset's id index as it is built: the chunks closed so far and the entries of the one open.
+#[derive(Default)]
+struct Built {
+    shelves: Vec<Shelf>,
+    ids: Vec<Ids>,
+    entries: Vec<Placed>,
+    bytes: usize,
+}
+
+impl Built {
+    /// `placed` after every entry before it, in a new chunk when the open one would pass `bound`.
+    fn place(&mut self, placed: Placed, bound: &Bound, next: &mut Inc, version: u32) {
+        let mut size = spelled(&placed, self.entries.last());
+        let count = u64::try_from(self.entries.len() + 1).unwrap_or(u64::MAX);
+        if !self.entries.is_empty() && Bytes::width(count) + self.bytes + size > bound.bytes {
+            self.close(placed.id, next, version);
+            size = spelled(&placed, None);
+        }
+        self.bytes += size;
+        self.entries.push(placed);
+    }
+
+    /// The open chunk closed; `empty` is its least id when it holds none.
+    fn close(&mut self, empty: ItemId, next: &mut Inc, version: u32) {
+        *next += 1;
+        let entries = std::mem::take(&mut self.entries);
+        self.bytes = 0;
+        self.shelves.push(Shelf {
+            number: *next,
+            first: entries.first().map_or(empty, |placed| placed.id),
+            version,
+            entries: u32::try_from(entries.len()).unwrap_or(u32::MAX),
+        });
+        self.ids.push(Ids::new(*next, entries));
+    }
+}
+
+fn spelled(placed: &Placed, prev: Option<&Placed>) -> usize {
+    let mut out = Bytes::measure();
+    placed.write(&mut out, prev);
+    out.size()
+}
+
+#[cold]
+#[inline(never)]
+fn itemless() -> Error {
+    Error::mismatch("a reset's ids for a chunk that holds no items")
+}
+
+#[cold]
+#[inline(never)]
+fn unitemed() -> Error {
+    Error::mismatch("a chunk's items apart from its keys")
 }
