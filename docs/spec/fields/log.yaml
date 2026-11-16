@@ -16,10 +16,16 @@ Slice:
     order, at most 1,024 rows, and applies each row's records in counter order, each judged alone
     (Flipped). A fold that failed narrows the next slice by records, half the last one's, down to
     one (Settled), and a slice so narrowed may stop inside a row: the cursor then names the row
-    before it and the last counter folded, `through`, which the row's stub holds too, so the next
-    slice resumes at that row's next record and a status query sees the record folded. A fold that
-    takes all of a narrowed slice doubles the next, and one whose rows ran out inside it ends the
-    narrowing, so a failure no later record repeats narrows no fold after it.
+    before it and the last counter folded, `through`, which the row holds too, so the next slice
+    resumes at that row's next record and a status query sees the record folded. A row is its
+    writer's status entry, no other document beside it: the status of a (writer, field) is the
+    writer's first unfolded row of the field by `["field", "writer", "ts", "seq"]`, its first
+    counter and its `through`, read by a `first()` that records its range only up to that row, so a
+    later row of the field re-runs no status query and the fold's delete of the row, or its
+    `through`, re-runs it once. The fold deletes a folded row by the id its slice's range read
+    holds, so the delete reads nothing more. A fold that takes all of a narrowed slice doubles the
+    next, and one whose rows ran out inside it ends the narrowing, so a failure no later record
+    repeats narrows no fold after it.
   from: [Cursor, Bounded]
 
 Rendered:

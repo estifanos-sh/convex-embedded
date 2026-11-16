@@ -3,10 +3,12 @@
  * §2 and §4): in one transaction it adopts an outside write first, then applies its slice's
  * records in cursor and counter order, each judged alone; a record that cannot apply on its own
  * cause is flipped, its ops and its correction removed together, and the rest stand at their keys
- * ("a flip is a later write of the field"). It deletes each wholly folded row with its stub and
- * inserts one marker a row that flipped a device's record, so an applied record is always in an
- * unfolded row past the cursor, the head, or a marker. It writes a fresh version whenever the
- * chunk state changed or the row's entry is not the control's.
+ * ("a flip is a later write of the field"). It deletes each wholly folded row, a document its
+ * slice's range read holds in the transaction's cache, and inserts one marker a row that flipped a
+ * device's record, so an applied record is always in an unfolded row past the cursor, the head, or
+ * a marker. Its slice's writers' dictionary entries are read together, one batch of reads (wfold.md
+ * 6b). It writes a fresh version whenever the chunk state changed or the row's entry is not the
+ * control's.
  */
 import { EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
@@ -77,19 +79,26 @@ const cursorPast = (row: Doc<"chunkRows">): Cursor => ({
 
 export class Folding {
   #flips = 0;
-  /** Each writer's index, read once a fold however many of its rows the slice holds. */
-  readonly #named = new Map<string, number>();
+  /** Each writer's index, or none where the dictionary has none, read once a fold however many of
+   * its rows the slice holds. */
+  readonly #named = new Map<string, number | undefined>();
 
   constructor(private readonly store: Store) {}
 
+  /** The dictionary entries of the writers not read yet, read together. */
+  async #read(field: string, writers: Iterable<string>): Promise<void> {
+    const unread = [...new Set(writers)].filter((writer) => !this.#named.has(writer));
+    const named = await Promise.all(unread.map((writer) => this.store.name(field, writer)));
+    for (const [at, writer] of unread.entries()) this.#named.set(writer, named[at]?.index);
+  }
+
   /** The writer dictionary's index of `writer`, given now if it has none. */
   async #index(field: Field, writer: string, given: { n: number }): Promise<number> {
+    await this.#read(field.field, [writer]);
     const held = this.#named.get(writer);
     if (held !== undefined) return held;
-    const named = await this.store.name(field.field, writer);
-    const index = named?.index ?? given.n++;
-    if (named === null)
-      await this.store.insert("chunkNames", { field: field.field, writer, index });
+    const index = given.n++;
+    await this.store.insert("chunkNames", { field: field.field, writer, index });
     this.#named.set(writer, index);
     return index;
   }
@@ -97,7 +106,7 @@ export class Folding {
   async #mark(row: Doc<"chunkRows">, flipped: readonly Flipped[]): Promise<void> {
     if (flipped.length === 0) return;
     this.#flips += flipped.length;
-    if (row.hosted === true) {
+    if (row.hosted !== undefined) {
       console.log("embedded-flipped", row.field, JSON.stringify(flipped));
       return;
     }
@@ -106,11 +115,6 @@ export class Folding {
       field: row.field,
       flipped: [...flipped],
     });
-  }
-
-  async #drop(row: Doc<"chunkRows">): Promise<void> {
-    await this.store.delete("chunkRows", row._id);
-    if (row.stub !== undefined) await this.store.delete("chunkStubs", row.stub);
   }
 
   /** {@link Collected} (build4.md §9): the field of a deleted row is collected, and every row it
@@ -132,7 +136,7 @@ export class Folding {
         row,
         records.map((record) => ({ counter: record.counter, code: FLIPS.collected })),
       );
-      await this.#drop(row);
+      await this.store.delete("chunkRows", row._id);
     }
     return { kind: "collected", flipped: this.#flips, more: rows.length >= ROWS };
   }
@@ -168,13 +172,18 @@ export class Folding {
     const narrowed = control.narrowed;
     const limit = narrowed ?? Number.MAX_SAFE_INTEGER;
     const rows = await this.store.rows(asked.field, control.cursor, this.store.snapshot, ROWS);
+    await this.#read(
+      asked.field,
+      rows.map((row) => row.writer),
+    );
     let cursor: Cursor = control.cursor;
     let applied = 0;
     let more = rows.length >= ROWS;
     const bound = LIMITS.documentBytes - asked.rest;
     for (const row of rows) {
       const own = await this.#index(field, row.writer, given);
-      const records = Records.decode(row.records).records;
+      const decoded = Records.decode(row.records);
+      const records = decoded.records;
       const resumed = row.ts === control.cursor.ts && row.seq === control.cursor.seq + 1;
       const through = (resumed ? control.cursor.through : undefined) ?? Number.NEGATIVE_INFINITY;
       const flipped: Flipped[] = [];
@@ -199,14 +208,13 @@ export class Folding {
         changed = true;
       }
       await this.#mark(row, flipped);
-      const whole = last === undefined || last >= row.last;
+      const whole = last === undefined || last >= decoded.last;
       if (whole && last !== undefined) {
-        await this.#drop(row);
+        await this.store.delete("chunkRows", row._id);
         cursor = cursorPast(row);
       } else if (last !== undefined) {
         cursor = { ...cursorPast(row), seq: row.seq - 1, through: last };
-        if (row.stub !== undefined)
-          await this.store.patch("chunkStubs", row.stub, { through: last });
+        await this.store.patch("chunkRows", row._id, { through: last });
         more = true;
         break;
       } else {
@@ -254,7 +262,10 @@ export class Folding {
     if (tried === undefined) {
       tried = 0;
       const rows = await this.store.rows(field, control.cursor, this.store.snapshot, ROWS);
-      for (const row of rows) tried += row.last - row.counter + 1;
+      for (const row of rows) {
+        const records = Records.decode(row.records);
+        tried += records.last - records.first + 1;
+      }
       if (tried === 0) tried = undefined;
     }
     if (tried === undefined || tried === 0) {

@@ -21,9 +21,9 @@
  *   (`walker/chunk.ts`): every line must match;
  * - `component [gate]` runs lane 6's gates of the chunked field's component code over a counted
  *   model of Convex's transactions (`walker/component.ts`);
- * - `chunkload <url> <log> [writers] [keys]` drives the bench app's chunked settle module on a
- *   preview and counts T1 to T3 from the function log a tail writes to `log`
- *   (`walker/chunkload.ts`);
+ * - `chunkload <url> <log> [writers] [keys] [phases]` drives the bench app's chunked settle module
+ *   on a preview and counts T1 to T3 from the function log a tail writes to `log`, at `w k`, `w
+ *   10k` and `10w k`, or at each `writers:keys` of `phases` (`walker/chunkload.ts`);
  * - `fold replay <trace.json>...` runs each trace through the order-independent fold, as
  *   `crates/bench/src/merge/fold.rs replay` does (`walker/fold.ts`): every line must match;
  * - `fence` holds `Marks.fence` to its log's events over a stand-in for `convex logs`: many fences
@@ -139,8 +139,8 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
 } else if (command === "component") {
   if (!(await ComponentGate.run(rest))) process.exitCode = 1;
 } else if (command === "chunkload" && rest.length >= 2) {
-  const [url = "", log = "", writers = "4", keys = "50"] = rest;
-  if (!(await ChunkLoad.run(url, log, Number(writers), Number(keys)))) process.exitCode = 1;
+  const [url = "", log = "", writers = "4", keys = "50", phases] = rest;
+  if (!(await ChunkLoad.run(url, log, Number(writers), Number(keys), phases))) process.exitCode = 1;
 } else if (command === "fold" && rest[0] === "replay") {
   FoldReplay.run(rest.slice(1));
 } else if (command === "fence" && rest[0] === "emit") {

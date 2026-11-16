@@ -20,13 +20,14 @@
  * - `held`: a counter repeat injected at the fold (§4.3), and its skip control, which must be red;
  * - `adopt`: the dashboard patch, restore, forged-ahead version, snapshot restore, erased entry with
  *   live rows, and an idle field read by 100 holders (§2);
- * - `status`: the status query's ranges at F = 3 and 3,000 fields, and the stall at 20 and 2,300
- *   calls (§3);
+ * - `status`: the status query's ranges at F = 3 and 3,000 fields, its re-runs a fold, and the stall
+ *   at 20 and 2,300 calls (§3);
  * - `page`: a page of P = 2,000 rows and the chunk answers a change reports (§2.6);
  * - `halving`: failed folds to isolate one bad record inside a row, at N and 10N (§8);
  * - `wedged`: a failure no record ends wedges the field under the code's pair (Wedged);
  * - `collected`: a deleted note's field past one slice of rows (Collected);
- * - `fold-cost`: one fold of 40 writers' rows, its reads and writes a record (T2);
+ * - `fold-cost`: one fold of 40 writers' rows, its reads and writes a record (T2): one document
+ *   written a record, its row's delete, past a fold's own few;
  * - `hosted`: a hosted burst past 1,000 fields through the table pass (§8);
  * - `hosted-fold`: a hosted run whose fields fold between its reads and its commit, `S` stale, and
  *   the red controls reading `S` or the row in its transaction (Behind);
@@ -327,7 +328,6 @@ class Db {
       chunkRows: new Table<Doc<"chunkRows">>("chunkRows", (doc, ts) =>
         typeof doc.ts === "bigint" ? doc : { ...doc, ts },
       ),
-      chunkStubs: plain("chunkStubs"),
       chunkMarkers: plain("chunkMarkers"),
       chunkHosted: plain("chunkHosted"),
       admissions: plain("admissions"),
@@ -534,21 +534,21 @@ class ModelStore implements Store {
       this.db.tables.chunkRows.scan(
         this.txn,
         (doc) => doc.field === field && doc.writer === writer,
-        (doc) => [doc.counter],
+        (doc) => [typeof doc.ts === "bigint" ? doc.ts : undefined, doc.seq],
       ),
+    );
+  }
+
+  status(field: string, writer: string) {
+    return this.#first(
+      "chunkRows",
+      (doc) => doc.field === field && doc.writer === writer,
+      (doc) => [typeof doc.ts === "bigint" ? doc.ts : undefined, doc.seq],
     );
   }
 
   row(id: Id<"chunkRows">) {
     return Promise.resolve(this.db.tables.chunkRows.read(this.txn, id));
-  }
-
-  stub(writer: string, field: string) {
-    return this.#first(
-      "chunkStubs",
-      (doc) => doc.writer === writer && doc.field === field,
-      (doc) => [doc.counter],
-    );
   }
 
   markers(writer: string) {
@@ -576,8 +576,7 @@ class ModelStore implements Store {
   async hostedField(table: string, after: string | undefined) {
     const row = await this.#first(
       "chunkRows",
-      (doc) =>
-        doc.table === table && doc.hosted === true && (after === undefined || doc.field > after),
+      (doc) => doc.hosted === table && (after === undefined || doc.field > after),
       (doc) => [doc.field, typeof doc.ts === "bigint" ? doc.ts : undefined, doc.seq],
     );
     return row?.field;
@@ -867,9 +866,7 @@ class App {
           rows: [
             {
               field,
-              table: "notes",
               records: new Records(logged).encode().slice().buffer,
-              counter: first.counter,
               last: last.counter,
               wake,
               ...(pair === undefined ? {} : { pair }),
@@ -1070,10 +1067,8 @@ class App {
     return rows;
   }
 
-  /** The invariant: no unfolded row, stub or marker is left, and each note's body is its chunks'. */
-  async settled(
-    fields: readonly string[],
-  ): Promise<{ rows: number; stubs: number; bodies: number }> {
+  /** The invariant: no unfolded row or marker is left, and each note's body is its chunks'. */
+  async settled(fields: readonly string[]): Promise<{ rows: number; bodies: number }> {
     let bodies = 0;
     for (const field of fields) {
       const txn = this.db.open("query");
@@ -1083,7 +1078,6 @@ class App {
     }
     return {
       rows: this.db.tables.chunkRows.now.length,
-      stubs: this.db.tables.chunkStubs.now.length,
       bodies,
     };
   }
@@ -1195,7 +1189,6 @@ const race = async (
     wrong,
     pass:
       left.rows === 0 &&
-      left.stubs === 0 &&
       left.bodies === 0 &&
       wrong === 0 &&
       pushOcc === 0 &&
@@ -1245,9 +1238,7 @@ const markers = async (seed: number): Promise<Line> => {
       rows: [
         {
           field: "m",
-          table: "notes",
           records: repeated,
-          counter: 1_000 + n,
           last: 1_000 + n,
           wake,
         },
@@ -1401,9 +1392,7 @@ const held = async (seed: number, skip: boolean): Promise<Line> => {
     rows: [
       {
         field: "h",
-        table: "notes",
         records: new Records([{ counter: 7, ops: again }]).encode().slice().buffer,
-        counter: 7,
         last: 7,
         wake,
       },
@@ -1718,6 +1707,8 @@ const status = async (
   let runs = 0;
   let ranges = 0;
   let most = 0;
+  let folds = 0;
+  let refolded = 0;
   const by = new Map<string, number>();
   const run = async (field: string): Promise<void> => {
     by.set(field, (by.get(field) ?? 0) + 1);
@@ -1753,7 +1744,10 @@ const status = async (
         app.db.ready.splice(app.db.ready.indexOf(id), 1);
         await app.fold(id, field);
       }
+      const before = runs;
       await rerun();
+      if (wakes.length > 0) folds += 1;
+      refolded += runs - before;
     }
   }
   const wedgedRuns = wedged === undefined ? 0 : (by.get(wedged) ?? 1) - 1;
@@ -1765,8 +1759,9 @@ const status = async (
     runs,
     ranges,
     "ranges/run": most,
+    "re-runs a fold": folds === 0 ? 0 : Math.round((refolded / folds) * 100) / 100,
     ...(stall ? { "wedged re-runs": wedgedRuns } : {}),
-    pass: most <= 1 && (!stall || wedgedRuns === 0),
+    pass: most <= 1 && refolded <= folds && (!stall || wedgedRuns === 0),
   };
 };
 
@@ -1911,7 +1906,7 @@ const foldCost = async (writers: number, rows: number, seed: number): Promise<Li
     "ranges a record": spent === undefined ? 0 : Math.round((spent.ranges / rows) * 100) / 100,
     "documents written a record":
       spent === undefined ? 0 : Math.round((spent.written / rows) * 100) / 100,
-    pass: spent !== undefined && spent.ranges <= writers + 8,
+    pass: spent !== undefined && spent.ranges <= writers + 8 && spent.written <= rows + 8,
   };
 };
 

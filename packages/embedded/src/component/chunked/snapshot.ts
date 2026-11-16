@@ -129,8 +129,8 @@ export class Recorded implements Reads {
     return this.#keep(this.held.rows, await this.reads.row(id));
   }
 
-  stub(writer: string, field: string): Promise<Doc<"chunkStubs"> | null> {
-    return this.reads.stub(writer, field);
+  async status(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
+    return this.#keep(this.held.rows, await this.reads.status(field, writer));
   }
 
   async markers(writer: string): Promise<Doc<"chunkMarkers">[]> {
@@ -219,8 +219,17 @@ export class Snapshot implements Reads {
     return Promise.resolve(this.#held.rows.find((doc) => doc._id === id) ?? null);
   }
 
-  stub(): Promise<Doc<"chunkStubs"> | null> {
-    return Promise.resolve(null);
+  status(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
+    const ts = (doc: Doc<"chunkRows">): bigint => (typeof doc.ts === "bigint" ? doc.ts : 0n);
+    let first: Doc<"chunkRows"> | null = null;
+    for (const doc of this.#held.rows)
+      if (
+        doc.field === field &&
+        doc.writer === writer &&
+        (first === null || ts(doc) < ts(first) || (ts(doc) === ts(first) && doc.seq < first.seq))
+      )
+        first = doc;
+    return Promise.resolve(first);
   }
 
   markers(writer: string): Promise<Doc<"chunkMarkers">[]> {

@@ -330,30 +330,25 @@ export default defineSchema({
     "by_writer",
     ["field", "writer"],
   ),
+  /** A call's records on a field: the log a fold reads past the control's cursor, and its
+   * writer's status entry while it is the writer's first own row by `by_own`. */
   chunkRows: defineTable({
     field: v.string(),
-    table: v.string(),
     ts: v.commitTs(),
     seq: v.number(),
     writer: v.string(),
-    counter: v.number(),
-    last: v.number(),
     records: v.bytes(),
+    /** The last counter a narrowed fold folded of this row, the cursor's `through`. */
+    through: v.optional(v.number()),
     pair: v.optional(pairValidator),
     seed: v.optional(v.string()),
-    stub: v.optional(v.id("chunkStubs")),
     wake: v.optional(v.string()),
-    hosted: v.optional(v.literal(true)),
+    /** A hosted run's row: the table its field's row is in, which the table pass reads by. */
+    hosted: v.optional(v.string()),
   })
     .index("by_cursor", ["field", "ts", "seq"])
-    .index("by_writer", ["field", "writer", "counter"])
-    .index("by_hosted", ["table", "hosted", "field", "ts", "seq"]),
-  chunkStubs: defineTable({
-    writer: v.string(),
-    field: v.string(),
-    counter: v.number(),
-    through: v.optional(v.number()),
-  }).index("by_writer", ["writer", "field", "counter"]),
+    .index("by_own", ["field", "writer", "ts", "seq"])
+    .index("by_hosted", ["hosted", "field", "ts", "seq"]),
   chunkMarkers: defineTable({
     writer: v.string(),
     field: v.string(),

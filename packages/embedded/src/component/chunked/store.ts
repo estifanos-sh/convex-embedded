@@ -17,7 +17,6 @@ export type Chunked =
   | "chunkMaps"
   | "chunkNames"
   | "chunkRows"
-  | "chunkStubs"
   | "chunkMarkers"
   | "chunkHosted"
   | "admissions";
@@ -48,11 +47,11 @@ export interface Reads {
   rows(field: string, cursor: Cursor, upto: bigint, limit: number): Promise<Doc<"chunkRows">[]>;
   /** The field's oldest unfolded row. */
   oldest(field: string): Promise<Doc<"chunkRows"> | null>;
-  /** A writer's unfolded rows of the field, in counter order. */
+  /** A writer's unfolded rows of the field, in cursor order, which is its counter order. */
   own(field: string, writer: string): Promise<Doc<"chunkRows">[]>;
+  /** The writer's first unfolded row of the field, its status entry. */
+  status(field: string, writer: string): Promise<Doc<"chunkRows"> | null>;
   row(id: Id<"chunkRows">): Promise<Doc<"chunkRows"> | null>;
-  /** The writer's oldest stub of the field (build5.md §3). */
-  stub(writer: string, field: string): Promise<Doc<"chunkStubs"> | null>;
   markers(writer: string): Promise<Doc<"chunkMarkers">[]>;
   marker(id: Id<"chunkMarkers">): Promise<Doc<"chunkMarkers"> | null>;
   hosted(field: string): Promise<Doc<"chunkHosted"> | null>;
@@ -162,19 +161,19 @@ export class ConvexReads implements Reads {
   own(field: string, writer: string): Promise<Doc<"chunkRows">[]> {
     return this.ctx.db
       .query("chunkRows")
-      .withIndex("by_writer", (q) => q.eq("field", field).eq("writer", writer))
+      .withIndex("by_own", (q) => q.eq("field", field).eq("writer", writer))
       .collect();
+  }
+
+  status(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
+    return this.ctx.db
+      .query("chunkRows")
+      .withIndex("by_own", (q) => q.eq("field", field).eq("writer", writer))
+      .first();
   }
 
   row(id: Id<"chunkRows">): Promise<Doc<"chunkRows"> | null> {
     return this.ctx.db.get("chunkRows", id);
-  }
-
-  stub(writer: string, field: string): Promise<Doc<"chunkStubs"> | null> {
-    return this.ctx.db
-      .query("chunkStubs")
-      .withIndex("by_writer", (q) => q.eq("writer", writer).eq("field", field))
-      .first();
   }
 
   markers(writer: string): Promise<Doc<"chunkMarkers">[]> {
@@ -199,9 +198,7 @@ export class ConvexReads implements Reads {
     const row = await this.ctx.db
       .query("chunkRows")
       .withIndex("by_hosted", (q) =>
-        after === undefined
-          ? q.eq("table", table).eq("hosted", true)
-          : q.eq("table", table).eq("hosted", true).gt("field", after),
+        after === undefined ? q.eq("hosted", table) : q.eq("hosted", table).gt("field", after),
       )
       .first();
     return row?.field;

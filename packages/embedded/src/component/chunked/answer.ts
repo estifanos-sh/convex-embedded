@@ -4,14 +4,16 @@
  * - the chunk answer (build5.md §2.3, §2.4): the control's version, the row's version and digest it
  *   read, and the chunks that differ from the device's version, adopted per `adopt(control
  *   version, row value)`, or "no control" for an unstarted field;
- * - the status of a (writer, field): its oldest stub by `first()`, so Convex records the range only
- *   to that stub and a later row of the field re-runs nothing (build5.md §3);
+ * - the status of a (writer, field): its first own row by `first()` on `by_own`, so Convex records
+ *   the range only to that row and a later row of the field re-runs nothing (build5.md §3, wfold.md
+ *   6a): the row's first counter, and the last a narrowed fold folded of it;
  * - a writer's markers, one range by writer;
  * - the settle's driving read: the control's owner chain and the oldest unfolded row, on a stale
  *   snapshot.
  */
 import { Field } from "./field";
 import type { Doc } from "../server";
+import { Records } from "./records";
 import type { Reads } from "./store";
 import { type Cursor, type Version, Versions } from "./version";
 
@@ -82,11 +84,10 @@ export class Answers {
   }
 
   async status(writer: string, field: string): Promise<Status | undefined> {
-    const stub = await this.reads.stub(writer, field);
-    if (stub === null) return undefined;
-    return stub.through === undefined
-      ? { counter: stub.counter }
-      : { counter: stub.counter, through: stub.through };
+    const row = await this.reads.status(field, writer);
+    if (row === null) return undefined;
+    const counter = Records.decode(row.records).first;
+    return row.through === undefined ? { counter } : { counter, through: row.through };
   }
 
   markers(writer: string): Promise<Doc<"chunkMarkers">[]> {

@@ -178,9 +178,7 @@ export const push = mutation({
       rows: [
         {
           field: note,
-          table: TABLE,
           records: stored(new Records(logged).encode()),
-          counter: first.counter,
           last: last.counter,
           wake,
         },
@@ -284,28 +282,23 @@ export const settle = internalMutation({
   },
 });
 
-/** Whether every one of `notes` has no unfolded row, the settles scheduled since `since` still
- * pending or running, and each body. */
+/** Whether every one of `notes` has no unfolded row, how many of the jobs that will fold them (each
+ * control's owner and each oldest row's wake) are still pending or running, and each body: one
+ * read a note, never a scan of the deployment's scheduled functions. */
 export const settled = query({
-  args: { notes: v.array(v.string()), since: v.number() },
-  handler: async (ctx, { notes, since }) => {
-    let live = 0;
-    for await (const job of ctx.db.system
-      .query("_scheduled_functions")
-      .withIndex("by_creation_time", (q) => q.gte("_creationTime", since)))
-      if (
-        job.name.endsWith("chunked.js:settle") &&
-        (job.state.kind === "pending" || job.state.kind === "inProgress")
-      )
-        live += 1;
-    const bodies: string[] = [];
+  args: { notes: v.array(v.string()) },
+  handler: async (ctx, { notes }) => {
+    let running = 0;
     let unfolded = 0;
+    const bodies: string[] = [];
     for (const note of notes) {
-      const read = await ctx.runQuery(components.embedded.chunks.driving, { field: note });
+      const read: Driving = await ctx.runQuery(components.embedded.chunks.driving, { field: note });
       if (read.oldest !== undefined) unfolded += 1;
+      for (const job of [read.control?.job, read.oldest?.wake])
+        if (await live(ctx, job)) running += 1;
       bodies.push(await body(ctx, note));
     }
-    return { unfolded, live, bodies };
+    return { unfolded, live: running, bodies };
   },
 });
 

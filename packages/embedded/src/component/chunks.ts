@@ -22,9 +22,7 @@ import { Capabilities } from "./sequenced/capabilities";
 
 const rowValidator = v.object({
   field: v.string(),
-  table: v.string(),
   records: v.bytes(),
-  counter: v.number(),
   last: v.number(),
   wake: v.string(),
   pair: v.optional(pairValidator),

@@ -158,7 +158,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           deployed?: number;
           forget: Array<string>;
           rows: Array<{
-            counter: number;
             field: string;
             last: number;
             pair?: {
@@ -167,7 +166,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             };
             records: ArrayBuffer;
             seed?: string;
-            table: string;
             wake: string;
           }>;
           writer: string;

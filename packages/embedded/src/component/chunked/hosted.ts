@@ -80,14 +80,11 @@ export class Hosting {
     const at = counter?.counter ?? 0;
     return await this.store.insert("chunkRows", {
       field: hosted.field,
-      table: hosted.table,
       ts: this.store.commit,
       seq: at,
       writer,
-      counter: at,
-      last: at,
       records: stored(new Records([{ counter: at, ops }]).encode()),
-      hosted: true,
+      hosted: hosted.table,
     });
   }
 

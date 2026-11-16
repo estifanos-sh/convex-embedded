@@ -2,11 +2,12 @@
  * Lane 6's component gate on a preview (build2.md §7, T1 to T3), driving the bench app's chunked
  * settle module (`linear/convex/chunked.ts`) with real devices' calls and counting from the
  * function log the tail writes to `log`: at `w` writers and `k` keystrokes each, at `10k` (ten
- * times the records) and at `10w` (ten times the writers), each its own note.
+ * times the records) and at `10w` (ten times the writers), each its own note, or at the phases
+ * given (`writers:keys,...`).
  *
  * - T1: the plain value read once a call, and a check's documents and bytes net of it;
- * - T2: bytes written a settled record, the unfolded records behind the pushes by halves, jobs and
- *   folds a push, exits by why;
+ * - T2: bytes written a settled record, the unfolded records behind the pushes by halves and by
+ *   thirds, which must not grow third to third, jobs and folds a push, exits by why;
  * - T3: OCC by function and table;
  *
  * and every typed char in the settled body exactly once.
@@ -19,6 +20,7 @@ import { makeFunctionReference } from "convex/server";
 import { Head } from "../../src/component/chunked/check";
 import { Field } from "../../src/component/chunked/field";
 import type { Snap } from "../../src/component/chunked/snapshot";
+import { EmbeddedInvariantError } from "../../src/lib/error";
 import { record } from "../../src/lib/record";
 import { Fold } from "../../src/sequence/chunk/fold";
 import { Author } from "../../src/sequence/chunk/key";
@@ -41,7 +43,7 @@ const push = makeFunctionReference<
 >("chunked:push");
 const settled = makeFunctionReference<
   "query",
-  { notes: string[]; since: number },
+  { notes: string[] },
   { unfolded: number; live: number; bodies: string[] }
 >("chunked:settled");
 const mark = makeFunctionReference<"mutation">("sequencer:mark");
@@ -110,21 +112,40 @@ class Device {
     url: string,
     readonly index: number,
     run: string,
+    /** The keystrokes each device of the phase types, the span of chars each owns. */
+    private readonly keys: number,
   ) {
     this.writer = Writer.replica(`chunkload ${run} ${index}`);
     this.client = new ConvexHttpClient(url, { logger: false });
   }
 
+  /** A call the transport dropped (an HTTP/2 GOAWAY) is sent again: a push that committed before
+   * its answer was lost is refused at its held keys the second time, so no char doubles. */
+  static async again<T>(call: () => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++)
+      try {
+        return await call();
+      } catch (error) {
+        if (attempt >= 3 || !String(error).includes("fetch failed")) throw error;
+        process.stderr.write(`again: ${String(error)}\n`);
+      }
+  }
+
+  /** A char no other device of the phase types: one code point each in the plane from U+4E00,
+   * past the surrogates, which are no chars. */
   char(): string {
-    const c = String.fromCodePoint(0x4e00 + this.index * 600 + (this.typed % 600));
+    let code = 0x4e00 + this.index * this.keys + this.typed;
+    if (code >= 0xd800) code += 0x800;
+    if (code > 0xfffd)
+      throw new EmbeddedInvariantError("chunkload: more chars than the plane holds");
     this.typed += 1;
-    return c;
+    return String.fromCodePoint(code);
   }
 
   /** One keystroke: the device's view, its insert at `at` of the view, one call of one record. */
   async key(note: string, at: (length: number) => number): Promise<string> {
     const writer = this.writer.hex;
-    const { value, snap } = await this.client.query(view, { note, writer });
+    const { value, snap } = await Device.again(() => this.client.query(view, { note, writer }));
     const head = await Head.open(snap, { field: note, writer, digest: "", ops: [] }, value);
     const c = this.char();
     const edit = (text: string): string => {
@@ -162,7 +183,9 @@ class Device {
     }
     this.minted = counter.next;
     const records = [new Row(ops).encode().slice().buffer];
-    await this.client.mutation(push, { note, writer, counter: this.counter, records });
+    await Device.again(() =>
+      this.client.mutation(push, { note, writer, counter: this.counter, records }),
+    );
     this.counter += 1;
     return c;
   }
@@ -175,6 +198,9 @@ interface Phase {
   readonly from: number;
   readonly to: number;
   readonly seconds: number;
+  /** When the next phase began, or the mark: the jobs of this one that end after it settled count
+   * to here. */
+  until: number;
   readonly typed: string[];
   readonly body: string;
 }
@@ -208,21 +234,36 @@ const mean = (values: readonly number[]): number =>
     : Math.round((values.reduce((a, b) => a + b, 0) / values.length) * 100) / 100;
 
 export class ChunkLoad {
-  static async run(url: string, log: string, writers: number, keys: number): Promise<boolean> {
+  static async run(
+    url: string,
+    log: string,
+    writers: number,
+    keys: number,
+    given?: string,
+  ): Promise<boolean> {
     const tail = new Tail(log);
     const hosted = new ConvexHttpClient(url, { logger: false });
     const live = new ConvexClient(url, { logger: false });
     const phases: Phase[] = [];
     try {
-      for (const [label, w, k] of [
-        ["w k", writers, keys],
-        ["w 10k", writers, keys * 10],
-        ["10w k", writers * 10, keys],
-      ] as const) {
+      const planned: (readonly [string, number, number])[] =
+        given === undefined
+          ? [
+              ["w k", writers, keys],
+              ["w 10k", writers, keys * 10],
+              ["10w k", writers * 10, keys],
+            ]
+          : given.split(",").map((each) => {
+              const [w = "0", k = "0"] = each.split(":");
+              return [`${w}w ${k}k`, Number(w), Number(k)] as const;
+            });
+      for (const [label, w, k] of planned) {
         const run = `${label}-${Date.now()}`;
         const [note] = await hosted.mutation(create, { run, count: 1 });
         if (note === undefined) return false;
-        const devices = Array.from({ length: w }, (_, at) => new Device(url, at, run));
+        const last = phases[phases.length - 1];
+        if (last !== undefined) last.until = Date.now() / 1000;
+        const devices = Array.from({ length: w }, (_, at) => new Device(url, at, run, k));
         const typed: string[] = [];
         const from = Date.now() / 1000;
         let seed = 7;
@@ -237,8 +278,7 @@ export class ChunkLoad {
           }),
         );
         const body = await new Promise<string>((resolve) => {
-          const since = from * 1000;
-          const off = live.onUpdate(settled, { notes: [note], since }, (answer) => {
+          const off = live.onUpdate(settled, { notes: [note] }, (answer) => {
             const { unfolded, bodies } = answer;
             if (unfolded !== 0 || answer.live !== 0) return;
             off();
@@ -246,12 +286,24 @@ export class ChunkLoad {
           });
         });
         const to = Date.now() / 1000;
-        phases.push({ label, writers: w, keys: k, from, to, seconds: to - from, typed, body });
+        phases.push({
+          label,
+          writers: w,
+          keys: k,
+          from,
+          to,
+          seconds: to - from,
+          until: Number.POSITIVE_INFINITY,
+          typed,
+          body,
+        });
         process.stdout.write(
           `${JSON.stringify({ phase: label, writers: w, keys: k, seconds: Math.round(to - from) })}\n`,
         );
       }
       const before = tail.take().filter((event) => event.identifier === "sequencer:mark").length;
+      const last = phases[phases.length - 1];
+      if (last !== undefined) last.until = Date.now() / 1000;
       await hosted.mutation(mark, {});
       await tail.until(
         (events) => events.filter((event) => event.identifier === "sequencer:mark").length > before,
@@ -272,7 +324,7 @@ export class ChunkLoad {
   static count(phase: Phase, all: readonly Event[]): Record<string, unknown> {
     const events = all.filter((event) => {
       const at = Number(event.timestamp);
-      return at >= phase.from && at <= phase.to;
+      return at >= phase.from && at <= phase.until;
     });
     const checks: { docs: number; bytes: number; own: number; bodies: number; rows: number }[] = [];
     const foldings: {
@@ -378,6 +430,9 @@ export class ChunkLoad {
     const settles = byName.get("chunked:settle")?.runs ?? 0;
     const settleWritten = byName.get("chunked:settle")?.written ?? 0;
     const half = Math.floor(backlog.length / 2);
+    const lag = thirds(backlog, (n) => n);
+    const [first = 0, second = 0, third = 0] = lag;
+    const grows = first < second && second < third;
     const chars = Array.from(phase.body);
     const counts = new Map<string, number>();
     for (const c of chars) counts.set(c, (counts.get(c) ?? 0) + 1);
@@ -407,9 +462,14 @@ export class ChunkLoad {
         "records settled": records,
         "unfolded behind a push, first half": mean(backlog.slice(0, half)),
         "unfolded behind a push, second half": mean(backlog.slice(half)),
-        "unfolded behind a push, by thirds": thirds(backlog, (n) => n),
+        "unfolded behind a push, by thirds": lag,
+        "unfolded behind a push grows by thirds": grows,
         "records a fold, by thirds": thirds(foldings, (fold) => fold.records),
         "fold execution ms, by thirds": thirds(foldings, (fold) => fold.took * 1000),
+        "fold execution ms a record":
+          records === 0
+            ? 0
+            : mean([foldings.reduce((n, fold) => n + fold.took * 1000, 0) / records]),
         "ms from a fold's end to the next's start, by thirds": thirds(gaps, (gap) => gap),
         "component bytes written a fold": mean(foldings.map((fold) => fold.component)),
         "component documents written a fold": mean(foldings.map((fold) => fold.docs)),
@@ -428,7 +488,7 @@ export class ChunkLoad {
       t3: Object.fromEntries(occ),
       functions: Object.fromEntries(byName),
       wrong,
-      pass: wrong === 0 && occ.size === 0 && failed === 0,
+      pass: wrong === 0 && occ.size === 0 && failed === 0 && !grows,
     };
   }
 }
