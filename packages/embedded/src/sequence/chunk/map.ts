@@ -121,6 +121,12 @@ export class KeyMaps {
     this.#maps.set(map.inc, map);
   }
 
+  clone(): KeyMaps {
+    const out = new KeyMaps();
+    for (const map of this.#maps.values()) out.insert(map);
+    return out;
+  }
+
   /** Every span of `span` in the keys of the incarnations that stand at version `upto`, naming in
    * `read` each map it went through. */
   current(span: Span, upto: number, read: Set<Inc>): Span[] {

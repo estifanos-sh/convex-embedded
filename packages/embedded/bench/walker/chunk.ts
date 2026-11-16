@@ -5,7 +5,7 @@
  * seed's final chunks and router; `marks <seeds> [untranslated|positional|reverse]` the same with
  * wmarkspike.md's mark ops and mark oracle; `hostile` one row naming 1,000,000 offsets over 10
  * chars; `codec` prints seeded chunks, rows and answers in hex; `lists <seeds> [key]` the lists
- * search (`chunklists.ts`). Every line must match the Rust core's.
+ * search (`chunklists.ts`); `trees <seeds>` the trees search (`chunktrees.ts`). Every line must match the Rust core's.
  */
 import type { Value } from "convex/values";
 
@@ -24,6 +24,7 @@ import { type Entry, Router } from "../../src/sequence/chunk/router";
 import { Writers } from "../../src/sequence/chunk/writers";
 import { Scalars, Seg, type Span, Text } from "../../src/sequence/chunk/text";
 import { Lists } from "./chunklists";
+import { Trees } from "./chunktrees";
 
 /** k4fix's seeded generator, the same in both ports. */
 export class Random {
@@ -1160,6 +1161,7 @@ export class ChunkParity {
       return true;
     }
     if (command === "lists") return Lists.run(Number(seeds), flag);
+    if (command === "trees") return flag === undefined && Trees.run(Number(seeds));
     if (command === "hostile") {
       process.stdout.write(`${JSON.stringify(hostile())}\n`);
       return true;

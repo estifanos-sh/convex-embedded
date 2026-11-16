@@ -12,12 +12,15 @@
  *
  * ```text
  * items     = (slot zig(counter) value)*        -- one a position, in key order
- * ids       = uv(n) (slot zig(counter) uv(shared) uv(more) element* zig(offset))*
+ * ids       = bool(tree) uv(n) (slot zig(counter) uv(shared) uv(more) element* zig(offset) node?)*
+ * node      = opt(slot zig(counter)) uv(k) u32(children)*  -- a tree's: its parent, its heights
  * directory = uv(n) (u32(chunk) slot zig(counter) u32(version) u32(entries))*
  * ```
  *
  * A slot spells an author as a key's place does (`codec.ts`); a chunk or an index names no `own`,
- * a record's ops may. An entry's key is spelled against the entry before it.
+ * a record's ops may. An entry's key is spelled against the entry before it. A tree's index chunk
+ * holds a node beside each entry (arch/writers/wtree.md): its parent and how many of its live
+ * children stand at each height, which its ancestor walks and Depth read.
  * `crates/sequence/src/chunk/items.rs` is the same.
  */
 import type { Value } from "convex/values";
@@ -80,11 +83,59 @@ export class Items {
   }
 }
 
-/** One entry of the id index: an item's id and the key it stood at when the entry was written. */
+/** A tree node's place in its tree: its parent, none for a root, and how many of its live
+ * children stand at each height, a leaf's first. */
+export class Node {
+  constructor(
+    public parent: ItemId | undefined,
+    public heights: number[] = [],
+  ) {}
+
+  /** One for a leaf, else one more than its tallest live child. */
+  get height(): number {
+    for (let at = this.heights.length - 1; at >= 0; at--)
+      if ((this.heights[at] ?? 0) > 0) return at + 2;
+    return 1;
+  }
+
+  /** A live child's height counted again, from `was` to `now`, zero meaning none. */
+  regrown(was: number, now: number): void {
+    const before = this.heights[was - 1];
+    if (was >= 1 && before !== undefined) this.heights[was - 1] = Math.max(before - 1, 0);
+    if (now >= 1) {
+      while (this.heights.length < now) this.heights.push(0);
+      this.heights[now - 1] = (this.heights[now - 1] ?? 0) + 1;
+    }
+    while (this.heights[this.heights.length - 1] === 0) this.heights.pop();
+  }
+
+  clone(): Node {
+    return new Node(this.parent, [...this.heights]);
+  }
+
+  write(out: Bytes): void {
+    out.bool(this.parent !== undefined);
+    this.parent?.write(out);
+    out.count(this.heights.length);
+    for (const n of this.heights) out.u32(n);
+  }
+
+  static read(this: void, reader: Reader): Node {
+    const parent = reader.bool() ? ItemId.read(reader, false) : undefined;
+    const n = reader.count();
+    const heights: number[] = [];
+    for (let at = 0; at < n; at++) heights.push(reader.u32());
+    return new Node(parent, heights);
+  }
+}
+
+/** One entry of the id index: an item's id and the key it stood at when the entry was written,
+ * and a tree's node. */
 export interface Placed {
   readonly id: ItemId;
   readonly run: Run;
   readonly off: number;
+  readonly node: Node | undefined;
 }
 
 /** An index chunk: its entries in id order. */
@@ -125,6 +176,7 @@ export class Ids {
   }
 
   write(out: Bytes): void {
+    out.bool(this.entries[0]?.node !== undefined);
     out.count(this.entries.length);
     let prev: Placed | undefined;
     for (const entry of this.entries) {
@@ -138,6 +190,7 @@ export class Ids {
     entry.id.write(out);
     Spelling.run(out, entry.run, prev?.run, 0);
     out.i64(entry.off);
+    entry.node?.write(out);
   }
 
   encode(): Uint8Array {
@@ -147,16 +200,23 @@ export class Ids {
   }
 
   clone(): Ids {
-    return new Ids(this.number, [...this.entries]);
+    return new Ids(
+      this.number,
+      this.entries.map((entry) =>
+        entry.node === undefined ? entry : { ...entry, node: entry.node.clone() },
+      ),
+    );
   }
 
   static read(this: void, reader: Reader, number: Inc): Ids {
+    const tree = reader.bool();
     const n = reader.count();
     const entries: Placed[] = [];
     for (let at = 0; at < n; at++) {
       const id = ItemId.read(reader, false);
       const [run] = Spelling.readRun(reader, entries[entries.length - 1]?.run, [], false);
-      entries.push({ id, run, off: reader.i64() });
+      const off = reader.i64();
+      entries.push({ id, run, off, node: tree ? Node.read(reader) : undefined });
     }
     return new Ids(number, entries);
   }

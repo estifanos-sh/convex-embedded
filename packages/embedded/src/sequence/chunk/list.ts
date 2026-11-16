@@ -42,26 +42,32 @@ const spelled = (value: Value): string => {
   return Hex.encode(out.finish());
 };
 
-/** The indices of `seq` in one longest strictly increasing subsequence, the leftmost tails. */
-const increasing = (seq: readonly number[]): number[] => {
-  const tails: number[] = [];
-  const back: (number | undefined)[] = [];
-  seq.forEach((value, index) => {
-    let [lo, hi] = [0, tails.length];
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if ((seq[tails[mid] ?? 0] ?? 0) < value) lo = mid + 1;
-      else hi = mid;
-    }
-    back.push(lo > 0 ? tails[lo - 1] : undefined);
-    tails[lo] = index;
-  });
-  const out: number[] = [];
-  for (let at: number | undefined = tails.at(-1); at !== undefined; at = back[at]) out.push(at);
-  return out.reverse();
-};
-
 export class List {
+  /** The indices of `seq` in one longest strictly increasing subsequence, the leftmost tails. */
+  static increasing(this: void, seq: readonly number[]): number[] {
+    const tails: number[] = [];
+    const back: (number | undefined)[] = [];
+    seq.forEach((value, index) => {
+      let [lo, hi] = [0, tails.length];
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if ((seq[tails[mid] ?? 0] ?? 0) < value) lo = mid + 1;
+        else hi = mid;
+      }
+      back.push(lo > 0 ? tails[lo - 1] : undefined);
+      tails[lo] = index;
+    });
+    const out: number[] = [];
+    for (let at: number | undefined = tails.at(-1); at !== undefined; at = back[at]) out.push(at);
+    return out.reverse();
+  }
+
+  static unheld(this: void, id: ItemId): EmbeddedInvalidArgumentError {
+    return new EmbeddedInvalidArgumentError(
+      `a write naming an _id its base does not hold, or twice (${id.counter})`,
+    );
+  }
+
   /** A list's items in key order, each with its key, from its chunks in router order. */
   static keyed(this: void, chunks: readonly Chunk[]): [Span, Item][] {
     const out: [Span, Item][] = [];
@@ -101,10 +107,7 @@ export class List {
           continue;
         }
         const index = at.get(each.id.name);
-        if (index === undefined)
-          throw new EmbeddedInvalidArgumentError(
-            `a write naming an _id its base does not hold, or twice (${each.id.counter})`,
-          );
+        if (index === undefined) throw List.unheld(each.id);
         at.delete(each.id.name);
         out.push(index);
       }
@@ -147,7 +150,7 @@ export class List {
       if (index !== undefined) order.push([at, index]);
     });
     const kept = written.map(() => false);
-    for (const index of increasing(order.map(([, index]) => index))) {
+    for (const index of List.increasing(order.map(([, index]) => index))) {
       const at = order[index]?.[0];
       if (at !== undefined) kept[at] = true;
     }
@@ -208,14 +211,14 @@ export class List {
     if (identity === "id")
       written.forEach((each, index) => {
         const item = itemAt(index)?.[1];
-        if (item !== undefined) List.#assigned(item, each.value, ops);
+        if (item !== undefined) List.assigned(item, each.value, ops);
       });
     return ops;
   }
 
   /** A set of each key `now` changed on `item`, compared by bytes, in key order: assigned, or
    * unset when `now` lacks it. */
-  static #assigned(item: Item, now: Value, ops: Op[]): void {
+  static assigned(this: void, item: Item, now: Value, ops: Op[]): void {
     const was = Plain.object(item.value);
     const is = Plain.object(now);
     if (was === undefined || is === undefined) {
@@ -251,7 +254,7 @@ export class List {
       for (const item of chunk.items ?? itemless())
         if (item.id.author.order(author) === 0)
           counter.next = Math.max(counter.next, item.id.counter + 1);
-    const built = new Built(bound, next, version);
+    const entries: Placed[] = [];
     for (const chunk of chunks) {
       const items = chunk.items ?? itemless();
       let index = 0;
@@ -260,11 +263,27 @@ export class List {
           const item = items[index] ?? unitemed();
           const id = new ItemId(author, counter.next++);
           items[index++] = { id, value: item.value };
-          built.place({ id, run: seg.run, off: seg.off + at });
+          entries.push({ id, run: seg.run, off: seg.off + at, node: undefined });
         }
       if (index !== items.length) unitemed();
     }
-    built.close(new ItemId(author, counter.next));
+    return List.index(entries, bound, next, version, new ItemId(author, counter.next));
+  }
+
+  /** An id index built from nothing in one pass from `entries` in id order, its chunks filled to
+   * `bound` and numbered from `next`; `empty` is the least id of its one chunk when there are
+   * none. */
+  static index(
+    this: void,
+    entries: readonly Placed[],
+    bound: Bound,
+    next: Next,
+    version: number,
+    empty: ItemId,
+  ): [Index, Ids[]] {
+    const built = new Built(bound, next, version);
+    for (const placed of entries) built.place(placed);
+    built.close(empty);
     return [new Index(built.shelves), built.ids];
   }
 }
@@ -286,7 +305,7 @@ class Built {
   place(placed: Placed): void {
     let size = Built.#spelled(placed, this.#entries[this.#entries.length - 1]);
     const count = Bytes.width(this.#entries.length + 1);
-    if (this.#entries.length > 0 && count + this.#bytes + size > this.bound.bytes) {
+    if (this.#entries.length > 0 && 1 + count + this.#bytes + size > this.bound.bytes) {
       this.close(placed.id);
       size = Built.#spelled(placed, undefined);
     }

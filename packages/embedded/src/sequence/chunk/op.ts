@@ -10,6 +10,9 @@
  *         | 4 slot zig(counter)                -- a drop: the item, wherever it stands
  *         | 5 slot zig(counter) spans          -- a move: the item to the one key it names
  *         | 6 slot zig(counter) lp(key) opt(value) -- a set: one key of the item; none unsets it
+ *         | 7 parent spans (slot zig(counter) value)* -- a tree's put: nodes of one parent
+ *         | 8 slot zig(counter) parent spans  -- a tree's move: the node under its parent, to one key
+ * parent  = opt(slot zig(counter))            -- none: a root
  * answer  = uv(records) (zig(counter) uv(ops) op*)* router
  * ```
  *
@@ -50,6 +53,21 @@ export type Op =
       readonly key: string;
       readonly value: Value | undefined;
       readonly spans: readonly Span[];
+    }
+  /** A tree's nodes at the keys `spans` name, one a node, each a child of `parent`, none for a
+   * root. */
+  | {
+      readonly kind: "nest";
+      readonly parent: ItemId | undefined;
+      readonly spans: readonly Span[];
+      readonly items: readonly Item[];
+    }
+  /** A tree's node under `parent`, none for a root, to the key its one span names, one long. */
+  | {
+      readonly kind: "hang";
+      readonly id: ItemId;
+      readonly parent: ItemId | undefined;
+      readonly spans: readonly Span[];
     };
 
 /** A record as the deployment logged it. */
@@ -57,6 +75,31 @@ export interface Logged {
   readonly counter: number;
   readonly ops: readonly Op[];
 }
+
+const writeParent = (out: Bytes, parent: ItemId | undefined): void => {
+  out.bool(parent !== undefined);
+  parent?.write(out);
+};
+
+const readParent = (reader: Reader): ItemId | undefined =>
+  reader.bool() ? ItemId.read(reader, true) : undefined;
+
+/** A put's spans and its items, one a key. */
+const readPut = (reader: Reader): [Span[], Item[]] => {
+  const spans = Spelling.readSpans(reader);
+  let n = 0;
+  for (const span of spans) n += span.len;
+  const items: Item[] = [];
+  for (let index = 0; index < n; index++) items.push(Items.read(reader, true));
+  return [spans, items];
+};
+
+/** A move's one key. */
+const readOne = (reader: Reader): Span => {
+  const [span, ...rest] = Spelling.readSpans(reader);
+  if (span?.len !== 1 || rest.length > 0) reader.refuse("a move's one key");
+  return span;
+};
 
 const write = (out: Bytes, ops: readonly Op[]): void => {
   out.count(ops.length);
@@ -96,6 +139,18 @@ const write = (out: Bytes, ops: readonly Op[]): void => {
         op.id.write(out);
         out.str(op.key);
         Codec.optValue(out, op.value);
+        break;
+      case "nest":
+        out.u32(7);
+        writeParent(out, op.parent);
+        Spelling.spans(out, op.spans);
+        for (const item of op.items) Items.write(out, item);
+        break;
+      case "hang":
+        out.u32(8);
+        op.id.write(out);
+        writeParent(out, op.parent);
+        Spelling.spans(out, op.spans);
     }
   }
 };
@@ -104,7 +159,7 @@ const read = (reader: Reader): Op[] => {
   const n = reader.count();
   const ops: Op[] = [];
   for (let at = 0; at < n; at++) {
-    const tag = reader.tag(7);
+    const tag = reader.tag(9);
     if (tag === 0) {
       const spans = Spelling.readSpans(reader);
       const text = reader.str();
@@ -118,22 +173,24 @@ const read = (reader: Reader): Op[] => {
       const value = Codec.readOptValue(reader);
       ops.push({ kind: "mark", key, value, spans: Spelling.readSpans(reader) });
     } else if (tag === 3) {
-      const spans = Spelling.readSpans(reader);
-      let n = 0;
-      for (const span of spans) n += span.len;
-      const items: Item[] = [];
-      for (let index = 0; index < n; index++) items.push(Items.read(reader, true));
+      const [spans, items] = readPut(reader);
       ops.push({ kind: "put", spans, items });
     } else if (tag === 4) ops.push({ kind: "drop", id: ItemId.read(reader, true), spans: [] });
     else if (tag === 5) {
       const id = ItemId.read(reader, true);
-      const [span, ...rest] = Spelling.readSpans(reader);
-      if (span?.len !== 1 || rest.length > 0) reader.refuse("a move's one key");
-      ops.push({ kind: "move", id, spans: [span] });
-    } else {
+      ops.push({ kind: "move", id, spans: [readOne(reader)] });
+    } else if (tag === 6) {
       const id = ItemId.read(reader, true);
       const key = reader.str();
       ops.push({ kind: "set", id, key, value: Codec.readOptValue(reader), spans: [] });
+    } else if (tag === 7) {
+      const parent = readParent(reader);
+      const [spans, items] = readPut(reader);
+      ops.push({ kind: "nest", parent, spans, items });
+    } else {
+      const id = ItemId.read(reader, true);
+      const parent = readParent(reader);
+      ops.push({ kind: "hang", id, parent, spans: [readOne(reader)] });
     }
   }
   return ops;

@@ -30,7 +30,7 @@ import { Random, writer } from "./chunk";
 
 type Routing = "none" | "key";
 
-class Store implements Chunks {
+export class Store implements Chunks {
   readonly chunks = new Map<Inc, Chunk>();
   readonly shelves = new Map<Inc, Ids>();
 
@@ -48,10 +48,10 @@ class Store implements Chunks {
 }
 
 /** The deployment's author: the seeding writer, index 0 of every dictionary. */
-const DEPLOYMENT = Author.deployment(0);
-const seeder = (): Writer => writer(0);
+export const DEPLOYMENT = Author.deployment(0);
+export const seeder = (): Writer => writer(0);
 
-const fnv = (hash: number, bytes: Uint8Array): number => {
+export const fnv = (hash: number, bytes: Uint8Array): number => {
   let out = hash;
   for (const byte of bytes) out = Math.imul(out ^ byte, 0x01000193) >>> 0;
   return out;
@@ -88,10 +88,10 @@ const spelled = (value: Value): Uint8Array => {
   return out.finish();
 };
 
-const sameBytes = (a: Uint8Array, b: Uint8Array): boolean =>
+export const sameBytes = (a: Uint8Array, b: Uint8Array): boolean =>
   a.length === b.length && a.every((byte, index) => byte === b[index]);
 
-const same = (a: Value, b: Value): boolean => sameBytes(spelled(a), spelled(b));
+export const same = (a: Value, b: Value): boolean => sameBytes(spelled(a), spelled(b));
 
 /** One key a write set on an item it read, as its author meant it: what the oracle applies. */
 type Intent = readonly [ItemId, "a" | "b", Value];
@@ -744,7 +744,7 @@ interface Config {
   readonly identity: Identity;
 }
 
-const NONE = Number.MAX_SAFE_INTEGER;
+export const NONE = Number.MAX_SAFE_INTEGER;
 
 const config = (
   name: string,
@@ -894,7 +894,7 @@ const fuzz = (
   return { world, converged, faults };
 };
 
-const hex = (hash: number): string => hash.toString(16).padStart(8, "0");
+export const hex = (hash: number): string => hash.toString(16).padStart(8, "0");
 
 const search = (o: Config, seeds: number, routing: Routing): Record<string, unknown> => {
   let [failures, threw] = [0, 0];
