@@ -66,15 +66,14 @@ impl Txn<'_> {
         for write in &mut batch.doc_writes {
             let mut renamed = FxHashMap::default();
             let mut found = self.minted_in(&write.data)?;
-            if write.table == super::revision::REVISIONS {
-                if let Some(Value::Bytes(bytes)) = Value::decode(&write.data)
+            if write.table == super::revision::REVISIONS
+                && let Some(Value::Bytes(bytes)) = Value::decode(&write.data)
                     .map_err(crate::data::refused)?
                     .get("value")
-                {
-                    found.extend(self.minted_in(bytes)?);
-                    found.sort_unstable();
-                    found.dedup();
-                }
+            {
+                found.extend(self.minted_in(bytes)?);
+                found.sort_unstable();
+                found.dedup();
             }
             for (table, id) in found {
                 if let Some(hosted) = self.lineage_read(&table, &id)? {
@@ -485,13 +484,13 @@ fn held_renamed(
     rename: &dyn Fn(&mut Value) -> bool,
 ) -> Result<bool, StorageError> {
     let mut changed = rename(fields);
-    if table == super::revision::REVISIONS {
-        if let Some(Value::Bytes(bytes)) = fields.get_mut("value") {
-            let mut held = Value::decode(bytes).map_err(crate::data::refused)?;
-            if rename(&mut held) {
-                *bytes = held.encode();
-                changed = true;
-            }
+    if table == super::revision::REVISIONS
+        && let Some(Value::Bytes(bytes)) = fields.get_mut("value")
+    {
+        let mut held = Value::decode(bytes).map_err(crate::data::refused)?;
+        if rename(&mut held) {
+            *bytes = held.encode();
+            changed = true;
         }
     }
     Ok(changed)

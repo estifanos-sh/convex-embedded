@@ -165,7 +165,7 @@ impl Scope {
     }
 
     /// The watches whose subscription answers into the retained result `key`.
-    pub(super) fn holders(&self, key: &str) -> impl Iterator<Item = Watch> + '_ {
+    pub(super) fn holders(&self, key: &str) -> impl Iterator<Item = Watch> + use<'_> {
         self.results.get(key).into_iter().flatten().copied()
     }
 

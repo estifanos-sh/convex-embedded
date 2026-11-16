@@ -74,12 +74,11 @@ fn secret(curve: Curve, document: &[u8]) -> Result<[u8; 32], Fault> {
         .ok()
         .and_then(|inner| exact(inner.as_bytes()))
         .ok_or_else(|| refused("invalid X25519 private key"))?;
-    if curve == Curve::Ed25519 {
-        if let Some(public) = info.public_key {
-            if public.as_bytes() != Some(&curve.public(secret)[..]) {
-                return Err(refused(""));
-            }
-        }
+    if curve == Curve::Ed25519
+        && let Some(public) = info.public_key
+        && public.as_bytes() != Some(&curve.public(secret)[..])
+    {
+        return Err(refused(""));
     }
     Ok(secret)
 }

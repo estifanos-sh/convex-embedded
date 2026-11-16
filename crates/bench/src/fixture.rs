@@ -30,10 +30,10 @@ impl Random {
 
 pub(crate) fn fresh(dir: &Path, name: &str) -> String {
     let path = dir.join(name);
-    if path.exists() {
-        if let Err(error) = std::fs::remove_dir_all(&path) {
-            eprintln!("{}: {error}", path.display());
-        }
+    if path.exists()
+        && let Err(error) = std::fs::remove_dir_all(&path)
+    {
+        eprintln!("{}: {error}", path.display());
     }
     if let Err(error) = std::fs::create_dir_all(&path) {
         eprintln!("{}: {error}", path.display());

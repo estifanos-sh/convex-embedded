@@ -820,7 +820,7 @@ impl Watches {
     }
 
     /// The watches that answer into the retained result `key`.
-    pub(crate) fn holders(&self, key: &str) -> impl Iterator<Item = Watch> + '_ {
+    pub(crate) fn holders(&self, key: &str) -> impl Iterator<Item = Watch> + use<'_> {
         self.hosts.scope.holders(key)
     }
 
@@ -839,10 +839,8 @@ impl Watches {
             return Some(false);
         }
         self.again(watch);
-        if scoped {
-            if let Some(entry) = self.watched.get_mut(&watch) {
-                entry.view.last = Last::Loading;
-            }
+        if scoped && let Some(entry) = self.watched.get_mut(&watch) {
+            entry.view.last = Last::Loading;
         }
         Some(scoped)
     }
@@ -925,10 +923,11 @@ impl Watches {
             .and_then(|described| described.held.as_ref());
         // A subscription formed again as it was holds as it did: the client hears nothing of it.
         let unmoved = matches!((old, new), (Some(old), Some(new)) if old.same(new));
-        if scoped && !unmoved {
-            if let Some(held) = old {
-                self.hosts.scope.release(watch, held, false);
-            }
+        if scoped
+            && !unmoved
+            && let Some(held) = old
+        {
+            self.hosts.scope.release(watch, held, false);
         }
         let Some(described) = &entry.view.described else {
             if scoped {
@@ -952,10 +951,11 @@ impl Watches {
         let Some(entry) = self.watched.get(&watch) else {
             return Ok(None);
         };
-        if let Some(described) = &entry.view.described {
-            if described.whole && described.identity == lens.partition {
-                return Ok(described.held.as_ref().map(|held| held.key().to_owned()));
-            }
+        if let Some(described) = &entry.view.described
+            && described.whole
+            && described.identity == lens.partition
+        {
+            return Ok(described.held.as_ref().map(|held| held.key().to_owned()));
         }
         let name = registry::canonical(&entry.request.name);
         let Some((registry, function)) = lens
@@ -1281,7 +1281,8 @@ impl Watches {
             });
             return shown;
         }
-        let shown = match done {
+
+        match done {
             Done::Returned(bytes) => {
                 let store = Arc::clone(&self.store);
                 let mut outcome = Err(StorageError::Ended);
@@ -1320,8 +1321,7 @@ impl Watches {
                     Err(error) => self.failed(watch, reads, failed(error), true),
                 }
             }
-        };
-        shown
+        }
     }
 
     /// What a run that returned `bytes` answers once the subscription it reads is current: the
@@ -2005,12 +2005,12 @@ impl Watches {
         if let Some((pin, start)) = start {
             pins.starts.insert(pin.to_owned(), start.clone());
         }
-        if let Some(((_, cursor), seam)) = cursor.zip(view.seam.as_ref()) {
-            if !cursor.past.is_empty() || start.is_some() {
-                self.closed(seam, &mut pins.from);
-                if let Some((_, start)) = start {
-                    self.closed(&self::seam(&cursor.scope, start, &view.id), &mut pins.from);
-                }
+        if let Some(((_, cursor), seam)) = cursor.zip(view.seam.as_ref())
+            && (!cursor.past.is_empty() || start.is_some())
+        {
+            self.closed(seam, &mut pins.from);
+            if let Some((_, start)) = start {
+                self.closed(&self::seam(&cursor.scope, start, &view.id), &mut pins.from);
             }
         }
         for (read, end) in view.ends.iter().filter(|(_, end)| withheld(end)) {
@@ -2246,10 +2246,10 @@ impl Watches {
             }
         }
         // The retained result stays (docs/spec/sync/pages.yaml, Closing).
-        if let Some(key) = key {
-            if self.hosts.scope.holders(&key).next().is_none() {
-                self.hosts.refusals.remove(&key);
-            }
+        if let Some(key) = key
+            && self.hosts.scope.holders(&key).next().is_none()
+        {
+            self.hosts.refusals.remove(&key);
         }
     }
 
@@ -2501,15 +2501,15 @@ fn paginated<'a>(
         }
         Value::Object(fields) => {
             if let Some(Value::Float64(_)) = fields.get("numItems") {
-                if let Some(Value::String(text)) = fields.get("cursor") {
-                    if let Some(cursor) = Cursor::decode(text) {
-                        out.push(((format!("{pointer}/cursor"), cursor), text.as_str()));
-                    }
+                if let Some(Value::String(text)) = fields.get("cursor")
+                    && let Some(cursor) = Cursor::decode(text)
+                {
+                    out.push(((format!("{pointer}/cursor"), cursor), text.as_str()));
                 }
-                if let Some(Value::String(text)) = fields.get("endCursor") {
-                    if let Some(end) = Cursor::decode(text) {
-                        ends.push(((pointer.clone(), end), text.clone()));
-                    }
+                if let Some(Value::String(text)) = fields.get("endCursor")
+                    && let Some(end) = Cursor::decode(text)
+                {
+                    ends.push(((pointer.clone(), end), text.clone()));
                 }
             }
             for (key, field) in fields.iter() {
@@ -2673,10 +2673,10 @@ fn spanned(
         .as_ref()
         .filter(|kept| kept.turn == Some(turn) && kept.entry.key.starts_with(span))
         .map(|kept| kept.entry.key.clone());
-    if let Some(taken) = taken {
-        if retained(store, view, &taken)? {
-            return Ok(true);
-        }
+    if let Some(taken) = taken
+        && retained(store, view, &taken)?
+    {
+        return Ok(true);
     }
     let Some(latest) = store.result().latest(span, key)? else {
         view.retained = None;

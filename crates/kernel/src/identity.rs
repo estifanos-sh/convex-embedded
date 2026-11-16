@@ -329,14 +329,13 @@ impl Identity {
             entry.accepted = Some(accepted.identity_key.clone());
         }
         self.sync(true, stage)?;
-        if let Some(provider) = provider {
-            if self
+        if let Some(provider) = provider
+            && self
                 .providers
                 .get(&provider)
                 .is_some_and(|entry| entry.state != State::Admitted)
-            {
-                self.admit(provider, accepted.identity.is_some(), true, stage);
-            }
+        {
+            self.admit(provider, accepted.identity.is_some(), true, stage);
         }
         Ok(())
     }
@@ -446,11 +445,11 @@ impl Identity {
         for (provider, owned) in settled {
             if owned {
                 self.admit(provider, authenticated, false, stage);
-            } else if let Some(entry) = self.providers.get_mut(&provider) {
-                if entry.state == State::Admitted {
-                    entry.state = State::Waiting;
-                    gate(&mut self.claims, provider, Gate::Waiting, stage);
-                }
+            } else if let Some(entry) = self.providers.get_mut(&provider)
+                && entry.state == State::Admitted
+            {
+                entry.state = State::Waiting;
+                gate(&mut self.claims, provider, Gate::Waiting, stage);
             }
         }
     }

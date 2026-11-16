@@ -1078,11 +1078,11 @@ impl Held {
 fn send_some(field: &mut Field, counters: &BTreeSet<i64>) -> Vec<(i64, Vec<Op>)> {
     let mut out = Vec::new();
     for counter in counters {
-        if let Some(record) = field.records.get_mut(counter) {
-            if record.phase == Phase::Minted {
-                record.phase = Phase::Sent;
-                out.push((*counter, record.row.clone()));
-            }
+        if let Some(record) = field.records.get_mut(counter)
+            && record.phase == Phase::Minted
+        {
+            record.phase = Phase::Sent;
+            out.push((*counter, record.row.clone()));
         }
     }
     out

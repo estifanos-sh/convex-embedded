@@ -388,20 +388,20 @@ impl Oracle {
     }
 
     fn place(&mut self, id: ItemId, held: Held) {
-        if let Some(old) = self.nodes.get(&id) {
-            if let Some(siblings) = self.children.get_mut(&old.parent) {
-                siblings.remove(&id);
-            }
+        if let Some(old) = self.nodes.get(&id)
+            && let Some(siblings) = self.children.get_mut(&old.parent)
+        {
+            siblings.remove(&id);
         }
         self.children.entry(held.parent).or_default().insert(id);
         self.nodes.insert(id, held);
     }
 
     fn remove(&mut self, id: &ItemId) {
-        if let Some(old) = self.nodes.remove(id) {
-            if let Some(siblings) = self.children.get_mut(&old.parent) {
-                siblings.remove(id);
-            }
+        if let Some(old) = self.nodes.remove(id)
+            && let Some(siblings) = self.children.get_mut(&old.parent)
+        {
+            siblings.remove(id);
         }
     }
 
@@ -870,10 +870,10 @@ impl Dev {
                         .copied()
                         .unwrap_or(0.0),
                 );
-                if let Some((at, _, _)) = order.get(chosen) {
-                    if let Some((_, Value::Object(object), _)) = drawn.nodes.get_mut(*at) {
-                        object.insert(key, value);
-                    }
+                if let Some((at, _, _)) = order.get(chosen)
+                    && let Some((_, Value::Object(object), _)) = drawn.nodes.get_mut(*at)
+                {
+                    object.insert(key, value);
                 }
             } else if roll < 0.5 && n > 0 {
                 let chosen = pick(&mut world.random);
@@ -1320,10 +1320,10 @@ pub(super) fn cost(nodes: usize, writers: usize) -> Out<serde_json::Value> {
                 if let Some((node, parent, _)) = order.get(world.random.below(n)).copied() {
                     drawn.detach(node, parent);
                 }
-            } else if let Some((at, _, _)) = order.get(world.random.below(n)).copied() {
-                if let Some((_, Value::Object(object), _)) = drawn.nodes.get_mut(at) {
-                    object.insert("a", Value::Float64(1.5));
-                }
+            } else if let Some((at, _, _)) = order.get(world.random.below(n)).copied()
+                && let Some((_, Value::Object(object), _)) = drawn.nodes.get_mut(at)
+            {
+                object.insert("a", Value::Float64(1.5));
             }
             world.writes += 1;
             let author = Author::device(Who::Index(d.own));

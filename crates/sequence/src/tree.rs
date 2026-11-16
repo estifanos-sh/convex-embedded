@@ -1351,11 +1351,12 @@ impl<U: Unit> Tree<U> {
     /// Apply `write` to the items at positions `from..to`.
     pub fn write(&mut self, from: u64, to: u64, write: &mut Write<'_, U>) {
         let total = self.sum_of(self.root).items();
-        if let Write::Tag(tag) = write {
-            if from == 0 && to >= total {
-                self.tag.absorb(tag);
-                return;
-            }
+        if let Write::Tag(tag) = write
+            && from == 0
+            && to >= total
+        {
+            self.tag.absorb(tag);
+            return;
         }
         if from >= to {
             return;

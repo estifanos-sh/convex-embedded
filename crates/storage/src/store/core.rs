@@ -41,10 +41,10 @@ pub(super) fn lock_key(path: &str) -> String {
     if let Ok(canonical) = fs::canonicalize(path) {
         return canonical.to_string_lossy().into_owned();
     }
-    if let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) {
-        if let Ok(parent) = fs::canonicalize(parent) {
-            return parent.join(file_name).to_string_lossy().into_owned();
-        }
+    if let (Some(parent), Some(file_name)) = (path.parent(), path.file_name())
+        && let Ok(parent) = fs::canonicalize(parent)
+    {
+        return parent.join(file_name).to_string_lossy().into_owned();
     }
     path.to_string_lossy().into_owned()
 }

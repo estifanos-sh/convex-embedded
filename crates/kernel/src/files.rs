@@ -142,15 +142,14 @@ impl Core {
     }
 
     fn lend_stage(&mut self, now: Time, url: Option<String>) -> Result<CoreAnswer, Failure> {
-        if let Some(token) = url {
-            if !self
+        if let Some(token) = url
+            && !self
                 .urls
                 .spend(&token, Some(self.calls.partition()), now.monotonic_ms())
-            {
-                return Err(Failure::from(StorageError::InvalidArgument(
-                    "Embedded upload URL is expired or already used.".to_owned(),
-                )));
-            }
+        {
+            return Err(Failure::from(StorageError::InvalidArgument(
+                "Embedded upload URL is expired or already used.".to_owned(),
+            )));
         }
         let opened = self.stored(&mut |store| store.stage().open())?;
         let lent = self.operations_mut().lend(Lent::Stage(opened.stage));

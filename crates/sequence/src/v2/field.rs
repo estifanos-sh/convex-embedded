@@ -1357,11 +1357,12 @@ impl Field {
                 let parent = key.option(&mut |key| super::codec::read_key_id(key))?;
                 key.finish()?;
                 let handle = field.handle(&path)?;
-                if let Container::List(list) = &field.held(handle).body {
-                    if list.paged() && !list.restored(parent) {
-                        let miss = Miss::List(parent);
-                        field.page_in(nodes, handle, &miss, Some(&mut held))?;
-                    }
+                if let Container::List(list) = &field.held(handle).body
+                    && list.paged()
+                    && !list.restored(parent)
+                {
+                    let miss = Miss::List(parent);
+                    field.page_in(nodes, handle, &miss, Some(&mut held))?;
                 }
                 continue;
             };
@@ -1419,12 +1420,12 @@ impl Field {
                 at = *above;
             }
             let node = self.held(handle);
-            if let (Container::List(list), false) = (&node.body, item) {
-                if list.tree {
-                    let path = self.path(handle);
-                    for sibling in list.history().filter(|sibling| sibling.parent.is_some()) {
-                        out.insert(Self::sibling(&path, sibling.parent));
-                    }
+            if let (Container::List(list), false) = (&node.body, item)
+                && list.tree
+            {
+                let path = self.path(handle);
+                for sibling in list.history().filter(|sibling| sibling.parent.is_some()) {
+                    out.insert(Self::sibling(&path, sibling.parent));
                 }
             }
             let standing = !item
@@ -1952,25 +1953,21 @@ impl Field {
         let mut path = Vec::new();
         let mut at = 0;
         while let Some((_, entry)) = Self::paging(nodes, &mut || field.directory.leaf(at))? {
-            if waits {
-                if let Some((start, _, _)) = Self::first_item(entry.key())? {
-                    // A list's items' keys are its path then `0x01`: the next entry not an item's
-                    // is the first at its path then `0x02`, a sibling list's.
-                    let list = entry.key().get(..start).unwrap_or_default();
-                    let container = field.resolved(list)?;
-                    let unread = field.unread.get_or_insert_with(Arc::default);
-                    Arc::make_mut(unread).lists.insert(container, ());
-                    let mut past = list.to_vec();
-                    past.push(SIBLING);
-                    at = field.seek(nodes, &past)?.0;
-                    continue;
-                }
+            if waits && let Some((start, _, _)) = Self::first_item(entry.key())? {
+                // A list's items' keys are its path then `0x01`: the next entry not an item's
+                // is the first at its path then `0x02`, a sibling list's.
+                let list = entry.key().get(..start).unwrap_or_default();
+                let container = field.resolved(list)?;
+                let unread = field.unread.get_or_insert_with(Arc::default);
+                Arc::make_mut(unread).lists.insert(container, ());
+                let mut past = list.to_vec();
+                past.push(SIBLING);
+                at = field.seek(nodes, &past)?.0;
+                continue;
             }
-            if waits {
-                if let Some(past) = field.skips(&entry)? {
-                    at = field.seek(nodes, &past)?.0;
-                    continue;
-                }
+            if waits && let Some(past) = field.skips(&entry)? {
+                at = field.seek(nodes, &past)?.0;
+                continue;
             }
             at += 1;
             field.entered_at(
@@ -2576,7 +2573,7 @@ impl Field {
             _ => {
                 return Err(Error::mismatch(
                     "a waiting item's container that holds pages",
-                ))
+                ));
             }
         }))
     }

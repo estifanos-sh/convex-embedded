@@ -207,11 +207,10 @@ impl Keys<'_> {
             return Ok(());
         }
         let key = self.mapping_key(identity, &mapping.table, convex_id)?;
-        if let Some(bytes) = self.read(&key)? {
-            if matches!(decode(&mapping.table, convex_id, &bytes)?, Found::Held(held) if held == mapping.local_id)
-            {
-                self.delete(key);
-            }
+        if let Some(bytes) = self.read(&key)?
+            && matches!(decode(&mapping.table, convex_id, &bytes)?, Found::Held(held) if held == mapping.local_id)
+        {
+            self.delete(key);
         }
         Ok(())
     }
@@ -301,11 +300,11 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let record = self.mapping_record(identity, &mapping.table, &mapping.local_id)?;
         let mut head = None;
-        if let Some(bytes) = &record {
-            if let Some((stored, kept)) = Self::mapped(&mapping.table, &mapping.local_id, bytes)? {
-                self.unfind(identity, &stored)?;
-                head = kept;
-            }
+        if let Some(bytes) = &record
+            && let Some((stored, kept)) = Self::mapped(&mapping.table, &mapping.local_id, bytes)?
+        {
+            self.unfind(identity, &stored)?;
+            head = kept;
         }
         if let IdMappingContent::Mapped { convex_id } = &mapping.mapping {
             // A row's own mapping is the record under its hosted id, which names any other that

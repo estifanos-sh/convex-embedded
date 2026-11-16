@@ -56,7 +56,9 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("usage: bench scale | merge | memory [dir] | derive | gate <pack> <icu> | core <pack> [dir]");
+            eprintln!(
+                "usage: bench scale | merge | memory [dir] | derive | gate <pack> <icu> | core <pack> [dir]"
+            );
             ExitCode::FAILURE
         }
     }

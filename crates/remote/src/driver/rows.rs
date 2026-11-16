@@ -1395,7 +1395,7 @@ impl RowsLane {
     }
 
     /// The pages of `scope`, in position order.
-    fn entry_pages(&self, scope: &str) -> impl Iterator<Item = (&String, &Arc<str>)> {
+    fn entry_pages(&self, scope: &str) -> impl Iterator<Item = (&String, &Arc<str>)> + use<'_> {
         let scope = Arc::<str>::from(scope);
         self.entries
             .range((
@@ -2861,10 +2861,10 @@ impl RowsLane {
         answers: Vec<PageAnswer>,
     ) -> RemoteResult<RemoteTick> {
         let mut held = self.pages.get(page_id).map(HeldPage::asked);
-        if let Some(page) = &mut held {
-            if let Some(entry) = pulls.scope.get(&page.scope) {
-                page.rekey(entry);
-            }
+        if let Some(page) = &mut held
+            && let Some(entry) = pulls.scope.get(&page.scope)
+        {
+            page.rekey(entry);
         }
         let parent = held
             .as_ref()
@@ -2873,11 +2873,11 @@ impl RowsLane {
         let mut owned = Vec::with_capacity(answers.len());
         let mut answers = answers.into_iter().peekable();
         while let Some(answer) = answers.next() {
-            if answer.page_id() != page_id {
-                if let Some(page) = &mut held {
-                    pieces += 1;
-                    page.position = self.piece(&page.scope, &parent, pieces);
-                }
+            if answer.page_id() != page_id
+                && let Some(page) = &mut held
+            {
+                pieces += 1;
+                page.position = self.piece(&page.scope, &parent, pieces);
             }
             let more = answers.peek().is_some_and(|next| next.page_id() != page_id);
             let Some(page) = (if more { held.clone() } else { held.take() }) else {
@@ -3393,10 +3393,10 @@ impl RowsLane {
         if self.lived.contains_key(page_id) {
             self.stalled.insert(Arc::clone(page_id));
         }
-        if self.current.remove(page_id) {
-            if let Some(at) = self.answered.get(page_id) {
-                self.answered_order.insert((*at, Arc::clone(page_id)));
-            }
+        if self.current.remove(page_id)
+            && let Some(at) = self.answered.get(page_id)
+        {
+            self.answered_order.insert((*at, Arc::clone(page_id)));
         }
         Some(watch)
     }
@@ -3972,10 +3972,10 @@ impl RowsLane {
         if !self.stalled.remove(page_id) && !self.lived.contains_key(page_id) {
             self.entering.insert(Arc::clone(page_id));
         }
-        if self.current.insert(Arc::clone(page_id)) {
-            if let Some(at) = self.answered.get(page_id) {
-                self.answered_order.remove(&(*at, Arc::clone(page_id)));
-            }
+        if self.current.insert(Arc::clone(page_id))
+            && let Some(at) = self.answered.get(page_id)
+        {
+            self.answered_order.remove(&(*at, Arc::clone(page_id)));
         }
     }
 

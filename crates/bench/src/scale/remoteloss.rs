@@ -144,13 +144,14 @@ impl Played {
         }
         let id = frame["requestId"].as_u64()?;
         let request = &frame["args"][0]["request"];
-        if let Some(records) = request["records"].as_array() {
-            if self.throwing == Throwing::Conflicted && records.len() > 1 {
-                self.batches += 1;
-                self.closed += 1;
-                self.rolled += records.len();
-                return Some(Reply::Closed);
-            }
+        if let Some(records) = request["records"].as_array()
+            && self.throwing == Throwing::Conflicted
+            && records.len() > 1
+        {
+            self.batches += 1;
+            self.closed += 1;
+            self.rolled += records.len();
+            return Some(Reply::Closed);
         }
         Some(Reply::Frame(match request["kind"].as_str()? {
             "upload" if self.failing == Failing::ReserveUntyped => Self::untyped(id),

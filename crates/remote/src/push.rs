@@ -699,7 +699,7 @@ impl RecordAnswer {
             _ => {
                 return Err(RemoteError::protocol(
                     "embedded:push record answer carries the wrong payload for its outcome",
-                ))
+                ));
             }
         };
         Ok(answer)
@@ -781,7 +781,7 @@ impl RecordAnswer {
             _ => {
                 return Err(RemoteError::protocol(
                     "embedded:push record refusal does not match its outcome",
-                ))
+                ));
             }
         })
     }
@@ -851,7 +851,7 @@ impl AuthoritativeChange {
             _ => {
                 return Err(RemoteError::protocol(
                     "authoritative change names an unknown op",
-                ))
+                ));
             }
         })
     }

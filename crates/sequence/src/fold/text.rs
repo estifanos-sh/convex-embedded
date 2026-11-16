@@ -507,12 +507,12 @@ impl Text {
 
     fn uncover(&mut self, dot: Cover, range: &Range) {
         for node in &range.covered {
-            if let Some(covers) = self.covers.get_mut(node) {
-                if let Ok(at) = covers.binary_search(&dot) {
-                    covers.remove(at);
-                    if covers.is_empty() {
-                        self.covers.remove(node);
-                    }
+            if let Some(covers) = self.covers.get_mut(node)
+                && let Ok(at) = covers.binary_search(&dot)
+            {
+                covers.remove(at);
+                if covers.is_empty() {
+                    self.covers.remove(node);
                 }
             }
         }

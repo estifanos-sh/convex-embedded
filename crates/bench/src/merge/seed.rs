@@ -746,13 +746,13 @@ fn pending(
                 }
             }
         }
-        if draw.chance(25) {
-            if let Some(settled) = held.pop_front() {
-                let stamp = row.stamp.saturating_sub(draw.below(4) as u64);
-                let one = whole.settle(&writer, settled, stamp).is_ok();
-                if !out.agreed(one, seeded.settle(&writer, settled, stamp).is_ok()) {
-                    return Ok(());
-                }
+        if draw.chance(25)
+            && let Some(settled) = held.pop_front()
+        {
+            let stamp = row.stamp.saturating_sub(draw.below(4) as u64);
+            let one = whole.settle(&writer, settled, stamp).is_ok();
+            if !out.agreed(one, seeded.settle(&writer, settled, stamp).is_ok()) {
+                return Ok(());
             }
         }
         match (whole.apply(row).is_ok(), seeded.apply(row).is_ok()) {

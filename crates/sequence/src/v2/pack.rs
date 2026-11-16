@@ -351,10 +351,10 @@ impl Pack {
         out.u32(run.len);
         let end = before.map_or(0, |(_, _, len, depth, _)| u64::from(depth) + u64::from(len));
         out.i64(delta(u64::from(run.depth), end));
-        if flags & PARENT == NAMED_ID {
-            if let Some(parent) = &run.parent {
-                self.id(out, parent);
-            }
+        if flags & PARENT == NAMED_ID
+            && let Some(parent) = &run.parent
+        {
+            self.id(out, parent);
         }
         let seq = run.placed.seq;
         out.i64(delta(seq, before.map_or(0, |(.., seq)| seq)));

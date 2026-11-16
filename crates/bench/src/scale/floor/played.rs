@@ -326,7 +326,7 @@ impl Played {
                     Some("batch") => self.batch(request),
                     Some("open") => r#"{"fields":[]}"#.to_owned(),
                     other => {
-                        return Err(format!("the played deployment has no {other:?} mutation"))
+                        return Err(format!("the played deployment has no {other:?} mutation"));
                     }
                 };
                 Ok(Some(format!(

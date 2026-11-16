@@ -359,13 +359,13 @@ fn edit(random: &mut Random, view: &Value, field: &str, tree: usize) -> Option<E
             return Some(Edit {
                 path: Step::presence(),
                 change: Change::Clear,
-            })
+            });
         }
         _ if roll < 3 => {
             return Some(Edit {
                 path: Step::presence(),
                 change: Change::Cell { value: Value::Null },
-            })
+            });
         }
         _ if roll < 8 => {
             return Some(Edit {
@@ -375,7 +375,7 @@ fn edit(random: &mut Random, view: &Value, field: &str, tree: usize) -> Option<E
                         [random.index(7)]
                     .to_owned(),
                 },
-            })
+            });
         }
         _ if roll < 25 => {
             return Some(Edit {
@@ -383,7 +383,7 @@ fn edit(random: &mut Random, view: &Value, field: &str, tree: usize) -> Option<E
                 change: Change::Unset {
                     key: "title".to_owned(),
                 },
-            })
+            });
         }
         _ => {
             return Some(Edit {
@@ -392,7 +392,7 @@ fn edit(random: &mut Random, view: &Value, field: &str, tree: usize) -> Option<E
                     key: "title".to_owned(),
                     value: Value::String(word(random)),
                 },
-            })
+            });
         }
     };
     Some(Edit { path, change })

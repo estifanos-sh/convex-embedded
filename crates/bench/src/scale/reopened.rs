@@ -2586,7 +2586,9 @@ fn identified_gate(dir: &Path) -> Result<bool, String> {
             "records pushed",
             (1, 1),
             (pushed, pushed),
-            &format!("= 0, {opened} opened again, ended closed {closed}, 1 restart, {queued} queued in the left (= 1)"),
+            &format!(
+                "= 0, {opened} opened again, ended closed {closed}, 1 restart, {queued} queued in the left (= 1)"
+            ),
             held
         )
     );
@@ -4200,7 +4202,9 @@ fn copied_gate(dir: &Path) -> Result<bool, String> {
         let (shown, log, unstated, ended) = ahead(dir, busy)?;
         let wanted = Value::String("cxaT".to_owned());
         let same = shown.as_ref() == Some(&wanted) && log.as_ref().ok() == Some(&wanted);
-        println!("H1 {name}: shown {shown:?}, the log renders {log:?}, {unstated} unstated, ended {ended:?}");
+        println!(
+            "H1 {name}: shown {shown:?}, the log renders {log:?}, {unstated} unstated, ended {ended:?}"
+        );
         held &= same && unstated == 0 && ended.is_none();
     }
     for (index, case) in COPIES.iter().enumerate() {
@@ -4220,7 +4224,9 @@ fn copied_gate(dir: &Path) -> Result<bool, String> {
             );
             let wanted = Value::String(format!("{}Z", case.settled));
             let same = shown.as_ref() == Some(&wanted) && log.as_ref().ok() == Some(&wanted);
-            println!("H1 {name}: shown {shown:?}, the log renders {log:?}, {unstated} unstated, ended {ended:?}, a moved row names its first writer through {moved:?}, {spent} spends held");
+            println!(
+                "H1 {name}: shown {shown:?}, the log renders {log:?}, {unstated} unstated, ended {ended:?}, a moved row names its first writer through {moved:?}, {spent} spends held"
+            );
             let mut lines = vec![
                 ("the row against the log", usize::from(!same), 0),
                 ("a moved row naming less than its receipt", receipt, 0),

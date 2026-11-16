@@ -47,7 +47,7 @@ impl Settlement<'_> {
             Outcome::OutOfOrder | Outcome::Clock | Outcome::Unbound => {
                 return Err(RemoteError::protocol(
                     "an out-of-order, clock or unbound answer settles nothing",
-                ))
+                ));
             }
         };
         let rows = self.rows(code);

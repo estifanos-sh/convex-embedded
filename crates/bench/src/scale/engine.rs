@@ -259,10 +259,10 @@ fn rich(n: u64) -> Result<Cost, String> {
                 .map(|mark| match mark {
                     Value::Object(mut mark) => {
                         for end in ["from", "to"] {
-                            if let Some(Value::Float64(at)) = mark.get(end).cloned() {
-                                if at >= caret as f64 {
-                                    mark.insert(end, Value::Float64(at + 1.0));
-                                }
+                            if let Some(Value::Float64(at)) = mark.get(end).cloned()
+                                && at >= caret as f64
+                            {
+                                mark.insert(end, Value::Float64(at + 1.0));
                             }
                         }
                         Value::Object(mark)

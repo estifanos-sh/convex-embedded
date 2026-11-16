@@ -749,11 +749,10 @@ impl SyncClient {
                     FunctionResult::ConvexError(error),
                     ClientMessage::Mutation { udf_path, args, .. },
                 ) = (&result, message)
+                    && crate::protocol::resetting(error)
                 {
-                    if crate::protocol::resetting(error) {
-                        self.resetting = true;
-                        self.refused.insert(request_id, (udf_path, args));
-                    }
+                    self.resetting = true;
+                    self.refused.insert(request_id, (udf_path, args));
                 }
                 self.handed.remove(&request_id);
                 if let Some(ts) = ts {

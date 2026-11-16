@@ -343,7 +343,9 @@ pub(crate) fn run() -> ExitCode {
     };
     let by_untaken = refused;
     if dropped {
-        println!("H7 host: a dropped turn was answered, so the refused case is no longer the only way out");
+        println!(
+            "H7 host: a dropped turn was answered, so the refused case is no longer the only way out"
+        );
     }
     if by_effects && by_rows && by_piece && by_reply && by_crossing && by_untaken {
         ExitCode::SUCCESS

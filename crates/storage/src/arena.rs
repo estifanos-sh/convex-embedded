@@ -54,12 +54,12 @@ impl Runs {
 
     /// Adds the record at `at`, after every one already held.
     pub(crate) fn push(&mut self, at: u64) {
-        if let (Some((start, count)), Some(end)) = (self.runs.last_mut(), self.ends.last_mut()) {
-            if *start + u64::from(*count) * STRIDE == at {
-                *count += 1;
-                *end += 1;
-                return;
-            }
+        if let (Some((start, count)), Some(end)) = (self.runs.last_mut(), self.ends.last_mut())
+            && *start + u64::from(*count) * STRIDE == at
+        {
+            *count += 1;
+            *end += 1;
+            return;
         }
         let held = self.count();
         self.runs.push((at, 1));

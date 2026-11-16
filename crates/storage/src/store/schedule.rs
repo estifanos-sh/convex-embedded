@@ -131,12 +131,12 @@ impl Txn<'_> {
             let job_id = &mapping.local_id;
             let convex_id = &mapping.server_id;
             let existing_mapping = self.id_read(table, job_id)?;
-            if let Some(mapping) = &existing_mapping {
-                if mapping.convex_id() != Some(convex_id) {
-                    return Err(StorageError::Unsatisfiable(
-                        "local schedule id is already bound to a different hosted id".to_owned(),
-                    ));
-                }
+            if let Some(mapping) = &existing_mapping
+                && mapping.convex_id() != Some(convex_id)
+            {
+                return Err(StorageError::Unsatisfiable(
+                    "local schedule id is already bound to a different hosted id".to_owned(),
+                ));
             }
 
             let current = self.schedule_read(job_id)?;

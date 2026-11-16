@@ -360,10 +360,10 @@ impl List {
     }
 
     fn flag(&mut self, place: &Place, shown: bool, work: &mut Work) {
-        if let Some(sequence) = self.sequences.get_mut(&place.0) {
-            if let Some(node) = sequence.find(&place.1) {
-                sequence.show(node, shown, work);
-            }
+        if let Some(sequence) = self.sequences.get_mut(&place.0)
+            && let Some(node) = sequence.find(&place.1)
+        {
+            sequence.show(node, shown, work);
         }
     }
 
@@ -1259,10 +1259,10 @@ impl List {
                 continue;
             };
             held.retracts.push(row);
-            if held.retracts.len() == 1 {
-                if let Some(place) = self.current.get(item).copied() {
-                    self.flag(&place, false, scope.work);
-                }
+            if held.retracts.len() == 1
+                && let Some(place) = self.current.get(item).copied()
+            {
+                self.flag(&place, false, scope.work);
             }
             self.touch(row, item);
             self.refresh(item, scope);
@@ -1275,10 +1275,10 @@ impl List {
                 continue;
             };
             held.retracts.retain(|by| *by != row);
-            if held.retracts.is_empty() {
-                if let Some(place) = self.current.get(item).copied() {
-                    self.flag(&place, true, scope.work);
-                }
+            if held.retracts.is_empty()
+                && let Some(place) = self.current.get(item).copied()
+            {
+                self.flag(&place, true, scope.work);
             }
             self.refresh(item, scope);
         }

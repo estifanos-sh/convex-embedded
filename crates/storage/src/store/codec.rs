@@ -32,15 +32,15 @@ pub(super) fn resolve_pending_commit_ts(
         }
         options.mutation_result_commit_ts = false;
     }
-    if let Some(push) = &mut options.push {
-        if push.after_images_commit_ts {
-            for image in &mut push.record.after_images {
-                if let crate::push::Image::Value { value, .. } = image {
-                    crate::data::Data::resolve_commit_ts(value, timestamp);
-                }
+    if let Some(push) = &mut options.push
+        && push.after_images_commit_ts
+    {
+        for image in &mut push.record.after_images {
+            if let crate::push::Image::Value { value, .. } = image {
+                crate::data::Data::resolve_commit_ts(value, timestamp);
             }
-            push.after_images_commit_ts = false;
         }
+        push.after_images_commit_ts = false;
     }
     options.commit_ts = false;
     Ok(())

@@ -286,7 +286,7 @@ impl Order {
                         break leaves
                             .first()
                             .and_then(|runs| runs.first())
-                            .map(|run| run.first)
+                            .map(|run| run.first);
                     }
                     Body::Branch(children) => match children.first() {
                         Some(child) => at = child.key.clone(),
@@ -1023,20 +1023,23 @@ impl Order {
     ) -> Result<Key, Error> {
         let slot = Slot::Node(node);
         if self.tree.stub(slot) {
-            if let Some(stored) = self.stored(slot) {
-                if !self.tree.dirty(slot) && stored.under == parent {
-                    return Ok(stored.key.clone());
-                }
+            if let Some(stored) = self.stored(slot)
+                && !self.tree.dirty(slot)
+                && stored.under == parent
+            {
+                return Ok(stored.key.clone());
             }
             self.fill(&*nodes, slot)?;
         }
         let anchor = self
             .anchor(slot)
             .ok_or_else(|| Error::mismatch("an order node with no item to anchor on"))?;
-        if let Some(stored) = self.stored(slot) {
-            if !self.tree.dirty(slot) && stored.anchor == anchor && stored.under == parent {
-                return Ok(stored.key.clone());
-            }
+        if let Some(stored) = self.stored(slot)
+            && !self.tree.dirty(slot)
+            && stored.anchor == anchor
+            && stored.under == parent
+        {
+            return Ok(stored.key.clone());
         }
         if self.tree.node(node).leaves {
             self.fill_moved(&*nodes, node, Some((level, anchor)))?;

@@ -385,13 +385,13 @@ fn by_key(fold: &mut Fold<'_>, op: &Op, seen: Option<&Span>, own: u32, fresh: &m
         let chunk = fold.chunk(*inc).map_err(fault)?;
         match op {
             Op::Set { key, value, .. } => {
-                if let Some(item) = chunk.item(&router, &piece).map_err(fault)? {
-                    if let Value::Object(object) = &mut item.value {
-                        match value {
-                            Some(value) => object.insert(key.as_str(), value.clone()),
-                            None => object.remove(key),
-                        };
-                    }
+                if let Some(item) = chunk.item(&router, &piece).map_err(fault)?
+                    && let Value::Object(object) = &mut item.value
+                {
+                    match value {
+                        Some(value) => object.insert(key.as_str(), value.clone()),
+                        None => object.remove(key),
+                    };
                 }
             }
             Op::Move { span, .. } => {
@@ -555,11 +555,11 @@ impl Oracle {
                 faults.dup += 1;
                 continue;
             }
-            if let Some(identity) = identity(&item.value) {
-                if !identities.insert(identity) {
-                    faults.dup += 1;
-                    continue;
-                }
+            if let Some(identity) = identity(&item.value)
+                && !identities.insert(identity)
+            {
+                faults.dup += 1;
+                continue;
             }
             let Some((run, off, value)) = self.alive.get(&item.id) else {
                 faults.extra += 1;
@@ -802,10 +802,10 @@ fn intended(view: &Chunk, written: &[Written]) -> Vec<Intent> {
             continue;
         };
         for key in ["a", "b"] {
-            if let (Some(now), Some(was)) = (now.get(key), was.get(key)) {
-                if !same(now, was) {
-                    out.push((id, key, now.clone()));
-                }
+            if let (Some(now), Some(was)) = (now.get(key), was.get(key))
+                && !same(now, was)
+            {
+                out.push((id, key, now.clone()));
             }
         }
     }
@@ -883,31 +883,30 @@ fn apply(
                 let [to] = to.as_slice() else {
                     return Err("a move's key, translated, is not one key".to_owned());
                 };
-                if view.text.held(router, to).map_err(fault)?.pieces.is_empty() {
-                    if let Some(item) = view.take(router, &key).map_err(fault)? {
-                        let keys = Seg {
-                            run: Run::clone(&to.run),
-                            off: to.off,
-                            len: 1,
-                            text: String::new(),
-                        };
-                        view.put(router, keys, vec![item]).map_err(fault)?;
-                    }
+                if view.text.held(router, to).map_err(fault)?.pieces.is_empty()
+                    && let Some(item) = view.take(router, &key).map_err(fault)?
+                {
+                    let keys = Seg {
+                        run: Run::clone(&to.run),
+                        off: to.off,
+                        len: 1,
+                        text: String::new(),
+                    };
+                    view.put(router, keys, vec![item]).map_err(fault)?;
                 }
             }
         }
         Op::Set { id, key, value } => {
-            if let Some(at) = find(view, id_of(id)) {
-                if let Some(Value::Object(object)) = view
+            if let Some(at) = find(view, id_of(id))
+                && let Some(Value::Object(object)) = view
                     .item(router, &at)
                     .map_err(fault)?
                     .map(|item| &mut item.value)
-                {
-                    match value {
-                        Some(value) => object.insert(key.as_str(), value.clone()),
-                        None => object.remove(key),
-                    };
-                }
+            {
+                match value {
+                    Some(value) => object.insert(key.as_str(), value.clone()),
+                    None => object.remove(key),
+                };
             }
         }
         Op::Insert { .. }

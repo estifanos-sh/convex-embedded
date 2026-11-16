@@ -163,10 +163,10 @@ fn span(
             }
         }
     }
-    if let (Edge::Included(low) | Edge::Excluded(low), Edge::Excluded(high)) = (&low, &high) {
-        if low >= high {
-            return None;
-        }
+    if let (Edge::Included(low) | Edge::Excluded(low), Edge::Excluded(high)) = (&low, &high)
+        && low >= high
+    {
+        return None;
     }
     Some((low, high))
 }
@@ -318,14 +318,13 @@ impl<'p> Walk<'p> {
             self.stopped = true;
             return Ok(Next::Stop);
         }
-        if let Some(fields) = fields {
-            if !self
+        if let Some(fields) = fields
+            && !self
                 .filters
                 .passes(id, creation_time, fields)
                 .map_err(StorageError::from)?
-            {
-                return Ok(Next::Go);
-            }
+        {
+            return Ok(Next::Go);
         }
         hand(self);
         self.emitted += 1;

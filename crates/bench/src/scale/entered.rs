@@ -1037,7 +1037,9 @@ fn refuted_by(pack: &str, dir: &Path, fault: Fault, name: &str) -> Result<bool, 
         "{}",
         super::gate(
             "E7",
-            &format!("relaunch, the store's one unpushed write, its push answered by {name} after the identity read's, then a deploy"),
+            &format!(
+                "relaunch, the store's one unpushed write, its push answered by {name} after the identity read's, then a deploy"
+            ),
             "sockets connected",
             (1, 1),
             (crossed.connects, crossed.connects),

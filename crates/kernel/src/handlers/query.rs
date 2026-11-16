@@ -177,7 +177,7 @@ fn bounds_of(fields: &[String], range: &[Value]) -> Result<Vec<Bound>, Fault> {
                 _ => {
                     return Err(invalid(&format!(
                         "equality bound follows range bound on {field}"
-                    )))
+                    )));
                 }
             }
             at += 1;
@@ -843,7 +843,7 @@ impl Session<'_, '_> {
                 _ => {
                     return Err(page_fault(
                         &value::Reader::new(document.bytes).refusal_at(0, "a document"),
-                    ))
+                    ));
                 }
             }
         }
@@ -893,7 +893,9 @@ impl Session<'_, '_> {
     )]
     pub(super) fn page(&mut self, argument: &Value) -> Result<Vec<u8>, Fault> {
         if self.state.spent() {
-            return Err(invalid("This query function ran multiple paginated queries. Convex only supports a single paginated query in each query function."));
+            return Err(invalid(
+                "This query function ran multiple paginated queries. Convex only supports a single paginated query in each query function.",
+            ));
         }
         let query = argument
             .get("query")
@@ -1508,13 +1510,13 @@ impl Session<'_, '_> {
     pub(super) fn system_get(&mut self, table: Option<&str>, id: &str) -> Result<Value, Fault> {
         let named_id = value::RowId::decode(id);
         let named = table.or_else(|| named_id.and_then(value::RowId::table));
-        if let Some(table) = named {
-            if !system(table) {
-                return Err(fault(
-                    "EMBEDDED_INVALID_ARGUMENT",
-                    "User tables cannot be accessed with db.system.",
-                ));
-            }
+        if let Some(table) = named
+            && !system(table)
+        {
+            return Err(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                "User tables cannot be accessed with db.system.",
+            ));
         }
         for candidate in named.map_or_else(
             || vec!["_storage", "_scheduled_functions"],

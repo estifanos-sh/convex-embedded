@@ -58,11 +58,11 @@ pub(super) fn read(input: &mut &[u8]) -> Option<Value> {
             let mut fields = Vec::new();
             loop {
                 let name = match *input {
-                    [TERMINATOR, ESCAPE, ref rest @ ..] => {
+                    [TERMINATOR, ESCAPE, rest @ ..] => {
                         *input = rest;
                         String::new()
                     }
-                    [TERMINATOR, ref rest @ ..] => {
+                    [TERMINATOR, rest @ ..] => {
                         *input = rest;
                         break;
                     }
@@ -79,7 +79,7 @@ pub(super) fn read(input: &mut &[u8]) -> Option<Value> {
 /// Whether `input` is at a compound's end, advanced past it when it is.
 fn ended(input: &mut &[u8]) -> bool {
     match *input {
-        [TERMINATOR, ref rest @ ..] => {
+        [TERMINATOR, rest @ ..] => {
             *input = rest;
             true
         }

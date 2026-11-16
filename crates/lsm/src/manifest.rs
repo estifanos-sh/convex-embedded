@@ -55,10 +55,10 @@ impl Slots {
         for slot in 0..2 {
             let mut bytes = vec![0; usize::try_from(SLOT).unwrap_or(4096)];
             let read = file.read(slot * SLOT, &mut bytes)?;
-            if let Some(manifest) = Manifest::decode(&bytes[..read]) {
-                if manifest.version > newest.version {
-                    newest = manifest;
-                }
+            if let Some(manifest) = Manifest::decode(&bytes[..read])
+                && manifest.version > newest.version
+            {
+                newest = manifest;
             }
         }
         Ok(newest)

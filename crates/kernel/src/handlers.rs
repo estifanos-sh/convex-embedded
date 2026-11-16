@@ -762,12 +762,12 @@ impl Handlers {
                 });
             }
         }
-        if let Some(validator) = &declared.args {
-            if let Some(refusal) = validator.refusal(&args, "args", &|table| {
+        if let Some(validator) = &declared.args
+            && let Some(refusal) = validator.refusal(&args, "args", &|table| {
                 store.id().hosted().number(table).ok().flatten()
-            }) {
-                return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal).into());
-            }
+            })
+        {
+            return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal).into());
         }
         let bytes = args.encode();
         Ok((args, bytes))
@@ -806,7 +806,7 @@ impl Handlers {
                 return Ran {
                     unheld: refused.unheld,
                     ..Ran::failed(refused.fault)
-                }
+                };
             }
         };
         let mut paths = Vec::new();
@@ -1049,7 +1049,7 @@ impl Handlers {
                     return Err(Done::Failed(fault(
                         "EMBEDDED_INVALID_ARGUMENT",
                         "function return value contains a pending commit timestamp",
-                    )))
+                    )));
                 }
                 Err(_) => return Err(invariant()),
             }
@@ -1166,18 +1166,19 @@ impl Handlers {
             Err(error) => return Ran::failed(typed(error)),
         };
         let resolved = commit_ts;
-        let bytes =
-            match (commit_ts, finished.commit_ts) {
-                (true, Some(at)) => match Value::resolve(&bytes, at) {
-                    Ok(resolved) => resolved,
-                    Err(_) => bytes,
-                },
-                (true, None) => return Ran::failed(fault(
+        let bytes = match (commit_ts, finished.commit_ts) {
+            (true, Some(at)) => match Value::resolve(&bytes, at) {
+                Ok(resolved) => resolved,
+                Err(_) => bytes,
+            },
+            (true, None) => {
+                return Ran::failed(fault(
                     "EMBEDDED_INVARIANT",
                     "storage committed db.vars.commitTs without returning its allocated timestamp",
-                )),
-                _ => bytes,
-            };
+                ));
+            }
+            _ => bytes,
+        };
         let change = watch_change(finished.changes, finished.changed_tables);
         Ran {
             done: Done::Returned(bytes),
@@ -1707,7 +1708,7 @@ impl Handlers {
                 return Err(fault(
                     "EMBEDDED_INVALID_ARGUMENT",
                     &format!("{name} cannot be scheduled locally."),
-                ))
+                ));
             }
         };
         let ts = match argument.get("ts") {
@@ -1716,7 +1717,7 @@ impl Handlers {
                 return Err(fault(
                     "EMBEDDED_INVALID_ARGUMENT",
                     "The invoke time must be a Date or a finite timestamp",
-                ))
+                ));
             }
         };
         let _ = run;

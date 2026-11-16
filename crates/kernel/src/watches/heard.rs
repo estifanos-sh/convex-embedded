@@ -77,7 +77,7 @@ impl Heard {
         self.pages(watch, filed, Vec::new());
     }
 
-    pub(super) fn row(&self, id: &str) -> impl Iterator<Item = Watch> + '_ {
+    pub(super) fn row(&self, id: &str) -> impl Iterator<Item = Watch> + use<'_> {
         self.edits
             .get(id)
             .into_iter()

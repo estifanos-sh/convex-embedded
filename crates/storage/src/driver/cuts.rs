@@ -738,10 +738,10 @@ fn verify(
             match keep {
                 Keep::Row { id, mut value, .. } => {
                     outbox.rename(&mut value);
-                    if let Value::Object(fields) = &value {
-                        if let Some(Value::String(named)) = fields.get("ref") {
-                            tally.stale += u64::from(bound.contains(named.as_str()));
-                        }
+                    if let Value::Object(fields) = &value
+                        && let Some(Value::String(named)) = fields.get("ref")
+                    {
+                        tally.stale += u64::from(bound.contains(named.as_str()));
                     }
                     named.insert(id);
                 }

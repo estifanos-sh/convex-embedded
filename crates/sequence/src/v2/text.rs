@@ -776,7 +776,7 @@ impl Text {
                 return Ok(());
             }
             OpForm::List(_) | OpForm::Keyed(_) => {
-                return Err(Error::mismatch("an op a text does not hold"))
+                return Err(Error::mismatch("an op a text does not hold"));
             }
         };
         match op {
@@ -818,17 +818,17 @@ impl Text {
                 self.stretches.mark(rank, 0, u64::from(len));
                 // The left is the run's parent, which any branch reads as its left origin, so
                 // its `named` rises to the placement, as the sequencer's raise did.
-                if let Some(id) = left {
-                    if let Some(spot) = self.order.locate(id)? {
-                        self.order.tag(
-                            spot.total,
-                            spot.total + 1,
-                            Lazy {
-                                named: tag.seq,
-                                ..Lazy::default()
-                            },
-                        )?;
-                    }
+                if let Some(id) = left
+                    && let Some(spot) = self.order.locate(id)?
+                {
+                    self.order.tag(
+                        spot.total,
+                        spot.total + 1,
+                        Lazy {
+                            named: tag.seq,
+                            ..Lazy::default()
+                        },
+                    )?;
                 }
                 Ok(())
             }
@@ -1064,7 +1064,7 @@ impl Text {
                 return self.marking(edit, &ends, placing, op);
             }
             EditForm::List(_) | EditForm::Keyed(_) => {
-                return Err(Error::mismatch("an edit a text does not take"))
+                return Err(Error::mismatch("an edit a text does not take"));
             }
         };
         match edit {

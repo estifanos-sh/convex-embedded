@@ -199,29 +199,29 @@ impl Session<'_, '_> {
         mut references: Option<&mut Vec<Reference>>,
     ) -> Result<(String, bool), Fault> {
         let mut value = row.value.clone();
-        if let Some(value) = &mut value {
-            if let Some(walk) = self.table_walk(&row.table) {
-                walk.rewrite(value, &mut |tables, id| {
-                    let mut lineage = None;
-                    if let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) {
-                        for table in tables {
-                            let named = self.env.store.id().lineage(table, row)?;
-                            if named != id {
-                                lineage = Some(named);
-                                break;
-                            }
+        if let Some(value) = &mut value
+            && let Some(walk) = self.table_walk(&row.table)
+        {
+            walk.rewrite(value, &mut |tables, id| {
+                let mut lineage = None;
+                if let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) {
+                    for table in tables {
+                        let named = self.env.store.id().lineage(table, row)?;
+                        if named != id {
+                            lineage = Some(named);
+                            break;
                         }
                     }
-                    if let Some(references) = references.as_deref_mut() {
-                        references.push(Reference {
-                            id: id.to_owned(),
-                            moved: lineage.is_some(),
-                        });
-                    }
-                    Ok(lineage)
-                })
-                .map_err(typed)?;
-            }
+                }
+                if let Some(references) = references.as_deref_mut() {
+                    references.push(Reference {
+                        id: id.to_owned(),
+                        moved: lineage.is_some(),
+                    });
+                }
+                Ok(lineage)
+            })
+            .map_err(typed)?;
         }
         let lineage = match value::RowId::decode(&row.id) {
             Some(id) => self.env.store.id().lineage(&row.table, id).map_err(typed)?,
@@ -259,22 +259,22 @@ impl Session<'_, '_> {
             return Ok(revision);
         };
         let mut local = revision;
-        if let Value::Object(fields) = &mut local {
-            if let Some(value) = fields.get_mut("value") {
-                walk.rewrite(value, &mut |tables, id| {
-                    let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) else {
-                        return Ok(None);
-                    };
-                    for table in tables {
-                        match self.env.store.id().resolve(table, row)? {
-                            Filing::Unbound { .. } => {}
-                            filing => return Ok(Some(filing.into_id())),
-                        }
+        if let Value::Object(fields) = &mut local
+            && let Some(value) = fields.get_mut("value")
+        {
+            walk.rewrite(value, &mut |tables, id| {
+                let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) else {
+                    return Ok(None);
+                };
+                for table in tables {
+                    match self.env.store.id().resolve(table, row)? {
+                        Filing::Unbound { .. } => {}
+                        filing => return Ok(Some(filing.into_id())),
                     }
-                    Ok(None)
-                })
-                .map_err(typed)?;
-            }
+                }
+                Ok(None)
+            })
+            .map_err(typed)?;
         }
         Ok(local)
     }

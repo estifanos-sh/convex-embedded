@@ -102,7 +102,9 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let same = quiet.len() == busy.len() && busy.len() == busier.len();
     let (small, small_after) = fenced(dir, PAGES)?;
     let (large, large_after) = fenced(dir, 10 * PAGES)?;
-    println!("batching: fenced pushes at the lift {small}/{large}, after a transition {small_after}/{large_after}");
+    println!(
+        "batching: fenced pushes at the lift {small}/{large}, after a transition {small_after}/{large_after}"
+    );
     let lift = report(
         "batching: a record queued under a replay fence goes in the turn the fence lifts",
         "pushes at the lift",

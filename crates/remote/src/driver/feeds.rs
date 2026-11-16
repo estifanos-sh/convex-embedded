@@ -133,11 +133,12 @@ impl Feeds {
                 reopened.push(at.clone());
             }
             moved.push(at);
-            if let Some(held) = self.held.get_mut(&name) {
-                if bare && !held.opened {
-                    held.opened = true;
-                    capless.push(name);
-                }
+            if let Some(held) = self.held.get_mut(&name)
+                && bare
+                && !held.opened
+            {
+                held.opened = true;
+                capless.push(name);
             }
         }
         self.unreached(session, capless.iter())?;

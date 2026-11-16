@@ -692,12 +692,12 @@ impl Contract {
                 let offline = self.devices.get(index).is_some_and(|device| device.offline);
                 if offline && toggle < 0.2 {
                     self.online(index)?;
-                } else if !offline && toggle < self.config.offline {
-                    if let Some(device) = self.devices.get_mut(index) {
-                        if device.wire.is_empty() {
-                            device.offline = true;
-                        }
-                    }
+                } else if !offline
+                    && toggle < self.config.offline
+                    && let Some(device) = self.devices.get_mut(index)
+                    && device.wire.is_empty()
+                {
+                    device.offline = true;
                 }
                 self.edit(index)?;
             }

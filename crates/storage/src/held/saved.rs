@@ -66,11 +66,12 @@ impl Field {
                 Cell::Keyed { .. } if piece.state == State::Gap => {}
                 Cell::Keyed { run, off } => {
                     let off = off + i64::from(item);
-                    if let Some(Target::Key(last, from, len)) = out.last_mut() {
-                        if *last == *run && *from + i64::try_from(*len).unwrap_or(0) == off {
-                            *len += 1;
-                            continue;
-                        }
+                    if let Some(Target::Key(last, from, len)) = out.last_mut()
+                        && *last == *run
+                        && *from + i64::try_from(*len).unwrap_or(0) == off
+                    {
+                        *len += 1;
+                        continue;
                     }
                     out.push(Target::Key(Run::clone(run), off, 1));
                 }

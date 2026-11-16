@@ -194,10 +194,10 @@ fn cases(pack: &str, dir: &Path) -> Result<bool, String> {
         let options = crate::scale::device::remote_options(&root)?;
         let inputs = first(case, call, &options);
         let mut refusals = Vec::new();
-        if !inputs.is_empty() {
-            if let Err(error) = driven.drive(inputs).and_then(|()| driven.connect()) {
-                refusals.push(error);
-            }
+        if !inputs.is_empty()
+            && let Err(error) = driven.drive(inputs).and_then(|()| driven.connect())
+        {
+            refusals.push(error);
         }
         for asked in ASKED..=call {
             if let Some(refused) = driven.settled(asked).as_ref().and_then(unset) {

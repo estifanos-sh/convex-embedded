@@ -175,13 +175,14 @@ impl Text {
                 return Ok(Some(start + cut));
             }
         }
-        if let Some(next) = self.segs.get_mut(at) {
-            if next.run == ins.run && ins.off + count(n) == next.off {
-                next.off = ins.off;
-                next.text.insert_str(0, &ins.text);
-                next.len += n;
-                return Ok(Some(before));
-            }
+        if let Some(next) = self.segs.get_mut(at)
+            && next.run == ins.run
+            && ins.off + count(n) == next.off
+        {
+            next.off = ins.off;
+            next.text.insert_str(0, &ins.text);
+            next.len += n;
+            return Ok(Some(before));
         }
         self.segs.insert(at, ins);
         Ok(Some(before))
@@ -235,10 +236,11 @@ impl Text {
         let end = span.off.saturating_add(count(span.len));
         let stop = Key::char(&span.run, end);
         let mut index = self.upper(router, &Key::char(&span.run, span.off))?;
-        if let Some(prev) = index.checked_sub(1).and_then(|at| self.segs.get(at)) {
-            if prev.run == span.run && span.off < prev.end() {
-                index -= 1;
-            }
+        if let Some(prev) = index.checked_sub(1).and_then(|at| self.segs.get(at))
+            && prev.run == span.run
+            && span.off < prev.end()
+        {
+            index -= 1;
         }
         let mut at = self.before(index);
         let mut held = Held::default();

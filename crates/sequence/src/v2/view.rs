@@ -834,11 +834,11 @@ impl View {
                 }
                 #[cfg(feature = "bench")]
                 self.steps.add(1);
-                if at >= from {
-                    if let Held::Leaf(leaf) = &slot.held {
-                        before.get_or_insert(weight);
-                        out.push(leaf.clone());
-                    }
+                if at >= from
+                    && let Held::Leaf(leaf) = &slot.held
+                {
+                    before.get_or_insert(weight);
+                    out.push(leaf.clone());
                 }
                 at += slot.leaves;
                 weight += slot.weight;
@@ -1069,12 +1069,13 @@ impl View {
     /// Replace leaves `from..to` by `leaves`. Nothing is hashed here: the pages it makes carry
     /// no digest until a root is read (`digest`), which hashes each of them once.
     pub fn replace(&mut self, from: u64, to: u64, mut leaves: Vec<Leaf>) -> Result<(), Error> {
-        if to == from + 1 && leaves.len() == 1 {
-            if let Some(leaf) = leaves.pop() {
-                match self.update(from, leaf)? {
-                    None => return Ok(()),
-                    Some(leaf) => leaves.push(leaf),
-                }
+        if to == from + 1
+            && leaves.len() == 1
+            && let Some(leaf) = leaves.pop()
+        {
+            match self.update(from, leaf)? {
+                None => return Ok(()),
+                Some(leaf) => leaves.push(leaf),
             }
         }
         let tree = self.tree;
@@ -1692,15 +1693,14 @@ impl View {
             node: Node::Page(key),
             ..
         }) = &top
+            && let (true, Some(top)) = (self.lean(), &mut self.top)
         {
-            if let (true, Some(top)) = (self.lean(), &mut self.top) {
-                if let Some(waiting) = waiting {
-                    self.kept |= Self::strip(top, Some(key.version), waiting)?;
-                } else {
-                    let written = (!self.kept).then_some(key.version);
-                    Self::strip(top, written, &|_| false)?;
-                    self.kept = false;
-                }
+            if let Some(waiting) = waiting {
+                self.kept |= Self::strip(top, Some(key.version), waiting)?;
+            } else {
+                let written = (!self.kept).then_some(key.version);
+                Self::strip(top, written, &|_| false)?;
+                self.kept = false;
             }
         }
         let mut seen = FxHashSet::default();
@@ -1770,10 +1770,10 @@ impl View {
                 }
                 _ => return,
             }
-            if let Held::Stub(stub) = &slot.held {
-                if let Some(block) = stub.row.block(stub.nth) {
-                    slot.held = Held::Page(Arc::clone(block));
-                }
+            if let Held::Stub(stub) = &slot.held
+                && let Some(block) = stub.row.block(stub.nth)
+            {
+                slot.held = Held::Page(Arc::clone(block));
             }
             let Held::Page(block) = &mut slot.held else {
                 return;
@@ -2147,13 +2147,14 @@ impl View {
             sizes.push(Self::bytes(block)?);
             for slot in &block.slots {
                 let mut item = Self::item(slot)?;
-                if let Node::Leaf(leaf) = &mut item.node {
-                    if leaf.data().is_none() && self.lean() {
-                        if let Some(stored) = &block.stored {
-                            Self::rows(&*nodes, std::slice::from_ref(&stored.key), grouping)?;
-                        }
-                        *leaf = leaf.with_data(Some(&Self::held(leaf, grouping)?))?;
+                if let Node::Leaf(leaf) = &mut item.node
+                    && leaf.data().is_none()
+                    && self.lean()
+                {
+                    if let Some(stored) = &block.stored {
+                        Self::rows(&*nodes, std::slice::from_ref(&stored.key), grouping)?;
                     }
+                    *leaf = leaf.with_data(Some(&Self::held(leaf, grouping)?))?;
                 }
                 items.push(item);
             }
@@ -2168,10 +2169,10 @@ impl View {
         }))?;
         let group = blocks.len();
         for (block, bytes) in blocks.iter_mut().zip(sizes) {
-            if let Some(old) = block.stored.take() {
-                if old.key != key {
-                    grouping.loose.push(old.key);
-                }
+            if let Some(old) = block.stored.take()
+                && old.key != key
+            {
+                grouping.loose.push(old.key);
             }
             block.stored = Some(Stored {
                 key: key.clone(),
@@ -2229,10 +2230,10 @@ impl View {
             }
             let page = nodes.read(key)?;
             for item in &page.view()?.items {
-                if let Node::Leaf(leaf) = &item.node {
-                    if let Some(data) = leaf.data() {
-                        grouping.data.insert(Arc::from(leaf.key()), Arc::from(data));
-                    }
+                if let Node::Leaf(leaf) = &item.node
+                    && let Some(data) = leaf.data()
+                {
+                    grouping.data.insert(Arc::from(leaf.key()), Arc::from(data));
                 }
             }
         }

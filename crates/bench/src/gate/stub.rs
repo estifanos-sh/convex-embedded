@@ -508,10 +508,10 @@ impl Stub {
                 let id = string(argument, "id")
                     .ok_or("delete names an id")?
                     .to_owned();
-                if let Some((table, _)) = self.rows.remove(&id) {
-                    if let Some(ids) = self.tables.get_mut(&table) {
-                        ids.retain(|held| *held != id);
-                    }
+                if let Some((table, _)) = self.rows.remove(&id)
+                    && let Some(ids) = self.tables.get_mut(&table)
+                {
+                    ids.retain(|held| *held != id);
                 }
                 Value::Null
             }

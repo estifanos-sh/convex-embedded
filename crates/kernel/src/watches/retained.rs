@@ -604,10 +604,10 @@ impl<'a> Retained<'a> {
                 }
             }
             Value::Object(fields) => {
-                if let Some(Value::String(id)) = fields.get("_id") {
-                    if let Some(bound) = self.bound(&id.clone(), None)? {
-                        fields.insert("_id", Value::String(bound));
-                    }
+                if let Some(Value::String(id)) = fields.get("_id")
+                    && let Some(bound) = self.bound(&id.clone(), None)?
+                {
+                    fields.insert("_id", Value::String(bound));
                 }
                 for (_, field) in fields.iter_mut() {
                     self.localize_ids(field)?;

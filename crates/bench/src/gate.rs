@@ -298,11 +298,11 @@ fn execute(
                 }
             }
             SLEEP => {
-                if let Some(Value::Float64(until)) = field(&waiting.argument, "until") {
-                    if *until > harness.now.wall_ms {
-                        harness.now.mono_ms += *until - harness.now.wall_ms;
-                        harness.now.wall_ms = *until;
-                    }
+                if let Some(Value::Float64(until)) = field(&waiting.argument, "until")
+                    && *until > harness.now.wall_ms
+                {
+                    harness.now.mono_ms += *until - harness.now.wall_ms;
+                    harness.now.wall_ms = *until;
                 }
                 complete(harness, waiting.effect, Ok(&Value::Null.encode()));
             }

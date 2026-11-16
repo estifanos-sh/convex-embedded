@@ -315,10 +315,10 @@ impl Keys<'_> {
         )?;
         let mut orphaned = Vec::new();
         for id in ids {
-            if let Some(job) = self.schedule_read(identity, &id)? {
-                if !job.state.lease().held(owner) {
-                    orphaned.push(job);
-                }
+            if let Some(job) = self.schedule_read(identity, &id)?
+                && !job.state.lease().held(owner)
+            {
+                orphaned.push(job);
             }
         }
         Ok(orphaned)

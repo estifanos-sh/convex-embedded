@@ -483,10 +483,11 @@ impl PullPage {
         self.members = members;
         self.removed = Some((removed, std::sync::Arc::clone(held)));
         self.prints = Some(prints);
-        if let Some(PullPart::Whole(result)) = &self.result {
-            if part.is_some() && result.hash.as_deref() == part {
-                self.result = Some(PullPart::Stands);
-            }
+        if let Some(PullPart::Whole(result)) = &self.result
+            && part.is_some()
+            && result.hash.as_deref() == part
+        {
+            self.result = Some(PullPart::Stands);
         }
         Ok(())
     }
@@ -541,7 +542,7 @@ impl PullPage {
             None => {
                 return Err(RemoteError::protocol(
                     "an open's or re-run's page carries no result",
-                ))
+                ));
             }
         };
         Ok(Self {

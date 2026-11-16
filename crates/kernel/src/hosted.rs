@@ -274,13 +274,12 @@ impl Hosted {
 
     fn park(&mut self, row: (String, String), parked: Parked) {
         let held = self.awaiting.entry(row).or_default();
-        if let Parked::Watch(watch) = &parked {
-            if held
+        if let Parked::Watch(watch) = &parked
+            && held
                 .iter()
                 .any(|held| matches!(held, Parked::Watch(other) if other == watch))
-            {
-                return;
-            }
+        {
+            return;
         }
         held.push(parked);
     }

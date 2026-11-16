@@ -667,12 +667,11 @@ impl Txn<'_> {
                 let held = self.doc_before(table, local_id)?;
                 let def = self.store().def(table)?;
                 for field in &def.merge_fields {
-                    if !fields.contains_key(&field.field) {
-                        if let Some(value) =
+                    if !fields.contains_key(&field.field)
+                        && let Some(value) =
                             held.as_ref().and_then(|doc| doc.get(field.field.as_str()))
-                        {
-                            fields.insert(field.field.clone(), value.clone());
-                        }
+                    {
+                        fields.insert(field.field.clone(), value.clone());
                     }
                 }
             }

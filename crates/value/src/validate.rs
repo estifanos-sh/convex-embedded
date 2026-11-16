@@ -364,10 +364,10 @@ impl<'a> Check<'a> {
                 first = self
                     .text(key, keys)
                     .map(|what| self.said(|at| format!("{at} {what}")));
-                if let (None, Node::Id(table)) = (&first, keys) {
-                    if !self.id(key, table) {
-                        first = Some(self.said(|at| foreign(at, table, key)));
-                    }
+                if let (None, Node::Id(table)) = (&first, keys)
+                    && !self.id(key, table)
+                {
+                    first = Some(self.said(|at| foreign(at, table, key)));
                 }
                 self.steps.pop();
             }

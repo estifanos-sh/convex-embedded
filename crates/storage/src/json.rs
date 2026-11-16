@@ -81,26 +81,26 @@ impl Seed {
 
     /// An object of one tagged field is the value its tag spells; any other is an object.
     fn object(fields: ::value::Object) -> Result<Value, &'static str> {
-        if fields.len() == 1 {
-            if let Some((key, tagged)) = fields.iter().next() {
-                match (key, tagged) {
-                    ("$integer", Value::String(text)) => {
-                        return Ok(Value::Int64(i64::from_le_bytes(eight(text)?)));
-                    }
-                    ("$float", Value::String(text)) => {
-                        return Ok(Value::Float64(f64::from_le_bytes(eight(text)?)));
-                    }
-                    ("$bytes", Value::String(text)) => {
-                        return STANDARD
-                            .decode(text)
-                            .map(Value::Bytes)
-                            .map_err(|_| "bytes are not base64");
-                    }
-                    ("$commitTs", Value::Null) => {
-                        return Err("a settled value holds a pending commit timestamp");
-                    }
-                    _ => {}
+        if fields.len() == 1
+            && let Some((key, tagged)) = fields.iter().next()
+        {
+            match (key, tagged) {
+                ("$integer", Value::String(text)) => {
+                    return Ok(Value::Int64(i64::from_le_bytes(eight(text)?)));
                 }
+                ("$float", Value::String(text)) => {
+                    return Ok(Value::Float64(f64::from_le_bytes(eight(text)?)));
+                }
+                ("$bytes", Value::String(text)) => {
+                    return STANDARD
+                        .decode(text)
+                        .map(Value::Bytes)
+                        .map_err(|_| "bytes are not base64");
+                }
+                ("$commitTs", Value::Null) => {
+                    return Err("a settled value holds a pending commit timestamp");
+                }
+                _ => {}
             }
         }
         Ok(Value::Object(fields))

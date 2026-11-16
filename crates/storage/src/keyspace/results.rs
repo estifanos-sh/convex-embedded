@@ -184,10 +184,10 @@ impl Keys<'_> {
         let mut latest: Option<(String, i64)> = None;
         let mut current: Option<(String, Option<i64>)> = None;
         let mut close = |done: Option<(String, Option<i64>)>| {
-            if let Some((key, Some(valid))) = done.filter(|(key, _)| Some(key.as_str()) != except) {
-                if latest.as_ref().is_none_or(|(_, held)| valid > *held) {
-                    latest = Some((key, valid));
-                }
+            if let Some((key, Some(valid))) = done.filter(|(key, _)| Some(key.as_str()) != except)
+                && latest.as_ref().is_none_or(|(_, held)| valid > *held)
+            {
+                latest = Some((key, valid));
             }
         };
         self.range(
@@ -245,30 +245,31 @@ impl Keys<'_> {
             )?;
         }
         for ((key, position), valid) in leaving.iter().chain(left) {
-            if let Some((digest, stamp)) = self.result_part_digest(identity, key, position)? {
-                if stamp.live {
-                    self.result_digest_write(
-                        identity,
-                        (key, position),
-                        &digest,
-                        (
-                            stamp,
-                            Stamp::new(stamp.valid.map(|at| at.max(*valid)), false),
-                        ),
-                    )?;
-                }
+            if let Some((digest, stamp)) = self.result_part_digest(identity, key, position)?
+                && stamp.live
+            {
+                self.result_digest_write(
+                    identity,
+                    (key, position),
+                    &digest,
+                    (
+                        stamp,
+                        Stamp::new(stamp.valid.map(|at| at.max(*valid)), false),
+                    ),
+                )?;
             }
         }
         for (key, position) in live {
-            if let Some((digest, stamp)) = self.result_part_digest(identity, key, position)? {
-                if !stamp.live && stamp.valid.is_some() {
-                    self.result_digest_write(
-                        identity,
-                        (key, position),
-                        &digest,
-                        (stamp, Stamp::new(stamp.valid, true)),
-                    )?;
-                }
+            if let Some((digest, stamp)) = self.result_part_digest(identity, key, position)?
+                && !stamp.live
+                && stamp.valid.is_some()
+            {
+                self.result_digest_write(
+                    identity,
+                    (key, position),
+                    &digest,
+                    (stamp, Stamp::new(stamp.valid, true)),
+                )?;
             }
         }
         let mut record = Vec::with_capacity(24);

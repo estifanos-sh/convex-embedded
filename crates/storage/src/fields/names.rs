@@ -25,10 +25,10 @@ fn items(kind: &Kind, value: &mut Value, visit: &mut dyn FnMut(&mut Object)) {
                     visit(fields);
                 }
                 items(item, value, visit);
-                if let (Kind::Tree(_), Value::Object(fields)) = (kind, value) {
-                    if let Some(children) = fields.get_mut("children") {
-                        items(kind, children, visit);
-                    }
+                if let (Kind::Tree(_), Value::Object(fields)) = (kind, value)
+                    && let Some(children) = fields.get_mut("children")
+                {
+                    items(kind, children, visit);
                 }
             }
         }

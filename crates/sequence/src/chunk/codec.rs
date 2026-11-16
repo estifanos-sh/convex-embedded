@@ -116,10 +116,12 @@ pub(super) fn read_run(
     if shared > before.len() {
         return Err(reader.refusal_at(at, "a run sharing what the one before it holds"));
     }
-    if prev.is_some() && more == 0 && shared == before.len() {
-        if let Some(prev) = prev {
-            return Ok((Run::clone(prev), true));
-        }
+    if prev.is_some()
+        && more == 0
+        && shared == before.len()
+        && let Some(prev) = prev
+    {
+        return Ok((Run::clone(prev), true));
     }
     let mut run: Vec<El> = head.to_vec();
     run.extend(before.iter().take(shared).cloned());

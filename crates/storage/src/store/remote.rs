@@ -210,7 +210,7 @@ pub(super) fn adopt_batch(
                     _ => {
                         return Err(StorageError::Unsatisfiable(
                             "a remote projection is not an object".to_owned(),
-                        ))
+                        ));
                     }
                 },
                 record.received_time,
@@ -679,15 +679,15 @@ impl Txn<'_> {
             {
                 continue;
             }
-            if let (Image::Value { .. }, Some(at)) = (image, committed_at) {
-                if self.remote_settle_unanswered(
+            if let (Image::Value { .. }, Some(at)) = (image, committed_at)
+                && self.remote_settle_unanswered(
                     table,
                     row_id,
                     settlement.expected_commit_seq,
                     at,
-                )? {
-                    continue;
-                }
+                )?
+            {
+                continue;
             }
             let (_, restored) = self.remote_settle_rejected_dirty(
                 &settlement.mutation_id,

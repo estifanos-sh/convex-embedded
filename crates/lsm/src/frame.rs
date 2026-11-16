@@ -197,7 +197,7 @@ fn ops(frame: &[u8]) -> Result<Vec<Framed<'_>>, Error> {
                 return Err(Error::corrupt(
                     "log frame",
                     format!("operation kind {kind}"),
-                ))
+                ));
             }
         };
         out.push(op);

@@ -629,10 +629,10 @@ impl Core {
         self.coordinate();
         self.outbox.flush(&self.store);
         let effects = self.outbox.release();
-        if effects.is_empty() {
-            if let Some(error) = self.failure.take() {
-                return Reply::failed(&error);
-            }
+        if effects.is_empty()
+            && let Some(error) = self.failure.take()
+        {
+            return Reply::failed(&error);
         }
         let mut out = Reply::ok(10 + effects.len());
         match step {

@@ -80,12 +80,12 @@ impl Journal {
     /// A carried source keeps the place and rank of the set before it, as `remote::Claims` does.
     pub(crate) fn set(&mut self, provider: u32, source: bool, fresh: bool, generation: u32) {
         let placed = self.placed.get(&provider).copied();
-        if let Some(set) = placed.and_then(|order| self.sets.get_mut(&order)) {
-            if !fresh {
-                set.1 = source;
-                set.3 = generation;
-                return;
-            }
+        if let Some(set) = placed.and_then(|order| self.sets.get_mut(&order))
+            && !fresh
+        {
+            set.1 = source;
+            set.3 = generation;
+            return;
         }
         if let Some(order) = placed {
             self.sets.remove(&order);

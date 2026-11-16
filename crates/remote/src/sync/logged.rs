@@ -205,10 +205,10 @@ impl Request {
     }
 
     fn function(&mut self, object: &BTreeMap<String, &Raw>) {
-        if let Some(name) = Self::string(object, "functionName") {
-            if !self.functions.contains(&name) {
-                self.functions.push(name);
-            }
+        if let Some(name) = Self::string(object, "functionName")
+            && !self.functions.contains(&name)
+        {
+            self.functions.push(name);
         }
     }
 

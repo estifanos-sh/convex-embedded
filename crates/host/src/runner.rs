@@ -239,21 +239,21 @@ impl Runner {
         if !self.core.reading() {
             self.frames.clear();
         }
-        if turn.owed() {
-            if let Err(failure) = self.performer.perform(turn) {
-                self.fail(failure);
-                return Wake::default();
-            }
+        if turn.owed()
+            && let Err(failure) = self.performer.perform(turn)
+        {
+            self.fail(failure);
+            return Wake::default();
         }
         wake
     }
 
     /// Releases the oldest reader waiting on `socket`'s frame: the core took it.
     fn taken(&mut self, socket: u32) {
-        if let Some(at) = self.frames.iter().position(|(held, _)| *held == socket) {
-            if let Some((_, taken)) = self.frames.remove(at) {
-                taken.send(true);
-            }
+        if let Some(at) = self.frames.iter().position(|(held, _)| *held == socket)
+            && let Some((_, taken)) = self.frames.remove(at)
+        {
+            taken.send(true);
         }
     }
 

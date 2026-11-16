@@ -49,10 +49,10 @@ impl Txn<'_> {
         match self.candidate_copy_state_read()? {
             Some(CopyState::Origins | CopyState::Complete) => {}
             Some(CopyState::Tables) => {
-                return self.candidate_tables_copy_step(source_generation, candidate_generation)
+                return self.candidate_tables_copy_step(source_generation, candidate_generation);
             }
             Some(CopyState::Holds) => {
-                return self.candidate_holds_copy_step(source_generation, candidate_generation)
+                return self.candidate_holds_copy_step(source_generation, candidate_generation);
             }
             _ => return self.candidate_replicas_copy_step(source_generation, candidate_generation),
         }

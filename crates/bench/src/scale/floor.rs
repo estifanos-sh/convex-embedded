@@ -425,7 +425,9 @@ fn flag(args: &[String], name: &str) -> Option<usize> {
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
-        eprintln!("usage: bench core <pack> [dir] [--n <n>] [--blocks <b>] [--rounds <r>] [--trace | --launch | --held <notes>]");
+        eprintln!(
+            "usage: bench core <pack> [dir] [--n <n>] [--blocks <b>] [--rounds <r>] [--trace | --launch | --held <notes>]"
+        );
         return ExitCode::FAILURE;
     };
     let dir = args

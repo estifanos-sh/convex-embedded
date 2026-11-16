@@ -101,7 +101,7 @@ impl Shape {
     fn kept<'a>(
         entries: &Entries<'a>,
         skip: &'a [Arc<str>],
-    ) -> impl Iterator<Item = (&'a str, &'a [u8])> {
+    ) -> impl Iterator<Item = (&'a str, &'a [u8])> + use<'a> {
         let mut skipped = Cursor::new(skip);
         entries
             .clone()

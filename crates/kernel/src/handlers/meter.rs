@@ -104,10 +104,14 @@ impl Metric {
     fn text(self, limit: u64) -> String {
         match self {
             Self::DocumentsRead => {
-                format!("Too many documents read in a single function execution (limit: {limit}). {OVER_LIMIT_HELP}")
+                format!(
+                    "Too many documents read in a single function execution (limit: {limit}). {OVER_LIMIT_HELP}"
+                )
             }
             Self::DatabaseQueries => {
-                format!("Too many reads in a single function execution (limit: {limit}). {OVER_LIMIT_HELP}")
+                format!(
+                    "Too many reads in a single function execution (limit: {limit}). {OVER_LIMIT_HELP}"
+                )
             }
             Self::BytesRead => format!(
                 "Too many bytes read in a single function execution (limit: {limit} bytes). {OVER_LIMIT_HELP}"
@@ -904,11 +908,9 @@ impl Meter {
                 (Metric::BytesWritten, Limits::COMPONENT_ROW_BYTES),
             ])?;
         }
-        if !component {
-            if let Some(replay) = &mut self.replay {
-                Self::frame(replay)?;
-                replay.frames.push(Frame::default());
-            }
+        if !component && let Some(replay) = &mut self.replay {
+            Self::frame(replay)?;
+            replay.frames.push(Frame::default());
         }
         Ok(())
     }
@@ -928,10 +930,11 @@ impl Meter {
     /// A nested call of `name` refused after its start: an application function's frame, which
     /// it had pushed, goes with it.
     pub(crate) fn unstarted(&mut self, name: &str) {
-        if let Some(replay) = &mut self.replay {
-            if !name.starts_with(COMPONENT) && replay.frames.len() > 1 {
-                replay.frames.pop();
-            }
+        if let Some(replay) = &mut self.replay
+            && !name.starts_with(COMPONENT)
+            && replay.frames.len() > 1
+        {
+            replay.frames.pop();
         }
     }
 
@@ -940,16 +943,16 @@ impl Meter {
         if name.starts_with(COMPONENT) {
             return Ok(());
         }
-        if let Some(replay) = &mut self.replay {
-            if let Some(answered) = replay.answering.take() {
-                let caller = Self::frame(replay)?;
-                for (table, ids) in answered.wrote {
-                    let held = slot(&mut caller.held, &table)?;
-                    for id in &ids {
-                        held.remove(id);
-                    }
-                    slot(&mut caller.wrote, &table)?.extend(ids);
+        if let Some(replay) = &mut self.replay
+            && let Some(answered) = replay.answering.take()
+        {
+            let caller = Self::frame(replay)?;
+            for (table, ids) in answered.wrote {
+                let held = slot(&mut caller.held, &table)?;
+                for id in &ids {
+                    held.remove(id);
                 }
+                slot(&mut caller.wrote, &table)?.extend(ids);
             }
         }
         self.seat()
@@ -958,14 +961,14 @@ impl Meter {
     /// A nested call of `name` returned or threw: an application function's frame answers its
     /// caller.
     pub(crate) fn returned(&mut self, name: &str) {
-        if let Some(replay) = &mut self.replay {
-            if !name.starts_with(COMPONENT) {
-                replay.answering = if replay.frames.len() > 1 {
-                    replay.frames.pop()
-                } else {
-                    None
-                };
-            }
+        if let Some(replay) = &mut self.replay
+            && !name.starts_with(COMPONENT)
+        {
+            replay.answering = if replay.frames.len() > 1 {
+                replay.frames.pop()
+            } else {
+                None
+            };
         }
     }
 
@@ -1267,10 +1270,10 @@ impl Meter {
             .collect();
         let merged = i64::try_from(absorbed.len()).unwrap_or(i64::MAX);
         for at in absorbed {
-            if let Some(ends) = spans.remove(&at) {
-                if ends.order(&upper) == Ordering::Greater {
-                    upper = ends;
-                }
+            if let Some(ends) = spans.remove(&at)
+                && ends.order(&upper) == Ordering::Greater
+            {
+                upper = ends;
             }
             if at.order(&lower) == Ordering::Less {
                 lower = at;

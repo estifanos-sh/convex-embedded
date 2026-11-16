@@ -319,12 +319,12 @@ fn markcost() -> Result<(), String> {
             let few = lines
                 .iter()
                 .find(|&&(a, b, c, _)| a == w && b == o && c == every);
-            if let Some(&(_, _, _, few)) = few {
-                if docs.is_nan() || docs > few * 1.5 {
-                    red.push(format!(
+            if let Some(&(_, _, _, few)) = few
+                && (docs.is_nan() || docs > few * 1.5)
+            {
+                red.push(format!(
                         "{writers}w x {ops}, a mark every {every}: {docs} documents a check against {few} at {why} fewer"
                     ));
-                }
             }
         }
     }
@@ -417,12 +417,12 @@ fn treecost() -> Result<(), String> {
             docs.push(n);
             println!("{line}");
         }
-        if let [small, large] = docs.as_slice() {
-            if *large > small * 1.5 {
-                red.push(format!(
-                    "{writers} writers: {small} documents an op at 2,000 nodes, {large} at 20,000"
-                ));
-            }
+        if let [small, large] = docs.as_slice()
+            && *large > small * 1.5
+        {
+            red.push(format!(
+                "{writers} writers: {small} documents an op at 2,000 nodes, {large} at 20,000"
+            ));
         }
     }
     if red.is_empty() {
@@ -499,12 +499,12 @@ fn keyedcost() -> Result<(), String> {
             (members, writers / 10, "10x writers"),
         ] {
             let few = lines.iter().find(|&&(a, b, _)| a == m && b == w);
-            if let Some(&(_, _, few)) = few {
-                if docs.is_nan() || docs > few * 1.5 {
-                    red.push(format!(
+            if let Some(&(_, _, few)) = few
+                && (docs.is_nan() || docs > few * 1.5)
+            {
+                red.push(format!(
                         "{members} members, {writers} writers: {docs} documents an op against {few} at {why} fewer"
                     ));
-                }
             }
         }
     }
@@ -569,12 +569,12 @@ fn listcost() -> Result<(), String> {
             (items, writers / 10, "10x writers"),
         ] {
             let few = lines.iter().find(|&&(a, b, _)| a == i && b == w);
-            if let Some(&(_, _, few)) = few {
-                if docs > few * 1.5 {
-                    red.push(format!(
+            if let Some(&(_, _, few)) = few
+                && docs > few * 1.5
+            {
+                red.push(format!(
                         "{items} items, {writers} writers: {docs} documents an op against {few} at {why} fewer"
                     ));
-                }
             }
         }
     }

@@ -108,10 +108,10 @@ impl Owed {
             if store.remote().envelope().barrier().is_none() {
                 return Ok(false);
             }
-            if let Some((seen, rows)) = &self.read {
-                if *seen == store.fields().owed_changes()? {
-                    return Ok(!rows.is_empty());
-                }
+            if let Some((seen, rows)) = &self.read
+                && *seen == store.fields().owed_changes()?
+            {
+                return Ok(!rows.is_empty());
             }
             Ok(!store.fields().unshown(1)?.is_empty())
         })

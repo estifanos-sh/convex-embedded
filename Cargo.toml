@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
   "crates/bench",
   "crates/binding",
@@ -21,7 +21,7 @@ members = [
 # libraries ship the built artifacts).
 [workspace.package]
 version = "0.0.0"
-edition = "2021"
+edition = "2024"
 rust-version = "1.102"
 license = "MIT"
 repository = "https://github.com/estifanos-sh/convex-embedded"

@@ -279,10 +279,10 @@ impl<'a> Fold<'a> {
             self.held.insert(inc, chunk);
             self.touched.push(inc);
         }
-        if let Some(journal) = self.journal.as_mut() {
-            if let (false, Some(chunk)) = (journal.chunks.contains_key(&inc), self.held.get(&inc)) {
-                journal.chunks.insert(inc, chunk.clone());
-            }
+        if let Some(journal) = self.journal.as_mut()
+            && let (false, Some(chunk)) = (journal.chunks.contains_key(&inc), self.held.get(&inc))
+        {
+            journal.chunks.insert(inc, chunk.clone());
         }
         Ok(())
     }
@@ -432,10 +432,10 @@ impl<'a> Fold<'a> {
     /// The index chunk that holds `id`'s entry, read once a fold, marked to be written again.
     fn entry(&mut self, id: &ItemId, docs: &mut FxHashSet<Doc>) -> Result<&mut Ids, Error> {
         let number = self.index.find(id)?;
-        if self.changed.insert(number) {
-            if let Some(journal) = self.journal.as_mut() {
-                journal.changed.push(number);
-            }
+        if self.changed.insert(number)
+            && let Some(journal) = self.journal.as_mut()
+        {
+            journal.changed.push(number);
         }
         self.shelf(id, docs)
     }
@@ -449,10 +449,10 @@ impl<'a> Fold<'a> {
             self.ids.insert(number, ids);
             self.shelved.push(number);
         }
-        if let Some(journal) = self.journal.as_mut() {
-            if let (false, Some(ids)) = (journal.ids.contains_key(&number), self.ids.get(&number)) {
-                journal.ids.insert(number, ids.clone());
-            }
+        if let Some(journal) = self.journal.as_mut()
+            && let (false, Some(ids)) = (journal.ids.contains_key(&number), self.ids.get(&number))
+        {
+            journal.ids.insert(number, ids.clone());
         }
         self.ids
             .get_mut(&number)

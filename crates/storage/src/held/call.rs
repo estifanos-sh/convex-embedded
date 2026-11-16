@@ -276,10 +276,10 @@ impl Field {
     /// A record on the wire the deployment answered not run, or whose call closed: minted again
     /// with its row unchanged, so it leads the next call byte for byte (build5.md §1, C9).
     pub fn keep(&mut self, counter: i64) {
-        if let Some(record) = self.records.get_mut(&counter) {
-            if record.phase == Phase::Sent {
-                record.phase = Phase::Minted;
-            }
+        if let Some(record) = self.records.get_mut(&counter)
+            && record.phase == Phase::Sent
+        {
+            record.phase = Phase::Minted;
         }
     }
 
@@ -362,11 +362,12 @@ impl Field {
 }
 
 fn push(spans: &mut Vec<Span>, run: &Run, off: i64) {
-    if let Some(last) = spans.last_mut() {
-        if last.run == *run && last.off + i64::try_from(last.len).unwrap_or(i64::MAX) == off {
-            last.len += 1;
-            return;
-        }
+    if let Some(last) = spans.last_mut()
+        && last.run == *run
+        && last.off + i64::try_from(last.len).unwrap_or(i64::MAX) == off
+    {
+        last.len += 1;
+        return;
     }
     spans.push(Span {
         run: Run::clone(run),

@@ -87,10 +87,10 @@ impl<T: Ord> Few<T> {
             Self::One(_) => false,
             Self::Many(many) => {
                 let removed = many.remove(member);
-                if many.len() == 1 {
-                    if let Some(last) = many.pop_first() {
-                        *self = Self::One(last);
-                    }
+                if many.len() == 1
+                    && let Some(last) = many.pop_first()
+                {
+                    *self = Self::One(last);
                 }
                 removed
             }

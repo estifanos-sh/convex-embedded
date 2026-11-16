@@ -717,10 +717,10 @@ impl Txn<'_> {
             RunWrite::Replace { time, .. } => self.run_replace(run, &target, *time, decode(value)?),
             RunWrite::Delete { .. } => self.run_delete(run, &target),
         }?;
-        if !run.orders.is_empty() {
-            if let Some(&index) = run.at.get(&key(table, id)) {
-                run.reorder(index);
-            }
+        if !run.orders.is_empty()
+            && let Some(&index) = run.at.get(&key(table, id))
+        {
+            run.reorder(index);
         }
         Ok(written)
     }
@@ -1433,10 +1433,10 @@ fn stage_check(
     if let Some(nested) = DocumentSize::nested(row.nesting()) {
         return Err(exceeded(nested));
     }
-    if let Some(validator) = &runtime.validator {
-        if let Some(refusal) = validator.refusal(&row, &runtime.def.name, numbers) {
-            return Err(refused(refusal));
-        }
+    if let Some(validator) = &runtime.validator
+        && let Some(refusal) = validator.refusal(&row, &runtime.def.name, numbers)
+    {
+        return Err(refused(refusal));
     }
     let Value::Object(fields) = row else {
         return Err(not_object());

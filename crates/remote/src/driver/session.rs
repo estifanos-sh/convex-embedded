@@ -566,11 +566,11 @@ impl Session {
         self.number()?;
         let mut sent = 0;
         while let Some(message) = self.base.pop_next_message() {
-            if let ClientMessage::Mutation { request_id, .. } = &message {
-                if let Some((mutation, owner)) = self.untaken.remove(request_id) {
-                    self.store
-                        .write(|store| Ok(store.mutation().receipt().send(&owner, &mutation)?))?;
-                }
+            if let ClientMessage::Mutation { request_id, .. } = &message
+                && let Some((mutation, owner)) = self.untaken.remove(request_id)
+            {
+                self.store
+                    .write(|store| Ok(store.mutation().receipt().send(&owner, &mutation)?))?;
             }
             self.effects.push(Effect::Send {
                 socket,

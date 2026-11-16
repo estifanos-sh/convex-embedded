@@ -397,10 +397,10 @@ impl Keys<'_> {
         )?;
         for page in pages {
             let key = self.subscription_ordinal_key(identity, page)?;
-            if let Some(bytes) = self.read(key)? {
-                if live(&Values::new(&bytes).text()?) {
-                    return Ok(true);
-                }
+            if let Some(bytes) = self.read(key)?
+                && live(&Values::new(&bytes).text()?)
+            {
+                return Ok(true);
             }
         }
         Ok(false)

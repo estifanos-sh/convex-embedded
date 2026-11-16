@@ -124,12 +124,12 @@ impl Session<'_, '_> {
         if name == LIST {
             self.lineage(&mut args)?;
         }
-        if let Some(validator) = &self.env.registry.declared(function).map_err(typed)?.args {
-            if let Some(refusal) = validator.refusal(&args, "args", &|table| {
+        if let Some(validator) = &self.env.registry.declared(function).map_err(typed)?.args
+            && let Some(refusal) = validator.refusal(&args, "args", &|table| {
                 self.env.store.id().hosted().number(table).ok().flatten()
-            }) {
-                return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
-            }
+            })
+        {
+            return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
         }
         let arguments = self.metered(&name, kind == Kind::Mutation, &args)?;
         let staged = self.staged();
@@ -394,14 +394,13 @@ impl Session<'_, '_> {
                 self.env.store.run().release(mark.0).map_err(typed)?;
             }
         }
-        if let Some(function) = self.env.registry.get(&frame.name) {
-            if let Some(validator) = &self.env.registry.declared(function).map_err(typed)?.returns {
-                if let Some(refusal) = validator.refusal(&result, "return value", &|table| {
-                    self.env.store.id().hosted().number(table).ok().flatten()
-                }) {
-                    return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
-                }
-            }
+        if let Some(function) = self.env.registry.get(&frame.name)
+            && let Some(validator) = &self.env.registry.declared(function).map_err(typed)?.returns
+            && let Some(refusal) = validator.refusal(&result, "return value", &|table| {
+                self.env.store.id().hosted().number(table).ok().flatten()
+            })
+        {
+            return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
         }
         if frame.paged == Some(true) {
             if self.state.spent() {

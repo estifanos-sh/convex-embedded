@@ -286,14 +286,14 @@ fn drain(n: u32, shape: Shape) -> Result<Drained, Error> {
                 changed += kept(&mut txn, at);
                 txn.commit(false)?;
                 host(&engine, Wake::Commit)?;
-                if at >= DEPTH {
-                    if let Some(head) = scan(&engine, b"q", b"r", 1)? {
-                        let mut txn = engine.transaction();
-                        changed += head.len() as u64;
-                        txn.delete(head);
-                        txn.commit(false)?;
-                        host(&engine, Wake::Commit)?;
-                    }
+                if at >= DEPTH
+                    && let Some(head) = scan(&engine, b"q", b"r", 1)?
+                {
+                    let mut txn = engine.transaction();
+                    changed += head.len() as u64;
+                    txn.delete(head);
+                    txn.commit(false)?;
+                    host(&engine, Wake::Commit)?;
                 }
             }
         }

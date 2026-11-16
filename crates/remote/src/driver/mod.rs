@@ -1194,10 +1194,10 @@ impl RemoteDriver {
                 Asked::Query(query) => self.rows.watched_page(query),
                 Asked::Request(_) => None,
             };
-            if let Some((page_id, _)) = &watched {
-                if !self.rows.prints(page_id, &self.session.base, heard.lines()) {
-                    continue;
-                }
+            if let Some((page_id, _)) = &watched
+                && !self.rows.prints(page_id, &self.session.base, heard.lines())
+            {
+                continue;
             }
             let pages = &self.rows;
             let opened = match heard.asked {
@@ -1324,10 +1324,9 @@ impl RemoteDriver {
                     self.answer(call, Err(mismatch));
                     continue;
                 }
-            } else if identity {
-                if let Some(mismatch) = Session::mismatched(results.get(&subscriber)) {
-                    return Err(mismatch);
-                }
+            } else if identity && let Some(mismatch) = Session::mismatched(results.get(&subscriber))
+            {
+                return Err(mismatch);
             }
             if identity && self.session.epoch_moved(results.get(&subscriber))? {
                 return Err(RemoteError::Epoch);
@@ -1735,11 +1734,11 @@ impl RemoteDriver {
         if self.should_observe(&tick) {
             self.session.effects.push(Effect::Tick(tick));
         }
-        if let session::Link::Open { socket } = self.session.link {
-            if self.credit != Some(socket) {
-                self.credit = Some(socket);
-                self.session.effects.push(Effect::Receive { socket });
-            }
+        if let session::Link::Open { socket } = self.session.link
+            && self.credit != Some(socket)
+        {
+            self.credit = Some(socket);
+            self.session.effects.push(Effect::Receive { socket });
         }
     }
 

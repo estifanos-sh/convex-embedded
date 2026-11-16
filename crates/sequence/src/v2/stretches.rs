@@ -175,10 +175,10 @@ impl Stretches {
             let _: At = tree.insert(place, marked);
         }
         // The stretch after moves with the marked one's end, so its distance from it holds.
-        if let Some(start) = next {
-            if let Some(found) = tree.seek(&|sum| sum.count, index + 1) {
-                tree.reshape(found.at, &mut |stretch| stretch.gap = start - hi);
-            }
+        if let Some(start) = next
+            && let Some(found) = tree.seek(&|sum| sum.count, index + 1)
+        {
+            tree.reshape(found.at, &mut |stretch| stretch.gap = start - hi);
         }
     }
 

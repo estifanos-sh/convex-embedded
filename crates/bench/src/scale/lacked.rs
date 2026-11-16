@@ -251,7 +251,9 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         held &= pass;
     }
     let (bound, unlanded) = newer(dir)?;
-    println!("H2 let-go under an older grant: the device holds bound {bound:?}, a later write stands under it {unlanded}");
+    println!(
+        "H2 let-go under an older grant: the device holds bound {bound:?}, a later write stands under it {unlanded}"
+    );
     let bound = bound.unwrap_or(-1);
     let pass = bound == 9 && unlanded;
     println!(

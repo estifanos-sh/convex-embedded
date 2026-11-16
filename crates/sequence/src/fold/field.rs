@@ -329,18 +329,18 @@ impl Fold {
         let mut jobs = BTreeSet::new();
         let mut failed = None;
         for (_, dot) in out {
-            if self.held.get(&dot).is_some_and(|held| held.at.is_none()) {
-                if let Err(error) = self.rehold(dot, &mut jobs) {
-                    failed.get_or_insert(error);
-                }
+            if self.held.get(&dot).is_some_and(|held| held.at.is_none())
+                && let Err(error) = self.rehold(dot, &mut jobs)
+            {
+                failed.get_or_insert(error);
             }
         }
         while let Some(key) = jobs.pop_first() {
             let dot = (key.1, key.2);
-            if self.held.get(&dot).is_some_and(|held| held.at.is_none()) {
-                if let Err(error) = self.rehold(dot, &mut jobs) {
-                    failed.get_or_insert(error);
-                }
+            if self.held.get(&dot).is_some_and(|held| held.at.is_none())
+                && let Err(error) = self.rehold(dot, &mut jobs)
+            {
+                failed.get_or_insert(error);
             }
         }
         failed.map_or(Ok(()), Err)
@@ -557,10 +557,11 @@ impl Fold {
         let mut steps = 0;
         let mut add = |by: Dot| {
             steps += 1;
-            if let Some(held) = self.held.get(&by) {
-                if held.at.is_none() && !held.authored {
-                    into.insert((held.order, by.0, by.1));
-                }
+            if let Some(held) = self.held.get(&by)
+                && held.at.is_none()
+                && !held.authored
+            {
+                into.insert((held.order, by.0, by.1));
             }
         };
         let past = counter.max(self.rows.answered(self.rows.named(slot)));
@@ -586,10 +587,11 @@ impl Fold {
         let mut steps = 0;
         let mut add = |by: Dot| {
             steps += 1;
-            if let Some(held) = self.held.get(&by) {
-                if held.at.is_some() && !held.authored {
-                    into.insert((held.order, by.0, by.1));
-                }
+            if let Some(held) = self.held.get(&by)
+                && held.at.is_some()
+                && !held.authored
+            {
+                into.insert((held.order, by.0, by.1));
             }
         };
         for by in self.liable.range((slot, counter + 1)..=(slot, below)) {
@@ -960,16 +962,15 @@ impl Fold {
         if !self.viewed() && self.rows.sunk(stamp) {
             return Err(Self::beneath_floor());
         }
-        if let Some(slot) = self.rows.known(writer) {
-            if self
+        if let Some(slot) = self.rows.known(writer)
+            && self
                 .held
                 .get(&(slot, counter))
                 .is_some_and(|held| held.at.is_none())
-            {
-                let mut jobs = BTreeSet::new();
-                self.rehold((slot, counter), &mut jobs)?;
-                self.rejoin(&mut jobs)?;
-            }
+        {
+            let mut jobs = BTreeSet::new();
+            self.rehold((slot, counter), &mut jobs)?;
+            self.rejoin(&mut jobs)?;
         }
         let Some(at) = self.rows.find(writer, counter) else {
             return Err(Error::mismatch("a row settled that is not held"));
@@ -1012,10 +1013,10 @@ impl Fold {
         };
         for op in held.ops.iter() {
             for (_, by, on, ..) in self.naming(op) {
-                if (*by, *on) != (slot, counter) {
-                    if let Some(standing) = self.standing((*by, *on)) {
-                        each(standing);
-                    }
+                if (*by, *on) != (slot, counter)
+                    && let Some(standing) = self.standing((*by, *on))
+                {
+                    each(standing);
                 }
             }
         }
@@ -1027,7 +1028,7 @@ impl Fold {
             .is_some_and(|held| held.at.is_some())
     }
 
-    fn naming(&self, op: &Op) -> impl Iterator<Item = &(Id, u32, u64, u32, bool)> {
+    fn naming(&self, op: &Op) -> impl Iterator<Item = &(Id, u32, u64, u32, bool)> + use<'_> {
         op.run().into_iter().flat_map(|(first, last)| {
             self.named
                 .range((first, 0, 0, 0, false)..=(last, u32::MAX, u64::MAX, u32::MAX, true))
@@ -1066,14 +1067,14 @@ impl Fold {
         let Some(first) = self.standing(replaced) else {
             return Err(Error::mismatch("a row replaced that is not pending"));
         };
-        if let Some(row) = row {
-            if let Some((seats, above)) = self.seats(replaced, first, row) {
-                self.reseat(replaced, row, &seats)?;
-                if let Some(above) = above {
-                    self.raise(&above);
-                }
-                return Ok(());
+        if let Some(row) = row
+            && let Some((seats, above)) = self.seats(replaced, first, row)
+        {
+            self.reseat(replaced, row, &seats)?;
+            if let Some(above) = above {
+                self.raise(&above);
             }
+            return Ok(());
         }
         let folded = self
             .held
@@ -1167,13 +1168,13 @@ impl Fold {
         for index in 0..ordinal(held.ops.len().max(row.ops.len())) {
             let seat = (first.0, first.1, first.2, index);
             let (was, now) = (held.ops.get(index as usize), row.ops.get(index as usize));
-            if let (Some(was), Some(now)) = (was, now) {
-                if was == now {
-                    if moved && was.ranged() {
-                        seats.insert(seat);
-                    }
-                    continue;
+            if let (Some(was), Some(now)) = (was, now)
+                && was == now
+            {
+                if moved && was.ranged() {
+                    seats.insert(seat);
                 }
+                continue;
             }
             let minting = was.is_some_and(|was| was.minted() > 0);
             let admitted = match now {
@@ -1231,14 +1232,13 @@ impl Fold {
                 if !*seated {
                     continue;
                 }
-                if let Some(standing) = self.standing((*by, *on)) {
-                    if self
+                if let Some(standing) = self.standing((*by, *on))
+                    && self
                         .held
                         .get(&(*by, *on))
                         .is_some_and(|held| held.at.is_some())
-                    {
-                        seats.insert((standing.0, standing.1, standing.2, *index));
-                    }
+                {
+                    seats.insert((standing.0, standing.1, standing.2, *index));
                 }
             }
         }
@@ -1433,13 +1433,13 @@ impl Fold {
         let carried = self.carried(replaced, row, seats);
         let mut covers: BTreeMap<Path, Vec<(u32, u32)>> = BTreeMap::new();
         for seat in &carried {
-            if let Some(held) = self.held.get(&(seat.1, seat.2)) {
-                if let (Some(at), Some(op)) = (held.at, held.ops.get(seat.3 as usize)) {
-                    covers
-                        .entry(op.path.clone())
-                        .or_default()
-                        .push((at, seat.3));
-                }
+            if let Some(held) = self.held.get(&(seat.1, seat.2))
+                && let (Some(at), Some(op)) = (held.at, held.ops.get(seat.3 as usize))
+            {
+                covers
+                    .entry(op.path.clone())
+                    .or_default()
+                    .push((at, seat.3));
             }
         }
         for held in covers.values_mut() {
@@ -1662,10 +1662,10 @@ impl Fold {
         self.dependents(dot, &mut |key| found.push(key));
         let mut failed = None;
         for key in found {
-            if jobs.insert(key) {
-                if let Err(error) = self.take((key.1, key.2)) {
-                    failed.get_or_insert(error);
-                }
+            if jobs.insert(key)
+                && let Err(error) = self.take((key.1, key.2))
+            {
+                failed.get_or_insert(error);
             }
         }
         failed.map_or(Ok(()), Err)
@@ -1975,10 +1975,9 @@ impl Fold {
             nesting += 1;
             if let (Step::Item(id), Some(Container::List(list))) =
                 (step, self.containers.get(&path[..at]))
+                && list.tree
             {
-                if list.tree {
-                    nesting += 2 * list.level(id, &mut self.work);
-                }
+                nesting += 2 * list.level(id, &mut self.work);
             }
         }
         nesting
@@ -2027,13 +2026,12 @@ impl Fold {
         let kind = Kind::at(&self.kind, &op.path)
             .ok_or_else(|| Error::mismatch("a path the schema does not declare"))?;
         for (at, step) in op.path.iter().enumerate() {
-            if let Step::Item(item) = step {
-                if !self
+            if let Step::Item(item) = step
+                && !self
                     .list(&op.path[..at])
                     .is_some_and(|list| list.items.contains_key(item))
-                {
-                    return Err(Error::mismatch("an item its list does not hold"));
-                }
+            {
+                return Err(Error::mismatch("an item its list does not hold"));
             }
         }
         let holds = |id: &Id| self.text(&op.path).is_some_and(|text| text.holds(id));
@@ -2191,23 +2189,22 @@ impl Fold {
         let plain = Kind::at(&self.kind, &op.path)
             .and_then(Kind::item)
             .is_some_and(|item| matches!(item, Kind::Value));
-        if let Form::Place { first, values, .. } = &op.form {
-            if !plain {
-                for (offset, value) in (0u32..).zip(values) {
-                    let Value::Object(fields) = value else {
-                        continue;
-                    };
-                    let path = Step::child(&op.path, Step::Item(first.add(offset)));
-                    if let Container::Map(map) = Self::made(&mut self.containers, &self.kind, &path)
-                    {
-                        for (key, value) in fields.iter() {
-                            map.0.entry(key.to_owned()).or_default().push(
-                                &self.rows,
-                                row,
-                                index,
-                                Some(value.clone()),
-                            );
-                        }
+        if let Form::Place { first, values, .. } = &op.form
+            && !plain
+        {
+            for (offset, value) in (0u32..).zip(values) {
+                let Value::Object(fields) = value else {
+                    continue;
+                };
+                let path = Step::child(&op.path, Step::Item(first.add(offset)));
+                if let Container::Map(map) = Self::made(&mut self.containers, &self.kind, &path) {
+                    for (key, value) in fields.iter() {
+                        map.0.entry(key.to_owned()).or_default().push(
+                            &self.rows,
+                            row,
+                            index,
+                            Some(value.clone()),
+                        );
                     }
                 }
             }

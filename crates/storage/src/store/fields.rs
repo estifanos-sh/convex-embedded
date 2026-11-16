@@ -1043,10 +1043,10 @@ impl Txn<'_> {
         let mut first = None;
         self.driver.keys(&mut |keys| {
             keys.field_rows(at, &mut |logged| {
-                if first.is_none() {
-                    if let Logged::Settled(row, _) = logged {
-                        first = Some((row.writer, row.counter));
-                    }
+                if first.is_none()
+                    && let Logged::Settled(row, _) = logged
+                {
+                    first = Some((row.writer, row.counter));
                 }
                 Ok(())
             })
@@ -1297,10 +1297,10 @@ impl Txn<'_> {
                 value: Value::Object(fields),
                 ..
             } = image
+                && *table == place.0
+                && *row_id == place.1
             {
-                if *table == place.0 && *row_id == place.1 {
-                    put_path(fields, &place.2, stays(value.clone()));
-                }
+                put_path(fields, &place.2, stays(value.clone()));
             }
         }
         Ok(())
@@ -1702,15 +1702,15 @@ impl Txn<'_> {
             field,
         };
         self.driver.keys(&mut |keys| {
-            if let Some(mut meta) = keys.field_meta_read(at)? {
-                if let Some(unlanded) = meta.unlanded.as_mut() {
-                    unlanded.grant = Grant {
-                        cap: cap.to_owned(),
-                        up_to,
-                    };
-                    unlanded.opened = true;
-                    keys.field_meta_write(at, &meta)?;
-                }
+            if let Some(mut meta) = keys.field_meta_read(at)?
+                && let Some(unlanded) = meta.unlanded.as_mut()
+            {
+                unlanded.grant = Grant {
+                    cap: cap.to_owned(),
+                    up_to,
+                };
+                unlanded.opened = true;
+                keys.field_meta_write(at, &meta)?;
             }
             Ok(())
         })?;
@@ -2516,21 +2516,19 @@ impl Txn<'_> {
         let (writer, counter) = (row.writer, row.counter);
         let same = mine.frontier == row.frontier && Op::bytes(&mine.ops) == Op::bytes(&row.ops);
         let (mut listed, mut flipped) = (None, Vec::new());
-        if refused {
-            if let Some(deferred) = deferred {
-                listed = self.fields_flip_archive(
-                    place,
-                    kind,
-                    &mine,
-                    deferred,
-                    crate::types::Rejection::Rejected,
-                    &mut flipped,
-                )?;
-                self.fields_disown(&deferred.mutation_id, &place.0, &place.1)?;
-                self.store()
-                    .flipped
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
+        if refused && let Some(deferred) = deferred {
+            listed = self.fields_flip_archive(
+                place,
+                kind,
+                &mine,
+                deferred,
+                crate::types::Rejection::Rejected,
+                &mut flipped,
+            )?;
+            self.fields_disown(&deferred.mutation_id, &place.0, &place.1)?;
+            self.store()
+                .flipped
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         if refused || !same {
             self.fields_replaced(place, (writer, counter), false, Some(&Logged::Held(mine)))?;
@@ -2943,11 +2941,11 @@ impl Txn<'_> {
     fn fields_showing(&self, at: Place<'_>) -> Result<(), StorageError> {
         let landed = self.fields_landed()?;
         self.driver.keys(&mut |keys| {
-            if let Some(mut meta) = keys.field_meta_read(at)? {
-                if meta.shown != landed {
-                    meta.shown = landed;
-                    keys.field_meta_write(at, &meta)?;
-                }
+            if let Some(mut meta) = keys.field_meta_read(at)?
+                && meta.shown != landed
+            {
+                meta.shown = landed;
+                keys.field_meta_write(at, &meta)?;
             }
             Ok(())
         })
@@ -3430,21 +3428,19 @@ impl Txn<'_> {
                     let held = self
                         .driver
                         .keys(&mut |keys| keys.field_row_read(at, ordinal))?;
-                    if flipped {
-                        if let Some(Logged::Held(mine)) = &held {
-                            moved.extend(self.fields_flip_archive(
-                                &place,
-                                &kind,
-                                mine,
-                                &deferred,
-                                crate::types::Rejection::Rejected,
-                                flips,
-                            )?);
-                            self.fields_disown(&deferred.mutation_id, &place.0, &place.1)?;
-                            self.store()
-                                .flipped
-                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        }
+                    if flipped && let Some(Logged::Held(mine)) = &held {
+                        moved.extend(self.fields_flip_archive(
+                            &place,
+                            &kind,
+                            mine,
+                            &deferred,
+                            crate::types::Rejection::Rejected,
+                            flips,
+                        )?);
+                        self.fields_disown(&deferred.mutation_id, &place.0, &place.1)?;
+                        self.store()
+                            .flipped
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
                     self.fields_replaced(&place, (writer, dot), false, held.as_ref())?;
                     if reclaimed {
@@ -3697,17 +3693,17 @@ impl Txn<'_> {
                 } else {
                     None
                 };
-                if let Some(Value::Object(kept)) = kept {
-                    if let Some(value) = at_path(&kept, &place.2) {
-                        images.push((
-                            (
-                                wrote.table.clone(),
-                                wrote.row_id.clone(),
-                                wrote.field.clone(),
-                            ),
-                            value.clone(),
-                        ));
-                    }
+                if let Some(Value::Object(kept)) = kept
+                    && let Some(value) = at_path(&kept, &place.2)
+                {
+                    images.push((
+                        (
+                            wrote.table.clone(),
+                            wrote.row_id.clone(),
+                            wrote.field.clone(),
+                        ),
+                        value.clone(),
+                    ));
                 }
                 continue;
             };

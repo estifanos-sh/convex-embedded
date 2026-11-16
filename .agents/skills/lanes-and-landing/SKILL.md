@@ -167,7 +167,7 @@ auto-track-bookmarks = "main"
 git-push = "main"
 
 [fix.tools.rustfmt]
-command = ["rustfmt", "--emit", "stdout", "--edition", "2021"]
+command = ["rustfmt", "--emit", "stdout", "--edition", "2024"]
 patterns = ["glob:'**/*.rs'"]
 
 [fix.tools.oxfmt]

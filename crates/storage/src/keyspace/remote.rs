@@ -135,13 +135,13 @@ impl Keys<'_> {
         identity: &str,
         watermark: &str,
     ) -> Result<(), StorageError> {
-        if let Some(held) = self.remote_read(identity, watermark)? {
-            if held.queued {
-                let entry = self.envelope_key(identity, held.commit_seq, watermark)?;
-                let queue = self.envelopes(identity)?;
-                self.queue_delete(&queue, entry)?;
-                self.count_add(identity, Count::Envelopes, -1)?;
-            }
+        if let Some(held) = self.remote_read(identity, watermark)?
+            && held.queued
+        {
+            let entry = self.envelope_key(identity, held.commit_seq, watermark)?;
+            let queue = self.envelopes(identity)?;
+            self.queue_delete(&queue, entry)?;
+            self.count_add(identity, Count::Envelopes, -1)?;
         }
         let key = self.watermark_key(identity, watermark)?.into_bytes();
         self.delete(key);

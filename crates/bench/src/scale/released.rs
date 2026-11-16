@@ -224,11 +224,11 @@ fn joined(pack: &str, path: &Path) -> Result<(usize, bool), String> {
         }
         let turned = turn(&mut driven, Vec::new())?;
         turns.push(turned.seen);
-        if !turned.busy {
-            if let Some(wake) = turned.wake {
-                while f64::from(driven.step + 1) < wake {
-                    driven.step += 1;
-                }
+        if !turned.busy
+            && let Some(wake) = turned.wake
+        {
+            while f64::from(driven.step + 1) < wake {
+                driven.step += 1;
             }
         }
     }

@@ -132,10 +132,10 @@ fn split(r: &mut Random, held: &[Stretch]) -> Vec<Stretch> {
 fn spans(r: &mut Random, text: &Text) -> Vec<Span> {
     let mut out = Vec::new();
     for _ in 0..=r.below(3) {
-        if let Some(span) = text.at(r.below(text.chars())) {
-            if !out.contains(&span) {
-                out.push(span);
-            }
+        if let Some(span) = text.at(r.below(text.chars()))
+            && !out.contains(&span)
+        {
+            out.push(span);
         }
     }
     shuffle(r, &mut out);

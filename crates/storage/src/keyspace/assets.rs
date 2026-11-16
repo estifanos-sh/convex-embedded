@@ -326,10 +326,10 @@ impl Keys<'_> {
                 },
             )?;
             for id in &ids {
-                if let Some(upload) = self.upload_read(identity, id)? {
-                    if !visit(upload) {
-                        return Ok(());
-                    }
+                if let Some(upload) = self.upload_read(identity, id)?
+                    && !visit(upload)
+                {
+                    return Ok(());
                 }
             }
             match last {

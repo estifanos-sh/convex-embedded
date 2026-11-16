@@ -2673,7 +2673,10 @@ fn mixes(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
 /// docs/spec/queries/pagination.yaml, Position and Reloaded; docs/spec/sync/pages.yaml, Stand
 fn positions(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     const VENUES: [(bool, &str); 2] = [
-        (false, "the second page's rows deleted by the deployment, online"),
+        (
+            false,
+            "the second page's rows deleted by the deployment, online",
+        ),
         (
             true,
             "the second page's rows deleted by the deployment while closed, reopened offline, then online",
@@ -2740,8 +2743,14 @@ fn positions(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         );
     }
     for (merged, venue) in [
-        (false, "a row's content changed by another device, a query of the row opened before the pinned page's copy of it lands"),
-        (true, "a row's content changed twice by another device, the pinned page's copy of the second landing in the turn of the query's copy of the first"),
+        (
+            false,
+            "a row's content changed by another device, a query of the row opened before the pinned page's copy of it lands",
+        ),
+        (
+            true,
+            "a row's content changed twice by another device, the pinned page's copy of the second landing in the turn of the query's copy of the first",
+        ),
     ] {
         let name = if merged { "merged" } else { "edited" };
         pass &= super::none(
@@ -2789,7 +2798,9 @@ fn bumped(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         );
         pass &= super::none(
             "Unreturned",
-            &format!("pages not showing a row this device edited, the {name} row of a list whose pages end on a withheld row, once its push is answered"),
+            &format!(
+                "pages not showing a row this device edited, the {name} row of a list whose pages end on a withheld row, once its push is answered"
+            ),
             "pages",
             u64::from(n),
             few.answered,
@@ -2804,10 +2815,24 @@ fn bumped(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     }
     let edit = Edit::Middle;
     for (push, ending) in [
-        (Push::Refused, "its push is refused, then another device's copy of the row lands"),
-        (Push::Offline, "the device goes offline while its push is unanswered, then online with the push answered and the copy landed"),
+        (
+            Push::Refused,
+            "its push is refused, then another device's copy of the row lands",
+        ),
+        (
+            Push::Offline,
+            "the device goes offline while its push is unanswered, then online with the push answered and the copy landed",
+        ),
     ] {
-        let name = format!("{}-{}", edit.name(), if push == Push::Refused { "refused" } else { "offline" });
+        let name = format!(
+            "{}-{}",
+            edit.name(),
+            if push == Push::Refused {
+                "refused"
+            } else {
+                "offline"
+            }
+        );
         let (few, many) = pair((pack, dir, &format!("withheld-{name}")), n, (edit, push), 1)?;
         if push == Push::Offline {
             println!(
@@ -2821,7 +2846,9 @@ fn bumped(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         }
         pass &= super::none(
             "Unreturned",
-            &format!("pages still holding the middle row's old content, a list whose pages end on a withheld row, {ending}"),
+            &format!(
+                "pages still holding the middle row's old content, a list whose pages end on a withheld row, {ending}"
+            ),
             "pages",
             u64::from(n),
             few.answered,
@@ -2841,7 +2868,9 @@ fn shared(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     for ((list, few), many) in ["4", "6"].iter().zip(&few).zip(&many) {
         pass &= refusal(
             ("Stand", "rows listed where they no longer stand"),
-            &format!("offline, the {list}-row list of two lists of one query, each page ending on a withheld row held whole, the row both end a page on moved by another device past the shorter list's next end"),
+            &format!(
+                "offline, the {list}-row list of two lists of one query, each page ending on a withheld row held whole, the row both end a page on moved by another device past the shorter list's next end"
+            ),
             n,
             few,
             many,
@@ -2857,7 +2886,9 @@ fn shared(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         let name = if halved { "halved" } else { "retired" };
         pass &= refusal(
             ("Stand", "rows listed where they no longer stand"),
-            &format!("offline, the 6-row list of two lists of one query, each page ending on a withheld row held whole, the row both end a page on moved by another device past the shorter list's next end, then {event}"),
+            &format!(
+                "offline, the 6-row list of two lists of one query, each page ending on a withheld row held whole, the row both end a page on moved by another device past the shorter list's next end, then {event}"
+            ),
             n,
             &siblings(pack, &dir.join(format!("{name}-n")), n, halved)?,
             &siblings(pack, &dir.join(format!("{name}-10n")), 10 * n, halved)?,

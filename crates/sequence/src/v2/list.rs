@@ -622,10 +622,10 @@ impl List {
         if let Some((first, len, parent)) = run {
             self.keyed(first, len, parent);
         }
-        if self.run(key).is_err() {
-            if let Some(runs) = self.runs() {
-                runs.unheld.insert(*key, ());
-            }
+        if self.run(key).is_err()
+            && let Some(runs) = self.runs()
+        {
+            runs.unheld.insert(*key, ());
         }
     }
 
@@ -645,10 +645,10 @@ impl List {
 
     /// Every sibling list and run was read from the directory: none is looked up there again.
     pub fn unpage(&mut self) {
-        if self.paged() {
-            if let Some(runs) = self.runs() {
-                runs.paged = false;
-            }
+        if self.paged()
+            && let Some(runs) = self.runs()
+        {
+            runs.paged = false;
         }
     }
 
@@ -1320,10 +1320,8 @@ impl List {
             let others = older.get(&item).map_or(&[][..], Vec::as_slice);
             loop {
                 let mut live = self.live(&item, others)?;
-                if keep {
-                    if let Some(newest) = live.iter().map(|held| held.tag).max() {
-                        live.retain(|held| held.tag != newest);
-                    }
+                if keep && let Some(newest) = live.iter().map(|held| held.tag).max() {
+                    live.retain(|held| held.tag != newest);
                 }
                 let Some(first) = live.first() else { break };
                 let tag = Tag::new(placing.seq, *op);
@@ -1365,10 +1363,10 @@ impl List {
         *op += 1;
         out.extend(self.unplace(&key, (false, true), tag)?);
         let (mut back, before) = left.unwrap_or((None, None));
-        if let Some(node) = back {
-            if node == *item || self.under(&node, item)? {
-                back = None;
-            }
+        if let Some(node) = back
+            && (node == *item || self.under(&node, item)?)
+        {
+            back = None;
         }
         let cursor = match before {
             Some(before) => {
@@ -2012,10 +2010,10 @@ impl List {
             self.sibling(parent)?
                 .view
                 .replace(spot.visible, spot.visible + 1, vec![leaf])?;
-            if let (true, Some(node)) = (self.tree, parent) {
-                if !done.contains(&node) {
-                    heap.push((depth.saturating_sub(1), node));
-                }
+            if let (true, Some(node)) = (self.tree, parent)
+                && !done.contains(&node)
+            {
+                heap.push((depth.saturating_sub(1), node));
             }
         }
         let root = self.slot(None).unwrap_or(0);
@@ -2102,10 +2100,10 @@ impl List {
     /// is how the item is found.
     pub fn purge(&mut self, first: &Id, len: u32) -> Result<bool, Error> {
         let (parent, spot) = self.spot(first)?;
-        if let Some(latest) = spot.run.extra.as_ref().and_then(|extra| extra.latest) {
-            if found(self.spot(&latest))?.is_some_and(|(_, tail)| tail.run.dropped.is_none()) {
-                return Ok(false);
-            }
+        if let Some(latest) = spot.run.extra.as_ref().and_then(|extra| extra.latest)
+            && found(self.spot(&latest))?.is_some_and(|(_, tail)| tail.run.dropped.is_none())
+        {
+            return Ok(false);
         }
         self.sibling(parent)?.order.purge(first, len)?;
         self.unindex(first, len)?;

@@ -173,15 +173,15 @@ impl Subject for Loro {
     }
 
     fn apply(&mut self, patch: &Patch) {
-        if patch.remove > 0 {
-            if let Err(error) = self.text.delete(patch.index, patch.remove) {
-                panic!("loro refused a deletion: {error}");
-            }
+        if patch.remove > 0
+            && let Err(error) = self.text.delete(patch.index, patch.remove)
+        {
+            panic!("loro refused a deletion: {error}");
         }
-        if !patch.insert.is_empty() {
-            if let Err(error) = self.text.insert(patch.index, &patch.insert) {
-                panic!("loro refused an insertion: {error}");
-            }
+        if !patch.insert.is_empty()
+            && let Err(error) = self.text.insert(patch.index, &patch.insert)
+        {
+            panic!("loro refused an insertion: {error}");
         }
         self.document.commit();
     }

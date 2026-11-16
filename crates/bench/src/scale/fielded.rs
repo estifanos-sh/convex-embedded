@@ -283,10 +283,10 @@ fn fed(dir: &Path, chars: usize, rich: bool) -> Result<Fed, Failed> {
         for mark in &mut marks {
             if let Value::Object(mark) = mark {
                 for end in ["from", "to"] {
-                    if let Some(Value::Float64(at)) = mark.get(end).cloned() {
-                        if at >= spot(key) as f64 {
-                            mark.insert(end, Value::Float64(at + 1.0));
-                        }
+                    if let Some(Value::Float64(at)) = mark.get(end).cloned()
+                        && at >= spot(key) as f64
+                    {
+                        mark.insert(end, Value::Float64(at + 1.0));
                     }
                 }
             }
@@ -393,10 +393,10 @@ fn edited() -> [Edited; 4] {
             kind: Kind::List(Box::new(Kind::Value)),
             start: |_| Value::Array((0..SLOTS).map(plain).collect()),
             next: |value, at| {
-                if let Value::Array(items) = value {
-                    if let Some(slot) = items.get_mut(at % SLOTS) {
-                        *slot = plain(SLOTS + at);
-                    }
+                if let Value::Array(items) = value
+                    && let Some(slot) = items.get_mut(at % SLOTS)
+                {
+                    *slot = plain(SLOTS + at);
                 }
             },
         },
@@ -419,10 +419,10 @@ fn edited() -> [Edited; 4] {
             kind: Kind::Set,
             start: |_| Value::Array(vec![Value::String("a".to_owned())]),
             next: |value, at| {
-                if let Value::Array(items) = value {
-                    if let Some(slot) = items.last_mut() {
-                        *slot = Value::String(format!("m{at:08}"));
-                    }
+                if let Value::Array(items) = value
+                    && let Some(slot) = items.last_mut()
+                {
+                    *slot = Value::String(format!("m{at:08}"));
                 }
             },
         },

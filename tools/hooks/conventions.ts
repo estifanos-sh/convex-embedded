@@ -256,7 +256,7 @@ const formatted = async (files: string[]): Promise<string[]> => {
   const checked = await Promise.all(
     files.map(async (file) => ({
       file,
-      code: (await output("rustfmt", ["--check", "--edition", "2021", file])).code,
+      code: (await output("rustfmt", ["--check", "--edition", "2024", file])).code,
     })),
   );
   return checked

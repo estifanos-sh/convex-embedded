@@ -347,7 +347,7 @@ pub(super) fn plan(kind: &Kind, path: &[String], edit: &Edit) -> Result<Plan, Er
     let here = name(path);
     let act = match (at, edit) {
         (Some(Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_) | Kind::Value), _) => {
-            return Err(unbuilt())
+            return Err(unbuilt());
         }
         (None | Some(Kind::Cell), Edit::Assign(value)) => Act::Put(here, value.clone()),
         (_, Edit::Unset) if !path.is_empty() => Act::Strip(here),

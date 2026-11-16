@@ -132,10 +132,10 @@ impl Scope {
             return Claim::Bare;
         }
         replay.carried |= client.replays.remove(&replay.mutation_id);
-        if replay.carried {
-            if let Some(original) = client.running.get(&replay.mutation_id) {
-                return Claim::Joins(*original);
-            }
+        if replay.carried
+            && let Some(original) = client.running.get(&replay.mutation_id)
+        {
+            return Claim::Joins(*original);
         }
         client.running.insert(replay.mutation_id.clone(), call);
         self.running
@@ -162,10 +162,10 @@ impl Scope {
 
     pub(crate) fn gone(&mut self, worker: &str) -> Option<u32> {
         let Worker { client, provider } = self.workers.remove(worker)?;
-        if let Some(entry) = self.clients.get_mut(&client) {
-            if entry.provider == Some(provider) {
-                entry.provider = None;
-            }
+        if let Some(entry) = self.clients.get_mut(&client)
+            && entry.provider == Some(provider)
+        {
+            entry.provider = None;
         }
         Some(provider)
     }

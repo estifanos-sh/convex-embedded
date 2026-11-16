@@ -932,10 +932,10 @@ impl<'a> Diff<'a> {
                         }
                     }
                     Ordering::Equal => {
-                        if let (Some((_, old)), Some((key, new))) = (held.next(), wrote.next()) {
-                            if !Values::same(old, new) {
-                                self.assign(path, key, new);
-                            }
+                        if let (Some((_, old)), Some((key, new))) = (held.next(), wrote.next())
+                            && !Values::same(old, new)
+                        {
+                            self.assign(path, key, new);
                         }
                     }
                     Ordering::Greater => {
@@ -952,12 +952,11 @@ impl<'a> Diff<'a> {
                 Some(nested) if !fresh && base.same(&at, nested) => {}
                 Some(nested) => {
                     self.container(&at, nested, fresh)?;
-                    if let Some(empty) = declared.empty() {
-                        if Values::same(nested, &empty)
-                            && (base.unreached(&at) || base.unset(&at) == Some(true))
-                        {
-                            self.assign(path, key, &empty);
-                        }
+                    if let Some(empty) = declared.empty()
+                        && Values::same(nested, &empty)
+                        && (base.unreached(&at) || base.unset(&at) == Some(true))
+                    {
+                        self.assign(path, key, &empty);
                     }
                 }
                 None if fresh => {}
@@ -1016,12 +1015,12 @@ impl<'a> Diff<'a> {
             // either side of it, read off the order, and the ones it inserts, minted from `first`.
             let mut covers = Covers::default();
             let rank = |at: usize| u64::try_from(at).unwrap_or(u64::MAX);
-            if from < trim.prefix {
-                if let Some(text) = text {
-                    text.pieces(rank(from), rank(to.min(trim.prefix)), &mut |id, len| {
-                        covers.push(id, len);
-                    });
-                }
+            if from < trim.prefix
+                && let Some(text) = text
+            {
+                text.pieces(rank(from), rank(to.min(trim.prefix)), &mut |id, len| {
+                    covers.push(id, len);
+                });
             }
             let (low, high) = (from.max(trim.prefix), to.min(trim.prefix + inserted));
             if low < high {
@@ -1035,13 +1034,13 @@ impl<'a> Diff<'a> {
                 );
             }
             let kept = trim.new - trim.suffix;
-            if to > kept {
-                if let Some(text) = text {
-                    let back = |at: usize| rank(at + trim.old - trim.new);
-                    text.pieces(back(from.max(kept)), back(to), &mut |id, len| {
-                        covers.push(id, len);
-                    });
-                }
+            if to > kept
+                && let Some(text) = text
+            {
+                let back = |at: usize| rank(at + trim.old - trim.new);
+                text.pieces(back(from.max(kept)), back(to), &mut |id, len| {
+                    covers.push(id, len);
+                });
             }
             self.push(
                 path,
@@ -1065,10 +1064,8 @@ impl<'a> Diff<'a> {
         while let Some(value) = stack.pop() {
             for item in Values::items(value) {
                 count += 1;
-                if tree {
-                    if let Some(children) = Values::get(item, "children") {
-                        stack.push(children);
-                    }
+                if tree && let Some(children) = Values::get(item, "children") {
+                    stack.push(children);
                 }
             }
         }

@@ -133,10 +133,10 @@ impl Core {
             return;
         };
         let Some(file) = served.files.pop_front() else {
-            if let Some(manifest) = served.manifest.take() {
-                if let Err(error) = served.install.seal(manifest) {
-                    return self.pack_end(Err(refused(&error)), now);
-                }
+            if let Some(manifest) = served.manifest.take()
+                && let Err(error) = served.install.seal(manifest)
+            {
+                return self.pack_end(Err(refused(&error)), now);
             }
             let named = std::mem::take(&mut served.named);
             served.install.prune(&|file| named.contains(file));

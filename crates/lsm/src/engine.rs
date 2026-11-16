@@ -859,10 +859,9 @@ impl Engine {
             self.marked.fetch_add(u64::from(!whole), Ordering::Relaxed);
         }
         let freezes = Self::clear_freezes(state);
-        if freezes {
-            if let Clear::Folding(target) = std::mem::replace(&mut state.clear, Clear::Idle) {
-                state.clear = Clear::Called(target);
-            }
+        if freezes && let Clear::Folding(target) = std::mem::replace(&mut state.clear, Clear::Idle)
+        {
+            state.clear = Clear::Called(target);
         }
         freezes && !state.live.is_empty()
     }
@@ -1617,12 +1616,12 @@ impl Engine {
                 None => return Ok((done, Progress::Done)),
             },
             Err(error) => {
-                if let Some(job) = work.fold.take() {
-                    if error != Error::Indeterminate {
-                        self.io
-                            .retire(&Segment::name(&self.name, job.builder.id()))
-                            .ok();
-                    }
+                if let Some(job) = work.fold.take()
+                    && error != Error::Indeterminate
+                {
+                    self.io
+                        .retire(&Segment::name(&self.name, job.builder.id()))
+                        .ok();
                 }
                 error
             }

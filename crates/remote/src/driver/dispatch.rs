@@ -681,10 +681,10 @@ impl PushLane {
         };
         let rotated = session.store.write(move |store| {
             let queue = store.remote().envelope();
-            if let Some(front) = queue.after(None)? {
-                if u64::try_from(front.push.counter).is_ok_and(|counter| counter <= through) {
-                    return Ok(false);
-                }
+            if let Some(front) = queue.after(None)?
+                && u64::try_from(front.push.counter).is_ok_and(|counter| counter <= through)
+            {
+                return Ok(false);
             }
             store.replica().rotate()?;
             Ok(true)
@@ -1032,10 +1032,10 @@ fn names_upload(store: &EmbeddedStore, envelope: &PushEnvelope) -> RemoteResult<
         }
     }
     for checkpoint in &envelope.revision_checkpoints {
-        if let Some(revision) = &checkpoint.revision {
-            if uploading(store, revision)? {
-                return Ok(true);
-            }
+        if let Some(revision) = &checkpoint.revision
+            && uploading(store, revision)?
+        {
+            return Ok(true);
         }
     }
     Ok(false)

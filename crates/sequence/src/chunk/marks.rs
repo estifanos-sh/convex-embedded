@@ -149,11 +149,12 @@ impl Marks {
         own.sort_by_key(|stretch| stretch.start);
         let mut merged: Vec<Stretch> = Vec::with_capacity(own.len());
         for stretch in own {
-            if let Some(last) = merged.last_mut() {
-                if last.end() == stretch.start && spelled(&last.value) == spelled(&stretch.value) {
-                    last.len += stretch.len;
-                    continue;
-                }
+            if let Some(last) = merged.last_mut()
+                && last.end() == stretch.start
+                && spelled(&last.value) == spelled(&stretch.value)
+            {
+                last.len += stretch.len;
+                continue;
             }
             merged.push(stretch);
         }

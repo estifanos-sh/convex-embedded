@@ -1220,7 +1220,12 @@ fn carried_gate(dir: &Path) -> Result<bool, String> {
     let line = |carried: &Carried| {
         format!(
             "{} confirmed live holding no part, {} holding none after {} re-runs, {} rows its parts name the store lacks, {} reopened offline, {} pages whose part the driver and the store name apart",
-            carried.live, carried.held, carried.reruns, carried.lacking, carried.reopened, carried.apart
+            carried.live,
+            carried.held,
+            carried.reruns,
+            carried.lacking,
+            carried.reopened,
+            carried.apart
         )
     };
     println!(
@@ -1286,7 +1291,13 @@ fn refused_gate(dir: &Path) -> Result<bool, String> {
     let line = |beside: &Beside| {
         format!(
             "{} pages whose part the driver and the store name apart, {} answered pages whose record holds no part, the other kept as the store held it {}, landed once re-run {}, {} read whole, {} refusals reported, no re-run after {}",
-            beside.apart, beside.bare, beside.kept, beside.landed, beside.whole, beside.refusals, beside.quiet
+            beside.apart,
+            beside.bare,
+            beside.kept,
+            beside.landed,
+            beside.whole,
+            beside.refusals,
+            beside.quiet
         )
     };
     println!(

@@ -124,10 +124,10 @@ impl Store {
     /// The root of the store's replica, read by a job once for each partition.
     pub(crate) fn root(&self) -> RemoteResult<[u8; 16]> {
         let key = self.fence()?;
-        if let Some((held, root)) = &*self.root.borrow() {
-            if *held == key {
-                return Ok(*root);
-            }
+        if let Some((held, root)) = &*self.root.borrow()
+            && *held == key
+        {
+            return Ok(*root);
         }
         let root = self.read(|store| Ok(store.replica().root()?))?;
         *self.root.borrow_mut() = Some((key, root));

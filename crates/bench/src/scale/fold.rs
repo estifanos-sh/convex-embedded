@@ -2656,7 +2656,9 @@ fn gates(dir: &Path) -> Result<bool, Failed> {
         held &= rebuilt(dir, dependent)?;
     }
     let (let_go, wrong, kept) = unreachable_base(dir, 16)?;
-    println!("unreachable base: {let_go} fields let go, {wrong} rows or writes wrong, {kept} of 16 kept as revisions");
+    println!(
+        "unreachable base: {let_go} fields let go, {wrong} rows or writes wrong, {kept} of 16 kept as revisions"
+    );
     held &= let_go == 1 && wrong == 0 && kept == 16;
     let followed = |n| followed(dir, n).map_err(invariant);
     let (small, large) = (followed(100)?, followed(1_000)?);

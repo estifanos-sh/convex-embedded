@@ -437,13 +437,13 @@ impl<'a, 'e> Session<'a, 'e> {
             op::SIGN_JWT => {
                 return Err(unsupported(
                     "ctx.auth.signJwt() signs with the deployment's key, which a device does not hold: sign the token in a mutation the deployment runs.",
-                ))
+                ));
             }
             _ => {
                 return Err(fault(
                     "EMBEDDED_INVARIANT",
                     &format!("no port operation {op}"),
-                ))
+                ));
             }
         }))
     }
@@ -1436,7 +1436,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 return Err(fault(
                     "EMBEDDED_INVALID_ARGUMENT",
                     &format!("{name} cannot be scheduled locally."),
-                ))
+                ));
             }
         };
         if caller == Some(Placement::Local) && placement != Some(Placement::Local) {
@@ -1459,7 +1459,7 @@ impl<'a, 'e> Session<'a, 'e> {
             _ => {
                 return Err(invalid(
                     "The invoke time must be a Date or a finite timestamp",
-                ))
+                ));
             }
         };
         let args = match argument.get("args") {

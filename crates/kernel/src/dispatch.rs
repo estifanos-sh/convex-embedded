@@ -203,7 +203,7 @@ impl Core {
                     CoreAnswer::Failed {
                         failure: binding::Failure::from(error),
                     },
-                )
+                );
             }
         };
         self.hosted.defer(
@@ -308,7 +308,7 @@ impl Core {
                             CoreAnswer::Failed {
                                 failure: binding::Failure::from(error),
                             },
-                        )
+                        );
                     }
                 };
                 let provider = crate::provider_of(&request.stand);
@@ -416,10 +416,10 @@ impl Core {
             return;
         }
         let Ran { done, commit, .. } = ran;
-        if let Some((mutation, provider)) = self.authoring.remove(&call) {
-            if commit.is_some() {
-                self.authors.insert(mutation, provider);
-            }
+        if let Some((mutation, provider)) = self.authoring.remove(&call)
+            && commit.is_some()
+        {
+            self.authors.insert(mutation, provider);
         }
         let answer = answer_of(done);
         match commit {

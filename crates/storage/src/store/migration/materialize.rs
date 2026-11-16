@@ -29,7 +29,7 @@ impl Txn<'_> {
                 return Ok(MigrationStep {
                     done: true,
                     records: 0,
-                })
+                });
             }
             Some(MaterializeState::Documents) => return self.materialize_documents_step(),
             _ => {}
@@ -396,16 +396,15 @@ impl Txn<'_> {
         if self
             .read_dirty_head(&head.table, &head.local_document_id)?
             .is_none()
+            && let Some(row) = row
         {
-            if let Some(row) = row {
-                let write = DocWrite::listed(
-                    &definition,
-                    &head.local_document_id,
-                    crate::data::Data::fields(row)?,
-                    head.updated_time,
-                );
-                self.doc_write(&write, &table, false)?;
-            }
+            let write = DocWrite::listed(
+                &definition,
+                &head.local_document_id,
+                crate::data::Data::fields(row)?,
+                head.updated_time,
+            );
+            self.doc_write(&write, &table, false)?;
         }
         self.remote_doc_write(head)
     }

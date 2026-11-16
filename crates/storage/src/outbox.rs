@@ -2594,11 +2594,12 @@ fn extend(runs: &mut Vec<Run>, identity: &str, at: u64, length: u64) {
     if length == 0 {
         return;
     }
-    if let Some(last) = runs.last_mut() {
-        if last.identity == identity && last.at + last.length == at {
-            last.length += length;
-            return;
-        }
+    if let Some(last) = runs.last_mut()
+        && last.identity == identity
+        && last.at + last.length == at
+    {
+        last.length += length;
+        return;
     }
     runs.push(Run {
         identity: identity.to_owned(),

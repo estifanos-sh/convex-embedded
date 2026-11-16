@@ -284,20 +284,22 @@ impl Dates {
                     return Ok(answer);
                 }
                 let mut fields = self.fields.try_borrow_mut().map_err(|_| failed(-1))?;
-                let parts = fields.flattened(length(text)?, |regions| loop {
-                    let (mut start, mut limit) = (0, 0);
-                    // SAFETY: the iterator holds the fields the format just wrote.
-                    let field = unsafe {
-                        ufieldpositer_next(positions.ptr(), &raw mut start, &raw mut limit)
-                    };
-                    if field < 0 {
-                        break;
+                let parts = fields.flattened(length(text)?, |regions| {
+                    loop {
+                        let (mut start, mut limit) = (0, 0);
+                        // SAFETY: the iterator holds the fields the format just wrote.
+                        let field = unsafe {
+                            ufieldpositer_next(positions.ptr(), &raw mut start, &raw mut limit)
+                        };
+                        if field < 0 {
+                            break;
+                        }
+                        regions.push(Span {
+                            field,
+                            start,
+                            limit,
+                        });
                     }
-                    regions.push(Span {
-                        field,
-                        start,
-                        limit,
-                    });
                 });
                 let mut out = answer.writer();
                 for part in parts {

@@ -382,7 +382,7 @@ impl Encoder {
             sys::JS_TAG_STRING | sys::JS_TAG_STRING_ROPE => self.string(realm.ctx, value)?,
             sys::JS_TAG_OBJECT => self.object(realm, value, depth)?,
             sys::JS_TAG_UNDEFINED => {
-                return Err(Unencodable::Kind("undefined is not a Convex value"))
+                return Err(Unencodable::Kind("undefined is not a Convex value"));
             }
             _ => return Err(Unencodable::Kind("a symbol is not a Convex value")),
         }

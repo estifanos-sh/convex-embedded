@@ -1453,11 +1453,11 @@ fn index(text: &mut Text) -> Result<(u64, u64), String> {
     }
     let keys: Vec<Key> = tops.order.iter().map(|top| top.key.clone()).collect();
     for page in pages(&store, &keys)? {
-        if let Page::Order(order) = &*page {
-            if let sequence::v2::Body::Branch(children) = &order.body {
-                for child in children {
-                    count(&child.summary);
-                }
+        if let Page::Order(order) = &*page
+            && let sequence::v2::Body::Branch(children) = &order.body
+        {
+            for child in children {
+                count(&child.summary);
             }
         }
     }

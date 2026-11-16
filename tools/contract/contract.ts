@@ -97,7 +97,7 @@ const format = (declaration: Declaration): Record<string, string> => {
   try {
     const files = Object.keys(sources).map((name) => join(out, basename(name)));
     Object.values(sources).forEach((text, at) => writeFileSync(files[at], text));
-    execFileSync("rustfmt", ["--edition", "2021", ...files], { stdio: "inherit" });
+    execFileSync("rustfmt", ["--edition", "2024", ...files], { stdio: "inherit" });
     return Object.fromEntries(
       Object.keys(sources).map((name, at) => [name, readFileSync(files[at], "utf8")]),
     );
