@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! chunk    = segments | marks | text
+//!          | segments | items                     -- a list's (`items.rs`)
 //! segments = uv(n) segment*
 //! segment  = uv(shared) uv(more) element* zig(offset) uv(length)
 //! marks    = uv(entries) [entry* uv(stretches) stretch*]   -- 0: no marks, 1 B
@@ -20,6 +21,7 @@ use std::rc::Rc;
 
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
+use super::items::{Item, Items};
 use super::key::{Author, El, Inc, Minter, Run, Who};
 use super::marks::Marks;
 use super::router::Router;
@@ -35,19 +37,40 @@ fn element(out: &mut Bytes, element: &El) {
         }
         El::At(position, author) => {
             out.u32(position.saturating_add(1));
-            let writer = match author.who {
-                Who::Own => 0,
-                Who::Index(index) => index.saturating_add(1),
-            };
-            let deployed = u32::from(author.minter == Minter::Deployment);
-            out.u32(writer << 1 | deployed);
+            slot(out, author);
         }
     }
 }
 
+/// An author as a place spells it: `writer << 1 | deployment`, its writer `0` for `Own`.
+pub(super) fn slot(out: &mut Bytes, author: &Author) {
+    let writer = match author.who {
+        Who::Own => 0,
+        Who::Index(index) => index.saturating_add(1),
+    };
+    let deployed = u32::from(author.minter == Minter::Deployment);
+    out.u32(writer << 1 | deployed);
+}
+
+pub(super) fn read_slot(reader: &mut Reader<'_>, names: Names) -> Result<Author, Refusal> {
+    let at = reader.at();
+    let slot = reader.u32()?;
+    let who = match slot >> 1 {
+        0 if names == Names::Own => Who::Own,
+        0 => return Err(reader.refusal_at(at, "a writer the field's dictionary indexes")),
+        writer => Who::Index(writer - 1),
+    };
+    let minter = if slot & 1 == 1 {
+        Minter::Deployment
+    } else {
+        Minter::Device
+    };
+    Ok(Author { who, minter })
+}
+
 /// Whether a run may name `Own`: a record's may, a chunk's or a map's may not.
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Names {
+pub(super) enum Names {
     Own,
     Indexed,
 }
@@ -59,28 +82,14 @@ fn read_element(reader: &mut Reader<'_>, index: usize, names: Names) -> Result<E
     if index % 2 == 1 {
         return Ok(El::Off(reader.i64()?));
     }
-    let at = reader.at();
     match reader.u32()? {
         0 => Ok(El::Escape(reader.u32()?)),
-        place => {
-            let slot = reader.u32()?;
-            let who = match slot >> 1 {
-                0 if names == Names::Own => Who::Own,
-                0 => return Err(reader.refusal_at(at, "a writer the field's dictionary indexes")),
-                writer => Who::Index(writer - 1),
-            };
-            let minter = if slot & 1 == 1 {
-                Minter::Deployment
-            } else {
-                Minter::Device
-            };
-            Ok(El::At(place - 1, Author { who, minter }))
-        }
+        place => Ok(El::At(place - 1, read_slot(reader, names)?)),
     }
 }
 
 /// A run against the one before it, from element `from`.
-fn run(out: &mut Bytes, run: &[El], prev: Option<&[El]>, from: usize) -> bool {
+pub(super) fn run(out: &mut Bytes, run: &[El], prev: Option<&[El]>, from: usize) -> bool {
     let tail = run.get(from..).unwrap_or_default();
     let before = prev.and_then(|prev| prev.get(from..)).unwrap_or_default();
     let shared = tail.iter().zip(before).take_while(|(a, b)| a == b).count();
@@ -92,7 +101,7 @@ fn run(out: &mut Bytes, run: &[El], prev: Option<&[El]>, from: usize) -> bool {
     prev.is_some() && shared == before.len() && shared == tail.len()
 }
 
-fn read_run(
+pub(super) fn read_run(
     reader: &mut Reader<'_>,
     prev: Option<&Run>,
     head: &[El],
@@ -187,12 +196,14 @@ pub fn read_spans(reader: &mut Reader<'_>) -> Result<Vec<Span>, Refusal> {
     Ok(spans)
 }
 
-/// One chunk: an incarnation's live text and its marks.
+/// One chunk: an incarnation's live text and its marks, or a list's keys and their items, its
+/// segments then holding no text.
 #[derive(Clone, Debug, Default)]
 pub struct Chunk {
     pub inc: Inc,
     pub text: Text,
     pub marks: Marks,
+    pub items: Option<Items>,
 }
 
 impl Chunk {
@@ -202,7 +213,63 @@ impl Chunk {
             inc,
             text,
             marks: Marks::default(),
+            items: None,
         }
+    }
+
+    /// A list chunk: `keys`' segments, one key a position of `items`.
+    #[must_use]
+    pub fn list(inc: Inc, keys: Text, items: Items) -> Self {
+        Self {
+            inc,
+            text: keys,
+            marks: Marks::default(),
+            items: Some(items),
+        }
+    }
+
+    fn listed(&mut self) -> Result<&mut Items, crate::Error> {
+        self.items.as_mut().ok_or_else(unlisted)
+    }
+
+    /// Places items at the keys of `keys`, a segment holding no text; a key held already is left
+    /// as it is. Answers whether it placed them.
+    pub fn put(
+        &mut self,
+        router: &Router,
+        keys: Seg,
+        items: Vec<Item>,
+    ) -> Result<bool, crate::Error> {
+        self.listed()?;
+        let Some(at) = self.text.place(router, keys)? else {
+            return Ok(false);
+        };
+        let list = &mut self.listed()?.list;
+        let at = at.min(list.len());
+        list.splice(at..at, items);
+        Ok(true)
+    }
+
+    /// The item at `key`, taken out with its key; none when no item stands there.
+    pub fn take(&mut self, router: &Router, key: &Span) -> Result<Option<Item>, crate::Error> {
+        self.listed()?;
+        let held = self.text.strike(router, key)?;
+        let Some(piece) = held.pieces.first() else {
+            return Ok(None);
+        };
+        let list = &mut self.listed()?.list;
+        if piece.at >= list.len() {
+            return Err(unlisted());
+        }
+        Ok(Some(list.remove(piece.at)))
+    }
+
+    /// The item at `key`, if one stands there.
+    pub fn item(&mut self, router: &Router, key: &Span) -> Result<Option<&mut Item>, crate::Error> {
+        let held = self.text.held(router, key)?;
+        let at = held.pieces.first().map(|piece| piece.at);
+        let list = &mut self.listed()?.list;
+        Ok(at.and_then(|at| list.get_mut(at)))
     }
 
     /// Places an insert's chars, unmarked (docs/spec/fields/conflicts.yaml, Marks). Answers
@@ -248,6 +315,10 @@ impl Chunk {
     /// Its bytes; a mark section that names a char it does not hold is refused.
     pub fn write(&self, out: &mut Bytes) -> Result<(), crate::Error> {
         segments(out, &self.text.segs);
+        if let Some(items) = &self.items {
+            items.write(out);
+            return Ok(());
+        }
         self.marks.write(out, self.text.chars())?;
         out.str(&self.text.render());
         Ok(())
@@ -284,7 +355,23 @@ impl Chunk {
             inc,
             text: Text::new(segs),
             marks,
+            items: None,
         })
+    }
+
+    /// A list chunk [`Self::write`] wrote, of incarnation `inc`.
+    pub fn read_list(reader: &mut Reader<'_>, inc: Inc) -> Result<Self, Refusal> {
+        let segs = read_segments(reader, inc)?;
+        let n = segs.iter().map(|seg| seg.len).sum();
+        let items = Items::read(reader, n)?;
+        Ok(Self::list(inc, Text::new(segs), items))
+    }
+
+    pub fn decode_list(bytes: &[u8], inc: Inc) -> Result<Self, Refusal> {
+        let mut reader = Reader::new(bytes);
+        let chunk = Self::read_list(&mut reader, inc)?;
+        reader.finish()?;
+        Ok(chunk)
     }
 
     pub fn decode(bytes: &[u8], inc: Inc) -> Result<Self, Refusal> {
@@ -306,4 +393,10 @@ impl Chunk {
             .unwrap_or(0);
         (self.text.segs.len(), deep)
     }
+}
+
+#[cold]
+#[inline(never)]
+fn unlisted() -> crate::Error {
+    crate::Error::mismatch("a list's op on a chunk that holds no items")
 }

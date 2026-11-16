@@ -1,0 +1,327 @@
+//! A list's value, the ops a whole-array write authors against a view, and its ids minted again
+//! at a reset (build2.md §5, build3.md §8; docs/spec/fields/kinds.yaml, Diff and Values).
+//!
+//! The diff matches the written items to the view's, by `_id` for a list of objects and by value
+//! and occurrence for a list of plain values, keeps one longest run of matched items standing in
+//! their view order (O(n log n)), and moves only the others, so a write that moves one item
+//! authors one move. Items the write leaves out are dropped, new ones put with ids minted under
+//! the writer's counter, and a matched object item whose value changed is set.
+
+use std::collections::VecDeque;
+
+use rustc_hash::FxHashMap;
+use value::Value;
+
+use crate::error::Error;
+
+use super::codec::Chunk;
+use super::fold::{shelve, Bound};
+use super::items::{Ids, Index, Item, ItemId, Placed, Shelf};
+use super::key::{Author, Inc, Key, Run};
+use super::mint::mint;
+use super::op::Op;
+use super::router::Router;
+use super::text::{count, Span};
+
+/// How a write's items are matched to the view's.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Identity {
+    /// By `_id` (docs/spec/fields/kinds.yaml, Opaque): an id the view does not hold is refused.
+    Id,
+    /// By value and occurrence (docs/spec/fields/kinds.yaml, Values).
+    Value,
+}
+
+/// One item of a whole-array write: the id it was read with, none for a new item.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Written {
+    pub id: Option<ItemId>,
+    pub value: Value,
+}
+
+/// A list's items in key order, each with its key, from its chunks in router order.
+#[must_use]
+pub fn keyed<'a>(chunks: &[&'a Chunk]) -> Vec<(Span, &'a Item)> {
+    let mut out = Vec::new();
+    for chunk in chunks {
+        let Some(items) = &chunk.items else {
+            continue;
+        };
+        let mut list = items.list.iter();
+        for seg in &chunk.text.segs {
+            for at in 0..seg.len {
+                if let Some(item) = list.next() {
+                    let key = Span {
+                        run: Run::clone(&seg.run),
+                        off: seg.off + count(at),
+                        len: 1,
+                    };
+                    out.push((key, item));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A list's items in key order.
+#[must_use]
+pub fn render<'a>(chunks: &[&'a Chunk]) -> Vec<&'a Item> {
+    chunks
+        .iter()
+        .filter_map(|chunk| chunk.items.as_ref())
+        .flat_map(|items| items.list.iter())
+        .collect()
+}
+
+/// The indices of `seq` in one longest strictly increasing subsequence, the leftmost tails.
+fn increasing(seq: &[usize]) -> Vec<usize> {
+    let mut tails: Vec<usize> = Vec::new();
+    let mut back: Vec<Option<usize>> = Vec::with_capacity(seq.len());
+    for (index, value) in seq.iter().enumerate() {
+        let at = tails.partition_point(|&tail| seq.get(tail).is_some_and(|tail| tail < value));
+        back.push(
+            at.checked_sub(1)
+                .and_then(|before| tails.get(before).copied()),
+        );
+        if at == tails.len() {
+            tails.push(index);
+        } else if let Some(tail) = tails.get_mut(at) {
+            *tail = index;
+        }
+    }
+    let mut out = Vec::with_capacity(tails.len());
+    let mut at = tails.last().copied();
+    while let Some(index) = at {
+        out.push(index);
+        at = back.get(index).copied().flatten();
+    }
+    out.reverse();
+    out
+}
+
+#[cold]
+#[inline(never)]
+fn unheld(id: &ItemId) -> Error {
+    Error::invalid(format!(
+        "a write naming an _id its base does not hold, or twice ({})",
+        id.counter
+    ))
+}
+
+/// The view position each written item matches, none for a new one.
+fn matched(
+    view: &[(Span, &Item)],
+    written: &[Written],
+    identity: Identity,
+) -> Result<Vec<Option<usize>>, Error> {
+    let mut out = Vec::with_capacity(written.len());
+    match identity {
+        Identity::Id => {
+            let mut at: FxHashMap<ItemId, usize> = FxHashMap::default();
+            for (index, (_, item)) in view.iter().enumerate() {
+                at.insert(item.id, index);
+            }
+            for each in written {
+                let Some(id) = each.id else {
+                    out.push(None);
+                    continue;
+                };
+                out.push(Some(at.remove(&id).ok_or_else(|| unheld(&id))?));
+            }
+        }
+        Identity::Value => {
+            let mut at: FxHashMap<Vec<u8>, VecDeque<usize>> = FxHashMap::default();
+            for (index, (_, item)) in view.iter().enumerate() {
+                at.entry(item.value.encode()).or_default().push_back(index);
+            }
+            for each in written {
+                out.push(
+                    at.get_mut(&each.value.encode())
+                        .and_then(VecDeque::pop_front),
+                );
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A drop of every item of `view` no written item matched, in view order.
+fn drops(view: &[(Span, &Item)], matched: &[Option<usize>]) -> Vec<Op> {
+    let mut held = vec![false; view.len()];
+    for view in matched.iter().flatten() {
+        if let Some(slot) = held.get_mut(*view) {
+            *slot = true;
+        }
+    }
+    view.iter()
+        .zip(&held)
+        .filter(|(_, held)| !**held)
+        .map(|((_, item), _)| Op::Drop { id: item.id })
+        .collect()
+}
+
+/// The ops that take the list of `chunks` (a view, in `router`'s keys) to `written`, minted
+/// under `author`'s `counter`: drops, then each stretch between two kept items as its moves and
+/// one put, then sets.
+pub fn diff(
+    chunks: &[&Chunk],
+    written: &[Written],
+    identity: Identity,
+    author: Author,
+    counter: &mut i64,
+    router: &Router,
+) -> Result<Vec<Op>, Error> {
+    let view = keyed(chunks);
+    let matched = matched(&view, written, identity)?;
+    let order: Vec<(usize, usize)> = matched
+        .iter()
+        .enumerate()
+        .filter_map(|(at, view)| view.map(|view| (at, view)))
+        .collect();
+    let seq: Vec<usize> = order.iter().map(|(_, view)| *view).collect();
+    let mut kept = vec![false; written.len()];
+    for index in increasing(&seq) {
+        if let Some(slot) = order.get(index).and_then(|(at, _)| kept.get_mut(*at)) {
+            *slot = true;
+        }
+    }
+    let mut ops = drops(&view, &matched);
+    let item_at = |index: usize| {
+        matched
+            .get(index)
+            .copied()
+            .flatten()
+            .and_then(|at| view.get(at))
+    };
+    let is_kept = |index: usize| kept.get(index).copied().unwrap_or(false);
+    let mut left: Option<&Span> = None;
+    let mut at = 0;
+    while at < written.len() {
+        if is_kept(at) {
+            left = item_at(at).map(|(key, _)| key);
+            at += 1;
+            continue;
+        }
+        let end = (at..written.len())
+            .find(|&index| is_kept(index))
+            .unwrap_or(written.len());
+        let right = item_at(end).map(|(key, _)| key);
+        let made = mint(
+            left.map(|key| Key::char(&key.run, key.off)).as_ref(),
+            right.map(|key| Key::char(&key.run, key.off)).as_ref(),
+            end - at,
+            author,
+            counter,
+            router,
+        )?;
+        let mut spans: Vec<Span> = Vec::new();
+        let mut values = Vec::new();
+        for (step, index) in (at..end).enumerate() {
+            let key = Span {
+                run: Run::clone(&made.run),
+                off: made.off + count(step),
+                len: 1,
+            };
+            if let Some((_, item)) = item_at(index) {
+                ops.push(Op::Move {
+                    id: item.id,
+                    span: key,
+                });
+                continue;
+            }
+            match spans.last_mut() {
+                Some(last) if last.off + count(last.len) == key.off => last.len += 1,
+                _ => spans.push(key),
+            }
+            if let Some(each) = written.get(index) {
+                values.push(each.value.clone());
+            }
+        }
+        if !values.is_empty() {
+            let items = values
+                .into_iter()
+                .map(|value| {
+                    let id = ItemId {
+                        author,
+                        counter: *counter,
+                    };
+                    *counter += 1;
+                    Item { id, value }
+                })
+                .collect();
+            ops.push(Op::Put { spans, items });
+        }
+        at = end;
+    }
+    if identity == Identity::Id {
+        for (index, each) in written.iter().enumerate() {
+            if let Some((_, item)) = item_at(index) {
+                if item.value != each.value {
+                    ops.push(Op::Set {
+                        id: item.id,
+                        value: each.value.clone(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(ops)
+}
+
+/// A reset's ids (docs/spec/sync/reset.md, Ids): every item of `chunks` (in router order) takes a
+/// new id under `author`, past its `counter`, in key order, keeping its key and value, and the id
+/// index is built again from nothing, its chunks numbered from `next`. Answers the index and its
+/// chunks.
+pub fn remint(
+    chunks: &mut [Chunk],
+    author: Author,
+    counter: &mut i64,
+    bound: &Bound,
+    next: &mut Inc,
+    version: u32,
+) -> Result<(Index, Vec<Ids>), Error> {
+    let mut entries = Vec::new();
+    for chunk in chunks.iter_mut() {
+        let Some(items) = chunk.items.as_mut() else {
+            return Err(Error::invalid(
+                "a reset's ids for a chunk that holds no items",
+            ));
+        };
+        let mut list = items.list.iter_mut();
+        for seg in &chunk.text.segs {
+            for at in 0..seg.len {
+                if let Some(item) = list.next() {
+                    item.id = ItemId {
+                        author,
+                        counter: *counter,
+                    };
+                    *counter += 1;
+                    entries.push(Placed {
+                        id: item.id,
+                        run: Run::clone(&seg.run),
+                        off: seg.off + count(at),
+                    });
+                }
+            }
+        }
+    }
+    *next += 1;
+    let first = entries.first().map_or(
+        ItemId {
+            author,
+            counter: *counter,
+        },
+        |placed| placed.id,
+    );
+    let mut index = Index::new(vec![Shelf {
+        number: *next,
+        first,
+        version,
+        entries: 0,
+    }]);
+    let mut held = FxHashMap::default();
+    held.insert(*next, Ids::new(*next, entries));
+    let (ids, _) = shelve(&mut index, &mut held, vec![*next], bound, next, version)?;
+    Ok((index, ids))
+}

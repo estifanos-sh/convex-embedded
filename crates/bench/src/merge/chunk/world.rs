@@ -351,6 +351,7 @@ impl Container {
             inc: 0,
             text: Text::new(segs),
             marks: Marks::new(stretches),
+            items: None,
         }
     }
 
@@ -469,6 +470,9 @@ pub(super) fn translate(maps: &Maps, ops: &[Op], upto: u32, own: Option<u32>) ->
                     pieces.extend(maps.current(&named(span), upto, &mut read).map_err(fault)?);
                 }
                 marks.push((key.clone(), value.clone(), pieces));
+            }
+            Op::Put { .. } | Op::Drop { .. } | Op::Move { .. } | Op::Set { .. } => {
+                return Err("a list op in a text".to_owned());
             }
         }
     }

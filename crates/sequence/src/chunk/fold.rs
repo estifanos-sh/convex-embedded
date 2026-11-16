@@ -1,15 +1,21 @@
 //! The fold, view and diff of a container of any kind, over its chunks (build2.md §6, build3.md
 //! §8). A fold step reads chunks through a [`Chunks`] reader, so a kind whose op reaches past its
 //! own chunk (a mark across chunks, a list move, a tree's ancestor walk) reads them the same way,
-//! each read counted against the slice. Text and rich text (`Content::Marks`, text with its
-//! marks) are built here; every other kind refuses, so nothing passes as folded that was not.
+//! each read counted against the slice. Text, rich text (`Content::Marks`, text with its
+//! marks) and lists are built here; every other kind refuses, so nothing passes as folded that
+//! was not.
+//!
+//! A list's op finds its item through the id index (`items.rs`) and applies in commit order: the
+//! last committed move stands, an op on an item the list does not hold is no work, and a set
+//! replaces the item's plain value whole, as a Convex patch replaces a field.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::error::Error;
 
 use super::codec::Chunk;
-use super::key::{resolve, El, Inc, Key};
+use super::items::{Ids, Index, Item, ItemId, Items, Placed, Shelf};
+use super::key::{resolve, El, Inc, Key, Run};
 use super::map::{Map, Maps, Moved};
 use super::marks::{Marks, Stretch};
 use super::mint::{mint, Minted};
@@ -39,9 +45,40 @@ fn unmarked() -> Error {
     Error::invalid("a mark on a container that holds no marks")
 }
 
-/// What a fold reads a container's chunks through.
+#[cold]
+#[inline(never)]
+fn unkinded(content: Content) -> Error {
+    Error::invalid(format!("an op a {content:?} container does not hold"))
+}
+
+#[cold]
+#[inline(never)]
+fn unindexed() -> Error {
+    Error::invalid("a container with no id index")
+}
+
+#[cold]
+#[inline(never)]
+fn unkeyed() -> Error {
+    Error::mismatch("an item's key that is not one key of the standing incarnations")
+}
+
+/// What a fold reads a container's chunks through, and a list's index chunks.
 pub trait Chunks {
     fn read(&mut self, inc: Inc) -> Result<Chunk, Error>;
+
+    fn ids(&mut self, number: Inc) -> Result<Ids, Error> {
+        let _ = number;
+        Err(unindexed())
+    }
+}
+
+/// A document an op read: a chunk, an index chunk or a map, each by its number.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum Doc {
+    Chunk(Inc),
+    Ids(Inc),
+    Map(Inc),
 }
 
 /// Where a fold writes a chunk again as new incarnations: past `bytes` or `chars` in two, past
@@ -72,6 +109,14 @@ pub struct Folded {
     pub by_levels: usize,
     /// The segments its deletes and marks walked.
     pub walked: usize,
+    /// A list's id index after it, the index chunks it wrote and the splits that made some.
+    pub index: Index,
+    pub ids: Vec<Ids>,
+    pub splits: usize,
+    /// The documents each list op read, summed: the router, and every chunk, index chunk and
+    /// map it reached; and the index chunks, chunks and maps among them.
+    pub documents: usize,
+    pub parts: [usize; 3],
 }
 
 pub struct Fold<'a> {
@@ -84,6 +129,11 @@ pub struct Fold<'a> {
     translated: FxHashSet<Inc>,
     reads: usize,
     walked: usize,
+    index: Index,
+    ids: FxHashMap<Inc, Ids>,
+    shelved: Vec<Inc>,
+    documents: usize,
+    parts: [usize; 3],
 }
 
 impl<'a> Fold<'a> {
@@ -103,7 +153,19 @@ impl<'a> Fold<'a> {
             translated: FxHashSet::default(),
             reads: 0,
             walked: 0,
+            index: Index::default(),
+            ids: FxHashMap::default(),
+            shelved: Vec::new(),
+            documents: 0,
+            parts: [0; 3],
         }
+    }
+
+    /// The fold of a list, finding its items through `index`.
+    #[must_use]
+    pub fn indexed(mut self, index: Index) -> Self {
+        self.index = index;
+        self
     }
 
     #[must_use]
@@ -151,6 +213,9 @@ impl<'a> Fold<'a> {
 
     /// One op of a record by the writer of index `own`, in commit order.
     pub fn step(&mut self, op: &Op, own: u32) -> Result<(), Error> {
+        if self.content == Content::List {
+            return self.list(op, own);
+        }
         if !matches!(self.content, Content::Text | Content::Marks) {
             return Err(unbuilt(self.content));
         }
@@ -202,7 +267,184 @@ impl<'a> Fold<'a> {
                 }
                 Ok(())
             }
+            Op::Put { .. } | Op::Drop { .. } | Op::Move { .. } | Op::Set { .. } => {
+                Err(unkinded(self.content))
+            }
         }
+    }
+
+    /// A span of a record by the writer of index `own` in the standing keys, each map it went
+    /// through named in `docs`.
+    fn translate(
+        &mut self,
+        span: &Span,
+        own: u32,
+        docs: &mut FxHashSet<Doc>,
+    ) -> Result<Vec<Span>, Error> {
+        let span = Span {
+            run: resolve(&span.run, own),
+            off: span.off,
+            len: span.len,
+        };
+        let mut read = FxHashSet::default();
+        let pieces = self.maps.current(&span, u32::MAX, &mut read)?;
+        for inc in read {
+            docs.insert(Doc::Map(inc));
+            self.translated.insert(inc);
+        }
+        Ok(pieces)
+    }
+
+    fn shelf(&mut self, id: &ItemId, docs: &mut FxHashSet<Doc>) -> Result<&mut Ids, Error> {
+        let number = self.index.find(id)?;
+        docs.insert(Doc::Ids(number));
+        if !self.ids.contains_key(&number) {
+            let ids = self.reader.ids(number)?;
+            self.reads += 1;
+            self.ids.insert(number, ids);
+            self.shelved.push(number);
+        }
+        self.ids
+            .get_mut(&number)
+            .ok_or_else(|| Error::mismatch("an index chunk the fold read"))
+    }
+
+    /// The key `id`'s item stands at, its chunk read; none when the list does not hold it.
+    fn locate(&mut self, id: &ItemId, docs: &mut FxHashSet<Doc>) -> Result<Option<Span>, Error> {
+        let Some(placed) = self.shelf(id, docs)?.get(id).cloned() else {
+            return Ok(None);
+        };
+        let span = Span {
+            run: placed.run,
+            off: placed.off,
+            len: 1,
+        };
+        let mut pieces = self.translate(&span, 0, docs)?;
+        let (Some(key), true) = (pieces.pop(), pieces.is_empty()) else {
+            return Err(unkeyed());
+        };
+        let inc = inc_of(&key.run)?;
+        docs.insert(Doc::Chunk(inc));
+        self.load(inc)?;
+        Ok(Some(key))
+    }
+
+    /// A list's move: the item to the one key `span` names, when the list holds it and no item
+    /// stands there.
+    fn moved(
+        &mut self,
+        id: &ItemId,
+        span: &Span,
+        own: u32,
+        docs: &mut FxHashSet<Doc>,
+    ) -> Result<(), Error> {
+        let mut to = self.translate(span, own, docs)?;
+        let (Some(to), true) = (to.pop(), to.is_empty()) else {
+            return Err(unkeyed());
+        };
+        if let Some(key) = self.locate(id, docs)? {
+            let into = inc_of(&to.run)?;
+            docs.insert(Doc::Chunk(into));
+            self.load(into)?;
+            let held = self.held.get(&into).ok_or_else(unread)?;
+            if held.text.held(&self.router, &to)?.pieces.is_empty() {
+                let from = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
+                if let Some(item) = from.take(&self.router, &key)? {
+                    let keys = Seg {
+                        run: Run::clone(&to.run),
+                        off: to.off,
+                        len: 1,
+                        text: String::new(),
+                    };
+                    let chunk = self.held.get_mut(&into).ok_or_else(unread)?;
+                    chunk.put(&self.router, keys, vec![item])?;
+                    self.shelf(id, docs)?.set(Placed {
+                        id: *id,
+                        run: to.run,
+                        off: to.off,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn list(&mut self, op: &Op, own: u32) -> Result<(), Error> {
+        let mut docs = FxHashSet::default();
+        match op {
+            Op::Put { spans, items } => {
+                let mut items = items.iter();
+                for span in spans {
+                    for piece in self.translate(span, own, &mut docs)? {
+                        let mut placed = Vec::with_capacity(piece.len);
+                        let mut ids = Vec::with_capacity(piece.len);
+                        for _ in 0..piece.len {
+                            let item = items.next().ok_or_else(|| {
+                                Error::invalid("a put's items as many as its keys")
+                            })?;
+                            ids.push(item.id.resolved(own));
+                            placed.push(Item {
+                                id: item.id.resolved(own),
+                                value: item.value.clone(),
+                            });
+                        }
+                        let inc = inc_of(&piece.run)?;
+                        docs.insert(Doc::Chunk(inc));
+                        self.load(inc)?;
+                        let keys = Seg {
+                            run: Run::clone(&piece.run),
+                            off: piece.off,
+                            len: piece.len,
+                            text: String::new(),
+                        };
+                        let chunk = self.held.get_mut(&inc).ok_or_else(unread)?;
+                        if !chunk.put(&self.router, keys, placed)? {
+                            continue;
+                        }
+                        for (at, id) in ids.into_iter().enumerate() {
+                            self.shelf(&id, &mut docs)?.set(Placed {
+                                id,
+                                run: Run::clone(&piece.run),
+                                off: piece.off + count(at),
+                            });
+                        }
+                    }
+                }
+            }
+            Op::Drop { id } => {
+                let id = id.resolved(own);
+                if let Some(key) = self.locate(&id, &mut docs)? {
+                    let chunk = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
+                    chunk.take(&self.router, &key)?;
+                    self.shelf(&id, &mut docs)?.remove(&id);
+                }
+            }
+            Op::Move { id, span } => self.moved(&id.resolved(own), span, own, &mut docs)?,
+            Op::Set { id, value } => {
+                let id = id.resolved(own);
+                if let Some(key) = self.locate(&id, &mut docs)? {
+                    let chunk = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
+                    if let Some(item) = chunk.item(&self.router, &key)? {
+                        item.value = value.clone();
+                    }
+                }
+            }
+            Op::Insert { .. } | Op::Delete { .. } | Op::Mark { .. } => {
+                return Err(unkinded(self.content));
+            }
+        }
+        self.documents += docs.len() + 1;
+        for doc in docs {
+            let part = match doc {
+                Doc::Ids(_) => 0,
+                Doc::Chunk(_) => 1,
+                Doc::Map(_) => 2,
+            };
+            if let Some(count) = self.parts.get_mut(part) {
+                *count += 1;
+            }
+        }
+        Ok(())
     }
 
     /// Writes every chunk the fold touched, re-keying one past `bound`; new incarnations count
@@ -257,6 +499,8 @@ impl<'a> Fold<'a> {
                 self.held.insert(made.inc, made);
             }
         }
+        let queue = std::mem::take(&mut self.shelved);
+        let (ids, splits) = shelve(&mut self.index, &mut self.ids, queue, bound, next, version)?;
         Ok(Folded {
             router: self.router,
             chunks,
@@ -265,8 +509,63 @@ impl<'a> Fold<'a> {
             translated: self.translated.len(),
             by_levels,
             walked: self.walked,
+            index: self.index,
+            ids,
+            splits,
+            documents: self.documents,
+            parts: self.parts,
         })
     }
+}
+
+/// Every index chunk of `queue`, one past `bound`'s bytes split in two by id, new numbers counted
+/// from `next`.
+pub(super) fn shelve(
+    index: &mut Index,
+    held: &mut FxHashMap<Inc, Ids>,
+    mut queue: Vec<Inc>,
+    bound: &Bound,
+    next: &mut Inc,
+    version: u32,
+) -> Result<(Vec<Ids>, usize), Error> {
+    let mut out = Vec::new();
+    let mut splits = 0;
+    while let Some(number) = queue.pop() {
+        let Some(mut ids) = held.remove(&number) else {
+            continue;
+        };
+        if ids.entries.len() >= 2 && ids.encode().len() > bound.bytes {
+            let half = ids.entries.split_off(ids.entries.len() / 2);
+            let first = half.first().map(|placed| placed.id).ok_or_else(unread)?;
+            *next += 1;
+            index.seat(
+                number,
+                Shelf {
+                    number: *next,
+                    first,
+                    version,
+                    entries: 0,
+                },
+            )?;
+            splits += 1;
+            queue.push(number);
+            queue.push(*next);
+            held.insert(*next, Ids::new(*next, half));
+            held.insert(number, ids);
+            continue;
+        }
+        let shelf = index.shelf(number)?;
+        shelf.version = version;
+        shelf.entries = u32::try_from(ids.entries.len()).unwrap_or(u32::MAX);
+        out.push(ids);
+    }
+    Ok((out, splits))
+}
+
+#[cold]
+#[inline(never)]
+fn unread() -> Error {
+    Error::mismatch("a chunk the fold read")
 }
 
 fn inc_of(run: &[El]) -> Result<Inc, Error> {
@@ -293,6 +592,7 @@ fn rekey(
         incs.push(*next);
     }
     let mut texts = vec![String::new(); parts];
+    let mut lens = vec![0usize; parts];
     let mut entries = Vec::new();
     let mut done = 0usize;
     for seg in &chunk.text.segs {
@@ -308,7 +608,7 @@ fn rekey(
                 .get(part)
                 .ok_or_else(|| Error::mismatch("a re-key's part"))?;
             entries.push(Moved {
-                run: super::key::Run::clone(&seg.run),
+                run: Run::clone(&seg.run),
                 off: seg.off + count(from),
                 len: n,
                 inc,
@@ -318,17 +618,25 @@ fn rekey(
             if let Some(text) = texts.get_mut(part) {
                 text.push_str(&piece.text);
             }
+            if let Some(len) = lens.get_mut(part) {
+                *len += n;
+            }
             from += n;
             done += n;
         }
     }
     let mut made = Vec::with_capacity(parts);
-    for (index, (inc, text)) in incs.iter().zip(texts).enumerate() {
-        let run: super::key::Run = std::rc::Rc::from([El::Inc(*inc)].as_slice());
-        let segs = if text.is_empty() {
+    for (index, ((inc, text), len)) in incs.iter().zip(texts).zip(lens).enumerate() {
+        let run: Run = std::rc::Rc::from([El::Inc(*inc)].as_slice());
+        let segs = if len == 0 {
             Vec::new()
         } else {
-            vec![Seg::new(run, 0, text)]
+            vec![Seg {
+                run,
+                off: 0,
+                len,
+                text,
+            }]
         };
         let lo = if index == 0 { 0 } else { cut };
         let hi = if index == 0 { cut } else { total };
@@ -336,6 +644,9 @@ fn rekey(
             inc: *inc,
             text: Text::new(segs),
             marks: slice(&chunk.marks, lo, hi),
+            items: chunk.items.as_ref().map(|items| Items {
+                list: items.list.get(lo..hi).unwrap_or_default().to_vec(),
+            }),
         });
     }
     Ok((

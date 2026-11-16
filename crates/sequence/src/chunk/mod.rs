@@ -9,6 +9,8 @@
 //! - `map`: K4's re-key maps and the translation of a stale key.
 //! - `text`: a text's segments.
 //! - `marks`, `codec`: a chunk's mark section and its bytes.
+//! - `items`: a list's items, their ids and the id index.
+//! - `list`: a list's value, its diff and its ids minted again at a reset.
 //! - `op`: a record's ops and the answer that carries them.
 //! - `fold`: the kind-generic fold, view and diff.
 //! - `writers`: the field's writer dictionary, which keys name by index.
@@ -17,7 +19,9 @@
 
 pub mod codec;
 pub mod fold;
+pub mod items;
 pub mod key;
+pub mod list;
 pub mod map;
 pub mod marks;
 pub mod mint;

@@ -71,7 +71,7 @@ impl Author {
         }
     }
 
-    fn order(&self, other: &Self) -> Ordering {
+    pub(crate) fn order(&self, other: &Self) -> Ordering {
         self.who
             .order(other.who)
             .then(self.minter.cmp(&other.minter))

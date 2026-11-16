@@ -21,7 +21,14 @@
 //!   writers within 1.5x of 10 at the same keystrokes); chunk bytes a live char are a report;
 //! - `chunk containers` counts build2.md §5's 2,000-node tree in its inline layout, its documents a
 //!   check and a fold, router bytes a check and bytes written a record within 1.5x of the spike's
-//!   counts and its documents a check flat in writers; chunk bytes a check are a report.
+//!   counts and its documents a check flat in writers; chunk bytes a check are a report;
+//! - `chunk lists <seeds> [key]` runs the lists search (`lists.rs`) over every config with the
+//!   identity oracle and prints one line each, with a digest of every seed's final chunks, router
+//!   and id index; `key` routes drops, moves and sets by the key their author saw, which must fail.
+//!   `bench/walker.ts chunk lists` prints the same lines;
+//! - `chunk listcost` counts build2.md §5's lists with real chunks and whole-array writes at 2,000
+//!   and 20,000 items and 10 and 100 writers: documents an op within 1.5x of the spike's 3.85 and
+//!   within 1.5x at 10x items and at 10x writers, no duplicate, one move a moving write.
 //!
 //! Each prints its report line last, the size beside its counted cause
 //! (`docs/engineering/size.yaml`: size is reported, never gated).
@@ -29,6 +36,7 @@
 mod codec;
 mod containers;
 mod hostile;
+mod lists;
 mod search;
 mod typing;
 mod world;
@@ -288,6 +296,79 @@ fn markcost() -> Result<(), String> {
     }
 }
 
+fn listed(seeds: &str, flag: Option<&String>) -> Result<(), String> {
+    let seeds: u32 = seeds.parse().map_err(|error| format!("{seeds}: {error}"))?;
+    let routing = lists::Routing::decode(flag.map(String::as_str))
+        .ok_or_else(|| format!("chunk lists: no control {flag:?}"))?;
+    let mut failed = 0;
+    for config in &lists::CONFIGS {
+        let line = lists::search(config, seeds, routing)?;
+        failed += line
+            .get("failures")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(1);
+        println!("{line}");
+    }
+    match (routing == lists::Routing::Id, failed) {
+        (true, 0) | (false, 1..) => Ok(()),
+        (true, _) => Err(format!("chunk lists: {failed} failing runs")),
+        (false, 0) => Err(format!(
+            "chunk lists: the {} control found nothing",
+            routing.name()
+        )),
+    }
+}
+
+/// build2.md §5's lists row: documents an op at 2,000 items and 100 writers.
+const LIST_SPIKE: f64 = 3.85;
+
+fn listcost() -> Result<(), String> {
+    let mut red = Vec::new();
+    let mut lines = Vec::new();
+    for (items, writers) in [(2000, 10), (20000, 10), (2000, 100), (20000, 100)] {
+        let line = lists::cost(items, writers)?;
+        println!("{line}");
+        let docs = ratio(&line, "docsAnOp");
+        if docs.is_nan() || docs > LIST_SPIKE * 1.5 {
+            red.push(format!(
+                "{items} items, {writers} writers: {docs} documents an op against {LIST_SPIKE}"
+            ));
+        }
+        for key in ["duplicates", "lost", "extra", "misplaced", "wrong"] {
+            if line.get(key).and_then(serde_json::Value::as_u64) != Some(0) {
+                red.push(format!("{items} items, {writers} writers: {key} not 0"));
+            }
+        }
+        let moves = ratio(&line, "movesAMoveWrite");
+        if moves.is_nan() || (moves - 1.0).abs() > f64::EPSILON {
+            red.push(format!(
+                "{items} items, {writers} writers: {moves} moves a moving write"
+            ));
+        }
+        lines.push((items, writers, docs));
+    }
+    for &(items, writers, docs) in &lines {
+        for (i, w, why) in [
+            (items / 10, writers, "10x items"),
+            (items, writers / 10, "10x writers"),
+        ] {
+            let few = lines.iter().find(|&&(a, b, _)| a == i && b == w);
+            if let Some(&(_, _, few)) = few {
+                if docs > few * 1.5 {
+                    red.push(format!(
+                        "{items} items, {writers} writers: {docs} documents an op against {few} at {why} fewer"
+                    ));
+                }
+            }
+        }
+    }
+    if red.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("chunk listcost: {}", red.join("; ")))
+    }
+}
+
 pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
     match arguments {
         [command, seeds, rest @ ..] if command == "search" || command == "marks" => {
@@ -298,8 +379,10 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command] if command == "codec" => codec::run(),
         [command] if command == "typing" => typing(),
         [command] if command == "containers" => containers(),
+        [command, seeds, rest @ ..] if command == "lists" => listed(seeds, rest.first()),
+        [command] if command == "listcost" => listcost(),
         _ => Err(
-            "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk markcost | chunk codec | chunk typing | chunk containers"
+            "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost"
                 .to_owned(),
         ),
     }
