@@ -314,7 +314,7 @@ impl View {
                 .map(|(piece, item, items)| (piece.clone(), item, items));
             let items = next
                 .as_ref()
-                .map_or(self.tree.total().items, |(_, _, items)| *items);
+                .map_or_else(|| self.tree.total().items, |(_, _, items)| *items);
             if equal {
                 let (piece, item, _) = next.ok_or_else(|| lost("keyed cell"))?;
                 let n = usize::try_from(piece.len - item)
@@ -454,6 +454,25 @@ impl View {
             at += u32::try_from(n).map_err(|_| lost("length"))?;
         }
         Ok(())
+    }
+
+    /// The text of the `len` cells from `handle`, in handle order.
+    #[must_use]
+    pub fn text(&self, handle: Handle, len: u32) -> String {
+        let mut out = String::new();
+        let mut at = handle;
+        while at < handle + len {
+            let Some(found) = self.tree.find(at) else {
+                break;
+            };
+            let piece = self.tree.span(found);
+            let n = (piece.len - found.item).min(handle + len - at);
+            let from = byte(&piece.text, found.item as usize);
+            let to = byte(&piece.text, (found.item + n) as usize);
+            out.push_str(piece.text.get(from..to).unwrap_or_default());
+            at += n;
+        }
+        out
     }
 
     /// Whether the cell after `handle` is a local: a gap a head delete must keep.

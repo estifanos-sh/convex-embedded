@@ -70,9 +70,6 @@ impl Field {
 
     /// The field as an answer's chunks, in router order.
     pub fn install(router: Router, chunks: &[Chunk], maps: Maps) -> Result<Self, StorageError> {
-        if true {
-            return Err(lost("built view"));
-        }
         let mut field = Self {
             view: View::new(router),
             maps,
@@ -116,9 +113,6 @@ impl Field {
     /// Inserts `text` before the shown char at `at`: a record whose chars are local, anchored at
     /// the cell before them.
     pub fn insert(&mut self, at: u64, text: &str) -> Result<i64, StorageError> {
-        if true {
-            return Err(lost("built view"));
-        }
         let counter = self.next();
         let mut record = Record::new(counter);
         self.put(&mut record, at, text)?;
@@ -142,7 +136,7 @@ impl Field {
         record.inserts.push(Insert {
             anchor,
             index,
-            text: text.to_owned(),
+            len: u32::try_from(text.chars().count()).map_err(|_| lost("length"))?,
             handle,
         });
         Ok(())
@@ -150,9 +144,6 @@ impl Field {
 
     /// Deletes the `len` shown chars from `at`: a record that hides each cell it names.
     pub fn delete(&mut self, at: u64, len: u64) -> Result<i64, StorageError> {
-        if true {
-            return Err(lost("built view"));
-        }
         let counter = self.next();
         let mut record = Record::new(counter);
         self.strike(&mut record, at, len)?;
@@ -178,6 +169,11 @@ impl Field {
             left -= n as u64;
         }
         Ok(())
+    }
+
+    /// A record's row bytes while it is unsent.
+    pub fn encode(&self, record: &Record) -> Vec<u8> {
+        record.encode(&|handle, len| self.view.text(handle, len))
     }
 
     /// The handle of a local cell, by its record and index.

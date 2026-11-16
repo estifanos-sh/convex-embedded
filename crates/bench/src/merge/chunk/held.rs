@@ -29,6 +29,10 @@ const BOUND: Bound = Bound {
     runs: Bound::RUNS,
 };
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "a harness: every store error becomes its report"
+)]
 fn held(error: storage::StorageError) -> String {
     error.to_string()
 }
@@ -96,7 +100,7 @@ fn install(chars: usize) -> Out<(Value, Field)> {
     let mut random = Random::new(7);
     let deployment = typed(chars, &mut random)?;
     let head = deployment.head().text;
-    let live = head.chars();
+    let chars_live = head.chars();
     let mut stored = 0;
     let mut chunks = Vec::new();
     for entry in deployment.router.entries() {
@@ -115,14 +119,14 @@ fn install(chars: usize) -> Out<(Value, Field)> {
     let resident = usize::try_from(usage.live).unwrap_or(0);
     let line = json!({
         "held": "install",
-        "chars": live,
+        "chars": chars_live,
         "segments": head.segs.len(),
         "incarnations": deployment.router.entries().len(),
         "compared/segment": per(field.view.compared, head.segs.len()),
         "steps/segment": per(steps(&field), head.segs.len()),
-        "chunkBytes/liveChar": ratio(stored, live),
-        "residentBytes/liveChar": ratio(resident, live),
-        "peakBytes/liveChar": ratio(usize::try_from(usage.peak).unwrap_or(0), live),
+        "chunkBytes/liveChar": ratio(stored, chars_live),
+        "residentBytes/liveChar": ratio(resident, chars_live),
+        "peakBytes/liveChar": ratio(usize::try_from(usage.peak).unwrap_or(0), chars_live),
         "pieces": field.view.tree.units(),
         "residentBytes/piece": ratio(resident, field.view.tree.units()),
         "treeBytes/piece": ratio(field.view.tree.heap(), field.view.tree.units()),
@@ -188,7 +192,7 @@ fn pending(records: usize) -> Out<Value> {
     let stored: usize = field
         .records
         .values()
-        .map(|record| record.encode().len())
+        .map(|record| field.encode(record).len())
         .sum();
     Ok(json!({
         "held": "pending",
@@ -199,6 +203,10 @@ fn pending(records: usize) -> Out<Value> {
         "residentBytes/record": ratio(usize::try_from(usage.live).unwrap_or(0), records),
         "peakBytes/record": ratio(usize::try_from(usage.peak).unwrap_or(0), records),
         "treeBytes/record": ratio(field.view.tree.heap() - tree0, records),
+        "recordsBytes/record": ratio(usize::try_from(HEAP.measure(|| field.records.clone()).0.live).unwrap_or(0), records),
+        "pieceSize": size_of::<storage::held::Piece>(),
+        "recordSize": size_of::<storage::held::Record>(),
+        "insertSize": size_of::<storage::held::Insert>(),
         "pieces": field.view.tree.units(),
     }))
 }
@@ -216,7 +224,7 @@ fn nest(writes: usize) -> Out<Value> {
     let held_bytes: usize = field
         .records
         .values()
-        .map(|record| record.encode().len())
+        .map(|record| field.encode(record).len())
         .sum();
     Ok(json!({
         "held": "nest",
@@ -244,9 +252,9 @@ pub(super) fn run() -> Out<()> {
         println!("{line}");
         let view = view(&mut field, 2000)?;
         println!("{view}");
-        let read = read(&field);
-        println!("{read}");
-        lines.push((line, view, read));
+        let rendered = read(&field);
+        println!("{rendered}");
+        lines.push((line, view, rendered));
     }
     if let [(i1, v1, r1), (i2, v2, r2)] = lines.as_slice() {
         grown(

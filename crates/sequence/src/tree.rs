@@ -24,6 +24,10 @@ const NODE_CHILDREN: usize = 32;
 const NIL: u32 = u32::MAX;
 
 /// A run of items the tree holds.
+#[expect(
+    clippy::len_without_is_empty,
+    reason = "a run's items: a tree never holds an empty run"
+)]
 pub trait Unit: Clone {
     type Key: Ord + Copy;
     type Sum: Total;

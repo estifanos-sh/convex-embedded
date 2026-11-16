@@ -23,7 +23,8 @@ pub struct Insert {
     pub anchor: Anchor,
     /// The record's index of its first char.
     pub index: u32,
-    pub text: String,
+    pub len: u32,
+    /// Its first char's cell in the view, which holds its text.
     pub handle: Handle,
 }
 
@@ -63,18 +64,14 @@ impl Record {
     /// Chars its inserts hold.
     #[must_use]
     pub fn chars(&self) -> u32 {
-        self.inserts
-            .iter()
-            .map(|insert| u32::try_from(insert.text.chars().count()).unwrap_or(u32::MAX))
-            .sum()
+        self.inserts.iter().map(|insert| insert.len).sum()
     }
 
     /// The handle of its char `index`.
     #[must_use]
     pub fn handle(&self, index: u32) -> Option<Handle> {
         self.inserts.iter().find_map(|insert| {
-            let len = u32::try_from(insert.text.chars().count()).unwrap_or(u32::MAX);
-            (index >= insert.index && index < insert.index + len)
+            (index >= insert.index && index < insert.index + insert.len)
                 .then(|| insert.handle + (index - insert.index))
         })
     }
@@ -82,9 +79,10 @@ impl Record {
 
 impl Record {
     /// The record as its row holds it while unsent: each insert's anchor and chars, each delete's
-    /// cells (`record = zig(counter) uv(inserts) (anchor lp(text))* uv(deletes) target*`).
+    /// cells (`record = zig(counter) uv(inserts) (anchor lp(text))* uv(deletes) target*`), the
+    /// chars read from the view by `text`.
     #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self, text: &dyn Fn(Handle, u32) -> String) -> Vec<u8> {
         let mut out = Bytes::new();
         out.i64(self.counter);
         out.count(self.inserts.len());
@@ -101,7 +99,7 @@ impl Record {
                     out.u32(*index);
                 }
             }
-            out.str(&insert.text);
+            out.str(&text(insert.handle, insert.len));
         }
         out.count(self.deletes.len());
         for target in &self.deletes {
