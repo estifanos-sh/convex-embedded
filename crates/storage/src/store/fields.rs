@@ -339,7 +339,7 @@ impl Txn<'_> {
     }
 
     /// docs/spec/fields/base.yaml, Landed: the next landing, taken by a row filed now.
-    fn fields_landed_next(&self) -> Result<u64, StorageError> {
+    pub(super) fn fields_landed_next(&self) -> Result<u64, StorageError> {
         let mut replica = self.fields_replica()?;
         replica.landed += 1;
         self.fields_replica_write(&replica)?;

@@ -76,6 +76,40 @@ impl FieldRow {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct HeldRow {
+    pub table: String,
+    pub row_id: String,
+    pub name: String,
+    pub field: String,
+    pub counter: i64,
+    pub argument: Option<String>,
+}
+
+impl HeldRow {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.table);
+        out.id(&self.row_id);
+        out.str(&self.name);
+        out.str(&self.field);
+        out.i64(self.counter);
+        out.option(self.argument.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            table: input.str()?,
+            row_id: input.id()?,
+            name: input.str()?,
+            field: input.str()?,
+            counter: input.i64()?,
+            argument: input.option(&mut |input| input.str())?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Image {
     Value {
         table: String,
@@ -256,6 +290,7 @@ pub struct Push {
     pub clock: i64,
     pub minted: i64,
     pub fields: Vec<FieldRow>,
+    pub held: Vec<HeldRow>,
     pub uploads: u32,
     pub files: Vec<File>,
     pub after_images: Vec<Image>,
@@ -286,6 +321,9 @@ impl Push {
         out.i64(self.clock);
         out.i64(self.minted);
         out.list(&self.fields, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.held, &mut |out, v0| {
             v0.encode(out);
         });
         out.u32(self.uploads);
@@ -320,6 +358,7 @@ impl Push {
             clock: input.i64()?,
             minted: input.i64()?,
             fields: input.list(&mut |input| FieldRow::decode(input))?,
+            held: input.list(&mut |input| HeldRow::decode(input))?,
             uploads: input.u32()?,
             files: input.list(&mut |input| File::decode(input))?,
             after_images: input.list(&mut |input| Image::decode(input))?,

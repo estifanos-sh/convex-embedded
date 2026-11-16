@@ -8,6 +8,7 @@ import {
 } from "convex/server";
 
 import { Meter, type Opened } from "../component/meter";
+import { Values } from "../sequence/values";
 import type { Refused } from "../component/sequenced/answers";
 import { WIRE_REASON_CHARS } from "../contract/generated";
 import { validateJson } from "../client/validate";
@@ -28,6 +29,7 @@ import {
   type Replayed,
   type RunRequest,
   runValidator,
+  type Wrote,
 } from "./batch";
 import type { Seen } from "./bases";
 import { type Logging, type Logs, Mutation } from "./mutation";
@@ -181,6 +183,7 @@ export class Runs {
             unmetered,
             seq: record.seq,
             pushed: record.pushed,
+            ...(record.heads === undefined ? {} : { heads: record.heads }),
             tails: refs.flatMap((field) => {
               const tail = handed.get(field);
               return tail === undefined ? [] : [{ field, tail: tail.wire }];
@@ -210,6 +213,7 @@ export class Runs {
         named = replayed.named;
         numbers = replayed.numbers;
         unmetered = Meter.more(unmetered, replayed.unmetered);
+        const replaced = Runs.#replaced(record.heads, replayed.heads);
         if ("deferred" in replayed) {
           pending.push(replayed);
           owed = Meter.plus(
@@ -220,6 +224,10 @@ export class Runs {
           );
           for (const ref of refs) reserved.add(ref);
           answered.bytes += DocumentSize.value(replayed.rows);
+          if (replaced && at + 1 < records.length) {
+            ended = { at: at + 1, why: "replaced" };
+            break;
+          }
           continue;
         }
         count(replayed);
@@ -252,6 +260,24 @@ export class Runs {
 
   static #key(this: void, { table, rowId }: { table: string; rowId: string }): string {
     return `${table}\u0000${rowId}`;
+  }
+
+  /** Whether a record's handler wrote a held field other than as its record's ops would: the
+   * deployment replaces it, and the records after it do not run. */
+  static #replaced(
+    this: void,
+    heads: RunRequest["records"][number]["heads"],
+    wrote: readonly Wrote[] | undefined,
+  ): boolean {
+    return (heads ?? []).some(({ table, rowId, name, read, expected }) => {
+      const written = wrote?.find(
+        (entry) => entry.table === table && entry.rowId === rowId && entry.name === name,
+      );
+      return !Values.equal(
+        written === undefined || !("written" in written) ? read : written.written,
+        expected,
+      );
+    });
   }
 
   static #writes(this: void, metrics: TransactionMetrics): number {

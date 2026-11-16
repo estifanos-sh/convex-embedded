@@ -122,6 +122,7 @@ export const answeredValidator = v.object({
         table: v.string(),
         rowId: v.string(),
         fields: v.any(),
+        embedded: v.optional(v.any()),
         files: v.optional(v.array(v.string())),
         merged: v.optional(v.array(v.string())),
       }),
@@ -183,7 +184,9 @@ export class Answer {
           : fingerprint(
               row.table,
               row.rowId,
-              hashDocument(row.fields),
+              hashDocument(
+                row.embedded === undefined ? row.fields : { ...row.fields, embedded: row.embedded },
+              ),
               [],
               files.map((id): [string, string | null] => {
                 const file = stored.get(id) ?? null;
@@ -220,6 +223,7 @@ export class Answer {
           table,
           rowId,
           fields: body,
+          ...(row.embedded === undefined ? {} : { embedded: row.embedded }),
           ...(files.length === 0 ? {} : { files }),
           ...(row.mergeFields.length === 0 ? {} : { merged: row.mergeFields }),
         };

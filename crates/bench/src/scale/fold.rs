@@ -383,6 +383,7 @@ impl Device {
                 schema_hash: "0".repeat(64),
                 module_graph_hash: "0".repeat(64),
                 handed,
+                declared: Vec::new(),
             }),
         })?;
         self.store
@@ -2481,6 +2482,7 @@ fn followed(dir: &Path, n: usize) -> Result<u64, String> {
                     schema_hash: "0".repeat(64),
                     module_graph_hash: "0".repeat(64),
                     handed: None,
+                    declared: Vec::new(),
                 }),
             })
             .map_err(failed)?;

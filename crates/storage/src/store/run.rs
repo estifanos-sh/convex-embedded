@@ -515,6 +515,7 @@ impl Run {
                 clock: 0,
                 minted: 0,
                 fields: Vec::new(),
+                held: Vec::new(),
                 uploads,
                 files,
                 after_images,
@@ -525,6 +526,7 @@ impl Run {
             author: self.call.as_ref().map(|call| call.owner.clone()),
             after_images_commit_ts,
             handed: push.handed,
+            declared: push.declared.clone(),
         })
     }
 }

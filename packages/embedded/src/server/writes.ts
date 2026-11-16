@@ -9,6 +9,7 @@ import { fieldValue } from "../schema/field";
 import { Fits } from "../sequence/fits";
 import type { Kind } from "../sequence/schema";
 import type { PushedField } from "./batch";
+import { Heads } from "./heads";
 import type { Capture } from "./capture";
 import type { Installation } from "./installation";
 import type { Faithful, Once, Written as WrittenLaw } from "../../../../docs/spec/fields/log.yaml";
@@ -142,6 +143,7 @@ export class Writes {
     );
     const out: Verdict[] = [];
     for (const entry of await this.entries()) {
+      if (Heads.holds(entry.kind)) continue;
       const held = carried.get(entry.ref);
       carried.delete(entry.ref);
       if (held === undefined && entry.value === undefined) {

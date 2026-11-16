@@ -663,6 +663,7 @@ fn written(dir: &Path, n: usize) -> Result<u64, Failed> {
                 schema_hash: "0".repeat(64),
                 module_graph_hash: "0".repeat(64),
                 handed: None,
+                declared: Vec::new(),
             }),
         })?;
         for at in 0..n {

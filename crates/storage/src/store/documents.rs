@@ -603,23 +603,31 @@ impl Txn<'_> {
             None
         };
         let writes = std::mem::take(&mut batch.field_writes);
+        let (held, writes) = self.held_split(writes)?;
+        let held = match &options.push {
+            Some(push) => self.held_commit(
+                &mut batch,
+                held,
+                push.handed,
+                &push.record.args,
+                &push.declared,
+            )?,
+            None if held.is_empty() => Vec::new(),
+            None => return Err(outside()),
+        };
         let fresh = batch.fresh_ids.clone();
         let absent = self.fields_absent_before(&writes)?;
-        let held = self.fields_held_before(&writes)?;
+        let before = self.fields_held_before(&writes)?;
         let authored = match &options.push {
             Some(push) => {
                 let base = push.handed.map(|handed| (handed, &push.record.args));
                 let authored =
-                    self.fields_commit(&push.mutation_id, &fresh, &absent, &held, writes, base)?;
+                    self.fields_commit(&push.mutation_id, &fresh, &absent, &before, writes, base)?;
                 Self::fields_rendered(&mut batch, &authored.rendered)?;
                 Some(authored)
             }
             None if writes.is_empty() => None,
-            None => {
-                return Err(StorageError::Invariant(
-                    "a collaborative write outside a pushed mutation".to_owned(),
-                ));
-            }
+            None => return Err(outside()),
         };
         let mut result = self.commit(batch, &options)?;
         if let (Some(mut push), Some(authored)) = (options.push.take(), authored) {
@@ -629,6 +637,12 @@ impl Txn<'_> {
                     .entry((table.as_str(), row.as_str()))
                     .or_default()
                     .push(field.clone());
+            }
+            for row in &held {
+                named
+                    .entry((row.table.as_str(), row.row_id.as_str()))
+                    .or_default()
+                    .push(row.name.clone());
             }
             for image in &mut push.record.after_images {
                 if let crate::push::Image::Value {
@@ -652,6 +666,7 @@ impl Txn<'_> {
             push.record.clock = authored.clock;
             push.record.minted = authored.minted;
             push.record.fields = authored.fields;
+            push.record.held = held;
             self.write_push_envelope(push, &options.mutation, &result)?;
         }
         result.commit_ts = timestamp;
@@ -839,4 +854,10 @@ impl Txn<'_> {
         debug_assert!(Ident::decode(&delete.table).is_ok());
         self.documents(table, |documents| documents.delete(&delete.id).map(drop))
     }
+}
+
+#[cold]
+#[inline(never)]
+fn outside() -> StorageError {
+    StorageError::Invariant("a collaborative write outside a pushed mutation".to_owned())
 }

@@ -3,6 +3,7 @@ import type { TableDefinition } from "convex/server";
 import { v } from "convex/values";
 import type { GenericValidator, ObjectType, Validator, VObject } from "convex/values";
 
+import { versionValidator } from "../component/chunked/version";
 import { EmbeddedDefinitionError } from "../lib/error";
 import { Annotated, fieldMeta } from "./meta";
 
@@ -56,8 +57,27 @@ export function replicatedTable<DocumentSchema extends EmbeddedFields>(
 export function replicatedTable(
   documentSchema: EmbeddedDocument | EmbeddedFields,
 ): TableDefinition<GenericValidator & EmbeddedTableValidator<"replicated">> {
-  return place(defineTable(documentValidator(documentSchema)), "replicated");
+  return place(defineTable(versioned(documentValidator(documentSchema))), "replicated");
 }
+
+/** The row's `embedded` version entries beside its collaborative fields, which the settle's fold
+ * writes and no handler reads. */
+function versioned(validator: GenericValidator): GenericValidator {
+  if (validator.kind !== "object") return validator;
+  const fields = Object.entries(validator.fields);
+  if (!fields.some(([, field]) => fieldMeta.decode(field) !== undefined)) return validator;
+  if (Object.hasOwn(validator.fields, EMBEDDED))
+    throw new EmbeddedDefinitionError(
+      `replicatedTable field ${EMBEDDED} is reserved beside a collaborative field`,
+    );
+  return v.object({
+    ...validator.fields,
+    [EMBEDDED]: v.optional(v.record(v.string(), versionValidator)),
+  });
+}
+
+/** The row field holding its collaborative fields' version entries. */
+export const EMBEDDED = "embedded";
 
 /**
  * Declares a table stored only on the device: `local.*` functions read and write it, it never

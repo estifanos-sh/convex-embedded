@@ -141,6 +141,8 @@ const trackedRowValidator = v.object({
   lazy: v.optional(v.array(v.string())),
   /** {@link Unreturned} */
   handed: v.optional(v.any()),
+  /** The row's version entries of its collaborative fields, as its settle's fold wrote them. */
+  embedded: v.optional(v.any()),
 });
 
 const transportResultValidator = v.union(

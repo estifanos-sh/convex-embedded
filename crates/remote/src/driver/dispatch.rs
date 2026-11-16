@@ -15,10 +15,12 @@ use super::{
 };
 use crate::{
     RemoteError, RemoteResult, RemoteTick,
+    held::{Answer, Code, Held, Verdict},
     json::Json,
     protocol,
     push::{
-        Batch, Outcome, PushEnvelope, RecordAnswer, RejectionCode, ReplicaId, RuntimeWireIdentity,
+        Batch, HeldCall, Outcome, PushEnvelope, RecordAnswer, RejectionCode, ReplicaId,
+        RuntimeWireIdentity,
     },
     sync::{FunctionResult, SessionRequestSeqNumber, Timestamp},
 };
@@ -36,6 +38,9 @@ struct Call {
     answers: Option<VecDeque<RecordAnswer>>,
     /// docs/spec/sync/pages.yaml, Echo
     born: Option<Born>,
+    /// The verdicts of the held records the call carries, as its records' answers settle; none
+    /// for a call that carries none (`arch/writers/wcutover-wire.md`, Push).
+    held: Option<Vec<Verdict>>,
 }
 
 impl Call {
@@ -108,6 +113,14 @@ struct Ready {
     entry: String,
 }
 
+/// The held records a call carries, minted as its records are chosen: each record's held
+/// entries in order, and whether a mint fenced the call.
+#[derive(Default)]
+struct Minting {
+    entries: Vec<(String, i64)>,
+    fence: bool,
+}
+
 /// docs/spec/sync/reclaim.yaml, Settled; docs/spec/sync/push.yaml, Untyped
 #[derive(Clone, Copy)]
 struct Limit {
@@ -123,7 +136,12 @@ enum Next {
     Drained,
     /// The queued mutations the next call carries, oldest first, and whether Convex's bounds on
     /// one call (its arguments' bytes, an array's items) held back records that could go now.
-    Send { ready: Vec<Ready>, cut: bool },
+    /// `held` is the call's held member when it carries a held record.
+    Send {
+        ready: Vec<Ready>,
+        cut: bool,
+        held: Option<(HeldCall, Vec<u64>)>,
+    },
 }
 
 /// docs/spec/sync/push.yaml, Untyped, Closed
@@ -362,6 +380,10 @@ pub(crate) struct PushLane {
     dropped: Vec<SessionRequestSeqNumber>,
     /// docs/spec/fields/feeds.yaml, Tail
     pub(crate) answered: u64,
+    /// The replica's held fields as the driver sends and lands them (`crate::held`).
+    held: Option<Held>,
+    /// The reads the held state holds open (`super::held`).
+    watch: super::held::Watch,
 }
 
 impl PushLane {
@@ -434,6 +456,9 @@ impl PushLane {
         session.base.forget(call.request);
         session.ops.answered(call.request);
         self.failure.state.halve(&call.sent, true);
+        if let Err(error) = self.held_answer(session, call.held.is_some(), Answer::Kept) {
+            self.carried.push_error(error.to_string());
+        }
     }
 
     /// docs/spec/sync/replication.yaml, Waiting
@@ -450,6 +475,75 @@ impl PushLane {
         } else {
             session.base.forget(call.request);
         }
+        if let Err(error) = self.held_answer(session, call.held.is_some(), Answer::Kept) {
+            self.carried.push_error(error.to_string());
+        }
+    }
+
+    /// The replica's held state under `writer`, a writer the replica rotated to taking it over
+    /// (docs/spec/sync/reclaim.yaml, Rotate), and the most a call's held member measures.
+    fn held_of<'h>(
+        slot: &'h mut Option<Held>,
+        watch: &super::held::Watch,
+        session: &Session,
+        writer: Writer,
+    ) -> RemoteResult<(&'h mut Held, HeldCall)> {
+        let held = match slot.take() {
+            Some(mut held) if held.writer != writer => {
+                session.store.write(|store| {
+                    store
+                        .fields()
+                        .held(&held.names(), |holds| {
+                            Ok(held.rotate(&mut holds.fields, writer))
+                        })?
+                        .0
+                })?;
+                held
+            }
+            Some(held) => held,
+            None => Held::new(writer),
+        };
+        let bound = HeldCall::new(
+            value::Hex::encode(&writer.0),
+            watch.marked(&held.revised()),
+            true,
+        );
+        Ok((slot.insert(held), bound))
+    }
+
+    /// Takes up what the held fields' reads answered and holds open what their state names.
+    pub(crate) fn held_turn(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
+        let mut tick = RemoteTick::default();
+        let Some(held) = self.held.as_mut() else {
+            return Ok(tick);
+        };
+        let (_, committed) = self.watch.turn(session, held)?;
+        for commit in &committed {
+            tick.committed(commit);
+        }
+        Ok(tick)
+    }
+
+    /// The held records of the call that went answer `answer`; nothing for a call that carried
+    /// none.
+    fn held_answer(
+        &mut self,
+        session: &Session,
+        carried: bool,
+        answer: Answer,
+    ) -> RemoteResult<()> {
+        let Some(held) = self.held.as_mut().filter(|_| carried) else {
+            return Ok(());
+        };
+        session.store.write(|store| {
+            store
+                .fields()
+                .held(&held.flying(), |holds| {
+                    Ok(held.answer(&mut holds.fields, answer))
+                })?
+                .0
+        })?;
+        Ok(())
     }
 
     /// The records the call on the wire carries.
@@ -471,7 +565,7 @@ impl PushLane {
     /// answered is never sent again for want of a local write.
     pub(crate) fn settle(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        if !self.receive(&mut tick)? {
+        if !self.receive(session, &mut tick)? {
             return Ok(tick);
         }
         let Some(call) = self.call.as_mut() else {
@@ -534,6 +628,9 @@ impl PushLane {
                 Ok(written) => {
                     self.answered = self.answered.wrapping_add(1);
                     tick.merge(written);
+                    if let Some(verdicts) = call.held.as_mut() {
+                        verdicts.extend(held_verdicts(sent, &answer));
+                    }
                 }
                 Err(error) => {
                     call.answers
@@ -577,10 +674,21 @@ impl PushLane {
 
     /// The call's answers are settled, and a reclaimed or acked answer marks the replica.
     fn ended(&mut self, session: &Session, reclaimed: Option<u64>) -> RemoteResult<()> {
-        let (carried, sent, room) = self
-            .call
-            .take()
-            .map_or((0, 0, 0), |call| (call.carried, call.sent.len(), call.room));
+        let call = self.call.take();
+        if let Some(call) = &call
+            && let Some(verdicts) = &call.held
+        {
+            let mut verdicts = verdicts.clone();
+            for envelope in &call.sent {
+                verdicts.extend(envelope.held.iter().map(|_| Verdict::NotRun));
+            }
+            let ts = self
+                .committed_at
+                .map_or(0, |at| u64::try_from(at.nanos()).unwrap_or(0));
+            self.held_answer(session, true, Answer::Ran { ts, verdicts })?;
+        }
+        let (carried, sent, room) =
+            call.map_or((0, 0, 0), |call| (call.carried, call.sent.len(), call.room));
         if carried > 0 {
             self.window = Some((carried - sent).saturating_add(room));
         }
@@ -606,10 +714,22 @@ impl PushLane {
         }
     }
 
-    fn rolled(&mut self, tick: &mut RemoteTick, failed: FunctionResult) -> RemoteResult<bool> {
+    fn rolled(
+        &mut self,
+        session: &Session,
+        tick: &mut RemoteTick,
+        failed: FunctionResult,
+    ) -> RemoteResult<bool> {
         let Some(call) = self.call.as_mut() else {
             return Ok(false);
         };
+        let carried = call.held.is_some();
+        if carried && unread(&failed) {
+            self.call = None;
+            self.remainder = true;
+            self.held_answer(session, true, Answer::Unread)?;
+            return Ok(false);
+        }
         if self.failure.state.spent(&call.sent) {
             return Err(function_result_error(WIRE_ENDPOINT_PUSH, &failed));
         }
@@ -627,11 +747,12 @@ impl PushLane {
         tick.push_error(format!("{WIRE_ENDPOINT_PUSH} failed: {reason}"));
         self.failure.state.failed(&call.sent, reason);
         self.call = None;
+        self.held_answer(session, carried, Answer::Kept)?;
         Ok(false)
     }
 
     /// Takes up the call's result once it arrives: whether the call holds answers to settle.
-    fn receive(&mut self, tick: &mut RemoteTick) -> RemoteResult<bool> {
+    fn receive(&mut self, session: &Session, tick: &mut RemoteTick) -> RemoteResult<bool> {
         let Some(call) = self.call.as_mut() else {
             return Ok(false);
         };
@@ -644,7 +765,7 @@ impl PushLane {
         let value = match result {
             FunctionResult::Value(value) => value,
             // docs/spec/sync/push.yaml, Untyped
-            failed => return self.rolled(tick, failed),
+            failed => return self.rolled(session, tick, failed),
         };
         self.committed_at = committed_at;
         let (answers, room) = RecordAnswer::decode_batch(value)?;
@@ -782,6 +903,7 @@ impl PushLane {
         let partition = self.partition(session)?;
         let writer = Writer::replica(replica.as_str());
         let current = session.config.runtime.clone();
+        let (held, bound) = Self::held_of(&mut self.held, &self.watch, session, writer)?;
         let failed = self.failure.state.clone();
         let carries = self.failure.carries();
         let carries = self.window.map_or(carries, |window| carries.min(window));
@@ -793,6 +915,7 @@ impl PushLane {
             root: &root,
             runtime: &session.config.runtime,
             acked: self.acked,
+            held: Some(&bound),
             records: Vec::new(),
         }
         .measure();
@@ -803,9 +926,9 @@ impl PushLane {
                 (reclaimed, failed) => reclaimed.or(failed),
             },
         };
-        let (ready, cut) = match session
+        let (ready, cut, member) = match session
             .store
-            .write(move |store| Self::next(store, writer, &current, frame, &failed, limit))?
+            .write(|store| Self::next(store, (writer, held), &current, frame, &failed, limit))?
         {
             Next::Hold => return Ok(tick),
             Next::Drained => {
@@ -814,7 +937,10 @@ impl PushLane {
                 self.crossed = None;
                 return Ok(tick);
             }
-            Next::Send { ready, cut } => (ready, cut),
+            Next::Send { ready, cut, held } => {
+                let held = held.map(|call| member(&self.watch, call, self.committed_at));
+                (ready, cut, held)
+            }
         };
         self.remainder = cut;
         tick.push_attempted += ready.len();
@@ -826,6 +952,7 @@ impl PushLane {
             root: &root,
             runtime: &session.config.runtime,
             acked: self.acked,
+            held: member.as_ref(),
             records: ready.iter().map(|ready| Json::Raw(&ready.entry)).collect(),
         }
         .args();
@@ -843,6 +970,7 @@ impl PushLane {
             result: None,
             sent_at: session.clock.monotonic_ms(),
             answers: None,
+            held: member.map(|_| Vec::new()),
         });
         Ok(tick)
     }
@@ -855,7 +983,7 @@ impl PushLane {
     /// the deployment failed untyped goes as its stub (`failed`).
     fn next(
         store: &EmbeddedStore,
-        writer: Writer,
+        (writer, held): (Writer, &mut Held),
         runtime: &RuntimeWireIdentity,
         frame: usize,
         failed: &Failed,
@@ -875,6 +1003,7 @@ impl PushLane {
         let mut used = 0;
         let mut ready: Vec<Ready> = Vec::new();
         let mut cut = false;
+        let mut minting = Minting::default();
         let mut queued = Some(front);
         while let Some(item) = queued.take() {
             if fields.landing(&item.push)? {
@@ -897,6 +1026,22 @@ impl PushLane {
             {
                 break;
             }
+            let mut entries = Vec::with_capacity(envelope.held.len());
+            for entry in &mut envelope.held {
+                if let Some(hosted) = hosted_id_of(store, &entry.table, &entry.row_id)? {
+                    entry.row_id = hosted;
+                }
+                let ((ops, pair, fence), _) = fields.held(&[], |holds| {
+                    held.minted(&mut holds.fields, &entry.held, entry.counter)
+                        .map_err(|error| storage::StorageError::Invariant(error.to_string()))
+                })?;
+                minting.fence |= fence;
+                let row = sequence::chunk::op::Row { ops }
+                    .encode(sequence::chunk::op::Row::OWN)
+                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))?;
+                entry.minted = Some((row, pair));
+                entries.push((entry.held.clone(), entry.counter));
+            }
             let entry = failed.entry(&envelope);
             let mut bytes = entry.measure();
             let entry = if used + bytes > room {
@@ -913,6 +1058,7 @@ impl PushLane {
             let mut text = String::with_capacity(entry.size());
             entry.write(&mut text);
             used += bytes;
+            minting.entries.extend(entries);
             ready.push(Ready {
                 entry: text,
                 envelope: Arc::new(envelope),
@@ -929,7 +1075,19 @@ impl PushLane {
         if ready.is_empty() {
             return Ok(Next::Hold);
         }
-        Ok(Next::Send { ready, cut })
+        let held = if minting.entries.is_empty() {
+            None
+        } else {
+            let (call, _) = fields.held(&[], |holds| {
+                held.fly(&mut holds.fields, &minting.entries, minting.fence)
+                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))
+            })?;
+            Some((
+                HeldCall::new(value::Hex::encode(&call.writer.0), Vec::new(), call.whole),
+                call.forget,
+            ))
+        };
+        Ok(Next::Send { ready, cut, held })
     }
 }
 
@@ -1095,4 +1253,41 @@ pub(super) fn hosted_id_of(
         Some(id) => store.id().resolve(table, id)?.hosted(),
         None => None,
     })
+}
+
+/// Whether the deployment threw the call back for a check that needs every chunk: `ConvexError`
+/// data `{ embeddedUnread: true }` (`arch/writers/wcutover-wire.md`, Push, the answer).
+fn unread(failed: &FunctionResult) -> bool {
+    matches!(
+        failed,
+        FunctionResult::ConvexError(thrown)
+            if thrown.data.get("embeddedUnread") == Some(&value::Value::Boolean(true))
+    )
+}
+
+/// The verdicts of `envelope`'s held records its answer names, in the record's order: a refused
+/// record refuses each of its fields.
+fn held_verdicts(envelope: &PushEnvelope, answer: &RecordAnswer) -> Vec<Verdict> {
+    let refused = match answer.outcome {
+        Outcome::Rejected(_) => Some(Code::Rejected),
+        _ => None,
+    };
+    (0..envelope.held.len())
+        .map(|at| match (answer.held.get(at), refused) {
+            (Some(verdict), _) => verdict.clone(),
+            (None, Some(code)) => Verdict::Refused(code),
+            (None, None) => Verdict::Applied,
+        })
+        .collect()
+}
+
+/// The call's held member, naming the markers its fence made durable by the deployment's ids.
+fn member(
+    watch: &super::held::Watch,
+    (mut call, forget): (HeldCall, Vec<u64>),
+    after: Option<Timestamp>,
+) -> HeldCall {
+    call.forget = watch.marked(&forget);
+    call.after = after.map(Timestamp::nanos);
+    call
 }

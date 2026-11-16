@@ -11,8 +11,8 @@
 //! is a unique scalar, so the oracle reads identities.
 
 use remote::held::{
-    Answer, Call, Chunks, Code, Controls, Durable, Held, Marker, Page, Settled, Status, Transition,
-    Verdict, Version,
+    Answer, Call, Chunks, Code, Controls, Durable, Fields, Held, Marker, Page, Settled, Status,
+    Transition, Verdict, Version,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Writer;
@@ -875,6 +875,8 @@ impl Deployment {
 
 pub(super) struct Device {
     pub(super) held: Held,
+    /// The held fields, as the device's store holds them.
+    pub(super) fields: Fields,
     offline: bool,
     durable: Durable,
     snapshots: Vec<Vec<u32>>,
@@ -997,11 +999,14 @@ impl World {
             let field = Field::seed(&text).map_err(|error| held(&error))?;
             let mut driver = Held::new(writer(index + 1));
             driver.controls = config.controls;
-            driver.hold(FIELD, field);
-            let durable = driver.save().map_err(|error| held(&error))?;
+            driver.hold(FIELD);
+            let mut fields = Fields::new();
+            fields.insert(FIELD.to_owned(), field);
+            let durable = driver.save(&fields).map_err(|error| held(&error))?;
             ledger.writers.insert(index, vec![driver.writer]);
             devices.push(Device {
                 held: driver,
+                fields,
                 offline: false,
                 durable,
                 snapshots: Vec::new(),
@@ -1053,7 +1058,7 @@ impl World {
         device.delivered = transition.ts;
         let settled = device
             .held
-            .transition(transition)
+            .transition(&mut device.fields, transition)
             .map_err(|error| format!("transition: {error}"))?;
         let wanted = device.held.wanted();
         let open = wanted.chunks.len();
@@ -1083,7 +1088,7 @@ impl World {
         if device.deleted.is_empty() {
             return Ok(());
         }
-        let Some(field) = device.held.field(FIELD) else {
+        let Some(field) = device.fields.get(FIELD) else {
             return Ok(());
         };
         let shown = field
@@ -1101,7 +1106,7 @@ impl World {
         let shown = self
             .devices
             .get(index)
-            .and_then(|device| device.held.field(FIELD))
+            .and_then(|device| device.fields.get(FIELD))
             .map_or_default(|field| usize::try_from(field.view.total().shown).unwrap_or(0));
         if roll < self.config.deletes && shown > 0 {
             let at = self.random.below(shown);
@@ -1123,17 +1128,20 @@ impl World {
         }
         let device = self.devices.get_mut(index).ok_or("device")?;
         let render = device
-            .held
-            .field(FIELD)
+            .fields
+            .get(FIELD)
             .map_or_else(String::new, Field::render);
         device.snapshots.push(ids(&render));
-        device.durable = device.held.save().map_err(|error| held(&error))?;
+        device.durable = device
+            .held
+            .save(&device.fields)
+            .map_err(|error| held(&error))?;
         Ok(())
     }
 
     pub(super) fn delete(&mut self, index: usize, at: usize, len: usize) -> Out<()> {
         let device = self.devices.get_mut(index).ok_or("device")?;
-        let field = device.held.field_mut(FIELD).ok_or("field")?;
+        let field = device.fields.get_mut(FIELD).ok_or("field")?;
         let before = field.render();
         let counter = field
             .delete(
@@ -1160,7 +1168,7 @@ impl World {
         let text: String = typed.iter().map(|id| id_char(*id)).collect();
         let light = self.config.light;
         let device = self.devices.get_mut(index).ok_or("device")?;
-        let field = device.held.field_mut(FIELD).ok_or("field")?;
+        let field = device.fields.get_mut(FIELD).ok_or("field")?;
         let anchor = if light {
             None
         } else {
@@ -1184,7 +1192,9 @@ impl World {
     fn crash(&mut self, index: usize) -> Out<()> {
         let controls = self.config.controls;
         let device = self.device(index)?;
-        device.held = Held::open(&device.durable).map_err(|error| held(&error))?;
+        device.fields.clear();
+        device.held =
+            Held::open(&device.durable, &mut device.fields).map_err(|error| held(&error))?;
         device.held.controls = controls;
         device.delivered = 0;
         self.counts.crashes += 1;
@@ -1200,13 +1210,16 @@ impl World {
         }
         let Some(call) = device
             .held
-            .send()
+            .send(&mut device.fields)
             .map_err(|error| format!("send: {error}"))?
         else {
             return Ok(());
         };
         if call.fence {
-            device.durable = device.held.save().map_err(|error| held(&error))?;
+            device.durable = device
+                .held
+                .save(&device.fields)
+                .map_err(|error| held(&error))?;
         }
         if crash > 0.0 && self.random.next() < crash / 2.0 {
             return self.crash(index);
@@ -1222,7 +1235,7 @@ impl World {
         let device = self.device(index)?;
         let settled = device
             .held
-            .answer(answer)
+            .answer(&mut device.fields, answer)
             .map_err(|error| format!("answer: {error}"))?;
         self.settle(index, &settled);
         self.watch(index)
@@ -1236,10 +1249,13 @@ impl World {
         }
         if device
             .held
-            .rotate(fresh)
+            .rotate(&mut device.fields, fresh)
             .map_err(|error| format!("rotate: {error}"))?
         {
-            device.durable = device.held.save().map_err(|error| held(&error))?;
+            device.durable = device
+                .held
+                .save(&device.fields)
+                .map_err(|error| held(&error))?;
             self.ledger.writers.entry(index).or_default().push(fresh);
             self.counts.rotations += 1;
         }
@@ -1414,7 +1430,7 @@ impl World {
             })
             .collect();
         for device in &self.devices {
-            let Some(field) = device.held.field(FIELD) else {
+            let Some(field) = device.fields.get(FIELD) else {
                 failures.views += 1;
                 continue;
             };
@@ -1824,7 +1840,7 @@ fn drained(n: usize, micros: u64, every: usize, unlined: bool) -> Out<serde_json
 
 /// Whether the device holds records no call has carried yet.
 fn device_unanswered(device: &Device) -> bool {
-    device.held.field(FIELD).is_some_and(|field| {
+    device.fields.get(FIELD).is_some_and(|field| {
         field
             .records
             .values()
@@ -2054,7 +2070,7 @@ fn flip() -> Out<()> {
     let flipped = world
         .devices
         .first()
-        .and_then(|device| device.held.field(FIELD))
+        .and_then(|device| device.fields.get(FIELD))
         .and_then(|field| field.records.keys().nth(1).copied())
         .ok_or("flip: a second record")?;
     let writer = world.devices.first().ok_or("device")?.held.writer;

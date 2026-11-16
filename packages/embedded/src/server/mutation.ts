@@ -31,7 +31,7 @@ import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { hashValue } from "../lib/hash";
 import { type HostedIds, validateJson } from "../client/validate";
-import { encodeValidator } from "../schema/meta";
+import { encodeValidator, fieldMeta } from "../schema/meta";
 import { fieldValue } from "../schema/field";
 import { Writer } from "../sequence/id";
 import {
@@ -56,6 +56,9 @@ import { Inserts } from "./inserts";
 import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
 import { Settle } from "./settle";
+import { Schema } from "../sequence/schema";
+import { entryOf, Folds, valueOf } from "./folds";
+import { Heads } from "./heads";
 import { Transport } from "./transport";
 import type { Marks } from "./marks";
 import { type Hosting, type Verdict, Writes } from "./writes";
@@ -128,11 +131,17 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
   }
   const returns =
     definition.returns === undefined ? undefined : asObjectValidator(definition.returns);
+  const declared: Record<string, string> = {};
+  for (const [name, field] of Object.entries(args.fields)) {
+    const kind = fieldMeta.decode(field)?.merge.kind;
+    if (kind === "text" || kind === "rich") declared[name] = kind;
+  }
   const run = new Mutation(
     installation,
     handler,
     returns && encodeValidator(returns),
     encodeValidator(args),
+    declared,
   );
   const registered = base({
     args,
@@ -171,6 +180,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
   return Object.assign(registered, {
     __embeddedHandler: definition.handler,
     __embeddedPlacement: "replicated" as const,
+    __embeddedDeclared: declared,
     [Transport.KEY]: transport,
     ...(replayable ? { [Transport.REPLAY]: run } : {}),
   });
@@ -183,6 +193,9 @@ export class Mutation {
     private readonly handler: MutationHandler,
     private readonly returns: ValidatorJSON | undefined,
     readonly args: ValidatorJSON,
+    /** Each argument declared a collaborative whole value (`e.text()`, `e.rich()`), by its kind:
+     * the argument a record's held field names is one of these. */
+    readonly declared: Readonly<Record<string, string>>,
   ) {}
 
   async hosted(ctx: Ctx, authored: Record<string, unknown>): Promise<unknown> {
@@ -211,7 +224,26 @@ export class Mutation {
       const writes = await author.entries();
       await run.close();
       const bump = run.capture.fenced();
-      const logged = writes.filter(({ inserted }) => !inserted);
+      const logged = writes.filter(({ inserted, kind }) => !inserted && !Heads.holds(kind));
+      const renders: { table: string; rowId: string; field: string; value: unknown }[] = [];
+      for (const { table, rowId, field, ref, value, inserted, kind } of writes) {
+        if (inserted || !Heads.holds(kind)) continue;
+        const row = await run.capture.base(table, rowId);
+        const entry = entryOf(row, field);
+        const written = value ?? Schema.empty(kind) ?? null;
+        const hosted = await ctx.runMutation(component.chunks.hosted, {
+          field: ref,
+          table,
+          rowId,
+          name: field,
+          kind,
+          value: valueOf(row, field, kind),
+          ...(entry === undefined ? {} : { entry }),
+          written,
+        });
+        if (hosted === null) renders.push({ table, rowId, field, value: written });
+        else await Folds.wake(ctx, { field: ref, table, rowId, name: field });
+      }
       const appended =
         logged.length === 0 && bump.length === 0
           ? { logged: [], named: [], woken: [] }
@@ -223,7 +255,6 @@ export class Mutation {
       const logs = new Map((appended?.logged ?? []).map((entry) => [entry.field, entry]));
       const woken = new Set(appended?.woken);
       const stamped: { log: string; digest: string; raises: boolean }[] = [];
-      const renders: { table: string; rowId: string; field: string; value: unknown }[] = [];
       for (const { table, rowId, field, ref, value } of logged) {
         const log = logs.get(ref);
         const row = await run.capture.base(table, rowId);
@@ -319,9 +350,17 @@ export class Mutation {
       undefined,
       opened,
     );
+    const handed = { ...authored };
+    for (const head of replay.heads ?? []) {
+      run.capture.head(head.table, head.rowId, head.name, head.read);
+      if (head.argument === undefined) continue;
+      if (!Object.hasOwn(handed, head.argument))
+        throw hostedError("EMBEDDED_INVARIANT", `a held field's argument ${head.argument} unsent`);
+      handed[head.argument] = head.value;
+    }
     await Tagged.run(pushed.randomSeed, async () => {
       const began = marks?.now() ?? 0;
-      await run.handle(this.handler, authored);
+      await run.handle(this.handler, handed);
       marks?.add("handler", began);
       const settling = marks?.now() ?? 0;
       await run.settle();
@@ -423,7 +462,12 @@ export class Mutation {
         tail: tail.wire,
       })),
     };
+    const heads = (replay.heads ?? []).map(({ table, rowId, name }) => {
+      const written = [...capture.ledger.written(table, rowId)].find(([field]) => field === name);
+      return { table, rowId, name, ...(written === undefined ? {} : { written: written[1] }) };
+    });
     const left = async () => ({
+      ...(replay.heads === undefined ? {} : { heads }),
       rows: await capture.changes(),
       written: [...capture.ledger.rows()].flatMap(({ table, id, plain }) =>
         rendering || plain ? [{ table, rowId: id }] : [],

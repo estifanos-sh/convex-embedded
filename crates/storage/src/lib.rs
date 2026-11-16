@@ -67,7 +67,8 @@ pub use store::views::file::{CHUNK_ROOM, FileBody};
 pub use store::views::outbox::Replayed;
 pub use store::walk;
 pub use store::{
-    Builds, Built, Check, Documents, EmbeddedStore, FieldAt, MaintenanceStep, Target, reference,
+    Builds, Built, Check, Documents, EmbeddedStore, FieldAt, HeldPlace, Holds, MaintenanceStep,
+    Moved, Target, reference,
 };
 pub use types::push;
 pub use types::{

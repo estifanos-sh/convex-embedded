@@ -15,7 +15,9 @@ import type { Named } from "../../../../docs/spec/mutations/revisions.yaml";
  * nested call that made it ({@link Framed}).
  * A `create` or `retain` checkpoint names the revision by the content address its device gave it,
  * which the replay keeps. `counter`, `clock`, `minted` and `fields` are the record's rows, authored
- * in the commit that queues the push. An image's `collaborative` names the fields the write wrote,
+ * in the commit that queues the push. `held` names, by its record counter in the held store, each
+ * field of a kind the held store holds that the write wrote: the row its call sends is minted at
+ * send, so the record carries no keys. An image's `collaborative` names the fields the write wrote,
  * and holds none of their values: the field log renders a refused write's after-image at its row
  * ({@link Named}), so a write's envelope costs what it changed, never the field.
  *
@@ -38,6 +40,16 @@ export const PUSH_DECLARATION = {
     Insert: { fields: { table: "str", localId: "id" } },
     FieldRow: {
       fields: { table: "str", rowId: "id", field: "str", row: "bytes", digest: "str" },
+    },
+    HeldRow: {
+      fields: {
+        table: "str",
+        rowId: "id",
+        name: "str",
+        field: "str",
+        counter: "i64",
+        argument: "str?",
+      },
     },
     Image: {
       tag: "content",
@@ -82,6 +94,7 @@ export const PUSH_DECLARATION = {
         clock: "i64",
         minted: "i64",
         fields: "FieldRow[]",
+        held: "HeldRow[]",
         uploads: "u32",
         files: "File[]",
         afterImages: "Image[]",

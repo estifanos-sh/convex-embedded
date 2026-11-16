@@ -101,6 +101,7 @@ fn written(store: &EmbeddedStore, table: &str, ids: &[String]) -> Result<(), Fai
                 schema_hash: "0".repeat(64),
                 module_graph_hash: "0".repeat(64),
                 handed: None,
+                declared: Vec::new(),
             }),
         })?;
         for id in chunk {

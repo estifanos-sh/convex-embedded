@@ -35,6 +35,10 @@ export type Chunks =
       /** Every document of its containers whose version is past the device's: chunks, index
        * chunks and keyed chunks alike, each by its number. */
       readonly chunks: readonly { readonly inc: number; readonly chunk: Uint8Array }[];
+      /** The re-key maps of incarnations the router no longer holds, for a device past them. */
+      readonly maps: readonly Uint8Array[];
+      /** The asking writer's index in the field's dictionary, once a fold gave it one. */
+      readonly own?: number;
       /** Whether the answer adopted an outside write. */
       readonly adopted: boolean;
     };
@@ -76,6 +80,7 @@ export class Answers {
     value: Value,
     entry: Version | undefined,
     version?: Version,
+    writer?: string,
   ): Promise<Chunks> {
     const held = await Field.open(this.reads, field, kind);
     if (held === undefined) return { kind: "unstarted" };
@@ -118,9 +123,21 @@ export class Answers {
             });
     }
     const directory = root.shelves;
+    const routed = new Set(
+      [root, ...parts].flatMap((container) => container.router.entries.map(({ inc }) => inc)),
+    );
+    const maps =
+      version === undefined || sameVersion(version, control.version)
+        ? []
+        : (await this.reads.maps(field))
+            .filter(({ inc }) => !routed.has(inc))
+            .map(({ map }) => new Uint8Array(map));
+    const own = writer === undefined ? undefined : (await this.reads.name(field, writer))?.index;
     return {
       kind: "started",
       control: control.version,
+      maps,
+      ...(own === undefined ? {} : { own }),
       row: { ...(entry === undefined ? {} : { version: entry }), digest: digest(value) },
       router: Field.router(held.router),
       ...(directory === undefined ? {} : { directory }),

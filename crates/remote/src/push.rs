@@ -75,6 +75,9 @@ pub struct PushEnvelope {
     pub minted: u64,
     /// docs/spec/fields/log.yaml, Written: the row each field it wrote logs.
     pub fields: Vec<FieldRow>,
+    /// Each held field it wrote, by its record counter in the held store
+    /// (`arch/writers/wcutover-wire.md`, Push): its row is minted at send.
+    pub held: Vec<HeldEntry>,
     pub uploads: usize,
     /// Each file its run stored and kept, by ordinal, with the call that stored it: the id the
     /// device minted, which binding to the hosted id its upload answered rewrites.
@@ -104,6 +107,23 @@ impl PushEnvelope {
                 })
             })
             .collect::<RemoteResult<Vec<_>>>()?;
+        let held = push
+            .held
+            .into_iter()
+            .map(|entry| {
+                let grant = fields.grant(&entry.table, &entry.row_id, &entry.name)?;
+                Ok(HeldEntry {
+                    grant,
+                    table: entry.table,
+                    row_id: entry.row_id,
+                    name: entry.name,
+                    held: entry.field,
+                    counter: entry.counter,
+                    argument: entry.argument,
+                    minted: None,
+                })
+            })
+            .collect::<RemoteResult<Vec<_>>>()?;
         if push.logical_fingerprint.is_empty() {
             return Err(RemoteError::protocol(
                 "push envelope names no logical fingerprint",
@@ -129,6 +149,7 @@ impl PushEnvelope {
             clock: u64::try_from(push.clock).unwrap_or(0),
             minted: u64::try_from(push.minted).unwrap_or(0),
             fields: rows,
+            held,
             written: push
                 .after_images
                 .into_iter()
@@ -191,6 +212,10 @@ impl PushEnvelope {
                 ),
             ),
             ("functionName", Json::Text(&self.function)),
+            (
+                "held",
+                Json::List(self.held.iter().map(HeldEntry::json).collect()),
+            ),
             (
                 "idPaths",
                 Json::List(self.id_paths.iter().map(|path| Json::Text(path)).collect()),
@@ -299,6 +324,121 @@ impl FieldRow {
     }
 }
 
+/// One held field a record wrote (`arch/writers/wcutover-wire.md`, Push): its table, row and
+/// name, the field's name in the store's held fields, its record counter there, the declared
+/// argument the write took as its whole value, the capability the device holds of it, and,
+/// once the call that carries it mints it, its row and the pair the row keyed against.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldEntry {
+    pub table: String,
+    pub row_id: String,
+    pub name: String,
+    pub held: String,
+    pub counter: i64,
+    pub argument: Option<String>,
+    pub grant: Option<(String, i64)>,
+    pub minted: Option<(Vec<u8>, crate::held::Pair)>,
+}
+
+impl HeldEntry {
+    fn json(&self) -> Json<'_> {
+        let mut entry = Vec::with_capacity(11);
+        if let Some(argument) = &self.argument {
+            entry.push(("argument", Json::Text(argument)));
+        }
+        if let Some((cap, _)) = &self.grant {
+            entry.push(("cap", Json::Text(cap)));
+        }
+        entry.push((
+            "counter",
+            Json::Owned(Value::Float64(Number::encode(self.counter))),
+        ));
+        entry.push((
+            "field",
+            Json::Owned(Value::String(storage::reference(
+                &self.table,
+                &self.row_id,
+                &self.name,
+            ))),
+        ));
+        entry.push(("name", Json::Text(&self.name)));
+        let (row, pair) = match &self.minted {
+            Some((row, pair)) => (row.clone(), *pair),
+            None => (Vec::new(), crate::held::Pair::default()),
+        };
+        let mut keyed = Vec::with_capacity(2);
+        if let Some(control) = pair.control {
+            keyed.push(("control", Json::Owned(version(control))));
+        }
+        if let Some(row) = pair.row {
+            keyed.push(("row", Json::Owned(version(row))));
+        }
+        entry.push(("pair", Json::Object(keyed)));
+        entry.push(("rowId", Json::Text(&self.row_id)));
+        entry.push((
+            "rows",
+            Json::List(vec![Json::Object(vec![
+                ("address", Json::List(Vec::new())),
+                ("row", Json::Owned(Value::Bytes(row))),
+            ])]),
+        ));
+        entry.push(("table", Json::Text(&self.table)));
+        if let Some((_, up_to)) = &self.grant {
+            entry.push(("upTo", Json::Owned(Value::Int64(*up_to))));
+        }
+        Json::Object(entry)
+    }
+}
+
+/// A version as the deployment writes it: its counter, and its nonce as the 16 hex digits of
+/// the deployment's 8 random bytes (`component/chunked/store.ts`).
+pub(crate) fn version(version: crate::held::Version) -> Value {
+    Object::default()
+        .number(
+            "counter",
+            i64::try_from(version.counter).unwrap_or(i64::MAX),
+        )
+        .text("nonce", &format!("{:016x}", version.nonce))
+        .finish()
+}
+
+/// The call's held member (`arch/writers/wcutover-wire.md`, Push): its writer, the markers its
+/// fence made durable, whether its check reads every chunk, and the commit timestamp of the
+/// writer's last answered call, which the deployment trusts a stale view at or past
+/// (docs/spec/fields/log.yaml, Behind).
+pub(crate) struct HeldCall {
+    pub writer: String,
+    pub forget: Vec<String>,
+    pub whole: bool,
+    pub after: Option<i64>,
+}
+
+impl HeldCall {
+    pub(crate) const fn new(writer: String, forget: Vec<String>, whole: bool) -> Self {
+        Self {
+            writer,
+            forget,
+            whole,
+            after: None,
+        }
+    }
+
+    fn json(&self) -> Json<'_> {
+        let mut members = vec![
+            (
+                "forget",
+                Json::List(self.forget.iter().map(|id| Json::Text(id)).collect()),
+            ),
+            ("whole", Json::Owned(Value::Boolean(self.whole))),
+            ("writer", Json::Text(&self.writer)),
+        ];
+        if let Some(after) = self.after {
+            members.insert(0, ("after", Json::Owned(Value::Int64(after))));
+        }
+        Json::Object(members)
+    }
+}
+
 /// One ordinal a scheduled function or upload URL its run made.
 fn ordinals<'a>(count: usize) -> Json<'a> {
     Json::List(
@@ -356,6 +496,7 @@ pub(crate) struct Batch<'a> {
     pub root: &'a ReplicaId,
     pub runtime: &'a RuntimeWireIdentity,
     pub acked: Option<u64>,
+    pub held: Option<&'a HeldCall>,
     pub records: Vec<Json<'a>>,
 }
 
@@ -367,6 +508,9 @@ impl<'a> Batch<'a> {
             ("deployment", Json::Text(self.deployment)),
         ];
         request.push(("epoch", Json::Owned(epoch(self.epoch))));
+        if let Some(held) = self.held {
+            request.push(("held", held.json()));
+        }
         request.push(("kind", Json::Text("batch")));
         if let Some(partition) = self.partition {
             request.push(("partition", Json::Text(partition)));
@@ -605,6 +749,9 @@ pub struct RecordAnswer {
     pub stamp: Option<u64>,
     /// docs/spec/fields/log.yaml, Answered
     pub named: Vec<storage::FieldAnswer>,
+    /// The verdict of each held field the record wrote, in the record's order
+    /// (`arch/writers/wcutover-wire.md`, Push, the answer).
+    pub held: Vec<crate::held::Verdict>,
 }
 
 impl RecordAnswer {
@@ -634,6 +781,7 @@ impl RecordAnswer {
                 "effects",
                 "error",
                 "fields",
+                "held",
                 "rows",
             ],
         )?;
@@ -666,6 +814,11 @@ impl RecordAnswer {
         let authoritative = each(wire.array("rows")?, AuthoritativeChange::decode)?;
         let stamp = wire.optional_count("stamp")?;
         let named = Self::named(wire.present("fields"))?;
+        let held = match wire.present("held") {
+            None => Vec::new(),
+            Some(Value::Array(items)) => each(items, held_verdict)?,
+            Some(_) => return Err(wire.invalid("held", "array")),
+        };
         let mut answer = Self {
             outcome: Outcome::None,
             ready_through,
@@ -679,6 +832,7 @@ impl RecordAnswer {
             authoritative,
             stamp,
             named,
+            held,
         };
         if let Some(effects) = effects {
             answer.effects(effects)?;
@@ -863,4 +1017,46 @@ fn each<T>(
     decode: impl FnMut(Value) -> RemoteResult<T>,
 ) -> RemoteResult<Vec<T>> {
     items.into_iter().map(decode).collect()
+}
+
+/// One held field's verdict: `{ field, verdict, correction?, code? }`.
+fn held_verdict(value: Value) -> RemoteResult<crate::held::Verdict> {
+    let mut entry = Fields::exact(
+        value,
+        "held verdict",
+        &["field", "verdict", "correction", "code"],
+    )?;
+    entry.string("field")?;
+    Ok(match entry.string("verdict")?.as_str() {
+        "applied" => crate::held::Verdict::Applied,
+        "replaced" => {
+            let bytes = entry.bytes("correction")?;
+            let mut addressed = sequence::chunk::op::Addressed::decode(&bytes)
+                .map_err(|_| RemoteError::protocol("embedded:push held correction is unaddressed"))?
+                .edits
+                .into_iter();
+            match (addressed.next(), addressed.next()) {
+                (Some(root), None) if root.address.is_empty() => {
+                    crate::held::Verdict::Replaced(root.ops)
+                }
+                _ => {
+                    return Err(RemoteError::protocol(
+                        "embedded:push held correction of a text is its root's",
+                    ));
+                }
+            }
+        }
+        "refused" => crate::held::Verdict::Refused(
+            entry
+                .present_string("code")?
+                .as_deref()
+                .and_then(crate::held::Code::decode)
+                .unwrap_or(crate::held::Code::Rejected),
+        ),
+        _ => {
+            return Err(RemoteError::protocol(
+                "embedded:push held verdict is none of applied, replaced, refused",
+            ));
+        }
+    })
 }

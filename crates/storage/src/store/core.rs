@@ -176,6 +176,7 @@ impl EmbeddedStore {
                 replica_id: Guarded::new(None),
                 acks: Guarded::new(Vec::new()),
                 fields: Guarded::new(super::fields::Residents::default()),
+                held: Guarded::new(super::held::Holds::default()),
                 gate: Guarded::new(super::views::gate::Held::default()),
                 run: Guarded::new(None),
                 closed: super::AtomicBool::new(false),

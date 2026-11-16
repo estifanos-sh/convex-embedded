@@ -79,6 +79,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           upTo?: bigint;
           value: any;
           version?: { counter: number; nonce: string };
+          writer?: string;
         },
         | { kind: "unstarted" }
         | {
@@ -87,11 +88,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             control: { counter: number; nonce: string };
             directory?: ArrayBuffer;
             kind: "started";
+            maps: Array<ArrayBuffer>;
             nested: Array<{
               address: Array<string>;
               directory?: ArrayBuffer;
               router: ArrayBuffer;
             }>;
+            own?: number;
             router: ArrayBuffer;
             row: {
               digest: string;
@@ -178,6 +181,16 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             seed?: string;
             wake: string;
           }>;
+          trusted?: { logged: null | number };
+          verdicts?: Array<{
+            counter: number;
+            held: Array<{
+              code?: string;
+              correction?: ArrayBuffer;
+              field: string;
+              verdict: "applied" | "replaced" | "refused";
+            }>;
+          }>;
           writer: string;
         },
         Array<string>,
@@ -225,6 +238,33 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { after?: string; limit: number; table: string },
         Array<string>,
+        Name
+      >;
+      view: FunctionReference<
+        "query",
+        "internal",
+        {
+          fields: Array<{
+            digest: string;
+            field: string;
+            kind: any;
+            ops: Array<ArrayBuffer>;
+          }>;
+          whole: boolean;
+          writer: string;
+        },
+        Array<{
+          admissions: Array<any>;
+          behind?: true;
+          bodies: Array<any>;
+          counters?: Array<any>;
+          heads: Array<any>;
+          maps: Array<any>;
+          markers: Array<any>;
+          names: Array<any>;
+          rows: Array<any>;
+          snapshot: bigint;
+        }>,
         Name
       >;
     };
@@ -682,6 +722,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               spent?: Array<{ counter: number; writer: ArrayBuffer }>;
             }>;
             handle?: string;
+            held?: Array<{
+              code?: string;
+              correction?: ArrayBuffer;
+              field: string;
+              verdict: "applied" | "replaced" | "refused";
+            }>;
             outcome:
               | "merge"
               | "head"
@@ -1463,6 +1509,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             refusal?: "limitExceeded";
           };
           gone: Array<{ fields: Array<string>; rowId: string; table: string }>;
+          held?: Array<{
+            code?: string;
+            correction?: ArrayBuffer;
+            field: string;
+            verdict: "applied" | "replaced" | "refused";
+          }>;
           identity?: string;
           minted: number;
           root: string;
@@ -1491,6 +1543,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             spent?: Array<{ counter: number; writer: ArrayBuffer }>;
           }>;
           handle?: string;
+          held?: Array<{
+            code?: string;
+            correction?: ArrayBuffer;
+            field: string;
+            verdict: "applied" | "replaced" | "refused";
+          }>;
           outcome:
             | "merge"
             | "head"

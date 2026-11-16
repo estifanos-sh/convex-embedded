@@ -28,12 +28,14 @@ use crate::types::{
 mod batch;
 mod collaborative;
 pub use collaborative::reference;
+pub use held::{HeldPlace, Holds, Moved};
 mod content;
 mod core;
 mod dirty;
 mod documents;
 mod fields;
 mod file;
+mod held;
 mod id;
 mod lease;
 mod ledger;
@@ -131,6 +133,8 @@ pub struct EmbeddedStore {
     acks: Guarded<Vec<(String, String)>>,
     /// The sequenced fields resident in this instance (`crate::fields`).
     fields: Guarded<fields::Residents>,
+    /// The held fields (`held::Holds`), which a pushed write of a held kind records into.
+    held: Guarded<held::Holds>,
     gate: Guarded<views::gate::Held>,
     /// The mutation run holding the gate, from its start to its finish.
     run: Guarded<Option<run::Run>>,

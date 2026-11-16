@@ -84,6 +84,10 @@ use crate::fixture::device::schema;
 /// The partition a deployment's signed-out identity answer names, which the gates' stores open in.
 pub(super) const SIGNED_OUT: &str = "unauthenticated";
 
+#[expect(
+    clippy::arc_with_non_send_sync,
+    reason = "the store's held fields share their runs by `Rc`; a gate reaches its store on one thread"
+)]
 pub(super) fn store(
     dir: &Path,
     name: &str,
@@ -325,6 +329,7 @@ pub(super) fn queue(
             schema_hash: "0".repeat(64),
             module_graph_hash: "0".repeat(64),
             handed: None,
+            declared: Vec::new(),
         }),
     })?;
     let mut row = Object::new();
@@ -453,6 +458,7 @@ fn bound(dir: &Path, k: usize) -> Result<u64, String> {
                 schema_hash: "0".repeat(64),
                 module_graph_hash: "0".repeat(64),
                 handed: None,
+                declared: Vec::new(),
             }),
         })?;
         let mut row = Object::new();
@@ -525,6 +531,7 @@ fn queued(store: &EmbeddedStore, n: usize, args: usize, row: usize) -> Result<()
                     schema_hash: "0".repeat(64),
                     module_graph_hash: "0".repeat(64),
                     handed: None,
+                    declared: Vec::new(),
                 }),
             })?;
             let mut fields = Object::new();

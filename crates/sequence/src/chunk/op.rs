@@ -30,6 +30,7 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 use crate::v2::codec::{opt_value, read_opt_value};
 
 use super::codec::{self, Names};
+use super::fold::Edited;
 use super::items::{Item, ItemId};
 use super::keyed::Edit;
 use super::router::{Entry, Router};
@@ -351,6 +352,48 @@ impl Row {
         let ops = read_ops(&mut reader, Names::Named(places))?;
         reader.finish()?;
         Ok(Self { ops })
+    }
+}
+
+/// A record's ops by the container each lands in, the root (`[]`) first:
+/// `addressed = uv(n) (uv(keys) str(key)* lp(row))*`, each `row` a [`Row`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Addressed {
+    pub edits: Vec<Edited>,
+}
+
+impl Addressed {
+    /// Its bytes, each row against its push's table of its own writer alone.
+    pub fn encode(&self) -> Result<Vec<u8>, crate::Error> {
+        let mut out = Bytes::new();
+        out.count(self.edits.len());
+        for edited in &self.edits {
+            out.count(edited.address.len());
+            for key in &edited.address {
+                out.str(key);
+            }
+            let mut row = Bytes::new();
+            ops(&mut row, &edited.ops, Names::Named(Row::OWN))?;
+            out.bytes(&row.finish());
+        }
+        Ok(out.finish())
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+        let mut reader = Reader::new(bytes);
+        let n = reader.count()?;
+        let mut edits = Vec::with_capacity(n.min(bytes.len()));
+        for _ in 0..n {
+            let keys = reader.count()?;
+            let mut address = Vec::with_capacity(keys.min(bytes.len()));
+            for _ in 0..keys {
+                address.push(reader.str()?);
+            }
+            let ops = Row::decode(&reader.bytes()?, Row::OWN)?.ops;
+            edits.push(Edited { address, ops });
+        }
+        reader.finish()?;
+        Ok(Self { edits })
     }
 }
 

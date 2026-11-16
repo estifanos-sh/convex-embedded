@@ -1,4 +1,4 @@
-import { ConvexError, v, type Infer } from "convex/values";
+import { ConvexError, v, type Infer, type Value } from "convex/values";
 import {
   mutationGeneric,
   type GenericDataModel,
@@ -31,6 +31,7 @@ import {
   type BatchAnswer,
   batchAnswerValidator,
   type Forwarded,
+  type HeldAnswer,
   forwardedValidator,
   batchValidator,
   Envelopes,
@@ -41,6 +42,8 @@ import {
   runtimeRequestValidator,
 } from "./batch";
 import { Bases, type Prepared, type RecordField } from "./bases";
+import { Heads, type Preparing } from "./heads";
+import type { Place } from "./folds";
 import { Lineages } from "./lineage";
 import type { Installation } from "./installation";
 import { assertReplicated, type Placements, unplaced } from "./query";
@@ -226,6 +229,7 @@ export class Push {
       error: Refused,
       gone: Dropped[] = [],
       lookup = true,
+      held?: readonly HeldAnswer[],
     ): Promise<void> => {
       const raw = recordOf(pushed.args) ?? {};
       const args = lookup ? await lineages.bind(raw) : raw;
@@ -243,6 +247,7 @@ export class Push {
           error,
           epoch,
           gone,
+          ...(held === undefined ? {} : { held: [...held] }),
         },
       );
       answer({ ...refused, rows: [] });
@@ -252,6 +257,51 @@ export class Push {
         reclaimed = Math.max(reclaimed ?? refused.readyThrough, refused.readyThrough);
     };
     const { component, kinds } = this.installation;
+    if (request.held !== undefined && request.held.writer !== Hex.encode(new Uint8Array(writer)))
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a push's held writer is not its replica's");
+    const heads =
+      request.held === undefined
+        ? undefined
+        : new Heads(
+            ctx,
+            this.installation,
+            request.held,
+            [
+              ...new Map(
+                (await lineages.bindFields(request.records.flatMap(({ held }) => held ?? []))).map(
+                  ({ field, table, rowId, name }) =>
+                    [field, { field, table, rowId, name }] as const,
+                ),
+              ).values(),
+            ],
+            request.records.map(({ held }) => held ?? []),
+          );
+    const before = async ({ table, rowId, name }: Place): Promise<Value | undefined> => {
+      if (!written.has(`${table}\u0000${rowId}`)) return undefined;
+      const id = ctx.db.normalizeId(table, rowId);
+      const value: Value | undefined = (id === null ? null : await ctx.db.get(table, id))?.[name];
+      return value;
+    };
+    const holding = async (
+      pushed: Batch["records"][number],
+    ): Promise<{ record: Batch["records"][number]; preparing?: Preparing }> => {
+      if (heads === undefined || pushed.held === undefined) return { record: pushed };
+      const record = { ...pushed, held: await lineages.bindFields(pushed.held) };
+      return { record, preparing: await heads.prepare(record, before) };
+    };
+    const judged = async (
+      record: Batch["records"][number],
+      replayed: Replayed,
+    ): Promise<HeldAnswer[] | undefined> =>
+      heads === undefined || record.held === undefined
+        ? undefined
+        : await heads.judge(
+            record,
+            ({ table, rowId, name }) =>
+              replayed.heads?.find(
+                (entry) => entry.table === table && entry.rowId === rowId && entry.name === name,
+              )?.written,
+          );
     const prepared = new Map<number, Prepared["seen"]>();
     let gathered: RunRequest["rows"] = [];
     const carried = new Map<number, NonNullable<Ran["refused"]>>();
@@ -261,8 +311,10 @@ export class Push {
       pushed: Batch["records"][number],
       rows: Partial<Usage>,
       replayed: Replayed,
+      held?: readonly HeldAnswer[],
     ): Promise<void> => {
       const {
+        heads: _heads,
         written: wrote,
         tails: read,
         woken: moved,
@@ -283,7 +335,7 @@ export class Push {
       for (const { field, kind } of started) born.set(field, kind);
       if ([...named, ...started.map(({ field }) => field)].some((field) => born.has(field)))
         folds = Meter.plus(folds, rows);
-      answer(replied);
+      answer(held === undefined ? replied : { ...replied, held: [...held] });
     };
     const learned = ({ unmetered: snapshot, named: known, numbers }: Replayed): void => {
       unmetered = Meter.more(unmetered, snapshot);
@@ -540,12 +592,22 @@ export class Push {
         if (!prepared.has(at)) await prepare(at, room);
         if (prepared.has(at) && prepared.has(at + 1) && at + 1 < bound) {
           const records: RunRequest["records"] = [];
-          const held: { pushed: Batch["records"][number]; rows: Partial<Usage> }[] = [];
+          const held: {
+            pushed: Batch["records"][number];
+            rows: Partial<Usage>;
+            record: Batch["records"][number];
+          }[] = [];
           const handed = new Set<string>();
+          let unheld: Extract<Preparing, { kind: "refused" }> | undefined;
           for (let next = at; next < bound; next += 1) {
             const record = request.records[next];
             const seen = prepared.get(next);
             if (record === undefined || seen === undefined) break;
+            const { record: holdingRecord, preparing } = await holding(record);
+            if (preparing?.kind === "refused") {
+              if (next === at) unheld = preparing;
+              break;
+            }
             const { args: given, ...other } = record;
             const bound_ = next === at ? fields : await lineages.bindFields(record.fields);
             const used_ = next === at ? rows : this.#rows(record);
@@ -558,8 +620,14 @@ export class Push {
               need: Meter.plus(Meter.plus(Meter.plus(Push.#LATER, folds), used_), Meter.record(0)),
               rows: used_,
               seen: [...seen],
+              ...(preparing === undefined ? {} : { heads: [...preparing.held] }),
             });
-            held.push({ pushed: record, rows: used_ });
+            held.push({ pushed: record, rows: used_, record: holdingRecord });
+          }
+          if (unheld !== undefined) {
+            prepared.clear();
+            await refuse(pushed, Heads.rejected(unheld.code), [], true, unheld.held);
+            continue;
           }
           bound = Number.POSITIVE_INFINITY;
           const reference = Transport.run(Transport.module(pushed.functionName));
@@ -617,17 +685,29 @@ export class Push {
             const record = held[k];
             if (record === undefined) break;
             learned(replayed);
-            await settled(record.pushed, record.rows, replayed);
+            await settled(
+              record.pushed,
+              record.rows,
+              replayed,
+              await judged(record.record, replayed),
+            );
           }
+          await heads?.unrun();
           for (const index of prepared.keys())
             if (index < at + done.answers.length) prepared.delete(index);
           prepared.clear();
           if (done.refused !== undefined) carried.set(at + done.refused.at, done.refused);
+          if (heads?.ended === true) break;
           at += done.answers.length - 1;
           continue;
         }
         shared = false;
         prepared.delete(at);
+        const { record: holdingRecord, preparing } = await holding(pushed);
+        if (preparing?.kind === "refused") {
+          await refuse(pushed, Heads.rejected(preparing.code), [], true, preparing.held);
+          continue;
+        }
         const alone = marks.now();
         const replayed = Push.#answer(
           await ctx.runMutation(
@@ -658,6 +738,7 @@ export class Push {
                   numbers: lineages.numbers,
                   unmetered,
                   room: LIMITS.pushContexts - opened.count - LIMITS.settleContexts - births,
+                  ...(preparing === undefined ? {} : { heads: [...preparing.held] }),
                 },
               },
             },
@@ -667,8 +748,11 @@ export class Push {
         marks.add("alone", alone);
         counted(began, replayed);
         Transport.why("record", at, "alone");
-        await settled(pushed, rows, replayed);
+        await settled(pushed, rows, replayed, await judged(holdingRecord, replayed));
+        if (heads?.ended === true) break;
       } catch (error) {
+        if (Heads.unread(error)) throw error;
+        await heads?.unrun();
         const failing = failed ?? Runs.failed(error);
         if (failing !== undefined && failed === undefined) {
           Transport.why("rerun", at, failing.at);
@@ -694,6 +778,7 @@ export class Push {
         );
       }
     }
+    await heads?.log();
     if (born.size > 0) {
       if (ran !== undefined) most = Meter.most(most, ran, await meter.used());
       ran = undefined;

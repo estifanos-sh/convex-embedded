@@ -27,6 +27,7 @@ import { hashValue } from "../lib/hash";
 import type { Usage } from "../lib/limit";
 import { fieldValue } from "../schema/field";
 import { bounded } from "./capture";
+import { Folds } from "./folds";
 import { Installation } from "./installation";
 import { Serialized } from "./serialized";
 import { Lineages } from "./lineage";
@@ -160,8 +161,12 @@ export class Settle {
     Promise<null>
   >;
 
+  /** The settle of the fields held as chunks. */
+  readonly folds: Folds;
+
   constructor({ component, analysis }: Omit<ModuleOptions, "manifest">) {
     const installation = new Installation({ component, schema: new Serialized(analysis) });
+    this.folds = new Folds(installation);
     this.driving = internalQueryGeneric({
       args: drivingArgs,
       handler: async (

@@ -236,10 +236,13 @@ import { Settle } from "@estifanos-sh/convex-embedded/internal/replicated";
 import { components } from "${mount.specifier(settle)}";
 import { analysis } from "${Generated.#specifier(settle, analysis)}";
 
-export const { run, fold, rows, driving } = new Settle({
+const settled = new Settle({
   component: ${mount.reference},
   analysis,
 });
+
+export const { run, fold, rows, driving } = settled;
+export const { settle, deciding, checking, further } = settled.folds;
 `,
     );
     sources.set(

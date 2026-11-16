@@ -1,0 +1,336 @@
+//! The held fields this store owns: each collaborative field of a kind the held store holds, by
+//! its wire reference, as `held::Field` keeps it, with the place it renders into. A pushed
+//! mutation's write of one is a record of the field in the commit that queues the push
+//! (`Push.held`); the driver mints, sends and lands them through [`Holds`]. Every held landing
+//! takes the store's next landing token, as a field log's row does, and each field maps those
+//! tokens to its own sequence, so a declared write diffs against the field as its client was
+//! handed it (docs/spec/fields/base.yaml, Device).
+
+use std::collections::BTreeMap;
+
+use sequence::Kind;
+use value::Value;
+
+use super::Txn;
+use crate::error::StorageError;
+use crate::held::Field;
+use crate::push::HeldRow;
+use crate::types::{
+    CommitChanges, CommitOptions, CommitResult, CommitSource, DocWrite, FieldWrite, RowKey,
+    WriteBatch,
+};
+
+/// Where a held field renders: its row's table and id on this device, and its name there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldPlace {
+    pub table: String,
+    pub row: String,
+    pub name: String,
+}
+
+/// A held field a change moved: its reference, where it renders, and its view now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Moved {
+    pub field: String,
+    pub place: HeldPlace,
+    pub view: String,
+}
+
+/// The store's held fields, by reference.
+#[derive(Default)]
+pub struct Holds {
+    pub fields: BTreeMap<String, Field>,
+    pub places: BTreeMap<String, HeldPlace>,
+    /// Each field's landings as (the store's landing token, the field's own sequence), in order.
+    landings: BTreeMap<String, Vec<(u64, u64)>>,
+    /// The least landing token a live client of the core acknowledged (build5.md §9.2), none with
+    /// no client: a field keeps no landing below it, and takes it up as it is next touched.
+    pub floor: Option<u64>,
+}
+
+impl Holds {
+    /// The field's own sequence at the store's token `handed`: none of its landings past it.
+    #[must_use]
+    pub fn version(&self, name: &str, handed: Option<u64>) -> u64 {
+        let Some(field) = self.fields.get(name) else {
+            return 0;
+        };
+        let Some(handed) = handed else {
+            return field.sequence;
+        };
+        self.landings
+            .get(name)
+            .and_then(|landings| {
+                let at = landings.partition_point(|(token, _)| *token <= handed);
+                at.checked_sub(1).and_then(|at| landings.get(at))
+            })
+            .map_or(0, |(_, sequence)| *sequence)
+    }
+
+    /// The fields `names` keep no landing below the floor: the device acknowledges each under one
+    /// client, at its sequence at the floor's token, for the core's clients' tokens are store
+    /// tokens and one floor covers them all.
+    fn collect(&mut self, names: &[&String]) -> Result<(), StorageError> {
+        for name in names {
+            let version = self.floor.map(|floor| self.version(name, Some(floor)));
+            let Some(field) = self.fields.get_mut(*name) else {
+                continue;
+            };
+            match version {
+                Some(version) => field.ack(0, version)?,
+                None => field.leave(0)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// The sequence and view of each of the fields `names` the store holds.
+    fn states(&self, names: &[String]) -> BTreeMap<String, (u64, String)> {
+        names
+            .iter()
+            .filter_map(|name| {
+                let field = self.fields.get(name)?;
+                Some((name.clone(), (field.sequence, field.render())))
+            })
+            .collect()
+    }
+
+    /// Each of the fields `before` names whose view moved since, with where it renders and its
+    /// view now.
+    fn moved(&self, before: &BTreeMap<String, (u64, String)>) -> Vec<Moved> {
+        before
+            .iter()
+            .filter_map(|(name, (_, view))| {
+                let field = self.fields.get(name)?;
+                let place = self.places.get(name)?;
+                let now = field.render();
+                (now != *view).then(|| Moved {
+                    field: name.clone(),
+                    place: place.clone(),
+                    view: now,
+                })
+            })
+            .collect()
+    }
+}
+
+/// Whether the held store holds a field of `kind`: text today, every kind once the held store is
+/// generic over them.
+#[must_use]
+pub(super) const fn holds(kind: &Kind) -> bool {
+    matches!(kind, Kind::Text)
+}
+
+impl Txn<'_> {
+    /// The writes of held fields, taken out of `writes`: every other kind stays the field log's.
+    pub(super) fn held_split(
+        &self,
+        writes: Vec<FieldWrite>,
+    ) -> Result<(Vec<FieldWrite>, Vec<FieldWrite>), StorageError> {
+        let mut held = Vec::new();
+        let mut logged = Vec::with_capacity(writes.len());
+        for write in writes {
+            if holds(&self.fields_kind(&write.row.table, &write.field)?) {
+                held.push(write);
+            } else {
+                logged.push(write);
+            }
+        }
+        Ok((held, logged))
+    }
+
+    /// Each held field of `before` whose sequence moved takes the store's next landing token.
+    fn held_landed(
+        &self,
+        holds: &mut Holds,
+        before: &BTreeMap<String, (u64, String)>,
+    ) -> Result<(), StorageError> {
+        let moved: Vec<(String, u64)> = before
+            .iter()
+            .filter_map(|(name, (sequence, _))| {
+                let field = holds.fields.get(name)?;
+                (field.sequence != *sequence).then(|| (name.clone(), field.sequence))
+            })
+            .collect();
+        for (name, sequence) in moved {
+            let token = self.fields_landed_next()?;
+            holds
+                .landings
+                .entry(name)
+                .or_default()
+                .push((token, sequence));
+        }
+        Ok(())
+    }
+
+    /// A pushed mutation's writes of held fields: a record of each against its base, the field
+    /// as its client was handed it at `handed` with this device's own calls when the write is a
+    /// declared argument's, its document showing the view after it. A row the batch inserts
+    /// writes its value plainly: its field's first state is the seed of that value on both sides,
+    /// so the insert records nothing (`arch/writers/wcutover-wire.md`, Inserts).
+    pub(super) fn held_commit(
+        &self,
+        batch: &mut WriteBatch<'_>,
+        writes: Vec<FieldWrite>,
+        handed: Option<u64>,
+        args: &Value,
+        declared: &[(String, String)],
+    ) -> Result<Vec<HeldRow>, StorageError> {
+        let mut rows = Vec::with_capacity(writes.len());
+        let mut rendered = Vec::new();
+        let mut holds = self.store().held.lock();
+        let mut before = BTreeMap::new();
+        for write in writes {
+            let FieldWrite { row, field, value } = write;
+            let RowKey { table, document_id } = row;
+            if batch
+                .fresh_ids
+                .iter()
+                .any(|fresh| fresh.table == table && fresh.document_id == document_id)
+            {
+                continue;
+            }
+            let Value::String(written) = &value else {
+                return Err(untext(&table, &field));
+            };
+            let name = super::reference(&table, &document_id, &field);
+            if !holds.fields.contains_key(&name) {
+                let seed = self
+                    .doc_before(&table, &document_id)?
+                    .and_then(|mut doc| match doc.remove(&field) {
+                        Some(Value::String(text)) => Some(text),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                holds.fields.insert(name.clone(), Field::seed(&seed)?);
+                holds.places.insert(
+                    name.clone(),
+                    HeldPlace {
+                        table: table.clone(),
+                        row: document_id.clone(),
+                        name: field.clone(),
+                    },
+                );
+            }
+            before.entry(name.clone()).or_insert_with(|| {
+                (
+                    holds.fields.get(&name).map_or(0, |field| field.sequence),
+                    String::new(),
+                )
+            });
+            let argument = argument(args, declared, written);
+            let version = holds.version(&name, argument.and(handed));
+            let Some(held) = holds.fields.get_mut(&name) else {
+                return Err(unheld());
+            };
+            let counter = held.write(&value, version, 0)?;
+            let shown = held.render();
+            if shown != *written {
+                rendered.push((
+                    (table.clone(), document_id.clone(), field.clone()),
+                    Value::String(shown),
+                ));
+            }
+            if let Some(counter) = counter {
+                rows.push(HeldRow {
+                    table,
+                    row_id: document_id,
+                    name: field,
+                    field: name,
+                    counter,
+                    argument: argument.map(str::to_owned),
+                });
+            }
+        }
+        self.held_landed(&mut holds, &before)?;
+        holds.collect(&before.keys().collect::<Vec<_>>())?;
+        drop(holds);
+        Self::fields_rendered(batch, &rendered)?;
+        Ok(rows)
+    }
+}
+
+/// The declared argument a write of `written` took as its whole value: the function's one
+/// declared text argument, or among several the one whose value the handler wrote, else none.
+fn argument<'a>(args: &Value, declared: &'a [(String, String)], written: &str) -> Option<&'a str> {
+    let mut texts = declared
+        .iter()
+        .filter(|(_, kind)| kind == "text")
+        .filter_map(|(arg, _)| match args.get(arg) {
+            Some(Value::String(text)) => Some((arg.as_str(), text.as_str())),
+            _ => None,
+        });
+    let (first, value) = texts.next()?;
+    let mut rest = texts.peekable();
+    if rest.peek().is_none() {
+        return Some(first);
+    }
+    std::iter::once((first, value))
+        .chain(rest)
+        .find(|(_, text)| *text == written)
+        .map(|(arg, _)| arg)
+}
+
+#[cold]
+#[inline(never)]
+fn untext(table: &str, field: &str) -> StorageError {
+    StorageError::InvalidArgument(format!(
+        "{table}.{field}: a collaborative text that is not a string"
+    ))
+}
+
+#[cold]
+#[inline(never)]
+fn unheld() -> StorageError {
+    StorageError::Invariant("a held field its commit seeded is gone".to_owned())
+}
+
+impl Txn<'_> {
+    /// `work` over the held fields `names` (each it may move), in one store transaction: each it
+    /// moved takes the store's next landing token, and the document of each whose view moved
+    /// shows it (docs/spec/fields/log.yaml, Unrendered). Answers the commits that showed them.
+    pub(crate) fn held_with(
+        &self,
+        names: &[String],
+        work: &mut dyn FnMut(&mut Holds) -> Result<(), StorageError>,
+    ) -> Result<Vec<CommitResult>, StorageError> {
+        let mut holds = self.store().held.lock();
+        let before = holds.states(names);
+        work(&mut holds)?;
+        self.held_landed(&mut holds, &before)?;
+        holds.collect(&before.keys().collect::<Vec<_>>())?;
+        let moved = holds.moved(&before);
+        drop(holds);
+        let mut committed = Vec::with_capacity(moved.len());
+        for Moved { place, view, .. } in moved {
+            let Some(mut doc) = self.doc_before(&place.table, &place.row)? else {
+                continue;
+            };
+            let runtime = self.store().runtime(&place.table)?;
+            doc.insert(place.name, Value::String(view));
+            committed.push(self.commit(
+                WriteBatch {
+                    doc_writes: vec![DocWrite::listed(
+                        runtime.def.as_ref(),
+                        &place.row,
+                        crate::data::Data::fields(Value::Object(doc))?,
+                        self.store().clock.lock().reading.now_ms(),
+                    )],
+                    ..WriteBatch::default()
+                },
+                &CommitOptions {
+                    source: CommitSource::Remote,
+                    changes: CommitChanges::Omit,
+                    ..CommitOptions::default()
+                },
+            )?);
+        }
+        Ok(committed)
+    }
+}
+
+impl Txn<'_> {
+    pub(crate) fn held_floor(&self, floor: Option<u64>) {
+        self.store().held.lock().floor = floor;
+    }
+}

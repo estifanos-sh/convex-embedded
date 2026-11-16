@@ -6,9 +6,12 @@
  * deployment's counter for the writer and the newest counter it logged written into its admission
  * row, which the push holds already. Nothing shared is read or written.
  */
+import { ConvexError } from "convex/values";
+
 import type { Id } from "../server";
 import { type Store } from "./store";
 import type { Pair } from "./version";
+import type { Behind } from "../../../../../docs/spec/fields/log.yaml";
 
 export interface Logging {
   readonly writer: string;
@@ -26,12 +29,21 @@ export interface Logging {
   readonly forget: readonly Id<"chunkMarkers">[];
   /** The deployment's counter after the call's corrections. */
   readonly deployed?: number;
+  /** The newest counter the writer's admission row named on the stale snapshot the call's view
+   * trusted, `null` for none: the transaction reads it again here, and a call whose view predated
+   * its writer's last call rolls back whole ({@link Behind}). */
+  readonly trusted?: { readonly logged: number | null };
 }
 
 export class Log {
   constructor(private readonly store: Store) {}
 
   async write(logging: Logging): Promise<Id<"chunkRows">[]> {
+    if (
+      logging.trusted !== undefined &&
+      ((await this.store.admission(logging.writer))?.logged ?? null) !== logging.trusted.logged
+    )
+      throw new ConvexError({ embeddedUnread: true });
     const ids: Id<"chunkRows">[] = [];
     const seqs = new Map<string, number>();
     for (const row of logging.rows) {

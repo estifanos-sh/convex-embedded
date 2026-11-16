@@ -79,6 +79,17 @@ export class Registered {
       : Registered.validators(Reflect.get(this.value, "args"), true);
   }
 
+  /** Each argument a replicated mutation declared a collaborative whole value, by its merge kind:
+   * the arguments a device diffs its held fields against. */
+  get declared(): Record<string, string> | null {
+    const declared: unknown = Reflect.get(this.value, "__embeddedDeclared");
+    if (typeof declared !== "object" || declared === null) return null;
+    const out: Record<string, string> = {};
+    for (const [name, kind] of Object.entries(declared))
+      if (typeof kind === "string") out[name] = kind;
+    return Object.keys(out).length === 0 ? null : out;
+  }
+
   /** The declared return value's validator, as the text `exportReturns` prints. */
   get returns(): string | null {
     return typeof this.value === "function"
@@ -151,6 +162,7 @@ export class Registry {
         placement: registered.placement,
         args: registered.args,
         returns: registered.returns,
+        declared: registered.declared,
       })),
       ...Object.entries(this.hosted.functions).map(([name, kind]) => ({
         name,

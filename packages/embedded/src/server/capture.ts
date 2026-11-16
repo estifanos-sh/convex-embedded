@@ -13,6 +13,7 @@ import { hashDocument, hashValue } from "../lib/hash";
 import { Domain } from "../lib/domain";
 import { ensureReplicatedTable } from "../schema/define";
 import { fieldValue } from "../schema/field";
+import { EMBEDDED } from "../schema/table";
 import { root } from "../schema/disclosure";
 import { ProjectedQuery } from "./hosted";
 import { DocumentSize } from "../lib/size";
@@ -64,6 +65,8 @@ export class Capture implements HostedWriter {
     const row = await this.known(table, id);
     return (row === null ? undefined : fieldValue(row, field)) ?? null;
   });
+  /** What a read of each field held as chunks answers in a device's record: `render(S)`, by row. */
+  readonly #heads = new Map<string, Map<string, ConvexValue>>();
   /** {@link Seated}: what each field a seat wrote held before the first seat of it, by row. */
   readonly #before = new Map<string, Map<string, unknown>>();
   /** The fields `store` wrote, by row and field. */
@@ -193,7 +196,7 @@ export class Capture implements HostedWriter {
 
   async insert<T extends string>(table: T, handed: GenericDocument): Promise<GenericId<T>> {
     ensureReplicatedTable(this.installation.tableNames, table);
-    const value = owned(handed);
+    const value = Capture.#unversioned(this.installation.mergeFields.get(table), owned(handed));
     bounded(value, this.idLength(table, value));
     const id = await this.turn.after(async () => await this.writer().insert(table, value));
     this.ledger.insert(table, id);
@@ -254,11 +257,16 @@ export class Capture implements HostedWriter {
     named: (field: string) => boolean,
   ): void {
     if (current === null) return;
-    for (const field of this.installation.mergeFields.get(table)?.keys() ?? []) {
+    const merged = this.installation.mergeFields.get(table);
+    if (merged === undefined) return;
+    for (const field of merged.keys()) {
       if (!named(field)) continue;
       const held = fieldValue(current, field);
       if (held !== undefined) assignField(plain, field, held);
     }
+    if (!named(EMBEDDED)) return;
+    if (Object.hasOwn(current, EMBEDDED)) plain[EMBEDDED] = current[EMBEDDED];
+    else Reflect.deleteProperty(plain, EMBEDDED);
   }
 
   async replace(
@@ -455,6 +463,14 @@ export class Capture implements HostedWriter {
     }
   }
 
+  /** A field held as chunks reads `read` in this record. */
+  head(table: string, rowId: string, field: string, read: ConvexValue): void {
+    const key = memberKey(table, rowId);
+    const held = this.#heads.get(key) ?? new Map<string, ConvexValue>();
+    held.set(field, read);
+    this.#heads.set(key, held);
+  }
+
   /** {@link Fence} */
   handed(table: string, rowId: string): boolean {
     return this.#handed.has(memberKey(table, rowId));
@@ -580,6 +596,8 @@ export class Capture implements HostedWriter {
           (await this.source?.overlay(table, value)) ?? {},
         ))
           assignField(row, field, held ?? DELETE_FIELD);
+        for (const [field, read] of this.#heads.get(memberKey(table, rowId)) ?? [])
+          assignField(row, field, read);
         for (const [field, written] of this.ledger.written(table, rowId))
           assignField(row, field, written === null ? DELETE_FIELD : written);
       }
@@ -591,20 +609,33 @@ export class Capture implements HostedWriter {
           this.#snapshot.delete(key);
         }
         this.#read.add(key);
-        out.push(Value.clone(row));
+        out.push(Capture.#unversioned(declared, Value.clone(row)));
         continue;
       }
       if (!this.captured.has(key) && !this.nested.has(key)) this.#members.push(key);
+      const versions: unknown = declared === undefined ? undefined : row[EMBEDDED];
+      Capture.#unversioned(declared, row);
       this.captured.set(key, {
         table,
         rowId,
         fields: row,
         mergeFields: declared === undefined ? [] : [...declared.keys()],
+        ...(versions === undefined ? {} : { embedded: versions }),
       });
       // A handler may change what it reads in place: what it was handed is its own.
       out.push(this.#tracked(key, declared, Value.clone(row)));
     }
     return out;
+  }
+
+  /** A row as a handler reads it: without the version entries its settle writes. */
+  static #unversioned(
+    this: void,
+    declared: ReadonlyMap<string, unknown> | undefined,
+    row: GenericDocument,
+  ): GenericDocument {
+    if (declared !== undefined) Reflect.deleteProperty(row, EMBEDDED);
+    return row;
   }
 
   /** Rows a nested replicated query read, joined to this capture's. */

@@ -6,7 +6,10 @@ import { Settle } from "@estifanos-sh/convex-embedded/internal/replicated";
 import { components } from "../../mount";
 import { analysis } from "../schema.js";
 
-export const { run, fold, rows, driving } = new Settle({
+const settled = new Settle({
   component: components.embedded,
   analysis,
 });
+
+export const { run, fold, rows, driving } = settled;
+export const { settle, deciding, checking, further } = settled.folds;

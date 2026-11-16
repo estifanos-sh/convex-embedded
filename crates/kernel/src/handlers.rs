@@ -824,6 +824,7 @@ impl Handlers {
         }
         paths.sort();
         paths.dedup();
+        let merged = declared.merged.clone();
         self.next += 1;
         let request = self.request_id();
         let mut state = State::new(
@@ -844,7 +845,8 @@ impl Handlers {
         }
         let mut time = cx.now.wall_ms();
         if call.kind == Kind::Mutation {
-            match Self::start(cx.store, &mut state, call, &args, &paths, placement) {
+            let given = (&args, merged.as_slice(), paths.as_slice());
+            match Self::start(cx.store, &mut state, call, given, placement) {
                 Ok(Started::Run(started)) => {
                     time = started;
                     if placement != Placement::Local {
@@ -878,18 +880,15 @@ impl Handlers {
         let loads = cx.store.fields().loads();
         let met = cx.store.fields().met();
         let executed = self.execute(cx, &mut state, &name, call.kind, &bytes, (seed, time));
-        match executed {
-            Ok(_) => {}
-            Err(message) => {
-                if call.kind == Kind::Mutation {
-                    cx.store.run().finish(RunFinish::Threw).ok();
-                }
-                let loading = loading(cx.store, loads, &message);
-                return Ran {
-                    loading,
-                    ..Ran::failed(message)
-                };
+        if let Err(message) = executed {
+            if call.kind == Kind::Mutation {
+                cx.store.run().finish(RunFinish::Threw).ok();
             }
+            let loading = loading(cx.store, loads, &message);
+            return Ran {
+                loading,
+                ..Ran::failed(message)
+            };
         }
         if call.kind == Kind::Mutation {
             self.finish_mutation(cx, state, &name, call, loads)
@@ -903,8 +902,7 @@ impl Handlers {
         store: &EmbeddedStore,
         state: &mut State,
         call: &Call<'_>,
-        args: &Value,
-        paths: &[String],
+        (args, merged, paths): (&Value, &[(String, String)], &[String]),
         placement: Placement,
     ) -> Result<Started, Fault> {
         let device = placement == Placement::Local;
@@ -926,6 +924,7 @@ impl Handlers {
                     schema_hash: push.schema_hash.clone(),
                     module_graph_hash: push.module_graph_hash.clone(),
                     handed: call.options.handed,
+                    declared: merged.to_vec(),
                 }),
             })
             .map_err(typed)?;

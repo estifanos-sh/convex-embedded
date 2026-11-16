@@ -45,6 +45,9 @@ pub(crate) struct Function {
 /// A function's declared validators, compiled, and where each types ids.
 pub(crate) struct Declared {
     pub(crate) args: Option<Validator>,
+    /// Each argument the function declared a collaborative whole value (`e.text()`,
+    /// `e.rich()`), by name, with its merge kind.
+    pub(crate) merged: Vec<(String, String)>,
     pub(crate) returns: Option<Validator>,
     pub(crate) walk: Option<storage::walk::Walk>,
     pub(crate) returns_walk: Option<storage::walk::Walk>,
@@ -170,8 +173,16 @@ impl Registry {
             .ok_or_else(malformed)?;
         let (args, walk) = declared(item, name, "args", "exportArgs")?;
         let (returns, returns_walk) = declared(item, name, "returns", "exportReturns")?;
+        let merged = match item.get("declared") {
+            Some(Value::Object(declared)) => declared
+                .iter()
+                .filter_map(|(arg, kind)| Some((arg.to_owned(), kind.as_str()?.to_owned())))
+                .collect(),
+            _ => Vec::new(),
+        };
         Ok(function.declared.get_or_init(|| Declared {
             args,
+            merged,
             returns,
             walk,
             returns_walk,

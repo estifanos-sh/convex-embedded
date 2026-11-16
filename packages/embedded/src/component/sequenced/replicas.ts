@@ -6,14 +6,22 @@ import { DocumentSize } from "../../lib/size";
 import { Writer } from "../../sequence/id";
 import { Stamp } from "../stamp";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
-import type { Answered, Committed, Effects, Receipt, Refused, Settled } from "./answers";
+import type {
+  Answered,
+  Committed,
+  Effects,
+  HeldAnswer,
+  Receipt,
+  Refused,
+  Settled,
+} from "./answers";
 import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
 import { Capabilities } from "./capabilities";
 import { Claim, type Envelope } from "./claim";
 import { Secret } from "./secret";
 import type { Admissions } from "./admissions";
-import type { Retired } from "../../../../../docs/spec/mutations/admission.yaml";
+import type { Resend, Retired } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Oversized } from "../../../../../docs/spec/mutations/settlement.yaml";
 import type {
   Admission,
@@ -133,6 +141,28 @@ export class Replicas {
     });
   }
 
+  /** Keeps each record's held verdicts on the receipt its settle wrote in this transaction, so a
+   * resend is answered them ({@link Resend}). */
+  static async hold(
+    this: void,
+    db: MutationCtx["db"],
+    writer: string,
+    verdicts: readonly { counter: number; held: readonly HeldAnswer[] }[],
+  ): Promise<void> {
+    for (const { counter, held } of verdicts) {
+      const receipt = await db
+        .query("receipts")
+        .withIndex("by_writer_and_counter", (q) => q.eq("writer", writer).eq("counter", counter))
+        .unique();
+      if (receipt === null)
+        throw new ConvexError({
+          code: "EMBEDDED_INVARIANT",
+          message: "a held record's verdict names no receipt",
+        });
+      await db.patch("receipts", receipt._id, { held: [...held] });
+    }
+  }
+
   /** {@link Admitted} */
   static async open(
     this: void,
@@ -217,6 +247,7 @@ export class Replicas {
       ...(receipt.effects === undefined ? {} : { effects: receipt.effects }),
       ...(receipt.error === undefined ? {} : { error: receipt.error }),
       ...(receipt.fields === undefined ? {} : { fields: receipt.fields }),
+      ...(receipt.held === undefined ? {} : { held: receipt.held }),
     };
   }
 
@@ -225,6 +256,7 @@ export class Replicas {
     effects?: Effects,
     error?: Refused,
     fields: readonly Committed[] = [],
+    verdicts: readonly HeldAnswer[] = [],
   ): Promise<Answered> {
     const { envelope, rows, clock, minted, acked, identity, root } = this.claimed;
     const counter = envelope.mutationId;
@@ -235,6 +267,7 @@ export class Replicas {
       ...(effects === undefined ? {} : { effects }),
       ...(error === undefined ? {} : { error }),
       ...(fields.length === 0 ? {} : { fields: [...fields] }),
+      ...(verdicts.length === 0 ? {} : { held: [...verdicts] }),
     };
     const hex = this.writer.hex;
     const kept = error?.data === undefined ? receipt : await this.#bounded(hex, receipt);

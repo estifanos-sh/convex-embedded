@@ -1,0 +1,353 @@
+/**
+ * A push call's fields held as chunks (hybrid H): each field's `S`, read once a call on a stale
+ * snapshot as the field's first record names it, and moved by each record of the call in turn. A
+ * record is prepared before its handler runs (its reads answer `render(S)`, its declared argument
+ * is `render(S + edit)`, its ops admitted), judged once it ran (applied when it wrote
+ * `render(S + ops)`, replaced by the deployment's correction otherwise), and the call's rows are
+ * logged once at its end, one row a field, each with the wake of its settle.
+ */
+import { ConvexError, type Value } from "convex/values";
+import type { GenericDataModel, GenericMutationCtx } from "convex/server";
+
+import { Addressed } from "../component/chunked/addressed";
+import type { Further } from "../component/chunked/further";
+import { Head } from "../component/chunked/head";
+import { type Logged, Records } from "../component/chunked/records";
+import { type Snap, Snapshot } from "../component/chunked/snapshot";
+import { type Pair, type Version, digest } from "../component/chunked/version";
+import type { Edited } from "../sequence/chunk/fold";
+import { Row } from "../sequence/chunk/op";
+import type { Kind } from "../sequence/schema";
+import { Values } from "../sequence/values";
+import { hostedError } from "../lib/error";
+import type { Refused } from "../component/sequenced/answers";
+import type { HeldAnswer, HeldCall, HeldField, Pushed } from "./batch";
+import { type Checked, Folds, type Place } from "./folds";
+import type { Installation } from "./installation";
+import type { Behind, Unlanded } from "../../../../docs/spec/fields/log.yaml";
+
+type Ctx = GenericMutationCtx<GenericDataModel>;
+
+/** What a record's handler runs with for one held field it names. */
+export interface Prepared {
+  readonly table: string;
+  readonly rowId: string;
+  readonly name: string;
+  /** `render(S)`: what a read of the field answers. */
+  readonly read: Value;
+  /** The argument the handler takes as its declared whole value, and its value. */
+  readonly argument?: string;
+  readonly value: Value;
+  /** `render(S + ops)`: the write that applies the record as authored. */
+  readonly expected: Value;
+}
+
+export type Preparing =
+  | { readonly kind: "ready"; readonly held: readonly Prepared[] }
+  | { readonly kind: "refused"; readonly code: string; readonly held: readonly HeldAnswer[] };
+
+/** A field's state across the call. */
+interface Holding {
+  readonly place: Place;
+  readonly kind: Kind;
+  readonly checked: { readonly value: Value; readonly entry?: Version; readonly snap: Snap };
+  head: Head;
+  readonly started: boolean;
+  readonly logged: Logged[];
+  /** Records prepared and not judged yet, in the call's order, each with its reads and the write
+   * that applies it. */
+  readonly pending: {
+    readonly counter: number;
+    readonly ops: readonly Edited[];
+    readonly read: Value;
+    readonly expected: Value;
+  }[];
+  pair?: Pair;
+}
+
+const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
+
+export class Heads {
+  /** The kinds a device holds as chunks; every other kind is the frontier log's. */
+  static readonly KINDS: ReadonlySet<string> = new Set(["text"]);
+  readonly #fields = new Map<string, Holding>();
+  /** Each record's rows of a field, decoded once, by field and record counter. */
+  readonly #edits = new Map<string, Edited[]>();
+  /** Every record's rows of a field as its check reads them, one encoding a record. */
+  readonly #ops = new Map<string, ArrayBuffer[]>();
+  readonly #verdicts: { counter: number; held: HeldAnswer[] }[] = [];
+  #viewed: Map<string, Checked["fields"][number]> | undefined;
+  #trusted: { logged: number | null } | undefined;
+  #ended = false;
+
+  /** `places`: every held field the call's records carry; `held`: each record's entries. */
+  constructor(
+    private readonly ctx: Ctx,
+    private readonly installation: Installation,
+    private readonly call: HeldCall,
+    private readonly places: readonly Place[],
+    held: readonly (readonly HeldField[])[],
+  ) {
+    for (const entries of held)
+      for (const entry of entries) {
+        const edits = entry.rows.map(({ address, row }) => ({
+          address,
+          ops: Row.decode(new Uint8Array(row), Row.OWN).ops,
+        }));
+        this.#edits.set(Heads.#key(entry.field, entry.counter), edits);
+        const ops = this.#ops.get(entry.field) ?? [];
+        ops.push(stored(Addressed.encode(edits)));
+        this.#ops.set(entry.field, ops);
+      }
+  }
+
+  static #key(this: void, field: string, counter: number): string {
+    return `${field}\u0000${counter}`;
+  }
+
+  static holds(this: void, kind: Kind | undefined): kind is Kind {
+    return kind !== undefined && Heads.KINDS.has(kind.kind);
+  }
+
+  /** Whether a replaced record ended the call: the records after it are not run. */
+  get ended(): boolean {
+    return this.#ended;
+  }
+
+  async #further(): Promise<Further> {
+    return {
+      bodies: async (field, incs, version) =>
+        (await this.ctx.runQuery(
+          Folds.FURTHER,
+          { field, incs: [...incs], version },
+          { useStaleSnapshot: true },
+        )) ?? undefined,
+    };
+  }
+
+  /** {@link Behind}: every field's `S` in one read on a stale snapshot, trusted when it is at or
+   * past the writer's last answered call and knows every chunk the call's rows name, the call's log
+   * then reading the writer's admission again; otherwise, and for a call sent again whole, read in
+   * the transaction. */
+  async #view(): Promise<Map<string, Checked["fields"][number]>> {
+    if (this.#viewed !== undefined) return this.#viewed;
+    const asking = {
+      writer: this.call.writer,
+      whole: this.call.whole,
+      fields: this.places.map((place) => ({ ...place, ops: this.#ops.get(place.field) ?? [] })),
+    };
+    let checked = this.call.whole
+      ? await this.ctx.runQuery(Folds.CHECK, asking)
+      : await this.ctx.runQuery(Folds.CHECK, asking, { useStaleSnapshot: true });
+    const first = checked.fields[0]?.snap;
+    const { after } = this.call;
+    if (
+      !this.call.whole &&
+      first !== undefined &&
+      after !== undefined &&
+      checked.at >= after &&
+      checked.fields.every(({ snap }) => snap.behind !== true)
+    )
+      this.#trusted = {
+        logged: (await new Snapshot(first).admission(this.call.writer))?.logged ?? null,
+      };
+    else if (!this.call.whole) checked = await this.ctx.runQuery(Folds.CHECK, asking);
+    this.#viewed = new Map(
+      this.places.flatMap(({ field }, at) => {
+        const viewed = checked.fields[at];
+        return viewed === undefined ? [] : [[field, viewed] as const];
+      }),
+    );
+    return this.#viewed;
+  }
+
+  async #open(
+    held: HeldField,
+    kind: Kind,
+    value: (place: Place) => Promise<Value | undefined>,
+  ): Promise<Holding> {
+    const place = { field: held.field, table: held.table, rowId: held.rowId, name: held.name };
+    const checked = (await this.#view()).get(held.field);
+    if (checked === undefined) throw hostedError("EMBEDDED_INVARIANT", "a held field unviewed");
+    const written = await value(place);
+    const at = written ?? checked.value;
+    const asked = {
+      field: held.field,
+      kind,
+      writer: this.call.writer,
+      digest: digest(at),
+      ops: this.#ops.get(held.field) ?? [],
+    };
+    const head = await Head.open(checked.snap, asked, kind, at, await this.#further());
+    return {
+      place,
+      kind,
+      checked: { ...checked, value: at },
+      head,
+      started: checked.snap.heads.length > 0,
+      logged: [],
+      pending: [],
+    };
+  }
+
+  /** `S` again from the call's snapshot with the records the call logged so far, then those of
+   * `kept`: a record that did not run left its ops in `S`. */
+  async #rebuild(holding: Holding, kept: Holding["pending"] = []): Promise<void> {
+    const { checked, place, kind } = holding;
+    const asked = {
+      field: place.field,
+      kind,
+      writer: this.call.writer,
+      digest: digest(checked.value),
+      ops: [],
+    };
+    const head = await Head.open(checked.snap, asked, kind, checked.value, await this.#further());
+    const again = [
+      ...holding.logged.map((logged) => [...logged.ops, ...(logged.correction ?? [])]),
+      ...kept.map((pending) => pending.ops),
+    ];
+    for (const ops of again) {
+      await head.field.need(ops, head.own);
+      head.field.apply(ops, head.own, head.field.judge(ops, head.own));
+    }
+    holding.head = head;
+    holding.pending.splice(0, holding.pending.length, ...kept);
+  }
+
+  /** A record before its handler runs. `value`: a row's field as the call's earlier records left
+   * it, for a row the call inserted. {@link Unlanded} */
+  async prepare(
+    record: Pushed,
+    value: (place: Place) => Promise<Value | undefined>,
+  ): Promise<Preparing> {
+    const out: Prepared[] = [];
+    const touched: Holding[] = [];
+    const pending: [Holding, Holding["pending"][number]][] = [];
+    for (const held of record.held ?? []) {
+      const kind = this.installation.kinds.get(held.table)?.get(held.name);
+      const edits = this.#edits.get(Heads.#key(held.field, held.counter));
+      if (!Heads.holds(kind) || edits === undefined)
+        return await this.#refuse(record, touched, "EMBEDDED_INVARIANT");
+      let holding = this.#fields.get(held.field);
+      if (holding === undefined) {
+        holding = await this.#open(held, kind, value);
+        this.#fields.set(held.field, holding);
+      }
+      if (holding.head.restored(held.pair, holding.checked.entry))
+        return await this.#refuse(record, touched, "EMBEDDED_REJECTED");
+      const read = holding.head.render();
+      touched.push(holding);
+      const refused = await holding.head.admit(edits);
+      if (refused !== undefined) return await this.#refuse(record, touched, refused);
+      const expected = holding.head.render();
+      if (held.edit !== undefined)
+        throw hostedError("EMBEDDED_INVARIANT", "a declared argument's edit apart from its row");
+      holding.pair = held.pair;
+      pending.push([holding, { counter: held.counter, ops: edits, read, expected }]);
+      out.push({
+        table: held.table,
+        rowId: held.rowId,
+        name: held.name,
+        read,
+        ...(held.argument === undefined ? {} : { argument: held.argument }),
+        value: expected,
+        expected,
+      });
+    }
+    for (const [holding, prepared] of pending) holding.pending.push(prepared);
+    return { kind: "ready", held: out };
+  }
+
+  async #refuse(record: Pushed, touched: readonly Holding[], code: string): Promise<Preparing> {
+    for (const holding of new Set(touched)) await this.#rebuild(holding, [...holding.pending]);
+    return {
+      kind: "refused",
+      code,
+      held: (record.held ?? []).map(({ field }) => ({ field, verdict: "refused", code })),
+    };
+  }
+
+  /** A record refused for a held field's `code`, as the receipt's typed refusal carries it. */
+  static rejected(this: void, code: string): Refused {
+    return { code: "EMBEDDED_REJECTED", reason: `a held field refused ${code}` };
+  }
+
+  /** Whether `error` is a judge's unread throw, which ends the call rolled back whole. */
+  static unread(this: void, error: unknown): boolean {
+    return (
+      error instanceof ConvexError && Reflect.get(Object(error.data), "embeddedUnread") === true
+    );
+  }
+
+  /** Records prepared that did not run (a handler threw, or a run ended before them): `S` stands
+   * without their ops. */
+  async unrun(): Promise<void> {
+    for (const holding of this.#fields.values())
+      if (holding.pending.length > 0) await this.#rebuild(holding);
+  }
+
+  /** The record ran and wrote `written` of each held field it names: applied, or replaced and the
+   * call ended after it. A correction whose chunks no snapshot at `S`'s control version answered
+   * rolls the call back whole, for the device to send it again reading every chunk. */
+  async judge(record: Pushed, written: (place: Place) => Value | undefined): Promise<HeldAnswer[]> {
+    const answers: HeldAnswer[] = [];
+    for (const held of record.held ?? []) {
+      const holding = this.#fields.get(held.field);
+      if (holding === undefined) throw hostedError("EMBEDDED_INVARIANT", "a held field unprepared");
+      const prepared = holding.pending.shift();
+      if (prepared?.counter !== held.counter)
+        throw hostedError("EMBEDDED_INVARIANT", "a held record judged out of its order");
+      const { ops, read, expected } = prepared;
+      const wrote = written(holding.place) ?? read;
+      if (Values.equal(wrote, expected)) {
+        holding.logged.push({ counter: held.counter, ops });
+        answers.push({ field: held.field, verdict: "applied" });
+        continue;
+      }
+      await this.#rebuild(holding);
+      if ((await holding.head.admit(ops)) !== undefined)
+        throw hostedError("EMBEDDED_INVARIANT", "a held record admitted once refused again");
+      const correction = await holding.head.correct(wrote);
+      if (correction === undefined) throw new ConvexError({ embeddedUnread: true });
+      holding.logged.push({ counter: held.counter, ops, correction });
+      answers.push({
+        field: held.field,
+        verdict: "replaced",
+        correction: stored(Addressed.encode(correction)),
+      });
+      this.#ended = true;
+    }
+    if (answers.length > 0) this.#verdicts.push({ counter: record.counter, held: answers });
+    return answers;
+  }
+
+  /** The call's rows, one a field it logged, each with its settle's wake; and the markers its
+   * fence made durable. */
+  async log(): Promise<void> {
+    const rows = [];
+    let deployed: number | undefined;
+    for (const holding of this.#fields.values()) {
+      const last = holding.logged[holding.logged.length - 1];
+      if (last === undefined) continue;
+      const wake = await Folds.wake(this.ctx, holding.place);
+      deployed = Math.max(deployed ?? 0, holding.head.counter);
+      rows.push({
+        field: holding.place.field,
+        records: stored(new Records(holding.logged).encode()),
+        last: last.counter,
+        wake,
+        ...(holding.pair === undefined ? {} : { pair: holding.pair }),
+        ...(holding.started ? {} : { seed: digest(holding.checked.value) }),
+      });
+    }
+    if (rows.length === 0 && this.call.forget.length === 0) return;
+    await this.ctx.runMutation(this.installation.component.chunks.log, {
+      writer: this.call.writer,
+      rows,
+      forget: this.call.forget,
+      ...(deployed === undefined ? {} : { deployed }),
+      ...(this.#trusted === undefined ? {} : { trusted: this.#trusted }),
+      verdicts: this.#verdicts,
+    });
+  }
+}

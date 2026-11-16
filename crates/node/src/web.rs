@@ -6,16 +6,20 @@
 pub mod heap;
 pub mod memory;
 
+use std::cell::RefCell;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use binding::{Failure, Message, Reader, Reply};
 use kernel::{Core, Time};
 
-/// Every core this module has open, by handle (its index plus one).
-static CORES: Mutex<Vec<Option<Core>>> = Mutex::new(Vec::new());
+thread_local! {
+    /// Every core this module has open, by handle (its index plus one), on the worker's one
+    /// thread: a core holds its held fields by `Rc` (`storage::held`), so it never leaves it.
+    static CORES: RefCell<Vec<Option<Core>>> = const { RefCell::new(Vec::new()) };
+}
 
-fn cores() -> MutexGuard<'static, Vec<Option<Core>>> {
-    CORES.lock().unwrap_or_else(PoisonError::into_inner)
+fn cores<T>(work: impl FnOnce(&mut Vec<Option<Core>>) -> T) -> T {
+    CORES.with_borrow_mut(work)
 }
 
 /// The reply `work` answers on the core `handle` names, or that it is closed.
@@ -29,16 +33,17 @@ fn with(
         Ok(now) => now,
         Err(failure) => return memory::reply(Reply::failed(&failure)),
     };
-    let mut cores = cores();
-    let core = usize::try_from(handle)
-        .ok()
-        .and_then(|handle| handle.checked_sub(1))
-        .and_then(|index| cores.get_mut(index))
-        .and_then(Option::as_mut);
-    memory::reply(match core {
-        Some(core) => work(core, now),
-        None => Reply::failed(&storage(storage::StorageError::Closed)).into(),
-    })
+    memory::reply(cores(|cores| {
+        let core = usize::try_from(handle)
+            .ok()
+            .and_then(|handle| handle.checked_sub(1))
+            .and_then(|index| cores.get_mut(index))
+            .and_then(Option::as_mut);
+        match core {
+            Some(core) => work(core, now),
+            None => Reply::failed(&storage(storage::StorageError::Closed)).into(),
+        }
+    }))
 }
 
 #[cold]
@@ -137,15 +142,16 @@ fn open(request: &[u8], now: Time) -> Result<u32, Failure> {
     input.finish()?;
     let core =
         Core::open(&path, &selector_key, &default_identity_key, entropy, now).map_err(storage)?;
-    let mut cores = cores();
     // A closed core's slot is reused, so opening and closing never grows the table.
-    let index = if let Some(index) = cores.iter().position(Option::is_none) {
-        cores[index] = Some(core);
-        index
-    } else {
-        cores.push(Some(core));
-        cores.len() - 1
-    };
+    let index = cores(|cores| {
+        if let Some(index) = cores.iter().position(Option::is_none) {
+            cores[index] = Some(core);
+            index
+        } else {
+            cores.push(Some(core));
+            cores.len() - 1
+        }
+    });
     u32::try_from(index + 1)
         .map_err(|_| Failure::coded("EMBEDDED_INVARIANT", "too many open stores"))
 }
@@ -299,7 +305,7 @@ pub extern "C" fn core_close(handle: u32, mono_ms: f64, wall_ms: f64) -> *mut u8
     let core = usize::try_from(handle)
         .ok()
         .and_then(|handle| handle.checked_sub(1))
-        .and_then(|index| cores().get_mut(index).and_then(Option::take));
+        .and_then(|index| cores(|cores| cores.get_mut(index).and_then(Option::take)));
     memory::reply(Reply::done(match core {
         Some(mut core) => core.close(now).map_err(storage),
         None => Ok(()),

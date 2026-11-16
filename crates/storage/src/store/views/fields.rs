@@ -278,6 +278,39 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_landed())
     }
 
+    /// `work` over the held fields (`crate::store::Holds`) `names` in one transaction; each it
+    /// moved takes the store's next landing token, and its row's document shows its view.
+    /// Answers `work`'s answer and the commits that showed them.
+    pub fn held<T>(
+        &self,
+        names: &[String],
+        work: impl FnOnce(&mut crate::store::Holds) -> Result<T, StorageError>,
+    ) -> Result<(T, Vec<CommitResult>), StorageError> {
+        let mut work = Some(work);
+        let mut out = None;
+        let committed = self.store.read(|txn| {
+            txn.atomic(|| {
+                txn.held_with(names, &mut |holds| {
+                    if let Some(work) = work.take() {
+                        out = Some(work(holds)?);
+                    }
+                    Ok(())
+                })
+            })
+        })?;
+        let out = out.ok_or_else(unran)?;
+        Ok((out, committed))
+    }
+
+    /// build5.md §9.2: the least landing token a live client of the core acknowledged, none with
+    /// no client, below which the held fields keep no landing.
+    pub fn floor(&self, floor: Option<u64>) -> Result<(), StorageError> {
+        self.store.read(|txn| {
+            txn.held_floor(floor);
+            Ok(())
+        })
+    }
+
     /// docs/spec/fields/log.yaml, Unlanded
     pub fn landing(&self, push: &crate::push::Push) -> Result<bool, StorageError> {
         self.store.read(|txn| txn.fields_landing(push))
@@ -353,4 +386,10 @@ impl Fields<'_> {
             .read(|txn| Ok::<_, StorageError>(txn.store().fields.lock().reads()))
             .unwrap_or(0)
     }
+}
+
+#[cold]
+#[inline(never)]
+fn unran() -> StorageError {
+    StorageError::Invariant("a held work that never ran".to_owned())
 }

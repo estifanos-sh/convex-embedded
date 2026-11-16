@@ -59,6 +59,16 @@ export const fieldAnswerValidator = v.object({
 });
 
 /** {@link Resend} */
+/** How a record's write of a field held as chunks stood: applied, replaced by the deployment's
+ * correction, or refused with its code. */
+export const heldAnswerValidator = v.object({
+  field: v.string(),
+  verdict: v.union(v.literal("applied"), v.literal("replaced"), v.literal("refused")),
+  correction: v.optional(v.bytes()),
+  code: v.optional(v.string()),
+});
+export type HeldAnswer = Infer<typeof heldAnswerValidator>;
+
 export const receiptValidator = v.object({
   counter: v.number(),
   claim: v.string(),
@@ -66,6 +76,8 @@ export const receiptValidator = v.object({
   effects: v.optional(effectsValidator),
   error: v.optional(errorValidator),
   fields: v.optional(v.array(committedValidator)),
+  /** {@link Resend} */
+  held: v.optional(v.array(heldAnswerValidator)),
 });
 export type Receipt = Infer<typeof receiptValidator>;
 
@@ -87,6 +99,7 @@ export const answerValidator = v.object({
   effects: v.optional(effectsValidator),
   error: v.optional(errorValidator),
   fields: v.optional(v.array(fieldAnswerValidator)),
+  held: v.optional(v.array(heldAnswerValidator)),
 });
 export type Answered = Infer<typeof answerValidator>;
 

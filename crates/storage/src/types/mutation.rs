@@ -30,6 +30,7 @@ pub struct CommitPush {
     pub after_images_commit_ts: bool,
     /// docs/spec/fields/base.yaml, Device
     pub(crate) handed: Option<u64>,
+    pub(crate) declared: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

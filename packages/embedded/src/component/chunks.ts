@@ -21,7 +21,9 @@ import { ConvexReads } from "./chunked/reads";
 import { ConvexStore, stored } from "./chunked/store";
 import { ensureKind, kindValidator } from "./chunked/kind";
 import { pairValidator, versionValidator } from "./chunked/version";
+import { heldAnswerValidator } from "./sequenced/answers";
 import { Capabilities } from "./sequenced/capabilities";
+import { Replicas } from "./sequenced/replicas";
 
 const rowValidator = v.object({
   field: v.string(),
@@ -65,6 +67,31 @@ export const check = query({
     new Check(new ConvexReads(ctx)).read({ ...args, kind: ensureKind(args.kind) }),
 });
 
+/** A call's `S` for each field it carries, on the caller's (stale) snapshot, in one read: each
+ * field's documents as `check` reads them. */
+export const view = query({
+  args: {
+    writer: v.string(),
+    whole: v.boolean(),
+    fields: v.array(
+      v.object({
+        field: v.string(),
+        kind: kindValidator,
+        digest: v.string(),
+        ops: v.array(v.bytes()),
+      }),
+    ),
+  },
+  returns: v.array(snapValidator),
+  handler: async (ctx, { writer, whole, fields }) => {
+    const check = new Check(new ConvexReads(ctx));
+    const snaps: Snap[] = [];
+    for (const asked of fields)
+      snaps.push(await check.read({ ...asked, kind: ensureKind(asked.kind), writer, whole }));
+    return snaps;
+  },
+});
+
 /** The newest counter the writer's calls logged, which the push reads in its transaction to
  * trust its check's stale snapshot (`Snapshot.behind`). */
 export const admitted = query({
@@ -94,9 +121,17 @@ export const log = mutation({
     rows: v.array(rowValidator),
     forget: v.array(v.id("chunkMarkers")),
     deployed: v.optional(v.number()),
+    trusted: v.optional(v.object({ logged: v.union(v.null(), v.number()) })),
+    /** Each record's held verdicts, kept on its receipt so a resend is answered them. */
+    verdicts: v.optional(
+      v.array(v.object({ counter: v.number(), held: v.array(heldAnswerValidator) })),
+    ),
   },
   returns: v.array(v.id("chunkRows")),
-  handler: (ctx, args) => new Log(new ConvexStore(ctx)).write(args),
+  handler: async (ctx, { verdicts, ...args }) => {
+    await Replicas.hold(ctx.db, args.writer, verdicts ?? []);
+    return await new Log(new ConvexStore(ctx)).write(args);
+  },
 });
 
 export const driving = query({
@@ -203,6 +238,7 @@ export const chunks = query({
     value: v.any(),
     entry: v.optional(versionValidator),
     version: v.optional(versionValidator),
+    writer: v.optional(v.string()),
   },
   returns: v.union(
     v.object({ kind: v.literal("unstarted") }),
@@ -220,6 +256,8 @@ export const chunks = query({
         }),
       ),
       chunks: v.array(v.object({ inc: v.number(), chunk: v.bytes() })),
+      maps: v.array(v.bytes()),
+      own: v.optional(v.number()),
       adopted: v.boolean(),
     }),
   ),
@@ -231,11 +269,13 @@ export const chunks = query({
       args.value,
       args.entry,
       args.version,
+      args.writer,
     );
     if (answer.kind === "unstarted") return answer;
     const directory = answer.directory;
     return {
       ...answer,
+      maps: answer.maps.map(stored),
       router: stored(answer.router),
       directory: directory === undefined ? undefined : stored(directory),
       nested: answer.nested.map((each) => ({

@@ -5,13 +5,16 @@ message: A pushed record's run calls the component only through the calls listed
 note: |
   docs/spec/mutations/nested.yaml, Seated: a nested call reads the rows its caller seated, so the
   push path makes no component call to share a run's state. The component functions it may call
-  are `fields.*`, `receipts.refuse`, `rev.*`, `contracts.reset` and `protocol`'s `carried`,
-  `forget`, `reserve` and `bind`; any other is a call the one-call rule has to account for.
+  are `fields.*`, `receipts.refuse`, `rev.*`, `contracts.reset`, `protocol`'s `carried`,
+  `forget`, `reserve` and `bind`, and for a field held as chunks `chunks`'s `log`
+  (the call's one write of its rows) and `hosted`; any other is a call the one-call rule has to
+  account for.
 files:
   - packages/embedded/src/server/run.ts
   - packages/embedded/src/server/bases.ts
   - packages/embedded/src/server/mutation.ts
   - packages/embedded/src/server/push.ts
+  - packages/embedded/src/server/heads.ts
   - packages/embedded/src/server/ledger.ts
 rule:
   all:
@@ -36,3 +39,5 @@ rule:
           - pattern: component.protocol.reserve
           - pattern: $A.component.protocol.bind
           - pattern: component.protocol.bind
+          - pattern: $A.component.chunks.log
+          - pattern: component.chunks.hosted

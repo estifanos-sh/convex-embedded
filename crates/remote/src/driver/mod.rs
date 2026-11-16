@@ -41,6 +41,7 @@ mod dispatch;
 mod downloads;
 mod feeds;
 mod front;
+mod held;
 mod hosted;
 mod ops;
 mod owed;
@@ -1606,6 +1607,7 @@ impl RemoteDriver {
             self.rows_fence_release();
         }
         tick.merge(self.queue_changed_results()?);
+        tick.merge(self.pushes.held_turn(&mut self.session)?);
         if let Some(through) = self
             .session
             .results_ts

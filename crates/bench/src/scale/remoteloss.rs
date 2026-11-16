@@ -555,6 +555,7 @@ fn put(store: &EmbeddedStore, at: usize, file: Option<&str>) -> Result<(), stora
             schema_hash: "0".repeat(64),
             module_graph_hash: "0".repeat(64),
             handed: None,
+            declared: Vec::new(),
         }),
     })?;
     let mut row = Object::new();
@@ -608,6 +609,10 @@ struct Durable {
     resent: u64,
 }
 
+#[expect(
+    clippy::arc_with_non_send_sync,
+    reason = "the store's held fields share their runs by `Rc`; a gate reaches its store on one thread"
+)]
 fn durable(dir: &Path, n: usize) -> Result<Durable, String> {
     let name = format!("durable-{n}");
     let (held, mut entropy) = store(dir, &name)?;

@@ -334,6 +334,11 @@ impl Core {
         )
     }
 
+    #[expect(
+        clippy::arc_with_non_send_sync,
+        reason = "the store's held fields (`storage::held`) share their runs by `Rc`: the core's \
+                  one thread opens the store and alone reaches it"
+    )]
     fn opened(
         path: &str,
         selector_key: &str,
@@ -1075,11 +1080,27 @@ impl Core {
         }
     }
 
+    /// `client` acknowledged the landing `landed`, or left with none: the held fields' floor
+    /// follows the least live acknowledgement (build5.md §9.2).
+    fn acked(&mut self, client: u32, landed: Option<u64>) {
+        let floor = self.acks.floor();
+        match landed {
+            Some(landed) => {
+                self.acks.ack(client, landed);
+            }
+            None => self.acks.leave(client),
+        }
+        let moved = self.acks.floor();
+        if moved != floor {
+            self.receipts(&mut |store| store.fields().floor(moved));
+        }
+    }
+
     /// The client of `provider` left: what waited on it is left, and with no client that
     /// replicates left, replication stops.
     fn leave(&mut self, provider: u32) {
         self.journal.retired(provider);
-        self.acks.leave(provider);
+        self.acked(provider, None);
         if self
             .identity
             .retire(provider, &mut self.calls, &mut self.outbox)
@@ -1119,6 +1140,9 @@ impl Core {
 
     fn called(&mut self, call: u32, mut request: binding::CallRequest) {
         self.coordinate();
+        if let (Some(client), Some(landed)) = (provider_of(&request.stand), request.landed) {
+            self.acked(client, Some(u64::try_from(landed).unwrap_or(0)));
+        }
         self.outbox.call(call, &request.stand);
         let replay = request.replay.take();
         match self.scope.receipt(call, replay.clone()) {

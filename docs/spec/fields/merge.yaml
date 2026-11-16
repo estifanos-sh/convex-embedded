@@ -323,3 +323,29 @@ Seed:
       fields/conflicts.Origins,
       fields/conflicts.Retired,
     ]
+
+Both:
+  rule: >-
+    Two writers rewriting the same stretch of a field concurrently keep both: each record's ops are
+    applied at head as authored, so a handler that rewrites the whole value from its read
+    (`note.body.toUpperCase()`), run by several writers together, leaves each writer's rewrite
+    beside the others' rather than one of them. This is the one place a held field differs from a
+    plain Convex column, where the last committed write would stand alone; no write is lost and none
+    is refused for it.
+  from: [principles.NoLoss, principles.Deterministic]
+
+Last:
+  rule: >-
+    Concurrent moves of one list item or tree node resolve by commit order: the move committed last
+    stands, as the last committed `patch` of a plain Convex column does, whatever order the writers
+    authored them in or the ids under their origins.
+  from: [principles.Convex, principles.Deterministic]
+
+Rules:
+  rule: >-
+    A rule a handler checks over a field's whole value (a length, a count, a required shape) holds
+    for the value that handler read and wrote, not across writers: under Lag, concurrent records
+    each pass their own check and their merged value can break it. This is a stated difference from
+    plain Convex, where the transaction that commits second rereads the value; an application that
+    needs the rule held across writers keeps that value in a plain column.
+  from: [fields/sequencer.Lag, principles.Convex]

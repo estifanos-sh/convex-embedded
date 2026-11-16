@@ -9,11 +9,12 @@ import { checkpointValidator, frameValidator } from "../component/viewed";
 import { tailValidator } from "../component/sequenced/tail";
 import { pushedValidator as loggingValidator, tailsValidator } from "../component/pushed";
 import { carriedValidator } from "../component/uploads";
+import { pairValidator } from "../component/chunked/version";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
 import type { Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Carried, Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
-import type { Written } from "../../../../docs/spec/fields/log.yaml";
+import type { Unlanded, Written } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
 
@@ -39,6 +40,58 @@ export const pushedFieldValidator = v.object({
 });
 export type PushedField = Infer<typeof pushedFieldValidator>;
 
+/** A record's write of a field the device holds as chunks: its rows as minted at send, one a
+ * container it changed by its address (root first, then `Fold.addresses` order), the argument
+ * it took as its declared whole value and that argument's edit where it differs from the row, and
+ * the pair its call keyed against ({@link Unlanded}). */
+export const heldFieldValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  name: v.string(),
+  field: v.string(),
+  counter: v.number(),
+  rows: v.array(v.object({ address: v.array(v.string()), row: v.bytes() })),
+  argument: v.optional(v.string()),
+  edit: v.optional(v.bytes()),
+  pair: pairValidator,
+  cap: v.optional(v.string()),
+  upTo: v.optional(v.int64()),
+});
+export type HeldField = Infer<typeof heldFieldValidator>;
+
+/** What a record's handler runs with for a field held as chunks (`heads.ts`, Prepared). */
+export const headValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  name: v.string(),
+  read: v.any(),
+  argument: v.optional(v.string()),
+  value: v.any(),
+  expected: v.any(),
+});
+
+/** What a record's handler wrote of a field held as chunks, absent when it wrote none. */
+export const wroteValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  name: v.string(),
+  written: v.optional(v.any()),
+});
+export type Wrote = Infer<typeof wroteValidator>;
+
+/** A call's writer of its held rows, the markers its fence made durable, and whether its check
+ * reads every chunk. */
+export const heldCallValidator = v.object({
+  writer: v.string(),
+  forget: v.array(v.string()),
+  whole: v.boolean(),
+  /** The commit timestamp of the writer's last answered call (`MutationResponse.ts`). */
+  after: v.optional(v.int64()),
+});
+export type HeldCall = Infer<typeof heldCallValidator>;
+
+export type { HeldAnswer } from "../component/sequenced/answers";
+
 /** {@link Run}, {@link Files} */
 export const pushedValidator = v.object({
   functionName: v.string(),
@@ -47,6 +100,7 @@ export const pushedValidator = v.object({
   clock: v.number(),
   minted: v.number(),
   fields: v.array(pushedFieldValidator),
+  held: v.optional(v.array(heldFieldValidator)),
   logicalFingerprint: v.string(),
   idPaths: v.optional(v.any()),
   mutationTime: v.number(),
@@ -89,6 +143,7 @@ export const batchValidator = v.object({
   replicaRoot: v.string(),
   runtime: runtimeRequestValidator,
   acked: v.number(),
+  held: v.optional(heldCallValidator),
   records: v.array(pushedValidator),
 });
 export type Batch = Infer<typeof batchValidator>;
@@ -115,6 +170,7 @@ const leftValidator = {
 export const replayedValidator = v.object({
   ...recordAnswerValidator.fields,
   ...leftValidator,
+  heads: v.optional(v.array(wroteValidator)),
   contexts: v.number(),
 });
 export type Replayed = Infer<typeof replayedValidator>;
@@ -131,6 +187,7 @@ export const deferredValidator = v.object({
   named: leftValidator.named,
   numbers: leftValidator.numbers,
   unmetered: readValidator,
+  heads: v.optional(v.array(wroteValidator)),
   contexts: v.number(),
 });
 export type Pending = Infer<typeof deferredValidator>;
@@ -172,6 +229,7 @@ export const replayValidator = v.object({
   unmetered: readValidator,
   room: v.number(),
   run: v.optional(preparedValidator),
+  heads: v.optional(v.array(headValidator)),
 });
 export type Replay = Infer<typeof replayValidator>;
 
@@ -191,7 +249,7 @@ const usageValidator = v.object({
 
 /** {@link Runs} */
 export const runValidator = v.object({
-  ...replayValidator.omit("seq", "pushed", "run").fields,
+  ...replayValidator.omit("seq", "pushed", "run", "heads").fields,
   bytes: v.number(),
   rows: preparedValidator.fields.rows,
   records: v.array(
@@ -203,6 +261,7 @@ export const runValidator = v.object({
       need: usageValidator,
       rows: usageValidator,
       seen: preparedValidator.fields.seen,
+      heads: v.optional(v.array(headValidator)),
     }),
   ),
 });

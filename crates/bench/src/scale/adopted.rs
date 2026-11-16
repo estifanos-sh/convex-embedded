@@ -54,6 +54,7 @@ fn delete(store: &storage::EmbeddedStore, id: &str) -> Result<(), storage::Stora
             schema_hash: "0".repeat(64),
             module_graph_hash: "0".repeat(64),
             handed: None,
+            declared: Vec::new(),
         }),
     })?;
     store.run().write(
