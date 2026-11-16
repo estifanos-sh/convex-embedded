@@ -60,6 +60,8 @@ impl Acks {
 
     /// The live clients and the landing each acknowledged.
     pub fn clients(&self) -> impl Iterator<Item = (u32, u64)> + '_ {
-        self.acked.iter().map(|(client, sequence)| (*client, *sequence))
+        self.acked
+            .iter()
+            .map(|(client, sequence)| (*client, *sequence))
     }
 }

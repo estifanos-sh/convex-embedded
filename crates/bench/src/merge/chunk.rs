@@ -69,9 +69,9 @@ mod driver;
 #[cfg(not(target_arch = "wasm32"))]
 mod held;
 mod hostile;
-mod keyed;
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod kernel;
+mod keyed;
 mod lists;
 #[cfg(not(target_arch = "wasm32"))]
 mod replica;
@@ -604,27 +604,12 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command, seeds, rest @ ..] if command == "keyed" => keyed(seeds, rest.first()),
         [command] if command == "keyedcost" => keyedcost(),
         [command] if command == "keyedhostile" => keyedhostile(),
-        #[cfg(not(target_arch = "wasm32"))]
-        [command, case, seeds, rest @ ..] if command == "driver" && case == "contract" => {
-            let seeds = seeds.parse().map_err(|_| "chunk driver contract: seeds".to_owned())?;
-            driver::contract(seeds, rest.first().map(String::as_str))
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        [command, case, rest @ ..] if command == "driver" && case == "stale" => {
-            driver::stale(rest.first().is_some_and(|control| control == "digest"))
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        [command, case] if command == "driver" && case == "flip" => driver::flip(),
-        #[cfg(feature = "device")]
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         [command, case, rest @ ..] if command == "driver" && case == "kernel" => {
             kernel::gate(rest.first().map(String::as_str))
         }
-        [command, case, rest @ ..] if command == "driver" && case == "order" => {
-            driver::order(rest.first().is_some_and(|control| control == "anchor"))
-        }
-        [command, case, rest @ ..] if command == "driver" && case == "drain" => {
-            driver::drain(rest.first().is_some_and(|control| control == "unlined"))
-        }
+        #[cfg(not(target_arch = "wasm32"))]
+        [command, rest @ ..] if command == "driver" => driver::run(rest),
         _ => Err(
             "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost | chunk trees <seeds> [cycles] | chunk treecost | chunk keyed <seeds> [unordered] | chunk keyedcost | chunk keyedhostile"
                 .to_owned(),

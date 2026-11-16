@@ -368,7 +368,9 @@ impl Held {
     }
 
     pub fn fields(&self) -> impl Iterator<Item = (&String, &Field)> {
-        self.fields.iter().map(|(name, holding)| (name, &holding.field))
+        self.fields
+            .iter()
+            .map(|(name, holding)| (name, &holding.field))
     }
 
     /// The pair the field's last applied chunk answer read.
@@ -474,11 +476,18 @@ impl Held {
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         let (mut runs, mut in_run, mut total) = (1usize, 0u64, 0u64);
         for (seq, (name, counter)) in &self.order {
-            let holding = self.fields.get(name).ok_or_else(|| broken("a record's field"))?;
+            let holding = self
+                .fields
+                .get(name)
+                .ok_or_else(|| broken("a record's field"))?;
             if !holding.keyable() {
                 break;
             }
-            let micros = self.cost.get(&(name.clone(), *counter)).copied().unwrap_or(0);
+            let micros = self
+                .cost
+                .get(&(name.clone(), *counter))
+                .copied()
+                .unwrap_or(0);
             if !chosen.is_empty() && micros > run {
                 break;
             }
@@ -533,11 +542,19 @@ impl Held {
 
     /// Runs of a call's records at the user Line.
     fn runs(&self, call: &Call) -> Vec<usize> {
-        let line = if self.unlined() { 1_000_000 } else { self.lines.run };
+        let line = if self.unlined() {
+            1_000_000
+        } else {
+            self.lines.run
+        };
         let mut runs = Vec::new();
         let (mut count, mut micros) = (0usize, 0u64);
         for (name, counter, _) in &call.records {
-            let cost = self.cost.get(&(name.clone(), *counter)).copied().unwrap_or(0);
+            let cost = self
+                .cost
+                .get(&(name.clone(), *counter))
+                .copied()
+                .unwrap_or(0);
             if count > 0 && micros + cost > line {
                 runs.push(count);
                 count = 0;
@@ -605,7 +622,10 @@ impl Held {
 
     /// The deployment answered the call on the wire.
     pub fn answer(&mut self, answer: Answer) -> Out<Vec<Settled>> {
-        let flight = self.flight.take().ok_or_else(|| broken("an answer with no call"))?;
+        let flight = self
+            .flight
+            .take()
+            .ok_or_else(|| broken("an answer with no call"))?;
         let part = self.parts.pop_front();
         let mut settled = Vec::new();
         match answer {
@@ -628,8 +648,9 @@ impl Held {
                 let first = flight.len() / 2;
                 let second = flight.len() - first;
                 self.counts.halved += 1;
-                if self.reversed() {
-                    self.reverse_halves(&flight, first)?;
+                #[cfg(feature = "bench")]
+                if self.controls.unordered {
+                    self.reverse_halves(&flight, first);
                 }
                 self.parts.push_front(second);
                 self.parts.push_front(first);
@@ -689,27 +710,20 @@ impl Held {
                 }
                 if tail > 0 {
                     self.counts.kept += tail as u64;
-                    self.keep_tail(&flight, tail)?;
+                    #[cfg(feature = "bench")]
+                    if self.controlled_tail(&flight, tail)? {
+                        return Ok(settled);
+                    }
+                    self.parts.push_front(tail);
                 }
             }
         }
         Ok(settled)
     }
 
-    #[cfg(feature = "bench")]
-    const fn reversed(&self) -> bool {
-        self.controls.unordered
-    }
-
-    #[cfg(not(feature = "bench"))]
-    #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
-    const fn reversed(&self) -> bool {
-        false
-    }
-
     /// The unordered control: the closed call's second half takes the first's place in `order`.
     #[cfg(feature = "bench")]
-    fn reverse_halves(&mut self, flight: &[(u64, String, i64)], first: usize) -> Out<()> {
+    fn reverse_halves(&mut self, flight: &[(u64, String, i64)], first: usize) {
         let seqs: Vec<u64> = flight.iter().map(|(seq, _, _)| *seq).collect();
         let entries: Vec<(String, i64)> = flight
             .iter()
@@ -719,34 +733,25 @@ impl Held {
         for (seq, entry) in seqs.iter().zip(back.iter().chain(front)) {
             self.order.insert(*seq, entry.clone());
         }
-        Ok(())
     }
 
-    #[cfg(not(feature = "bench"))]
-    #[expect(clippy::unused_self, reason = "only the bench's control reorders")]
-    fn reverse_halves(&mut self, _: &[(u64, String, i64)], _: usize) -> Out<()> {
-        Ok(())
-    }
-
-    /// A not-run tail of `tail` records leads the next call as minted (§1).
-    fn keep_tail(&mut self, flight: &[(u64, String, i64)], tail: usize) -> Out<()> {
-        #[cfg(feature = "bench")]
+    /// The tail controls: a not-run tail released to its anchors, or queued behind the halves,
+    /// in place of leading the next call as minted (§1). Answers whether one placed it.
+    #[cfg(feature = "bench")]
+    fn controlled_tail(&mut self, flight: &[(u64, String, i64)], tail: usize) -> Out<bool> {
         if self.controls.release_tail {
             for (_, name, counter) in flight.iter().skip(flight.len() - tail) {
                 self.holding(name)?.field.release(*counter)?;
             }
             self.defer(tail);
-            return Ok(());
+            return Ok(true);
         }
-        #[cfg(feature = "bench")]
         if self.controls.tail_last && !self.parts.is_empty() {
             self.defer(tail);
             self.parts.push_back(tail);
-            return Ok(());
+            return Ok(true);
         }
-        let _ = flight;
-        self.parts.push_front(tail);
-        Ok(())
+        Ok(false)
     }
 
     /// A control's order: the `tail` leading records go behind the queued halves.
@@ -909,12 +914,16 @@ impl Held {
                 .values()
                 .any(|pending| pending.folded.is_some());
             if behind || first || folded || holding.ask {
-                wanted
-                    .chunks
-                    .push((name.clone(), holding.answered.and_then(|(control, _)| control)));
+                wanted.chunks.push((
+                    name.clone(),
+                    holding.answered.and_then(|(control, _)| control),
+                ));
             }
-            let pending: BTreeSet<Writer> =
-                holding.pending.values().map(|pending| pending.writer).collect();
+            let pending: BTreeSet<Writer> = holding
+                .pending
+                .values()
+                .map(|pending| pending.writer)
+                .collect();
             for writer in pending {
                 writers.insert(writer);
                 wanted.status.push((writer, name.clone()));
@@ -1183,6 +1192,11 @@ fn unhead_unfolded(field: &mut Field, done: &[i64]) -> Out<()> {
     let own = field.own.unwrap_or(0);
     let router = field.view.router.clone();
     let ops = [Op::Delete { spans }];
-    field.apply(&[(own, None, ops.as_slice())], Vec::new(), router, field.own)?;
+    field.apply(
+        &[(own, None, ops.as_slice())],
+        Vec::new(),
+        router,
+        field.own,
+    )?;
     Ok(())
 }

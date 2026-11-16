@@ -39,30 +39,27 @@ fn land(field: &mut Field, counter: &mut i64, text: Option<&str>) -> Out<()> {
             }
         }
     }
-    let ops = match text {
-        Some(text) => {
-            let left = keys.last().map(|(run, off)| Key::char(run, *off));
-            let len = text.chars().count();
-            let Minted { run, off } = mint(
-                left.as_ref(),
-                None,
-                len,
-                Author::device(Who::Index(9)),
-                counter,
-                &router,
-            )
-            .map_err(|error| error.to_string())?;
-            vec![Op::Insert {
-                spans: vec![Span { run, off, len }],
-                text: text.to_owned(),
-            }]
-        }
-        None => {
-            let (run, off) = keys.last().cloned().ok_or("a char to delete")?;
-            vec![Op::Delete {
-                spans: vec![Span { run, off, len: 1 }],
-            }]
-        }
+    let ops = if let Some(text) = text {
+        let left = keys.last().map(|(run, off)| Key::char(run, *off));
+        let len = text.chars().count();
+        let Minted { run, off } = mint(
+            left.as_ref(),
+            None,
+            len,
+            Author::device(Who::Index(9)),
+            counter,
+            &router,
+        )
+        .map_err(|error| error.to_string())?;
+        vec![Op::Insert {
+            spans: vec![Span { run, off, len }],
+            text: text.to_owned(),
+        }]
+    } else {
+        let (run, off) = keys.last().cloned().ok_or("a char to delete")?;
+        vec![Op::Delete {
+            spans: vec![Span { run, off, len: 1 }],
+        }]
     };
     field
         .apply(&[(9, None, ops.as_slice())], Vec::new(), router, None)
@@ -79,11 +76,15 @@ fn floor(n: usize, close: bool) -> Out<(usize, usize, Token)> {
     let (stuck, live) = (1, 2);
     acks.ack(stuck, field.sequence);
     acks.ack(live, field.sequence);
-    field.ack(stuck, field.sequence).map_err(|error| held(&error))?;
+    field
+        .ack(stuck, field.sequence)
+        .map_err(|error| held(&error))?;
     for _ in 0..n {
         land(&mut field, &mut counter, Some("x"))?;
         acks.ack(live, field.sequence);
-        field.ack(live, field.sequence).map_err(|error| held(&error))?;
+        field
+            .ack(live, field.sequence)
+            .map_err(|error| held(&error))?;
     }
     let before = field.retained.len();
     if close {
@@ -109,7 +110,9 @@ fn capped(second: bool) -> Out<(String, Ran)> {
         run(&mut field, "abcd", version, client, &mut handler).map_err(|Failed(error)| error)?
     } else {
         let written: String = "abcd".chars().take(4).collect();
-        let record = field.write(&written, version, client).map_err(|error| held(&error))?;
+        let record = field
+            .write(&written, version, client)
+            .map_err(|error| held(&error))?;
         Ran { record, runs: 1 }
     };
     Ok((field.render(), ran))
@@ -167,6 +170,8 @@ pub(super) fn gate(control: Option<&str>) -> Out<()> {
     match (control, red.is_empty()) {
         (None, true) | (Some(_), false) => Ok(()),
         (None, false) => Err(format!("chunk driver kernel: {}", red.join("; "))),
-        (Some(control), true) => Err(format!("chunk driver kernel: the control {control} failed nothing")),
+        (Some(control), true) => Err(format!(
+            "chunk driver kernel: the control {control} failed nothing"
+        )),
     }
 }

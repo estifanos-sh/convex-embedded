@@ -310,7 +310,10 @@ impl Field {
             let mut after = None;
             while let Some(before) = items.checked_sub(1) {
                 let cell = self.view.at(before).ok_or_else(|| lost("cell"))?;
-                if !own.iter().any(|(first, end)| (*first..*end).contains(&cell)) {
+                if !own
+                    .iter()
+                    .any(|(first, end)| (*first..*end).contains(&cell))
+                {
                     after = Some(cell);
                     break;
                 }

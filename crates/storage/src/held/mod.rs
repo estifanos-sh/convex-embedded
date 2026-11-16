@@ -521,7 +521,12 @@ impl Field {
                     off,
                     len: len as usize,
                 };
-                moved.push((handle, self.maps.current(&span, u32::MAX, &mut read).map_err(crate::fields::engine)?));
+                moved.push((
+                    handle,
+                    self.maps
+                        .current(&span, u32::MAX, &mut read)
+                        .map_err(crate::fields::engine)?,
+                ));
             }
         }
         self.view.router = router;
