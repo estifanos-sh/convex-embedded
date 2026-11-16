@@ -162,7 +162,7 @@ WASM linear memory is never returned to the browser, and mobile kills on footpri
 first-class cost.
 
 - Denied in the workspace (**enforced**): `large_types_passed_by_value`, `large_stack_arrays`,
-  `large_futures`, `large_stack_frames`, `redundant_clone`, `needless_collect`, `iter_with_drain`,
+  `large_futures`, `large_unopt_stack_frames`, `redundant_clone`, `needless_collect`, `iter_with_drain`,
   `collection_is_never_read`, `rc_buffer`, `mem_forget`, `large_include_file`, and `perf`
   (`large_enum_variant`, `box_collection`, `redundant_allocation`).
 - Waste the nursery catches, denied (**enforced**): `or_fun_call` (a default built though the branch

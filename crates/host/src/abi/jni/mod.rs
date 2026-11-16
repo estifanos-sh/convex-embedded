@@ -66,16 +66,11 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_dial<'local>(
             (Ok(Some(deployment)), Ok(Some(header))) => dial(&deployment, header),
             _ => None,
         };
-        dialed.map_or_else(
-            || Ok(std::ptr::null_mut()),
-            |dialed| {
-                env.new_string(dialed)
-                    .map(JString::into_raw)
-                    .map_err(|error| {
-                        host_error(format!("text allocation failed: {error}")).marker()
-                    })
-            },
-        )
+        dialed.map_or(Ok(std::ptr::null_mut()), |dialed| {
+            env.new_string(dialed)
+                .map(JString::into_raw)
+                .map_err(|error| host_error(format!("text allocation failed: {error}")).marker())
+        })
     })
 }
 

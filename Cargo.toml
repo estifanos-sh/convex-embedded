@@ -22,7 +22,7 @@ members = [
 [workspace.package]
 version = "0.0.0"
 edition = "2021"
-rust-version = "1.101"
+rust-version = "1.102"
 license = "MIT"
 repository = "https://github.com/estifanos-sh/convex-embedded"
 publish = false
@@ -44,7 +44,7 @@ allow_attributes_without_reason = "deny"
 large_types_passed_by_value = "deny"
 large_stack_arrays = "deny"
 large_futures = "deny"
-large_stack_frames = "deny"
+large_unopt_stack_frames = "deny"
 redundant_clone = "deny"
 needless_collect = "deny"
 iter_with_drain = "deny"
