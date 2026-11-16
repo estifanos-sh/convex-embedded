@@ -139,7 +139,9 @@ export class Spelling {
     for (let at = 0; at < n; at++) {
       const [run] = Spelling.#readRun(reader, spans[spans.length - 1]?.run, [], true);
       const off = reader.i64();
-      spans.push({ run, off, len: reader.count() });
+      // A length, not a count of items after it: a final delete's span names chars the message
+      // does not carry.
+      spans.push({ run, off, len: reader.u32() });
     }
     return spans;
   }

@@ -177,7 +177,9 @@ pub fn read_spans(reader: &mut Reader<'_>) -> Result<Vec<Span>, Refusal> {
         spans.push(Span {
             run,
             off: reader.i64()?,
-            len: reader.count()?,
+            // A length, not a count of items after it: a final delete's span names chars the
+            // message does not carry.
+            len: usize::try_from(reader.u32()?).unwrap_or(usize::MAX),
         });
     }
     Ok(spans)
