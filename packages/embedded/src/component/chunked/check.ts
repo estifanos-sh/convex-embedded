@@ -234,13 +234,13 @@ export class Head {
     const part = now.slice(window.start, now.length - (old.length - window.end)).join("");
     const counter = { next: this.#counter };
     const ops = Fold.diff(
-      "text",
-      window.view,
+      { kind: "text" },
+      Fold.alone(field.router, window.chunks),
       part,
       Author.deployment(this.own),
       counter,
-      field.router,
-    );
+      0,
+    ).flatMap((edited) => edited.ops);
     this.#counter = counter.next;
     for (const op of ops) {
       await field.need([op], this.own);

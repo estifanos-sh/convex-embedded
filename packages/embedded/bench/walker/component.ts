@@ -53,7 +53,10 @@ import { Author } from "../../src/sequence/chunk/key";
 import { type Op, Row } from "../../src/sequence/chunk/op";
 import { Text } from "../../src/sequence/chunk/text";
 import { Writer } from "../../src/sequence/id";
+import type { Kind as Declared } from "../../src/sequence/schema";
 import type { Cursor } from "../../src/component/chunked/version";
+
+const TEXT: Declared = { kind: "text" };
 
 /** k4fix's seeded generator. */
 class Random {
@@ -750,29 +753,29 @@ class App {
     const field0 = head.field;
     if (field0 === undefined) {
       const seed = Field.seed(this.db.notes.peek(this.db.open("query", at), field)?.body ?? "");
-      const view = seed.chunk.text;
       const counter = { next: device.minted };
       const ops = Fold.diff(
-        "text",
-        view,
-        edit(view.render()),
+        TEXT,
+        Fold.alone(seed.router, [seed.chunk]),
+        edit(seed.chunk.text.render()),
         Author.device("own"),
         counter,
-        seed.router,
-      );
+        0,
+      ).flatMap((edited) => edited.ops);
       device.minted = counter.next;
       return ops;
     }
-    const view = new Text((await field0.all()).flatMap((chunk) => chunk.text.segs));
+    const chunks = await field0.all();
+    const view = new Text(chunks.flatMap((chunk) => chunk.text.segs));
     const counter = { next: device.minted };
     const ops = Fold.diff(
-      "text",
-      view,
+      TEXT,
+      Fold.alone(field0.router, chunks),
       edit(view.render()),
       Author.device(head.own),
       counter,
-      field0.router,
-    );
+      0,
+    ).flatMap((edited) => edited.ops);
     device.minted = counter.next;
     return Field.spell(ops, head.own);
   }
@@ -1826,20 +1829,18 @@ const halving = async (rows: number, records: number, seed: number): Promise<Lin
     const field = stale.field;
     for (let k = 0; k < records; k++, n++) {
       const c = n === bad ? POISON : device.char();
-      const view =
-        field === undefined
-          ? Field.seed(text).chunk.text
-          : new Text((await field.all()).flatMap((chunk) => chunk.text.segs));
+      const chunks = field === undefined ? [Field.seed(text).chunk] : await field.all();
+      const view = new Text(chunks.flatMap((chunk) => chunk.text.segs));
       const counter = { next: device.minted };
       const router = field?.router ?? Field.seed(text).router;
       const ops = Fold.diff(
-        "text",
-        view,
+        TEXT,
+        Fold.alone(router, chunks),
         `${view.render()}${c}`,
         Author.device(stale.own),
         counter,
-        router,
-      );
+        0,
+      ).flatMap((edited) => edited.ops);
       device.minted = counter.next;
       if (field !== undefined) for (const op of ops) field.step(op, stale.own);
       batch.push({ ops: Field.spell(ops, stale.own) });

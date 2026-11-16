@@ -22,7 +22,11 @@
  */
 import type { Value } from "convex/values";
 
-import { EmbeddedInadmissibleError, EmbeddedInvariantError } from "../../lib/error";
+import {
+  EmbeddedInadmissibleError,
+  EmbeddedInvalidArgumentError,
+  EmbeddedInvariantError,
+} from "../../lib/error";
 import { Values } from "../values";
 import { Chunk } from "./codec";
 import { Ids, Index, type Item, type ItemId, Node } from "./items";
@@ -36,14 +40,43 @@ import type { Entry, Router } from "./router";
 import type { Kind } from "../schema";
 import { Scalars, Seg, type Span, Text } from "./text";
 import type { Cycle, Retracted } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Nesting } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Paged } from "../../../../../docs/spec/fields/log.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 
 export type Content = "text" | "marks" | "list" | "tree" | "keyed";
 
+/** The kinds a declared map holds as containers of their own ({@link Nesting}). */
+const CONTAINED = new Set<Kind["kind"]>(["text", "rich", "list", "tree"]);
+
 const unbuilt = (content: Content): never => {
   throw new EmbeddedInvariantError(`sequence: the chunk fold does not fold ${content} yet`);
 };
+
+/** A container's place in its field: the declared keys from the field's root to it, none for the
+ * root ({@link Nesting}). */
+export type Address = readonly string[];
+
+/** A container as it stands: its router, its chunks in router order (a text's may be a run of
+ * them, the window a diff reads), a tree's index chunks, and a keyed container's entry chunks in
+ * directory order. */
+export interface View {
+  readonly router: Router;
+  readonly chunks: readonly Chunk[];
+  readonly ids: readonly Ids[];
+  readonly slots: readonly Slots[];
+}
+
+/** What a render and a diff read a field's containers through, each by its address. */
+export interface Views {
+  view(address: Address): View;
+}
+
+/** The ops a write authors on one container of its field. */
+export interface Edited {
+  readonly address: Address;
+  readonly ops: readonly Op[];
+}
 
 /** What a fold reads a container's chunks through, a list's index chunks and a keyed
  * container's chunks. */
@@ -873,26 +906,101 @@ export class Fold {
     return [out, splits];
   }
 
-  /** A container's value, from its chunks in router order. */
-  static render(this: void, content: Content, chunks: readonly Chunk[]): string {
-    if (content !== "text") unbuilt(content);
-    let out = "";
-    for (const chunk of chunks) out += chunk.text.render();
+  /** The views of a field of one container, at its root. */
+  static alone(this: void, router: Router, chunks: readonly Chunk[]): Views {
+    const view: View = { router, chunks, ids: [], slots: [] };
+    return {
+      view: (address) => {
+        if (address.length > 0)
+          throw new EmbeddedInvariantError("sequence: a nested container of a field of one");
+        return view;
+      },
+    };
+  }
+
+  /** Every container of a field of `kind`: its root, then each text, rich text, list and tree its
+   * declared maps hold, depth first in their declared order ({@link Nesting}). */
+  static addresses(this: void, kind: Kind): Address[] {
+    const out: Address[] = [[]];
+    Fold.#nested(kind, [], out);
     return out;
   }
 
-  /** The ops that take `view` to `written`, minted under `author`'s `counter`: the chars between
-   * their common prefix and suffix deleted, and `written`'s middle inserted between the two. */
+  static #nested(kind: Kind, path: string[], out: Address[]): void {
+    if (kind.kind !== "map") return;
+    for (const [key, inner] of kind.fields) {
+      path.push(key);
+      if (inner.kind === "map") Fold.#nested(inner, path, out);
+      else if (CONTAINED.has(inner.kind)) out.push([...path]);
+      path.pop();
+    }
+  }
+
+  /** The content of a container of `kind`. */
+  static content(this: void, kind: Kind): Content {
+    switch (kind.kind) {
+      case "text":
+        return "text";
+      case "rich":
+        return "marks";
+      case "list":
+        return "list";
+      case "tree":
+        return "tree";
+      case "map":
+      case "set":
+      case "count":
+      case "cell":
+        return "keyed";
+      case "value":
+        throw new EmbeddedInvariantError("sequence: a plain value is no container");
+    }
+  }
+
+  /** A field of `kind`'s value, from its containers as `views` holds them. */
+  static render(this: void, kind: Kind, views: Views): Value {
+    const content = Fold.content(kind);
+    if (content !== "text") unbuilt(content);
+    let out = "";
+    for (const chunk of views.view([]).chunks) out += chunk.text.render();
+    return out;
+  }
+
+  /** The ops that take a field of `kind`, its containers as `views` holds them, to `written`,
+   * minted under `author`'s `counter`, one entry a container they change; `levels` is a root
+   * tree's ({@link Depth}). A text's: the chars between the common prefix and suffix deleted, and
+   * `written`'s middle inserted between the two. */
   static diff(
     this: void,
-    content: Content,
+    kind: Kind,
+    views: Views,
+    written: Value,
+    author: Author,
+    counter: Counter,
+    _levels: number,
+  ): Edited[] {
+    const content = Fold.content(kind);
+    if (content !== "text") unbuilt(content);
+    if (typeof written !== "string")
+      throw new EmbeddedInvalidArgumentError("a text's value is a string");
+    const view = views.view([]);
+    const ops = Fold.#text(
+      new Text(view.chunks.flatMap((chunk) => chunk.text.segs)),
+      written,
+      author,
+      counter,
+      view.router,
+    );
+    return ops.length === 0 ? [] : [{ address: [], ops }];
+  }
+
+  static #text(
     view: Text,
     written: string,
     author: Author,
     counter: Counter,
     router: Router,
   ): Op[] {
-    if (content !== "text") unbuilt(content);
     const old = Array.from(view.render());
     const now = Array.from(written);
     let prefix = 0;

@@ -27,6 +27,9 @@ import { Author } from "../../src/sequence/chunk/key";
 import { type Op, Row } from "../../src/sequence/chunk/op";
 import { Text } from "../../src/sequence/chunk/text";
 import { Writer } from "../../src/sequence/id";
+import type { Kind } from "../../src/sequence/schema";
+
+const TEXT: Kind = { kind: "text" };
 
 const create = makeFunctionReference<"mutation", { run: string; count: number }, string[]>(
   "chunked:create",
@@ -161,26 +164,26 @@ class Device {
     const field = head.field;
     if (field === undefined) {
       const seed = Field.seed(value);
-      const text = seed.chunk.text;
       ops = Fold.diff(
-        "text",
-        text,
-        edit(text.render()),
+        TEXT,
+        Fold.alone(seed.router, [seed.chunk]),
+        edit(seed.chunk.text.render()),
         Author.device("own"),
         counter,
-        seed.router,
-      );
+        0,
+      ).flatMap((edited) => edited.ops);
     } else {
-      const text = new Text((await field.all()).flatMap((chunk) => chunk.text.segs));
+      const chunks = await field.all();
+      const text = new Text(chunks.flatMap((chunk) => chunk.text.segs));
       ops = Field.spell(
         Fold.diff(
-          "text",
-          text,
+          TEXT,
+          Fold.alone(field.router, chunks),
           edit(text.render()),
           Author.device(head.own),
           counter,
-          field.router,
-        ),
+          0,
+        ).flatMap((edited) => edited.ops),
         head.own,
       );
     }

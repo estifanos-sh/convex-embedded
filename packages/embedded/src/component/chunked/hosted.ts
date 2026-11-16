@@ -8,7 +8,6 @@
 import type { Behind } from "../../../../../docs/spec/fields/log.yaml";
 import { Fold } from "../../sequence/chunk/fold";
 import { Author } from "../../sequence/chunk/key";
-import { Text } from "../../sequence/chunk/text";
 import type { Doc, Id } from "../server";
 import { Authors } from "./authors";
 import { Field, PENDING } from "./field";
@@ -67,10 +66,12 @@ export class Hosting {
         await field.need(ops, own);
         field.apply(ops, own, field.judge(ops, own));
       }
-    const view = new Text((await field.all()).flatMap((chunk) => chunk.text.segs));
+    const views = Fold.alone(field.router, await field.all());
     const next = { next: counter?.counter ?? 0 };
     const ops = Field.spell(
-      Fold.diff("text", view, hosted.written, Author.device(own), next, field.router),
+      Fold.diff({ kind: "text" }, views, hosted.written, Author.device(own), next, 0).flatMap(
+        (edited) => edited.ops,
+      ),
       own,
     );
     if (ops.length === 0) return null;

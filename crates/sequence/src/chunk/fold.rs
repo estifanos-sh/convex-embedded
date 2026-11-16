@@ -80,6 +80,110 @@ fn unkeyed() -> Error {
     Error::mismatch("an item's key that is not one key of the standing incarnations")
 }
 
+#[cold]
+#[inline(never)]
+fn unaddressed() -> Error {
+    Error::mismatch("a nested container of a field of one")
+}
+
+#[cold]
+#[inline(never)]
+fn uncontained() -> Error {
+    Error::mismatch("a plain value is no container")
+}
+
+#[cold]
+#[inline(never)]
+fn unstrung() -> Error {
+    Error::invalid("a text's value is a string")
+}
+
+impl Content {
+    /// The content of a container of `kind`.
+    pub fn of(kind: &Kind) -> Result<Self, Error> {
+        match kind {
+            Kind::Text => Ok(Self::Text),
+            Kind::Rich => Ok(Self::Marks),
+            Kind::List(_) => Ok(Self::List),
+            Kind::Tree(_) => Ok(Self::Tree),
+            Kind::Map(_) | Kind::Set | Kind::Count | Kind::Cell => Ok(Self::Keyed),
+            Kind::Value => Err(uncontained()),
+        }
+    }
+}
+
+/// Every container of a field of `kind`: its root, then each text, rich text, list and tree its
+/// declared maps hold, depth first in their declared order (docs/spec/fields/kinds.yaml, Nesting).
+#[must_use]
+pub fn addresses(kind: &Kind) -> Vec<Vec<String>> {
+    let mut out = vec![Vec::new()];
+    nested(kind, &mut Vec::new(), &mut out);
+    out
+}
+
+fn nested(kind: &Kind, path: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+    let Kind::Map(fields) = kind else {
+        return;
+    };
+    for (key, inner) in fields {
+        path.push(key.clone());
+        match inner {
+            Kind::Map(_) => nested(inner, path, out),
+            Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_) => out.push(path.clone()),
+            Kind::Set | Kind::Count | Kind::Cell | Kind::Value => {}
+        }
+        path.pop();
+    }
+}
+
+/// A container as it stands: its router, its chunks in router order (a text's may be a run of
+/// them, the window a diff reads), a tree's index chunks, and a keyed container's entry chunks in
+/// directory order.
+#[derive(Clone, Copy)]
+pub struct View<'a> {
+    pub router: &'a Router,
+    pub chunks: &'a [&'a Chunk],
+    pub ids: &'a [&'a Ids],
+    pub slots: &'a [&'a Slots],
+}
+
+impl<'a> View<'a> {
+    /// The view of a field of one container: its router and chunks alone.
+    #[must_use]
+    pub const fn alone(router: &'a Router, chunks: &'a [&'a Chunk]) -> Self {
+        Self {
+            router,
+            chunks,
+            ids: &[],
+            slots: &[],
+        }
+    }
+}
+
+/// What a render and a diff read a field's containers through, each by its address: the declared
+/// keys from the field's root to it, none for the root (docs/spec/fields/kinds.yaml, Nesting).
+pub trait Views {
+    fn view(&self, address: &[String]) -> Result<View<'_>, Error>;
+}
+
+/// A field of one container is its own views.
+impl Views for View<'_> {
+    fn view(&self, address: &[String]) -> Result<View<'_>, Error> {
+        if address.is_empty() {
+            Ok(*self)
+        } else {
+            Err(unaddressed())
+        }
+    }
+}
+
+/// The ops a write authors on one container of its field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Edited {
+    pub address: Vec<String>,
+    pub ops: Vec<Op>,
+}
+
 /// What a fold reads a container's chunks through, and a list's index chunks.
 pub trait Chunks {
     fn read(&mut self, inc: Inc) -> Result<Chunk, Error>;
@@ -949,31 +1053,64 @@ fn slice(marks: &Marks, lo: usize, hi: usize) -> Marks {
     Marks::new(out)
 }
 
-/// A container's value, from its chunks in router order.
-pub fn render(content: Content, chunks: &[&Chunk]) -> Result<String, Error> {
+/// A field of `kind`'s value, from its containers as `views` holds them.
+pub fn render(kind: &Kind, views: &dyn Views) -> Result<Value, Error> {
+    let content = Content::of(kind)?;
     if content != Content::Text {
         return Err(unbuilt(content));
     }
     let mut out = String::new();
-    for chunk in chunks {
+    for chunk in views.view(&[])?.chunks {
         out.push_str(&chunk.text.render());
     }
-    Ok(out)
+    Ok(Value::String(out))
 }
 
-/// The ops that take `view` to `written`, minted under `author`'s `counter`: the chars between
-/// their common prefix and suffix deleted, and `written`'s middle inserted between the two.
+/// The ops that take a field of `kind`, its containers as `views` holds them, to `written`,
+/// minted under `author`'s `counter`, one entry a container they change; `levels` is a root
+/// tree's (docs/spec/runtime/limits/fields.yaml, Depth). A text's: the chars between the common
+/// prefix and suffix deleted, and `written`'s middle inserted between the two.
 pub fn diff(
-    content: Content,
+    kind: &Kind,
+    views: &dyn Views,
+    written: &Value,
+    author: super::key::Author,
+    counter: &mut i64,
+    levels: usize,
+) -> Result<Vec<Edited>, Error> {
+    let _ = levels;
+    let content = Content::of(kind)?;
+    if content != Content::Text {
+        return Err(unbuilt(content));
+    }
+    let Value::String(written) = written else {
+        return Err(unstrung());
+    };
+    let view = views.view(&[])?;
+    let text = Text::new(
+        view.chunks
+            .iter()
+            .flat_map(|chunk| chunk.text.segs.iter().cloned())
+            .collect(),
+    );
+    let ops = text_diff(&text, written, author, counter, view.router)?;
+    Ok(if ops.is_empty() {
+        Vec::new()
+    } else {
+        vec![Edited {
+            address: Vec::new(),
+            ops,
+        }]
+    })
+}
+
+fn text_diff(
     view: &Text,
     written: &str,
     author: super::key::Author,
     counter: &mut i64,
     router: &Router,
 ) -> Result<Vec<Op>, Error> {
-    if content != Content::Text {
-        return Err(unbuilt(content));
-    }
     let old: Vec<char> = view.render().chars().collect();
     let new: Vec<char> = written.chars().collect();
     let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();

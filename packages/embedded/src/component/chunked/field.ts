@@ -18,6 +18,7 @@ import { KeyMap, KeyMaps } from "../../sequence/chunk/map";
 import type { Op } from "../../sequence/chunk/op";
 import { Router } from "../../sequence/chunk/router";
 import { Scalars, Seg, type Span, Text } from "../../sequence/chunk/text";
+import type { Kind } from "../../sequence/schema";
 import type { Doc } from "../server";
 import { Authors } from "./authors";
 import { type Fields, type Reads, stored } from "./store";
@@ -30,6 +31,8 @@ export const BOUND: Bound = { bytes: 4096, chars: 4096, runs: Fold.RUNS };
 /** The index a reader gives a writer the field has not indexed yet: past every index a head holds,
  * as `own` sorts (`sequence/chunk/key.ts`, Who), and the same for every reader. */
 export const PENDING = 2 ** 30;
+
+const TEXT: Kind = { kind: "text" };
 
 const incOf = (run: Run): Inc => {
   const first = run[0];
@@ -217,7 +220,10 @@ export class Field {
 
   /** The field's value, rendered from every chunk. */
   async render(): Promise<string> {
-    return Fold.render("text", await this.all());
+    const value = Fold.render(TEXT, Fold.alone(this.router, await this.all()));
+    if (typeof value !== "string")
+      throw new EmbeddedInvariantError("chunked: a text field that renders no string");
+    return value;
   }
 
   /** {@link Field.adopted}'s writer, when the value is not the chunks'. */
@@ -234,9 +240,15 @@ export class Field {
   async adopted(value: string): Promise<Op[]> {
     if (this.adopter(value) === undefined) return [];
     const chunks = await this.all();
-    const view = new Text(chunks.flatMap((chunk) => chunk.text.segs));
     const author = Author.device(this.control.writers);
-    const ops = Fold.diff("text", view, value, author, { next: 0 }, this.router);
+    const ops = Fold.diff(
+      TEXT,
+      Fold.alone(this.router, chunks),
+      value,
+      author,
+      { next: 0 },
+      0,
+    ).flatMap((edited) => edited.ops);
     for (const op of ops) this.step(op, this.control.writers);
     this.bytes = utf8(value);
     return ops;
@@ -394,18 +406,18 @@ export class Field {
 
   /** The chunks read that cover chars `from` to `to` of {@link spliced}'s value, as one text, with
    * the chars they start and end at; none when one of them was not read. */
-  window(from: number, to: number): { view: Text; start: number; end: number } | undefined {
+  window(from: number, to: number): { chunks: Chunk[]; start: number; end: number } | undefined {
     const covering = this.#covering(from, to);
-    const segs: Seg[] = [];
+    const chunks: Chunk[] = [];
     let end = covering.past;
     for (const entry of covering.entries) {
       const chunk = this.#chunks.get(entry.inc);
       if (chunk === undefined) return undefined;
-      segs.push(...chunk.text.segs);
+      chunks.push(chunk);
       end = entry.at + chunk.text.chars;
     }
     const first = covering.entries[0];
-    return { view: new Text(segs), start: first?.at ?? covering.past, end };
+    return { chunks, start: first?.at ?? covering.past, end };
   }
 
   chunk(inc: Inc): Chunk | undefined {
