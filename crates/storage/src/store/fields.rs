@@ -668,7 +668,8 @@ impl Txn<'_> {
             let kind = self.fields_kind(&place.0, &place.2)?;
             // docs/spec/fields/merge.yaml, Frontier
             let own = meta.known.get(&writer);
-            let handed = client.and_then(|(at, args)| declared(args, &value).then_some(at));
+            let handed =
+                client.and_then(|(at, args)| declared(args, &value).then_some(at.min(meta.shown)));
             let (row, positioned) =
                 self.fields_landed_row(&place, &kind, (&writer, own, dot), clock, &value, handed)?;
             commands = counted(commands, row.ops.len())?;
@@ -677,6 +678,7 @@ impl Txn<'_> {
             meta.next += 1;
             meta.known.raise(writer, dot);
             replica.landed += 1;
+            meta.shown = replica.landed;
             let bytes = row.encode();
             self.driver.keys(&mut |keys| {
                 keys.field_row_file(at, ordinal, replica.landed, &Logged::Held(row.clone()))?;
@@ -797,21 +799,22 @@ impl Txn<'_> {
     ) -> Result<(Row, bool), StorageError> {
         let since = match handed {
             Some(handed) => self.fields_since(place, writer, handed)?,
-            None => Vec::new(),
+            None => FxHashMap::default(),
         };
         self.fields_fold(place, kind, &mut |fold| {
             let head = fold.frontier();
             let mut frontier = if since.is_empty() {
                 head
             } else {
+                #[cfg(feature = "bench")]
+                self.fields_basing(head.entries().len());
                 Frontier::new(
                     head.entries()
                         .iter()
                         .map(|(by, counter)| {
                             let before = since
-                                .iter()
-                                .find(|(since, _)| since == by)
-                                .map_or(*counter, |(_, before)| (*before).min(*counter));
+                                .get(by)
+                                .map_or(*counter, |before| (*before).min(*counter));
                             (*by, before)
                         })
                         .collect(),
@@ -849,20 +852,22 @@ impl Txn<'_> {
 
     /// docs/spec/fields/base.yaml, Landed: each other writer that filed a row of the field after
     /// the landing `handed`, with its counter at `handed`: walked back from the newest row, a
-    /// settled row naming its writer's row before it (docs/spec/fields/merge.yaml, Frontier), a
-    /// spent one read back to its writer's row before it.
+    /// settled or held row naming its writer's row before it (docs/spec/fields/merge.yaml,
+    /// Frontier), a spent one read back to its writer's row before it.
     fn fields_since(
         &self,
         place: &FieldPlace,
         writer: &Writer,
         handed: u64,
-    ) -> Result<Vec<(Writer, u64)>, StorageError> {
+    ) -> Result<FxHashMap<Writer, u64>, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
-        let mut since: Vec<(Writer, u64)> = Vec::new();
-        let mut open: Vec<Writer> = Vec::new();
+        let mut since: FxHashMap<Writer, u64> = FxHashMap::default();
+        let mut open: FxHashSet<Writer> = FxHashSet::default();
         self.driver.keys(&mut |keys| {
             keys.field_rows_back(at, &mut |landed, logged| {
+                #[cfg(feature = "bench")]
+                self.fields_basing(1);
                 if landed <= handed && open.is_empty() {
                     return Ok(false);
                 }
@@ -871,24 +876,20 @@ impl Txn<'_> {
                     return Ok(true);
                 }
                 let before = if landed > handed {
-                    open.retain(|open| *open != by);
+                    open.remove(&by);
                     match &logged {
-                        Logged::Settled(row, _) => row.frontier.get(&by),
-                        Logged::Held(_) | Logged::Spent(..) => {
-                            open.push(by);
+                        Logged::Settled(row, _) | Logged::Held(row) => row.frontier.get(&by),
+                        Logged::Spent(..) => {
+                            open.insert(by);
                             0
                         }
                     }
-                } else if open.contains(&by) {
-                    open.retain(|open| *open != by);
+                } else if open.remove(&by) {
                     counter
                 } else {
                     return Ok(true);
                 };
-                match since.iter_mut().find(|(since, _)| *since == by) {
-                    Some(entry) => entry.1 = before,
-                    None => since.push((by, before)),
-                }
+                since.insert(by, before);
                 Ok(true)
             })
         })?;
@@ -2838,6 +2839,21 @@ impl Txn<'_> {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
+    #[cfg(feature = "bench")]
+    fn fields_basing(&self, steps: usize) {
+        self.store().based.fetch_add(
+            u64::try_from(steps).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    #[cfg(feature = "bench")]
+    pub(crate) fn fields_based_count(&self) -> u64 {
+        self.store()
+            .based
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// How many times a fold rendered a field's value.
     pub(crate) fn fields_rendered_count(&self) -> u64 {
         self.store()
@@ -2916,6 +2932,21 @@ impl Txn<'_> {
         Ok(value)
     }
 
+    /// docs/spec/fields/base.yaml, Landed: the document shows what the fold renders at the landing
+    /// the store stands at.
+    fn fields_showing(&self, at: Place<'_>) -> Result<(), StorageError> {
+        let landed = self.fields_landed()?;
+        self.driver.keys(&mut |keys| {
+            if let Some(mut meta) = keys.field_meta_read(at)? {
+                if meta.shown != landed {
+                    meta.shown = landed;
+                    keys.field_meta_write(at, &meta)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// Moves the document's value of a landed field to what its fold renders, writing nothing
     /// where it already holds that (docs/spec/fields/log.yaml, Unrendered).
     fn fields_render(
@@ -2929,9 +2960,10 @@ impl Txn<'_> {
             return Ok(Vec::new());
         };
         let identity = self.fields_identity();
+        let at = at_place(&identity, place);
         let unrendered = self
             .driver
-            .keys(&mut |keys| keys.field_meta_read(at_place(&identity, place)))?
+            .keys(&mut |keys| keys.field_meta_read(at))?
             .is_some_and(|meta| meta.unrendered);
         if unrendered {
             return Ok(Vec::new());
@@ -2949,6 +2981,7 @@ impl Txn<'_> {
         let runtime = self.store().runtime(table)?;
         self.localize_ids(&runtime.def, field, &mut value)?;
         let value = stays(value);
+        self.fields_showing(at)?;
         if at_path(&doc, field) == value.as_ref() {
             return Ok(committed);
         }

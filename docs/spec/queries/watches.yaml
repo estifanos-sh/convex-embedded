@@ -387,12 +387,17 @@ Publish:
 
 Landed:
   rule: >-
-    The core releases answers, and the settlements behind them, at the end of a turn where no
-    watch owes a run: what a turn publishes waits until one ends so, in the order it came, and a
-    query call's answer is its watch's last before then, so every answer a turn hands a client is
-    of one version of the store. Each release is led by a `landed` effect naming the landing the
-    store stands at (fields/base.yaml, Landed) when it moved, which a host keeps once it lands the
-    turn and names in the mutations its client makes after (fields/base.yaml, Device).
+    The core releases each client's answers, and the settlements behind them, at the end of a turn
+    where no watch of that client's owes a run (a watch is a client's through its subscribers, a
+    query call's own watch through its call): what a turn publishes to a client waits until one ends
+    so, in the order it came, and a query call's answer is its watch's last before then, so every
+    answer a turn hands a client is of one version of the store, and no client waits on another's
+    watches. A commit's settlement waits only for the watches of its caller's client that owe an
+    answer for it or an earlier change. Each client's release is led by a `landed` effect naming
+    the landing the store stands at (fields/base.yaml, Landed) when it moved, and what that client
+    is handed before its next release by the one its last named; a host keeps the landing that
+    leads what it lands and names it in the mutations its client makes after (fields/base.yaml,
+    Device). A call no client made is settled behind whatever any client's waits.
   from: [Publish, Transition, principles.Deterministic]
 
 Shared:
@@ -437,10 +442,12 @@ Transition:
     when its transition lands, every query the transition reached holding its new result before
     any listener hears, the optimistic updates run once for the transition, and a worker posts each
     transition's answers to its page in one message, a turn still landing behind another's file
-    URLs included; on iOS and Android the turn's values are sent in one block on the main thread
-    and its settlements released once that block is queued, never waiting for the main thread to
-    run it, so main-thread work a settlement resumes sees every value and a main thread blocked on
-    a call does not hold it; a block still queued once the store's close began hands nothing. Two
+    URLs included; on iOS and Android the turn's values are sent in one block on the main thread,
+    which then tells its calls' and commits' settlements, so the caller a settlement resumes names
+    the landing of the values it was handed (fields/base.yaml, Device), and any other settlement is
+    released once that block is queued, never waiting for the main thread to run it, so a main
+    thread blocked on one does not hold it; a block still queued once the store's close began
+    hands nothing. Two
     watches over the same rows (a refile's minted and hosted id among them) never show two states
     at once.
   from: [Publish, principles.Convex, principles.Deterministic]

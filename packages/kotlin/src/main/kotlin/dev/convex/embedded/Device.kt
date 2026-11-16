@@ -91,6 +91,11 @@ internal interface Watching {
  */
 internal class Device private constructor(
   val deployment: Deployment?,
+  /**
+   * The landing of the last turn whose block the main thread ran, which a mutation names
+   * (docs/spec/fields/base.yaml, Device); the client's, shared with it.
+   */
+  private val handed: Handed,
 ) : Transport {
   var handle: Long = 0L
     private set
@@ -108,17 +113,14 @@ internal class Device private constructor(
 
   private val answers = HashMap<Long, CompletableDeferred<CoreAnswer>>()
   private val writes = HashSet<Long>()
+  /** The calls and commits whose settlements the turn's block tells, after its answers. */
+  private val ordered = HashSet<Long>()
   private var edges: Pair<Context, ComponentCallbacks2>? = null
   private val watches = HashMap<Long, Watching>()
   /** Whether [close] began, which a turn's block on the main thread reads before it hands anything. */
   @Volatile private var shut = false
   /** The landing the core's last `landed` effect named, on this class's thread. */
   private var stamp: Long? = null
-  /**
-   * The landing of the last turn whose block the main thread ran, which a mutation names
-   * (docs/spec/fields/base.yaml, Device).
-   */
-  @Volatile private var handed: Long? = null
 
   /** The state of the host. */
   var state: State = State.Open
@@ -199,12 +201,11 @@ internal class Device private constructor(
     turn.get(reply)
     scope.launch {
       try {
-        val landing = ArrayList<() -> Unit>()
-        val settled = ArrayList<() -> Unit>()
+        val turn = Turn()
         val stood = stamp
-        for (effect in effects(reply)) perform(effect, landing, settled)
-        land(landing, stamp.takeIf { it != stood })
-        for (settle in settled) settle()
+        for (effect in effects(reply)) perform(effect, turn)
+        land(turn, stamp.takeIf { it != stood })
+        for (settle in turn.settled) settle()
       } catch (error: Exception) {
         fail(error)
       }
@@ -237,6 +238,7 @@ internal class Device private constructor(
     } else {
       answers[call] = answered
       if (input is CoreInput.Commit || (input is CoreInput.Call && input.request.kind == CallKind.Mutation)) writes.add(call)
+      if (input is CoreInput.Commit || input is CoreInput.Call) ordered.add(call)
     }
     return call to answered
   }
@@ -244,6 +246,7 @@ internal class Device private constructor(
   fun settled(call: Long) {
     answers.remove(call)
     writes.remove(call)
+    ordered.remove(call)
   }
 
   /** Opens the watch `build` makes under the number the core gives it, its answers published to `handler`. */
@@ -264,14 +267,17 @@ internal class Device private constructor(
     give(CoreInput.Unwatch(watch))
   }
 
-  /** A call's request: its name, its arguments' encoding and what the store must stand as. */
-  fun request(kind: CallKind, name: String, args: ByteArray): CallRequest =
+  /**
+   * A call's request: its name, its arguments' encoding, what the store must stand as, and for a
+   * mutation the landing [landed] its client was handed when it made it.
+   */
+  fun request(kind: CallKind, name: String, args: ByteArray, landed: Long?): CallRequest =
     CallRequest(
       kind = kind,
       name = name,
       args = args,
       stand = identity.stand,
-      landed = if (kind == CallKind.Mutation) handed else null,
+      landed = if (kind == CallKind.Mutation) landed else null,
     )
 
   /** The effects a turn released, behind the byte that says whether more is owed and the instant the core next wakes at. */
@@ -288,17 +294,19 @@ internal class Device private constructor(
   /**
    * Hands a turn's answers to their subscribers in one block on the main thread, so every watch
    * holds its answer before any later main-thread work reads one (docs/spec/queries/watches.yaml,
-   * Transition). A block still queued once [close] began hands nothing. The landing the turn stood
-   * at, [stood] when it moved, is the one its calls name once the block ran.
+   * Transition), then tells its calls' and commits' settlements. A block still queued once [close]
+   * began hands nothing. The landing the turn stood at, [stood] when it moved, is the one its calls
+   * name once the block ran, so a caller resumed by its settlement names it.
    */
-  private fun land(landing: List<() -> Unit>, stood: Long?) {
-    if (landing.isEmpty() && stood == null) return
+  private fun land(turn: Turn, stood: Long?) {
+    if (turn.landing.isEmpty() && turn.ordered.isEmpty() && stood == null) return
     val at = stamp
     main {
       if (!shut) {
-        handed = at
-        for (hand in landing) hand()
+        handed.at = at
+        for (hand in turn.landing) hand()
       }
+      for (settle in turn.ordered) settle()
     }
   }
 
@@ -312,12 +320,11 @@ internal class Device private constructor(
   }
 
   /**
-   * Performs one effect of a turn whose answers [landing] gathers and whose settlements [settled]
-   * gathers, told once the turn's block is queued on the main thread and never waiting for it to
-   * run: main-thread work a settlement resumes is queued behind every answer of the turn, and a
-   * main thread blocked on a call is not needed to settle it.
+   * Performs one effect of [turn]: a call's or commit's settlement is told by the turn's block after
+   * its answers, any other once the block is queued on the main thread, never waiting for it to
+   * run, so a main thread blocked on one is not needed to settle it.
    */
-  private fun perform(effect: CoreEffect, landing: MutableList<() -> Unit>, settled: MutableList<() -> Unit>) {
+  private fun perform(effect: CoreEffect, turn: Turn) {
     when (effect) {
       is CoreEffect.Settle -> {
         val answered = answers.remove(effect.call) ?: return
@@ -330,7 +337,7 @@ internal class Device private constructor(
             answered.complete(answer)
           }
         }
-        settled.add { settle() }
+        if (ordered.remove(effect.call)) turn.ordered.add { settle() } else turn.settled.add { settle() }
       }
       is CoreEffect.Connect -> {
         mark("connect")
@@ -360,7 +367,7 @@ internal class Device private constructor(
         effect.subscribers.forEach { subscriber ->
           watches[subscriber]
             ?.publish(effect.answer, effect.edits, effect.puts) { give(CoreInput.Unheld(subscriber)) }
-            ?.let { landing.add(it) }
+            ?.let { turn.landing.add(it) }
         }
       is CoreEffect.Fetch -> transfers.fetch(effect.op, effect.request)
       is CoreEffect.Ended -> Log.e("ConvexEmbedded", effect.failure.message)
@@ -381,6 +388,7 @@ internal class Device private constructor(
     for ((call, answered) in answers) answered.completeExceptionally(if (call in writes) unknown else ended)
     answers.clear()
     writes.clear()
+    ordered.clear()
   }
 
   /** Fences the store each time the application's UI is hidden, the process's `ON_STOP`. */
@@ -430,6 +438,7 @@ internal class Device private constructor(
         for (answered in answers.values) answered.completeExceptionally(StoreFailure(ENDED))
         answers.clear()
         writes.clear()
+        ordered.clear()
       }
       release()
     }
@@ -484,7 +493,7 @@ internal class Device private constructor(
      * Opens the store `store` names and installs the application's functions in its core, its pack
      * read while the store opens.
      */
-    suspend fun open(store: EmbeddedStore, deployment: Deployment?): Device = coroutineScope {
+    suspend fun open(store: EmbeddedStore, deployment: Deployment?, handed: Handed): Device = coroutineScope {
       mark("open")
       try {
         Native.admit(Contract.BRIDGE, Contract.WIRE, Contract.STORAGE)
@@ -494,7 +503,7 @@ internal class Device private constructor(
       // Held as a result, so a failed reading leaves the open it runs beside to finish and be closed.
       val placing = async { runCatching { Native.mapped(store.root) }.also { mark("mapped") } }
       val dialed = deployment?.let { Native.dial(it.url, it.clientId) }?.split('\u0000', limit = 2)
-      val device = Device(deployment)
+      val device = Device(deployment, handed)
       if (dialed != null) device.scope.launch { device.sockets.prime(dialed[0], dialed[1]) }
       device.cache = store.cache
       try {
@@ -531,4 +540,16 @@ internal class Device private constructor(
     private const val UNAUTHENTICATED = "unauthenticated"
     private val ENDED = Failure(code = "EMBEDDED_CLOSED", message = "method called after shutdown began")
   }
+}
+
+/** What one turn released: its answers, the settlements its block tells after them, and those told once it is queued. */
+private class Turn {
+  val landing = ArrayList<() -> Unit>()
+  val ordered = ArrayList<() -> Unit>()
+  val settled = ArrayList<() -> Unit>()
+}
+
+/** The landing a client was last handed: written on the main thread, read where a call is made. */
+internal class Handed {
+  @Volatile var at: Long? = null
 }

@@ -5,14 +5,20 @@
 //! the store's outbox of unsent writes (`crates/storage/src/outbox.rs`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Arc;
 
-use binding::{CallRequest, CoreAnswer, CoreEffect, Writer};
+use binding::{CallRequest, CoreAnswer, CoreEffect, Stand, Writer};
 use storage::EmbeddedStore;
 
 use crate::edits;
-use crate::fan::Fan;
+use crate::fan::{Fan, FIRST};
 use crate::journal::REPLAYED;
+
+/// A client of the core: the provider its host numbered, as its calls stand and its subscribers
+/// were made (`fan.rs`), 0 for one that stands as none.
+type Client = u32;
+
+/// A settlement held for the watches that owe an answer for its commit or an earlier change.
+type Held = (u64, u32, CoreAnswer, On);
 
 /// Where a settled commit was made: in the device's store, or on the deployment, which answered it.
 pub(crate) enum On {
@@ -22,26 +28,30 @@ pub(crate) enum On {
 
 #[derive(Default)]
 pub struct Outbox {
-    /// The store whose landing a release names, none for an outbox no core holds.
-    store: Option<Arc<EmbeddedStore>>,
     released: Writer<'static>,
-    /// docs/spec/queries/watches.yaml, Landed: the answers a turn released, and the settlements
-    /// behind them, which leave at a turn's end once no watch owes a run.
-    waiting: Writer<'static>,
-    holding: bool,
+    /// docs/spec/queries/watches.yaml, Landed: what each client's turns released, which leaves at
+    /// a turn's end once none of that client's watches owes a run; under `None`, the settlements
+    /// of calls no client made, which leave once nothing of any client's waits.
+    waiting: BTreeMap<Option<Client>, Writer<'static>>,
     /// The answer each watch of the core's own found for its call, by watch, settled with the
     /// answers that wait; a run again before then replaces it, and one that loads withdraws it.
     found: BTreeMap<u32, (u32, CoreAnswer)>,
+    /// The landing each client was last handed.
+    stamps: BTreeMap<Client, u64>,
     /// The landing the last `landed` effect named.
     stamped: Option<u64>,
+    /// The client of each call a client made, until it settles.
+    callers: BTreeMap<u32, Client>,
     /// Each watch that owes an answer, with the commit sequence of the first change it owes one
-    /// for.
-    owed: BTreeMap<u32, u64>,
+    /// for and the clients it reached when it came to owe it.
+    owed: BTreeMap<u32, (u64, Vec<Client>)>,
     /// The sequences the watches owe, counted: the least is the oldest change any watch owes.
     oldest: BTreeMap<u64, usize>,
-    /// The settlements of commits some watch still owes an answer for, in the order of their
-    /// sequences.
-    held: VecDeque<(u64, u32, CoreAnswer, On)>,
+    /// The sequences each client's watches owe, counted, a client with none absent.
+    owing: BTreeMap<Client, BTreeMap<u64, usize>>,
+    /// The settlements of commits some watch of their client's still owes an answer for, by
+    /// client, each in the order of their sequences.
+    held: BTreeMap<Option<Client>, VecDeque<Held>>,
     pushed: BTreeMap<String, bool>,
     /// docs/spec/storage/end.md, Watches
     replays: BTreeMap<String, (u32, CoreAnswer)>,
@@ -59,56 +69,126 @@ pub struct Outbox {
 }
 
 impl Outbox {
-    pub(crate) fn new(store: Arc<EmbeddedStore>) -> Self {
-        Self {
-            store: Some(store),
-            ..Self::default()
-        }
+    /// The call `call`, made standing as `stand`, is its client's.
+    pub(crate) fn call(&mut self, call: u32, stand: &Stand) {
+        let client = match stand {
+            Stand::Provider { provider } => *provider,
+            Stand::Any => 0,
+            Stand::Partition { .. } => return,
+        };
+        self.callers.insert(call, client);
     }
 
-    /// docs/spec/queries/watches.yaml, Landed: an answer, or a settlement behind one, waits for
-    /// the turn's end.
-    fn hand(&mut self, effect: &CoreEffect, answers: bool) {
-        if answers || self.holding {
-            effect.encode(&mut self.waiting);
-            self.holding = true;
-        } else {
-            effect.encode(&mut self.released);
+    /// docs/spec/queries/watches.yaml, Landed: an answer of `client`'s, or what it released
+    /// behind one, waits for a turn's end where none of its watches owes a run; what else it
+    /// releases leaves at once, behind the landing it was last handed. What no client's waits
+    /// behind whatever waits.
+    fn hand(&mut self, effect: &CoreEffect, client: Option<Client>, answers: bool) {
+        let waits = match client {
+            Some(client) => {
+                answers
+                    || self.waiting.contains_key(&Some(client))
+                    || !self.stamps.contains_key(&client)
+            }
+            None => !self.waiting.is_empty(),
+        };
+        if waits {
+            effect.encode(self.waiting.entry(client).or_default());
+            return;
         }
+        if let Some(at) = client.and_then(|client| self.stamps.get(&client).copied()) {
+            self.lead(at);
+        }
+        effect.encode(&mut self.released);
     }
 
-    fn stamp(&mut self) {
-        let Some(store) = &self.store else {
-            return;
-        };
-        let mut read = Err(storage::StorageError::Ended);
-        let ran = store.job(&mut |store| read = store.fields().landed());
-        let Ok(landed) = ran.and(read) else {
-            return;
-        };
-        if self.stamped != Some(landed) {
-            self.stamped = Some(landed);
+    /// Names `at` as the landing of what is released after it, unless the last `landed` did.
+    fn lead(&mut self, at: u64) {
+        if self.stamped != Some(at) {
+            self.stamped = Some(at);
             CoreEffect::Landed {
-                at: i64::try_from(landed).unwrap_or(i64::MAX),
+                at: i64::try_from(at).unwrap_or(i64::MAX),
             }
             .encode(&mut self.released);
         }
     }
 
-    /// docs/spec/queries/watches.yaml, Landed: at a turn's end where no watch owes a run, what
-    /// waited leaves behind the landing the store stands at, every answer of one version of it.
-    pub(crate) fn flush(&mut self) {
-        if !self.holding || !self.owed.is_empty() {
+    /// The clients `watch` reaches: its subscribers', or the client of the call a watch of the
+    /// core's own answers.
+    fn reached(&self, watch: u32) -> Vec<Client> {
+        if watch & FIRST == 0 {
+            let mut clients: Vec<Client> = self.fan.clients(watch).collect();
+            clients.sort_unstable();
+            clients.dedup();
+            clients
+        } else {
+            self.firsts
+                .get(&watch)
+                .and_then(|call| self.callers.get(call))
+                .copied()
+                .into_iter()
+                .collect()
+        }
+    }
+
+    /// The oldest change a watch reaching `client` owes an answer for, any watch's for `None`.
+    fn least(&self, client: Option<Client>) -> Option<u64> {
+        let oldest = match client {
+            None => &self.oldest,
+            Some(client) => self.owing.get(&client)?,
+        };
+        oldest.keys().next().copied()
+    }
+
+    /// docs/spec/queries/watches.yaml, Landed: at a turn's end, what waited of each client none
+    /// of whose watches owes a run leaves behind the landing the store stands at, every answer of
+    /// one version of it; a landing the store cannot read leaves everything waiting.
+    pub(crate) fn flush(&mut self, store: &EmbeddedStore) {
+        if self.waiting.is_empty() {
             return;
         }
-        self.holding = false;
-        self.stamp();
-        let waiting = std::mem::take(&mut self.waiting).finish();
-        self.released.raw(&waiting);
-        for (watch, (call, answer)) in std::mem::take(&mut self.found) {
-            self.firsts.remove(&watch);
-            self.answered.push(watch);
-            self.settle(call, answer);
+        let mut read = Err(storage::StorageError::Ended);
+        let ran = store.job(&mut |store| read = store.fields().landed());
+        let Ok(landed) = ran.and(read) else {
+            return;
+        };
+        let leaving: Vec<Client> = self
+            .waiting
+            .keys()
+            .filter_map(|client| *client)
+            .filter(|client| !self.owing.contains_key(client))
+            .collect();
+        for client in leaving {
+            self.stamps.insert(client, landed);
+            self.leave(Some(client), Some(landed));
+        }
+        if self.waiting.keys().all(Option::is_none) {
+            self.leave(None, None);
+        }
+    }
+
+    /// Releases what waited of `client`, behind `landed`, then settles the calls its watches of
+    /// the core's own found answers for.
+    fn leave(&mut self, client: Option<Client>, landed: Option<u64>) {
+        let Some(waiting) = self.waiting.remove(&client) else {
+            return;
+        };
+        if let Some(landed) = landed {
+            self.lead(landed);
+        }
+        self.released.raw(&waiting.finish());
+        let found: Vec<u32> = self
+            .found
+            .iter()
+            .filter(|(_, (call, _))| self.callers.get(call).copied() == client)
+            .map(|(watch, _)| *watch)
+            .collect();
+        for watch in found {
+            if let Some((call, answer)) = self.found.remove(&watch) {
+                self.firsts.remove(&watch);
+                self.answered.push(watch);
+                self.settle(call, answer);
+            }
         }
     }
 
@@ -137,11 +217,13 @@ impl Outbox {
                         call: replay,
                         answer: answer.clone(),
                     };
-                    self.hand(&settle, false);
+                    let client = self.callers.remove(&replay);
+                    self.hand(&settle, client, false);
                 }
             }
         }
-        self.hand(&CoreEffect::Settle { call, answer }, false);
+        let client = self.callers.remove(&call);
+        self.hand(&CoreEffect::Settle { call, answer }, client, false);
     }
 
     pub(crate) fn join(&mut self, original: u32, call: u32, request: CallRequest) {
@@ -166,16 +248,20 @@ impl Outbox {
     }
 
     /// Answers the host's call `call` for a commit at `at` made `on` the device or the
-    /// deployment: at once when no watch owes an answer for it or an earlier change, else once
-    /// every one has answered.
+    /// deployment: at once when no watch of its client's owes an answer for it or an earlier
+    /// change, else once every one has answered.
     pub(crate) fn settle_at(&mut self, call: u32, answer: CoreAnswer, at: u64, on: On) {
-        if self.oldest.keys().next().is_none_or(|oldest| *oldest > at) {
+        let client = self.callers.get(&call).copied();
+        if self.least(client).is_none_or(|oldest| oldest > at) {
             self.settle(call, answer);
         } else {
             if let On::Device(Some(mutation)) = &on {
                 self.pushed.insert(mutation.clone(), false);
             }
-            self.held.push_back((at, call, answer, on));
+            self.held
+                .entry(client)
+                .or_default()
+                .push_back((at, call, answer, on));
         }
     }
 
@@ -185,13 +271,19 @@ impl Outbox {
 
     /// The watch owes an answer for the changes from `at` on.
     pub(crate) fn owe(&mut self, watch: u32, at: u64) {
-        match self.owed.get(&watch) {
-            Some(owed) if *owed <= at => return,
-            Some(owed) => self.count(*owed, false),
-            None => {}
-        }
-        self.owed.insert(watch, at);
-        self.count(at, true);
+        let clients = match self.owed.remove(&watch) {
+            Some((owed, clients)) if owed <= at => {
+                self.owed.insert(watch, (owed, clients));
+                return;
+            }
+            Some((owed, clients)) => {
+                self.count(owed, &clients, false);
+                clients
+            }
+            None => self.reached(watch),
+        };
+        self.count(at, &clients, true);
+        self.owed.insert(watch, (at, clients));
     }
 
     /// The watch answered at or after every change it owed: its publication, if it moved (the
@@ -212,7 +304,8 @@ impl Outbox {
             match answer {
                 Some(answer) => {
                     self.found.insert(watch, (call, answer));
-                    self.holding = true;
+                    let client = self.callers.get(&call).copied();
+                    self.waiting.entry(client).or_default();
                 }
                 None => {
                     self.found.remove(&watch);
@@ -233,18 +326,24 @@ impl Outbox {
             Some((edits, puts)) => (None, answer, Some(edits), Some(puts)),
             None => (answer, None, None, None),
         };
-        let effect = CoreEffect::Publish {
-            watch,
-            subscribers,
-            at,
-            answer,
-            edits,
-            puts,
-        };
-        self.hand(&effect, true);
-        if let CoreEffect::Publish { answer, .. } = effect {
-            self.fan.published(watch, at, answer.or(edited));
+        let mut by: BTreeMap<Client, Vec<u32>> = BTreeMap::new();
+        for subscriber in subscribers {
+            by.entry(self.fan.client(subscriber))
+                .or_default()
+                .push(subscriber);
         }
+        for (client, subscribers) in by {
+            let effect = CoreEffect::Publish {
+                watch,
+                subscribers,
+                at,
+                answer: answer.clone(),
+                edits: edits.clone(),
+                puts: puts.clone(),
+            };
+            self.hand(&effect, Some(client), true);
+        }
+        self.fan.published(watch, at, answer.or(edited));
     }
 
     /// Hands `subscriber`, which just joined a watch or holds no answer of it
@@ -259,7 +358,7 @@ impl Outbox {
                 edits: None,
                 puts: None,
             };
-            self.hand(&effect, true);
+            self.hand(&effect, Some(self.fan.client(subscriber)), true);
         }
     }
 
@@ -275,7 +374,7 @@ impl Outbox {
                 edits: None,
                 puts: None,
             };
-            self.hand(&effect, true);
+            self.hand(&effect, Some(self.fan.client(subscriber)), true);
         }
     }
 
@@ -317,22 +416,34 @@ impl Outbox {
         firsts.into_keys().collect()
     }
 
-    /// The watch owes nothing: it answered, or is gone.
+    /// The watch owes nothing: it answered, or is gone. Only the settlements of the clients it
+    /// reached, and of calls no client made, can leave.
     pub(crate) fn pay(&mut self, watch: u32) {
-        if let Some(owed) = self.owed.remove(&watch) {
-            self.count(owed, false);
-        }
-        while let Some((at, ..)) = self.held.front() {
-            if self.oldest.keys().next().is_some_and(|oldest| oldest <= at) {
-                break;
+        let Some((owed, clients)) = self.owed.remove(&watch) else {
+            return;
+        };
+        self.count(owed, &clients, false);
+        let reached = clients.into_iter().map(Some).chain(std::iter::once(None));
+        for client in reached {
+            let least = self.least(client);
+            let mut leaving = Vec::new();
+            if let Some(held) = self.held.get_mut(&client) {
+                while held
+                    .front()
+                    .is_some_and(|(at, ..)| least.is_none_or(|oldest| oldest > *at))
+                {
+                    leaving.extend(held.pop_front());
+                }
+                if held.is_empty() {
+                    self.held.remove(&client);
+                }
             }
-            let Some((_, call, answer, on)) = self.held.pop_front() else {
-                break;
-            };
-            if let On::Device(Some(mutation)) = on {
-                self.pushed.remove(&mutation);
+            for (_, call, answer, on) in leaving {
+                if let On::Device(Some(mutation)) = on {
+                    self.pushed.remove(&mutation);
+                }
+                self.settle(call, answer);
             }
-            self.settle(call, answer);
         }
     }
 
@@ -342,27 +453,32 @@ impl Outbox {
         self.end_replays(ended);
         self.owed.clear();
         self.oldest.clear();
+        self.owing.clear();
         self.pushed.clear();
-        while let Some((_, call, answer, _)) = self.held.pop_front() {
+        for (_, call, answer, _) in std::mem::take(&mut self.held).into_values().flatten() {
             self.settle(call, answer);
         }
     }
 
     /// docs/spec/storage/end.md, Watches
     pub(crate) fn lose(&mut self, ended: &CoreAnswer) {
-        let held = std::mem::take(&mut self.held);
-        for (at, call, mut answer, on) in held {
-            match &on {
-                On::Device(Some(mutation)) if self.pushed.get(mutation) == Some(&false) => {
-                    self.pushed.remove(mutation);
-                    self.replays.insert(mutation.clone(), (call, answer));
-                    continue;
+        let mut kept = std::mem::take(&mut self.held);
+        for held in kept.values_mut() {
+            for (at, call, mut answer, on) in std::mem::take(held) {
+                match &on {
+                    On::Device(Some(mutation)) if self.pushed.get(mutation) == Some(&false) => {
+                        self.pushed.remove(mutation);
+                        self.replays.insert(mutation.clone(), (call, answer));
+                        continue;
+                    }
+                    On::Device(None) => answer.clone_from(ended),
+                    On::Device(Some(_)) | On::Deployment => {}
                 }
-                On::Device(None) => answer.clone_from(ended),
-                On::Device(Some(_)) | On::Deployment => {}
+                held.push_back((at, call, answer, on));
             }
-            self.held.push_back((at, call, answer, on));
         }
+        kept.retain(|_, held| !held.is_empty());
+        self.held = kept;
     }
 
     /// docs/spec/storage/end.md, Watches
@@ -381,13 +497,24 @@ impl Outbox {
         }
     }
 
-    fn count(&mut self, at: u64, owing: bool) {
+    fn count(&mut self, at: u64, clients: &[Client], owing: bool) {
+        Self::counted(&mut self.oldest, at, owing);
+        for client in clients {
+            let oldest = self.owing.entry(*client).or_default();
+            Self::counted(oldest, at, owing);
+            if oldest.is_empty() {
+                self.owing.remove(client);
+            }
+        }
+    }
+
+    fn counted(oldest: &mut BTreeMap<u64, usize>, at: u64, owing: bool) {
         if owing {
-            *self.oldest.entry(at).or_default() += 1;
-        } else if let Some(count) = self.oldest.get_mut(&at) {
+            *oldest.entry(at).or_default() += 1;
+        } else if let Some(count) = oldest.get_mut(&at) {
             *count -= 1;
             if *count == 0 {
-                self.oldest.remove(&at);
+                oldest.remove(&at);
             }
         }
     }

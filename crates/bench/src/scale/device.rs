@@ -115,6 +115,8 @@ pub(super) struct Driven {
     pub(super) heard: Option<Vec<CoreEffect>>,
     held: BTreeMap<u32, Vec<u8>>,
     pub(super) logged: BTreeMap<Option<u32>, u64>,
+    /// The landing the core's last `landed` effect named (docs/spec/fields/base.yaml, Landed).
+    pub(super) landed: Option<i64>,
 }
 
 pub(super) struct Publication {
@@ -238,6 +240,7 @@ impl Driven {
             heard: None,
             held: BTreeMap::new(),
             logged: BTreeMap::new(),
+            landed: None,
         })
     }
 
@@ -293,6 +296,7 @@ impl Driven {
         let heard = &mut self.heard;
         let held = &mut self.held;
         let logged = &mut self.logged;
+        let landed = &mut self.landed;
         let plays = self.plays;
         Reply::decode(reply, &mut |input| {
             let busy = input.bool()?;
@@ -305,6 +309,7 @@ impl Driven {
                     CoreEffect::Log { provider, .. } => {
                         *logged.entry(provider).or_default() += 1;
                     }
+                    CoreEffect::Landed { at } => *landed = Some(at),
                     effect @ (CoreEffect::Connect { .. } | CoreEffect::Send { .. }) if plays => {
                         wire.push(effect);
                     }

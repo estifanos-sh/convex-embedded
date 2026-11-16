@@ -372,7 +372,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(not(target_arch = "wasm32"))]
         Some("based") => stores(args, &|dir| {
             verdict(
-                based::run(dir),
+                based::run(dir, args.get(2).map(String::as_str)),
                 "a write lost what its client was not handed",
             )
         }),

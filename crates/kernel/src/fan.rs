@@ -227,6 +227,11 @@ impl Fan {
         Some((watch, *at, last.answer()))
     }
 
+    /// The provider of the client `subscriber` is, 0 for one no provider made.
+    pub(crate) fn client(&self, subscriber: u32) -> u32 {
+        self.clients.get(&subscriber).copied().unwrap_or(0)
+    }
+
     /// The providers of the clients that subscribe to `watch`.
     pub(crate) fn clients(&self, watch: u32) -> impl Iterator<Item = u32> + '_ {
         self.shared

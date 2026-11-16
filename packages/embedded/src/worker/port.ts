@@ -504,10 +504,11 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     switch (message.op) {
       case "result":
         if (message.landed !== undefined && this.pending.has(message.id))
-          this.landed = message.landed;
+          this.landed = Math.max(this.landed ?? message.landed, message.landed);
         return this.settle(link, message.id, message.error, message.result);
       case "watches":
-        if (message.landed !== undefined) this.landed = message.landed;
+        if (message.landed !== undefined)
+          this.landed = Math.max(this.landed ?? message.landed, message.landed);
         return this.land(message.answers);
       case "span":
         return this.trace.publish(message.span);

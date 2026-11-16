@@ -11,7 +11,12 @@ Device:
     A call naming no landing, a value the handler made, or a field with
     no row filed after `V`, is diffed against the field as it stands. Two tabs, or two clients of
     one store, share the device's writer: a row one wrote after the landing another's call names is
-    in that call's `own`, so their writes may still cross.
+    in that call's `own`, so their writes may still cross. A host reads the landing for a mutation
+    where its client makes it: on a JavaScript host and on Android at the call itself, before any
+    hop; on iOS at the entry of the client's `mutation`, which Swift runs after leaving the
+    caller's actor (SE-0338), so a turn's block the main thread runs in between hands the call a
+    landing its caller did not read at, and the iOS API takes no landing of its own (owner: the
+    official SDK's shape).
   from: [principles.Convex, principles.Deterministic, principles.NoLoss]
 
 Landed:
@@ -19,9 +24,14 @@ Landed:
     Each row the device files in a landed field, its own included, carries the store's landing: an
     8 B sequence, durable with the store, one more for each row filed; a row rewritten where it
     stands keeps its landing, and a row filed while its field was not landed carries none (0), so
-    every call reads it. A transition the core releases names the landing the store stands at
-    (queries/watches.yaml, Landed), and a mutation names the last its client applied, so a call
-    replayed across a core's restart or a tab's failover still names the same rows.
+    every call reads it: exact for a client handed the field as its landing rendered it, while one
+    handed an older page of the row before the field landed reads rows it was never shown. The
+    field keeps the landing the store stood at when its document last showed its fold (rendered,
+    or committed by a write), and a call is diffed at the lesser of that and the landing it names,
+    so a row filed but not yet shown (a tail that waits for more) is in no base. A transition the
+    core releases names the landing the store stands at (queries/watches.yaml, Landed), and a
+    mutation names the last its client applied, so a call replayed across a core's restart or a
+    tab's failover still names the same rows.
   from: [principles.Deterministic, principles.NoLoss]
 
 Shown:

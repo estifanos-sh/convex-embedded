@@ -143,14 +143,18 @@ export class Performer {
       this.fail(error);
       return { busy: false };
     }
-    for (const effect of effects) if (effect.kind === "landed") this.stamp = effect.at;
-    const transition = new Transition(this.stamp);
-    const hand = () => {
-      this.handed = transition.landed;
-    };
+    let transition = new Transition(this.stamp);
+    let hand = this.hand(transition);
     let thrown: { error: unknown } | undefined;
     try {
-      for (const effect of effects) this.perform(effect, transition, hand);
+      for (const effect of effects) {
+        if (effect.kind === "landed") {
+          transition.end(this.delivering);
+          this.stamp = effect.at;
+          transition = new Transition(effect.at);
+          hand = this.hand(transition);
+        } else this.perform(effect, transition, hand);
+      }
     } catch (error) {
       thrown = { error };
     }
@@ -196,6 +200,13 @@ export class Performer {
    * Performs one effect of the turn `transition` holds: the settlement of a call or a commit is
    * told once the turn's publications are, as the core released it behind them.
    */
+  /** Tells the host's client the landing `transition` was released behind ({@link Landed}). */
+  private hand(transition: Transition): () => void {
+    return () => {
+      this.handed = transition.landed;
+    };
+  }
+
   private perform(effect: CoreEffect, transition: Transition, hand: () => void): void {
     switch (effect.kind) {
       case "landed":

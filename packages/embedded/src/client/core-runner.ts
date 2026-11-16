@@ -205,7 +205,6 @@ export class CoreRunner implements Runner {
       options.signal,
     );
     const value = await this.answers.value(answer);
-    if (landed !== undefined && options.provider === undefined) this.store.calls.handed = landed;
     if (landed !== undefined) options.landing?.(landed);
     return value;
   }

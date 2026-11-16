@@ -38,6 +38,9 @@ pub(crate) struct Meta {
     pub(crate) unlanded: Option<Unlanded>,
     /// docs/spec/fields/log.yaml, Unrendered
     pub(crate) unrendered: bool,
+    /// docs/spec/fields/base.yaml, Landed: the landing the store stood at when the document last
+    /// showed what the fold renders.
+    pub(crate) shown: u64,
     /// docs/spec/fields/log.yaml, Deep
     pub(crate) refused: Vec<Refused>,
     /// docs/spec/sync/reclaim.yaml, Reclaimed
@@ -188,6 +191,7 @@ impl Meta {
             out.bool(unlanded.opened);
         });
         out.bool(self.unrendered);
+        out.u64(self.shown);
         out.count(self.refused.len());
         for refused in &self.refused {
             out.raw(&refused.writer.0);
@@ -245,6 +249,7 @@ impl Meta {
             })
         })?;
         let unrendered = reader.bool()?;
+        let shown = reader.u64()?;
         let count = reader.count()?;
         let mut refused = Vec::with_capacity(count.min(1024));
         for _ in 0..count {
@@ -289,6 +294,7 @@ impl Meta {
             landed,
             unlanded,
             unrendered,
+            shown,
             refused,
             stood,
             passed,

@@ -2,6 +2,7 @@ package dev.convex.android
 
 import dev.convex.embedded.Deployment
 import dev.convex.embedded.Device
+import dev.convex.embedded.Handed
 import dev.convex.embedded.StoreFailure
 import dev.convex.embedded.TokenSource
 import dev.convex.embedded.Watching
@@ -46,6 +47,8 @@ class MobileConvexClient(
     private val store: EmbeddedStore = EmbeddedStore.default(),
 ) : MobileConvexClientInterface {
     private val opening = Mutex()
+    /** The landing this client was last handed, which its mutations name (docs/spec/fields/base.yaml, Device). */
+    private val handed = Handed()
     @Volatile
     private var device: Device? = null
     @Volatile
@@ -84,7 +87,7 @@ class MobileConvexClient(
     private suspend fun open(): Device {
         val deployment = deploymentUrl.takeIf { it.isNotEmpty() }?.let { Deployment(it, clientId) }
         val opened = try {
-            Device.open(store, deployment)
+            Device.open(store, deployment, handed)
         } catch (error: StoreFailure) {
             throw internal(error.failure)
         }
@@ -165,7 +168,7 @@ class MobileConvexClient(
                 CoreInput.Watch(
                     watch = id,
                     provider = device.identity.current,
-                    request = device.request(CallKind.Query, name, request),
+                    request = device.request(CallKind.Query, name, request, null),
                     hosted = device.deployment != null,
                 )
             }
@@ -229,8 +232,9 @@ class MobileConvexClient(
     }
 
     private suspend fun run(kind: CallKind, name: String, args: Map<String, String>): String {
+        val landed = if (kind == CallKind.Mutation) handed.at else null
         return hosted { device ->
-            val request = device.request(kind, name, encode(args))
+            val request = device.request(kind, name, encode(args), landed)
             val (call, answered) = device.open { id -> CoreInput.Call(id, request) }
             val answer = try {
                 answered.await()

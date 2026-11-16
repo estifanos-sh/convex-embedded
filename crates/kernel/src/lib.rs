@@ -358,7 +358,6 @@ impl Core {
         let mut standing = Err(StorageError::Ended);
         store.job(&mut |store| standing = store.identity().read())?;
         let (key, identity) = standing?;
-        let outbox = Outbox::new(Arc::clone(&store));
         Ok(Self {
             owner: PhantomData,
             watches: Watches::new(Arc::clone(&store)),
@@ -380,7 +379,7 @@ impl Core {
             client: ClientState::default(),
             replication: Replication::default(),
             posted: VecDeque::new(),
-            outbox,
+            outbox: Outbox::default(),
             calls: Calls::new(Standing { key, identity }),
             hosted: Hosted::default(),
             identity: Identity::new(default_identity_key.to_owned()),
@@ -621,10 +620,10 @@ impl Core {
             // The instance's end is what every failure it raised says; the reopen answers it.
             self.failure = None;
         }
-        self.outbox.flush();
+        self.outbox.flush(&self.store);
         self.release_firsts();
         self.coordinate();
-        self.outbox.flush();
+        self.outbox.flush(&self.store);
         let effects = self.outbox.release();
         if effects.is_empty() {
             if let Some(error) = self.failure.take() {
@@ -864,7 +863,7 @@ impl Core {
             }
             Part::Client => self.client = ClientState::default(),
             Part::Rest => {
-                self.outbox = Outbox::new(Arc::clone(&self.store));
+                self.outbox = Outbox::default();
                 self.hosted = Hosted::default();
                 self.replication = Replication::default();
                 self.watches = Watches::new(Arc::clone(&self.store));
@@ -1102,6 +1101,7 @@ impl Core {
 
     fn called(&mut self, call: u32, mut request: binding::CallRequest) {
         self.coordinate();
+        self.outbox.call(call, &request.stand);
         let replay = request.replay.take();
         match self.scope.receipt(call, replay.clone()) {
             Claim::Bare => {}

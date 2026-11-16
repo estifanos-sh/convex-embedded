@@ -567,7 +567,7 @@ impl Device {
         Ok(self.page(rows, false)?.len())
     }
 
-    fn page(
+    pub(super) fn page(
         &mut self,
         rows: Vec<(&Row, bool)>,
         more: bool,

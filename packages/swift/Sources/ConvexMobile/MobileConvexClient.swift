@@ -8,6 +8,9 @@ import Foundation
 /// The store opens on the first call, as the deployment's client connects on its first.
 public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Sendable {
   private let opening: Opening
+  /// The landing this client was last handed, which its mutations name
+  /// (docs/spec/fields/base.yaml, Device).
+  private let handed = Handed()
 
   /// A client of the store `store` names, replicating with `deploymentUrl`.
   ///
@@ -21,7 +24,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
   ) {
     opening = Opening(
       deployment: deploymentUrl.isEmpty ? nil : Deployment(url: deploymentUrl, clientId: clientId),
-      subscriber: webSocketStateSubscriber, store: store)
+      subscriber: webSocketStateSubscriber, store: store, handed: handed)
   }
 
   /// Runs the query `name` once, on the device or the deployment where it is placed.
@@ -53,7 +56,8 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
         let watch = try device.watch(Watcher(subscriber)) {
           .watch(
             watch: $0, provider: device.provider,
-            request: device.request(.query, name, encoded), hosted: device.deployment != nil)
+            request: device.request(.query, name, encoded, landed: nil),
+            hosted: device.deployment != nil)
         }
         return SubscriptionHandle { device.run { device.unwatch(watch) } }
       }
@@ -106,8 +110,9 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
   private func run(_ kind: Wire.CallKind, _ name: String, _ args: [String: String]) async throws
     -> String
   {
+    let landed = kind == .mutation ? handed.read() : nil
     let device = try await opening.device()
-    let request = device.request(kind, name, try Self.encode(args))
+    let request = device.request(kind, name, try Self.encode(args), landed: landed)
     do {
       return try Self.value(try await device.ask { .call(call: $0, request: request) })
     } catch {
@@ -190,13 +195,18 @@ private actor Opening {
   private let deployment: Deployment?
   private let subscriber: WebSocketStateSubscriber?
   private let store: EmbeddedStore
+  private let handed: Handed
   private var opened: Task<Device, Error>?
   private var closed = false
 
-  init(deployment: Deployment?, subscriber: WebSocketStateSubscriber?, store: EmbeddedStore) {
+  init(
+    deployment: Deployment?, subscriber: WebSocketStateSubscriber?, store: EmbeddedStore,
+    handed: Handed
+  ) {
     self.deployment = deployment
     self.subscriber = subscriber
     self.store = store
+    self.handed = handed
   }
 
   func device() async throws -> Device {
@@ -205,11 +215,11 @@ private actor Opening {
         msg: "method called after shutdown began", code: .closed, refusal: nil)
     }
     if let opened { return try await opened.value }
-    let (deployment, subscriber, store) = (deployment, subscriber, store)
+    let (deployment, subscriber, store, handed) = (deployment, subscriber, store, handed)
     let opening = Task {
       let device: Device
       do {
-        device = try await Device.open(store: store, deployment: deployment)
+        device = try await Device.open(store: store, deployment: deployment, handed: handed)
       } catch {
         throw MobileConvexClient.failure(error)
       }
