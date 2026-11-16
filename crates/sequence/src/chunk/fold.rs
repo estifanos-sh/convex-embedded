@@ -133,6 +133,8 @@ pub struct Fold<'a> {
     index: Index,
     ids: FxHashMap<Inc, Ids>,
     shelved: Vec<Inc>,
+    /// The index chunks an op or a re-key changed: the only ones the fold writes again.
+    changed: FxHashSet<Inc>,
     documents: usize,
     parts: [usize; 3],
 }
@@ -157,6 +159,7 @@ impl<'a> Fold<'a> {
             index: Index::default(),
             ids: FxHashMap::default(),
             shelved: Vec::new(),
+            changed: FxHashSet::default(),
             documents: 0,
             parts: [0; 3],
         }
@@ -296,6 +299,13 @@ impl<'a> Fold<'a> {
         Ok(pieces)
     }
 
+    /// The index chunk that holds `id`'s entry, read once a fold, marked to be written again.
+    fn entry(&mut self, id: &ItemId, docs: &mut FxHashSet<Doc>) -> Result<&mut Ids, Error> {
+        let number = self.index.find(id)?;
+        self.changed.insert(number);
+        self.shelf(id, docs)
+    }
+
     fn shelf(&mut self, id: &ItemId, docs: &mut FxHashSet<Doc>) -> Result<&mut Ids, Error> {
         let number = self.index.find(id)?;
         docs.insert(Doc::Ids(number));
@@ -310,13 +320,15 @@ impl<'a> Fold<'a> {
             .ok_or_else(|| Error::mismatch("an index chunk the fold read"))
     }
 
-    /// The key `id`'s item stands at, its chunk read; none when the list does not hold it.
+    /// The key `id`'s item stands at, its chunk read; none when the list does not hold it. An
+    /// entry a re-key left behind is written again at the key it translated to, so no op
+    /// translates it twice.
     fn locate(&mut self, id: &ItemId, docs: &mut FxHashSet<Doc>) -> Result<Option<Span>, Error> {
         let Some(placed) = self.shelf(id, docs)?.get(id).cloned() else {
             return Ok(None);
         };
         let span = Span {
-            run: placed.run,
+            run: Run::clone(&placed.run),
             off: placed.off,
             len: 1,
         };
@@ -324,6 +336,13 @@ impl<'a> Fold<'a> {
         let (Some(key), true) = (pieces.pop(), pieces.is_empty()) else {
             return Err(unkeyed());
         };
+        if key.run != placed.run || key.off != placed.off {
+            self.entry(id, docs)?.set(Placed {
+                id: *id,
+                run: Run::clone(&key.run),
+                off: key.off,
+            });
+        }
         let inc = inc_of(&key.run)?;
         docs.insert(Doc::Chunk(inc));
         self.load(inc)?;
@@ -359,7 +378,7 @@ impl<'a> Fold<'a> {
                     };
                     let chunk = self.held.get_mut(&into).ok_or_else(unread)?;
                     chunk.put(&self.router, keys, vec![item])?;
-                    self.shelf(id, docs)?.set(Placed {
+                    self.entry(id, docs)?.set(Placed {
                         id: *id,
                         run: to.run,
                         off: to.off,
@@ -403,7 +422,7 @@ impl<'a> Fold<'a> {
                             continue;
                         }
                         for (at, id) in ids.into_iter().enumerate() {
-                            self.shelf(&id, &mut docs)?.set(Placed {
+                            self.entry(&id, &mut docs)?.set(Placed {
                                 id,
                                 run: Run::clone(&piece.run),
                                 off: piece.off + count(at),
@@ -417,7 +436,7 @@ impl<'a> Fold<'a> {
                 if let Some(key) = self.locate(&id, &mut docs)? {
                     let chunk = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
                     chunk.take(&self.router, &key)?;
-                    self.shelf(&id, &mut docs)?.remove(&id);
+                    self.entry(&id, &mut docs)?.remove(&id);
                 }
             }
             Op::Move { id, span } => self.moved(&id.resolved(own), span, own, &mut docs)?,
@@ -510,7 +529,9 @@ impl<'a> Fold<'a> {
                 self.held.insert(made.inc, made);
             }
         }
-        let queue = std::mem::take(&mut self.shelved);
+        self.rekeyed(&maps)?;
+        let mut queue = std::mem::take(&mut self.shelved);
+        queue.retain(|number| self.changed.contains(number));
         let (ids, splits) = shelve(&mut self.index, &mut self.ids, queue, bound, next, version)?;
         Ok(Folded {
             router: self.router,
@@ -526,6 +547,44 @@ impl<'a> Fold<'a> {
             documents: self.documents,
             parts: self.parts,
         })
+    }
+}
+
+impl Fold<'_> {
+    /// The entries of every index chunk the fold read whose key a re-key of this fold moved,
+    /// written at their new keys.
+    fn rekeyed(&mut self, made: &[Map]) -> Result<(), Error> {
+        if made.is_empty() {
+            return Ok(());
+        }
+        let mut maps = Maps::default();
+        for map in made {
+            maps.insert(map.clone());
+        }
+        let replaced: FxHashSet<Inc> = made.iter().map(|map| map.inc).collect();
+        for number in &self.shelved {
+            let Some(ids) = self.ids.get_mut(number) else {
+                continue;
+            };
+            for entry in &mut ids.entries {
+                if !replaced.contains(&inc_of(&entry.run)?) {
+                    continue;
+                }
+                let span = Span {
+                    run: Run::clone(&entry.run),
+                    off: entry.off,
+                    len: 1,
+                };
+                let mut pieces = maps.current(&span, u32::MAX, &mut FxHashSet::default())?;
+                let (Some(key), true) = (pieces.pop(), pieces.is_empty()) else {
+                    return Err(unkeyed());
+                };
+                entry.run = key.run;
+                entry.off = key.off;
+                self.changed.insert(*number);
+            }
+        }
+        Ok(())
     }
 }
 

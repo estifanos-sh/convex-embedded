@@ -17,7 +17,7 @@ import { Values } from "../values";
 import { Chunk } from "./codec";
 import { Ids, Index, type Item, type ItemId } from "./items";
 import { type Author, Element, type Inc, Key, type Run, Runs } from "./key";
-import { KeyMap, type KeyMaps, type Moved } from "./map";
+import { KeyMap, KeyMaps, type Moved } from "./map";
 import { Marks, type Stretch } from "./marks";
 import { type Counter, Mint } from "./mint";
 import type { Op } from "./op";
@@ -168,6 +168,8 @@ export class Fold {
   #walked = 0;
   readonly #ids = new Map<Inc, Ids>();
   #shelved: Inc[] = [];
+  /** The index chunks an op or a re-key changed: the only ones the fold writes again. */
+  readonly #changed = new Set<Inc>();
   #documents = 0;
   readonly #parts: [number, number, number] = [0, 0, 0];
 
@@ -265,6 +267,12 @@ export class Fold {
     return pieces;
   }
 
+  /** The index chunk that holds `id`'s entry, read once a fold, marked to be written again. */
+  #entry(id: ItemId, docs: Set<Doc>): Ids {
+    this.#changed.add(this.index.find(id));
+    return this.#shelf(id, docs);
+  }
+
   #shelf(id: ItemId, docs: Set<Doc>): Ids {
     const number = this.index.find(id);
     docs.add(`i${number}`);
@@ -277,13 +285,17 @@ export class Fold {
     return ids;
   }
 
-  /** The key `id`'s item stands at, its chunk read; none when the list does not hold it. */
+  /** The key `id`'s item stands at, its chunk read; none when the list does not hold it. An entry
+   * a re-key left behind is written again at the key it translated to, so no op translates it
+   * twice. */
   #locate(id: ItemId, docs: Set<Doc>): Span | undefined {
     const placed = this.#shelf(id, docs).get(id);
     if (placed === undefined) return undefined;
     const pieces = this.#translate({ run: placed.run, off: placed.off, len: 1 }, 0, docs);
     const key = pieces[0];
     if (key === undefined || pieces.length !== 1) return unkeyed();
+    if (!Runs.equal(key.run, placed.run) || key.off !== placed.off)
+      this.#entry(id, docs).set({ id, run: key.run, off: key.off });
     const inc = incOf(key.run);
     docs.add(`c${inc}`);
     this.chunk(inc);
@@ -305,7 +317,7 @@ export class Fold {
     const item = (this.#held.get(incOf(key.run)) ?? unread()).take(this.router, key);
     if (item === undefined) return;
     target.put(this.router, new Seg(to.run, to.off, 1, ""), [item]);
-    this.#shelf(id, docs).set({ id, run: to.run, off: to.off });
+    this.#entry(id, docs).set({ id, run: to.run, off: to.off });
   }
 
   #list(op: Op, own: number): void {
@@ -328,7 +340,7 @@ export class Fold {
             if (!chunk.put(this.router, new Seg(piece.run, piece.off, piece.len, ""), placed))
               continue;
             placed.forEach((item, at) =>
-              this.#shelf(item.id, docs).set({ id: item.id, run: piece.run, off: piece.off + at }),
+              this.#entry(item.id, docs).set({ id: item.id, run: piece.run, off: piece.off + at }),
             );
           }
         break;
@@ -338,7 +350,7 @@ export class Fold {
         const key = this.#locate(id, docs);
         if (key !== undefined) {
           (this.#held.get(incOf(key.run)) ?? unread()).take(this.router, key);
-          this.#shelf(id, docs).remove(id);
+          this.#entry(id, docs).remove(id);
         }
         break;
       }
@@ -418,7 +430,8 @@ export class Fold {
         this.#held.set(each.inc, each);
       }
     }
-    const shelved = this.#shelved;
+    this.#rekeyed(maps);
+    const shelved = this.#shelved.filter((number) => this.#changed.has(number));
     this.#shelved = [];
     const [ids, splits] = Fold.shelve(this.index, this.#ids, shelved, bound, next, version);
     return {
@@ -435,6 +448,31 @@ export class Fold {
       documents: this.#documents,
       parts: [...this.#parts],
     };
+  }
+
+  /** The entries of every index chunk the fold read whose key a re-key of this fold moved, written
+   * at their new keys. */
+  #rekeyed(made: readonly KeyMap[]): void {
+    if (made.length === 0) return;
+    const maps = new KeyMaps();
+    for (const map of made) maps.insert(map);
+    const replaced = new Set(made.map((map) => map.inc));
+    for (const number of this.#shelved) {
+      const ids = this.#ids.get(number);
+      if (ids === undefined) continue;
+      ids.entries.forEach((entry, at) => {
+        if (!replaced.has(incOf(entry.run))) return;
+        const pieces = maps.current(
+          { run: entry.run, off: entry.off, len: 1 },
+          Number.MAX_SAFE_INTEGER,
+          new Set(),
+        );
+        const key = pieces[0];
+        if (key === undefined || pieces.length !== 1) return unkeyed();
+        ids.entries[at] = { id: entry.id, run: key.run, off: key.off };
+        this.#changed.add(number);
+      });
+    }
   }
 
   /** Every index chunk of `queue`, one past `bound`'s bytes split in two by id, new numbers
