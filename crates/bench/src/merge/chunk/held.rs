@@ -229,6 +229,48 @@ fn pending(records: usize) -> Out<Value> {
     }))
 }
 
+/// A store reopened with `records` pending, half of them minted by a call that crashed past its
+/// fence: the work and memory of `Field::open`, and whether it places what the live view held.
+fn reopen(records: usize) -> Out<Value> {
+    let mut random = Random::new(17);
+    let mut field = Field::seed(&".".repeat(2000)).map_err(held)?;
+    for index in 0..records {
+        let n = usize::try_from(field.view.total().shown).unwrap_or(0);
+        let at = u64::try_from(random.below(n + 1)).unwrap_or(0);
+        if index % 5 == 4 && at > 0 {
+            field.delete(at - 1, 1).map_err(held)?;
+        } else {
+            field.insert(at, "y").map_err(held)?;
+        }
+    }
+    field.mint(records / 2).map_err(held)?;
+    let saved = field.save().map_err(held)?;
+    let stored: usize = field
+        .records
+        .values()
+        .map(|record| field.encode(record).map_or(0, |bytes| bytes.len()))
+        .sum();
+    let (usage, opened) = HEAP.measure(|| Field::open(&saved));
+    let opened = opened.map_err(held)?;
+    let same = opened.render() == field.render()
+        && opened
+            .view
+            .pieces()
+            .map(|piece| (&piece.cell, piece.hidden))
+            .eq(field.view.pieces().map(|piece| (&piece.cell, piece.hidden)));
+    Ok(json!({
+        "held": "reopen",
+        "records": records,
+        "minted": field.records.values().filter(|record| record.phase != storage::held::Phase::Local).count(),
+        "same": same,
+        "steps/record": per(steps(&opened), records),
+        "compared/record": per(opened.view.compared, records),
+        "storedBytes/record": ratio(stored, records),
+        "residentBytes/record": ratio(usize::try_from(usage.live).unwrap_or(0), records),
+        "peakBytes/record": ratio(usize::try_from(usage.peak).unwrap_or(0), records),
+    }))
+}
+
 /// Offline writes, each placed in the middle of the one before (build2.md §7): unsent bytes held
 /// while offline, then the row bytes sent on reconnect in calls of 64 records, a fold between
 /// calls. `authoring` is the control that mints each write as it is made: its keys deepen a level
@@ -392,7 +434,8 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         }
         _ => {
             return Err(
-                "usage: bench merge chunk held [contract <seeds> [ghost|visible|adopt]]".to_owned(),
+                "usage: bench merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip]]"
+                    .to_owned(),
             )
         }
     }
@@ -432,6 +475,20 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
             "mintCompared/record",
         ],
     );
+    let (o1, o2) = (reopen(1000)?, reopen(10_000)?);
+    println!("{o1}\n{o2}");
+    grown(
+        &mut red,
+        "reopen",
+        &o1,
+        &o2,
+        &["steps/record", "compared/record", "storedBytes/record"],
+    );
+    for line in [&o1, &o2] {
+        if line.get("same") != Some(&Value::Bool(true)) {
+            red.push("a reopen placed other than the live view held".to_owned());
+        }
+    }
     let (n1, n2) = (nest(100, false)?, nest(1000, false)?);
     println!("{n1}\n{n2}");
     grown(

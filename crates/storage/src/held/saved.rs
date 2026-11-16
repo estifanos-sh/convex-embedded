@@ -199,7 +199,6 @@ impl Field {
         })
     }
 
-    #[expect(dead_code, reason = "the red gate's stub leaves open's steps unused")]
     fn current_of(&self, span: &Span) -> Result<Vec<Span>, StorageError> {
         let span = match self.own {
             Some(own) => Span {
@@ -216,11 +215,49 @@ impl Field {
 
     /// The field its store held: the head, the minted rows by key, then the unsent records after
     /// their anchors, in counter order.
-    pub fn open(_saved: &Saved) -> Result<Self, StorageError> {
-        Err(lost("a held field's open"))
+    pub fn open(saved: &Saved) -> Result<Self, StorageError> {
+        let mut field = Self::install(saved.router.clone(), &saved.chunks, saved.maps.clone())?;
+        field.offs = saved.offs;
+        field.counter = saved.counter;
+        field.own = saved.own;
+        for kept in &saved.records {
+            let mut record = Record::new(kept.counter);
+            match &kept.row {
+                Some(row) => {
+                    field.place_row(&mut record, row)?;
+                    record.phase = Phase::Minted;
+                    record.row.clone_from(row);
+                    for index in &kept.gone {
+                        let handle = record.handle(*index).ok_or_else(|| lost("gone char"))?;
+                        field.view.remove(handle, 1)?;
+                    }
+                }
+                None => {
+                    for (anchor, text) in &kept.inserts {
+                        let after = field.after(anchor)?;
+                        let items = match after {
+                            None => 0,
+                            Some(handle) => field.view.locate(handle)? + 1,
+                        };
+                        let index = record.chars();
+                        let handle = field.view.place_local(items, record.counter, index, text);
+                        record.inserts.push(Insert {
+                            after,
+                            index,
+                            len: u32::try_from(text.chars().count()).map_err(|_| lost("length"))?,
+                            handle,
+                        });
+                    }
+                }
+            }
+            for target in &kept.deletes {
+                field.hide(&mut record, target)?;
+            }
+            field.records.insert(kept.counter, record);
+        }
+        Ok(field)
     }
 
-    #[expect(dead_code, reason = "the red gate's stub leaves open's steps unused")]
     fn after(&mut self, anchor: &Anchor) -> Result<Option<Handle>, StorageError> {
         match anchor {
             Anchor::Start => Ok(None),
@@ -248,7 +285,6 @@ impl Field {
         }
     }
 
-    #[expect(dead_code, reason = "the red gate's stub leaves open's steps unused")]
     /// Places a minted row's own chars by their keys, as they stand.
     fn place_row(&mut self, record: &mut Record, row: &[Op]) -> Result<(), StorageError> {
         for op in row {
@@ -295,7 +331,6 @@ impl Field {
         Ok(())
     }
 
-    #[expect(dead_code, reason = "the red gate's stub leaves open's steps unused")]
     fn hide(&mut self, record: &mut Record, target: &Target) -> Result<(), StorageError> {
         match target {
             Target::Key(run, off, len) => {
