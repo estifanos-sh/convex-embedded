@@ -124,7 +124,9 @@ export type WorkerRequest =
    */
   | { id: number; op: "depart" }
   /** Deletes the scope's store and reopens it; answered once this worker reaches the fresh one. */
-  | { id: number; op: "reset" };
+  | { id: number; op: "reset" }
+  /** The client's page ended and its frames were carried: its receipts go. Unanswered. */
+  | { client: string; id: number; op: "lost" };
 
 /** One watch's answer in a transition the worker posts ({@link Transition}). */
 export type WatchAnswer =
@@ -157,6 +159,8 @@ export type WorkerResponse =
   /** The worker holds its own lock from now until it dies; the page watches it for that death. */
   | { op: "leased" }
   | { op: "attached" }
+  /** The leader asks its page to carry `client`'s frames once it ended, and then tell it `lost`. */
+  | { client: string; op: "attend" }
   | { error: SerializedError; op: "terminal" };
 
 export interface SerializedError {

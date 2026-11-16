@@ -33,6 +33,8 @@ export interface RunMutationOptions extends RunOptions {
    * receipt, which a replay answers with instead of running the handler again.
    */
   receipt?: string;
+  /** A page carries it for a client that ended: it may have run, so its receipt is read first. */
+  carried?: boolean;
   /** The client span this mutation runs under, when one is open. */
   parent?: string;
   /** The scheduled job this run is: its commit completes the job, so it runs at most once. */

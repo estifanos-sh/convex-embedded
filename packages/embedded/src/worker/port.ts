@@ -161,17 +161,50 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     const mutationId = `${this.client}:${this.nextId}`;
     const { landed } = this;
     const options = landed === undefined ? { mutationId } : { landed, mutationId };
+    const path = functionName(ref);
     return this.keep(
-      { args: [functionName(ref), args, options], op: "call", path: "mutation" },
+      { args: [path, args, options], op: "call", path: "mutation" },
       mutationId,
+      () => this.stage(mutationId, path, args, landed),
     );
   }
 
+  /** {@link Stranded}: the host keeps the call's frame from its call until its page settles it. */
+  protected stage(
+    _mutationId: string,
+    _path: string,
+    _args: Record<string, unknown>,
+    _landed: number | undefined,
+  ): void {}
+
+  protected unstage(_mutationId: string): void {}
+
+  /**
+   * Carries a mutation of `client`, an ended page's, as its page would have: it may have reached a
+   * term, so it is judged under that client's receipt ({@link Suspended}).
+   */
+  protected carry(
+    client: string,
+    mutationId: string,
+    path: string,
+    args: Record<string, unknown>,
+    landed: number | undefined,
+  ): Promise<unknown> {
+    const options = {
+      carried: true,
+      mutationId,
+      receipt: client,
+      ...(landed === undefined ? {} : { landed }),
+    };
+    return this.keep({ args: [path, args, options], op: "call", path: "mutation" }, mutationId);
+  }
+
   /** {@link Suspended} */
-  private keep(frame: Frame, mutationId?: string): Promise<unknown> {
+  private keep(frame: Frame, mutationId?: string, staging?: () => void): Promise<unknown> {
     return new Promise((resolve, reject) => {
       this.ensureOpen();
       if (this.error !== undefined && !this.carries(this.error)) throw this.error;
+      staging?.();
       const link = this.link?.ended === undefined ? this.link : undefined;
       const request: WorkerRequest = { ...frame, id: this.nextId++ };
       const pending: PendingRequest = {
@@ -382,6 +415,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
 
   private reject(pending: PendingRequest, error: Error): void {
     this.pending.delete(pending.request.id);
+    if (pending.mutationId !== undefined) this.unstage(pending.mutationId);
     pending.reject(
       pending.mutationId !== undefined && pending.posted ? new IndeterminateMutationError() : error,
     );
@@ -497,6 +531,12 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     return false;
   }
 
+  /** The worker attached to a term. */
+  protected attached(): void {}
+
+  /** The core asks this page to tell it once `client` ended, its frames carried. */
+  protected attend(_client: string): void {}
+
   /** The worker holds its own lock from now until it dies, where a lock tells its death. */
   protected leased(_link: L): void {}
 
@@ -523,7 +563,10 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       case "leased":
         return this.leased(link);
       case "attached":
-        return this.sweep(link);
+        this.sweep(link);
+        return this.attached();
+      case "attend":
+        return this.attend(message.client);
       case "terminal":
         return this.fail(link, deserializeError(message.error));
     }
@@ -533,6 +576,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     const pending = this.pending.get(id);
     if (!pending) return;
     this.pending.delete(id);
+    if (pending.mutationId !== undefined) this.unstage(pending.mutationId);
     if (error) pending.reject(deserializeError(error));
     else pending.resolve(result);
     if (pending.mutationId !== undefined && this.acknowledges)

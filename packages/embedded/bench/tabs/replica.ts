@@ -83,6 +83,7 @@ export class BrowserReplica implements ReplicaPort {
   private readonly listeners = new Set<() => void>();
   private readonly errors: string[] = [];
   private watches = 0;
+  private revived = false;
 
   constructor(
     private readonly browser: string,
@@ -292,6 +293,34 @@ export class BrowserReplica implements ReplicaPort {
     await (await this.launch()).addInitScript(source);
   }
 
+  async crash(page: Page): Promise<void> {
+    this.ending.add(page);
+    const session = await (await this.launch()).newCDPSession(page);
+    void session.send("Page.crash").catch(() => undefined);
+  }
+
+  /** The browser quits with its tabs open; the next tab relaunches it on the same profile and origin. */
+  async quit(): Promise<void> {
+    for (const page of this.tabs) this.ending.add(page);
+    this.tabs.splice(0);
+    this.states.clear();
+    const context = this.context;
+    this.context = undefined;
+    this.revived = true;
+    await context?.close();
+  }
+
+  /** The outbox frames the origin's localStorage holds, read from a page of its own. */
+  async census(): Promise<number> {
+    const page = await (await this.launch()).newPage();
+    await page.goto(`${this.origin}census`);
+    const staged = await page.evaluate(
+      () => Object.keys(localStorage).filter((key) => key.includes(":outbox:")).length,
+    );
+    await page.close();
+    return staged;
+  }
+
   async drop(page: Page): Promise<void> {
     this.ending.add(page);
     await page.close({ runBeforeUnload: false });
@@ -441,7 +470,9 @@ export class BrowserReplica implements ReplicaPort {
     page.on("console", (message) => {
       if (message.type() === "error") this.note(`console: ${message.text()}`);
     });
-    await page.goto(`${this.origin}${this.search}`);
+    const moved = page.waitForNavigation();
+    await page.evaluate((to) => location.replace(to), `${this.origin}${this.search}`);
+    await moved;
     this.tabs.push(page);
     if (unreachable)
       await page.evaluate(() =>
@@ -501,6 +532,14 @@ export class BrowserReplica implements ReplicaPort {
   /** The device's browser on its profile, and the server its tabs load the page from. */
   private async launch(): Promise<BrowserContext> {
     if (this.context !== undefined) return this.context;
+    const kind =
+      this.browser === "chromium" ? chromium : this.browser === "webkit" ? webkit : undefined;
+    if (this.revived && kind !== undefined) {
+      const again = await kind.launchPersistentContext(this.profile, { headless: true });
+      await this.bind(again);
+      this.context = again;
+      return again;
+    }
     const type =
       this.browser === "chromium" ? chromium : this.browser === "webkit" ? webkit : undefined;
     if (type === undefined)
@@ -541,6 +580,20 @@ export class BrowserReplica implements ReplicaPort {
       throw new Error("the page server has no port");
     this.origin = `http://127.0.0.1:${address.port}/`;
     const context = await type.launchPersistentContext(this.profile, { headless: true });
+    await this.bind(context);
+    const fresh = await context.newPage();
+    await fresh.goto(`${this.origin}fresh`);
+    await fresh.evaluate(async () => {
+      localStorage.clear();
+      const root = await navigator.storage.getDirectory();
+      for await (const name of root.keys()) await root.removeEntry(name, { recursive: true });
+    });
+    await fresh.close();
+    this.context = context;
+    return context;
+  }
+
+  private async bind(context: BrowserContext): Promise<void> {
     // A page loaded while the calling tab's network hint was down reads it down as its scripts run.
     await context.addInitScript(() => {
       if (new URLSearchParams(location.search).has("offline"))
@@ -561,16 +614,5 @@ export class BrowserReplica implements ReplicaPort {
       this.convex.push({ at: performance.now(), state });
       for (const listener of this.listeners) listener();
     });
-    // WebKit keeps an origin's files under the user's own website data rather than the profile,
-    // and an origin is this server's port, which another run's device may have held.
-    const fresh = await context.newPage();
-    await fresh.goto(`${this.origin}fresh`);
-    await fresh.evaluate(async () => {
-      const root = await navigator.storage.getDirectory();
-      for await (const name of root.keys()) await root.removeEntry(name, { recursive: true });
-    });
-    await fresh.close();
-    this.context = context;
-    return context;
   }
 }

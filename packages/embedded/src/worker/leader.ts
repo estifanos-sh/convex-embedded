@@ -294,6 +294,7 @@ export class Leader {
         case "ack":
         case "keep":
         case "depart":
+        case "lost":
         case "init":
         case "owner":
         case "program":
@@ -360,7 +361,7 @@ export class Leader {
         ...record(args.at(-1)),
         provider: this.provider(runner),
       };
-      if (path === "mutation") options.receipt = runner.client;
+      if (path === "mutation") options.receipt ??= runner.client;
       if (path === "query") options.landing = landing;
       if (ABANDONABLE.has(path)) options.signal = runner.gone.signal;
       args = [...args.slice(0, -1), options];

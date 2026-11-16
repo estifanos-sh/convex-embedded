@@ -191,7 +191,11 @@ export class CoreRunner implements Runner {
       ...(options.allowInternal === true ? { internal: true } : {}),
     };
     if (kind === "mutation" && options.mutationId !== undefined && options.receipt !== undefined)
-      request.replay = { mutationId: options.mutationId, owner: options.receipt };
+      request.replay = {
+        mutationId: options.mutationId,
+        owner: options.receipt,
+        ...(options.carried === true ? { carried: true } : {}),
+      };
     if (options.job !== undefined) request.job = options.job;
     const landed = options.provider === undefined ? this.store.calls.handed : options.landed;
     if (kind === "mutation" && landed !== undefined) request.landed = landed;

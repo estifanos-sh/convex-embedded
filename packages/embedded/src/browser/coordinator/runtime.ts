@@ -26,7 +26,6 @@ import {
   compareFence,
   channelName,
   fence as canonicalFence,
-  clientName,
   sameTerm,
   storeName,
   workerName,
@@ -237,6 +236,9 @@ export class Coordinator {
         return this.acknowledge(request.mutationIds);
       case "keep":
         return this.keep(request.mutationIds);
+      case "lost":
+        if (this.state.kind === "leader") this.state.leader.lost(request.client);
+        return;
     }
     if (this.closing.started) return this.refuse(request.id, new EmbeddedClosedError());
     if (request.op === "reset" && (this.erasing !== undefined || this.state.kind === "leader")) {
@@ -657,13 +659,7 @@ export class Coordinator {
         { identity: this.identity, storagePath: this.init.storagePath },
         {
           dead: (error) => this.dead(error),
-          attend: (client) =>
-            void this.locks
-              .request(clientName(this.scope, client), () => {
-                if (this.state.kind === "leader" && this.state.leader === current)
-                  current.lost(client);
-              })
-              .catch(() => undefined),
+          attend: (client) => this.post({ client, op: "attend" }),
         },
       );
       leader = current;

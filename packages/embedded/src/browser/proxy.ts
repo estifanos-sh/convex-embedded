@@ -26,6 +26,7 @@ import { asError, PortRunner, type Link as PortLink } from "../worker/port";
 import { record } from "../lib/record";
 import { browserStorageId, browserStoragePath } from "./storage";
 import { Once } from "../lib/once";
+import { Stage } from "./stage";
 import type { Again, Written } from "../../../../docs/spec/storage/opfs.md";
 import type { Leave, Receipt, Suspended } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Edges } from "../../../../docs/spec/storage/durability.md";
@@ -130,6 +131,10 @@ export class WorkerRunner extends PortRunner<Link> {
   private readonly left = Promise.withResolvers<void>();
   private generation = 0;
   private hearing: readonly Peer[] = [];
+  /** {@link Stranded} */
+  private staging: Stage | undefined;
+  /** The ended clients this page carries, or waits on the lock of to carry. */
+  private readonly carrying = new Set<string>();
 
   constructor(private readonly init: WorkerRunnerInit) {
     super();
@@ -167,6 +172,61 @@ export class WorkerRunner extends PortRunner<Link> {
 
   hosted(name: string): boolean {
     return this.init.functions.hosted(name);
+  }
+
+  private get stages(): Stage | undefined {
+    this.staging ??= Stage.open(
+      runtimeScope(this.runtime ?? this.init.bundle.runtime(browserStorageId())),
+    );
+    return this.staging;
+  }
+
+  protected override stage(
+    mutationId: string,
+    path: string,
+    args: Record<string, unknown>,
+    landed: number | undefined,
+  ): void {
+    this.stages?.write({ mutationId, path, args, ...(landed === undefined ? {} : { landed }) });
+  }
+
+  protected override unstage(mutationId: string): void {
+    this.stages?.remove(mutationId);
+  }
+
+  /** Every other client whose frames the stage holds is carried once its page ends. */
+  protected override attached(): void {
+    for (const client of this.stages?.clients() ?? [])
+      if (client !== this.client) this.take(client, false);
+  }
+
+  protected override attend(client: string): void {
+    this.take(client, true);
+  }
+
+  /**
+   * Takes `client`'s lock, granted once its page ended, and in the grant's task reads its frames
+   * and carries them; once each settled, the lock goes and the leader hears the client ended.
+   */
+  private take(client: string, told: boolean): void {
+    const { runtime } = this;
+    const locks = this.global.navigator?.locks;
+    if (runtime === undefined || locks === undefined) return;
+    if (this.carrying.has(client) && !told) return;
+    this.carrying.add(client);
+    void locks
+      .request(clientName(runtimeScope(runtime), client), { signal: this.leaving.signal }, () => {
+        const carried = (this.stages?.read(client) ?? []).map((staged) =>
+          this.carry(client, staged.mutationId, staged.path, staged.args, staged.landed).catch(
+            () => undefined,
+          ),
+        );
+        return Promise.all(carried).then(() => {
+          this.carrying.delete(client);
+          this.link?.port.postMessage({ client, id: this.nextId++, op: "lost" });
+        });
+      })
+      .catch(() => undefined);
   }
 
   /**

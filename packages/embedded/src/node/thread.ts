@@ -115,6 +115,7 @@ export class Thread {
       case "ack":
       case "keep":
       case "depart":
+      case "lost":
       case "owner":
       case "program":
         return this.refuse(
