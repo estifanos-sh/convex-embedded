@@ -630,6 +630,7 @@ pub(super) struct World {
 }
 
 impl World {
+    #[expect(clippy::too_many_arguments, reason = "one config's world")]
     pub(super) fn new(
         seed: usize,
         per: usize,
@@ -1616,6 +1617,7 @@ pub(super) fn cost(items0: usize, writers: usize) -> Out<serde_json::Value> {
 /// 40 rounds of 10 writers each putting 5 items at a random place (re-keying the chunks around
 /// them) beside 10 writers each setting a key of one of 100 items no write ever moves. Counted:
 /// documents and maps an op over the first and the last 10 rounds.
+#[expect(clippy::too_many_lines, reason = "one model and its counts")]
 pub(super) fn churn(big: bool) -> Out<serde_json::Value> {
     const PAD: usize = 8;
     const ROUNDS: usize = 40;

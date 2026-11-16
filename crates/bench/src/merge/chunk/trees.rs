@@ -79,7 +79,8 @@ pub(super) struct Tree {
 impl Tree {
     /// `n` nodes in key chunks of `per`: node 0 a root, each later one a root with odds 0.1 and
     /// otherwise a child of a random earlier node above the last level, ids the deployment's.
-    fn new(n: usize, per: usize, bound: Bound, levels: usize, random: &mut Random) -> Out<Self> {
+    #[expect(clippy::too_many_lines, reason = "one seeded tree")]
+    fn new(n: usize, per: usize, bound: Bound, levels: usize, random: &mut Random) -> Self {
         let mut parents: Vec<Option<usize>> = Vec::with_capacity(n);
         let mut level: Vec<usize> = Vec::with_capacity(n);
         for at in 0..n {
@@ -166,7 +167,7 @@ impl Tree {
         for each in ids {
             store.ids.insert(each.number, each);
         }
-        Ok(Self {
+        Self {
             router,
             store,
             maps: Maps::default(),
@@ -183,7 +184,7 @@ impl Tree {
             ops: 0,
             cycles: 0,
             climbed: 0,
-        })
+        }
     }
 
     /// One fold over records in commit order, each by its writer of index `own`: whether each
@@ -843,6 +844,7 @@ impl Dev {
     /// node's subtree), a drop of a subtree, a put, or with odds `sets` one key of a node set.
     /// With `hot`, half the moves and sets take one of the view's first four nodes in pre-order,
     /// and half the moves their new parent among them too.
+    #[expect(clippy::too_many_lines, reason = "one write's edits")]
     fn write(&mut self, world: &mut World, edits: usize, hot: bool, sets: f64) -> Out<()> {
         let view = self.view()?;
         let standing = view.render()?;
@@ -1113,7 +1115,7 @@ fn fuzz(seed: u32, o: &Config, cyclic: bool) -> Out<Ran> {
         runs: o.runs,
     };
     let mut random = Random::new(seed);
-    let mut tree = Tree::new(o.seed, NONE, bound, o.levels, &mut random)?;
+    let mut tree = Tree::new(o.seed, NONE, bound, o.levels, &mut random);
     tree.cyclic = cyclic;
     let mut world = World::new(tree, random, o.refuse)?;
     let mut devices: Vec<Dev> = (0..o.devices)
@@ -1270,6 +1272,7 @@ pub(super) fn search(o: &Config, seeds: u32, cyclic: bool) -> Out<serde_json::Va
 /// the documents each op reads (the router, the index chunks of the node and its ancestors, the
 /// key chunks it leaves and enters, the maps a stale key goes through), moves reverted, records
 /// flipped and the nodes an ancestor walk climbs.
+#[expect(clippy::too_many_lines, reason = "one model and its counts")]
 pub(super) fn cost(nodes: usize, writers: usize) -> Out<serde_json::Value> {
     let bound = Bound {
         bytes: 4096,
@@ -1277,7 +1280,7 @@ pub(super) fn cost(nodes: usize, writers: usize) -> Out<serde_json::Value> {
         runs: Bound::RUNS,
     };
     let mut random = Random::new(11);
-    let tree = Tree::new(nodes, 100, bound, 7, &mut random)?;
+    let tree = Tree::new(nodes, 100, bound, 7, &mut random);
     let mut world = World::new(tree, random, 0.0)?;
     world.quiet = true;
     let mut devices: Vec<Dev> = (0..writers)

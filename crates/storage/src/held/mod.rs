@@ -258,7 +258,12 @@ impl Field {
                         }
                     }
                     Op::Mark { .. } => return Err(unmarked()),
-                    Op::Put { .. } | Op::Drop { .. } | Op::Move { .. } | Op::Set { .. } => {
+                    Op::Put { .. }
+                    | Op::Drop { .. }
+                    | Op::Move { .. }
+                    | Op::Set { .. }
+                    | Op::Nest { .. }
+                    | Op::Hang { .. } => {
                         return Err(itemized());
                     }
                 }
@@ -400,8 +405,9 @@ impl Field {
                     Op::Insert { spans, .. }
                     | Op::Delete { spans }
                     | Op::Mark { spans, .. }
-                    | Op::Put { spans, .. } => spans.as_mut_slice(),
-                    Op::Move { span, .. } => std::slice::from_mut(span),
+                    | Op::Put { spans, .. }
+                    | Op::Nest { spans, .. } => spans.as_mut_slice(),
+                    Op::Move { span, .. } | Op::Hang { span, .. } => std::slice::from_mut(span),
                     Op::Drop { .. } | Op::Set { .. } => &mut [],
                 };
                 for span in spans {

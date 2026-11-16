@@ -142,112 +142,29 @@ pub fn diff(
         .iter()
         .map(|view_at| view_at.and_then(|at| view.get(at)).map(|node| node.item.id))
         .collect();
-    let mut ops = Vec::new();
+    let mut placing = Placing {
+        view,
+        written,
+        matched: &matched,
+        ids: &mut ids,
+        author,
+        counter,
+        router,
+        ops: Vec::new(),
+    };
     for (slot, array) in arrays.iter().enumerate() {
-        let parent = match slot.checked_sub(1) {
-            None => None,
-            Some(index) => match ids.get(index).copied().flatten() {
-                Some(id) => Some(id),
-                None => continue,
-            },
-        };
-        let standing = |index: usize| {
-            matched
-                .get(index)
-                .copied()
-                .flatten()
-                .and_then(|at| view.get(at).map(|node| (at, node)))
-        };
-        let stays: Vec<(usize, usize)> = array
-            .iter()
-            .enumerate()
-            .filter_map(|(rank, index)| {
-                standing(*index)
-                    .filter(|(_, node)| node.parent == parent)
-                    .map(|(at, _)| (rank, at))
-            })
-            .collect();
-        let seq: Vec<usize> = stays.iter().map(|(_, at)| *at).collect();
-        let mut kept = vec![false; array.len()];
-        for index in increasing(&seq) {
-            if let Some(slot) = stays.get(index).and_then(|(rank, _)| kept.get_mut(*rank)) {
-                *slot = true;
-            }
-        }
-        let is_kept = |rank: usize| kept.get(rank).copied().unwrap_or(false);
-        let key_at = |rank: usize| {
-            array
-                .get(rank)
-                .and_then(|index| standing(*index))
-                .map(|(_, node)| &node.key)
-        };
-        let mut left: Option<&Span> = None;
-        let mut rank = 0;
-        while rank < array.len() {
-            if is_kept(rank) {
-                left = key_at(rank);
-                rank += 1;
-                continue;
-            }
-            let end = (rank..array.len())
-                .find(|&rank| is_kept(rank))
-                .unwrap_or(array.len());
-            let made = mint(
-                left.map(|key| Key::char(&key.run, key.off)).as_ref(),
-                key_at(end).map(|key| Key::char(&key.run, key.off)).as_ref(),
-                end - rank,
-                author,
-                counter,
-                router,
-            )?;
-            let mut spans: Vec<Span> = Vec::new();
-            let mut fresh = Vec::new();
-            for (step, index) in array.iter().enumerate().take(end).skip(rank) {
-                let key = Span {
-                    run: Run::clone(&made.run),
-                    off: made.off + count(step - rank),
-                    len: 1,
-                };
-                if let Some((_, node)) = standing(*index) {
-                    ops.push(Op::Hang {
-                        id: node.item.id,
-                        parent,
-                        span: key,
-                    });
-                    continue;
+        let parent =
+            match slot.checked_sub(1) {
+                None => None,
+                Some(index) => {
+                    Some(placing.ids.get(index).copied().flatten().ok_or_else(|| {
+                        Error::mismatch("a tree's parent placed before its children")
+                    })?)
                 }
-                match spans.last_mut() {
-                    Some(last) if last.off + count(last.len) == key.off => last.len += 1,
-                    _ => spans.push(key),
-                }
-                fresh.push(*index);
-            }
-            if !fresh.is_empty() {
-                let mut items = Vec::with_capacity(fresh.len());
-                for index in fresh {
-                    let id = ItemId {
-                        author,
-                        counter: *counter,
-                    };
-                    *counter += 1;
-                    if let Some(slot) = ids.get_mut(index) {
-                        *slot = Some(id);
-                    }
-                    let value = written
-                        .get(index)
-                        .map(|each| each.value.clone())
-                        .unwrap_or(Value::Null);
-                    items.push(Item { id, value });
-                }
-                ops.push(Op::Nest {
-                    parent,
-                    spans,
-                    items,
-                });
-            }
-            rank = end;
-        }
+            };
+        placing.array(array, parent)?;
     }
+    let mut ops = placing.ops;
     let mut held = vec![false; view.len()];
     for view_at in matched.iter().flatten() {
         if let Some(slot) = held.get_mut(*view_at) {
@@ -278,4 +195,149 @@ pub fn diff(
         }
     }
     Ok(ops)
+}
+
+/// What a diff's placements read and mint: the view, the write, each written node's view node
+/// and id, the writer's counter and the ops so far.
+struct Placing<'a, 'v> {
+    view: &'a [Standing<'v>],
+    written: &'a [Written],
+    matched: &'a [Option<usize>],
+    ids: &'a mut [Option<ItemId>],
+    author: Author,
+    counter: &'a mut i64,
+    router: &'a Router,
+    ops: Vec<Op>,
+}
+
+impl Placing<'_, '_> {
+    /// The view node a written node matched, and its place in the view.
+    fn standing(&self, index: usize) -> Option<(usize, &Standing<'_>)> {
+        self.matched
+            .get(index)
+            .copied()
+            .flatten()
+            .and_then(|at| self.view.get(at).map(|node| (at, node)))
+    }
+
+    /// One sibling array of the write, under `parent`: its nodes that kept their parent and stand
+    /// in one longest run of their view order keep their keys; every other one is moved there or
+    /// put, each stretch between two kept nodes minted between their keys.
+    fn array(&mut self, array: &[usize], parent: Option<ItemId>) -> Result<(), Error> {
+        let stays: Vec<(usize, usize)> = array
+            .iter()
+            .enumerate()
+            .filter_map(|(rank, index)| {
+                self.standing(*index)
+                    .filter(|(_, node)| node.parent == parent)
+                    .map(|(at, _)| (rank, at))
+            })
+            .collect();
+        let seq: Vec<usize> = stays.iter().map(|(_, at)| *at).collect();
+        let mut kept = vec![false; array.len()];
+        for index in increasing(&seq) {
+            if let Some(slot) = stays.get(index).and_then(|(rank, _)| kept.get_mut(*rank)) {
+                *slot = true;
+            }
+        }
+        let is_kept = |rank: usize| kept.get(rank).copied().unwrap_or(false);
+        let key_at = |placing: &Self, rank: usize| {
+            array
+                .get(rank)
+                .and_then(|index| placing.standing(*index))
+                .map(|(_, node)| node.key.clone())
+        };
+        let mut left: Option<Span> = None;
+        let mut rank = 0;
+        while rank < array.len() {
+            if is_kept(rank) {
+                left = key_at(self, rank);
+                rank += 1;
+                continue;
+            }
+            let end = (rank..array.len())
+                .find(|&rank| is_kept(rank))
+                .unwrap_or(array.len());
+            let right = key_at(self, end);
+            let made = mint(
+                left.as_ref()
+                    .map(|key| Key::char(&key.run, key.off))
+                    .as_ref(),
+                right
+                    .as_ref()
+                    .map(|key| Key::char(&key.run, key.off))
+                    .as_ref(),
+                end - rank,
+                self.author,
+                self.counter,
+                self.router,
+            )?;
+            let stretch = array
+                .get(rank..end)
+                .ok_or_else(|| Error::mismatch("a stretch within its array"))?;
+            self.stretch(stretch, parent, &made.run, made.off)?;
+            rank = end;
+        }
+        Ok(())
+    }
+
+    /// The nodes of one stretch at the keys minted for it from `off`: each matched node moved,
+    /// the new ones put in one nest.
+    fn stretch(
+        &mut self,
+        stretch: &[usize],
+        parent: Option<ItemId>,
+        run: &Run,
+        off: i64,
+    ) -> Result<(), Error> {
+        let mut spans: Vec<Span> = Vec::new();
+        let mut fresh = Vec::new();
+        for (step, index) in stretch.iter().enumerate() {
+            let key = Span {
+                run: Run::clone(run),
+                off: off + count(step),
+                len: 1,
+            };
+            if let Some(id) = self.standing(*index).map(|(_, node)| node.item.id) {
+                self.ops.push(Op::Hang {
+                    id,
+                    parent,
+                    span: key,
+                });
+                continue;
+            }
+            match spans.last_mut() {
+                Some(last) if last.off + count(last.len) == key.off => last.len += 1,
+                _ => spans.push(key),
+            }
+            fresh.push(*index);
+        }
+        if fresh.is_empty() {
+            return Ok(());
+        }
+        let mut items = Vec::with_capacity(fresh.len());
+        for index in fresh {
+            let id = ItemId {
+                author: self.author,
+                counter: *self.counter,
+            };
+            *self.counter += 1;
+            if let Some(slot) = self.ids.get_mut(index) {
+                *slot = Some(id);
+            }
+            let value = self
+                .written
+                .get(index)
+                .ok_or_else(|| Error::mismatch("a written node past the write"))?
+                .value
+                .clone();
+            items.push(Item { id, value });
+        }
+        self.ops.push(Op::Nest {
+            parent,
+            spans,
+            items,
+        });
+        Ok(())
+    }
 }
