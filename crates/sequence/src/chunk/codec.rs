@@ -108,7 +108,8 @@ pub(super) fn read_run(
     names: Names,
 ) -> Result<(Run, bool), Refusal> {
     let at = reader.at();
-    let shared = reader.count()?;
+    // An element count, not bytes: a run sharing its whole prefix spells none of it.
+    let shared = usize::try_from(reader.u32()?).unwrap_or(usize::MAX);
     let more = reader.count()?;
     let from = head.len();
     let before = prev.map_or(&[][..], |prev| prev.get(from..).unwrap_or_default());

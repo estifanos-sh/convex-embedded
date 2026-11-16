@@ -23,6 +23,7 @@ import { KeyMaps } from "../../src/sequence/chunk/map";
 import type { Counter } from "../../src/sequence/chunk/mint";
 import { type Op, Row } from "../../src/sequence/chunk/op";
 import { Router } from "../../src/sequence/chunk/router";
+import { type Fields, Values } from "../../src/sequence/values";
 import { Writers } from "../../src/sequence/chunk/writers";
 import { Seg, type Span, Text } from "../../src/sequence/chunk/text";
 import { Random, writer } from "./chunk";
@@ -67,13 +68,7 @@ const valued = (identity: number, pad: number): Value => ({
   p: "-".repeat(pad),
 });
 
-const objectOf = (value: Value): Record<string, Value> | undefined =>
-  typeof value === "object" &&
-  value !== null &&
-  !Array.isArray(value) &&
-  !(value instanceof ArrayBuffer)
-    ? value
-    : undefined;
+const objectOf = (value: Value): Fields | undefined => Values.object(value);
 
 const identity = (value: Value): number | undefined => {
   const n = objectOf(value)?.n;
@@ -127,7 +122,8 @@ const byKey = (fold: Fold, op: Op, seen: Span | undefined, own: number, fresh: C
     const chunk = fold.chunk(first.inc);
     if (op.kind === "set") {
       const item = chunk.item(router, piece);
-      if (item !== undefined) item.value = op.value;
+      if (item !== undefined && objectOf(item.value) !== undefined)
+        item.value = Fold.assign(item.value, op.key, op.value);
     } else if (op.kind === "move") {
       const item = chunk.take(router, piece);
       if (item === undefined) continue;
@@ -488,7 +484,8 @@ const apply = (
       const key = find(idOf(op.id));
       if (key === undefined) return;
       const item = view.item(router, key);
-      if (item !== undefined) item.value = op.value;
+      if (item !== undefined && objectOf(item.value) !== undefined)
+        item.value = Fold.assign(item.value, op.key, op.value);
       return;
     }
     default:

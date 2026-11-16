@@ -9,7 +9,7 @@
  *         | 3 spans (slot zig(counter) value)* -- a list's put: an item a key, in span order
  *         | 4 slot zig(counter)                -- a drop: the item, wherever it stands
  *         | 5 slot zig(counter) spans          -- a move: the item to the one key it names
- *         | 6 slot zig(counter) value          -- a set: the item's value, replaced whole
+ *         | 6 slot zig(counter) lp(key) opt(value) -- a set: one key of the item; none unsets it
  * answer  = uv(records) (zig(counter) uv(ops) op*)* router
  * ```
  *
@@ -42,10 +42,13 @@ export type Op =
   | { readonly kind: "drop"; readonly id: ItemId; readonly spans: readonly Span[] }
   /** The item to the key its one span names, one long. */
   | { readonly kind: "move"; readonly id: ItemId; readonly spans: readonly Span[] }
+  /** One key of an object item: assigned, or unset when there is no value
+   * (docs/spec/fields/kinds.yaml, Diff). */
   | {
       readonly kind: "set";
       readonly id: ItemId;
-      readonly value: Value;
+      readonly key: string;
+      readonly value: Value | undefined;
       readonly spans: readonly Span[];
     };
 
@@ -91,7 +94,8 @@ const write = (out: Bytes, ops: readonly Op[]): void => {
       case "set":
         out.u32(6);
         op.id.write(out);
-        out.value(op.value);
+        out.str(op.key);
+        Codec.optValue(out, op.value);
     }
   }
 };
@@ -128,7 +132,8 @@ const read = (reader: Reader): Op[] => {
       ops.push({ kind: "move", id, spans: [span] });
     } else {
       const id = ItemId.read(reader, true);
-      ops.push({ kind: "set", id, value: reader.value(), spans: [] });
+      const key = reader.str();
+      ops.push({ kind: "set", id, key, value: Codec.readOptValue(reader), spans: [] });
     }
   }
   return ops;

@@ -95,7 +95,8 @@ export class Spelling {
     head: readonly El[],
     own: boolean,
   ): [Run, boolean] {
-    const shared = reader.count();
+    // An element count, not bytes: a run sharing its whole prefix spells none of it.
+    const shared = reader.u32();
     const more = reader.count();
     const from = head.length;
     const before = prev === undefined ? [] : prev.slice(from);

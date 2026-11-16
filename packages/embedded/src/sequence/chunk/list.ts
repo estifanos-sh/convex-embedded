@@ -6,7 +6,8 @@
  * and occurrence for a list of plain values, keeps one longest run of matched items standing in
  * their view order (O(n log n)), and moves only the others, so a write that moves one item authors
  * one move. Items the write leaves out are dropped, new ones put with ids minted under the
- * writer's counter, and a matched object item whose value changed is set.
+ * writer's counter, and each key a matched object item changed is set, by its bytes, one op a key
+ * (docs/spec/fields/kinds.yaml, Diff: other keys as a map).
  * `crates/sequence/src/chunk/list.rs` is the same.
  */
 import type { Value } from "convex/values";
@@ -17,6 +18,7 @@ import { Writer as Bytes } from "../../lib/writer";
 import type { Chunk } from "./codec";
 import { type Bound, Fold, type Next } from "./fold";
 import { Ids, Index, type Item, ItemId, type Placed } from "./items";
+import { Values as Plain } from "../values";
 import { type Author, Key } from "./key";
 import { type Counter, Mint } from "./mint";
 import type { Op } from "./op";
@@ -206,10 +208,29 @@ export class List {
     if (identity === "id")
       written.forEach((each, index) => {
         const item = itemAt(index)?.[1];
-        if (item !== undefined && spelled(item.value) !== spelled(each.value))
-          ops.push({ kind: "set", id: item.id, value: each.value, spans: [] });
+        if (item !== undefined) List.#assigned(item, each.value, ops);
       });
     return ops;
+  }
+
+  /** A set of each key `now` changed on `item`, compared by bytes, in key order: assigned, or
+   * unset when `now` lacks it. */
+  static #assigned(item: Item, now: Value, ops: Op[]): void {
+    const was = Plain.object(item.value);
+    const is = Plain.object(now);
+    if (was === undefined || is === undefined) {
+      if (spelled(item.value) === spelled(now)) return;
+      throw new EmbeddedInvalidArgumentError("a list item matched by _id that is not an object");
+    }
+    const keys = [...new Set([...Object.keys(was), ...Object.keys(is)])].sort(Plain.compare);
+    for (const key of keys) {
+      const [old, value] = [was[key], is[key]];
+      if (value !== undefined) {
+        if (old === undefined || spelled(old) !== spelled(value))
+          ops.push({ kind: "set", id: item.id, key, value, spans: [] });
+      } else if (old !== undefined)
+        ops.push({ kind: "set", id: item.id, key, value: undefined, spans: [] });
+    }
   }
 
   /** A reset's ids (docs/spec/sync/reset.md, Ids): every item of `chunks` (in router order) takes

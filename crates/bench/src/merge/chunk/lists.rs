@@ -384,9 +384,14 @@ fn by_key(fold: &mut Fold<'_>, op: &Op, seen: Option<&Span>, own: u32, fresh: &m
         }
         let chunk = fold.chunk(*inc).map_err(fault)?;
         match op {
-            Op::Set { value, .. } => {
+            Op::Set { key, value, .. } => {
                 if let Some(item) = chunk.item(&router, &piece).map_err(fault)? {
-                    item.value = value.clone();
+                    if let Value::Object(object) = &mut item.value {
+                        match value {
+                            Some(value) => object.insert(key.as_str(), value.clone()),
+                            None => object.remove(key),
+                        };
+                    }
                 }
             }
             Op::Move { span, .. } => {
@@ -885,10 +890,17 @@ fn apply(
                 }
             }
         }
-        Op::Set { id, value } => {
-            if let Some(key) = find(view, id_of(id)) {
-                if let Some(item) = view.item(router, &key).map_err(fault)? {
-                    item.value = value.clone();
+        Op::Set { id, key, value } => {
+            if let Some(at) = find(view, id_of(id)) {
+                if let Some(Value::Object(object)) = view
+                    .item(router, &at)
+                    .map_err(fault)?
+                    .map(|item| &mut item.value)
+                {
+                    match value {
+                        Some(value) => object.insert(key.as_str(), value.clone()),
+                        None => object.remove(key),
+                    };
                 }
             }
         }

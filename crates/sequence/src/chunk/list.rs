@@ -5,7 +5,8 @@
 //! and occurrence for a list of plain values, keeps one longest run of matched items standing in
 //! their view order (O(n log n)), and moves only the others, so a write that moves one item
 //! authors one move. Items the write leaves out are dropped, new ones put with ids minted under
-//! the writer's counter, and a matched object item whose value changed is set.
+//! the writer's counter, and each key a matched object item changed is set, by its bytes, one op a
+//! key (docs/spec/fields/kinds.yaml, Diff: other keys as a map).
 
 use std::collections::VecDeque;
 
@@ -257,16 +258,49 @@ pub fn diff(
     if identity == Identity::Id {
         for (index, each) in written.iter().enumerate() {
             if let Some((_, item)) = item_at(index) {
-                if item.value != each.value {
-                    ops.push(Op::Set {
-                        id: item.id,
-                        value: each.value.clone(),
-                    });
-                }
+                assigned(item, &each.value, &mut ops)?;
             }
         }
     }
     Ok(ops)
+}
+
+#[cold]
+#[inline(never)]
+fn unobject() -> Error {
+    Error::invalid("a list item matched by _id that is not an object")
+}
+
+/// A set of each key `now` changed on `item`, compared by bytes, in key order: assigned, or unset
+/// when `now` lacks it.
+fn assigned(item: &Item, now: &Value, ops: &mut Vec<Op>) -> Result<(), Error> {
+    let (Value::Object(was), Value::Object(now)) = (&item.value, now) else {
+        return if item.value.encode() == now.encode() {
+            Ok(())
+        } else {
+            Err(unobject())
+        };
+    };
+    let mut keys: Vec<&str> = was.keys().chain(now.keys()).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    for key in keys {
+        match (was.get(key), now.get(key)) {
+            (Some(old), Some(new)) if old.encode() == new.encode() => {}
+            (_, Some(new)) => ops.push(Op::Set {
+                id: item.id,
+                key: key.to_owned(),
+                value: Some(new.clone()),
+            }),
+            (Some(_), None) => ops.push(Op::Set {
+                id: item.id,
+                key: key.to_owned(),
+                value: None,
+            }),
+            (None, None) => {}
+        }
+    }
+    Ok(())
 }
 
 /// A reset's ids (docs/spec/sync/reset.md, Ids): every item of `chunks` (in router order) takes a

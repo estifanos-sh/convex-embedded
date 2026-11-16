@@ -7,9 +7,10 @@
 //!
 //! A list's op finds its item through the id index (`items.rs`) and applies in commit order: the
 //! last committed move stands, an op on an item the list does not hold is no work, and a set
-//! replaces the item's plain value whole, as a Convex patch replaces a field.
+//! assigns or unsets one key of the item, as a Convex patch does a field.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use value::Value;
 
 use crate::error::Error;
 
@@ -420,12 +421,22 @@ impl<'a> Fold<'a> {
                 }
             }
             Op::Move { id, span } => self.moved(&id.resolved(own), span, own, &mut docs)?,
-            Op::Set { id, value } => {
+            Op::Set { id, key, value } => {
                 let id = id.resolved(own);
-                if let Some(key) = self.locate(&id, &mut docs)? {
-                    let chunk = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
-                    if let Some(item) = chunk.item(&self.router, &key)? {
-                        item.value = value.clone();
+                if let Some(at) = self.locate(&id, &mut docs)? {
+                    let chunk = self.held.get_mut(&inc_of(&at.run)?).ok_or_else(unread)?;
+                    if let Some(item) = chunk.item(&self.router, &at)? {
+                        let Value::Object(object) = &mut item.value else {
+                            return Err(Error::mismatch("a set on an item that is not an object"));
+                        };
+                        match value {
+                            Some(value) => {
+                                object.insert(key.as_str(), value.clone());
+                            }
+                            None => {
+                                object.remove(key);
+                            }
+                        }
                     }
                 }
             }

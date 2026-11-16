@@ -7,10 +7,13 @@
  * same.
  *
  * A list's op finds its item through the id index (`items.ts`) and applies in commit order: the
- * last committed move stands, an op on an item the list does not hold is no work, and a set
- * replaces the item's plain value whole, as a Convex patch replaces a field.
+ * last committed move stands, an op on an item the list does not hold is no work, and a set assigns
+ * or unsets one key of the item, as a Convex patch does a field.
  */
+import type { Value } from "convex/values";
+
 import { EmbeddedInvariantError } from "../../lib/error";
+import { Values } from "../values";
 import { Chunk } from "./codec";
 import { Ids, Index, type Item, type ItemId } from "./items";
 import { type Author, Element, type Inc, Key, type Run, Runs } from "./key";
@@ -346,10 +349,10 @@ export class Fold {
         break;
       }
       case "set": {
-        const key = this.#locate(op.id.resolved(own), docs);
-        if (key !== undefined) {
-          const item = (this.#held.get(incOf(key.run)) ?? unread()).item(this.router, key);
-          if (item !== undefined) item.value = op.value;
+        const at = this.#locate(op.id.resolved(own), docs);
+        if (at !== undefined) {
+          const item = (this.#held.get(incOf(at.run)) ?? unread()).item(this.router, at);
+          if (item !== undefined) item.value = Fold.assign(item.value, op.key, op.value);
         }
         break;
       }
@@ -358,6 +361,18 @@ export class Fold {
     }
     this.#documents += docs.size + 1;
     for (const doc of docs) this.#parts[doc[0] === "i" ? 0 : doc[0] === "c" ? 1 : 2] += 1;
+  }
+
+  /** `object` with `key` assigned `value`, or unset when there is none. */
+  static assign(this: void, object: Value, key: string, value: Value | undefined): Value {
+    const fields = Values.object(object);
+    if (fields === undefined)
+      throw new EmbeddedInvariantError("sequence: a set on an item that is not an object");
+    const out: Record<string, Value> = {};
+    for (const [name, held] of Object.entries(fields))
+      if (name !== key && held !== undefined) out[name] = held;
+    if (value !== undefined) out[key] = value;
+    return out;
   }
 
   /** Writes every chunk the fold touched, re-keying one past `bound`; new incarnations count from

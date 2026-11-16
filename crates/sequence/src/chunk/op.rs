@@ -8,7 +8,7 @@
 //!         | 3 spans (slot zig(counter) value)* -- a list's put: an item a key, in span order
 //!         | 4 slot zig(counter)                -- a drop: the item, wherever it stands
 //!         | 5 slot zig(counter) spans          -- a move: the item to the one key it names
-//!         | 6 slot zig(counter) value          -- a set: the item's value, replaced whole
+//!         | 6 slot zig(counter) lp(key) opt(value) -- a set: one key of the item; none unsets it
 //! answer  = uv(records) (zig(counter) uv(ops) op*)* router
 //! ```
 //!
@@ -52,9 +52,12 @@ pub enum Op {
         id: ItemId,
         span: Span,
     },
+    /// One key of an object item: assigned, or unset when there is no value
+    /// (docs/spec/fields/kinds.yaml, Diff).
     Set {
         id: ItemId,
-        value: Value,
+        key: String,
+        value: Option<Value>,
     },
 }
 
@@ -105,10 +108,11 @@ impl Op {
                 id.write(out);
                 codec::spans(out, std::slice::from_ref(span));
             }
-            Self::Set { id, value } => {
+            Self::Set { id, key, value } => {
                 out.u32(6);
                 id.write(out);
-                value.write(out);
+                out.str(key);
+                opt_value(out, value.as_ref());
             }
         }
     }
@@ -159,7 +163,8 @@ impl Op {
             }
             _ => Ok(Self::Set {
                 id: ItemId::read(reader, Names::Own)?,
-                value: Value::read(reader)?,
+                key: reader.str()?,
+                value: read_opt_value(reader)?,
             }),
         }
     }
