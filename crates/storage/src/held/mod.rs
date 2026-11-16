@@ -8,6 +8,7 @@
 
 mod call;
 mod record;
+mod saved;
 mod view;
 
 use std::collections::BTreeMap;
@@ -25,6 +26,7 @@ use sequence::chunk::text::{Seg, Span, Text};
 pub use call::Controls;
 pub use call::{Sweep, ROW_BOUND};
 pub use record::{Anchor, Delete, Insert, Phase, Record, Target};
+pub use saved::{Kept, Saved};
 pub use view::{Cell, Count, Handle, Keyed, Piece, State, View};
 
 use crate::error::StorageError;
@@ -102,20 +104,6 @@ impl Field {
         self.view.render()
     }
 
-    fn cell(&self, handle: Handle) -> Result<Cell, StorageError> {
-        let (piece, item) = self.view.piece(handle)?;
-        Ok(match &piece.cell {
-            Cell::Keyed { run, off } => Cell::Keyed {
-                run: Run::clone(run),
-                off: off + i64::from(item),
-            },
-            Cell::Local { record, index } => Cell::Local {
-                record: *record,
-                index: index + item,
-            },
-        })
-    }
-
     fn next(&mut self) -> i64 {
         self.counter += 1;
         self.counter
@@ -132,20 +120,15 @@ impl Field {
     }
 
     fn put(&mut self, record: &mut Record, at: u64, text: &str) -> Result<(), StorageError> {
-        let (anchor, items) = match at.checked_sub(1).and_then(|left| self.view.shown(left)) {
-            None => (Anchor::Start, 0),
-            Some(left) => {
-                let anchor = match self.cell(left)? {
-                    Cell::Keyed { run, off } => Anchor::Key(run, off),
-                    Cell::Local { record, index } => Anchor::Local(record, index),
-                };
-                (anchor, self.view.locate(left)? + 1)
-            }
+        let after = at.checked_sub(1).and_then(|left| self.view.shown(left));
+        let items = match after {
+            None => 0,
+            Some(left) => self.view.locate(left)? + 1,
         };
         let index = record.chars();
         let handle = self.view.place_local(items, record.counter, index, text);
         record.inserts.push(Insert {
-            anchor,
+            after,
             index,
             len: u32::try_from(text.chars().count()).map_err(|_| lost("length"))?,
             handle,
@@ -184,11 +167,6 @@ impl Field {
             left -= n as u64;
         }
         Ok(())
-    }
-
-    /// A record's row bytes while it is unsent.
-    pub fn encode(&self, record: &Record) -> Vec<u8> {
-        record.encode(&|handle, len| self.view.text(handle, len))
     }
 
     /// The handle of a local cell, by its record and index.

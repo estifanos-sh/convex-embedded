@@ -14,7 +14,7 @@ use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::Router;
 use sequence::chunk::writers::Writers;
 use sequence::Writer;
-use storage::held::{Cell, Field, State};
+use storage::held::{Cell, Field, Saved, State};
 
 use super::world::{char_id, fault, id_char, writer, Container, Control, Out, Random};
 
@@ -37,10 +37,23 @@ pub(super) struct Deployment {
     pub(super) field: Container,
     pub(super) writers: Writers,
     queued: Vec<(Writer, i64, Vec<Op>)>,
+    /// With `lag`, the rows the next fold takes: those queued before the last fold.
+    ready: Vec<(Writer, i64, Vec<Op>)>,
+    pub(super) lag: bool,
     ever: FxHashSet<(Run, i64)>,
     pub(super) honest: usize,
     pub(super) folds: usize,
     pub(super) largest_row: usize,
+    /// Every fold's answer, in order: a device applies those past the last it landed.
+    pub(super) log: Vec<Folded>,
+    /// Each record's receipt by writer and counter: its logged row, or none when refused.
+    receipts: FxHashMap<(Writer, i64), Option<Vec<Op>>>,
+    /// Resends whose rows did not name the cells their receipt holds (admission.yaml, Claim).
+    pub(super) claims: usize,
+    /// Resends answered from a receipt, and those whose bytes differ from it but name its cells
+    /// under the maps made since: a re-key between the send and the crash.
+    pub(super) resent: usize,
+    pub(super) translated: usize,
 }
 
 impl Deployment {
@@ -59,10 +72,17 @@ impl Deployment {
             field,
             writers: Writers::default(),
             queued: Vec::new(),
+            ready: Vec::new(),
+            lag: false,
             ever,
             honest: 0,
             folds: 0,
             largest_row: 0,
+            log: Vec::new(),
+            receipts: FxHashMap::default(),
+            claims: 0,
+            resent: 0,
+            translated: 0,
         }
     }
 
@@ -102,13 +122,80 @@ impl Deployment {
         self.queued.push((pusher, counter, ops));
     }
 
+    /// A record pushed: answered from its receipt when it has one (a resend must name the cells
+    /// the receipt holds), else checked and logged or refused. Answers whether it stands.
+    pub(super) fn receive(
+        &mut self,
+        pusher: Writer,
+        counter: i64,
+        ops: Vec<Op>,
+        refuse: bool,
+    ) -> Out<bool> {
+        if let Some(receipt) = self.receipts.get(&(pusher, counter)) {
+            let Some(logged) = receipt.clone() else {
+                return Ok(false);
+            };
+            self.resent += 1;
+            if self.cells(pusher, &logged)? != self.cells(pusher, &ops)? {
+                self.claims += 1;
+            } else if logged != ops {
+                self.translated += 1;
+            }
+            return Ok(true);
+        }
+        let stands = !refuse && self.check(pusher, &ops);
+        self.receipts
+            .insert((pusher, counter), stands.then(|| ops.clone()));
+        if stands {
+            self.queue(pusher, counter, ops);
+        }
+        Ok(stands)
+    }
+
+    /// A row's cells in the keys that stand now: its deleted keys in order, then its inserted
+    /// keys with their chars.
+    fn cells(&self, pusher: Writer, ops: &[Op]) -> Out<Vec<(bool, Run, i64)>> {
+        let own = self.writers.get(&pusher);
+        let mut read = FxHashSet::default();
+        let mut out = Vec::new();
+        for op in ops {
+            let insert = matches!(op, Op::Insert { .. });
+            for span in op.spans() {
+                let span = sequence::chunk::text::Span {
+                    run: own.map_or_else(|| Run::clone(&span.run), |own| resolve(&span.run, own)),
+                    off: span.off,
+                    len: span.len,
+                };
+                for piece in self
+                    .field
+                    .maps
+                    .current(&span, u32::MAX, &mut read)
+                    .map_err(fault)?
+                {
+                    for k in 0..piece.len {
+                        out.push((
+                            insert,
+                            Run::clone(&piece.run),
+                            piece.off + i64::try_from(k).unwrap_or(0),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
     pub(super) fn idle(&self) -> bool {
-        self.queued.is_empty()
+        self.queued.is_empty() && self.ready.is_empty()
     }
 
     /// One fold of every queued row, in commit order.
     pub(super) fn fold(&mut self) -> Out<Folded> {
-        let rows = std::mem::take(&mut self.queued);
+        let rows = if self.lag {
+            std::mem::replace(&mut self.ready, std::mem::take(&mut self.queued))
+        } else {
+            std::mem::take(&mut self.queued)
+        };
         let owns: Vec<u32> = rows
             .iter()
             .map(|(writer, _, _)| self.writers.admit(*writer))
@@ -147,7 +234,7 @@ impl Deployment {
         field.router = folded.router.clone();
         field.version += 1;
         self.folds += 1;
-        Ok(Folded {
+        let answer = Folded {
             records: rows
                 .into_iter()
                 .zip(owns)
@@ -155,7 +242,9 @@ impl Deployment {
                 .collect(),
             made: folded.maps,
             router: folded.router,
-        })
+        };
+        self.log.push(answer.clone());
+        Ok(answer)
     }
 }
 
@@ -163,8 +252,11 @@ pub(super) struct Device {
     pub(super) field: Field,
     pub(super) writer: Writer,
     pub(super) offline: bool,
-    /// Folds it has not applied, while offline.
-    pub(super) behind: Vec<Folded>,
+    /// The folds of the deployment's log it has applied.
+    pub(super) landed: usize,
+    /// What its store holds past the last durable commit, and the folds it had landed then.
+    pub(super) durable: Saved,
+    pub(super) durable_landed: usize,
     /// The records of its call on the wire.
     pub(super) wire: HashSet<i64>,
     pub(super) snapshots: Vec<Vec<u32>>,
@@ -180,6 +272,10 @@ pub(super) struct Ledger {
 
 /// A run's switches: the contract's, and the controls a lane 7 config can turn on.
 #[derive(Clone, Copy, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a world's independent switches, each a config axis"
+)]
 pub(super) struct Config {
     pub(super) devices: usize,
     pub(super) rounds: usize,
@@ -191,6 +287,14 @@ pub(super) struct Config {
     pub(super) bound: usize,
     pub(super) ghost_sent: bool,
     pub(super) controls: storage::held::Controls,
+    /// A crash a call: before its fence, or after the wire.
+    pub(super) crash: f64,
+    /// Deletes' share of edits.
+    pub(super) deletes: f64,
+    /// A row folds one fold after it was queued.
+    pub(super) lag: bool,
+    /// build5.md §7's candidate: a delete-only first send skips the fence.
+    pub(super) skip_deletes: bool,
 }
 
 #[derive(Default, Debug)]
@@ -203,6 +307,8 @@ pub(super) struct Failures {
     pub(super) views: usize,
     pub(super) honest: usize,
     pub(super) errors: usize,
+    pub(super) claims: usize,
+    pub(super) reopened: usize,
 }
 
 impl Failures {
@@ -215,6 +321,8 @@ impl Failures {
             + self.views
             + self.honest
             + self.errors
+            + self.claims
+            + self.reopened
             > 0
     }
 }
@@ -229,6 +337,37 @@ pub(super) struct Counts {
     pub(super) largest_row: usize,
     pub(super) gaps: u64,
     pub(super) passed: u64,
+    pub(super) fenced: usize,
+    pub(super) unfenced: usize,
+    pub(super) crashed_before: usize,
+    pub(super) crashed_after: usize,
+    pub(super) reopened: usize,
+    pub(super) resent: usize,
+    pub(super) translated: usize,
+}
+
+type Shown = (char, Option<(Run, i64)>, bool);
+
+/// Every cell in order but a gap's key, which a reopen places only where an unsent record's
+/// anchor names it: its char, its key when keyed, and whether it is shown.
+fn cells(field: &Field) -> Vec<Shown> {
+    let mut out = Vec::new();
+    for piece in field
+        .view
+        .pieces()
+        .filter(|piece| piece.state != State::Gap)
+    {
+        for (k, c) in piece.text.chars().enumerate() {
+            let key = match &piece.cell {
+                Cell::Keyed { run, off } => {
+                    Some((Run::clone(run), off + i64::try_from(k).unwrap_or(0)))
+                }
+                Cell::Local { .. } => None,
+            };
+            out.push((c, key, piece.hidden == 0));
+        }
+    }
+    out
 }
 
 fn ids(text: &str) -> Vec<u32> {
@@ -254,16 +393,20 @@ impl Contract {
             seed_ids.push(id);
             text.push(id_char(id));
         }
-        let deployment = Deployment::new(&text, bound);
+        let mut deployment = Deployment::new(&text, bound);
+        deployment.lag = config.lag;
         let mut devices = Vec::new();
         for index in 0..config.devices {
             let mut field = Field::seed(&text).map_err(|error| held(&error))?;
             field.controls = config.controls;
+            let durable = field.save().map_err(|error| held(&error))?;
             devices.push(Device {
                 field,
                 writer: writer(index + 1),
                 offline: false,
-                behind: Vec::new(),
+                landed: 0,
+                durable,
+                durable_landed: 0,
                 wire: HashSet::new(),
                 snapshots: Vec::new(),
             });
@@ -286,7 +429,7 @@ impl Contract {
         let shown = self.devices.get(index).map_or(0, |device| {
             usize::try_from(device.field.view.total().shown).unwrap_or(0)
         });
-        if roll < 0.3 && shown > 0 {
+        if roll < self.config.deletes && shown > 0 {
             let at = self.random.below(shown);
             let len = (if multi { 1 + self.random.below(3) } else { 1 }).min(shown - at);
             self.delete(index, at, len)
@@ -297,10 +440,32 @@ impl Contract {
         }
     }
 
+    /// An authoring commit: durable, with every commit before it.
     fn snap(&mut self, index: usize) -> Out<()> {
         let device = self.devices.get_mut(index).ok_or("device")?;
         let snapshot = ids(&device.field.render());
         device.snapshots.push(snapshot);
+        Self::harden(device)
+    }
+
+    fn harden(device: &mut Device) -> Out<()> {
+        device.durable = device.field.save().map_err(|error| held(&error))?;
+        device.durable_landed = device.landed;
+        Ok(())
+    }
+
+    /// The device's process ends: it opens what its store made durable, and lands the folds
+    /// past it.
+    fn crash(&mut self, index: usize) -> Out<()> {
+        let controls = self.config.controls;
+        let device = self.devices.get_mut(index).ok_or("device")?;
+        device.field = Field::open(&device.durable).map_err(|error| held(&error))?;
+        device.field.controls = controls;
+        device.landed = device.durable_landed;
+        device.wire.clear();
+        if !device.offline {
+            self.catch_up(index)?;
+        }
         Ok(())
     }
 
@@ -347,7 +512,11 @@ impl Contract {
             for index in 0..self.devices.len() {
                 self.send(index)?;
             }
-            if self.deployment.idle() {
+            let pending = self
+                .devices
+                .iter()
+                .any(|device| !device.field.records.is_empty());
+            if self.deployment.idle() && !pending {
                 return Ok(());
             }
             self.fold()?;
@@ -358,6 +527,7 @@ impl Contract {
     /// A device with nothing on the wire sends its next call: one sweep, the prefix that fits,
     /// each record checked.
     fn send(&mut self, index: usize) -> Out<()> {
+        let skip_deletes = self.config.skip_deletes;
         let (limit, bound, refuse, ghost_sent) = (
             self.config.limit,
             self.config.bound,
@@ -371,14 +541,38 @@ impl Contract {
         let sweep = device.field.mint(limit).map_err(|error| held(&error))?;
         self.counts.gaps += sweep.gaps;
         self.counts.passed += sweep.passed;
+        let crash = self.config.crash;
+        if crash > 0.0 && self.random.next() < crash / 2.0 {
+            self.counts.crashed_before += 1;
+            return self.crash(index);
+        }
+        let device = self.devices.get_mut(index).ok_or("device")?;
+        let fences = if skip_deletes {
+            sweep.base != device.field.offs
+        } else {
+            !sweep.minted.is_empty()
+        };
         let count = if bound == 0 {
             limit
         } else {
             device.field.size(bound).map_err(|error| held(&error))?
         };
         let rows = device.field.send(count);
+        if fences {
+            Self::harden(device)?;
+        }
         if rows.is_empty() {
             return Ok(());
+        }
+        if fences {
+            self.counts.fenced += 1;
+            if crash > 0.0 {
+                let opened = Field::open(&device.durable).map_err(|error| held(&error))?;
+                let same = cells(&opened) == cells(&device.field);
+                self.counts.reopened += usize::from(!same);
+            }
+        } else {
+            self.counts.unfenced += 1;
         }
         if ghost_sent {
             let sent: Vec<i64> = rows.iter().map(|(counter, _)| *counter).collect();
@@ -407,14 +601,20 @@ impl Contract {
             self.counts.records += 1;
             self.counts.row_bytes += Row { ops: ops.clone() }.encode().len();
             let refused = self.random.next() < refuse;
-            if refused || !self.deployment.check(device.writer, &ops) {
+            if !self
+                .deployment
+                .receive(device.writer, counter, ops, refused)?
+            {
                 self.counts.refused += 1;
                 self.ledger.refused.insert((index, counter));
                 device.field.refuse(counter).map_err(|error| held(&error))?;
                 continue;
             }
             device.wire.insert(counter);
-            self.deployment.queue(device.writer, counter, ops);
+        }
+        if crash > 0.0 && self.random.next() < crash / 2.0 {
+            self.counts.crashed_after += 1;
+            return self.crash(index);
         }
         Ok(())
     }
@@ -450,13 +650,25 @@ impl Contract {
         if self.deployment.idle() {
             return Ok(());
         }
-        let folded = self.deployment.fold()?;
-        for device in &mut self.devices {
-            if device.offline {
-                device.behind.push(folded.clone());
-            } else {
-                Self::deliver(device, &folded)?;
+        self.deployment.fold()?;
+        for index in 0..self.devices.len() {
+            if self
+                .devices
+                .get(index)
+                .is_some_and(|device| !device.offline)
+            {
+                self.catch_up(index)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Applies the folds past the last the device landed.
+    fn catch_up(&mut self, index: usize) -> Out<()> {
+        let device = self.devices.get_mut(index).ok_or("device")?;
+        while let Some(folded) = self.deployment.log.get(device.landed) {
+            Self::deliver(device, folded)?;
+            device.landed += 1;
         }
         Ok(())
     }
@@ -464,10 +676,7 @@ impl Contract {
     fn online(&mut self, index: usize) -> Out<()> {
         let device = self.devices.get_mut(index).ok_or("device")?;
         device.offline = false;
-        for folded in std::mem::take(&mut device.behind) {
-            Self::deliver(device, &folded)?;
-        }
-        Ok(())
+        self.catch_up(index)
     }
 
     pub(super) fn play(&mut self) -> Out<()> {
@@ -500,6 +709,8 @@ impl Contract {
     pub(super) fn judge(&self) -> Failures {
         let mut failures = Failures {
             honest: self.deployment.honest,
+            claims: self.deployment.claims,
+            reopened: self.counts.reopened,
             ..Failures::default()
         };
         let head = self.deployment.field.head().text;
@@ -607,11 +818,23 @@ fn configs() -> Vec<Named> {
         bound: 64 << 10,
         ghost_sent: false,
         controls: storage::held::Controls::default(),
+        crash: 0.0,
+        deletes: 0.3,
+        lag: false,
+        skip_deletes: false,
     };
     vec![
         Named {
             name: "plain",
             config: base,
+        },
+        Named {
+            name: "typists: 10 writers, deletes 0.05",
+            config: Config {
+                devices: 10,
+                deletes: 0.05,
+                ..base
+            },
         },
         Named {
             name: "refusing 0.15",
@@ -634,6 +857,29 @@ fn configs() -> Vec<Named> {
                 refuse: 0.05,
                 multi: true,
                 offline: 0.10,
+                ..base
+            },
+        },
+        Named {
+            name: "crash 0.06, multi, refusing 0.05, offline 0.05",
+            config: Config {
+                refuse: 0.05,
+                multi: true,
+                offline: 0.05,
+                crash: 0.06,
+                ..base
+            },
+        },
+        Named {
+            name:
+                "crash 0.20, deletes 0.6, folds a round late (delete-only sends, re-keys between)",
+            config: Config {
+                refuse: 0.05,
+                multi: true,
+                crash: 0.20,
+                deletes: 0.6,
+                fold_every: 1,
+                lag: true,
                 ..base
             },
         },
@@ -666,6 +912,14 @@ fn config(named: &Named, seeds: u32) -> Out<(serde_json::Value, usize)> {
         total.views += failures.views;
         total.honest += failures.honest;
         total.errors += failures.errors;
+        total.claims += failures.claims;
+        total.reopened += failures.reopened;
+        counts.fenced += contract.counts.fenced;
+        counts.unfenced += contract.counts.unfenced;
+        counts.crashed_before += contract.counts.crashed_before;
+        counts.crashed_after += contract.counts.crashed_after;
+        counts.resent += contract.deployment.resent;
+        counts.translated += contract.deployment.translated;
         counts.calls += contract.counts.calls;
         counts.records += contract.counts.records;
         counts.refused += contract.counts.refused;
@@ -688,6 +942,15 @@ fn config(named: &Named, seeds: u32) -> Out<(serde_json::Value, usize)> {
         "views": total.views,
         "honestRefusals": total.honest,
         "errors": total.errors,
+        "claims": total.claims,
+        "reopened": total.reopened,
+        "fenced": counts.fenced,
+        "unfenced": counts.unfenced,
+        "unfencedShare": super::world::ratio(counts.unfenced, counts.fenced + counts.unfenced),
+        "crashesBeforeFence": counts.crashed_before,
+        "crashesAfterWire": counts.crashed_after,
+        "resends": counts.resent,
+        "resendsTranslated": counts.translated,
         "calls": counts.calls,
         "records": counts.records,
         "refused": counts.refused,
@@ -779,6 +1042,12 @@ pub(super) fn run(control: Option<&str>, seeds: u32) -> Out<()> {
             named.retain(|each| each.config.refuse > 0.0);
             for each in &mut named {
                 each.config.controls.visible = true;
+            }
+        }
+        Some("skip") => {
+            named.retain(|each| each.config.crash > 0.0);
+            for each in &mut named {
+                each.config.skip_deletes = true;
             }
         }
         Some("adopt") => {

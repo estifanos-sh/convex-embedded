@@ -193,7 +193,7 @@ fn pending(records: usize) -> Out<Value> {
     let stored: usize = field
         .records
         .values()
-        .map(|record| field.encode(record).len())
+        .map(|record| field.encode(record).map_or(0, |bytes| bytes.len()))
         .sum();
     let records_bytes = usize::try_from(HEAP.measure(|| field.records.clone()).0.live).unwrap_or(0);
     let tree_bytes = field.view.tree.heap() - tree0;
@@ -255,7 +255,7 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
                 .encode()
                 .len()
             } else {
-                field.encode(record).len()
+                field.encode(record).map_or(0, |bytes| bytes.len())
             }
         })
         .sum();
@@ -324,8 +324,10 @@ fn drain(writes: usize, count: bool) -> Out<Value> {
         at += 2;
     }
     let (mut calls, mut trimmed, mut largest, mut sent, mut deepest) = (0, 0, 0, 0, 0);
+    let mut unfenced = 0usize;
     loop {
-        field.mint(500).map_err(held)?;
+        let sweep = field.mint(500).map_err(held)?;
+        unfenced += usize::from(sweep.base == field.offs);
         let minted = field
             .records
             .values()
@@ -366,6 +368,7 @@ fn drain(writes: usize, count: bool) -> Out<Value> {
         "bound": SCALED,
         "rowBytesSent": sent,
         "deepestKeyLevels": deepest,
+        "sweepsUnfenced": unfenced,
     }))
 }
 

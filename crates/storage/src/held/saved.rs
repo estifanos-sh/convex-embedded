@@ -1,0 +1,354 @@
+//! The held field as its store keeps it (wmint2.md C4): the head's chunks under their router and
+//! maps, each pending record's row (its anchors and chars while unsent, its minted row once a
+//! call keyed it), the writer's counter and index. Opening it places the head, then the minted
+//! rows by key, then the unsent records in counter order after their anchors: the order the live
+//! view held.
+
+use rustc_hash::FxHashSet;
+use sequence::chunk::codec::{self, Chunk};
+use sequence::chunk::key::{resolve, Run};
+use sequence::chunk::map::Maps;
+use sequence::chunk::op::{Op, Row};
+use sequence::chunk::router::Router;
+use sequence::chunk::text::{Seg, Span, Text};
+use value::Writer as Bytes;
+
+use super::record::{Anchor, Delete, Insert, Phase, Record, Target};
+use super::view::{engine, inc_of, lost, Cell, Handle, State};
+use super::Field;
+use crate::error::StorageError;
+
+/// A pending record as its row holds it: its anchors and chars while unsent, its row once
+/// minted.
+#[derive(Clone, Debug)]
+pub struct Kept {
+    pub counter: i64,
+    pub inserts: Vec<(Anchor, String)>,
+    pub deletes: Vec<Target>,
+    /// Its minted row, sent again byte for byte after a crash past the call's fence.
+    pub row: Option<Vec<Op>>,
+    /// The chars of its minted row a folded delete took from the view before the row's own
+    /// answer came: its insert was refused (commit order), the answer not yet landed.
+    pub gone: Vec<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Saved {
+    pub router: Router,
+    pub chunks: Vec<Chunk>,
+    pub maps: Maps,
+    pub records: Vec<Kept>,
+    pub offs: i64,
+    pub counter: i64,
+    pub own: Option<u32>,
+}
+
+impl Field {
+    /// The anchor an insert's first char follows, as that cell stands.
+    fn anchor(&self, after: Option<Handle>) -> Result<Anchor, StorageError> {
+        let Some(handle) = after else {
+            return Ok(Anchor::Start);
+        };
+        let (piece, item) = self.view.piece(handle)?;
+        Ok(match &piece.cell {
+            Cell::Keyed { run, off } => Anchor::Key(Run::clone(run), off + i64::from(item)),
+            Cell::Local { record, index } => Anchor::Local(*record, index + item),
+        })
+    }
+
+    /// The cells a delete names as they stand; a cell the head no longer holds is none.
+    fn targets(&self, delete: &Delete, out: &mut Vec<Target>) {
+        for k in 0..delete.len {
+            let Ok((piece, item)) = self.view.piece(delete.handle + k) else {
+                continue;
+            };
+            match &piece.cell {
+                Cell::Keyed { .. } if piece.state == State::Gap => {}
+                Cell::Keyed { run, off } => {
+                    let off = off + i64::from(item);
+                    if let Some(Target::Key(last, from, len)) = out.last_mut() {
+                        if *last == *run && *from + i64::try_from(*len).unwrap_or(0) == off {
+                            *len += 1;
+                            continue;
+                        }
+                    }
+                    out.push(Target::Key(Run::clone(run), off, 1));
+                }
+                Cell::Local { record, index } => {
+                    out.push(Target::Local(*record, index + item, 1));
+                }
+            }
+        }
+    }
+
+    /// A pending record's row.
+    pub fn kept(&self, record: &Record) -> Result<Kept, StorageError> {
+        let mut inserts = Vec::with_capacity(record.inserts.len());
+        if record.phase == Phase::Local {
+            for insert in &record.inserts {
+                inserts.push((
+                    self.anchor(insert.after)?,
+                    self.view.text(insert.handle, insert.len),
+                ));
+            }
+        }
+        let mut gone = Vec::new();
+        if record.phase != Phase::Local {
+            for insert in &record.inserts {
+                for k in 0..insert.len {
+                    let shown = self
+                        .view
+                        .piece(insert.handle + k)
+                        .is_ok_and(|(piece, _)| piece.state != State::Gap);
+                    if !shown {
+                        gone.push(insert.index + k);
+                    }
+                }
+            }
+        }
+        let mut deletes = Vec::new();
+        for delete in &record.deletes {
+            self.targets(delete, &mut deletes);
+        }
+        Ok(Kept {
+            counter: record.counter,
+            inserts,
+            deletes,
+            row: (record.phase != Phase::Local).then(|| record.row.clone()),
+            gone,
+        })
+    }
+
+    /// The bytes of a pending record's row (`kept = zig(counter) uv(inserts) (anchor lp(text))*
+    /// uv(deletes) target* opt(row) uv(gone) u32*`).
+    pub fn encode(&self, record: &Record) -> Result<Vec<u8>, StorageError> {
+        let kept = self.kept(record)?;
+        let mut out = Bytes::new();
+        out.i64(kept.counter);
+        out.count(kept.inserts.len());
+        for (anchor, text) in &kept.inserts {
+            match anchor {
+                Anchor::Start => out.u32(0),
+                Anchor::Key(run, off) => {
+                    out.u32(1);
+                    key(&mut out, run, *off, 1);
+                }
+                Anchor::Local(record, index) => {
+                    out.u32(2);
+                    out.i64(*record);
+                    out.u32(*index);
+                }
+            }
+            out.str(text);
+        }
+        out.count(kept.deletes.len());
+        for target in &kept.deletes {
+            match target {
+                Target::Key(run, off, len) => {
+                    out.u32(0);
+                    key(&mut out, run, *off, *len);
+                }
+                Target::Local(record, index, len) => {
+                    out.u32(1);
+                    out.i64(*record);
+                    out.u32(*index);
+                    out.u64(*len);
+                }
+            }
+        }
+        match &kept.row {
+            None => out.bool(false),
+            Some(ops) => {
+                out.bool(true);
+                out.raw(&Row { ops: ops.clone() }.encode());
+            }
+        }
+        out.count(kept.gone.len());
+        for index in &kept.gone {
+            out.u32(*index);
+        }
+        Ok(out.finish())
+    }
+
+    /// The field as its store would hold it now.
+    pub fn save(&self) -> Result<Saved, StorageError> {
+        let mut chunks: Vec<Chunk> = Vec::new();
+        for piece in self.view.pieces() {
+            let (Cell::Keyed { run, off }, State::Head) = (&piece.cell, piece.state) else {
+                continue;
+            };
+            let inc = inc_of(run)?;
+            let seg = Seg::new(Run::clone(run), *off, piece.text.clone());
+            match chunks.last_mut() {
+                Some(chunk) if chunk.inc == inc => chunk.text.segs.push(seg),
+                _ => chunks.push(Chunk::new(inc, Text::new(vec![seg]))),
+            }
+        }
+        let mut records = Vec::with_capacity(self.records.len());
+        for record in self.records.values() {
+            records.push(self.kept(record)?);
+        }
+        Ok(Saved {
+            router: self.view.router.clone(),
+            chunks,
+            maps: self.maps.clone(),
+            records,
+            offs: self.offs,
+            counter: self.counter,
+            own: self.own,
+        })
+    }
+
+    #[expect(dead_code, reason = "the red gate's stub leaves open's steps unused")]
+    fn current_of(&self, span: &Span) -> Result<Vec<Span>, StorageError> {
+        let span = match self.own {
+            Some(own) => Span {
+                run: resolve(&span.run, own),
+                off: span.off,
+                len: span.len,
+            },
+            None => span.clone(),
+        };
+        self.maps
+            .current(&span, u32::MAX, &mut FxHashSet::default())
+            .map_err(engine)
+    }
+
+    /// The field its store held: the head, the minted rows by key, then the unsent records after
+    /// their anchors, in counter order.
+    pub fn open(_saved: &Saved) -> Result<Self, StorageError> {
+        Err(lost("a held field's open"))
+    }
+
+    #[expect(dead_code, reason = "the red gate's stub leaves open's steps unused")]
+    fn after(&mut self, anchor: &Anchor) -> Result<Option<Handle>, StorageError> {
+        match anchor {
+            Anchor::Start => Ok(None),
+            Anchor::Key(run, off) => {
+                let span = Span {
+                    run: Run::clone(run),
+                    off: *off,
+                    len: 1,
+                };
+                let current = self.current_of(&span)?;
+                let first = current.first().ok_or_else(|| lost("anchor"))?;
+                match self.view.held(&first.run, first.off)? {
+                    Some(keyed) => Ok(Some(keyed.handle)),
+                    None => Ok(Some(self.view.place_gap(&first.run, first.off)?)),
+                }
+            }
+            Anchor::Local(record, index) => {
+                let handle = self
+                    .records
+                    .get(record)
+                    .and_then(|record| record.handle(*index))
+                    .ok_or_else(|| lost("anchor's record"))?;
+                Ok(Some(handle))
+            }
+        }
+    }
+
+    #[expect(dead_code, reason = "the red gate's stub leaves open's steps unused")]
+    /// Places a minted row's own chars by their keys, as they stand.
+    fn place_row(&mut self, record: &mut Record, row: &[Op]) -> Result<(), StorageError> {
+        for op in row {
+            let Op::Insert { spans, text } = op else {
+                continue;
+            };
+            let mut rest = text.as_str();
+            let (index, mut first, mut len) = (record.chars(), None, 0u32);
+            for span in spans {
+                let cut = sequence::chunk::text::byte(rest, span.len);
+                let (head, tail) = rest.split_at(cut);
+                rest = tail;
+                let mut from = head;
+                for piece in self.current_of(span)? {
+                    let cut = sequence::chunk::text::byte(from, piece.len);
+                    let (part, after) = from.split_at(cut);
+                    from = after;
+                    let seg = Seg::new(Run::clone(&piece.run), piece.off, part.to_owned());
+                    self.view.place(&seg, State::Own)?;
+                    for k in 0..piece.len {
+                        let off = piece.off + i64::try_from(k).map_err(|_| lost("length"))?;
+                        let keyed = self
+                            .view
+                            .held(&piece.run, off)?
+                            .ok_or_else(|| lost("minted char"))?;
+                        let expected = first.map(|first: Handle| first + len);
+                        if expected.is_some_and(|expected| expected != keyed.handle) {
+                            return Err(lost("minted char in its row's order"));
+                        }
+                        first.get_or_insert(keyed.handle);
+                        len += 1;
+                    }
+                }
+            }
+            if let Some(handle) = first {
+                record.inserts.push(Insert {
+                    after: None,
+                    index,
+                    len,
+                    handle,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    #[expect(dead_code, reason = "the red gate's stub leaves open's steps unused")]
+    fn hide(&mut self, record: &mut Record, target: &Target) -> Result<(), StorageError> {
+        match target {
+            Target::Key(run, off, len) => {
+                let span = Span {
+                    run: Run::clone(run),
+                    off: *off,
+                    len: usize::try_from(*len).map_err(|_| lost("length"))?,
+                };
+                for piece in self.current_of(&span)? {
+                    for k in 0..piece.len {
+                        let off = piece.off + i64::try_from(k).map_err(|_| lost("length"))?;
+                        let Some(keyed) = self.view.held(&piece.run, off)? else {
+                            continue;
+                        };
+                        self.view
+                            .change(keyed.handle, 1, &mut |piece| piece.hidden += 1)?;
+                        record.deletes.push(Delete {
+                            handle: keyed.handle,
+                            len: 1,
+                            target: Target::Key(Run::clone(&piece.run), off, 1),
+                        });
+                    }
+                }
+            }
+            Target::Local(of, index, len) => {
+                for k in 0..*len {
+                    let k = u32::try_from(k).map_err(|_| lost("length"))?;
+                    let handle = self
+                        .records
+                        .get(of)
+                        .and_then(|of| of.handle(index + k))
+                        .ok_or_else(|| lost("deleted local char"))?;
+                    self.view
+                        .change(handle, 1, &mut |piece| piece.hidden += 1)?;
+                    record.deletes.push(Delete {
+                        handle,
+                        len: 1,
+                        target: Target::Local(*of, index + k, 1),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn key(out: &mut Bytes, run: &Run, off: i64, len: u64) {
+    codec::spans(
+        out,
+        &[Span {
+            run: Run::clone(run),
+            off,
+            len: usize::try_from(len).unwrap_or(usize::MAX),
+        }],
+    );
+}
