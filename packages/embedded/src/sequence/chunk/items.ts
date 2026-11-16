@@ -25,10 +25,10 @@
  */
 import type { Value } from "convex/values";
 
-import { EmbeddedInvariantError } from "../../lib/error";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Spelling } from "./codec";
+import { Directory, type Edge, type Shelf as Chunked } from "./directory";
 import type { Author, Inc, Run } from "./key";
 
 const sign = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -229,77 +229,26 @@ export class Ids {
   }
 }
 
-/** One index chunk as the directory names it: its number, the least id it may hold, the fold that
- * last wrote it and its entries. */
-export interface Shelf {
-  readonly number: Inc;
-  readonly first: ItemId;
-  version: number;
-  entries: number;
-}
-
-const unshelved = (): never => {
-  throw new EmbeddedInvariantError("sequence: the id index's directory holds no chunk");
+const names: Edge<ItemId, ItemId> = {
+  order: (first, id) => first.order(id),
+  write: (out, first) => first.write(out),
+  read: (reader) => ItemId.read(reader, false),
 };
 
+export type Shelf = Chunked<ItemId>;
+
 /** The id index's directory: its chunks in id order, the first holding every id below the
- * second's first, and each chunk's place in that order by its number. */
-export class Index {
-  readonly #ranks = new Map<Inc, number>();
-
-  constructor(readonly shelves: Shelf[] = []) {
-    shelves.forEach((shelf, rank) => this.#ranks.set(shelf.number, rank));
-  }
-
-  /** The index chunk that holds `id` if any does. */
-  find(id: ItemId): Inc {
-    let [lo, hi] = [0, this.shelves.length];
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      const shelf = this.shelves[mid];
-      if (shelf === undefined) break;
-      if (shelf.first.order(id) <= 0) lo = mid + 1;
-      else hi = mid;
-    }
-    return (this.shelves[Math.max(lo - 1, 0)] ?? unshelved()).number;
-  }
-
-  shelf(number: Inc): Shelf {
-    return this.shelves[this.#ranks.get(number) ?? unshelved()] ?? unshelved();
-  }
-
-  /** An index chunk split after `number`, the new one holding ids from `first`. */
-  seat(number: Inc, made: Shelf): void {
-    const at = (this.#ranks.get(number) ?? unshelved()) + 1;
-    this.shelves.splice(at, 0, made);
-    for (let rank = at; rank < this.shelves.length; rank++) {
-      const shelf = this.shelves[rank];
-      if (shelf !== undefined) this.#ranks.set(shelf.number, rank);
-    }
+ * second's first. */
+export class Index extends Directory<ItemId, ItemId> {
+  constructor(shelves: Shelf[] = []) {
+    super(names, shelves);
   }
 
   clone(): Index {
-    return new Index(this.shelves.map((shelf) => ({ ...shelf })));
-  }
-
-  write(out: Bytes): void {
-    out.count(this.shelves.length);
-    for (const shelf of this.shelves) {
-      out.u32(shelf.number);
-      shelf.first.write(out);
-      out.u32(shelf.version);
-      out.u32(shelf.entries);
-    }
+    return new Index(this.copied());
   }
 
   static read(this: void, reader: Reader): Index {
-    const n = reader.count();
-    const shelves: Shelf[] = [];
-    for (let at = 0; at < n; at++) {
-      const number = reader.u32();
-      const first = ItemId.read(reader, false);
-      shelves.push({ number, first, version: reader.u32(), entries: reader.u32() });
-    }
-    return new Index(shelves);
+    return new Index(Directory.shelved(reader, names));
   }
 }

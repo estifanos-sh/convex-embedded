@@ -6,7 +6,7 @@
  * wmarkspike.md's mark ops and mark oracle; `hostile` one row naming 1,000,000 offsets over 10
  * chars; `codec` prints seeded chunks, rows and answers in hex; `lists <seeds> [key]` the lists
  * search (`chunklists.ts`); `trees <seeds>` the trees search (`chunktrees.ts`); `keyed <seeds>
- * [unordered]` the keyed values' search (`chunkkeyed.ts`). Every line must match the Rust core's.
+ * [unordered]` the keyed values' search and `keyedhostile` their bounds (`chunkkeyed.ts`). Every line must match the Rust core's.
  */
 import type { Value } from "convex/values";
 
@@ -1165,6 +1165,7 @@ export class ChunkParity {
     if (command === "lists") return Lists.run(Number(seeds), flag);
     if (command === "trees") return flag === undefined && Trees.run(Number(seeds));
     if (command === "keyed") return Keyed.run(Number(seeds), flag);
+    if (command === "keyedhostile") return Keyed.hostile();
     if (command === "hostile") {
       process.stdout.write(`${JSON.stringify(hostile())}\n`);
       return true;

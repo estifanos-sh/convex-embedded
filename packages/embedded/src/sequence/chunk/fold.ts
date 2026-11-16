@@ -358,10 +358,14 @@ export class Fold {
       }
       case "sum": {
         const [number, slots] = this.#file(act.name, docs);
-        const held = slots.get(act.name) === undefined ? 0 : slots.get(act.name);
-        if (typeof held !== "number")
-          throw new EmbeddedInvariantError("sequence: a count's entry that is not a number");
-        if (slots.put(act.name, held + act.difference)) this.#restocked.add(number);
+        const entry = slots.get(act.name);
+        const held = entry === undefined ? 0n : entry;
+        const sum = typeof held === "bigint" ? held + BigInt(act.difference) : undefined;
+        if (sum === undefined || BigInt.asIntN(64, sum) !== sum)
+          throw new EmbeddedInvariantError(
+            "sequence: a count's entry that is not an integer sum within 64 bits",
+          );
+        if (slots.put(act.name, sum)) this.#restocked.add(number);
         break;
       }
       case "take": {

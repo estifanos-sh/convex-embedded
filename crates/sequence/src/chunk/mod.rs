@@ -20,6 +20,7 @@
 //! `packages/embedded/src/sequence/chunk` is the same core in TypeScript.
 
 pub mod codec;
+pub mod directory;
 pub mod fold;
 pub mod items;
 pub mod key;

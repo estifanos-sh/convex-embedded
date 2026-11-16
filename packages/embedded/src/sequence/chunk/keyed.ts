@@ -8,14 +8,14 @@
  * A name spells a path, `lp(key)` a step, so no name of one key is a prefix of another's; a set's
  * member adds its index key (`../key.ts`), so a set's members follow its own name in Convex's value
  * order. A declared map's or set's own name holds a null while it stands, so one later rows emptied
- * renders empty ({@link Unwritten}); a count's holds its sum, a cell's and a plain key's their
+ * renders empty ({@link Unwritten}); a count's holds its integer sum, a cell's and a plain key's their
  * value.
  *
  * Folded in commit order ({@link Keyed}): an assign, an unset, an add and a remove each leave what
- * the last committed one wrote, and a count adds its difference to the sum, as Convex's own `n + d`
- * does in commit order, so it is exact while the sum is an integer within 2^53 ({@link Exact}).
- * Every op but an unset reaches the declared maps and the set on its path; an unset takes its name
- * and every name under it.
+ * the last committed one wrote, and a count adds its difference to an integer sum, made a float once
+ * when rendered, so it is exact whatever the order of its differences, each within 2^53 - 1 of zero
+ * ({@link Exact}). Every op reaches the declared maps above its key, and an add, a remove or a
+ * reach the set or map it names; an unset takes its name and every name under it.
  *
  * The diff is the object law a list item's set shares (`list.ts`): a plain key assigned when its
  * bytes changed and unset when dropped, a declared key diffed by its kind ({@link Diff}).
@@ -38,6 +38,7 @@ import { Writer as Bytes } from "../../lib/writer";
 import { Key } from "../key";
 import { type Kind, Schema } from "../schema";
 import { Values } from "../values";
+import { Directory as Directories, type Edge, type Shelf as Chunked } from "./directory";
 import type { Inc } from "./key";
 import type { Op } from "./op";
 import type { Exact, Keyed } from "../../../../../docs/spec/fields/conflicts.yaml";
@@ -82,8 +83,11 @@ export class Edits {
       case "add":
       case "remove":
         return { kind, value: reader.value() };
-      case "count":
-        return { kind, difference: reader.i64() };
+      case "count": {
+        const difference = reader.i64();
+        if (Math.abs(difference) >= 2 ** 53) reader.refuse("a count's difference within 2^53 - 1");
+        return { kind, difference };
+      }
       case "unset":
       case "reach":
         return { kind };
@@ -231,26 +235,19 @@ export class Slots {
   }
 }
 
-/** One chunk as the directory names it: its number, the least name it may hold, the fold that last
- * wrote it and its entries. */
-export interface Shelf {
-  readonly number: Inc;
-  readonly first: Uint8Array;
-  version: number;
-  entries: number;
-}
-
-const unshelved = (): never => {
-  throw new EmbeddedInvariantError("sequence: a keyed container's directory holds no chunk");
+const names: Edge<Uint8Array, Uint8Array> = {
+  order,
+  write: (out, first) => out.bytes(first),
+  read: (reader) => reader.bytes(),
 };
 
-/** A keyed container's directory: its chunks in name order, the first holding every name below the
- * second's first, and each chunk's place in that order by its number. */
-export class Directory {
-  readonly #ranks = new Map<Inc, number>();
+export type Shelf = Chunked<Uint8Array>;
 
-  constructor(readonly shelves: Shelf[] = []) {
-    shelves.forEach((shelf, rank) => this.#ranks.set(shelf.number, rank));
+/** A keyed container's directory: its chunks in name order, the first holding every name below the
+ * second's first. */
+export class Directory extends Directories<Uint8Array, Uint8Array> {
+  constructor(shelves: Shelf[] = []) {
+    super(names, shelves);
   }
 
   /** An empty container's: one chunk, numbered `number`. */
@@ -258,63 +255,18 @@ export class Directory {
     return new Directory([{ number, first: new Uint8Array(), version: 0, entries: 0 }]);
   }
 
-  /** The chunk that holds `name` if any does. */
-  find(name: Uint8Array): Inc {
-    let [lo, hi] = [0, this.shelves.length];
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      const shelf = this.shelves[mid];
-      if (shelf === undefined) break;
-      if (order(shelf.first, name) <= 0) lo = mid + 1;
-      else hi = mid;
-    }
-    return (this.shelves[Math.max(lo - 1, 0)] ?? unshelved()).number;
-  }
-
   /** The chunk after `number`, if it holds names `prefix` opens. */
   after(number: Inc, prefix: Uint8Array): Inc | undefined {
-    const rank = this.#ranks.get(number);
-    const shelf = rank === undefined ? undefined : this.shelves[rank + 1];
+    const shelf = this.next(number);
     return shelf !== undefined && opens(shelf.first, prefix) ? shelf.number : undefined;
   }
 
-  shelf(number: Inc): Shelf {
-    return this.shelves[this.#ranks.get(number) ?? unshelved()] ?? unshelved();
-  }
-
-  /** A chunk split after `number`, the new one holding names from `made`'s first. */
-  seat(number: Inc, made: Shelf): void {
-    const at = (this.#ranks.get(number) ?? unshelved()) + 1;
-    this.shelves.splice(at, 0, made);
-    for (let rank = at; rank < this.shelves.length; rank++) {
-      const shelf = this.shelves[rank];
-      if (shelf !== undefined) this.#ranks.set(shelf.number, rank);
-    }
-  }
-
   clone(): Directory {
-    return new Directory(this.shelves.map((shelf) => ({ ...shelf })));
-  }
-
-  write(out: Bytes): void {
-    out.count(this.shelves.length);
-    for (const shelf of this.shelves) {
-      out.u32(shelf.number);
-      out.bytes(shelf.first);
-      out.u32(shelf.version);
-      out.u32(shelf.entries);
-    }
+    return new Directory(this.copied());
   }
 
   static read(this: void, reader: Reader): Directory {
-    const n = reader.count();
-    const shelves: Shelf[] = [];
-    for (let at = 0; at < n; at++) {
-      const number = reader.u32();
-      const first = reader.bytes();
-      shelves.push({ number, first, version: reader.u32(), entries: reader.u32() });
-    }
-    return new Directory(shelves);
+    return new Directory(Directories.shelved(reader, names));
   }
 }
 
@@ -404,6 +356,13 @@ export class Keyeds {
     return root;
   }
 
+  /** A count's entry as the container renders it: the exact integer sum, made a float once
+   * ({@link Exact}). */
+  static #counted(entry: Value): Value {
+    if (typeof entry !== "bigint") return unkeyed("count entry that is not an integer sum");
+    return Number(entry);
+  }
+
   /** `at`, a value of `kind`, with the entry `name` holding `value` placed in it. */
   static #place(kind: Kind, at: Value, name: Uint8Array, value: Value): Value {
     if (name.length === 0 && (kind.kind === "map" || kind.kind === "set")) return at;
@@ -426,14 +385,15 @@ export class Keyeds {
       }
       if (inner !== undefined && keyless.has(inner.kind)) return unbuilt();
       if (rest.length > 0) return unkeyed("name past a plain key");
-      fields[key] = value;
+      fields[key] = inner?.kind === "count" ? Keyeds.#counted(value) : value;
       return at;
     }
     if (kind.kind === "set" && Array.isArray(at)) {
       at.push(value);
       return at;
     }
-    if ((kind.kind === "count" || kind.kind === "cell") && name.length === 0) return value;
+    if (kind.kind === "count" && name.length === 0) return Keyeds.#counted(value);
+    if (kind.kind === "cell" && name.length === 0) return value;
     return unkeyed("entry its kind does not hold");
   }
 

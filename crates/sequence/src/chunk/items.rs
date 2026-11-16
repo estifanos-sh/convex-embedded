@@ -23,12 +23,10 @@
 
 use std::cmp::Ordering;
 
-use rustc_hash::FxHashMap;
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
-use crate::error::Error;
-
 use super::codec::{read_run, read_slot, run, slot, Names};
+use super::directory::{Directory, Edge, Shelf as Chunk};
 use super::key::{Author, Inc, Key, Run};
 
 /// An item's id: its author and the counter its insert took.
@@ -300,93 +298,24 @@ impl Ids {
     }
 }
 
-/// One index chunk as the directory names it: its number, the least id it may hold, the fold that
-/// last wrote it and its entries.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Shelf {
-    pub number: Inc,
-    pub first: ItemId,
-    pub version: u32,
-    pub entries: u32,
+impl Edge for ItemId {
+    type Name = Self;
+
+    fn order(&self, name: &Self) -> Ordering {
+        Self::order(self, name)
+    }
+
+    fn write(&self, out: &mut Bytes) {
+        Self::write(self, out);
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Self::read(reader, Names::Indexed)
+    }
 }
+
+pub type Shelf = Chunk<ItemId>;
 
 /// The id index's directory: its chunks in id order, the first holding every id below the
-/// second's first, and each chunk's place in that order by its number.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Index {
-    shelves: Vec<Shelf>,
-    ranks: FxHashMap<Inc, usize>,
-}
-
-impl Index {
-    #[must_use]
-    pub fn new(shelves: Vec<Shelf>) -> Self {
-        let ranks = shelves
-            .iter()
-            .enumerate()
-            .map(|(rank, shelf)| (shelf.number, rank))
-            .collect();
-        Self { shelves, ranks }
-    }
-
-    #[must_use]
-    pub fn shelves(&self) -> &[Shelf] {
-        &self.shelves
-    }
-
-    /// The index chunk that holds `id` if any does.
-    pub fn find(&self, id: &ItemId) -> Result<Inc, Error> {
-        let at = self
-            .shelves
-            .partition_point(|shelf| shelf.first.order(id) != Ordering::Greater);
-        self.shelves
-            .get(at.saturating_sub(1))
-            .map(|shelf| shelf.number)
-            .ok_or_else(unshelved)
-    }
-
-    pub fn shelf(&mut self, number: Inc) -> Result<&mut Shelf, Error> {
-        let rank = self.ranks.get(&number).copied().ok_or_else(unshelved)?;
-        self.shelves.get_mut(rank).ok_or_else(unshelved)
-    }
-
-    /// An index chunk split after `number`, the new one holding ids from `first`.
-    pub fn seat(&mut self, number: Inc, made: Shelf) -> Result<(), Error> {
-        let at = self.ranks.get(&number).copied().ok_or_else(unshelved)? + 1;
-        self.shelves.insert(at, made);
-        for (rank, shelf) in self.shelves.iter().enumerate().skip(at) {
-            self.ranks.insert(shelf.number, rank);
-        }
-        Ok(())
-    }
-
-    pub fn write(&self, out: &mut Bytes) {
-        out.count(self.shelves.len());
-        for shelf in &self.shelves {
-            out.u32(shelf.number);
-            shelf.first.write(out);
-            out.u32(shelf.version);
-            out.u32(shelf.entries);
-        }
-    }
-
-    pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        let n = reader.count()?;
-        let mut shelves = Vec::with_capacity(n);
-        for _ in 0..n {
-            shelves.push(Shelf {
-                number: reader.u32()?,
-                first: ItemId::read(reader, Names::Indexed)?,
-                version: reader.u32()?,
-                entries: reader.u32()?,
-            });
-        }
-        Ok(Self::new(shelves))
-    }
-}
-
-#[cold]
-#[inline(never)]
-fn unshelved() -> Error {
-    Error::mismatch("the id index's directory holds no chunk")
-}
+/// second's first.
+pub type Index = Directory<ItemId>;

@@ -7,14 +7,15 @@
 //! A name spells a path, `lp(key)` a step, so no name of one key is a prefix of another's; a set's
 //! member adds its index key (`crate::key`), so a set's members follow its own name in Convex's
 //! value order. A declared map's or set's own name holds a null while it stands, so one later rows
-//! emptied renders empty (docs/spec/fields/kinds.yaml, Unwritten); a count's holds its sum, a
+//! emptied renders empty (docs/spec/fields/kinds.yaml, Unwritten); a count's holds its integer sum, a
 //! cell's and a plain key's their value.
 //!
 //! Folded in commit order (docs/spec/fields/conflicts.yaml, Keyed): an assign, an unset, an add and
-//! a remove each leave what the last committed one wrote, and a count adds its difference to the
-//! sum, as Convex's own `n + d` does in commit order, so it is exact while the sum is an integer
-//! within 2^53 (docs/spec/fields/conflicts.yaml, Exact). Every op but an unset reaches the declared
-//! maps and the set on its path; an unset takes its name and every name under it.
+//! a remove each leave what the last committed one wrote, and a count adds its difference to an
+//! integer sum, made a float once when rendered, so it is exact whatever the order of its
+//! differences, each within 2^53 - 1 of zero (docs/spec/fields/conflicts.yaml, Exact). Every op
+//! reaches the declared maps above its key, and an add, a remove or a reach the set or map it
+//! names; an unset takes its name and every name under it.
 //!
 //! The diff is the object law a list item's set shares (`list.rs`): a plain key assigned when its
 //! bytes changed and unset when dropped, a declared key diffed by its kind
@@ -30,15 +31,18 @@
 
 use std::cmp::Ordering;
 
-use rustc_hash::FxHashMap;
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use crate::error::Error;
 use crate::key::Key;
 use crate::schema::Kind;
 
+use super::directory::{self, Edge, Shelf as Chunk};
 use super::key::Inc;
 use super::op::Op;
+
+/// The least magnitude a count's difference may not reach (docs/spec/fields/conflicts.yaml, Exact).
+const EXACT: u64 = 1 << 53;
 
 /// What an op does at its path.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,7 +87,14 @@ impl Edit {
         Ok(match reader.tag(6)? {
             0 => Self::Assign(Value::read(reader)?),
             1 => Self::Unset,
-            2 => Self::Count(reader.i64()?),
+            2 => {
+                let at = reader.at();
+                let difference = reader.i64()?;
+                if difference.unsigned_abs() >= EXACT {
+                    return Err(reader.refusal_at(at, "a count's difference within 2^53 - 1"));
+                }
+                Self::Count(difference)
+            }
             3 => Self::Add(Value::read(reader)?),
             4 => Self::Remove(Value::read(reader)?),
             _ => Self::Reach,
@@ -228,35 +239,29 @@ impl Slots {
     }
 }
 
-/// One chunk as the directory names it: its number, the least name it may hold, the fold that
-/// last wrote it and its entries.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Shelf {
-    pub number: Inc,
-    pub first: Vec<u8>,
-    pub version: u32,
-    pub entries: u32,
-}
+impl Edge for Vec<u8> {
+    type Name = [u8];
 
-/// A keyed container's directory: its chunks in name order, the first holding every name below
-/// the second's first, and each chunk's place in that order by its number.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Directory {
-    shelves: Vec<Shelf>,
-    ranks: FxHashMap<Inc, usize>,
-}
-
-impl Directory {
-    #[must_use]
-    pub fn new(shelves: Vec<Shelf>) -> Self {
-        let ranks = shelves
-            .iter()
-            .enumerate()
-            .map(|(rank, shelf)| (shelf.number, rank))
-            .collect();
-        Self { shelves, ranks }
+    fn order(&self, name: &[u8]) -> Ordering {
+        self.as_slice().cmp(name)
     }
 
+    fn write(&self, out: &mut Bytes) {
+        out.bytes(self);
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        reader.bytes()
+    }
+}
+
+pub type Shelf = Chunk<Vec<u8>>;
+
+/// A keyed container's directory: its chunks in name order, the first holding every name below the
+/// second's first.
+pub type Directory = directory::Directory<Vec<u8>>;
+
+impl Directory {
     /// An empty container's: one chunk, numbered `number`.
     #[must_use]
     pub fn empty(number: Inc) -> Self {
@@ -268,76 +273,13 @@ impl Directory {
         }])
     }
 
-    #[must_use]
-    pub fn shelves(&self) -> &[Shelf] {
-        &self.shelves
-    }
-
-    /// The chunk that holds `name` if any does.
-    pub fn find(&self, name: &[u8]) -> Result<Inc, Error> {
-        let at = self
-            .shelves
-            .partition_point(|shelf| shelf.first.as_slice().cmp(name) != Ordering::Greater);
-        self.shelves
-            .get(at.saturating_sub(1))
-            .map(|shelf| shelf.number)
-            .ok_or_else(unshelved)
-    }
-
     /// The chunk after `number`, if it holds names `prefix` opens.
     #[must_use]
     pub fn after(&self, number: Inc, prefix: &[u8]) -> Option<Inc> {
-        let rank = self.ranks.get(&number)?;
-        self.shelves
-            .get(rank + 1)
+        self.next(number)
             .filter(|shelf| shelf.first.starts_with(prefix))
             .map(|shelf| shelf.number)
     }
-
-    pub fn shelf(&mut self, number: Inc) -> Result<&mut Shelf, Error> {
-        let rank = self.ranks.get(&number).copied().ok_or_else(unshelved)?;
-        self.shelves.get_mut(rank).ok_or_else(unshelved)
-    }
-
-    /// A chunk split after `number`, the new one holding names from `made`'s first.
-    pub fn seat(&mut self, number: Inc, made: Shelf) -> Result<(), Error> {
-        let at = self.ranks.get(&number).copied().ok_or_else(unshelved)? + 1;
-        self.shelves.insert(at, made);
-        for (rank, shelf) in self.shelves.iter().enumerate().skip(at) {
-            self.ranks.insert(shelf.number, rank);
-        }
-        Ok(())
-    }
-
-    pub fn write(&self, out: &mut Bytes) {
-        out.count(self.shelves.len());
-        for shelf in &self.shelves {
-            out.u32(shelf.number);
-            out.bytes(&shelf.first);
-            out.u32(shelf.version);
-            out.u32(shelf.entries);
-        }
-    }
-
-    pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        let n = reader.count()?;
-        let mut shelves = Vec::with_capacity(n.min(reader.rest().len()));
-        for _ in 0..n {
-            shelves.push(Shelf {
-                number: reader.u32()?,
-                first: reader.bytes()?,
-                version: reader.u32()?,
-                entries: reader.u32()?,
-            });
-        }
-        Ok(Self::new(shelves))
-    }
-}
-
-#[cold]
-#[inline(never)]
-fn unshelved() -> Error {
-    Error::mismatch("a keyed container's directory holds no chunk")
 }
 
 #[cold]
@@ -404,6 +346,9 @@ pub(super) fn plan(kind: &Kind, path: &[String], edit: &Edit) -> Result<Plan, Er
     }
     let here = name(path);
     let act = match (at, edit) {
+        (Some(Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_) | Kind::Value), _) => {
+            return Err(unbuilt())
+        }
         (None | Some(Kind::Cell), Edit::Assign(value)) => Act::Put(here, value.clone()),
         (_, Edit::Unset) if !path.is_empty() => Act::Strip(here),
         (Some(Kind::Count), Edit::Count(difference)) => Act::Sum(here, *difference),
@@ -422,9 +367,6 @@ pub(super) fn plan(kind: &Kind, path: &[String], edit: &Edit) -> Result<Plan, Er
             heads.push((here, HEAD));
             Act::None
         }
-        (Some(Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_) | Kind::Value), _) => {
-            return Err(unbuilt())
-        }
         _ => return Err(unkeyed("edit its key does not take")),
     };
     Ok(Plan { heads, act })
@@ -440,6 +382,19 @@ pub fn render(kind: &Kind, slots: &[&Slots]) -> Result<Value, Error> {
         }
     }
     Ok(root)
+}
+
+/// A count's entry as the container renders it: the exact integer sum, made a float once
+/// (docs/spec/fields/conflicts.yaml, Exact).
+fn counted(entry: &Value) -> Result<Value, Error> {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "docs/spec/fields/conflicts.yaml, Exact: the sum made a float once, when read"
+    )]
+    match entry {
+        Value::Int64(sum) => Ok(Value::Float64(*sum as f64)),
+        _ => Err(unkeyed("count entry that is not an integer sum")),
+    }
 }
 
 /// The entry `name` holding `value` placed in `at`, a value of `kind`.
@@ -464,7 +419,11 @@ fn place(kind: &Kind, at: &mut Value, name: &[u8], value: &Value) -> Result<(), 
                         .ok_or_else(|| unkeyed("key it placed"))?;
                     place(inner, child, rest, value)
                 }
-                None | Some(Kind::Count | Kind::Cell) if rest.is_empty() => {
+                Some(Kind::Count) if rest.is_empty() => {
+                    object.insert(key, counted(value)?);
+                    Ok(())
+                }
+                None | Some(Kind::Cell) if rest.is_empty() => {
                     object.insert(key, value.clone());
                     Ok(())
                 }
@@ -478,7 +437,11 @@ fn place(kind: &Kind, at: &mut Value, name: &[u8], value: &Value) -> Result<(), 
             members.push(value.clone());
             Ok(())
         }
-        (Kind::Count | Kind::Cell, at) if name.is_empty() => {
+        (Kind::Count, at) if name.is_empty() => {
+            *at = counted(value)?;
+            Ok(())
+        }
+        (Kind::Cell, at) if name.is_empty() => {
             *at = value.clone();
             Ok(())
         }

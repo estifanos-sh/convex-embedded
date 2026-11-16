@@ -16,7 +16,7 @@ import { Reader } from "../../src/lib/reader";
 import type { Bound, Chunks, Next } from "../../src/sequence/chunk/fold";
 import { Fold } from "../../src/sequence/chunk/fold";
 import type { Inc } from "../../src/sequence/chunk/key";
-import { Directory, Keyeds, Slots } from "../../src/sequence/chunk/keyed";
+import { Directory, Edits, Keyeds, Slots } from "../../src/sequence/chunk/keyed";
 import { KeyMaps } from "../../src/sequence/chunk/map";
 import { Row } from "../../src/sequence/chunk/op";
 import { Router } from "../../src/sequence/chunk/router";
@@ -517,7 +517,73 @@ const search = (config: Config, seeds: number, unordered: boolean): Record<strin
   };
 };
 
+const unhex = (text: string): Uint8Array =>
+  Uint8Array.from(text.match(/../g) ?? [], (byte) => Number.parseInt(byte, 16));
+
+const refuses = (run: () => void): boolean => {
+  try {
+    run();
+    return false;
+  } catch {
+    return true;
+  }
+};
+
+/** What a hostile or long-lived container must still answer, the Rust harness's line: a count's
+ * difference read at the bound of 2^53 - 1 and past it (the bytes `hostile` in Rust spells), an
+ * unset of a key the core does not key refused as every other edit of it, and a count summed past
+ * 2^53 exact, as the integer sum made a float once (docs/spec/fields/conflicts.yaml, Exact). */
+const hostile = (): Record<string, unknown> => {
+  const bound = 2 ** 53 - 1;
+  const spelled = (difference: number): Uint8Array => {
+    const out = new Bytes();
+    Edits.write(out, { kind: "count", difference });
+    return out.finish();
+  };
+  const read = (bytes: Uint8Array): boolean => !refuses(() => Edits.read(new Reader(bytes)));
+  const past = "028080808080808020";
+  const pastNegative = "02ffffffffffffff1f";
+  const keyless = new Container({ kind: "map", fields: [["t", { kind: "text" }]] }, SEARCHED);
+  const refused = refuses(() =>
+    keyless.fold([new Row([{ kind: "keyed", path: ["t"], edit: { kind: "unset" }, spans: [] }])]),
+  );
+  const count = new Container({ kind: "count" }, SEARCHED);
+  const steps = [bound, bound, 2, 1, 1, 1];
+  for (const difference of steps)
+    count.fold([
+      new Row([{ kind: "keyed", path: [], edit: { kind: "count", difference }, spans: [] }]),
+    ]);
+  const exact = steps.reduce((sum, difference) => sum + BigInt(difference), 0n);
+  const held = count.render();
+  return {
+    hostile: "keyed",
+    boundRead: read(spelled(bound)),
+    negativeBoundRead: read(spelled(-bound)),
+    pastBoundRead: read(unhex(past)),
+    pastNegativeBoundRead: read(unhex(pastNegative)),
+    pastBoundBytes: [...unhex(past)],
+    pastNegativeBoundBytes: [...unhex(pastNegative)],
+    keylessUnsetRefused: refused,
+    sumExact: held === Number(exact),
+    sum: held,
+  };
+};
+
 export class Keyed {
+  /** Prints the hostile line; false when a hostile read, unset or sum answered wrong. */
+  static hostile(this: void): boolean {
+    const line = hostile();
+    process.stdout.write(`${JSON.stringify(line)}\n`);
+    return (
+      line.boundRead === true &&
+      line.negativeBoundRead === true &&
+      line.pastBoundRead === false &&
+      line.pastNegativeBoundRead === false &&
+      line.keylessUnsetRefused === true &&
+      line.sumExact === true
+    );
+  }
+
   /** Prints a line a config; false when the search failed or the control found nothing. */
   static run(this: void, seeds: number, flag: string | undefined): boolean {
     if (flag !== undefined && flag !== "unordered") return false;

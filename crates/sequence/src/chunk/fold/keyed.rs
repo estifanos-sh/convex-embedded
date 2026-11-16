@@ -19,7 +19,7 @@ fn unfiled() -> Error {
 #[cold]
 #[inline(never)]
 fn unsummed() -> Error {
-    Error::mismatch("a count's entry that is not a number")
+    Error::mismatch("a count's entry that is not an integer sum within 64 bits")
 }
 
 impl Fold<'_> {
@@ -45,17 +45,12 @@ impl Fold<'_> {
             Act::Sum(name, difference) => {
                 let slots = self.file(&name, &mut docs)?;
                 let held = match slots.get(&name) {
-                    None => 0.0,
-                    Some(Value::Float64(held)) => *held,
+                    None => 0,
+                    Some(Value::Int64(held)) => *held,
                     Some(_) => return Err(unsummed()),
                 };
-                #[expect(
-                    clippy::cast_precision_loss,
-                    reason = "docs/spec/fields/conflicts.yaml, Exact: a difference below 2^53, \
-                              added as Convex adds it"
-                )]
-                let sum = held + difference as f64;
-                if slots.put(&name, Value::Float64(sum)) {
+                let sum = held.checked_add(difference).ok_or_else(unsummed)?;
+                if slots.put(&name, Value::Int64(sum)) {
                     self.restock_at(&name)?;
                 }
             }

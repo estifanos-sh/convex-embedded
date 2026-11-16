@@ -22,7 +22,7 @@ use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
 use sequence::chunk::key::Inc;
 use sequence::chunk::keyed::{self, Directory, Slots};
 use sequence::chunk::map::Maps;
-use sequence::chunk::op::Row;
+use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::Router;
 use sequence::Kind;
 use serde_json::json;
@@ -830,5 +830,67 @@ pub(super) fn cost(members: usize, writers: usize) -> Out<serde_json::Value> {
         "increments": expected.increments,
         "countExact": n.is_some() && n.map(|n| n.encode()) == wanted.map(|n| n.encode()),
         "setExact": tags(&head).is_some() && tags(&head) == tags(&want),
+    }))
+}
+
+/// What a hostile or long-lived container must still answer, one line the ports print alike: a
+/// count's difference read at the bound of 2^53 - 1 and past it, an unset of a key the core does not
+/// key refused as every other edit of it, and a count summed past 2^53 exact, as the integer sum
+/// made a float once (docs/spec/fields/conflicts.yaml, Exact).
+pub(super) fn hostile() -> Out<serde_json::Value> {
+    let spelled = |difference: i64| {
+        let mut out = value::Writer::new();
+        keyed::Edit::Count(difference).write(&mut out);
+        out.finish()
+    };
+    let read = |difference: i64| {
+        let bytes = spelled(difference);
+        let mut reader = value::Reader::new(&bytes);
+        keyed::Edit::read(&mut reader).is_ok()
+    };
+    let bound = (1_i64 << 53) - 1;
+    let mut keyless = Container::new(Kind::Map(vec![("t".to_owned(), Kind::Text)]), SEARCHED);
+    let unset = Row {
+        ops: vec![Op::Keyed {
+            path: vec!["t".to_owned()],
+            edit: keyed::Edit::Unset,
+        }],
+    };
+    let refused = keyless.fold(&[&unset]).is_err();
+    let mut count = Container::new(Kind::Count, SEARCHED);
+    let steps = [bound, bound, 2, 1, 1, 1];
+    let rows: Vec<Row> = steps
+        .iter()
+        .map(|difference| Row {
+            ops: vec![Op::Keyed {
+                path: Vec::new(),
+                edit: keyed::Edit::Count(*difference),
+            }],
+        })
+        .collect();
+    for row in &rows {
+        count.fold(&[row])?;
+    }
+    let exact: i128 = steps.iter().copied().map(i128::from).sum();
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the float the exact sum makes once"
+    )]
+    let want = exact as f64;
+    let held = match count.render()? {
+        Value::Float64(held) => held,
+        other => return Err(format!("a count rendered {other:?}")),
+    };
+    Ok(json!({
+        "hostile": "keyed",
+        "boundRead": read(bound),
+        "negativeBoundRead": read(-bound),
+        "pastBoundRead": read(bound + 1),
+        "pastNegativeBoundRead": read(-bound - 1),
+        "pastBoundBytes": spelled(bound + 1),
+        "pastNegativeBoundBytes": spelled(-bound - 1),
+        "keylessUnsetRefused": refused,
+        "sumExact": held.to_bits() == want.to_bits(),
+        "sum": held,
     }))
 }

@@ -46,6 +46,9 @@
 //!   its intent oracle (a count the sum of every increment meant, each set member and value as the
 //!   last committed write meant it) and prints one line each; `unordered` folds each round's rows
 //!   out of commit order, which must fail. `bench/walker.ts chunk keyed` prints the same lines;
+//! - `chunk keyedhostile` reads a count's difference at and past 2^53 - 1, unsets a key the core
+//!   does not key and sums a count past 2^53; `bench/walker.ts chunk keyedhostile` prints the same
+//!   line;
 //! - `chunk keyedcost` counts an object holding a set of 2,000 and 20,000 members written by 10
 //!   and 100 writers: documents an op within 1.5x at 10x members and at 10x writers, the count
 //!   and the set exact.
@@ -446,6 +449,27 @@ fn keyed(seeds: &str, flag: Option<&String>) -> Result<(), String> {
 
 /// Documents an op at 2,000 and 20,000 members by 10 and 100 writers: red when 10x the members or
 /// the writers reads past 1.5x the documents an op, or the count or the set is not exact.
+fn keyedhostile() -> Result<(), String> {
+    let line = keyed::hostile()?;
+    println!("{line}");
+    let held = |key: &str| line.get(key).and_then(serde_json::Value::as_bool) == Some(true);
+    let wanted = [
+        "boundRead",
+        "negativeBoundRead",
+        "keylessUnsetRefused",
+        "sumExact",
+    ];
+    let missed: Vec<&str> = wanted.into_iter().filter(|key| !held(key)).collect();
+    let past = held("pastBoundRead") || held("pastNegativeBoundRead");
+    if missed.is_empty() && !past {
+        Ok(())
+    } else {
+        Err(format!(
+            "chunk keyedhostile: red {missed:?}, past the bound read: {past}"
+        ))
+    }
+}
+
 fn keyedcost() -> Result<(), String> {
     let mut red = Vec::new();
     let mut lines = Vec::new();
@@ -571,8 +595,9 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command] if command == "treecost" => treecost(),
         [command, seeds, rest @ ..] if command == "keyed" => keyed(seeds, rest.first()),
         [command] if command == "keyedcost" => keyedcost(),
+        [command] if command == "keyedhostile" => keyedhostile(),
         _ => Err(
-            "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost | chunk trees <seeds> [cycles] | chunk treecost | chunk keyed <seeds> [unordered] | chunk keyedcost"
+            "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost | chunk trees <seeds> [cycles] | chunk treecost | chunk keyed <seeds> [unordered] | chunk keyedcost | chunk keyedhostile"
                 .to_owned(),
         ),
     }
