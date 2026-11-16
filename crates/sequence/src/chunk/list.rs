@@ -27,7 +27,8 @@ use super::text::{count, Span};
 /// How a write's items are matched to the view's.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Identity {
-    /// By `_id` (docs/spec/fields/kinds.yaml, Opaque): an id the view does not hold is refused.
+    /// By `_id` (docs/spec/fields/kinds.yaml, Opaque): an id the view does not hold, or one written
+    /// twice, is refused.
     Id,
     /// By value and occurrence (docs/spec/fields/kinds.yaml, Values).
     Value,

@@ -81,7 +81,7 @@ export class List {
   /** A list's items in key order. */
   static render(this: void, chunks: readonly Chunk[]): Item[] {
     const out: Item[] = [];
-    for (const chunk of chunks) out.push(...(chunk.items ?? []));
+    for (const chunk of chunks) for (const item of chunk.items ?? []) out.push(item);
     return out;
   }
 

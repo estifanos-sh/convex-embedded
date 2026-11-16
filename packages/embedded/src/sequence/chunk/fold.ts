@@ -152,7 +152,10 @@ const rekey = (chunk: Chunk, parts: number, next: Next, version: number): [Chunk
     const segs = len === 0 ? [] : [new Seg([Element.inc(inc)], 0, len, text)];
     const lo = index === 0 ? 0 : cut;
     const hi = index === 0 ? cut : total;
-    return new Chunk(inc, new Text(segs), slice(chunk.marks, lo, hi), chunk.items?.slice(lo, hi));
+    const items = chunk.items;
+    if (items !== undefined && hi > items.length)
+      throw new EmbeddedInvariantError("sequence: a re-keyed chunk's items as many as its keys");
+    return new Chunk(inc, new Text(segs), slice(chunk.marks, lo, hi), items?.slice(lo, hi));
   });
   return [made, new KeyMap(chunk.inc, version, entries)];
 };

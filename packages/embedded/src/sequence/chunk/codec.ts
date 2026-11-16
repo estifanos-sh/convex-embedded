@@ -185,7 +185,11 @@ export class Chunk {
     const list = this.items ?? unlisted();
     const at = this.text.place(router, keys);
     if (at === undefined) return false;
-    list.splice(Math.min(at, list.length), 0, ...items);
+    if (at > list.length)
+      throw new EmbeddedInvariantError("sequence: a chunk's items as many as its keys");
+    const after = list.splice(at);
+    for (const item of items) list.push(item);
+    for (const item of after) list.push(item);
     return true;
   }
 

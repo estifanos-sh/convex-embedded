@@ -49,8 +49,9 @@ Values:
 
 Opaque:
   rule: >-
-    An `_id` is opaque: read and written back, never built or parsed; one the base lacks is
-    `EMBEDDED_INVALID_ARGUMENT`, and every new `_id` is assigned at commit, carried by the next read.
+    An `_id` is opaque: read and written back, never built or parsed; one the base lacks, or one
+    written twice in a write, is `EMBEDDED_INVALID_ARGUMENT`, and every new `_id` is assigned at
+    commit, carried by the next read.
   from: [fields/ids.Expected, principles.Typed]
 
 Nesting:

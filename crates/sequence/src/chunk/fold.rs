@@ -37,25 +37,25 @@ pub enum Content {
 #[cold]
 #[inline(never)]
 fn unbuilt(content: Content) -> Error {
-    Error::invalid(format!("the chunk fold does not fold {content:?} yet"))
+    Error::mismatch(format!("the chunk fold does not fold {content:?} yet"))
 }
 
 #[cold]
 #[inline(never)]
 fn unmarked() -> Error {
-    Error::invalid("a mark on a container that holds no marks")
+    Error::mismatch("a mark on a container that holds no marks")
 }
 
 #[cold]
 #[inline(never)]
 fn unkinded(content: Content) -> Error {
-    Error::invalid(format!("an op a {content:?} container does not hold"))
+    Error::mismatch(format!("an op a {content:?} container does not hold"))
 }
 
 #[cold]
 #[inline(never)]
 fn unindexed() -> Error {
-    Error::invalid("a container with no id index")
+    Error::mismatch("a container with no id index")
 }
 
 #[cold]
@@ -400,7 +400,7 @@ impl<'a> Fold<'a> {
                         let mut ids = Vec::with_capacity(piece.len);
                         for _ in 0..piece.len {
                             let item = items.next().ok_or_else(|| {
-                                Error::invalid("a put's items as many as its keys")
+                                Error::mismatch("a put's items as many as its keys")
                             })?;
                             ids.push(item.id.resolved(own));
                             placed.push(Item {
@@ -641,7 +641,7 @@ fn unread() -> Error {
 fn inc_of(run: &[El]) -> Result<Inc, Error> {
     match run.first() {
         Some(El::Inc(inc)) => Ok(*inc),
-        _ => Err(Error::invalid("a key with no incarnation")),
+        _ => Err(Error::mismatch("a key with no incarnation")),
     }
 }
 
@@ -710,13 +710,21 @@ fn rekey(
         };
         let lo = if index == 0 { 0 } else { cut };
         let hi = if index == 0 { cut } else { total };
+        let items = match chunk.items.as_ref() {
+            Some(items) => Some(Items {
+                list: items
+                    .list
+                    .get(lo..hi)
+                    .ok_or_else(|| Error::mismatch("a re-keyed chunk's items as many as its keys"))?
+                    .to_vec(),
+            }),
+            None => None,
+        };
         made.push(Chunk {
             inc: *inc,
             text: Text::new(segs),
             marks: slice(&chunk.marks, lo, hi),
-            items: chunk.items.as_ref().map(|items| Items {
-                list: items.list.get(lo..hi).unwrap_or_default().to_vec(),
-            }),
+            items,
         });
     }
     Ok((

@@ -246,7 +246,11 @@ impl Chunk {
             return Ok(false);
         };
         let list = &mut self.listed()?.list;
-        let at = at.min(list.len());
+        if at > list.len() {
+            return Err(crate::Error::mismatch(
+                "a chunk's items as many as its keys",
+            ));
+        }
         list.splice(at..at, items);
         Ok(true)
     }

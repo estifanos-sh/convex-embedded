@@ -123,7 +123,7 @@ impl Op {
                 let spans = codec::read_spans(reader)?;
                 let at = reader.at();
                 let text = reader.str()?;
-                if text.chars().count() != spans.iter().map(|span| span.len).sum::<usize>() {
+                if Some(text.chars().count()) != length(&spans) {
                     return Err(reader.refusal_at(at, "an insert's text as long as its spans"));
                 }
                 Ok(Self::Insert { spans, text })
@@ -141,8 +141,10 @@ impl Op {
                 })
             }
             3 => {
+                let at = reader.at();
                 let spans = codec::read_spans(reader)?;
-                let n: usize = spans.iter().map(|span| span.len).sum();
+                let n = length(&spans)
+                    .ok_or_else(|| reader.refusal_at(at, "a put's spans within a length"))?;
                 let mut items = Vec::with_capacity(n.min(reader.rest().len()));
                 for _ in 0..n {
                     items.push(Item::read(reader, Names::Own)?);
@@ -251,4 +253,11 @@ impl Answer {
         reader.finish()?;
         Ok(Self { logged, router })
     }
+}
+
+/// The keys `spans` name, none past `usize`.
+fn length(spans: &[Span]) -> Option<usize> {
+    spans
+        .iter()
+        .try_fold(0_usize, |total, span| total.checked_add(span.len))
 }
