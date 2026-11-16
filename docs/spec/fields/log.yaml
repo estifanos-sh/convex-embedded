@@ -12,12 +12,13 @@ Cursor:
 
 Slice:
   rule: >-
-    A fold takes the rows past the root's cursor at or below its snapshot, in cursor order, as many as
-    its transaction holds in bytes and commands, cut anywhere but after one: one row larger than a
-    slice is a slice, the next starts past it, and the row stands in state. A slice that starts at a
-    row already shown stops before the first row not shown, so a fold of what pushes rendered moves
-    no value and meets no push (Unmoved), however often a rendering fold behind it loses to one.
-  from: [Cursor, Bounded, Rendered]
+    A fold takes the rows past the control's cursor `(ts, seq)` at or below its snapshot, in cursor
+    order, at most 1,024 rows, and applies each row's records in counter order, each judged alone
+    (Flipped). A fold that failed narrows the next slice by records, half the last one's, down to
+    one (Settled), and a slice so narrowed may stop inside a row: the cursor then names the row
+    before it and the last counter folded, `through`, which the row's stub holds too, so the next
+    slice resumes at that row's next record and a status query sees the record folded.
+  from: [Cursor, Bounded]
 
 Rendered:
   rule: >-
@@ -967,29 +968,25 @@ Unmoved:
 
 Exit:
   rule: >-
-    A settle reads the control document, the field's root and its oldest unfolded row, the first past
-    the root's cursor, off the transaction, with `useStaleSnapshot`, and the jobs they name. The owner
-    (Control) trusts a snapshot at or past its bound, and exits when no row past its cursor is at or
-    below its bound and no key is moving and no pages are owed a bury (Idle). Any other settle trusts
-    a snapshot at or past its own, which it hands that query, and exits when no row is unfolded there
-    and no step is owed, a born fold's split or bury handing no link (Born); when the owner's job is live and that row is at or below its bound, or a key is moving or a bury
-    owed; or when that row names a wake other than this settle and that wake is live. Each exit names
-    a job certain to fold that row or hand a link bounded past this snapshot: the owner folds every row
-    at or below its bound, filing and burying first, and hands, committing after this snapshot, where
-    it was seen live; the row's wake folds and hands, or exits on a job for which the same holds, and
-    that descends only to an older row, so it ends. A query on an older snapshot than the one trusted
-    answers no exit, so the settle folds in its transaction, serialized by Control, for a job live
-    there may have committed before the row that woke it (runtime/meta.yaml, Stale). A fold that does
-    not exit reads its owner's row in the same query, on the same snapshot, for it to judge (Unmoved),
-    but for a successor handed in its transaction (Unmoved) and a flip, which judges no row, so a
-    settle makes one stale query and the row crosses once. A read off the transaction meets no writer,
-    so a settle that finds the control there takes no conflict. A stale snapshot may predate the push
-    that started the field and woke this settle, so a settle that finds no control there reads it in
-    the transaction and exits only when it is gone there too (Collected). That read is in the
-    settle's read set: a concurrent start of the field conflicts with it and the settle runs again,
-    finding the control. A settle that finds the control only there takes its owner as failed, and a
-    fold it duplicates is serialized by Control.
-  from: [Control, Idle, Woken, Born, Snapshot, Collected, Started, Split, Dead, runtime/meta.Stale]
+    A settle reads the control document and the field's oldest unfolded row with `useStaleSnapshot`,
+    and the jobs they name. The owner, the link the control names, trusts a snapshot at or past its
+    bound; any other job one that holds its own scheduled function, so at or past the commit that
+    scheduled it and logged its rows. On a snapshot it trusts, a job exits when no row is unfolded,
+    and otherwise in one of three cases: it is the owner and the oldest row is past its bound, that
+    row's own wake's to fold; it is not the owner, the owner is live and the oldest row is at or below
+    the owner's bound; or the oldest row names a wake other than this job and that wake is live,
+    which holds before the field's first fold too, when no control names an owner. A read on a
+    snapshot the job does not trust decides nothing: the job reads the same documents again in its
+    transaction, where it trusts them, and exits or folds there, an exit there writing nothing, so
+    it meets no writer. Any other job folds in its transaction, serialized by Control, and a fold
+    that folds hands a link, while one that found nothing writes nothing and hands none. An exit
+    commits nothing, so a job another's stale read sees live may already have decided to exit; it
+    is sound because a job that folds always hands a link, so a job seen live has not committed,
+    and each exit names a job certain to fold the row or hand a link bounded past it:
+    the owner folds every row at or below its bound, and a row's wake folds it or exits on a job for
+    which the same holds, which descends only to an older row, so it ends. A read off the
+    transaction meets no writer, so an exit takes no conflict.
+  from: [Control, Idle, Woken, Snapshot, Collected, runtime/meta.Stale]
 
 Woken:
   rule: >-
@@ -1205,21 +1202,20 @@ Sown:
 
 Wedged:
   rule: >-
-    A fold's failure no row can end is a bug: the settle's shell runs the fold in a nested mutation
-    under limits that hold back the failure's own reads, since a failed call's reads stay counted,
-    and the writes of the `fields.hand` that follows it, the digest's root among them (Shown), and catches, recording `EMBEDDED_INVARIANT` on the control document so the wedge is visible,
-    with no retry and no spin. What ends the wait is the field's next write, a device's push or a
-    hosted write, whose wake tries again, and a deploy of the fix followed by that wake. A flip past
-    its call's limits is such a failure. The wedge costs readers no value it shows: a row a fold
-    cannot pass and did not flip is shown, every shown row is in the application's row already
-    (Rendered) and a feed delivers it, for neither reads the fold's cursor; only a row past it no
-    push rendered stays out of the row and the feed until then. A device's call waiting at its
-    barrier for the field to be folded waits on nothing that ends it: `embedded:pull` `owed`
-    answers the control's failure as `wedged`, and the call,
-    forwarded or plain, is refused `EMBEDDED_INVARIANT` with it, never sent, and the pushes past its
-    barrier go on (mutations/online.yaml, Barrier); a watch the deployment fails refuses it the
-    same way, with the code its failure carries, `EMBEDDED_INVARIANT` when it carries none. A call made while it stands wedged is refused
-    the same way, and once a wake folds the rows, the next goes.
+    A fold's failure no record can end is a bug: a slice narrowed to one record that still fails
+    flips it (Settled), so only a failure with no record to flip, or a flip past its call's limits,
+    is one. The settle's shell runs the fold in a nested mutation under limits that hold back the
+    failure's own reads, since a failed call's reads stay counted, and catches it, recording
+    `EMBEDDED_INVARIANT` on the control with the wedge pair: the component's code digest and the
+    application settle module's. A settle that reads the same pair exits, with no retry and no spin;
+    what ends the wait is a deploy that changes either digest, after which the field's next write, a
+    device's push or a hosted write, wakes a settle that folds again. A device's call waiting at its
+    barrier for the field to be folded waits on nothing that ends it: `embedded:pull` `owed` answers
+    the control's failure as `wedged`, and the call, forwarded or plain, is refused
+    `EMBEDDED_INVARIANT` with it, never sent, and the pushes past its barrier go on
+    (mutations/online.yaml, Barrier); a watch the deployment fails refuses it the same way, with the
+    code its failure carries, `EMBEDDED_INVARIANT` when it carries none. A call made while it stands
+    wedged is refused the same way, and once a wake folds the rows, the next goes.
   from: [Control, Settled, principles.Typed, principles.NoLoss]
   source:
     - name: Convex limits

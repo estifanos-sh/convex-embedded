@@ -35,6 +35,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         {
           admissions: Array<any>;
+          behind?: true;
           bodies: Array<any>;
           heads: Array<any>;
           maps: Array<any>;
@@ -192,6 +193,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { after?: string; limit: number; table: string },
         Array<string>,
+        Name
+      >;
+      wedge: FunctionReference<
+        "mutation",
+        "internal",
+        { code: string; digest: string; field: string },
+        null,
         Name
       >;
     };

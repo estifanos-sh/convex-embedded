@@ -7,6 +7,7 @@
  * Deployment }` at the admission row's counter, at kept anchors. The deployment never takes a base
  * from the device (wbase.md §1): `S` is its own.
  */
+import type { Exit } from "../../../../../docs/spec/fields/log.yaml";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Fold } from "../../sequence/chunk/fold";
 import { Author, Runs } from "../../sequence/chunk/key";
@@ -36,7 +37,9 @@ export type Verdict =
 export class Check {
   /** The documents `S` reads: the control and head, the chunks and maps the own rows and the
    * call's ops reach (every chunk when the row is not the chunks'), the writer's dictionary entry
-   * and its own unfolded rows, its markers and admission. */
+   * and its own unfolded rows, its markers and admission. A stale snapshot may predate the state
+   * the device keyed against, as a settle's may predate its own job ({@link Exit}): the answer is
+   * then `behind`, and the push reads `S` again in its transaction. */
   static async read(this: void, reads: Reads, asked: Asked): Promise<Snap> {
     const recorded = new Recorded(reads);
     await recorded.markers(asked.writer);
@@ -49,7 +52,11 @@ export class Check {
     for (const row of await recorded.own(asked.field, asked.writer))
       for (const record of Records.decode(row.records).records)
         await field.need([...record.ops, ...(record.correction ?? [])], own);
-    for (const bytes of asked.ops) await field.need(Row.decode(new Uint8Array(bytes)).ops, own);
+    for (const bytes of asked.ops) {
+      const ops = Row.decode(new Uint8Array(bytes)).ops;
+      if (!(await field.knows(ops, own))) return { ...recorded.snap, behind: true };
+      await field.need(ops, own);
+    }
     return recorded.snap;
   }
 }

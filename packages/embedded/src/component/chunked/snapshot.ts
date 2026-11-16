@@ -19,6 +19,8 @@ export const snapValidator = v.object({
   rows: v.array(v.any()),
   markers: v.array(v.any()),
   admissions: v.array(v.any()),
+  /** The call's ops name a state past this snapshot's, so the push reads `S` in its transaction. */
+  behind: v.optional(v.literal(true)),
 });
 export type Snap = Infer<typeof snapValidator>;
 

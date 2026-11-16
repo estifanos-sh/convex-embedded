@@ -153,6 +153,18 @@ export class Field {
       }
   }
 
+  /** Whether every chunk `ops` reach is one this state holds: ops keyed against a later state
+   * name an incarnation a stale snapshot has not stored yet. */
+  async knows(ops: readonly Op[], own: number): Promise<boolean> {
+    for (const op of ops)
+      for (const span of op.spans) {
+        await this.#map(incOf(span.run));
+        for (const piece of this.#fold.current(span, own))
+          if (!this.router.holds(incOf(piece.run))) return false;
+      }
+    return true;
+  }
+
   /** Every chunk, in router order. */
   async all(): Promise<Chunk[]> {
     const out: Chunk[] = [];

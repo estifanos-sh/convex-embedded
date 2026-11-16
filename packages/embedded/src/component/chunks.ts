@@ -110,6 +110,18 @@ export const narrow = mutation({
   handler: (ctx, args) => new Folding(new ConvexStore(ctx)).narrow(args),
 });
 
+export const wedge = mutation({
+  args: { field: v.string(), code: v.string(), digest: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await new Folding(new ConvexStore(ctx)).wedge(args.field, {
+      code: args.code,
+      digest: args.digest,
+    });
+    return null;
+  },
+});
+
 /** A hosted (c) run's write of one field: `S` read stale inside, its row logged (build3.md §6). */
 export const hosted = mutation({
   args: {

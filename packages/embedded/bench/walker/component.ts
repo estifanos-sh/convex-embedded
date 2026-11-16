@@ -666,8 +666,11 @@ class App {
   exits = new Map<string, number>();
   idle = 0;
   pushes = 0;
-  /** A skip in place of the held flip, for the control. */
-  skip = false;
+  /** How many commits a job's stale snapshot may predate the commit that scheduled it. */
+  predate = 0n;
+  /** Stale reads that predated what they must trust: a push's check older than the state its
+   * device keyed against, a job's older than its own schedule. */
+  behind = 0;
 
   constructor(seed: number) {
     this.random = new Random(seed);
@@ -778,16 +781,20 @@ class App {
         options.snapshot ??
         device.last + BigInt(this.random.below(Number(this.db.clock - device.last) + 1));
       const stale = this.db.open("query", snapshot < device.last ? device.last : snapshot);
-      const note = this.db.notes.read(stale, field);
-      const value = note?.body ?? "";
-      const asked = {
-        field,
-        writer: device.hex,
-        digest: digest(value),
-        ops: records.map((record) => new Row(record.ops).encode().slice().buffer),
+      const ops = records.map((record) => new Row(record.ops).encode().slice().buffer);
+      const read = async (txn: Txn) => {
+        const note = this.db.notes.read(txn, field);
+        const value = note?.body ?? "";
+        const asked = { field, writer: device.hex, digest: digest(value), ops };
+        return { note, value, asked, snap: await Check.read(new ModelStore(this.db, txn), asked) };
       };
-      const snap = await Check.read(new ModelStore(this.db, stale), asked);
       const txn = this.db.open("push");
+      let checked = await read(stale);
+      if (checked.snap.behind === true) {
+        this.behind += 1;
+        checked = await read(txn);
+      }
+      const { note, value, asked, snap } = checked;
       const admission = this.#admission(txn, device.hex);
       const head = await Head.open(snap, asked, value);
       const verdicts: string[] = [];
@@ -858,11 +865,18 @@ class App {
   async job(id: string, snapshot?: bigint, between?: () => Promise<void>): Promise<void> {
     const job = this.db.jobs.get(id);
     if (job === undefined || job.ended !== undefined) return;
-    const at =
-      snapshot ?? job.created + BigInt(this.random.below(Number(this.db.clock - job.created) + 1));
-    const stale = this.db.open("query", at);
-    const driving = await new Answers(new ModelStore(this.db, stale)).driving(job.field);
-    const decision = Chain.decide(driving, id, (other) => this.db.live(other, at), this.code);
+    const from = job.created > this.predate ? job.created - this.predate : 1n;
+    const at = snapshot ?? from + BigInt(this.random.below(Number(this.db.clock - from) + 1));
+    const decide = async (snapshot: bigint) => {
+      const stale = this.db.open("query", snapshot);
+      const driving = await new Answers(new ModelStore(this.db, stale)).driving(job.field);
+      return Chain.decide(driving, id, (other) => this.db.live(other, snapshot), this.code);
+    };
+    let decision = await decide(at);
+    if (decision.kind === "behind") {
+      this.behind += 1;
+      decision = await decide(this.db.clock);
+    }
     if (decision.kind === "exit") {
       this.exits.set(decision.why, (this.exits.get(decision.why) ?? 0) + 1);
       await between?.();
@@ -873,6 +887,30 @@ class App {
   }
 
   async fold(id: string, field: string, between?: () => Promise<void>): Promise<void> {
+    this.flying.set(field, (this.flying.get(field) ?? 0) + 1);
+    this.flown = Math.max(this.flown, this.flying.get(field) ?? 0);
+    try {
+      await this.#fold(id, field, between);
+    } finally {
+      this.flying.set(field, (this.flying.get(field) ?? 1) - 1);
+    }
+  }
+
+  /** Folds in flight a field now, and the most ever. */
+  readonly flying = new Map<string, number>();
+  flown = 0;
+
+  /** Fields with a row past the cursor and no live job that will reach it. */
+  get stranded(): number {
+    const live = new Set<string>();
+    for (const job of this.db.jobs.values()) if (job.ended === undefined) live.add(job.field);
+    const fields = new Set(this.db.tables.chunkRows.now.map((row) => row.field));
+    let n = 0;
+    for (const field of fields) if (!live.has(field)) n += 1;
+    return n;
+  }
+
+  async #fold(id: string, field: string, between?: () => Promise<void>): Promise<void> {
     for (let attempt = 0; ; attempt++) {
       const txn = this.db.open("settle");
       const note = this.db.notes.read(txn, field);
@@ -1034,8 +1072,11 @@ const race = async (
   fields: number,
   pushes: number,
   seed: number,
+  predate: bigint,
 ): Promise<Line> => {
   const app = new App(seed);
+  app.predate = predate;
+  let stranded = 0;
   const names = Array.from({ length: fields }, (_, at) => `note${at}`);
   for (const name of names) app.note(name, "");
   const devices = Array.from({ length: writers }, (_, at) => new Device(at, app));
@@ -1056,6 +1097,7 @@ const race = async (
         if (id !== undefined) await app.job(id);
       },
     });
+    stranded = Math.max(stranded, app.stranded);
     const jobs = app.random.below(3);
     for (let k = 0; k < jobs; k++) {
       const id = next();
@@ -1076,8 +1118,13 @@ const race = async (
     .filter(([pair]) => pair.startsWith("push"))
     .reduce((n, [, k]) => n + k, 0);
   const jobs = app.db.jobs.size;
+  const settles = conflicts["settle×settle"] ?? 0;
   return {
     gate: "race",
+    predate: Number(predate),
+    "folds in flight, most": app.flown,
+    stranded,
+    "read again in the transaction": app.behind,
     writers,
     fields,
     pushes: app.pushes,
@@ -1090,7 +1137,15 @@ const race = async (
     occ: conflicts,
     left,
     wrong,
-    pass: left.rows === 0 && left.stubs === 0 && left.bodies === 0 && wrong === 0 && pushOcc === 0,
+    pass:
+      left.rows === 0 &&
+      left.stubs === 0 &&
+      left.bodies === 0 &&
+      wrong === 0 &&
+      pushOcc === 0 &&
+      stranded === 0 &&
+      settles === 0 &&
+      app.flown === 1,
   };
 };
 
@@ -1780,6 +1835,7 @@ const updated = async (writers: number, keystrokes: number, seed: number): Promi
     keystrokes,
     edits,
     folds: app.folds,
+    "checks behind": app.behind,
     "edit×settle": conflicts["edit×settle"] ?? 0,
     occ: conflicts,
     "plain control": plainOcc,
@@ -1794,8 +1850,10 @@ export class ComponentGate {
     const lines: Line[] = [];
     const want = (name: string): boolean => which === "all" || which === name;
     if (want("race")) {
-      lines.push(await race(4, 2, 400, 1));
-      lines.push(await race(40, 2, 4_000, 2));
+      lines.push(await race(4, 2, 400, 1, 0n));
+      lines.push(await race(40, 2, 4_000, 2, 0n));
+      lines.push(await race(4, 2, 400, 1, 20n));
+      lines.push(await race(40, 2, 4_000, 2, 20n));
       lines.push(await unchained(2));
     }
     if (want("markers")) lines.push(await markers(3));

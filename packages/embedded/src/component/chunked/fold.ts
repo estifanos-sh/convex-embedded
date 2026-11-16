@@ -18,7 +18,7 @@ import { Field, type Judged } from "./field";
 import { Records } from "./records";
 import { type Store, stored } from "./store";
 import { type Cursor, type Version, Versions } from "./version";
-import type { Collected, Settled } from "../../../../../docs/spec/fields/log.yaml";
+import type { Collected, Settled, Wedged } from "../../../../../docs/spec/fields/log.yaml";
 
 /** Why a fold flips a record, and the code its marker carries (build4.md §4, build5.md §4.3). */
 export const FLIPS = {
@@ -241,9 +241,16 @@ export class Folding {
       bytes: field.bytes,
       cursor,
       narrowed: narrowed === 0 ? undefined : narrowed,
+      wedge: undefined,
       ...(asked.job === undefined ? {} : { job: asked.job, bound: this.store.commit }),
     });
     return { kind: "folded", value, version, records: applied, flipped: this.#flips, more };
+  }
+
+  /** {@link Wedged}: a failure no record ends, recorded with the code that met it. */
+  async wedge(field: string, wedge: { code: string; digest: string }): Promise<void> {
+    const control = await this.store.head(field);
+    if (control !== null) await this.store.patch("chunkHeads", control._id, { wedge });
   }
 
   /** {@link Asked}'s slice narrowed after a failed fold: half the records the last one tried. */

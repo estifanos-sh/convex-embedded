@@ -11,10 +11,14 @@ import type { Exit } from "../../../../../docs/spec/fields/log.yaml";
 
 export type Decision =
   | { readonly kind: "fold" }
+  | { readonly kind: "behind" }
   | { readonly kind: "exit"; readonly why: "idle" | "owner" | "wake" | "wedged" };
 
-/** {@link Exit}. `live`: whether a job id names a scheduled function not yet finished, read at
- * the same stale snapshot. `code`: this deployment's wedge digest pair. */
+/** {@link Exit}. `live`: whether a job id names a scheduled function not yet finished, read on
+ * the same snapshot. The owner trusts a snapshot at or past its bound, and any other job one that
+ * holds its own scheduled function, so at or past the commit that scheduled it and logged its
+ * rows; an older read is `behind`, and the job reads the same documents again in its transaction,
+ * where it trusts them, and decides there. `code`: this deployment's wedge digest pair. */
 export class Chain {
   static decide(
     this: void,
@@ -23,19 +27,21 @@ export class Chain {
     live: (id: string) => boolean,
     code: { readonly code: string; readonly digest: string },
   ): Decision {
+    const control = driving.control;
+    const owns = control?.job === job;
+    const trusted =
+      owns && control?.bound !== undefined ? driving.snapshot >= control.bound : live(job);
+    if (!trusted) return { kind: "behind" };
     const oldest = driving.oldest;
     if (oldest === undefined) return { kind: "exit", why: "idle" };
-    const control = driving.control;
-    if (control === undefined) return { kind: "fold" };
-    const wedge = control.wedge;
+    const wedge = control?.wedge;
     if (wedge !== undefined && wedge.code === code.code && wedge.digest === code.digest)
       return { kind: "exit", why: "wedged" };
-    const owns = control.job === job;
-    if (owns && control.bound !== undefined && oldest.ts > control.bound)
+    if (owns && control?.bound !== undefined && oldest.ts > control.bound)
       return { kind: "exit", why: "owner" };
     if (
       !owns &&
-      control.job !== undefined &&
+      control?.job !== undefined &&
       control.bound !== undefined &&
       live(control.job) &&
       oldest.ts <= control.bound
