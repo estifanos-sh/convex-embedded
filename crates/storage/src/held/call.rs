@@ -107,6 +107,7 @@ impl Field {
                 .ok_or_else(|| lost("record"))?;
             record.row = row;
             record.phase = Phase::Minted;
+            self.unsaved.record(*counter);
             sweep.minted.push(*counter);
         }
         Ok(sweep)
@@ -330,6 +331,8 @@ impl Field {
         for (insert, after) in record.inserts.iter_mut().zip(anchors) {
             insert.after = after;
         }
+        self.unsaved
+            .records_from(self.records.range(counter..).map(|(counter, _)| *counter));
         for (handle, index, len) in inserts {
             for k in 0..len {
                 self.view.change(handle + k, 1, &mut |piece| {

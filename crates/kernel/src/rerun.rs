@@ -6,6 +6,7 @@
 
 use storage::StorageError;
 use storage::held::Field;
+use value::Value;
 
 /// What a local run wrote.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,10 +21,10 @@ pub struct Ran {
 /// writes what it returns.
 pub fn run<E: From<StorageError>>(
     field: &mut Field,
-    argument: &str,
+    argument: &Value,
     version: u64,
     client: u32,
-    handler: &mut dyn FnMut(&str) -> Result<String, E>,
+    handler: &mut dyn FnMut(&Value) -> Result<Value, E>,
 ) -> Result<Ran, E> {
     let written = handler(argument)?;
     if field.window(version, client) == 0 {

@@ -8,6 +8,7 @@ pub(crate) mod fence;
 pub(crate) mod fields;
 pub(crate) mod file;
 pub(crate) mod gate;
+pub(crate) mod held;
 pub(crate) mod id;
 pub(crate) mod identity;
 pub(crate) mod maintenance;
@@ -74,6 +75,7 @@ receivers! {
     fence: fence::Fence,
     fields: fields::Fields,
     gate: gate::Gate,
+    held: held::Held,
     run: run::Run,
     wal: wal::Wal,
     maintenance: maintenance::Maintenance,

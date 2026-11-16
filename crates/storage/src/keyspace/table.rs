@@ -100,6 +100,9 @@ pub(crate) enum Table {
     FieldOwed = 110,
     DirtyHeadsByCommit = 111,
     RemoteSettledTables = 112,
+    FieldHeld = 113,
+    FieldHeldDocs = 114,
+    FieldHeldRecords = 115,
 }
 
 impl Table {
@@ -113,7 +116,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 56] = [
+    pub(crate) const GENERATION: [Self; 59] = [
         Self::Meta,
         Self::Mutations,
         Self::Revs,
@@ -170,6 +173,9 @@ impl Table {
         Self::FieldDeferred,
         Self::FieldKept,
         Self::FieldOwed,
+        Self::FieldHeld,
+        Self::FieldHeldDocs,
+        Self::FieldHeldRecords,
     ];
 
     /// What a candidate copies from its source generation entry for entry (its keys name every
@@ -178,8 +184,11 @@ impl Table {
     /// they hold and the rows' lineages, scheduled jobs, uploads, stored files, page memberships and retained results; and of `Counts`
     /// and `Meta`, only the upload count, the identity state and its results' confirmation. Nothing else of a generation
     /// outlives a schema change.
-    pub(crate) const CARRIED: [Self; 35] = [
+    pub(crate) const CARRIED: [Self; 38] = [
         Self::FieldMeta,
+        Self::FieldHeld,
+        Self::FieldHeldDocs,
+        Self::FieldHeldRecords,
         Self::FieldCaps,
         Self::FieldDeferred,
         Self::FieldOwed,

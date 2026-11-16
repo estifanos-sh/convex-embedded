@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Writer;
+use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Content, Fold};
 use sequence::chunk::key::{Author, Run, Who, author, resolve};
 use sequence::chunk::map::Map;
@@ -29,6 +30,8 @@ pub(super) struct Folded {
     pub(super) records: Vec<(u32, Writer, i64, Vec<Op>)>,
     pub(super) made: Vec<Map>,
     pub(super) router: Router,
+    /// The chunks the fold wrote, as its answer carries them.
+    pub(super) chunks: Vec<Chunk>,
 }
 
 /// The deployment: a container folding rows in commit order, the check (C11: an insert's keys
@@ -215,6 +218,7 @@ impl Deployment {
         let folded = fold
             .finish(&field.bound, &mut field.next, field.version)
             .map_err(fault)?;
+        let written = folded.chunks.clone();
         for chunk in folded.chunks {
             for seg in &chunk.text.segs {
                 for k in 0..seg.len {
@@ -242,6 +246,7 @@ impl Deployment {
                 .collect(),
             made: folded.maps,
             router: folded.router,
+            chunks: written,
         };
         self.log.push(answer.clone());
         Ok(answer)

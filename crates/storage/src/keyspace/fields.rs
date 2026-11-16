@@ -879,6 +879,9 @@ impl Keys<'_> {
             Table::FieldDeferred,
             Table::FieldKept,
             Table::FieldOwed,
+            Table::FieldHeld,
+            Table::FieldHeldDocs,
+            Table::FieldHeldRecords,
         ] {
             let row = |keys: &Self, id: &str| -> Result<Key, StorageError> {
                 Ok(id_field(

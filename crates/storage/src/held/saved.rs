@@ -11,7 +11,7 @@ use sequence::chunk::map::Maps;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::Router;
 use sequence::chunk::text::{Seg, Span, Text};
-use value::Writer as Bytes;
+use value::{Reader, Refusal, Writer as Bytes};
 
 use super::Field;
 use super::record::{Anchor, Delete, Insert, Phase, Record, Target};
@@ -121,54 +121,9 @@ impl Field {
     }
 
     /// The bytes of a pending record's row (`kept = zig(counter) uv(inserts) (anchor lp(text))*
-    /// uv(deletes) target* opt(row) uv(gone) u32*`).
+    /// uv(deletes) target* opt(lp(row)) uv(gone) u32*`).
     pub fn encode(&self, record: &Record) -> Result<Vec<u8>, StorageError> {
-        let kept = self.kept(record)?;
-        let mut out = Bytes::new();
-        out.i64(kept.counter);
-        out.count(kept.inserts.len());
-        for (anchor, text) in &kept.inserts {
-            match anchor {
-                Anchor::Start => out.u32(0),
-                Anchor::Key(run, off) => {
-                    out.u32(1);
-                    key(&mut out, run, *off, 1);
-                }
-                Anchor::Local(record, index) => {
-                    out.u32(2);
-                    out.i64(*record);
-                    out.u32(*index);
-                }
-            }
-            out.str(text);
-        }
-        out.count(kept.deletes.len());
-        for target in &kept.deletes {
-            match target {
-                Target::Key(run, off, len) => {
-                    out.u32(0);
-                    key(&mut out, run, *off, *len);
-                }
-                Target::Local(record, index, len) => {
-                    out.u32(1);
-                    out.i64(*record);
-                    out.u32(*index);
-                    out.u64(*len);
-                }
-            }
-        }
-        match &kept.row {
-            None => out.bool(false),
-            Some(ops) => {
-                out.bool(true);
-                out.raw(&Row { ops: ops.clone() }.encode());
-            }
-        }
-        out.count(kept.gone.len());
-        for index in &kept.gone {
-            out.u32(*index);
-        }
-        Ok(out.finish())
+        Ok(self.kept(record)?.encode())
     }
 
     /// The field as its store would hold it now.
@@ -254,8 +209,13 @@ impl Field {
             for target in &kept.deletes {
                 field.hide(&mut record, target)?;
             }
+            for insert in &record.inserts {
+                field.unsaved.owns(insert.handle, record.counter);
+            }
+            field.unsaved.named(kept);
             field.records.insert(kept.counter, record);
         }
+        field.unsaved.stored();
         Ok(field)
     }
 
@@ -384,6 +344,130 @@ impl Field {
         }
         Ok(())
     }
+}
+
+impl Kept {
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Bytes::new();
+        out.i64(self.counter);
+        out.count(self.inserts.len());
+        for (anchor, text) in &self.inserts {
+            match anchor {
+                Anchor::Start => out.u32(0),
+                Anchor::Key(run, off) => {
+                    out.u32(1);
+                    key(&mut out, run, *off, 1);
+                }
+                Anchor::Local(record, index) => {
+                    out.u32(2);
+                    out.i64(*record);
+                    out.u32(*index);
+                }
+            }
+            out.str(text);
+        }
+        out.count(self.deletes.len());
+        for target in &self.deletes {
+            match target {
+                Target::Key(run, off, len) => {
+                    out.u32(0);
+                    key(&mut out, run, *off, *len);
+                }
+                Target::Local(record, index, len) => {
+                    out.u32(1);
+                    out.i64(*record);
+                    out.u32(*index);
+                    out.u64(*len);
+                }
+            }
+        }
+        match &self.row {
+            None => out.bool(false),
+            Some(ops) => {
+                out.bool(true);
+                out.bytes(&Row { ops: ops.clone() }.encode());
+            }
+        }
+        out.count(self.gone.len());
+        for index in &self.gone {
+            out.u32(*index);
+        }
+        out.finish()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+        let mut reader = Reader::new(bytes);
+        let counter = reader.i64()?;
+        let n = reader.count()?;
+        let mut inserts = Vec::with_capacity(n.min(reader.rest().len()));
+        for _ in 0..n {
+            let anchor = match reader.u32()? {
+                0 => Anchor::Start,
+                1 => {
+                    let span = read_key(&mut reader)?;
+                    Anchor::Key(span.run, span.off)
+                }
+                2 => Anchor::Local(reader.i64()?, reader.u32()?),
+                _ => return Err(reader.refusal_at(reader.at(), "a kept insert's anchor")),
+            };
+            inserts.push((anchor, reader.str()?));
+        }
+        let n = reader.count()?;
+        let mut deletes = Vec::with_capacity(n.min(reader.rest().len()));
+        for _ in 0..n {
+            deletes.push(match reader.u32()? {
+                0 => {
+                    let span = read_key(&mut reader)?;
+                    Target::Key(
+                        span.run,
+                        span.off,
+                        u64::try_from(span.len).unwrap_or(u64::MAX),
+                    )
+                }
+                1 => Target::Local(reader.i64()?, reader.u32()?, reader.u64()?),
+                _ => return Err(reader.refusal_at(reader.at(), "a kept delete's target")),
+            });
+        }
+        let row = if reader.bool()? {
+            Some(Row::decode(reader.slice()?)?.ops)
+        } else {
+            None
+        };
+        let n = reader.count()?;
+        let mut gone = Vec::with_capacity(n.min(reader.rest().len()));
+        for _ in 0..n {
+            gone.push(reader.u32()?);
+        }
+        reader.finish()?;
+        Ok(Self {
+            counter,
+            inserts,
+            deletes,
+            row,
+            gone,
+        })
+    }
+
+    /// The earlier records whose local chars it names.
+    pub(super) fn locals(&self) -> impl Iterator<Item = i64> + '_ {
+        let anchors = self.inserts.iter().filter_map(|(anchor, _)| match anchor {
+            Anchor::Local(record, _) => Some(*record),
+            Anchor::Start | Anchor::Key(..) => None,
+        });
+        let targets = self.deletes.iter().filter_map(|target| match target {
+            Target::Local(record, ..) => Some(*record),
+            Target::Key(..) => None,
+        });
+        anchors.chain(targets)
+    }
+}
+
+fn read_key(reader: &mut Reader<'_>) -> Result<Span, Refusal> {
+    let at = reader.at();
+    codec::read_spans(reader)?
+        .pop()
+        .ok_or_else(|| reader.refusal_at(at, "a kept key"))
 }
 
 fn key(out: &mut Bytes, run: &Run, off: i64, len: u64) {

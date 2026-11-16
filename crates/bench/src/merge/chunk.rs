@@ -72,6 +72,8 @@ mod containers;
 mod driver;
 #[cfg(not(target_arch = "wasm32"))]
 mod held;
+#[cfg(not(target_arch = "wasm32"))]
+mod heldkinds;
 mod hostile;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod kernel;

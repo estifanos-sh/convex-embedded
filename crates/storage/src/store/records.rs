@@ -1017,6 +1017,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::FieldDeferred
         | Table::FieldKept
         | Table::FieldOwed => field_samples(keys)?,
+        Table::FieldHeld | Table::FieldHeldDocs | Table::FieldHeldRecords => held_samples(keys)?,
         Table::FileHoldersByFile
         | Table::DocumentCounts
         | Table::ResultDigests
@@ -1132,6 +1133,92 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             reclaimed: None,
             landed: 1,
         },
+    )
+}
+
+/// A held field's entries: its head, each kind of doc, a text record of each anchor, target and
+/// phase, and a container record.
+fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
+    use sequence::chunk::map::{Map, Moved};
+    use std::rc::Rc;
+
+    let mut field = crate::held::Field::seed("abc")?;
+    field.insert(0, "x")?;
+    field.insert(3, "y")?;
+    field.insert(1, "z")?;
+    field.delete(0, 1)?;
+    field.delete(1, 1)?;
+    field.mint(1)?;
+    let mut flush = field.flush()?;
+    let map = Map {
+        inc: 1,
+        at: 1,
+        entries: vec![Moved {
+            run: Rc::from([sequence::chunk::key::El::Inc(1)].as_slice()),
+            off: 0,
+            len: 3,
+            inc: 2,
+            to: 0,
+        }],
+    };
+    flush
+        .docs
+        .push((0, crate::held::Doc::Map, 1, Some(crate::held::mapped(&map))));
+    flush.docs.push((
+        1,
+        crate::held::Doc::Container,
+        0,
+        Some(crate::held::shape(
+            &sequence::chunk::router::Router::default(),
+            &sequence::chunk::items::Index::default(),
+            &sequence::chunk::keyed::Directory::empty(1),
+        )),
+    ));
+    flush.docs.push((
+        1,
+        crate::held::Doc::Ids,
+        1,
+        Some(sequence::chunk::items::Ids::new(1, Vec::new()).encode()),
+    ));
+    flush.docs.push((
+        1,
+        crate::held::Doc::Slots,
+        1,
+        Some(
+            sequence::chunk::keyed::Slots::new(
+                1,
+                vec![sequence::chunk::keyed::Slot {
+                    name: b"key".to_vec(),
+                    value: value(),
+                }],
+            )
+            .encode(),
+        ),
+    ));
+    flush.records.push((
+        9,
+        Some(
+            crate::held::Pending {
+                counter: 9,
+                client: 0,
+                sequence: 0,
+                edits: vec![sequence::chunk::fold::Edited {
+                    address: vec!["body".to_owned()],
+                    ops: Vec::new(),
+                }],
+                sent: false,
+            }
+            .encode(),
+        ),
+    ));
+    keys.held_write(
+        crate::keyspace::fields::Place {
+            identity: IDENTITY,
+            table: TABLE,
+            row: ROW,
+            field: "body",
+        },
+        &flush,
     )
 }
 

@@ -6,19 +6,22 @@
 //! - `view`: keystrokes and deletes at random places over the installed head;
 //! - `read`: the view rendered;
 //! - `pending`: 1,000 and 10,000 offline records held as anchors over a 2,000-char seed;
-//! - `nest`: 100 and 1,000 offline writes each nested in the one before (build2.md §7).
+//! - `nest`: 100 and 1,000 offline writes each nested in the one before (build2.md §7);
+//! - `kinds`: every kind's held field, written, jumped and reopened (`heldkinds`).
 //!
 //! Memory is reported, never gated: resident bytes are the counting allocator's live bytes the
 //! held state adds, peak its high-water above them.
 
 use sequence::chunk::fold::Bound;
+use sequence::chunk::key::Run;
 use sequence::chunk::key::{Author, Key, Who, levels};
 use sequence::chunk::mint::mint;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::text::Span;
 use sequence::chunk::writers::Writers;
 use serde_json::{Value, json};
-use storage::held::{Field, ROW_BOUND};
+use storage::held::{Cell, Field, ROW_BOUND, State};
+use storage::{EmbeddedStore, FieldAt, StoreSchema};
 
 use super::replica::Deployment;
 use super::world::{Container, Control, Out, Random, fault, ratio, writer};
@@ -229,11 +232,99 @@ fn pending(records: usize) -> Out<Value> {
     }))
 }
 
-/// A store reopened with `records` pending, half of them minted by a call that crashed past its
-/// fence: the work and memory of `Field::open`, and whether it places what the live view held.
+/// Each cell of the view in order, shown or hidden: its key or its record's char, and its hides.
+fn cells(field: &Field) -> Vec<(Cell, u32)> {
+    let mut out = Vec::new();
+    for piece in field.view.pieces() {
+        if piece.state == State::Gap {
+            continue;
+        }
+        for k in 0..piece.len {
+            let cell = match &piece.cell {
+                Cell::Keyed { run, off } => Cell::Keyed {
+                    run: Run::clone(run),
+                    off: off + i64::from(k),
+                },
+                Cell::Local { record, index } => Cell::Local {
+                    record: *record,
+                    index: index + k,
+                },
+            };
+            out.push((cell, piece.hidden));
+        }
+    }
+    out
+}
+
+/// What a field's flushes wrote to its store.
+#[derive(Default)]
+struct Written {
+    flushes: usize,
+    records: usize,
+    docs: usize,
+    bytes: usize,
+}
+
+impl Written {
+    fn flush(&mut self, store: &EmbeddedStore, field: &mut Field) -> Out<()> {
+        let flush = field.flush().map_err(held)?;
+        self.flushes += 1;
+        self.records += flush.records.len();
+        self.docs += flush.docs.len();
+        self.bytes += flush.head.len()
+            + flush
+                .docs
+                .iter()
+                .map(|(_, _, _, bytes)| bytes.as_ref().map_or(0, Vec::len))
+                .sum::<usize>()
+            + flush
+                .records
+                .iter()
+                .map(|(_, bytes)| bytes.as_ref().map_or(0, Vec::len))
+                .sum::<usize>();
+        store.held().write(AT, &flush).map_err(held)
+    }
+}
+
+const AT: FieldAt<'static> = FieldAt::new("notes", "notes|row", "body");
+
+pub(super) fn opened(db: &str) -> Out<EmbeddedStore> {
+    let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
+    let store = EmbeddedStore::open(db, "", "identity", [9; 32], now).map_err(held)?;
+    store
+        .migration()
+        .prepare(&StoreSchema {
+            hash: "f".repeat(64),
+            tables: Vec::new(),
+        })
+        .map_err(held)?;
+    Ok(store)
+}
+
+/// A field held in a store through `records` offline edits, flushed every 64 as a call's fence
+/// does, with a call of 64 minted records folded by the deployment every 512 (its chunks changed
+/// and re-keyed, its records forgotten while later ones still anchor on them), then half of
+/// what is left minted by a call that crashed past its fence: the store closed and opened again,
+/// and the field read back from it. Red unless the reopened view holds the live view's cells
+/// with the same hides and the same pending records, phases and rows.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a harness: the edits, the deployment's calls, the reopen and the comparison in order"
+)]
 fn reopen(records: usize) -> Out<Value> {
     let mut random = Random::new(17);
-    let mut field = Field::seed(&".".repeat(2000)).map_err(held)?;
+    let seed = ".".repeat(2000);
+    let dir = std::env::temp_dir().join(format!("bench-held-reopen-{records}"));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let db = dir.join("device.db").to_string_lossy().into_owned();
+    let store = opened(&db)?;
+    let mut written = Written::default();
+    let mut field = Field::seed(&seed).map_err(held)?;
+    let mut deployment = Deployment::new(&seed, BOUND);
+    let me = writer(1);
+    let mut folded_records = 0;
+    let (mut jumps, mut jumped_wrong) = (0usize, 0usize);
     for index in 0..records {
         let n = usize::try_from(field.view.total().shown).unwrap_or(0);
         let at = u64::try_from(random.below(n + 1)).unwrap_or(0);
@@ -242,27 +333,86 @@ fn reopen(records: usize) -> Out<Value> {
         } else {
             field.insert(at, "y").map_err(held)?;
         }
+        if index % 512 == 511 {
+            field.mint(64).map_err(held)?;
+            let count = field.size(ROW_BOUND).map_err(held)?;
+            for (counter, ops) in field.send(count) {
+                if !deployment.check(me, &ops) {
+                    return Err(format!("reopen {records}: an honest record refused"));
+                }
+                deployment.queue(me, counter, ops);
+            }
+            let folded = deployment.fold()?;
+            let own = folded.records.first().map(|(own, _, _, _)| *own);
+            let before = field.render();
+            field
+                .jump(
+                    folded.router.clone(),
+                    &folded.chunks,
+                    folded.made.clone(),
+                    own,
+                    &folded
+                        .records
+                        .iter()
+                        .map(|(_, _, counter, _)| *counter)
+                        .collect::<Vec<_>>(),
+                )
+                .map_err(held)?;
+            for (_, _, counter, _) in &folded.records {
+                field.forget(*counter).map_err(held)?;
+                folded_records += 1;
+            }
+            jumps += 1;
+            if field.render() != before {
+                jumped_wrong += 1;
+            }
+        }
+        if index % 64 == 63 {
+            written.flush(&store, &mut field)?;
+        }
     }
-    field.mint(records / 2).map_err(held)?;
-    let saved = field.save().map_err(held)?;
-    let stored: usize = field
-        .records
-        .values()
-        .map(|record| field.encode(record).map_or(0, |bytes| bytes.len()))
-        .sum();
+    field.mint(field.records.len() / 2).map_err(held)?;
+    written.flush(&store, &mut field)?;
+    store.close().map_err(held)?;
+    drop(store);
+    let store = opened(&db)?;
+    let stored = store
+        .held()
+        .read(AT)
+        .map_err(held)?
+        .ok_or("no held field stored")?;
+    let saved = storage::held::Saved::decode(&stored).map_err(held)?;
     let (usage, opened) = HEAP.measure(|| Field::open(&saved));
     let opened = opened.map_err(held)?;
+    let pending = |field: &Field| -> Vec<(i64, storage::held::Phase, Vec<Op>)> {
+        field
+            .records
+            .values()
+            .map(|record| (record.counter, record.phase, record.row.clone()))
+            .collect()
+    };
     let same = opened.render() == field.render()
-        && opened
-            .view
-            .pieces()
-            .map(|piece| (&piece.cell, piece.hidden))
-            .eq(field.view.pieces().map(|piece| (&piece.cell, piece.hidden)));
+        && cells(&opened) == cells(&field)
+        && pending(&opened) == pending(&field)
+        && (opened.offs, opened.counter, opened.own) == (field.offs, field.counter, field.own);
+    let stored: usize = saved.records.iter().map(|kept| kept.encode().len()).sum();
+    store.close().map_err(held)?;
+    std::fs::remove_dir_all(&dir).ok();
     Ok(json!({
         "held": "reopen",
         "records": records,
+        "pending": field.records.len(),
+        "folded": folded_records,
         "minted": field.records.values().filter(|record| record.phase != storage::held::Phase::Local).count(),
+        "rekeys": deployment.field.rekeys,
+        "jumps": jumps,
+        "jumpedWrong": jumped_wrong,
         "same": same,
+        "flushes": written.flushes,
+        "recordsWritten/record": per(written.records as u64, records),
+        "docsWritten/flush": per(written.docs as u64, written.flushes),
+        "bytesWritten/record": ratio(written.bytes, records),
+        "chunksRead": saved.chunks.len(),
         "steps/record": per(steps(&opened), records),
         "compared/record": per(opened.view.compared, records),
         "storedBytes/record": ratio(stored, records),
@@ -414,7 +564,13 @@ fn drain(writes: usize, count: bool) -> Out<Value> {
     }))
 }
 
-fn grown(red: &mut Vec<String>, what: &str, small: &Value, large: &Value, keys: &[&str]) {
+pub(super) fn grown(
+    red: &mut Vec<String>,
+    what: &str,
+    small: &Value,
+    large: &Value,
+    keys: &[&str],
+) {
     for key in keys {
         let (few, many) = (super::ratio(small, key), super::ratio(large, key));
         if many.is_nan() || few.is_nan() || many > few.max(1.0) * 3.0 {
@@ -489,11 +645,20 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         "reopen",
         &o1,
         &o2,
-        &["steps/record", "compared/record", "storedBytes/record"],
+        &[
+            "steps/record",
+            "compared/record",
+            "storedBytes/record",
+            "recordsWritten/record",
+            "bytesWritten/record",
+        ],
     );
     for line in [&o1, &o2] {
         if line.get("same") != Some(&Value::Bool(true)) {
             red.push("a reopen placed other than the live view held".to_owned());
+        }
+        if line.get("jumpedWrong") != Some(&json!(0)) {
+            red.push("a clean jump moved the view the device wrote".to_owned());
         }
     }
     let (n1, n2) = (nest(100, false)?, nest(1000, false)?);
@@ -518,6 +683,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
     if control.is_empty() {
         red.push("the mint-at-authoring control held its nest flat".to_owned());
     }
+    super::heldkinds::run(&mut red);
     let (d1, d2) = (drain(10_000, false)?, drain(10_000, true)?);
     println!("{d1}\n{d2}");
     if super::ratio(&d1, "largestCall") > super::ratio(&d1, "bound") {

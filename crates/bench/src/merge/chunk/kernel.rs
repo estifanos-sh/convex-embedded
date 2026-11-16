@@ -119,12 +119,14 @@ fn capped(second: bool) -> Out<(String, Ran)> {
     field.ack(client, version).map_err(|error| held(&error))?;
     let mut counter = 1;
     land(&mut field, &mut counter, Some("XY"))?;
-    let mut handler =
-        |value: &str| -> Result<String, Failed> { Ok(value.chars().take(4).collect()) };
+    let mut handler = |value: &value::Value| -> Result<value::Value, Failed> {
+        Ok(value::Value::String(text(value).chars().take(4).collect()))
+    };
+    let argument = value::Value::String("abcd".to_owned());
     let ran = if second {
-        run(&mut field, "abcd", version, client, &mut handler).map_err(|Failed(error)| error)?
+        run(&mut field, &argument, version, client, &mut handler).map_err(|Failed(error)| error)?
     } else {
-        let written: String = "abcd".chars().take(4).collect();
+        let written = value::Value::String("abcd".chars().take(4).collect());
         let record = field
             .write(&written, version, client)
             .map_err(|error| held(&error))?;
@@ -145,8 +147,10 @@ fn handed() -> Out<(String, Ran)> {
     let mut counter = 1;
     land(&mut field, &mut counter, None)?;
     land(&mut field, &mut counter, Some("X"))?;
-    let mut handler = |value: &str| -> Result<String, Failed> { Ok(value.to_owned()) };
-    let ran = run(&mut field, "a", version, client, &mut handler).map_err(|Failed(error)| error)?;
+    let mut handler = |value: &value::Value| -> Result<value::Value, Failed> { Ok(value.clone()) };
+    let argument = value::Value::String("a".to_owned());
+    let ran =
+        run(&mut field, &argument, version, client, &mut handler).map_err(|Failed(error)| error)?;
     Ok((field.render(), ran))
 }
 
@@ -198,5 +202,13 @@ pub(super) fn gate(control: Option<&str>) -> Out<()> {
         (Some(control), true) => Err(format!(
             "chunk driver kernel: the control {control} failed nothing"
         )),
+    }
+}
+
+/// A text field's value as a handler reads it.
+fn text(value: &value::Value) -> &str {
+    match value {
+        value::Value::String(text) => text,
+        _ => "",
     }
 }

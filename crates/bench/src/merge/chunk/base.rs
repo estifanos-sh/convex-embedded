@@ -274,10 +274,13 @@ impl World {
             let rebased = if window > 0 {
                 self.counts.windowed += 1;
                 self.counts.window += window;
-                let rebased = device
+                let value::Value::String(rebased) = device
                     .field
-                    .rebase(&written, version, id)
-                    .map_err(|error| held(&error))?;
+                    .rebase(&value::Value::String(written.clone()), version, id)
+                    .map_err(|error| held(&error))?
+                else {
+                    return Err("a text's rebase that is no string".to_owned());
+                };
                 self.counts.rebase_bytes += rebased.len();
                 Some(rebased)
             } else {
@@ -289,7 +292,7 @@ impl World {
             }
             let authored = device
                 .field
-                .write(&written, version, id)
+                .write(&value::Value::String(written.clone()), version, id)
                 .map_err(|error| held(&error))?;
             if rebased.is_some_and(|rebased| rebased != device.field.render()) {
                 self.counts.rebased += 1;

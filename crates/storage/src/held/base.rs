@@ -10,6 +10,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Change;
 use sequence::Diff;
 use sequence::chunk::key::Run;
+use value::Value;
 
 use super::Field;
 use super::record::{Delete, Insert, Record, Target};
@@ -174,11 +175,11 @@ impl Field {
     /// record of the edit, or none when the argument is the base.
     pub fn write(
         &mut self,
-        argument: &str,
+        argument: &Value,
         version: u64,
         client: u32,
     ) -> Result<Option<i64>, StorageError> {
-        let edit = self.edit(argument, version, client)?;
+        let edit = self.edit(text(argument)?, version, client)?;
         if edit.from == edit.to && edit.text.is_empty() {
             return Ok(None);
         }
@@ -196,6 +197,7 @@ impl Field {
             let handle = self
                 .view
                 .place_local(items, record.counter, index, &edit.text);
+            self.unsaved.owns(handle, record.counter);
             record.inserts.push(Insert {
                 after,
                 index,
@@ -237,11 +239,11 @@ impl Field {
     /// window is not empty (build5.md §9.3).
     pub fn rebase(
         &self,
-        argument: &str,
+        argument: &Value,
         version: u64,
         client: u32,
-    ) -> Result<String, StorageError> {
-        let edit = self.edit(argument, version, client)?;
+    ) -> Result<Value, StorageError> {
+        let edit = self.edit(text(argument)?, version, client)?;
         let deleted: FxHashSet<Handle> = edit
             .cells
             .get(edit.from..edit.to)
@@ -264,8 +266,28 @@ impl Field {
                 }
             }
         }
-        Ok(out)
+        Ok(Value::String(out))
     }
+
+    /// The field's plain value as the device shows it: head ⊕ pending.
+    #[must_use]
+    pub fn read(&self) -> Value {
+        Value::String(self.render())
+    }
+}
+
+/// A text's written value: a string (docs/spec/fields/kinds.yaml, Diff).
+fn text(value: &Value) -> Result<&str, StorageError> {
+    match value {
+        Value::String(text) => Ok(text),
+        _ => Err(unstrung()),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn unstrung() -> StorageError {
+    StorageError::InvalidArgument("a text's value is a string".to_owned())
 }
 
 /// Whether `client` sees a call of `of` committed at `sequence` in its base at `version`.

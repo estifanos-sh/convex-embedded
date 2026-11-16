@@ -1,0 +1,345 @@
+//! The held field in its store (`keyspace/held.rs`): what changed since the last flush, written
+//! as it changed, so a flush costs what it touched. The head's chunks are kept as the answer
+//! carried them, a chunk a fold changed on the device written again from the view, and a reopen
+//! reads them as they are (build.md, Lane 7: it folds nothing).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rustc_hash::FxHashMap;
+use sequence::chunk::codec::Chunk;
+use sequence::chunk::items::Index;
+use sequence::chunk::key::{Inc, Run};
+use sequence::chunk::keyed::Directory;
+use sequence::chunk::map::{Map, Maps};
+use sequence::chunk::router::Router;
+use sequence::chunk::text::{Seg, Text, count};
+use value::{Reader, Refusal, Writer as Bytes};
+
+use super::Field;
+use super::saved::{Kept, Saved};
+use super::view::{Handle, State, lost};
+use crate::error::StorageError;
+
+/// A document of a held field the store keeps by its number.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum Doc {
+    Chunk = 0,
+    Map = 1,
+    Ids = 2,
+    Slots = 3,
+    /// A container's router, id index and directory, at number 0.
+    Container = 4,
+}
+
+impl Doc {
+    #[must_use]
+    pub const fn decode(tag: u8) -> Option<Self> {
+        match tag {
+            0 => Some(Self::Chunk),
+            1 => Some(Self::Map),
+            2 => Some(Self::Ids),
+            3 => Some(Self::Slots),
+            4 => Some(Self::Container),
+            _ => None,
+        }
+    }
+}
+
+/// What a held field's head holds: which representation, and the writer's index and counters.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Writing {
+    pub containers: bool,
+    pub own: Option<u32>,
+    pub counter: i64,
+    pub offs: i64,
+}
+
+impl Writing {
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Bytes::new();
+        out.byte(u8::from(self.containers));
+        out.option(self.own.as_ref(), &mut |out, own| out.u32(*own));
+        out.i64(self.counter);
+        out.i64(self.offs);
+        out.finish()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        let mut reader = Reader::new(bytes);
+        let read = |reader: &mut Reader<'_>| -> Result<Self, Refusal> {
+            let containers = reader.bool()?;
+            let own = reader.option(&mut |reader| reader.u32())?;
+            let counter = reader.i64()?;
+            let offs = reader.i64()?;
+            reader.finish()?;
+            Ok(Self {
+                containers,
+                own,
+                counter,
+                offs,
+            })
+        };
+        read(&mut reader).map_err(|refusal| unread("a held field's head", &refusal))
+    }
+}
+
+/// A container's router, id index and directory as its store holds them.
+#[must_use]
+pub fn shape(router: &Router, index: &Index, directory: &Directory) -> Vec<u8> {
+    let mut out = Bytes::new();
+    router.write(&mut out);
+    index.write(&mut out);
+    directory.write(&mut out);
+    out.finish()
+}
+
+/// [`shape`]'s bytes read back.
+pub fn unshape(bytes: &[u8]) -> Result<(Router, Index, Directory), StorageError> {
+    let mut reader = Reader::new(bytes);
+    let read = |reader: &mut Reader<'_>| -> Result<_, Refusal> {
+        let router = Router::read(reader)?;
+        let index = Index::read(reader)?;
+        let directory = Directory::read(reader)?;
+        reader.finish()?;
+        Ok((router, index, directory))
+    };
+    read(&mut reader).map_err(|refusal| unread("a held container", &refusal))
+}
+
+/// A map's bytes.
+#[must_use]
+pub fn mapped(map: &Map) -> Vec<u8> {
+    let mut out = Bytes::new();
+    map.write(&mut out);
+    out.finish()
+}
+
+/// [`mapped`]'s bytes read back.
+pub fn unmapped(bytes: &[u8]) -> Result<Map, StorageError> {
+    let mut reader = Reader::new(bytes);
+    Map::read(&mut reader)
+        .and_then(|map| reader.finish().map(|()| map))
+        .map_err(|refusal| unread("a held map", &refusal))
+}
+
+/// What one flush writes: the head, each doc put or taken out, each pending record put or taken
+/// out.
+#[derive(Clone, Debug, Default)]
+pub struct Flush {
+    pub head: Vec<u8>,
+    pub docs: Vec<(u32, Doc, Inc, Option<Vec<u8>>)>,
+    pub records: Vec<(i64, Option<Vec<u8>>)>,
+}
+
+/// A held field's entries as its store read them.
+#[derive(Clone, Debug, Default)]
+pub struct Stored {
+    pub head: Vec<u8>,
+    pub docs: Vec<(u32, Doc, Inc, Vec<u8>)>,
+    pub records: Vec<(i64, Vec<u8>)>,
+}
+
+/// What the field changed that its store does not hold yet, and what finds the records a change
+/// reaches.
+#[derive(Clone, Debug, Default)]
+pub struct Unsaved {
+    /// Each chunk to write: as an answer carried it, or none to write again from the view.
+    chunks: BTreeMap<Inc, Option<Chunk>>,
+    maps: Vec<Map>,
+    records: BTreeSet<i64>,
+    /// The records whose stored row names a local char of each record.
+    refs: FxHashMap<i64, Vec<i64>>,
+    /// Each insert's first cell, with its record: the record a cell of its is in.
+    owners: BTreeMap<Handle, i64>,
+}
+
+impl Unsaved {
+    pub(super) fn received(&mut self, chunk: &Chunk) {
+        self.chunks.insert(chunk.inc, Some(chunk.clone()));
+    }
+
+    pub(super) fn changed(&mut self, inc: Inc) {
+        self.chunks.insert(inc, None);
+    }
+
+    pub(super) fn mapped(&mut self, map: &Map) {
+        self.maps.push(map.clone());
+    }
+
+    pub(super) fn record(&mut self, counter: i64) {
+        self.records.insert(counter);
+    }
+
+    pub(super) fn records_from(&mut self, counters: impl Iterator<Item = i64>) {
+        self.records.extend(counters);
+    }
+
+    pub(super) fn owns(&mut self, handle: Handle, counter: i64) {
+        self.owners.insert(handle, counter);
+    }
+
+    /// The record whose insert holds `handle`, when one may.
+    pub(super) fn owner(&self, handle: Handle) -> Option<i64> {
+        self.owners
+            .range(..=handle)
+            .next_back()
+            .map(|(_, counter)| *counter)
+    }
+
+    /// `counter` left the field: its own row goes, and every row naming its local chars is
+    /// written again.
+    pub(super) fn left(&mut self, counter: i64, firsts: impl Iterator<Item = Handle>) {
+        self.records.insert(counter);
+        for first in firsts {
+            self.owners.remove(&first);
+        }
+        if let Some(refs) = self.refs.remove(&counter) {
+            self.records.extend(refs);
+        }
+    }
+
+    pub(super) fn named(&mut self, kept: &Kept) {
+        for local in kept.locals() {
+            if local != kept.counter {
+                self.refs.entry(local).or_default().push(kept.counter);
+            }
+        }
+    }
+
+    /// Everything stands as stored: what an open from the store leaves.
+    pub(super) fn stored(&mut self) {
+        self.chunks.clear();
+        self.maps.clear();
+        self.records.clear();
+    }
+}
+
+impl Field {
+    fn head_bytes(&self) -> Vec<u8> {
+        Writing {
+            containers: false,
+            own: self.own,
+            counter: self.counter,
+            offs: self.offs,
+        }
+        .encode()
+    }
+
+    /// The chunk of `inc` as the view's head holds it.
+    fn chunk_of(&mut self, inc: Inc) -> Result<Chunk, StorageError> {
+        let mut segs: Vec<Seg> = Vec::new();
+        for (handle, run, off, len) in self.view.of(inc)? {
+            if self.view.piece(handle)?.0.state != State::Head {
+                continue;
+            }
+            let text = self.view.text(handle, len);
+            match segs.last_mut() {
+                Some(seg) if seg.run == run && seg.off + count(seg.len) == off => {
+                    seg.text.push_str(&text);
+                    seg.len += usize::try_from(len).map_err(|_| lost("length"))?;
+                }
+                _ => segs.push(Seg::new(Run::clone(&run), off, text)),
+            }
+        }
+        Ok(Chunk::new(inc, Text::new(segs)))
+    }
+
+    /// What changed since the last flush, for its store to write; the field holds it as stored
+    /// after.
+    pub fn flush(&mut self) -> Result<Flush, StorageError> {
+        let mut flush = Flush {
+            head: self.head_bytes(),
+            docs: vec![(
+                0,
+                Doc::Container,
+                0,
+                Some(shape(
+                    &self.view.router,
+                    &Index::default(),
+                    &Directory::default(),
+                )),
+            )],
+            ..Flush::default()
+        };
+        let chunks = std::mem::take(&mut self.unsaved.chunks);
+        for (inc, chunk) in chunks {
+            let bytes = if self.view.router.holds(inc) {
+                let chunk = match chunk {
+                    Some(chunk) => chunk,
+                    None => self.chunk_of(inc)?,
+                };
+                Some(chunk.encode().map_err(crate::fields::engine)?)
+            } else {
+                None
+            };
+            flush.docs.push((0, Doc::Chunk, inc, bytes));
+        }
+        for map in std::mem::take(&mut self.unsaved.maps) {
+            flush.docs.push((0, Doc::Map, map.inc, Some(mapped(&map))));
+        }
+        for counter in std::mem::take(&mut self.unsaved.records) {
+            let bytes = match self.records.get(&counter) {
+                Some(record) => {
+                    let kept = self.kept(record)?;
+                    self.unsaved.named(&kept);
+                    Some(kept.encode())
+                }
+                None => None,
+            };
+            flush.records.push((counter, bytes));
+        }
+        Ok(flush)
+    }
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn unread(what: &'static str, refusal: &Refusal) -> StorageError {
+    StorageError::Decode {
+        expected: what,
+        index: 0,
+        got: refusal.to_string(),
+    }
+}
+
+impl Saved {
+    /// The field its store's entries hold.
+    pub fn decode(stored: &Stored) -> Result<Self, StorageError> {
+        let writing = Writing::decode(&stored.head)?;
+        let mut router = Router::default();
+        let mut maps = Maps::default();
+        let mut by_inc: FxHashMap<Inc, Chunk> = FxHashMap::default();
+        for (_, doc, number, bytes) in &stored.docs {
+            match doc {
+                Doc::Container => router = unshape(bytes)?.0,
+                Doc::Chunk => {
+                    let chunk = Chunk::decode(bytes, *number)
+                        .map_err(|refusal| unread("a held chunk", &refusal))?;
+                    by_inc.insert(*number, chunk);
+                }
+                Doc::Map => maps.insert(unmapped(bytes)?),
+                Doc::Ids | Doc::Slots => return Err(lost("text field's index")),
+            }
+        }
+        let mut chunks = Vec::new();
+        for entry in router.entries() {
+            if let Some(chunk) = by_inc.remove(&entry.inc) {
+                chunks.push(chunk);
+            }
+        }
+        let mut records = Vec::with_capacity(stored.records.len());
+        for (_, bytes) in &stored.records {
+            records.push(Kept::decode(bytes).map_err(|refusal| unread("a held record", &refusal))?);
+        }
+        Ok(Self {
+            router,
+            chunks,
+            maps,
+            records,
+            offs: writing.offs,
+            counter: writing.counter,
+            own: writing.own,
+        })
+    }
+}

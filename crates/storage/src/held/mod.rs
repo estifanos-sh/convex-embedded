@@ -8,6 +8,8 @@
 
 mod base;
 mod call;
+mod containers;
+mod flush;
 mod record;
 mod saved;
 mod view;
@@ -26,6 +28,8 @@ use sequence::chunk::text::{Seg, Span, Text};
 #[cfg(feature = "bench")]
 pub use call::Controls;
 pub use call::{ROW_BOUND, Sweep};
+pub use containers::{Containers, Docs, Folds, Head, Pending};
+pub use flush::{Doc, Flush, Stored, Unsaved, Writing, mapped, shape, unmapped, unshape};
 pub use record::{Anchor, Delete, Insert, Phase, Record, Target};
 pub use saved::{Kept, Saved};
 pub use view::{Cell, Count, Handle, Keyed, Piece, State, View};
@@ -73,6 +77,7 @@ pub struct Field {
     pub dead: FxHashMap<Handle, Vec<(u64, Option<u32>)>>,
     /// Each live client's acknowledged transition; the floor is their least, the head with none.
     pub acks: BTreeMap<u32, u64>,
+    pub unsaved: Unsaved,
     #[cfg(feature = "bench")]
     pub controls: Controls,
 }
@@ -112,10 +117,12 @@ impl Field {
             retained: BTreeMap::new(),
             dead: FxHashMap::default(),
             acks: BTreeMap::new(),
+            unsaved: Unsaved::default(),
             #[cfg(feature = "bench")]
             controls: Controls::default(),
         };
         for chunk in chunks {
+            field.unsaved.received(chunk);
             for seg in &chunk.text.segs {
                 field.work.placed += field.view.place(seg, State::Head)? as u64;
             }
@@ -135,6 +142,7 @@ impl Field {
         let mut record = Record::new(self.counter);
         record.client = client;
         record.sequence = self.sequence;
+        self.unsaved.record(record.counter);
         record
     }
 
@@ -156,6 +164,7 @@ impl Field {
         };
         let index = record.chars();
         let handle = self.view.place_local(items, record.counter, index, text);
+        self.unsaved.owns(handle, record.counter);
         record.inserts.push(Insert {
             after,
             index,
@@ -241,6 +250,7 @@ impl Field {
                                 let cut = sequence::chunk::text::byte(from, piece.len);
                                 let (part, after) = from.split_at(cut);
                                 from = after;
+                                self.unsaved.changed(inc_of(&piece.run)?);
                                 let seg = Seg::new(piece.run, piece.off, part.to_owned());
                                 self.work.placed += self.view.place_into(
                                     &seg,
@@ -253,6 +263,7 @@ impl Field {
                     Op::Delete { spans } => {
                         for span in spans {
                             for piece in self.current(span, *own, &mut read)? {
+                                self.unsaved.changed(inc_of(&piece.run)?);
                                 self.unhead(&piece, sequence, client)?;
                             }
                         }
@@ -277,6 +288,99 @@ impl Field {
         }
         self.adopt(made, router)?;
         self.collect()
+    }
+
+    /// A head lands as a clean jump (build.md, Lane 7): its maps join and re-key the view, then
+    /// each chunk it carries replaces the head's cells of its incarnation and those of the
+    /// records it `folded`: a key it no longer holds leaves, one only a record held is placed in
+    /// the head. The records it did not fold stay pending, and the chunks are stored as they
+    /// came.
+    pub fn jump(
+        &mut self,
+        router: Router,
+        chunks: &[Chunk],
+        maps: Vec<Map>,
+        own: Option<u32>,
+        folded: &[i64],
+    ) -> Result<(), StorageError> {
+        self.apply(&[], maps, router.clone(), own)?;
+        let mut deletes: Vec<Span> = Vec::new();
+        let mut ops = Vec::new();
+        for chunk in chunks {
+            let mut keys: FxHashSet<(Run, i64)> = FxHashSet::default();
+            let mut inserts: Vec<(Span, String)> = Vec::new();
+            for seg in &chunk.text.segs {
+                for (k, char) in seg.text.chars().enumerate() {
+                    let off = seg.off + sequence::chunk::text::count(k);
+                    keys.insert((Run::clone(&seg.run), off));
+                    let stands = matches!(
+                        self.view.held(&seg.run, off)?,
+                        Some(keyed) if self.unsaved.owner(keyed.handle).is_none()
+                    );
+                    if stands {
+                        continue;
+                    }
+                    match inserts.last_mut() {
+                        Some((span, text))
+                            if span.run == seg.run
+                                && span.off + sequence::chunk::text::count(span.len) == off =>
+                        {
+                            span.len += 1;
+                            text.push(char);
+                        }
+                        _ => inserts.push((
+                            Span {
+                                run: Run::clone(&seg.run),
+                                off,
+                                len: 1,
+                            },
+                            char.to_string(),
+                        )),
+                    }
+                }
+            }
+            for (_, run, off, len) in self.view.of(chunk.inc)? {
+                for k in 0..len {
+                    let handle_off = off + i64::from(k);
+                    let landed = match self.view.held(&run, handle_off)? {
+                        Some(keyed) => self
+                            .unsaved
+                            .owner(keyed.handle)
+                            .is_none_or(|owner| folded.contains(&owner)),
+                        None => false,
+                    };
+                    if landed && !keys.contains(&(Run::clone(&run), handle_off)) {
+                        deletes.push(Span {
+                            run: Run::clone(&run),
+                            off: handle_off,
+                            len: 1,
+                        });
+                    }
+                }
+            }
+            for (span, text) in inserts {
+                ops.push(Op::Insert {
+                    spans: vec![span],
+                    text,
+                });
+            }
+        }
+        if !deletes.is_empty() {
+            ops.insert(0, Op::Delete { spans: deletes });
+        }
+        if !ops.is_empty() {
+            let index = self.own.unwrap_or(0);
+            self.apply(
+                &[(index, None, ops.as_slice())],
+                Vec::new(),
+                router,
+                self.own,
+            )?;
+        }
+        for chunk in chunks {
+            self.unsaved.received(chunk);
+        }
+        Ok(())
     }
 
     /// The least transition a live client acknowledged, or the head with none.
@@ -367,6 +471,13 @@ impl Field {
                     }
                 }
             } else {
+                if keyed.state == State::Own {
+                    for handle in keyed.handle..keyed.handle + n32 {
+                        if let Some(owner) = self.unsaved.owner(handle) {
+                            self.unsaved.record(owner);
+                        }
+                    }
+                }
                 self.view.change(keyed.handle, n32 as usize, &mut |piece| {
                     piece.state = State::Gap;
                     piece.hidden += 1;
@@ -398,13 +509,15 @@ impl Field {
             })
             .collect();
         for (handle, len, run, off) in pieces {
-            self.view
-                .rekey(handle, len as usize, &resolve(&run, own), off)?;
+            let run = resolve(&run, own);
+            self.unsaved.changed(inc_of(&run)?);
+            self.view.rekey(handle, len as usize, &run, off)?;
         }
         for record in self.records.values_mut() {
             if record.phase != Phase::Minted {
                 continue;
             }
+            self.unsaved.record(record.counter);
             for op in &mut record.row {
                 let spans = match op {
                     Op::Insert { spans, .. }
@@ -430,6 +543,8 @@ impl Field {
         let Some(record) = self.records.remove(&counter) else {
             return Ok(());
         };
+        self.unsaved
+            .left(counter, record.inserts.iter().map(|insert| insert.handle));
         for delete in &record.deletes {
             for handle in delete.handle..delete.handle + delete.len {
                 if let Some(removals) = self.dead.get_mut(&handle) {
@@ -472,6 +587,8 @@ impl Field {
         let Some(record) = self.records.remove(&counter) else {
             return Ok(None);
         };
+        self.unsaved
+            .left(counter, record.inserts.iter().map(|insert| insert.handle));
         self.unhide(&record)?;
         for insert in &record.inserts {
             for k in 0..insert.len {
@@ -501,6 +618,7 @@ impl Field {
         if self.controls.unadopted {
             self.view.router = router;
             for map in made {
+                self.unsaved.mapped(&map);
                 self.maps.insert(map);
             }
             return Ok(());
@@ -511,6 +629,8 @@ impl Field {
             .filter(|inc| self.view.router.holds(*inc))
             .collect();
         for map in made {
+            self.unsaved.mapped(&map);
+            self.unsaved.changed(map.inc);
             self.maps.insert(map);
         }
         let mut moved = Vec::new();
@@ -534,6 +654,7 @@ impl Field {
         for (handle, spans) in moved {
             let mut at = handle;
             for span in spans {
+                self.unsaved.changed(inc_of(&span.run)?);
                 self.view.rekey(at, span.len, &span.run, span.off)?;
                 self.work.rekeyed += span.len as u64;
                 at += u32::try_from(span.len).map_err(|_| lost("length"))?;
