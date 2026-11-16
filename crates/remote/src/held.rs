@@ -1,0 +1,1141 @@
+//! The replication driver's side of hybrid H (arch/writers build5.md, lane 8): one writer's held
+//! collaborative fields (`storage::held`), the call it has on the wire, and the subscriptions its
+//! state holds open. One call is on the wire at a time and the next goes on its answer
+//! (docs/spec/sync/push.yaml, Serial); nothing in sending waits on a fold or a feed. A call is
+//! the longest prefix of the writer's records whose runs fit Convex's 1 s at the user Line, whose
+//! runs fit its contexts and its predicted time the system Line, and whose field rows fit a
+//! document; a closed call goes again in halves, and a record answered not run goes first, its
+//! row unchanged (C9, §1). A pending record leaves pending only by its field's status and the
+//! writer's markers, at a transition at or past its push's commit `ts` (§3), and its overlay drops
+//! once the device's chunks are at that transition. A field is keyed only against a chunk answer
+//! (§2.3), and the chunk subscription is open while the page's pair is not the answer's (§2.4).
+//! Nothing in the product reaches it yet: the cutover carries it on the wire.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+
+use sequence::chunk::codec::Chunk;
+use sequence::chunk::key::Run;
+use sequence::chunk::map::Map;
+use sequence::chunk::op::Op;
+use sequence::chunk::router::Router;
+use sequence::chunk::text::Span;
+use sequence::Writer;
+use storage::held::{Field, Phase, Saved, State, ROW_BOUND};
+
+use crate::error::RemoteError;
+
+type Out<T> = Result<T, RemoteError>;
+
+#[cold]
+#[inline(never)]
+fn broken(what: &str) -> RemoteError {
+    RemoteError::Protocol(format!("held: {what}"))
+}
+
+/// A field's version: the control's fold counter and that fold's own random bits, an identity
+/// compared for equality only (build5.md §2.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Version {
+    pub counter: u64,
+    pub nonce: u64,
+}
+
+/// A field as the page answers it: the row's version entry and its value's digest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Page {
+    pub row: Option<Version>,
+    pub digest: u128,
+}
+
+/// What a row keyed against: its chunk answer's control version and the row's version that
+/// answer read (build5.md §2.5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pair {
+    pub control: Option<Version>,
+    pub row: Option<Version>,
+}
+
+/// A chunk answer: "no control", or the adopted chunks that differ from the device's version,
+/// the maps of the incarnations re-keyed since it, and the writer's index in the field's
+/// dictionary once a fold gave it one.
+#[derive(Clone, Debug)]
+pub enum Chunks {
+    Unstarted {
+        page: Page,
+    },
+    Started {
+        control: Version,
+        page: Page,
+        own: Option<u32>,
+        router: Router,
+        chunks: Vec<Chunk>,
+        maps: Vec<Map>,
+    },
+}
+
+/// A (writer, field)'s first own unfolded row: its first counter, and the last record of it a
+/// narrowed fold folded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub counter: i64,
+    pub through: Option<i64>,
+}
+
+/// A fold's refusal of records it could not apply (build3.md §1).
+#[derive(Clone, Debug)]
+pub struct Marker {
+    pub id: u64,
+    pub writer: Writer,
+    pub field: String,
+    pub flipped: Vec<(i64, Code)>,
+}
+
+/// The lexicon codes a held record is refused with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Code {
+    Invariant,
+    Rejected,
+    LimitExceeded,
+}
+
+/// The results of one transition of the session, every one valid at its version (Convex's
+/// `Transition`): the page's pairs, the open chunk subscriptions' answers, the status queries'
+/// and the markers'.
+#[derive(Clone, Debug, Default)]
+pub struct Transition {
+    pub ts: u64,
+    pub pages: Vec<(String, Page)>,
+    pub chunks: Vec<(String, Chunks)>,
+    pub status: Vec<(Writer, String, Option<Status>)>,
+    pub markers: Vec<Marker>,
+}
+
+/// A call: its records in order, each with its field and row, the pair each field row keyed
+/// against, its runs, the markers it forgets, and whether it fences before the wire.
+#[derive(Clone, Debug)]
+pub struct Call {
+    pub writer: Writer,
+    pub records: Vec<(String, i64, Vec<Op>)>,
+    pub pairs: Vec<(String, Pair)>,
+    pub runs: Vec<usize>,
+    pub forget: Vec<u64>,
+    pub fence: bool,
+    /// The check reads every chunk: the call's last attempt was answered `unread`.
+    pub whole: bool,
+}
+
+/// How the deployment answered a record of a call that ran.
+#[derive(Clone, Debug)]
+pub enum Verdict {
+    Applied,
+    /// Logged as its ops and then a correction under the deployment author (C10).
+    Replaced(Vec<Op>),
+    Refused(Code),
+    /// Room ended the call before it, or a resend's receipts ended before it: it goes first in
+    /// the next call as minted (§1).
+    NotRun,
+}
+
+#[derive(Clone, Debug)]
+pub enum Answer {
+    /// The call ran: each record's verdict in the call's order, at the push's commit `ts`.
+    Ran { ts: u64, verdicts: Vec<Verdict> },
+    /// The call closed before anything was logged (sync/push.yaml, Closed).
+    Closed,
+    /// Nothing was logged and the writer is retired (sync/reclaim.yaml).
+    Reclaimed,
+    /// A correction needed chunks the check did not read: nothing ran, and the call goes again
+    /// with the check reading every chunk.
+    Unread,
+}
+
+/// A record that left pending.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Settled {
+    Refused {
+        field: String,
+        counter: i64,
+        code: Code,
+    },
+    Folded {
+        field: String,
+        counter: i64,
+    },
+}
+
+/// What a call holds at most (build4.md §10): runs at the user Line of Convex's 1 s, the call at
+/// the system Line of its 15 s, and contexts within the push's 64.
+#[derive(Clone, Copy, Debug)]
+pub struct Lines {
+    /// Predicted user time a run holds, in microseconds.
+    pub run: u64,
+    /// Predicted user time a call holds, in microseconds.
+    pub call: u64,
+    pub contexts: u32,
+    /// Contexts a run opens: its rows read, its transport, its log.
+    pub per_run: u32,
+    /// Contexts a call holds back: its check, and a refusal's two.
+    pub held_back: u32,
+}
+
+impl Default for Lines {
+    fn default() -> Self {
+        Self {
+            run: 800_000,
+            call: 12_000_000,
+            contexts: 64,
+            per_run: 3,
+            held_back: 3,
+        }
+    }
+}
+
+/// The variants a control runs in place of the contract; a bench build alone carries them.
+#[cfg(feature = "bench")]
+#[derive(Clone, Copy, Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each control an independent switch a gate turns on alone"
+)]
+pub struct Controls {
+    /// C6 as wmint2 wrote it: a not-run tail is released and minted again.
+    pub release_tail: bool,
+    /// A kept tail goes after the halves queued before it.
+    pub tail_last: bool,
+    /// A closed call's halves go second half first.
+    pub unordered: bool,
+    /// Rotation sends the logged unfolded rows again under the fresh writer.
+    pub resend_rotated: bool,
+    /// Current when the page's digest is the answer's, whatever the versions (build3's token).
+    pub digest: bool,
+    /// A pending record is judged on any transition, its commit `ts` unread.
+    pub unbound: bool,
+    /// A pending record leaves pending when the page's row version moves.
+    pub by_version: bool,
+    /// Runs sized at 1 s and calls at 15 s, past the Lines.
+    pub unlined: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Pending {
+    writer: Writer,
+    ts: u64,
+    /// The transition whose status showed it folded.
+    folded: Option<u64>,
+}
+
+/// A field this writer holds.
+struct Holding {
+    field: Field,
+    /// The pair the last applied chunk answer read; none before the first.
+    answered: Option<(Option<Version>, Page)>,
+    page: Option<Page>,
+    /// The last transition at which the chunks were the page's.
+    current: u64,
+    /// The pair each minted record keyed against.
+    pairs: BTreeMap<i64, Pair>,
+    pending: BTreeMap<i64, Pending>,
+    /// A refusal asked for the chunks again (§2.5).
+    ask: bool,
+}
+
+impl Holding {
+    fn pair(&self) -> Pair {
+        self.answered
+            .map_or_else(Pair::default, |(control, page)| Pair {
+                control,
+                row: page.row,
+            })
+    }
+
+    fn keyable(&self) -> bool {
+        self.answered.is_some()
+    }
+}
+
+/// What a holding keeps across a reopen beside its field's store.
+#[derive(Clone, Debug)]
+pub struct Kept {
+    pub saved: Saved,
+    answered: Option<(Option<Version>, Page)>,
+    pairs: BTreeMap<i64, Pair>,
+}
+
+/// The driver's state as its store holds it at a fence.
+#[derive(Clone, Debug)]
+pub struct Durable {
+    writer: Writer,
+    retired: Vec<Writer>,
+    order: Vec<(String, i64)>,
+    cost: BTreeMap<(String, i64), u64>,
+    pub fields: BTreeMap<String, Kept>,
+    revised: BTreeSet<u64>,
+}
+
+/// The subscriptions the driver's state holds open.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Wanted {
+    /// Each field whose chunks it asks, with the device's control version.
+    pub chunks: Vec<(String, Option<Version>)>,
+    pub status: Vec<(Writer, String)>,
+    pub markers: Vec<Writer>,
+}
+
+/// Counted work the gates read.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Counts {
+    pub calls: u64,
+    pub fenced: u64,
+    pub halved: u64,
+    pub kept: u64,
+    pub runs: u64,
+    pub records: u64,
+}
+
+pub struct Held {
+    pub writer: Writer,
+    retired: Vec<Writer>,
+    fields: BTreeMap<String, Holding>,
+    /// Every record not yet answered, in authoring order.
+    order: BTreeMap<u64, (String, i64)>,
+    next: u64,
+    cost: BTreeMap<(String, i64), u64>,
+    flight: Option<Vec<(u64, String, i64)>>,
+    /// The parts of a closed call and the kept tails to send before anything new, each a count
+    /// of the minted records leading `order` (C9, §1).
+    parts: VecDeque<usize>,
+    whole: bool,
+    /// Markers whose revisions are kept, and those a returned fence made durable.
+    revised: BTreeSet<u64>,
+    durable: BTreeSet<u64>,
+    seen: u64,
+    pub lines: Lines,
+    pub counts: Counts,
+    #[cfg(feature = "bench")]
+    pub controls: Controls,
+}
+
+impl Held {
+    #[must_use]
+    pub fn new(writer: Writer) -> Self {
+        Self {
+            writer,
+            retired: Vec::new(),
+            fields: BTreeMap::new(),
+            order: BTreeMap::new(),
+            next: 0,
+            cost: BTreeMap::new(),
+            flight: None,
+            parts: VecDeque::new(),
+            whole: false,
+            revised: BTreeSet::new(),
+            durable: BTreeSet::new(),
+            seen: 0,
+            lines: Lines::default(),
+            counts: Counts::default(),
+            #[cfg(feature = "bench")]
+            controls: Controls::default(),
+        }
+    }
+
+    /// A field the device holds: its seed before any chunk answer, which keys nothing.
+    pub fn hold(&mut self, name: &str, field: Field) {
+        self.fields.insert(
+            name.to_owned(),
+            Holding {
+                field,
+                answered: None,
+                page: None,
+                current: 0,
+                pairs: BTreeMap::new(),
+                pending: BTreeMap::new(),
+                ask: false,
+            },
+        );
+    }
+
+    #[must_use]
+    pub fn field(&self, name: &str) -> Option<&Field> {
+        self.fields.get(name).map(|holding| &holding.field)
+    }
+
+    pub fn field_mut(&mut self, name: &str) -> Option<&mut Field> {
+        self.fields.get_mut(name).map(|holding| &mut holding.field)
+    }
+
+    pub fn fields(&self) -> impl Iterator<Item = (&String, &Field)> {
+        self.fields.iter().map(|(name, holding)| (name, &holding.field))
+    }
+
+    /// The pair the field's last applied chunk answer read.
+    #[must_use]
+    pub fn pair(&self, name: &str) -> Option<Pair> {
+        self.fields
+            .get(name)
+            .and_then(|holding| holding.answered.is_some().then(|| holding.pair()))
+    }
+
+    /// Whether the field's chunks are the page's.
+    #[must_use]
+    pub fn current(&self, name: &str) -> bool {
+        self.fields
+            .get(name)
+            .is_some_and(|holding| Self::agrees(self.digest_only(), holding))
+    }
+
+    #[cfg(feature = "bench")]
+    const fn digest_only(&self) -> bool {
+        self.controls.digest
+    }
+
+    #[cfg(not(feature = "bench"))]
+    #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
+    const fn digest_only(&self) -> bool {
+        false
+    }
+
+    fn agrees(digest: bool, holding: &Holding) -> bool {
+        match (holding.answered, holding.page) {
+            (Some((_, answered)), Some(page)) => {
+                if digest {
+                    answered.digest == page.digest
+                } else {
+                    answered == page
+                }
+            }
+            (Some(_), None) => true,
+            (None, _) => false,
+        }
+    }
+
+    /// A local commit of `name`'s record `counter`, predicted to cost `micros` of user time.
+    pub fn author(&mut self, name: &str, counter: i64, micros: u64) {
+        self.next += 1;
+        self.order.insert(self.next, (name.to_owned(), counter));
+        self.cost.insert((name.to_owned(), counter), micros);
+    }
+
+    #[must_use]
+    pub const fn busy(&self) -> bool {
+        self.flight.is_some()
+    }
+
+    /// Records not yet answered, and records answered but not yet folded.
+    #[must_use]
+    pub fn unsettled(&self) -> usize {
+        self.order.len()
+            + self
+                .fields
+                .values()
+                .map(|holding| holding.pending.len())
+                .sum::<usize>()
+    }
+
+    #[cfg(feature = "bench")]
+    const fn unlined(&self) -> bool {
+        self.controls.unlined
+    }
+
+    #[cfg(not(feature = "bench"))]
+    #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
+    const fn unlined(&self) -> bool {
+        false
+    }
+
+    /// The call to send now, if any: none while one is on the wire (Serial).
+    pub fn send(&mut self) -> Out<Option<Call>> {
+        if self.flight.is_some() {
+            return Ok(None);
+        }
+        if let Some(&part) = self.parts.front() {
+            let chosen: Vec<(u64, String, i64)> = self
+                .order
+                .iter()
+                .take(part)
+                .map(|(seq, (name, counter))| (*seq, name.clone(), *counter))
+                .collect();
+            return self.carry(chosen, false).map(Some);
+        }
+        let (run, call) = if self.unlined() {
+            (1_000_000, 15_000_000)
+        } else {
+            (self.lines.run, self.lines.call)
+        };
+        let most_runs = (self.lines.contexts.saturating_sub(self.lines.held_back)
+            / self.lines.per_run.max(1)) as usize;
+        let mut chosen: Vec<(u64, String, i64)> = Vec::new();
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        let (mut runs, mut in_run, mut total) = (1usize, 0u64, 0u64);
+        let mut refused = Vec::new();
+        for (seq, (name, counter)) in &self.order {
+            let holding = self.fields.get(name).ok_or_else(|| broken("a record's field"))?;
+            if !holding.keyable() {
+                break;
+            }
+            let micros = self.cost.get(&(name.clone(), *counter)).copied().unwrap_or(0);
+            if micros > run {
+                if chosen.is_empty() {
+                    refused.push((*seq, name.clone(), *counter));
+                    continue;
+                }
+                break;
+            }
+            if in_run + micros > run {
+                if runs == most_runs || total + micros > call {
+                    break;
+                }
+                runs += 1;
+                in_run = 0;
+            }
+            if total + micros > call {
+                break;
+            }
+            in_run += micros;
+            total += micros;
+            *counts.entry(name.clone()).or_default() += 1;
+            chosen.push((*seq, name.clone(), *counter));
+        }
+        let mut fence = false;
+        for (name, count) in &counts {
+            let holding = self.fields.get_mut(name).ok_or_else(|| broken("field"))?;
+            let pair = holding.pair();
+            let sweep = holding.field.mint(*count)?;
+            for counter in &sweep.minted {
+                holding.pairs.insert(*counter, pair);
+            }
+            fence |= !sweep.minted.is_empty();
+        }
+        let mut cut = chosen.len();
+        for (name, count) in &counts {
+            let holding = self.fields.get(name).ok_or_else(|| broken("field"))?;
+            let fits = holding.field.size(ROW_BOUND)?.min(*count);
+            if fits < *count {
+                let mut seen = 0;
+                for (at, (_, field, _)) in chosen.iter().enumerate() {
+                    if field == name {
+                        if seen == fits {
+                            cut = cut.min(at);
+                            break;
+                        }
+                        seen += 1;
+                    }
+                }
+            }
+        }
+        chosen.truncate(cut);
+        if !refused.is_empty() {
+            self.parts.clear();
+        }
+        let mut call = self.carry(chosen, fence)?;
+        call.runs = self.runs(&call);
+        Ok(Some(call))
+    }
+
+    /// Runs of a call's records at the user Line.
+    fn runs(&self, call: &Call) -> Vec<usize> {
+        let line = if self.unlined() { 1_000_000 } else { self.lines.run };
+        let mut runs = Vec::new();
+        let (mut count, mut micros) = (0usize, 0u64);
+        for (name, counter, _) in &call.records {
+            let cost = self.cost.get(&(name.clone(), *counter)).copied().unwrap_or(0);
+            if count > 0 && micros + cost > line {
+                runs.push(count);
+                count = 0;
+                micros = 0;
+            }
+            count += 1;
+            micros += cost;
+        }
+        if count > 0 {
+            runs.push(count);
+        }
+        runs
+    }
+
+    /// Puts `chosen` on the wire: their rows as minted, in order.
+    fn carry(&mut self, chosen: Vec<(u64, String, i64)>, fence: bool) -> Out<Call> {
+        let mut by_field: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
+        for (_, name, counter) in &chosen {
+            by_field.entry(name.clone()).or_default().insert(*counter);
+        }
+        let mut rows: BTreeMap<(String, i64), Vec<Op>> = BTreeMap::new();
+        let mut pairs = Vec::new();
+        for (name, counters) in &by_field {
+            let holding = self.fields.get_mut(name).ok_or_else(|| broken("field"))?;
+            for (counter, row) in send_some(&mut holding.field, counters) {
+                rows.insert((name.clone(), counter), row);
+            }
+            let pair = counters
+                .iter()
+                .next_back()
+                .and_then(|last| holding.pairs.get(last))
+                .copied()
+                .unwrap_or_else(|| holding.pair());
+            pairs.push((name.clone(), pair));
+        }
+        let mut records = Vec::new();
+        for (_, name, counter) in &chosen {
+            let row = rows
+                .remove(&(name.clone(), *counter))
+                .ok_or_else(|| broken("a chosen record not minted"))?;
+            records.push((name.clone(), *counter, row));
+        }
+        if fence {
+            self.durable.clone_from(&self.revised);
+        }
+        let forget: Vec<u64> = self.durable.iter().copied().collect();
+        self.counts.calls += 1;
+        self.counts.fenced += u64::from(fence);
+        self.counts.records += records.len() as u64;
+        let whole = std::mem::take(&mut self.whole);
+        self.flight = Some(chosen);
+        let mut call = Call {
+            writer: self.writer,
+            records,
+            pairs,
+            runs: Vec::new(),
+            forget,
+            fence,
+            whole,
+        };
+        call.runs = self.runs(&call);
+        self.counts.runs += call.runs.len() as u64;
+        Ok(call)
+    }
+
+    /// The deployment answered the call on the wire.
+    pub fn answer(&mut self, answer: Answer) -> Out<Vec<Settled>> {
+        let flight = self.flight.take().ok_or_else(|| broken("an answer with no call"))?;
+        let part = self.parts.pop_front();
+        let mut settled = Vec::new();
+        match answer {
+            Answer::Closed => {
+                for (_, name, counter) in &flight {
+                    self.holding(name)?.field.keep(*counter);
+                }
+                if flight.len() == 1 {
+                    if let Some((seq, name, counter)) = flight.first() {
+                        self.order.remove(seq);
+                        self.holding(name)?.field.refuse(*counter)?;
+                        settled.push(Settled::Refused {
+                            field: name.clone(),
+                            counter: *counter,
+                            code: Code::Rejected,
+                        });
+                    }
+                    return Ok(settled);
+                }
+                let first = flight.len() / 2;
+                let second = flight.len() - first;
+                self.counts.halved += 1;
+                if self.reversed() {
+                    self.reverse_halves(&flight, first)?;
+                }
+                self.parts.push_front(second);
+                self.parts.push_front(first);
+            }
+            Answer::Unread => {
+                for (_, name, counter) in &flight {
+                    self.holding(name)?.field.keep(*counter);
+                }
+                self.whole = true;
+                self.parts.push_front(part.unwrap_or(flight.len()));
+            }
+            Answer::Reclaimed => {
+                for (_, name, counter) in &flight {
+                    self.holding(name)?.field.keep(*counter);
+                }
+                if let Some(part) = part {
+                    self.parts.push_front(part);
+                }
+            }
+            Answer::Ran { ts, verdicts } => {
+                if verdicts.len() != flight.len() {
+                    return Err(broken("a verdict a record"));
+                }
+                let writer = self.writer;
+                let mut tail = 0usize;
+                for ((seq, name, counter), verdict) in flight.iter().zip(verdicts) {
+                    match verdict {
+                        Verdict::NotRun => {
+                            tail += 1;
+                            self.holding(name)?.field.keep(*counter);
+                        }
+                        Verdict::Applied | Verdict::Replaced(_) => {
+                            self.order.remove(seq);
+                            self.holding(name)?.pending.insert(
+                                *counter,
+                                Pending {
+                                    writer,
+                                    ts,
+                                    folded: None,
+                                },
+                            );
+                        }
+                        Verdict::Refused(code) => {
+                            self.order.remove(seq);
+                            let holding = self.holding(name)?;
+                            holding.field.refuse(*counter)?;
+                            if code == Code::Rejected {
+                                holding.ask = true;
+                            }
+                            settled.push(Settled::Refused {
+                                field: name.clone(),
+                                counter: *counter,
+                                code,
+                            });
+                        }
+                    }
+                }
+                if tail > 0 {
+                    self.counts.kept += tail as u64;
+                    self.keep_tail(&flight, tail)?;
+                }
+            }
+        }
+        Ok(settled)
+    }
+
+    #[cfg(feature = "bench")]
+    const fn reversed(&self) -> bool {
+        self.controls.unordered
+    }
+
+    #[cfg(not(feature = "bench"))]
+    #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
+    const fn reversed(&self) -> bool {
+        false
+    }
+
+    /// The unordered control: the closed call's second half takes the first's place in `order`.
+    #[cfg(feature = "bench")]
+    fn reverse_halves(&mut self, flight: &[(u64, String, i64)], first: usize) -> Out<()> {
+        let seqs: Vec<u64> = flight.iter().map(|(seq, _, _)| *seq).collect();
+        let entries: Vec<(String, i64)> = flight
+            .iter()
+            .map(|(_, name, counter)| (name.clone(), *counter))
+            .collect();
+        let (front, back) = entries.split_at(first);
+        for (seq, entry) in seqs.iter().zip(back.iter().chain(front)) {
+            self.order.insert(*seq, entry.clone());
+        }
+        Ok(())
+    }
+
+    #[cfg(not(feature = "bench"))]
+    #[expect(clippy::unused_self, reason = "only the bench's control reorders")]
+    fn reverse_halves(&mut self, _: &[(u64, String, i64)], _: usize) -> Out<()> {
+        Ok(())
+    }
+
+    /// A not-run tail of `tail` records leads the next call as minted (§1).
+    fn keep_tail(&mut self, flight: &[(u64, String, i64)], tail: usize) -> Out<()> {
+        #[cfg(feature = "bench")]
+        if self.controls.release_tail {
+            for (_, name, counter) in flight.iter().skip(flight.len() - tail) {
+                self.holding(name)?.field.release(*counter)?;
+            }
+            return Ok(());
+        }
+        #[cfg(feature = "bench")]
+        if self.controls.tail_last && !self.parts.is_empty() {
+            let rest: usize = self.parts.iter().sum();
+            let seqs: Vec<u64> = self.order.keys().take(tail + rest).copied().collect();
+            let entries: Vec<(String, i64)> = self.order.values().take(tail + rest).cloned().collect();
+            let (front, back) = entries.split_at(tail);
+            for (seq, entry) in seqs.iter().zip(back.iter().chain(front)) {
+                self.order.insert(*seq, entry.clone());
+            }
+            self.parts.push_back(tail);
+            return Ok(());
+        }
+        let _ = flight;
+        self.parts.push_front(tail);
+        Ok(())
+    }
+
+    fn holding(&mut self, name: &str) -> Out<&mut Holding> {
+        self.fields.get_mut(name).ok_or_else(|| broken("field"))
+    }
+
+    /// A transition of the session: every result valid at one version. Markers refuse first,
+    /// then the chunk answers land, the page's pairs are read, the status queries fold what they
+    /// show folded, and a folded record's overlay drops once the chunks are at its transition.
+    pub fn transition(&mut self, transition: Transition) -> Out<Vec<Settled>> {
+        self.seen += 1;
+        let at = self.seen;
+        let ts = transition.ts;
+        let mine: Vec<Writer> = std::iter::once(self.writer)
+            .chain(self.retired.iter().copied())
+            .collect();
+        let unbound = self.bound_off();
+        let mut settled = Vec::new();
+        for marker in &transition.markers {
+            if !mine.contains(&marker.writer) {
+                continue;
+            }
+            let Some(holding) = self.fields.get_mut(&marker.field) else {
+                continue;
+            };
+            for (counter, code) in &marker.flipped {
+                let judged = holding
+                    .pending
+                    .get(counter)
+                    .is_some_and(|pending| pending.writer == marker.writer && (unbound || pending.ts <= ts));
+                if !judged {
+                    continue;
+                }
+                holding.pending.remove(counter);
+                holding.field.refuse(*counter)?;
+                settled.push(Settled::Refused {
+                    field: marker.field.clone(),
+                    counter: *counter,
+                    code: *code,
+                });
+            }
+            self.revised.insert(marker.id);
+        }
+        for (name, chunks) in transition.chunks {
+            if let Some(holding) = self.fields.get_mut(&name) {
+                land(holding, chunks)?;
+                holding.ask = false;
+            }
+        }
+        let digest = self.digest_only();
+        let by_version = self.by_version_on();
+        for (name, page) in &transition.pages {
+            let Some(holding) = self.fields.get_mut(name) else {
+                continue;
+            };
+            let moved = holding.page.is_some_and(|before| before.row != page.row);
+            holding.page = Some(*page);
+            if by_version && moved {
+                for pending in holding.pending.values_mut() {
+                    pending.folded.get_or_insert(at);
+                }
+            }
+        }
+        for holding in self.fields.values_mut() {
+            if Self::agrees(digest, holding) {
+                holding.current = at;
+            }
+        }
+        for (writer, name, status) in &transition.status {
+            let Some(holding) = self.fields.get_mut(name) else {
+                continue;
+            };
+            for (counter, pending) in &mut holding.pending {
+                if pending.writer != *writer || pending.folded.is_some() {
+                    continue;
+                }
+                if !unbound && pending.ts > ts {
+                    continue;
+                }
+                let folded = match status {
+                    None => true,
+                    Some(status) => {
+                        *counter < status.counter
+                            || status.through.is_some_and(|through| *counter <= through)
+                    }
+                };
+                if folded {
+                    pending.folded = Some(at);
+                }
+            }
+        }
+        for (name, holding) in &mut self.fields {
+            let done: Vec<i64> = holding
+                .pending
+                .iter()
+                .filter(|(_, pending)| pending.folded.is_some_and(|folded| folded <= holding.current))
+                .map(|(counter, _)| *counter)
+                .collect();
+            for counter in done {
+                holding.pending.remove(&counter);
+                holding.field.forget(counter)?;
+                settled.push(Settled::Folded {
+                    field: name.clone(),
+                    counter,
+                });
+            }
+        }
+        Ok(settled)
+    }
+
+    #[cfg(feature = "bench")]
+    const fn bound_off(&self) -> bool {
+        self.controls.unbound
+    }
+
+    #[cfg(not(feature = "bench"))]
+    #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
+    const fn bound_off(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "bench")]
+    const fn by_version_on(&self) -> bool {
+        self.controls.by_version
+    }
+
+    #[cfg(not(feature = "bench"))]
+    #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
+    const fn by_version_on(&self) -> bool {
+        false
+    }
+
+    /// The subscriptions this state holds open: a field's chunks while its page's pair is not
+    /// its answer's, or while it has records to key and no answer, or a refusal asked; a
+    /// (writer, field)'s status while it has pending records of that writer; each writer's
+    /// markers while it has any.
+    #[must_use]
+    pub fn wanted(&self) -> Wanted {
+        let digest = self.digest_only();
+        let mut wanted = Wanted::default();
+        let unkeyed: BTreeSet<&String> = self.order.values().map(|(name, _)| name).collect();
+        let mut writers = BTreeSet::new();
+        writers.insert(self.writer);
+        for (name, holding) in &self.fields {
+            let behind = holding.answered.is_some() && !Self::agrees(digest, holding);
+            let first = holding.answered.is_none() && unkeyed.contains(name);
+            if behind || first || holding.ask {
+                wanted
+                    .chunks
+                    .push((name.clone(), holding.answered.and_then(|(control, _)| control)));
+            }
+            let pending: BTreeSet<Writer> =
+                holding.pending.values().map(|pending| pending.writer).collect();
+            for writer in pending {
+                writers.insert(writer);
+                wanted.status.push((writer, name.clone()));
+            }
+        }
+        wanted.markers = writers.into_iter().collect();
+        wanted
+    }
+
+    /// Rotation (C8, sync/reclaim.yaml, Rotate): where nothing is on the wire, a fresh writer
+    /// pushes the rest, and every minted row the deployment never logged goes back to its
+    /// anchors (C6). It waits while a field holds a logged row keyed under the writer before
+    /// the field's dictionary named it, which only that writer's index resolves.
+    pub fn rotate(&mut self, fresh: Writer) -> Out<bool> {
+        if self.flight.is_some() {
+            return Ok(false);
+        }
+        if self
+            .fields
+            .values()
+            .any(|holding| holding.field.own.is_none() && !holding.pending.is_empty())
+        {
+            return Ok(false);
+        }
+        #[cfg(feature = "bench")]
+        let resend = self.controls.resend_rotated;
+        #[cfg(not(feature = "bench"))]
+        let resend = false;
+        for (name, holding) in &mut self.fields {
+            if resend {
+                for counter in std::mem::take(&mut holding.pending).into_keys() {
+                    holding.field.keep(counter);
+                    self.next += 1;
+                    self.order.insert(self.next, (name.clone(), counter));
+                }
+            }
+            let minted: Vec<i64> = holding
+                .field
+                .records
+                .values()
+                .filter(|record| record.phase == Phase::Minted)
+                .map(|record| record.counter)
+                .collect();
+            if !resend {
+                for counter in minted {
+                    holding.field.release(counter)?;
+                }
+            }
+            holding.field.own = None;
+        }
+        if resend {
+            let mut entries: Vec<(String, i64)> = self.order.values().cloned().collect();
+            entries.sort_by_key(|(name, counter)| (name.clone(), *counter));
+            self.order = (1..).zip(entries).collect();
+            self.next = self.order.len() as u64;
+        }
+        self.parts.clear();
+        self.retired.push(self.writer);
+        self.writer = fresh;
+        Ok(true)
+    }
+
+    /// The driver's state as its store holds it, written at a call's fence.
+    pub fn save(&self) -> Out<Durable> {
+        let mut fields = BTreeMap::new();
+        for (name, holding) in &self.fields {
+            fields.insert(
+                name.clone(),
+                Kept {
+                    saved: holding.field.save()?,
+                    answered: holding.answered,
+                    pairs: holding.pairs.clone(),
+                },
+            );
+        }
+        let mut order: Vec<(u64, String, i64)> = self
+            .order
+            .iter()
+            .map(|(seq, (name, counter))| (*seq, name.clone(), *counter))
+            .collect();
+        let mut seq = self.next;
+        for (name, holding) in &self.fields {
+            for counter in holding.pending.keys() {
+                seq += 1;
+                order.push((seq, name.clone(), *counter));
+            }
+        }
+        order.sort_by_key(|(seq, name, counter)| {
+            let pending = self
+                .fields
+                .get(name)
+                .is_some_and(|holding| holding.pending.contains_key(counter));
+            (!pending, *seq)
+        });
+        Ok(Durable {
+            writer: self.writer,
+            retired: self.retired.clone(),
+            order: order
+                .into_iter()
+                .map(|(_, name, counter)| (name, counter))
+                .collect(),
+            cost: self.cost.clone(),
+            fields,
+            revised: self.durable.clone(),
+        })
+    }
+
+    /// The driver its store held: every record it held unanswered or unfolded goes again,
+    /// byte for byte where it was minted (Lost); the deployment answers those it logged from
+    /// their receipts (C12).
+    pub fn open(durable: &Durable) -> Out<Self> {
+        let mut held = Self::new(durable.writer);
+        held.retired.clone_from(&durable.retired);
+        for (name, kept) in &durable.fields {
+            let field = Field::open(&kept.saved)?;
+            held.hold(name, field);
+            let holding = held.holding(name)?;
+            holding.answered = kept.answered;
+            holding.pairs.clone_from(&kept.pairs);
+        }
+        let mut order: Vec<(String, i64)> = Vec::new();
+        for (name, counter) in &durable.order {
+            let live = held
+                .fields
+                .get(name)
+                .is_some_and(|holding| holding.field.records.contains_key(counter));
+            if live {
+                order.push((name.clone(), *counter));
+            }
+        }
+        order.sort_by_key(|(name, counter)| (name.clone(), *counter));
+        let mut by_field: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+        for (name, counter) in &order {
+            by_field.entry(name.clone()).or_default().push(*counter);
+        }
+        let mut merged = Vec::new();
+        for (name, counter) in &durable.order {
+            if order.contains(&(name.clone(), *counter)) {
+                merged.push((name.clone(), *counter));
+            }
+        }
+        held.order = (1..).zip(merged).collect();
+        held.next = held.order.len() as u64;
+        held.cost.clone_from(&durable.cost);
+        held.revised.clone_from(&durable.revised);
+        held.durable.clone_from(&durable.revised);
+        Ok(held)
+    }
+}
+
+/// The records `counters` of `field` go on the wire: their rows as minted.
+fn send_some(field: &mut Field, counters: &BTreeSet<i64>) -> Vec<(i64, Vec<Op>)> {
+    let mut out = Vec::new();
+    for counter in counters {
+        if let Some(record) = field.records.get_mut(counter) {
+            if record.phase == Phase::Minted {
+                record.phase = Phase::Sent;
+                out.push((*counter, record.row.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// A chunk answer lands on the field: an unstarted field stands at its seed; a started one
+/// takes the writer's index when the answer names it first, re-keys what the maps moved, then
+/// moves each answered chunk's head cells to the answer's: keys it no longer holds leave the
+/// head, keys it holds that the view's head lacks are placed.
+fn land(holding: &mut Holding, chunks: Chunks) -> Out<()> {
+    match chunks {
+        Chunks::Unstarted { page } => {
+            holding.answered = Some((None, page));
+        }
+        Chunks::Started {
+            control,
+            page,
+            own,
+            router,
+            chunks,
+            maps,
+        } => {
+            let field = &mut holding.field;
+            let own = own.or(field.own);
+            field.apply(&[], maps, router.clone(), own)?;
+            let mut ops = Vec::new();
+            for chunk in &chunks {
+                let held = field.view.of(chunk.inc)?;
+                let mut had: BTreeMap<i64, (Run, bool)> = BTreeMap::new();
+                for (handle, run, off, len) in held {
+                    for k in 0..len {
+                        let (piece, _) = field.view.piece(handle + k)?;
+                        let head = piece.state == State::Head;
+                        if piece.state != State::Gap {
+                            had.insert(off + i64::from(k), (Run::clone(&run), head));
+                        }
+                    }
+                }
+                let mut keys: HashSet<(Run, i64)> = HashSet::new();
+                let mut inserts = Vec::new();
+                for seg in &chunk.text.segs {
+                    for (k, c) in seg.text.chars().enumerate() {
+                        let off = seg.off + i64::try_from(k).map_err(|_| broken("offset"))?;
+                        keys.insert((Run::clone(&seg.run), off));
+                        let stands = matches!(field.view.held(&seg.run, off)?, Some(keyed) if keyed.state == State::Head);
+                        if !stands {
+                            inserts.push((Run::clone(&seg.run), off, c));
+                        }
+                    }
+                }
+                let mut deletes = Vec::new();
+                for (off, (run, head)) in had {
+                    if head && !keys.contains(&(Run::clone(&run), off)) {
+                        deletes.push(Span { run, off, len: 1 });
+                    }
+                }
+                if !deletes.is_empty() {
+                    ops.push(Op::Delete { spans: deletes });
+                }
+                for (run, off, c) in inserts {
+                    ops.push(Op::Insert {
+                        spans: vec![Span { run, off, len: 1 }],
+                        text: c.to_string(),
+                    });
+                }
+            }
+            if !ops.is_empty() {
+                let index = own.unwrap_or(0);
+                field.apply(&[(index, None, ops.as_slice())], Vec::new(), router, own)?;
+            }
+            holding.answered = Some((Some(control), page));
+        }
+    }
+    Ok(())
+}

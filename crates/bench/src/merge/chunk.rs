@@ -51,7 +51,11 @@
 //!   line;
 //! - `chunk keyedcost` counts an object holding a set of 2,000 and 20,000 members written by 10
 //!   and 100 writers: documents an op within 1.5x at 10x members and at 10x writers, the count
-//!   and the set exact.
+//!   and the set exact;
+//! - `chunk driver contract <seeds> [control]` runs lane 8's driver (`remote::held`) against a
+//!   simulated deployment through the identity oracle; `chunk driver drain [unlined]` drains 1,000
+//!   and 10,000 records at the Lines with no halving and no send waiting on a fold
+//!   (`chunk/driver.rs`).
 //!
 //! Each prints its report line last, the size beside its counted cause
 //! (`docs/engineering/size.yaml`: size is reported, never gated).
@@ -60,6 +64,8 @@
 mod base;
 mod codec;
 mod containers;
+#[cfg(not(target_arch = "wasm32"))]
+mod driver;
 #[cfg(not(target_arch = "wasm32"))]
 mod held;
 mod hostile;
@@ -596,6 +602,15 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command, seeds, rest @ ..] if command == "keyed" => keyed(seeds, rest.first()),
         [command] if command == "keyedcost" => keyedcost(),
         [command] if command == "keyedhostile" => keyedhostile(),
+        #[cfg(not(target_arch = "wasm32"))]
+        [command, case, seeds, rest @ ..] if command == "driver" && case == "contract" => {
+            let seeds = seeds.parse().map_err(|_| "chunk driver contract: seeds".to_owned())?;
+            driver::contract(seeds, rest.first().map(String::as_str))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        [command, case, rest @ ..] if command == "driver" && case == "drain" => {
+            driver::drain(rest.first().is_some_and(|control| control == "unlined"))
+        }
         _ => Err(
             "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost | chunk trees <seeds> [cycles] | chunk treecost | chunk keyed <seeds> [unordered] | chunk keyedcost | chunk keyedhostile"
                 .to_owned(),

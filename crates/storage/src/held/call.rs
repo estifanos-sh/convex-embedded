@@ -273,6 +273,47 @@ impl Field {
         Ok(taken)
     }
 
+    /// A record on the wire the deployment answered not run, or whose call closed: minted again
+    /// with its row unchanged, so it leads the next call byte for byte (build5.md §1, C9).
+    pub fn keep(&mut self, counter: i64) {
+        if let Some(record) = self.records.get_mut(&counter) {
+            if record.phase == Phase::Sent {
+                record.phase = Phase::Minted;
+            }
+        }
+    }
+
+    /// C6: a minted record the deployment never logged goes back to its anchors, its chars local
+    /// again and its row dropped, for the next sweep to mint. Reached only where the writer
+    /// changes: rotation's minted unsent rows, and a call refused RECLAIMED.
+    pub fn release(&mut self, counter: i64) -> Result<(), StorageError> {
+        let Some(record) = self.records.get_mut(&counter) else {
+            return Ok(());
+        };
+        if record.phase == Phase::Local {
+            return Ok(());
+        }
+        record.phase = Phase::Local;
+        record.row.clear();
+        let inserts: Vec<(Handle, u32, u32)> = record
+            .inserts
+            .iter()
+            .map(|insert| (insert.handle, insert.index, insert.len))
+            .collect();
+        for (handle, index, len) in inserts {
+            for k in 0..len {
+                self.view.change(handle + k, 1, &mut |piece| {
+                    piece.cell = Cell::Local {
+                        record: counter,
+                        index: index + k,
+                    };
+                    piece.state = State::Own;
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     /// The first `count` minted records go on the wire: their rows, in counter order.
     pub fn send(&mut self, count: usize) -> Vec<(i64, Vec<Op>)> {
         let mut out = Vec::new();

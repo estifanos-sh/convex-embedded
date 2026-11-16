@@ -15,6 +15,7 @@ mod config;
 pub mod driver;
 mod error;
 mod fields;
+pub mod held;
 mod json;
 pub mod page;
 mod protocol;
