@@ -24,10 +24,12 @@ import { components } from "./mount";
 import schema from "./schema";
 import type { Driving } from "../../../src/component/chunked/answer";
 import { Chain } from "../../../src/component/chunked/chain";
-import { Head } from "../../../src/component/chunked/check";
+import { Check, type Further, Head } from "../../../src/component/chunked/check";
 import { type Logged, Records } from "../../../src/component/chunked/records";
 import type { Snap } from "../../../src/component/chunked/snapshot";
-import { Versions } from "../../../src/component/chunked/version";
+import { type Version, Versions, versionValidator } from "../../../src/component/chunked/version";
+import type { Doc } from "../../../src/component/server";
+import { EmbeddedInvariantError } from "../../../src/lib/error";
 import { Row } from "../../../src/sequence/chunk/op";
 
 type Model = DataModelFromSchemaDefinition<typeof schema>;
@@ -39,9 +41,14 @@ const internalQuery: QueryBuilder<Model, "internal"> = internalQueryGeneric;
 const SETTLE = makeFunctionReference<"mutation", { field: string }, null>("chunked:settle");
 const STALE = makeFunctionReference<
   "query",
-  { note: string; writer: string; ops: ArrayBuffer[] },
+  { note: string; writer: string; ops: ArrayBuffer[]; whole: boolean },
   { value: string; snap: Snap; at: bigint }
 >("chunked:stale");
+const FURTHER = makeFunctionReference<
+  "query",
+  { field: string; incs: number[]; version: Version },
+  Doc<"chunkBodies">[] | null
+>("chunked:further");
 const DRIVING = makeFunctionReference<
   "query",
   { field: string; job: string },
@@ -81,8 +88,8 @@ export const view = query({
 });
 
 export const stale = internalQuery({
-  args: { note: v.string(), writer: v.string(), ops: v.array(v.bytes()) },
-  handler: async (ctx, { note, writer, ops }) => {
+  args: { note: v.string(), writer: v.string(), ops: v.array(v.bytes()), whole: v.boolean() },
+  handler: async (ctx, { note, writer, ops, whole }) => {
     const value = await body(ctx, note);
     const before = await ctx.meta.getTransactionMetrics();
     const snap = await ctx.runQuery(components.embedded.chunks.check, {
@@ -90,16 +97,27 @@ export const stale = internalQuery({
       writer,
       digest: Versions.digest(value),
       ops,
+      whole,
     });
     const after = await ctx.meta.getTransactionMetrics();
+    let rowBytes = 0;
+    for (const row of snap.rows)
+      if (row.records instanceof ArrayBuffer) rowBytes += row.records.byteLength;
     console.log(
       "chunk-check",
       after.documentsRead.used - before.documentsRead.used,
       after.bytesRead.used - before.bytesRead.used,
       snap.rows.length,
+      snap.bodies.length,
+      rowBytes,
     );
     return { value, snap, at: ctx.meta.getSnapshotTs() };
   },
+});
+
+export const further = internalQuery({
+  args: { field: v.string(), incs: v.array(v.number()), version: versionValidator },
+  handler: (ctx, args) => ctx.runQuery(components.embedded.chunks.bodies, args),
 });
 
 /** One device call of `records` on `note`, numbered from `counter`. */
@@ -111,32 +129,46 @@ export const push = mutation({
     records: v.array(v.bytes()),
   },
   handler: async (ctx, { note, writer, counter, records }) => {
-    let checked = await ctx.runQuery(
-      STALE,
-      { note, writer, ops: records },
-      { useStaleSnapshot: true },
-    );
-    if (checked.snap.behind === true) {
-      console.log("chunk-behind");
-      checked = await ctx.runQuery(STALE, { note, writer, ops: records });
-    }
-    const { value, snap } = checked;
-    const asked = { field: note, writer, digest: Versions.digest(value), ops: records };
-    const head = await Head.open(snap, asked, value);
-    const logged: Logged[] = [];
-    const verdicts: string[] = [];
-    for (const [at, bytes] of records.entries()) {
-      const verdict = await head.verdict(
-        counter + at,
-        Row.decode(new Uint8Array(bytes)).ops,
-        (argument) => argument,
-      );
-      if (verdict.kind === "refused") verdicts.push(verdict.code);
-      else {
-        verdicts.push(verdict.kind);
-        logged.push(verdict.logged);
+    const admitted =
+      (await ctx.runQuery(components.embedded.chunks.admitted, { writer })) ?? undefined;
+    const further: Further = {
+      bodies: async (field, incs, version) =>
+        (await ctx.runQuery(
+          FURTHER,
+          { field, incs: [...incs], version },
+          { useStaleSnapshot: true },
+        )) ?? undefined,
+    };
+    const judge = async (whole: boolean) => {
+      const args = { note, writer, ops: records, whole };
+      let checked = await ctx.runQuery(STALE, args, { useStaleSnapshot: true });
+      if (await Check.behind(checked.snap, writer, admitted)) {
+        console.log("chunk-behind");
+        checked = await ctx.runQuery(STALE, args);
       }
-    }
+      const { value, snap } = checked;
+      const asked = { field: note, writer, digest: Versions.digest(value), ops: records };
+      const head = await Head.open(snap, asked, value, further);
+      const logged: Logged[] = [];
+      const verdicts: string[] = [];
+      for (const [at, bytes] of records.entries()) {
+        const verdict = await head.verdict(
+          counter + at,
+          Row.decode(new Uint8Array(bytes)).ops,
+          (argument) => argument,
+        );
+        if (verdict.kind === "unread") return undefined;
+        if (verdict.kind === "refused") verdicts.push(verdict.code);
+        else {
+          verdicts.push(verdict.kind);
+          logged.push(verdict.logged);
+        }
+      }
+      return { head, logged, verdicts };
+    };
+    const judged = (await judge(false)) ?? (await judge(true));
+    if (judged === undefined) throw new EmbeddedInvariantError("chunked: a whole S unread");
+    const { head, logged, verdicts } = judged;
     const first = logged[0];
     const last = logged[logged.length - 1];
     if (first === undefined || last === undefined) return verdicts;
@@ -203,18 +235,29 @@ const fold = async (ctx: GenericMutationCtx<Model>, field: string, job: string):
     rest: 64,
     ...(note?.embedded === undefined ? {} : { entry: note.embedded }),
   };
+  const before = await ctx.meta.getTransactionMetrics();
   const answer = await ctx
     .runMutation(components.embedded.chunks.fold, { ...asked, job: link })
     .catch(async (error: unknown) => {
       console.log("chunk-failed", job, String(error));
-      await ctx.runMutation(components.embedded.chunks.narrow, asked);
+      await ctx.runMutation(components.embedded.chunks.narrow, { ...asked, ...CODE });
       return undefined;
     });
   if (answer === undefined) return;
   if (answer.kind === "folded" && id !== null && note !== null) {
+    const component = await ctx.meta.getTransactionMetrics();
     await ctx.db.patch(id, { body: answer.value, embedded: answer.version });
-    console.log("chunk-fold", answer.records, answer.flipped, answer.more);
-  } else {
+    console.log(
+      "chunk-fold",
+      answer.records,
+      answer.flipped,
+      answer.more,
+      component.bytesWritten.used - before.bytesWritten.used,
+      component.documentsWritten.used - before.documentsWritten.used,
+      answer.value.length,
+    );
+  } else if (answer.kind === "collected" && answer.more) console.log("chunk-collected");
+  else {
     await ctx.scheduler.cancel(link);
     console.log("chunk-idle", answer.kind);
   }

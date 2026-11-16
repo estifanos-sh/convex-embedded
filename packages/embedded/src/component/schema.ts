@@ -177,6 +177,9 @@ export default defineSchema({
     acked: v.optional(v.number()),
     /** The counter the deployment mints the writer's corrections under (`chunked/`). */
     deployed: v.optional(v.number()),
+    /** The newest counter a call of the writer logged on a chunked field: a check whose stale
+     * snapshot holds another predates the writer's last call (`chunked/`). */
+    logged: v.optional(v.number()),
   }).index("by_writer", ["writer"]),
   /**
    * A writer's receipt its device has not acknowledged, one a record in flight.

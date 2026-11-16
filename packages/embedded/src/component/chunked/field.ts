@@ -20,7 +20,7 @@ import { Router } from "../../sequence/chunk/router";
 import { Scalars, Seg, type Span, Text } from "../../sequence/chunk/text";
 import type { Doc } from "../server";
 import { Authors } from "./authors";
-import type { Reads } from "./store";
+import { type Fields, type Reads, stored } from "./store";
 import { Versions } from "./version";
 import type { Paged } from "../../../../../docs/spec/fields/log.yaml";
 
@@ -59,6 +59,17 @@ export interface Judged {
   readonly bytes: number;
 }
 
+/** A control as a reader holds it: stored, or an unstarted field's first state in memory. */
+export type Control = Fields<"chunkHeads">;
+
+/** Where a field's value renders: its row and field name. */
+export interface Place {
+  readonly field: string;
+  readonly table: string;
+  readonly rowId: string;
+  readonly name: string;
+}
+
 export class Field {
   readonly #chunks = new Map<Inc, Chunk>();
   readonly #maps = new KeyMaps();
@@ -71,7 +82,7 @@ export class Field {
   bytes: number;
 
   private constructor(
-    readonly control: Doc<"chunkHeads">,
+    readonly control: Control,
     readonly router: Router,
     private readonly store: Reads,
     readonly copy: boolean,
@@ -114,6 +125,38 @@ export class Field {
 
   static digestSeed(this: void, value: string): string {
     return Versions.digest(Field.seed(value).chunk.encode());
+  }
+
+  /** The control an unstarted field's first fold writes (build4.md §8). */
+  static first(this: void, place: Place, value: string): Control {
+    const { router, chunk } = Field.seed(value);
+    return {
+      field: place.field,
+      table: place.table,
+      rowId: place.rowId,
+      name: place.name,
+      version: { counter: 0, nonce: "" },
+      digest: Versions.digest(value),
+      router: stored(Field.router(router)),
+      head: stored(chunk.encode()),
+      next: 2,
+      writers: 0,
+      bytes: utf8(value),
+      seed: Field.digestSeed(value),
+      cursor: { ts: 0n, seq: -1 },
+    };
+  }
+
+  /** An unstarted field as its first state stands, which a device keys against until a fold
+   * starts it. */
+  static seeded(this: void, store: Reads, place: Place, value: string): Field {
+    const control = Field.first(place, value);
+    return new Field(
+      control,
+      Router.read(new Reader(new Uint8Array(control.router))),
+      store,
+      false,
+    );
   }
 
   get field(): string {
@@ -308,28 +351,61 @@ export class Field {
     return out;
   }
 
-  /** The chunks read that cover chars `from` to `to` of {@link spliced}'s value, as one text, with
-   * the chars they start and end at; none when one of them was not read. */
-  window(from: number, to: number): { view: Text; start: number; end: number } | undefined {
+  /** The chunks that cover chars `from` to `to` of {@link spliced}'s value, each with the char it
+   * starts at, and the char past the last. */
+  #covering(from: number, to: number): { entries: { inc: Inc; at: number }[]; past: number } {
     let at = 0;
-    let start: number | undefined;
-    let end = 0;
-    const segs: Seg[] = [];
+    const entries: { inc: Inc; at: number }[] = [];
     for (const entry of this.router.entries) {
-      const chunk = this.#chunks.get(entry.inc);
-      const chars = chunk?.text.chars ?? entry.chars;
+      const chars = this.#chunks.get(entry.inc)?.text.chars ?? entry.chars;
       const next = at + chars;
       const covers = next > from && at < Math.max(to, from + 1);
       const empty = chars === 0 && at >= from && at <= to;
-      if (covers || empty) {
-        if (chunk === undefined) return undefined;
-        start ??= at;
-        end = next;
-        segs.push(...chunk.text.segs);
-      }
+      if (covers || empty) entries.push({ inc: entry.inc, at });
       at = next;
     }
-    return { view: new Text(segs), start: start ?? at, end: start === undefined ? at : end };
+    return { entries, past: at };
+  }
+
+  /** The chunks covering chars `from` to `to` that this reader has not read. */
+  unread(from: number, to: number): Inc[] {
+    return this.#covering(from, to)
+      .entries.map((entry) => entry.inc)
+      .filter((inc) => !this.#chunks.has(inc));
+  }
+
+  /** Reads each of `incs` its store holds: the ones it does not hold. */
+  async gather(incs: readonly Inc[]): Promise<Inc[]> {
+    const out: Inc[] = [];
+    for (const inc of incs) {
+      const doc = await this.store.body(this.field, inc);
+      if (doc === null) out.push(inc);
+      else this.hold(doc);
+    }
+    return out;
+  }
+
+  /** A chunk read past the reader's own reads, on a snapshot at the control's version. */
+  hold(doc: Doc<"chunkBodies">): void {
+    if (this.#chunks.has(doc.inc)) return;
+    this.#chunks.set(doc.inc, Chunk.decode(new Uint8Array(doc.chunk), doc.inc));
+    this.reads += 1;
+  }
+
+  /** The chunks read that cover chars `from` to `to` of {@link spliced}'s value, as one text, with
+   * the chars they start and end at; none when one of them was not read. */
+  window(from: number, to: number): { view: Text; start: number; end: number } | undefined {
+    const covering = this.#covering(from, to);
+    const segs: Seg[] = [];
+    let end = covering.past;
+    for (const entry of covering.entries) {
+      const chunk = this.#chunks.get(entry.inc);
+      if (chunk === undefined) return undefined;
+      segs.push(...chunk.text.segs);
+      end = entry.at + chunk.text.chars;
+    }
+    const first = covering.entries[0];
+    return { view: new Text(segs), start: first?.at ?? covering.past, end };
   }
 
   chunk(inc: Inc): Chunk | undefined {

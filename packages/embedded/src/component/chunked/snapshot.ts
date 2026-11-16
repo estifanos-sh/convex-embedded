@@ -19,6 +19,7 @@ export const snapValidator = v.object({
   rows: v.array(v.any()),
   markers: v.array(v.any()),
   admissions: v.array(v.any()),
+  counters: v.optional(v.array(v.any())),
   /** The call's ops name a state past this snapshot's, so the push reads `S` in its transaction. */
   behind: v.optional(v.literal(true)),
 });
@@ -32,6 +33,7 @@ interface Held {
   rows: Doc<"chunkRows">[];
   markers: Doc<"chunkMarkers">[];
   admissions: Doc<"admissions">[];
+  counters: Doc<"chunkHosted">[];
 }
 
 const empty = (): Held => ({
@@ -42,16 +44,13 @@ const empty = (): Held => ({
   rows: [],
   markers: [],
   admissions: [],
+  counters: [],
 });
-
-const keep = <T extends { _id: string }>(into: T[], doc: T | null): T | null => {
-  if (doc !== null && !into.some((held) => held._id === doc._id)) into.push(doc);
-  return doc;
-};
 
 /** {@link Reads} that keeps what it read. */
 export class Recorded implements Reads {
   readonly held: Held = empty();
+  readonly #kept = new Set<string>();
 
   constructor(private readonly reads: Reads) {}
 
@@ -63,37 +62,45 @@ export class Recorded implements Reads {
     return { snapshot: this.snapshot, ...this.held };
   }
 
+  #keep<T extends { _id: string }>(into: T[], doc: T | null): T | null {
+    if (doc !== null && !this.#kept.has(doc._id)) {
+      this.#kept.add(doc._id);
+      into.push(doc);
+    }
+    return doc;
+  }
+
   async head(field: string): Promise<Doc<"chunkHeads"> | null> {
-    return keep(this.held.heads, await this.reads.head(field));
+    return this.#keep(this.held.heads, await this.reads.head(field));
   }
 
   async body(field: string, inc: number): Promise<Doc<"chunkBodies"> | null> {
-    return keep(this.held.bodies, await this.reads.body(field, inc));
+    return this.#keep(this.held.bodies, await this.reads.body(field, inc));
   }
 
   async map(field: string, inc: number): Promise<Doc<"chunkMaps"> | null> {
-    return keep(this.held.maps, await this.reads.map(field, inc));
+    return this.#keep(this.held.maps, await this.reads.map(field, inc));
   }
 
   async name(field: string, writer: string): Promise<Doc<"chunkNames"> | null> {
-    return keep(this.held.names, await this.reads.name(field, writer));
+    return this.#keep(this.held.names, await this.reads.name(field, writer));
   }
 
   async bodies(field: string): Promise<Doc<"chunkBodies">[]> {
     const docs = await this.reads.bodies(field);
-    for (const doc of docs) keep(this.held.bodies, doc);
+    for (const doc of docs) this.#keep(this.held.bodies, doc);
     return docs;
   }
 
   async maps(field: string): Promise<Doc<"chunkMaps">[]> {
     const docs = await this.reads.maps(field);
-    for (const doc of docs) keep(this.held.maps, doc);
+    for (const doc of docs) this.#keep(this.held.maps, doc);
     return docs;
   }
 
   async names(field: string): Promise<Doc<"chunkNames">[]> {
     const docs = await this.reads.names(field);
-    for (const doc of docs) keep(this.held.names, doc);
+    for (const doc of docs) this.#keep(this.held.names, doc);
     return docs;
   }
 
@@ -104,22 +111,22 @@ export class Recorded implements Reads {
     limit: number,
   ): Promise<Doc<"chunkRows">[]> {
     const docs = await this.reads.rows(field, cursor, upto, limit);
-    for (const doc of docs) keep(this.held.rows, doc);
+    for (const doc of docs) this.#keep(this.held.rows, doc);
     return docs;
   }
 
   async oldest(field: string): Promise<Doc<"chunkRows"> | null> {
-    return keep(this.held.rows, await this.reads.oldest(field));
+    return this.#keep(this.held.rows, await this.reads.oldest(field));
   }
 
   async own(field: string, writer: string): Promise<Doc<"chunkRows">[]> {
     const docs = await this.reads.own(field, writer);
-    for (const doc of docs) keep(this.held.rows, doc);
+    for (const doc of docs) this.#keep(this.held.rows, doc);
     return docs;
   }
 
   async row(id: Id<"chunkRows">): Promise<Doc<"chunkRows"> | null> {
-    return keep(this.held.rows, await this.reads.row(id));
+    return this.#keep(this.held.rows, await this.reads.row(id));
   }
 
   stub(writer: string, field: string): Promise<Doc<"chunkStubs"> | null> {
@@ -128,16 +135,16 @@ export class Recorded implements Reads {
 
   async markers(writer: string): Promise<Doc<"chunkMarkers">[]> {
     const docs = await this.reads.markers(writer);
-    for (const doc of docs) keep(this.held.markers, doc);
+    for (const doc of docs) this.#keep(this.held.markers, doc);
     return docs;
   }
 
   async marker(id: Id<"chunkMarkers">): Promise<Doc<"chunkMarkers"> | null> {
-    return keep(this.held.markers, await this.reads.marker(id));
+    return this.#keep(this.held.markers, await this.reads.marker(id));
   }
 
-  hosted(field: string): Promise<Doc<"chunkHosted"> | null> {
-    return this.reads.hosted(field);
+  async hosted(field: string): Promise<Doc<"chunkHosted"> | null> {
+    return this.#keep(this.held.counters, await this.reads.hosted(field));
   }
 
   hostedField(table: string, after: string | undefined): Promise<string | undefined> {
@@ -145,7 +152,7 @@ export class Recorded implements Reads {
   }
 
   async admission(writer: string): Promise<Doc<"admissions"> | null> {
-    return keep(this.held.admissions, await this.reads.admission(writer));
+    return this.#keep(this.held.admissions, await this.reads.admission(writer));
   }
 }
 
@@ -153,11 +160,15 @@ export class Recorded implements Reads {
  * answers nothing. */
 export class Snapshot implements Reads {
   readonly #held: Held;
+  readonly #bodies = new Map<string, Doc<"chunkBodies">>();
+  readonly #maps = new Map<string, Doc<"chunkMaps">>();
   readonly snapshot: bigint;
 
   constructor(snap: Snap) {
     this.snapshot = snap.snapshot;
-    this.#held = snap;
+    this.#held = { ...snap, counters: snap.counters ?? [] };
+    for (const doc of this.#held.bodies) this.#bodies.set(`${doc.inc} ${doc.field}`, doc);
+    for (const doc of this.#held.maps) this.#maps.set(`${doc.inc} ${doc.field}`, doc);
   }
 
   head(field: string): Promise<Doc<"chunkHeads"> | null> {
@@ -165,15 +176,11 @@ export class Snapshot implements Reads {
   }
 
   body(field: string, inc: number): Promise<Doc<"chunkBodies"> | null> {
-    return Promise.resolve(
-      this.#held.bodies.find((doc) => doc.field === field && doc.inc === inc) ?? null,
-    );
+    return Promise.resolve(this.#bodies.get(`${inc} ${field}`) ?? null);
   }
 
   map(field: string, inc: number): Promise<Doc<"chunkMaps"> | null> {
-    return Promise.resolve(
-      this.#held.maps.find((doc) => doc.field === field && doc.inc === inc) ?? null,
-    );
+    return Promise.resolve(this.#maps.get(`${inc} ${field}`) ?? null);
   }
 
   name(field: string, writer: string): Promise<Doc<"chunkNames"> | null> {
@@ -224,8 +231,8 @@ export class Snapshot implements Reads {
     return Promise.resolve(this.#held.markers.find((doc) => doc._id === id) ?? null);
   }
 
-  hosted(): Promise<Doc<"chunkHosted"> | null> {
-    return Promise.resolve(null);
+  hosted(field: string): Promise<Doc<"chunkHosted"> | null> {
+    return Promise.resolve(this.#held.counters.find((doc) => doc.field === field) ?? null);
   }
 
   hostedField(): Promise<string | undefined> {

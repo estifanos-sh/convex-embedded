@@ -69,6 +69,7 @@ const entries = {
   chunked: {
     create: { kind: "mutation", placement: "remote", visibility: "public" },
     driving: { kind: "query", placement: "remote", visibility: "internal" },
+    further: { kind: "query", placement: "remote", visibility: "internal" },
     push: { kind: "mutation", placement: "remote", visibility: "public" },
     settle: { kind: "mutation", placement: "remote", visibility: "internal" },
     settled: { kind: "query", placement: "remote", visibility: "public" },
@@ -529,9 +530,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);
 
-export const moduleGraphHash = "0dc99f2ec00251e4998ed86199818ad400cf28d731e0d473d8a684ac1d3a21b7";
+export const moduleGraphHash = "adab0a356e92e03254d6172d740d4b7a5a34bcffea6f80b80f752459fca3ebc1";
 
-export const schemaHash = "a7cf32638676ec1696e77034dc4774b5833f5f7350af1aa3332c8fd051b1a668";
+export const schemaHash = "0948e6a52ce19719d03c0271e3cae16d1d70ee291b8d235e4ae3202dea3a05af";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

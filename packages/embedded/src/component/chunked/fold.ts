@@ -62,7 +62,8 @@ export type Answer =
       readonly flipped: number;
       readonly more: boolean;
     }
-  | { readonly kind: "collected"; readonly flipped: number };
+  /** `more`: rows past the slice are left, which the handed link collects. */
+  | { readonly kind: "collected"; readonly flipped: number; readonly more: boolean };
 
 interface Flipped {
   readonly counter: number;
@@ -76,15 +77,20 @@ const cursorPast = (row: Doc<"chunkRows">): Cursor => ({
 
 export class Folding {
   #flips = 0;
+  /** Each writer's index, read once a fold however many of its rows the slice holds. */
+  readonly #named = new Map<string, number>();
 
   constructor(private readonly store: Store) {}
 
   /** The writer dictionary's index of `writer`, given now if it has none. */
   async #index(field: Field, writer: string, given: { n: number }): Promise<number> {
+    const held = this.#named.get(writer);
+    if (held !== undefined) return held;
     const named = await this.store.name(field.field, writer);
-    if (named !== null) return named.index;
-    const index = given.n++;
-    await this.store.insert("chunkNames", { field: field.field, writer, index });
+    const index = named?.index ?? given.n++;
+    if (named === null)
+      await this.store.insert("chunkNames", { field: field.field, writer, index });
+    this.#named.set(writer, index);
     return index;
   }
 
@@ -128,27 +134,12 @@ export class Folding {
       );
       await this.#drop(row);
     }
-    return { kind: "collected", flipped: this.#flips };
+    return { kind: "collected", flipped: this.#flips, more: rows.length >= ROWS };
   }
 
   /** Starts an unstarted field from its row's value (build4.md §8). */
   async #start(asked: Asked, value: string): Promise<Doc<"chunkHeads">> {
-    const { router, chunk } = Field.seed(value);
-    const id: Id<"chunkHeads"> = await this.store.insert("chunkHeads", {
-      field: asked.field,
-      table: asked.table,
-      rowId: asked.rowId,
-      name: asked.name,
-      version: { counter: 0, nonce: "" },
-      digest: Versions.digest(value),
-      router: stored(Field.router(router)),
-      head: stored(chunk.encode()),
-      next: 2,
-      writers: 0,
-      bytes: new TextEncoder().encode(value).length,
-      seed: Field.digestSeed(value),
-      cursor: { ts: 0n, seq: -1 },
-    });
+    const id: Id<"chunkHeads"> = await this.store.insert("chunkHeads", Field.first(asked, value));
     const control = await this.store.head(asked.field);
     if (control === null || control._id !== id)
       throw new EmbeddedInvariantError("chunked: a started field's control unread");
@@ -224,6 +215,8 @@ export class Folding {
       }
     }
     if (!changed && Versions.equal(asked.entry, control.version)) return { kind: "idle" };
+    const doubled =
+      narrowed === undefined || narrowed === 0 || applied < limit ? undefined : 2 * narrowed;
     const counter = control.version.counter + 1;
     const folded = field.finish(counter);
     const written = new Set(folded.chunks.map((chunk) => chunk.inc));
@@ -240,21 +233,17 @@ export class Folding {
       writers: given.n,
       bytes: field.bytes,
       cursor,
-      narrowed: narrowed === 0 ? undefined : narrowed,
+      narrowed: doubled,
       wedge: undefined,
       ...(asked.job === undefined ? {} : { job: asked.job, bound: this.store.commit }),
     });
     return { kind: "folded", value, version, records: applied, flipped: this.#flips, more };
   }
 
-  /** {@link Wedged}: a failure no record ends, recorded with the code that met it. */
-  async wedge(field: string, wedge: { code: string; digest: string }): Promise<void> {
-    const control = await this.store.head(field);
-    if (control !== null) await this.store.patch("chunkHeads", control._id, { wedge });
-  }
-
-  /** {@link Asked}'s slice narrowed after a failed fold: half the records the last one tried. */
-  async narrow(asked: Asked): Promise<number | null> {
+  /** {@link Asked}'s slice narrowed after a failed fold: half the records the last one tried, or,
+   * where no record ends the failure (a flip that failed, or a slice of none), {@link Wedged}
+   * under `code`, the deployment's wedge pair, answered `null`. */
+  async narrow(asked: Asked, code: { code: string; digest: string }): Promise<number | null> {
     const field = asked.field;
     let control = await this.store.head(field);
     if (control === null) {
@@ -266,6 +255,13 @@ export class Folding {
       tried = 0;
       const rows = await this.store.rows(field, control.cursor, this.store.snapshot, ROWS);
       for (const row of rows) tried += row.last - row.counter + 1;
+      if (tried === 0) tried = undefined;
+    }
+    if (tried === undefined || tried === 0) {
+      await this.store.patch("chunkHeads", control._id, {
+        wedge: { code: code.code, digest: code.digest },
+      });
+      return null;
     }
     const narrowed = Math.floor(tried / 2);
     await this.store.patch("chunkHeads", control._id, { narrowed });

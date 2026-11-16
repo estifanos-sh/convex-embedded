@@ -274,7 +274,16 @@ export class ChunkLoad {
       const at = Number(event.timestamp);
       return at >= phase.from && at <= phase.to;
     });
-    const checks: { docs: number; bytes: number; own: number }[] = [];
+    const checks: { docs: number; bytes: number; own: number; bodies: number; rows: number }[] = [];
+    const foldings: {
+      at: number;
+      took: number;
+      records: number;
+      component: number;
+      docs: number;
+      chars: number;
+    }[] = [];
+    let links = 0;
     let records = 0;
     let folds = 0;
     let idle = 0;
@@ -319,15 +328,51 @@ export class ChunkLoad {
         }
         if (event.willRetry === true) continue;
         if (tag === "chunk-check")
-          checks.push({ docs: Number(a), bytes: Number(b), own: Number(c) });
+          checks.push({
+            docs: Number(a),
+            bytes: Number(b),
+            own: Number(c),
+            bodies: Number(words[4] ?? 0),
+            rows: Number(words[5] ?? 0),
+          });
         else if (tag === "chunk-fold") {
           folds += 1;
           records += Number(a);
           folded += Number(a);
+          const took = typeof event.executionTime === "number" ? event.executionTime : 0;
+          foldings.push({
+            at: Number(event.timestamp),
+            took,
+            records: Number(a),
+            component: Number(words[4] ?? 0),
+            docs: Number(words[5] ?? 0),
+            chars: Number(words[6] ?? 0),
+          });
+          links += 1;
         } else if (tag === "chunk-idle") idle += 1;
+        else if (tag === "chunk-behind") behind += 1;
+        else if (tag === "chunk-unseen") unseen += 1;
         else if (tag === "chunk-failed") failed += 1;
         else if (tag === "chunk-exit") exits.set(a, (exits.get(a) ?? 0) + 1);
       }
+    }
+    const thirds = <T>(values: readonly T[], of: (value: T) => number): number[] => {
+      const third = Math.ceil(values.length / 3);
+      return [0, 1, 2].map((at) => mean(values.slice(at * third, (at + 1) * third).map(of)));
+    };
+    let flying = 0;
+    for (const fold of foldings) {
+      let n = 0;
+      for (const other of foldings)
+        if (other.at - other.took <= fold.at && other.at >= fold.at - fold.took) n += 1;
+      flying = Math.max(flying, n);
+    }
+    const gaps: number[] = [];
+    for (let at = 1; at < foldings.length; at++) {
+      const prev = foldings[at - 1];
+      const next = foldings[at];
+      if (prev !== undefined && next !== undefined)
+        gaps.push(Math.round((next.at - next.took - prev.at) * 1000));
     }
     const pushes = byName.get("chunked:push")?.runs ?? 0;
     const settles = byName.get("chunked:settle")?.runs ?? 0;
@@ -351,6 +396,8 @@ export class ChunkLoad {
         "documents a check": mean(checks.map((check) => check.docs)),
         "bytes a check": mean(checks.map((check) => check.bytes)),
         "own rows a check": mean(checks.map((check) => check.own)),
+        "chunks a check": mean(checks.map((check) => check.bodies)),
+        "own row record bytes a check": mean(checks.map((check) => check.rows)),
         "checks behind": behind,
         "push documents a call":
           pushes === 0 ? 0 : mean([(byName.get("chunked:push")?.docs ?? 0) / pushes]),
@@ -360,6 +407,15 @@ export class ChunkLoad {
         "records settled": records,
         "unfolded behind a push, first half": mean(backlog.slice(0, half)),
         "unfolded behind a push, second half": mean(backlog.slice(half)),
+        "unfolded behind a push, by thirds": thirds(backlog, (n) => n),
+        "records a fold, by thirds": thirds(foldings, (fold) => fold.records),
+        "fold execution ms, by thirds": thirds(foldings, (fold) => fold.took * 1000),
+        "ms from a fold's end to the next's start, by thirds": thirds(gaps, (gap) => gap),
+        "component bytes written a fold": mean(foldings.map((fold) => fold.component)),
+        "component documents written a fold": mean(foldings.map((fold) => fold.docs)),
+        "body chars at the last fold": foldings[foldings.length - 1]?.chars ?? 0,
+        "folds in flight, most": flying,
+        "links a fold": folds === 0 ? 0 : mean([links / folds]),
         "jobs a push": pushes === 0 ? 0 : mean([settles / pushes]),
         "folds a push": pushes === 0 ? 0 : mean([folds / pushes]),
         "jobs a second": mean([settles / phase.seconds]),

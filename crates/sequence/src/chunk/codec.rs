@@ -147,7 +147,8 @@ pub fn read_segments(reader: &mut Reader<'_>, inc: Inc) -> Result<Vec<Seg>, Refu
             Some(prev) => prev.end() + raw,
             None => raw,
         };
-        let len = reader.count()?;
+        // A length, not a count of items after it: a map's segments carry no text.
+        let len = usize::try_from(reader.u32()?).unwrap_or(usize::MAX);
         segs.push(Seg {
             run,
             off,

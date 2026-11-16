@@ -117,7 +117,8 @@ export class Spelling {
       const [run, same] = Spelling.#readRun(reader, prev?.run, head, false);
       const raw = reader.i64();
       const off = same && prev !== undefined ? prev.end + raw : raw;
-      segs.push(new Seg(run, off, reader.count(), ""));
+      // A length, not a count of items after it: a map's segments carry no text.
+      segs.push(new Seg(run, off, reader.u32(), ""));
     }
     return segs;
   }

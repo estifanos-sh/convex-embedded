@@ -24,6 +24,24 @@ import type { FunctionReference } from "convex/server";
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
     chunks: {
+      admitted: FunctionReference<
+        "query",
+        "internal",
+        { writer: string },
+        null | number,
+        Name
+      >;
+      bodies: FunctionReference<
+        "query",
+        "internal",
+        {
+          field: string;
+          incs: Array<number>;
+          version: { counter: number; nonce: string };
+        },
+        null | Array<any>,
+        Name
+      >;
       check: FunctionReference<
         "query",
         "internal",
@@ -31,12 +49,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           digest: string;
           field: string;
           ops: Array<ArrayBuffer>;
+          whole?: boolean;
           writer: string;
         },
         {
           admissions: Array<any>;
           behind?: true;
           bodies: Array<any>;
+          counters?: Array<any>;
           heads: Array<any>;
           maps: Array<any>;
           markers: Array<any>;
@@ -113,13 +133,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             value: string;
             version: { counter: number; nonce: string };
           }
-        | { flipped: number; kind: "collected" },
+        | { flipped: number; kind: "collected"; more: boolean },
         Name
       >;
       hosted: FunctionReference<
         "mutation",
         "internal",
         {
+          entry?: { counter: number; nonce: string };
           field: string;
           name: string;
           rowId: string;
@@ -169,6 +190,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          code: string;
+          digest: string;
           entry?: { counter: number; nonce: string };
           field: string;
           job?: string;
@@ -193,13 +216,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { after?: string; limit: number; table: string },
         Array<string>,
-        Name
-      >;
-      wedge: FunctionReference<
-        "mutation",
-        "internal",
-        { code: string; digest: string; field: string },
-        null,
         Name
       >;
     };

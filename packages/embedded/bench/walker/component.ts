@@ -11,6 +11,10 @@
  * - `race`: the owner chain under random interleavings, with stale snapshots and exits that land
  *   after their reads, at `w` writers and `10w`: every row folded, every insert exactly once, OCC
  *   by pair;
+ * - `own`: a check older than its writer's last call, read again in the push's transaction, and
+ *   its red control that trusts it (log.yaml, Behind);
+ * - `corrected`: a correction past the chunks its check read, at the check's control version and
+ *   with that version moved (Behind);
  * - `markers`: push × settle with markers inserted by the fold and forgotten by the push;
  * - `flips`: per-record flips with the `(row, counter)` cursor and a replaced record (§4.1);
  * - `held`: a counter repeat injected at the fold (§4.3), and its skip control, which must be red;
@@ -20,14 +24,19 @@
  *   calls (§3);
  * - `page`: a page of P = 2,000 rows and the chunk answers a change reports (§2.6);
  * - `halving`: failed folds to isolate one bad record inside a row, at N and 10N (§8);
+ * - `wedged`: a failure no record ends wedges the field under the code's pair (Wedged);
+ * - `collected`: a deleted note's field past one slice of rows (Collected);
+ * - `fold-cost`: one fold of 40 writers' rows, its reads and writes a record (T2);
  * - `hosted`: a hosted burst past 1,000 fields through the table pass (§8);
+ * - `hosted-fold`: a hosted run whose fields fold between its reads and its commit, `S` stale, and
+ *   the red controls reading `S` or the row in its transaction (Behind);
  * - `updated`: `updatedAt` patches × folds, against a plain control (§6).
  */
 import { CommitTsPlaceholder, type GenericId } from "convex/values";
 
 import { Answers } from "../../src/component/chunked/answer";
 import { Chain } from "../../src/component/chunked/chain";
-import { Check, Head } from "../../src/component/chunked/check";
+import { Check, FurtherReads, Head } from "../../src/component/chunked/check";
 import { Field } from "../../src/component/chunked/field";
 import { FLIPS, Folding } from "../../src/component/chunked/fold";
 import { Hosting } from "../../src/component/chunked/hosted";
@@ -235,7 +244,7 @@ interface Rollback {
   drop(txn: Txn): void;
 }
 
-type Kind = "push" | "settle" | "hosted" | "edit" | "query" | "outside" | "pass";
+type Kind = "push" | "push again" | "settle" | "hosted" | "edit" | "query" | "outside" | "pass";
 
 class Txn {
   /** Each read: the commit timestamp of the first later write that meets it. */
@@ -669,8 +678,12 @@ class App {
   /** How many commits a job's stale snapshot may predate the commit that scheduled it. */
   predate = 0n;
   /** Stale reads that predated what they must trust: a push's check older than the state its
-   * device keyed against, a job's older than its own schedule. */
+   * device keyed against or its writer's last call, a job's older than its own schedule. */
   behind = 0;
+  /** Pushes whose correction needed chunks no snapshot at their check's control answered. */
+  unread = 0;
+  /** The red control of `own`: a push trusts a check older than its writer's last call. */
+  trusting = false;
 
   constructor(seed: number) {
     this.random = new Random(seed);
@@ -774,53 +787,72 @@ class App {
       pair?: Pair;
       /** Runs between the push's reads and its commit: another transaction's whole life. */
       between?: () => Promise<void>;
+      /** The snapshot the correction's further chunks are read on, the check's by default. */
+      further?: bigint;
     } = {},
   ): Promise<Pushed> {
     for (let attempt = 0; ; attempt++) {
+      const floor = device.last > this.predate ? device.last - this.predate : 1n;
       const snapshot =
-        options.snapshot ??
-        device.last + BigInt(this.random.below(Number(this.db.clock - device.last) + 1));
-      const stale = this.db.open("query", snapshot < device.last ? device.last : snapshot);
+        options.snapshot ?? floor + BigInt(this.random.below(Number(this.db.clock - floor) + 1));
+      const stale = this.db.open("query", snapshot);
       const ops = records.map((record) => new Row(record.ops).encode().slice().buffer);
-      const read = async (txn: Txn) => {
+      const read = async (txn: Txn, whole: boolean) => {
         const note = this.db.notes.read(txn, field);
         const value = note?.body ?? "";
-        const asked = { field, writer: device.hex, digest: digest(value), ops };
+        const asked = { field, writer: device.hex, digest: digest(value), ops, whole };
         return { note, value, asked, snap: await Check.read(new ModelStore(this.db, txn), asked) };
       };
       const txn = this.db.open("push");
-      let checked = await read(stale);
-      if (checked.snap.behind === true) {
-        this.behind += 1;
-        checked = await read(txn);
-      }
-      const { note, value, asked, snap } = checked;
       const admission = this.#admission(txn, device.hex);
-      const head = await Head.open(snap, asked, value);
-      const verdicts: string[] = [];
-      const logged: Logged[] = [];
-      const pair = options.pair ?? device.pair;
-      const restored = head.restored(pair, note?.embedded);
-      for (const record of records) {
-        const counter =
-          device.counter +
-          logged.length +
-          verdicts.filter((v) => v !== "applied" && v !== "replaced").length;
-        if (restored) {
-          verdicts.push("EMBEDDED_REJECTED");
-          continue;
+      const further = new FurtherReads(
+        new ModelStore(this.db, this.db.open("query", options.further ?? stale.snapshot)),
+      );
+      let again = false;
+      const judge = async (whole: boolean) => {
+        let checked = await read(stale, whole);
+        const behind = this.trusting
+          ? checked.snap.behind === true
+          : await Check.behind(checked.snap, device.hex, admission.logged);
+        if (behind) {
+          this.behind += 1;
+          again = true;
+          checked = await read(txn, whole);
         }
-        const verdict = await head.verdict(
-          counter,
-          record.ops,
-          record.handler ?? ((argument) => argument),
-        );
-        if (verdict.kind === "refused") verdicts.push(verdict.code);
-        else {
-          verdicts.push(verdict.kind);
-          logged.push(verdict.logged);
+        const { note, value, asked, snap } = checked;
+        const head = await Head.open(snap, asked, value, further);
+        const verdicts: string[] = [];
+        const logged: Logged[] = [];
+        const pair = options.pair ?? device.pair;
+        const restored = head.restored(pair, note?.embedded);
+        for (const record of records) {
+          const counter =
+            device.counter +
+            logged.length +
+            verdicts.filter((v) => v !== "applied" && v !== "replaced").length;
+          if (restored) {
+            verdicts.push("EMBEDDED_REJECTED");
+            continue;
+          }
+          const verdict = await head.verdict(
+            counter,
+            record.ops,
+            record.handler ?? ((argument) => argument),
+          );
+          if (verdict.kind === "unread") return undefined;
+          if (verdict.kind === "refused") verdicts.push(verdict.code);
+          else {
+            verdicts.push(verdict.kind);
+            logged.push(verdict.logged);
+          }
         }
-      }
+        return { head, verdicts, logged, pair };
+      };
+      const first0 = await judge(false);
+      if (first0 === undefined) this.unread += 1;
+      const judged = first0 ?? (await judge(true));
+      if (judged === undefined) throw new EmbeddedInvariantError("gate: a whole S unread");
+      const { head, verdicts, logged, pair } = judged;
       const store = new ModelStore(this.db, txn);
       this.db.tables.admissions.write(txn, admission._id, {
         ...admission,
@@ -850,7 +882,7 @@ class App {
         await new Log(store).write({ writer: device.hex, rows: [], forget: options.forget ?? [] });
       if (attempt === 0) await options.between?.();
       if (!this.db.commit(txn)) {
-        this.db.conflict("push", this.db.against(txn));
+        this.db.conflict(again ? "push again" : "push", this.db.against(txn));
         if (attempt > 64) throw new EmbeddedInvariantError("gate: a push retried past 64");
         continue;
       }
@@ -931,7 +963,7 @@ class App {
         this.failed += 1;
         const retry = this.db.open("settle");
         const { job: _, ...narrowing } = asked;
-        await new Folding(new ModelStore(this.db, retry)).narrow(narrowing);
+        await new Folding(new ModelStore(this.db, retry)).narrow(narrowing, this.code);
         this.db.schedule(retry, "link", field);
         if (!this.db.commit(retry)) this.db.conflict("settle", this.db.against(retry));
         this.db.end(id);
@@ -947,7 +979,7 @@ class App {
             note._creationTime,
           ),
         );
-      else this.db.cancel(txn, link);
+      else if (answer.kind !== "collected" || !answer.more) this.db.cancel(txn, link);
       if (attempt === 0) await between?.();
       if (!this.db.commit(txn)) {
         this.db.conflict("settle", this.db.against(txn));
@@ -999,23 +1031,40 @@ class App {
 
   scheduled = 0;
 
-  /** A hosted run writing `values` into its notes in one mutation: one table wake. */
-  async hosted(values: ReadonlyMap<string, string>): Promise<number> {
+  /** A hosted run writing `values` into its notes in one mutation: one table wake. `S` is read on
+   * the run's stale snapshot, or in its transaction (`within`); the row on the stale snapshot
+   * (`row: "stale"`) or in the transaction. `between` runs between its reads and its commit. */
+  async hosted(
+    values: ReadonlyMap<string, string>,
+    options: { within?: boolean; row?: "stale"; between?: () => Promise<void> } = {},
+  ): Promise<number> {
+    const stale = this.db.open("query");
     const txn = this.db.open("hosted");
     let rows = 0;
     for (const [field, written] of values) {
-      const note = this.db.notes.read(txn, field);
+      const note = this.db.notes.read(options.row === "stale" ? stale : txn, field);
       if (note === null) continue;
-      const row = await new Hosting(new ModelStore(this.db, txn)).write({
-        field,
-        table: "notes",
-        rowId: field,
-        name: "body",
-        value: note.body,
-        written,
-      });
+      const snap =
+        options.within === true
+          ? undefined
+          : await Hosting.read(new ModelStore(this.db, stale), field);
+      const row = await new Hosting(new ModelStore(this.db, txn)).write(
+        {
+          field,
+          table: "notes",
+          rowId: field,
+          name: "body",
+          value: note.body,
+          ...(note.embedded === undefined ? {} : { entry: note.embedded }),
+          written,
+        },
+        snap,
+      );
       if (row !== null) rows += 1;
+      else if (note.body !== written)
+        this.db.notes.write(txn, field, system<Note>({ ...note, body: written }, field, 0));
     }
+    await options.between?.();
     this.db.schedule(txn, "pass", "notes");
     if (!this.db.commit(txn)) this.db.conflict("hosted", this.db.against(txn));
     return rows;
@@ -1115,10 +1164,13 @@ const race = async (
   const wrong = exactly(app, devices, names);
   const conflicts = occ(app);
   const pushOcc = Object.entries(conflicts)
-    .filter(([pair]) => pair.startsWith("push"))
+    .filter(([pair]) => pair.startsWith("push×"))
     .reduce((n, [, k]) => n + k, 0);
   const jobs = app.db.jobs.size;
   const settles = conflicts["settle×settle"] ?? 0;
+  const folding = app.db.spent.filter((each) => each.kind === "settle");
+  const per = (of: (spent: Spent) => number): number =>
+    Math.round((folding.reduce((n, each) => n + of(each.spent), 0) / app.folds) * 100) / 100;
   return {
     gate: "race",
     predate: Number(predate),
@@ -1131,6 +1183,10 @@ const race = async (
     jobs,
     "jobs/push": Math.round((jobs / app.pushes) * 100) / 100,
     folds: app.folds,
+    "records a fold": Math.round((app.pushes / app.folds) * 100) / 100,
+    "ranges a fold": per((spent) => spent.ranges),
+    "documents read a fold": per((spent) => spent.docs),
+    "documents written a fold": per((spent) => spent.written),
     idle: app.idle,
     exits: Object.fromEntries(app.exits),
     drained: ran,
@@ -1367,6 +1423,86 @@ const held = async (seed: number, skip: boolean): Promise<Line> => {
     body,
     flipped,
     pass: checked === "EMBEDDED_INVARIANT" && named && untouched,
+  };
+};
+
+/** log.yaml, Behind: a check whose stale snapshot predates its writer's last call reads `S` again
+ * in the push's transaction, so a handler writing the whole value meets that call's chars; the
+ * red control trusts the snapshot, and the earlier call's char outlives the handler's clear. */
+const own = async (seed: number, trusting: boolean): Promise<Line> => {
+  const app = new App(seed);
+  app.trusting = trusting;
+  app.note("o", "ab");
+  const device = new Device(0, app);
+  const before = app.db.clock;
+  await app.push(
+    device,
+    "o",
+    [{ ops: await app.edit(device, "o", (t) => `${t}${device.char()}`) }],
+    {
+      snapshot: app.db.clock,
+    },
+  );
+  const ops = await app.edit(device, "o", (t) => `${t}${device.char()}`);
+  const pushed = await app.push(device, "o", [{ ops, handler: () => "" }], { snapshot: before });
+  await app.drain();
+  const body = app.body("o");
+  return {
+    gate: "own",
+    ...(trusting ? { control: "trusting" } : {}),
+    verdicts: pushed.verdicts,
+    "read again in the transaction": app.behind,
+    body,
+    pass: body === "" && pushed.verdicts[0] === "replaced",
+  };
+};
+
+/** log.yaml, Behind: a correction past the chunks its check read reads them on a snapshot at the
+ * check's control version, or, where that version moved, reads `S` again whole and judges the call
+ * again. */
+const corrected = async (seed: number, moved: boolean): Promise<Line> => {
+  const app = new App(seed);
+  app.note("w", "");
+  const device = new Device(0, app);
+  const other = new Device(1, app);
+  const long = "w".repeat(12_000);
+  await app.push(device, "w", [{ ops: await app.edit(device, "w", () => long) }], {
+    snapshot: app.db.clock,
+  });
+  await app.drain();
+  const at = app.db.clock;
+  const chunks = (await app.view(device, "w", at)).field?.router.entries.length ?? 0;
+  const ops = await app.edit(device, "w", (t) => `q${t}`);
+  let typed = "";
+  if (moved) {
+    typed = other.char();
+    await app.push(other, "w", [{ ops: await app.edit(other, "w", (t) => `${typed}${t}`) }], {
+      snapshot: app.db.clock,
+    });
+    await app.drain();
+  }
+  const pushed = await app.push(device, "w", [{ ops, handler: (argument) => `${argument}!` }], {
+    snapshot: at,
+    further: app.db.clock,
+  });
+  await app.drain();
+  const body = app.body("w");
+  const want = `${typed}q${long}!`;
+  return {
+    gate: "corrected",
+    moved,
+    chunks,
+    verdicts: pushed.verdicts,
+    "judged again whole": app.unread,
+    body: `${body.slice(0, 4)}…${body.slice(-2)}(${body.length})`,
+    pass:
+      chunks > 2 &&
+      body.length === want.length &&
+      body.endsWith("!") &&
+      body.includes("q") &&
+      (typed === "" || body.includes(typed)) &&
+      pushed.verdicts[0] === "replaced" &&
+      app.unread === (moved ? 1 : 0),
   };
 };
 
@@ -1739,6 +1875,114 @@ const halving = async (rows: number, records: number, seed: number): Promise<Lin
   };
 };
 
+/** T2's fold at the preview's 10w shape: `writers` writers' rows of one record each, all in one
+ * slice, and what that one fold reads and writes, a fold and a record. */
+const foldCost = async (writers: number, rows: number, seed: number): Promise<Line> => {
+  const app = new App(seed);
+  app.note("c", "ab");
+  const devices = Array.from({ length: writers }, (_, at) => new Device(at, app));
+  for (const device of devices)
+    await app.push(device, "c", [{ ops: await app.edit(device, "c", (t) => `${t}.`) }]);
+  await app.drain();
+  for (let n = 0; n < rows; n++) {
+    const device = devices[n % writers];
+    if (device === undefined) continue;
+    await app.push(
+      device,
+      "c",
+      [{ ops: await app.edit(device, "c", insertAt(device.char(), app.random)) }],
+      {
+        snapshot: app.db.clock,
+      },
+    );
+  }
+  const from = app.db.spent.length;
+  const ready = app.db.ready.splice(0);
+  const first = ready[0];
+  if (first !== undefined) await app.fold(first, "c");
+  const spent = app.db.spent.slice(from).find((each) => each.kind === "settle")?.spent;
+  return {
+    gate: "fold-cost",
+    writers,
+    rows,
+    "ranges a fold": spent?.ranges,
+    "documents read a fold": spent?.docs,
+    "documents written a fold": spent?.written,
+    "ranges a record": spent === undefined ? 0 : Math.round((spent.ranges / rows) * 100) / 100,
+    "documents written a record":
+      spent === undefined ? 0 : Math.round((spent.written / rows) * 100) / 100,
+    pass: spent !== undefined && spent.ranges <= writers + 8,
+  };
+};
+
+/** log.yaml, Collected: a deleted note's field holding more rows than one slice reads, each
+ * flipped by the link its collecting fold hands. */
+const collected = async (rows: number, seed: number): Promise<Line> => {
+  const app = new App(seed);
+  app.note("k", "ab");
+  const device = new Device(0, app);
+  await app.push(device, "k", [{ ops: await app.edit(device, "k", (t) => `${t}.`) }]);
+  await app.drain();
+  for (let n = 0; n < rows; n++)
+    await app.push(
+      device,
+      "k",
+      [{ ops: await app.edit(device, "k", (t) => `${t}${device.char()}`) }],
+      {
+        snapshot: app.db.clock,
+      },
+    );
+  const txn = app.db.open("outside");
+  app.db.notes.write(txn, "k", null);
+  app.db.commit(txn);
+  await app.drain();
+  const flipped = app.db.tables.chunkMarkers.now.flatMap((mark) => mark.flipped).length;
+  return {
+    gate: "collected",
+    rows,
+    flipped,
+    left: app.db.tables.chunkRows.now.length,
+    pass: flipped === rows && app.db.tables.chunkRows.now.length === 0,
+  };
+};
+
+/** log.yaml, Wedged: an outside write whose adoption fails every fold, records or none: the
+ * slice narrows to one record, the flip of it fails too, and the field wedges under the code's
+ * pair, each later job exiting on it. */
+const wedged = async (records: number, seed: number): Promise<Line> => {
+  const app = new App(seed);
+  app.note("z", "ab");
+  const device = new Device(0, app);
+  await app.push(device, "z", [{ ops: await app.edit(device, "z", (t) => `${t}.`) }]);
+  await app.drain();
+  const batch: { ops: Op[] }[] = [];
+  for (let n = 0; n < records; n++)
+    batch.push({ ops: await app.edit(device, "z", (t) => `${t}${device.char()}`) });
+  await app.push(device, "z", batch.slice(0, 1), { snapshot: app.db.clock });
+  app.outside("z", (note) => ({ body: `${note.body}${POISON}` }));
+  app.db.poison = true;
+  let ran = 0;
+  while (app.db.ready.length > 0 && ran < 1_000) {
+    const [id] = app.db.ready.splice(0, 1);
+    if (id !== undefined) await app.job(id, app.db.clock);
+    ran += 1;
+  }
+  const control = app.db.tables.chunkHeads.now.find((doc) => doc.field === "z");
+  return {
+    gate: "wedged",
+    failed: app.failed,
+    jobs: ran,
+    exits: Object.fromEntries(app.exits),
+    wedge: control?.wedge,
+    flipped: app.db.tables.chunkMarkers.now.length,
+    pass:
+      ran < 1_000 &&
+      control?.wedge?.digest === app.code.digest &&
+      app.exits.get("wedged") === 1 &&
+      app.db.tables.chunkMarkers.now.length === 0,
+  };
+};
+
 /** §8: a hosted run past 1,000 fields, woken through the table pass. */
 const hosted = async (fields: number, seed: number): Promise<Line> => {
   const app = new App(seed);
@@ -1778,6 +2022,62 @@ const hosted = async (fields: number, seed: number): Promise<Line> => {
       passes === Math.ceil(fields / 800) &&
       app.scheduled <= 801 &&
       app.db.occ.size === 0,
+  };
+};
+
+/** log.yaml, Behind: a hosted run whose fields' folds commit between its reads and its commit.
+ * `S` read stale meets no fold; read in the transaction (the red control, as before) it meets
+ * every fold that moved the control. A row read in the transaction meets the fold's write of it
+ * either way, as any Convex writer of that document does. */
+const hostedFold = async (
+  fields: number,
+  seed: number,
+  options: { within?: boolean; row?: "stale" },
+): Promise<Line> => {
+  const app = new App(seed);
+  const names = Array.from({ length: fields }, (_, at) => `t${at}`);
+  for (const name of names) app.note(name, "old");
+  const device = new Device(0, app);
+  for (const name of names)
+    await app.push(device, name, [{ ops: await app.edit(device, name, (t) => `${t}.`) }], {
+      snapshot: app.db.clock,
+    });
+  await app.drain();
+  for (const name of names)
+    await app.push(
+      device,
+      name,
+      [{ ops: await app.edit(device, name, insertAt(device.char(), app.random)) }],
+      { snapshot: app.db.clock },
+    );
+  const values = new Map(names.map((name) => [name, `new ${name}`]));
+  await app.hosted(values, {
+    ...options,
+    between: async () => {
+      const ready = app.db.ready.splice(0);
+      for (const id of ready) await app.job(id, app.db.clock);
+    },
+  });
+  for (let round = 0; round < 64 && app.db.ready.length > 0; round++) await app.drain();
+  const wrong = exactly(app, [device], names);
+  const shaped = names.filter((name) => {
+    const body = Array.from(app.body(name))
+      .filter((c) => !device.typed.includes(c))
+      .join("");
+    return body === `new ${name}`;
+  }).length;
+  const conflicts = occ(app);
+  const hostedSettle = conflicts["hosted×settle"] ?? 0;
+  return {
+    gate: "hosted-fold",
+    fields,
+    s: options.within === true ? "transaction" : "stale",
+    row: options.row ?? "transaction",
+    "hosted×settle": hostedSettle,
+    occ: conflicts,
+    wrong,
+    shaped,
+    pass: wrong === 0 && shaped === fields && hostedSettle === 0,
   };
 };
 
@@ -1856,6 +2156,15 @@ export class ComponentGate {
       lines.push(await race(40, 2, 4_000, 2, 20n));
       lines.push(await unchained(2));
     }
+    if (want("own")) {
+      lines.push(await own(13, false));
+      const control = await own(13, true);
+      lines.push({ ...control, pass: !control.pass });
+    }
+    if (want("corrected")) {
+      lines.push(await corrected(14, false));
+      lines.push(await corrected(14, true));
+    }
     if (want("markers")) lines.push(await markers(3));
     if (want("flips")) lines.push(await flips(4));
     if (want("held")) {
@@ -1875,7 +2184,20 @@ export class ComponentGate {
       lines.push(await halving(16, 32, 10));
       lines.push(await halving(160, 32, 10));
     }
+    if (want("wedged")) lines.push(await wedged(1, 16));
+    if (want("collected")) lines.push(await collected(1_100, 17));
+    if (want("fold-cost")) {
+      lines.push(await foldCost(40, 180, 18));
+      lines.push(await foldCost(40, 1_000, 18));
+    }
     if (want("hosted")) lines.push(await hosted(1_001, 11));
+    if (want("hosted-fold")) {
+      lines.push(await hostedFold(20, 15, { row: "stale" }));
+      const within = await hostedFold(20, 15, { row: "stale", within: true });
+      lines.push({ ...within, control: "within", pass: !within.pass });
+      const row = await hostedFold(20, 15, {});
+      lines.push({ ...row, control: "row", pass: !row.pass });
+    }
     if (want("updated")) lines.push(await updated(4, 400, 12));
     let ok = true;
     for (const line of lines) {

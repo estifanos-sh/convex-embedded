@@ -17,7 +17,9 @@ Slice:
     (Flipped). A fold that failed narrows the next slice by records, half the last one's, down to
     one (Settled), and a slice so narrowed may stop inside a row: the cursor then names the row
     before it and the last counter folded, `through`, which the row's stub holds too, so the next
-    slice resumes at that row's next record and a status query sees the record folded.
+    slice resumes at that row's next record and a status query sees the record folded. A fold that
+    takes all of a narrowed slice doubles the next, and one whose rows ran out inside it ends the
+    narrowing, so a failure no later record repeats narrows no fold after it.
   from: [Cursor, Bounded]
 
 Rendered:
@@ -987,6 +989,24 @@ Exit:
     which the same holds, which descends only to an older row, so it ends. A read off the
     transaction meets no writer, so an exit takes no conflict.
   from: [Control, Idle, Woken, Snapshot, Collected, runtime/meta.Stale]
+
+Behind:
+  rule: >-
+    A push's check reads its field's `S` with `useStaleSnapshot`: the control, the chunks the call's
+    ops and its writer's own unfolded rows reach, every chunk when the row's value is not the
+    control's, and the writer's admission row, whose `logged` names the newest counter that writer's
+    calls logged, which each call's log writes. The push reads that row in its transaction, which
+    it writes, and trusts `S` only when both name the same counter and the snapshot's router holds
+    every chunk the call's ops reach: a snapshot that predates the writer's last call holds neither
+    that call's rows nor the head they folded into, and one that predates the state the device keyed
+    against holds no chunk its ops name. Otherwise it reads `S` again in its transaction, whose reads
+    a fold then meets. A correction spanning chunks the check did not read reads them with
+    `useStaleSnapshot` on a control at `S`'s version, or, the control moved there, reads `S` whole
+    and judges the call again. A hosted run reads the hosted writer's `S` the same way, every chunk,
+    and trusts it when its `hosted:{field}` counter is the transaction's and its control is the one
+    the row's value renders, or the one the row's entry names; otherwise it reads `S` in its
+    transaction.
+  from: [Snapshot, Exit, runtime/meta.Stale, principles.NoLoss]
 
 Woken:
   rule: >-

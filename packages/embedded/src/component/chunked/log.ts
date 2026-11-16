@@ -2,8 +2,9 @@
  * The push's log of a call (build3.md §1, build5.md §3, §4.2): one row document a field, each beside
  * its own stub, insert-only, naming the wake its call scheduled; the writer's forgotten markers
  * deleted by id, each one the call's stale check saw, so the transaction reads no marker range and
- * meets no fold inserting another; and the deployment's counter for the writer written into its
- * admission row, which the push holds already. Nothing shared is read or written.
+ * meets no fold inserting another; and the deployment's counter for the writer and the newest
+ * counter it logged written into its admission row, which the push holds already. Nothing shared
+ * is read or written.
  */
 import type { Id } from "../server";
 import { type Store } from "./store";
@@ -69,11 +70,27 @@ export class Log {
       if (marker !== null && marker.writer === logging.writer)
         await this.store.delete("chunkMarkers", id);
     }
-    if (logging.deployed !== undefined) {
-      const admission = await this.store.admission(logging.writer);
-      if (admission !== null && admission.deployed !== logging.deployed)
-        await this.store.patch("admissions", admission._id, { deployed: logging.deployed });
-    }
+    let logged: number | undefined;
+    if (logging.hosted !== true)
+      for (const row of logging.rows) logged = Math.max(logged ?? row.last, row.last);
+    if (logging.deployed === undefined && logged === undefined) return ids;
+    const admission = await this.store.admission(logging.writer);
+    const held = {
+      ...(logging.deployed === undefined ? {} : { deployed: logging.deployed }),
+      ...(logged === undefined ? {} : { logged }),
+    };
+    if (admission === null)
+      await this.store.insert("admissions", {
+        writer: logging.writer,
+        clock: 0,
+        readyThrough: 0,
+        ...held,
+      });
+    else if (
+      (held.deployed !== undefined && admission.deployed !== held.deployed) ||
+      (held.logged !== undefined && admission.logged !== held.logged)
+    )
+      await this.store.patch("admissions", admission._id, held);
     return ids;
   }
 }

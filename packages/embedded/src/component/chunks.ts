@@ -7,14 +7,15 @@
  */
 import { v } from "convex/values";
 
-import { mutation, query } from "./server";
+import { internal } from "./_generated/api";
+import { type Id, internalQuery, mutation, query } from "./server";
 import { Answers } from "./chunked/answer";
-import { Check } from "./chunked/check";
+import { Check, FurtherReads } from "./chunked/check";
 import { Folding } from "./chunked/fold";
 import { Hosting } from "./chunked/hosted";
 import { Tabled } from "./chunked/pass";
 import { Log } from "./chunked/log";
-import { snapValidator } from "./chunked/snapshot";
+import { type Snap, snapValidator } from "./chunked/snapshot";
 import { ConvexReads, ConvexStore, stored } from "./chunked/store";
 import { pairValidator, versionValidator } from "./chunked/version";
 import { Capabilities } from "./sequenced/capabilities";
@@ -49,9 +50,38 @@ const cursorValidator = v.object({
 
 /** `S`'s documents on the caller's (stale) snapshot. */
 export const check = query({
-  args: { field: v.string(), writer: v.string(), digest: v.string(), ops: v.array(v.bytes()) },
+  args: {
+    field: v.string(),
+    writer: v.string(),
+    digest: v.string(),
+    ops: v.array(v.bytes()),
+    whole: v.optional(v.boolean()),
+  },
   returns: snapValidator,
   handler: (ctx, args) => Check.read(new ConvexReads(ctx), args),
+});
+
+/** The newest counter the writer's calls logged, which the push reads in its transaction to
+ * trust its check's stale snapshot (`Check.behind`). */
+export const admitted = query({
+  args: { writer: v.string() },
+  returns: v.union(v.null(), v.number()),
+  handler: async (ctx, args) => (await new ConvexReads(ctx).admission(args.writer))?.logged ?? null,
+});
+
+/** The chunks a push's correction needs past its check's, on a stale snapshot whose control is
+ * at `version`, or none (`Further`). */
+export const bodies = query({
+  args: { field: v.string(), incs: v.array(v.number()), version: versionValidator },
+  returns: v.union(v.null(), v.array(v.any())),
+  handler: async (ctx, args) => {
+    const docs = await new FurtherReads(new ConvexReads(ctx)).bodies(
+      args.field,
+      args.incs,
+      args.version,
+    );
+    return docs === undefined ? null : [...docs];
+  },
 });
 
 export const log = mutation({
@@ -97,32 +127,23 @@ export const fold = mutation({
       flipped: v.number(),
       more: v.boolean(),
     }),
-    v.object({ kind: v.literal("collected"), flipped: v.number() }),
+    v.object({ kind: v.literal("collected"), flipped: v.number(), more: v.boolean() }),
   ),
   handler: (ctx, args) => new Folding(new ConvexStore(ctx)).run(args),
 });
 
 /** A fold that failed narrows the field's next slice by half, down to one record, which the next
- * fold then flips `limitExceeded` (build4.md §4, build5.md §8). */
+ * fold then flips `limitExceeded` (build4.md §4, build5.md §8); one no record ends wedges the
+ * field under the deployment's pair, answered `null`. */
 export const narrow = mutation({
-  args: askedValidator,
+  args: { ...askedValidator, code: v.string(), digest: v.string() },
   returns: v.union(v.null(), v.number()),
-  handler: (ctx, args) => new Folding(new ConvexStore(ctx)).narrow(args),
+  handler: (ctx, { code, digest, ...asked }) =>
+    new Folding(new ConvexStore(ctx)).narrow(asked, { code, digest }),
 });
 
-export const wedge = mutation({
-  args: { field: v.string(), code: v.string(), digest: v.string() },
-  returns: v.null(),
-  handler: async (ctx, args) => {
-    await new Folding(new ConvexStore(ctx)).wedge(args.field, {
-      code: args.code,
-      digest: args.digest,
-    });
-    return null;
-  },
-});
-
-/** A hosted (c) run's write of one field: `S` read stale inside, its row logged (build3.md §6). */
+/** A hosted (c) run's write of one field: `S` read stale inside, its row logged (build3.md §6);
+ * none when the field is unstarted, its value then written into the row plainly. */
 export const hosted = mutation({
   args: {
     field: v.string(),
@@ -130,10 +151,24 @@ export const hosted = mutation({
     rowId: v.string(),
     name: v.string(),
     value: v.string(),
+    entry: v.optional(versionValidator),
     written: v.string(),
   },
   returns: v.union(v.null(), v.id("chunkRows")),
-  handler: (ctx, args) => new Hosting(new ConvexStore(ctx)).write(args),
+  handler: async (ctx, args): Promise<Id<"chunkRows"> | null> => {
+    const snap: Snap = await ctx.runQuery(
+      internal.chunks.hostedState,
+      { field: args.field },
+      { useStaleSnapshot: true },
+    );
+    return await new Hosting(new ConvexStore(ctx)).write(args, snap);
+  },
+});
+
+export const hostedState = internalQuery({
+  args: { field: v.string() },
+  returns: snapValidator,
+  handler: (ctx, args) => Hosting.read(new ConvexReads(ctx), args.field),
 });
 
 /** The table pass (build5.md §8): the fields of `table` past `after` with unfolded hosted rows,
