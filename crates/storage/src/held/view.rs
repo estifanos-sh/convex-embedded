@@ -229,6 +229,13 @@ impl View {
         Ok((self.tree.span(at), at.item))
     }
 
+    /// The handle of the cell at position `items`, shown or not.
+    #[must_use]
+    pub fn at(&self, items: u64) -> Option<Handle> {
+        let found = self.tree.seek(&|sum| sum.items, items)?;
+        Some(self.tree.span(found.at).first + found.at.item)
+    }
+
     /// The handle of the shown char at `index`.
     #[must_use]
     pub fn shown(&self, index: u64) -> Option<Handle> {

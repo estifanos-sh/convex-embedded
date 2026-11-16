@@ -608,6 +608,9 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
             driver::contract(seeds, rest.first().map(String::as_str))
         }
         #[cfg(not(target_arch = "wasm32"))]
+        [command, case, rest @ ..] if command == "driver" && case == "order" => {
+            driver::order(rest.first().is_some_and(|control| control == "anchor"))
+        }
         [command, case, rest @ ..] if command == "driver" && case == "drain" => {
             driver::drain(rest.first().is_some_and(|control| control == "unlined"))
         }

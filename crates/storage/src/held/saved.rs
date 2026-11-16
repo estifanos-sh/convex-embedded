@@ -292,7 +292,7 @@ impl Field {
                 continue;
             };
             let mut rest = text.as_str();
-            let (index, mut first, mut len) = (record.chars(), None, 0u32);
+            let (mut index, mut first, mut len) = (record.chars(), None, 0u32);
             for span in spans {
                 let cut = sequence::chunk::text::byte(rest, span.len);
                 let (head, tail) = rest.split_at(cut);
@@ -311,8 +311,16 @@ impl Field {
                             .held(&piece.run, off)?
                             .ok_or_else(|| lost("minted char"))?;
                         let expected = first.map(|first: Handle| first + len);
-                        if expected.is_some_and(|expected| expected != keyed.handle) {
-                            return Err(lost("minted char in its row's order"));
+                        if let Some(handle) = first.filter(|_| expected != Some(keyed.handle)) {
+                            record.inserts.push(Insert {
+                                after: None,
+                                index,
+                                len,
+                                handle,
+                            });
+                            index += len;
+                            first = None;
+                            len = 0;
                         }
                         first.get_or_insert(keyed.handle);
                         len += 1;

@@ -285,21 +285,48 @@ impl Field {
 
     /// C6: a minted record the deployment never logged goes back to its anchors, its chars local
     /// again and its row dropped, for the next sweep to mint. Reached only where the writer
-    /// changes: rotation's minted unsent rows, and a call refused RECLAIMED.
+    /// changes: rotation's minted unsent rows, and a call refused RECLAIMED. Each insert is
+    /// anchored again on the cell before it as the view stands, for its first anchor may have
+    /// gone with the gap it was once the local after.
     pub fn release(&mut self, counter: i64) -> Result<(), StorageError> {
-        let Some(record) = self.records.get_mut(&counter) else {
+        let Some(record) = self.records.get(&counter) else {
             return Ok(());
         };
         if record.phase == Phase::Local {
             return Ok(());
         }
-        record.phase = Phase::Local;
-        record.row.clear();
         let inserts: Vec<(Handle, u32, u32)> = record
             .inserts
             .iter()
             .map(|insert| (insert.handle, insert.index, insert.len))
             .collect();
+        let mut anchors = Vec::with_capacity(inserts.len());
+        let own: Vec<(Handle, Handle)> = inserts
+            .iter()
+            .map(|(handle, _, len)| (*handle, handle + len))
+            .collect();
+        for (handle, _, _) in &inserts {
+            let mut items = self.view.locate(*handle)?;
+            let mut after = None;
+            while let Some(before) = items.checked_sub(1) {
+                let cell = self.view.at(before).ok_or_else(|| lost("cell"))?;
+                if !own.iter().any(|(first, end)| (*first..*end).contains(&cell)) {
+                    after = Some(cell);
+                    break;
+                }
+                items = before;
+            }
+            anchors.push(after);
+        }
+        let record = self
+            .records
+            .get_mut(&counter)
+            .ok_or_else(|| lost("record"))?;
+        record.phase = Phase::Local;
+        record.row.clear();
+        for (insert, after) in record.inserts.iter_mut().zip(anchors) {
+            insert.after = after;
+        }
         for (handle, index, len) in inserts {
             for k in 0..len {
                 self.view.change(handle + k, 1, &mut |piece| {

@@ -492,8 +492,9 @@ impl Field {
         Ok(Some(record))
     }
 
-    /// Re-keys every keyed cell of an incarnation a map retired, and takes the router the fold
-    /// wrote.
+    /// Re-keys every keyed cell of an incarnation a map retired into the incarnations that stand
+    /// after every map of `made` (a catch-up's maps chain across its folds), and takes the router
+    /// the last fold wrote.
     fn adopt(&mut self, made: Vec<Map>, router: Router) -> Result<(), StorageError> {
         #[cfg(feature = "bench")]
         if self.controls.unadopted {
@@ -503,15 +504,24 @@ impl Field {
             }
             return Ok(());
         }
+        let incs: Vec<u32> = made
+            .iter()
+            .map(|map| map.inc)
+            .filter(|inc| self.view.router.holds(*inc))
+            .collect();
+        for map in made {
+            self.maps.insert(map);
+        }
         let mut moved = Vec::new();
-        for map in &made {
-            for (handle, run, off, len) in self.view.of(map.inc)? {
+        let mut read = FxHashSet::default();
+        for inc in incs {
+            for (handle, run, off, len) in self.view.of(inc)? {
                 let span = Span {
                     run,
                     off,
                     len: len as usize,
                 };
-                moved.push((handle, map.moved(&span).map_err(crate::fields::engine)?));
+                moved.push((handle, self.maps.current(&span, u32::MAX, &mut read).map_err(crate::fields::engine)?));
             }
         }
         self.view.router = router;
@@ -522,9 +532,6 @@ impl Field {
                 self.work.rekeyed += span.len as u64;
                 at += u32::try_from(span.len).map_err(|_| lost("length"))?;
             }
-        }
-        for map in made {
-            self.maps.insert(map);
         }
         Ok(())
     }

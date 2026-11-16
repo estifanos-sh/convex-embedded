@@ -83,13 +83,20 @@ pub(super) struct Config {
     pub(super) deletes: f64,
     pub(super) offline: f64,
     pub(super) multi: bool,
+    /// Each device makes 1 to `burst` edits a round, so a call carries several records.
+    pub(super) burst: usize,
     pub(super) handler: Handler,
     /// A transition snapshot reaches its device after the pushes of its round.
     pub(super) delay: bool,
+    /// The drain's world: no view snapshots and no save at each commit, the oracle unread.
+    pub(super) light: bool,
     pub(super) controls: Controls,
     /// `DAUTHOR=pusher`: a correction minted under the pusher's device author and the
     /// deployment's counter.
     pub(super) pusher: bool,
+    /// The 500 + writer id range (wmint2.md, W11): the deployment author is the device author of
+    /// an index `devices` past the pusher's, one a rotated writer is admitted at.
+    pub(super) range: bool,
     /// The deleted-char anchor: a correction's insert minted after the last char it deletes.
     pub(super) anchor: bool,
 }
@@ -110,8 +117,10 @@ impl Config {
         deletes: 0.35,
         offline: 0.0,
         multi: true,
+        burst: 4,
         handler: Handler::Mix,
         delay: true,
+        light: false,
         controls: Controls {
             release_tail: false,
             tail_last: false,
@@ -123,6 +132,7 @@ impl Config {
             unlined: false,
         },
         pusher: false,
+        range: false,
         anchor: false,
     };
 }
@@ -288,6 +298,7 @@ impl Deployment {
             for span in spans {
                 let run = sequence::chunk::key::resolve(&span.run, own);
                 if author(&run) != Some(Author::device(Who::Index(own))) {
+                    if std::env::var("DRIVER_TRACE").is_ok() { eprintln!("HONEST author {:?} own {own} run {run:?}", author(&run)); }
                     return false;
                 }
                 let off = span.off;
@@ -295,6 +306,7 @@ impl Deployment {
                     self.ever
                         .contains(&(Run::clone(&run), off + i64::try_from(k).unwrap_or(0)))
                 }) {
+                    if std::env::var("DRIVER_TRACE").is_ok() { eprintln!("HONEST held key own {own} run {run:?} off {off}"); }
                     return false;
                 }
             }
@@ -350,8 +362,10 @@ impl Deployment {
         }
     }
 
-    /// The correction from `view` to `written`, minted under `author` at the writer's counter:
-    /// kept anchors, or the deleted-char anchor under the control.
+    /// The correction from `view` to `written`, by identity: each char `written` lacks deleted,
+    /// each run of fresh chars minted under `author` at the writer's counter between the kept
+    /// chars either side of it (§4.4), or, under the control, after the char before its right
+    /// anchor in `view`, deleted or not.
     fn correct(
         &self,
         view: &Text,
@@ -360,44 +374,58 @@ impl Deployment {
         counter: &mut i64,
         anchor: bool,
     ) -> Out<Vec<Op>> {
-        let old: Vec<char> = view.render().chars().collect();
-        let new: Vec<char> = written.chars().collect();
-        let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-        let suffix = old
-            .iter()
-            .rev()
-            .zip(new.iter().rev())
-            .take(old.len().min(new.len()) - prefix)
-            .take_while(|(a, b)| a == b)
-            .count();
+        let old = ids(&view.render());
+        let new = ids(written);
+        let at: FxHashMap<u32, usize> = old.iter().enumerate().map(|(k, id)| (*id, k)).collect();
+        let kept: FxHashSet<u32> = new.iter().copied().collect();
         let mut ops = Vec::new();
-        let spans = view.spans(prefix, old.len() - suffix);
-        let deleted = !spans.is_empty();
-        if deleted {
+        let mut spans: Vec<Span> = Vec::new();
+        for (k, id) in old.iter().enumerate() {
+            if kept.contains(id) {
+                continue;
+            }
+            let span = view.at(k).ok_or("a deleted char's key")?;
+            match spans.last_mut() {
+                Some(last) if last.run == span.run && last.off + i64::try_from(last.len).unwrap_or(0) == span.off => {
+                    last.len += 1;
+                }
+                _ => spans.push(span),
+            }
+        }
+        if !spans.is_empty() {
             ops.push(Op::Delete { spans });
         }
-        let middle: String = new
-            .get(prefix..new.len() - suffix)
-            .unwrap_or_default()
-            .iter()
-            .collect();
-        if !middle.is_empty() {
-            let left_at = if anchor && deleted {
-                old.len() - suffix - 1
+        let mut k = 0;
+        while k < new.len() {
+            if new.get(k).is_some_and(|id| at.contains_key(id)) {
+                k += 1;
+                continue;
+            }
+            let start = k;
+            while new.get(k).is_some_and(|id| !at.contains_key(id)) {
+                k += 1;
+            }
+            let left = start
+                .checked_sub(1)
+                .and_then(|left| new.get(left))
+                .and_then(|id| at.get(id).copied());
+            let right = new.get(k).and_then(|id| at.get(id).copied());
+            let left = if anchor {
+                right.map_or(old.len(), |right| right).checked_sub(1)
             } else {
-                prefix.wrapping_sub(1)
+                left
             };
-            let left = left_at.checked_add(0).and_then(|index| {
-                if index == usize::MAX {
-                    None
-                } else {
-                    view.at(index)
-                }
-            });
-            let right = view.at(old.len() - suffix);
+            let left = left.and_then(|left| view.at(left));
+            let right = right.and_then(|right| view.at(right));
             let left_key = left.as_ref().map(|span| Key::char(&span.run, span.off));
             let right_key = right.as_ref().map(|span| Key::char(&span.run, span.off));
-            let len = middle.chars().count();
+            let text: String = new
+                .get(start..k)
+                .unwrap_or_default()
+                .iter()
+                .map(|id| id_char(*id))
+                .collect();
+            let len = k - start;
             let Minted { run, off } = mint(
                 left_key.as_ref(),
                 right_key.as_ref(),
@@ -409,7 +437,7 @@ impl Deployment {
             .map_err(fault)?;
             ops.push(Op::Insert {
                 spans: vec![Span { run, off, len }],
-                text: middle,
+                text,
             });
         }
         Ok(ops)
@@ -487,8 +515,13 @@ impl Deployment {
             } else {
                 self.put(&mut view, ops, own)?;
                 self.remember(ops, own);
-                let argument = ids(&view.text.render());
-                let written = self.handle(&argument, config.handler, next_id);
+                let (argument, written) = if config.handler == Handler::Write {
+                    (Vec::new(), Vec::new())
+                } else {
+                    let argument = ids(&view.text.render());
+                    let written = self.handle(&argument, config.handler, next_id);
+                    (argument, written)
+                };
                 if written == argument {
                     logged.push(Logged {
                         counter: *counter,
@@ -500,6 +533,9 @@ impl Deployment {
                     let text: String = written.iter().map(|id| id_char(*id)).collect();
                     let who = if config.pusher {
                         Author::device(Who::Index(own))
+                    } else if config.range {
+                        let past = u32::try_from(config.devices).unwrap_or(0);
+                        Author::device(Who::Index(own + past))
                     } else {
                         Author::deployment(Who::Index(own))
                     };
@@ -670,6 +706,7 @@ impl Deployment {
         self.entry = Some(self.control);
         self.value = self.render();
         self.folds += 1;
+        self.ts += 1;
         self.fold_ts.push(self.ts);
         Ok(())
     }
@@ -709,6 +746,7 @@ impl Deployment {
         Chunks::Started {
             control: self.control,
             page: self.page(),
+            writer,
             own: self.writers.get(&writer),
             router: self.field.router.clone(),
             chunks,
@@ -761,6 +799,8 @@ pub(super) struct Device {
     cost: u64,
     pub(super) opens: usize,
     last_wanted: usize,
+    /// The `ts` of the last transition delivered: a session never goes back.
+    delivered: u64,
 }
 
 /// What a run's devices authored, by identity.
@@ -787,6 +827,9 @@ pub(super) struct Failures {
     pub(super) claims: usize,
     pub(super) shown: usize,
     pub(super) anchors: usize,
+    /// Replaced records in the review's shape whose writer typed in the gap afterwards: the
+    /// order check's cases, which no failure counts.
+    pub(super) gapped: usize,
 }
 
 impl Failures {
@@ -801,7 +844,6 @@ impl Failures {
             + self.errors
             + self.claims
             + self.shown
-            + self.anchors
             > 0
     }
 
@@ -817,6 +859,7 @@ impl Failures {
         self.claims += other.claims;
         self.shown += other.shown;
         self.anchors += other.anchors;
+        self.gapped += other.gapped;
     }
 }
 
@@ -880,6 +923,7 @@ impl World {
                 cost: 1_660,
                 opens: 0,
                 last_wanted: 0,
+                delivered: 0,
             });
         }
         let mut world = Self {
@@ -915,7 +959,20 @@ impl World {
 
     fn deliver(&mut self, index: usize, transition: Transition) -> Out<()> {
         let device = self.device(index)?;
-        let settled = device.held.transition(transition).map_err(|error| held(&error))?;
+        if transition.ts < device.delivered {
+            return Ok(());
+        }
+        device.delivered = transition.ts;
+        let summary = if std::env::var("DRIVER_TRACE").is_ok() {
+            let pair = device.held.pair(FIELD);
+            let router: Vec<(u32, u32)> = device.held.field(FIELD).map(|f| f.view.router.entries().iter().map(|e| (e.inc, e.version)).collect()).unwrap_or_default();
+            let answers: Vec<String> = transition.chunks.iter().map(|(_, c)| match c {
+                Chunks::Started { control, router, chunks, maps, .. } => format!("control {control:?} router {:?} chunks {:?} maps {:?}", router.entries().iter().map(|e| (e.inc, e.version)).collect::<Vec<_>>(), chunks.iter().map(|c| c.inc).collect::<Vec<_>>(), maps.iter().map(|m| (m.inc, m.at)).collect::<Vec<_>>()),
+                Chunks::Unstarted { .. } => "unstarted".to_owned(),
+            }).collect();
+            format!("pair {pair:?} router {router:?} answers {answers:?}")
+        } else { String::new() };
+        let settled = device.held.transition(transition).map_err(|error| { if !summary.is_empty() { eprintln!("ERR {error} {summary}"); } format!("transition: {error}") })?;
         let wanted = device.held.wanted();
         let open = wanted.chunks.len();
         if open > device.last_wanted {
@@ -952,6 +1009,15 @@ impl World {
             .chars()
             .filter(|c| device.deleted.contains_key(&char_id(*c)))
             .count();
+        if shown > 0 && std::env::var("DRIVER_TRACE").is_ok() && self.shown == 0 {
+            let render = field.render();
+            let c = render.chars().find(|c| device.deleted.contains_key(&char_id(*c))).unwrap_or('?');
+            let by = device.deleted.get(&char_id(c)).copied().unwrap_or(-1);
+            let phases: Vec<String> = field.records.values().map(|r| format!("{}:{:?}", r.counter, r.phase)).collect();
+            eprintln!("SHOWN device {index} char {} deleted by record {by}; records {phases:?}; head {:?}", char_id(c), ids(&self.deployment.render()));
+            eprintln!("  view {:?}", ids(&render));
+            for piece in field.view.pieces() { eprintln!("    {:?} {:?} hidden {} {:?}", piece.state, piece.cell, piece.hidden, ids(&piece.text)); }
+        }
         self.shown += shown;
         Ok(())
     }
@@ -979,6 +1045,10 @@ impl World {
         let device = self.device(index)?;
         let cost = device.cost;
         device.held.author(FIELD, counter, cost);
+        if self.config.light {
+            return Ok(());
+        }
+        let device = self.devices.get_mut(index).ok_or("device")?;
         let render = device.held.field(FIELD).map(Field::render).unwrap_or_default();
         device.snapshots.push(ids(&render));
         device.durable = device.held.save().map_err(|error| held(&error))?;
@@ -1000,26 +1070,32 @@ impl World {
     }
 
     pub(super) fn insert(&mut self, index: usize, at: usize, len: usize) -> Out<()> {
-        let mut text = String::new();
         let first = self.next_id;
-        for _ in 0..len {
-            text.push(id_char(self.next_id));
-            self.next_id += 1;
-        }
-        let device = self.device(index)?;
+        self.next_id += u32::try_from(len).unwrap_or(0);
+        let typed: Vec<u32> = (first..self.next_id).collect();
+        self.type_ids(index, at, &typed)
+    }
+
+    /// `index` types the chars `typed` at `at`.
+    fn type_ids(&mut self, index: usize, at: usize, typed: &[u32]) -> Out<()> {
+        let text: String = typed.iter().map(|id| id_char(*id)).collect();
+        let light = self.config.light;
+        let device = self.devices.get_mut(index).ok_or("device")?;
         let field = device.held.field_mut(FIELD).ok_or("field")?;
-        let anchor = at
-            .checked_sub(1)
-            .and_then(|left| field.render().chars().nth(left))
-            .map(char_id);
+        let anchor = if light {
+            None
+        } else {
+            at.checked_sub(1)
+                .and_then(|left| field.render().chars().nth(left))
+                .map(char_id)
+        };
         let counter = field
             .insert(u64::try_from(at).unwrap_or(0), &text)
             .map_err(|error| held(&error))?;
-        let typed: Vec<u32> = (first..self.next_id).collect();
-        for id in &typed {
+        for id in typed {
             self.ledger.inserted.insert(*id, (index, counter));
         }
-        self.ledger.typed.insert((index, counter), (typed, anchor));
+        self.ledger.typed.insert((index, counter), (typed.to_vec(), anchor));
         self.commit(index, counter)
     }
 
@@ -1030,6 +1106,7 @@ impl World {
         device.held = Held::open(&device.durable).map_err(|error| held(&error))?;
         device.held.controls = controls;
         device.inbox.clear();
+        device.delivered = 0;
         self.counts.crashes += 1;
         self.exchange(index)
     }
@@ -1041,17 +1118,9 @@ impl World {
         if device.offline || device.held.busy() {
             return Ok(());
         }
-        let Some(call) = device.held.send().map_err(|error| held(&error))? else {
+        let Some(call) = device.held.send().map_err(|error| format!("send: {error}"))? else {
             return Ok(());
         };
-        if call.records.is_empty() {
-            device.held.answer(Answer::Ran {
-                ts: 0,
-                verdicts: Vec::new(),
-            })
-            .map_err(|error| held(&error))?;
-            return Ok(());
-        }
         if call.fence {
             device.durable = device.held.save().map_err(|error| held(&error))?;
         }
@@ -1067,7 +1136,7 @@ impl World {
             return self.crash(index);
         }
         let device = self.device(index)?;
-        let settled = device.held.answer(answer).map_err(|error| held(&error))?;
+        let settled = device.held.answer(answer).map_err(|error| format!("answer: {error}"))?;
         self.settle(index, &settled);
         self.watch(index)
     }
@@ -1078,7 +1147,7 @@ impl World {
         if device.offline {
             return Ok(());
         }
-        if device.held.rotate(fresh).map_err(|error| held(&error))? {
+        if device.held.rotate(fresh).map_err(|error| format!("rotate: {error}"))? {
             device.durable = device.held.save().map_err(|error| held(&error))?;
             self.ledger.writers.entry(index).or_default().push(fresh);
             self.counts.rotations += 1;
@@ -1103,7 +1172,10 @@ impl World {
             } else if !device.offline && toggle < offline && !device.held.busy() {
                 device.offline = true;
             }
-            self.edit(index)?;
+            let edits = 1 + self.random.below(self.config.burst.max(1));
+            for _ in 0..edits {
+                self.edit(index)?;
+            }
             if self.config.delay {
                 let device = self.devices.get(index).ok_or("device")?;
                 if !device.offline {
@@ -1288,7 +1360,17 @@ impl World {
             };
             let kept: FxHashSet<u32> = written.iter().copied().collect();
             let had: FxHashSet<u32> = argument.iter().copied().collect();
-            if typed.is_empty() || typed.iter().any(|id| kept.contains(id)) {
+            let gone: Vec<usize> = argument
+                .iter()
+                .enumerate()
+                .filter(|(_, id)| !kept.contains(id))
+                .map(|(at, _)| at)
+                .collect();
+            let (Some(&first), Some(&last)) = (gone.first(), gone.last()) else {
+                continue;
+            };
+            let tail = argument.get(last + 1 - typed.len().min(last + 1)..=last);
+            if typed.is_empty() || last + 1 - first != gone.len() || tail != Some(typed.as_slice()) {
                 continue;
             }
             let fresh: Vec<usize> = written
@@ -1318,8 +1400,18 @@ impl World {
                     chained.extend(ids_typed.iter().filter_map(|id| position.get(id).copied()));
                 }
             }
+            if chained.is_empty() {
+                continue;
+            }
+            failures.gapped += 1;
             let last_fresh = fresh.iter().max().copied().unwrap_or(0);
             if chained.iter().any(|at| *at < last_fresh) {
+                if std::env::var("DRIVER_TRACE").is_ok() {
+                    eprintln!("ANCHOR device {device} record {counter} typed {typed:?} argument {argument:?} written {written:?} fresh at {fresh:?} chained at {chained:?}");
+                    let lo = chained.iter().chain(&fresh).min().copied().unwrap_or(0).saturating_sub(3);
+                    eprintln!("  final {:?}", final_ids.get(lo..(lo + 14).min(final_ids.len())));
+                    for ((d, c), (t, a)) in &self.ledger.typed { if *d == device && c > counter && a.is_some_and(|a| typed.contains(&a) || chained.iter().any(|_| false)) { eprintln!("  later {c} {t:?} after {a:?}"); } }
+                }
                 failures.anchors += 1;
             }
         }
@@ -1408,6 +1500,23 @@ fn controlled(name: &str) -> Option<Box<dyn Fn(&mut Config) -> bool>> {
             config.pusher = true;
             config.room == 0.0 && config.hosted == 0.0
         }),
+        "digest" => Box::new(|config: &mut Config| {
+            config.controls.digest = true;
+            true
+        }),
+        "unbound" => Box::new(|config: &mut Config| {
+            config.controls.unbound = true;
+            config.delay
+        }),
+        "version" => Box::new(|config: &mut Config| {
+            config.controls.by_version = true;
+            true
+        }),
+        "range" => Box::new(|config: &mut Config| {
+            config.range = true;
+            config.rotate *= 5.0;
+            config.rotate > 0.0
+        }),
         "anchor" => Box::new(|config: &mut Config| {
             config.anchor = true;
             config.room == 0.0 && config.hosted == 0.0
@@ -1480,6 +1589,7 @@ fn line(named: &Named, seeds: u32) -> (serde_json::Value, usize) {
         "claims": total.claims,
         "shownAgain": total.shown,
         "anchorOrder": total.anchors,
+        "anchorCases": total.gapped,
         "errors": total.errors,
         "firstError": first_error,
         "calls": counts.calls,
@@ -1505,8 +1615,39 @@ fn line(named: &Named, seeds: u32) -> (serde_json::Value, usize) {
 
 /// The contract configs, 0 failed runs each; or one control, which must fail at least one run
 /// in the configs it applies to.
+fn probe() -> Option<Named> {
+    let spec = std::env::var("DRIVER_PROBE").ok()?;
+    let mut config = Config::BASE;
+    for pair in spec.split(',') {
+        let (key, value) = pair.split_once('=')?;
+        let f: f64 = value.parse().unwrap_or(0.0);
+        let n: usize = value.parse().unwrap_or(0);
+        match key {
+            "devices" => config.devices = n,
+            "rounds" => config.rounds = n,
+            "fold" => config.fold_every = n,
+            "lag" => config.lag = n == 1,
+            "refuse" => config.refuse = f,
+            "room" => config.room = f,
+            "close" => config.close = f,
+            "crash" => config.crash = f,
+            "rotate" => config.rotate = f,
+            "flip" => config.flip = f,
+            "hosted" => config.hosted = f,
+            "deletes" => config.deletes = f,
+            "offline" => config.offline = f,
+            "multi" => config.multi = n == 1,
+            "burst" => config.burst = n,
+            "write" => config.handler = if n == 1 { Handler::Write } else { Handler::Mix },
+            "delay" => config.delay = n == 1,
+            _ => return None,
+        }
+    }
+    Some(Named { name: "probe", config })
+}
+
 pub(super) fn contract(seeds: u32, control: Option<&str>) -> Out<()> {
-    let mut named = configs();
+    let mut named = probe().map_or_else(configs, |probe| vec![probe]);
     if let Some(name) = control {
         let apply = controlled(name).ok_or_else(|| format!("chunk driver contract: no control {name}"))?;
         named.retain_mut(|each| apply(&mut each.config));
@@ -1534,6 +1675,7 @@ fn drained(n: usize, micros: u64, every: usize, unlined: bool) -> Out<serde_json
         devices: 1,
         refuse: 0.0,
         handler: Handler::Write,
+        light: true,
         controls: Controls {
             unlined,
             ..Config::BASE.controls
@@ -1561,6 +1703,10 @@ fn drained(n: usize, micros: u64, every: usize, unlined: bool) -> Out<serde_json
         let waiting = device.held.unsettled() > 0 && !device.held.busy();
         let unsent = waiting && device_unanswered(device);
         if !sent && unsent {
+            if std::env::var("DRIVER_TRACE").is_ok() {
+                let phases: Vec<String> = device.held.field(FIELD).map(|f| f.records.values().take(3).map(|r| format!("{}:{:?}", r.counter, r.phase)).collect()).unwrap_or_default();
+                eprintln!("GATED calls {} unsettled {} pair {:?} wanted {:?} first {phases:?}", device.held.counts.calls, device.held.unsettled(), device.held.pair(FIELD), device.held.wanted());
+            }
             gated += 1;
         }
         sends += usize::from(sent);
@@ -1624,6 +1770,61 @@ pub(super) fn drain(unlined: bool) -> Out<()> {
         (false, true) | (true, false) => Ok(()),
         (false, false) => Err(format!("chunk driver drain: {}", red.join("; "))),
         (true, true) => Err("chunk driver drain: the unlined control halved nothing".to_owned()),
+    }
+}
+
+/// §4.4's scripted case (wmint2-review.md, `intent`): S = "L s R" with `s` a flagged seed char,
+/// the writer types a flagged `x` after `s`, the handler swaps "s x" for one fresh flagged `f`,
+/// and before the correction reaches it the writer types `y` after `x`. A serial plain Convex run
+/// reads "L f y R". Answers how many cases put `y` first.
+fn intent(anchor: bool) -> Out<(usize, usize)> {
+    let mut wrong = 0;
+    let mut cases = 0;
+    for s in (6..19u32).step_by(6) {
+        for seed in 1..=40 {
+            let config = Config {
+                devices: 1,
+                refuse: 0.0,
+                delay: false,
+                anchor,
+                ..Config::BASE
+            };
+            let mut world = World::new(config, seed)?;
+            let at = usize::try_from(s).unwrap_or(0) + 1;
+            world.next_id += seed * 6;
+            let x = world.next_id.next_multiple_of(6);
+            world.next_id = x + 1;
+            world.type_ids(0, at, &[x])?;
+            world.send(0)?;
+            let y = world.next_id;
+            world.next_id += 1;
+            world.type_ids(0, at + 1, &[y])?;
+            world.send(0)?;
+            world.finish()?;
+            let head = ids(&world.deployment.render());
+            let f = head.iter().position(|id| flagged(*id) && *id > x);
+            let y = head.iter().position(|id| *id == y);
+            cases += 1;
+            match (f, y) {
+                (Some(f), Some(y)) if f < y => {}
+                _ => wrong += 1,
+            }
+        }
+    }
+    Ok((wrong, cases))
+}
+
+/// §4.4's order, red under the deleted-char anchor.
+pub(super) fn order(anchor: bool) -> Out<()> {
+    let (wrong, cases) = intent(anchor)?;
+    println!(
+        "{}",
+        serde_json::json!({"driver": "intent", "anchor": if anchor { "deleted" } else { "kept" }, "cases": cases, "yBeforeF": wrong})
+    );
+    match (anchor, wrong) {
+        (false, 0) | (true, 1..) => Ok(()),
+        (false, _) => Err(format!("chunk driver order: y before f in {wrong} of {cases}")),
+        (true, 0) => Err("chunk driver order: the deleted-anchor control put y first nowhere".to_owned()),
     }
 }
 

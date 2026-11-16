@@ -20,7 +20,7 @@ use sequence::chunk::op::Op;
 use sequence::chunk::router::Router;
 use sequence::chunk::text::Span;
 use sequence::Writer;
-use storage::held::{Field, Phase, Saved, State, ROW_BOUND};
+use storage::held::{Cell, Field, Phase, Saved, State, ROW_BOUND};
 
 use crate::error::RemoteError;
 
@@ -66,6 +66,8 @@ pub enum Chunks {
     Started {
         control: Version,
         page: Page,
+        /// The writer the subscription asked as, and its index once a fold gave it one.
+        writer: Writer,
         own: Option<u32>,
         router: Router,
         chunks: Vec<Chunk>,
@@ -454,7 +456,10 @@ impl Held {
                 .take(part)
                 .map(|(seq, (name, counter))| (*seq, name.clone(), *counter))
                 .collect();
-            return self.carry(chosen, false).map(Some);
+            if !chosen.is_empty() {
+                return self.carry(chosen, false).map(Some);
+            }
+            self.parts.clear();
         }
         let (run, call) = if self.unlined() {
             (1_000_000, 15_000_000)
@@ -466,28 +471,23 @@ impl Held {
         let mut chosen: Vec<(u64, String, i64)> = Vec::new();
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         let (mut runs, mut in_run, mut total) = (1usize, 0u64, 0u64);
-        let mut refused = Vec::new();
         for (seq, (name, counter)) in &self.order {
             let holding = self.fields.get(name).ok_or_else(|| broken("a record's field"))?;
             if !holding.keyable() {
                 break;
             }
             let micros = self.cost.get(&(name.clone(), *counter)).copied().unwrap_or(0);
-            if micros > run {
-                if chosen.is_empty() {
-                    refused.push((*seq, name.clone(), *counter));
-                    continue;
-                }
+            if !chosen.is_empty() && micros > run {
                 break;
             }
-            if in_run + micros > run {
+            if !chosen.is_empty() && in_run + micros > run {
                 if runs == most_runs || total + micros > call {
                     break;
                 }
                 runs += 1;
                 in_run = 0;
             }
-            if total + micros > call {
+            if !chosen.is_empty() && total + micros > call {
                 break;
             }
             in_run += micros;
@@ -523,12 +523,10 @@ impl Held {
             }
         }
         chosen.truncate(cut);
-        if !refused.is_empty() {
-            self.parts.clear();
+        if chosen.is_empty() {
+            return Ok(None);
         }
-        let mut call = self.carry(chosen, fence)?;
-        call.runs = self.runs(&call);
-        Ok(Some(call))
+        self.carry(chosen, fence).map(Some)
     }
 
     /// Runs of a call's records at the user Line.
@@ -735,17 +733,12 @@ impl Held {
             for (_, name, counter) in flight.iter().skip(flight.len() - tail) {
                 self.holding(name)?.field.release(*counter)?;
             }
+            self.defer(tail);
             return Ok(());
         }
         #[cfg(feature = "bench")]
         if self.controls.tail_last && !self.parts.is_empty() {
-            let rest: usize = self.parts.iter().sum();
-            let seqs: Vec<u64> = self.order.keys().take(tail + rest).copied().collect();
-            let entries: Vec<(String, i64)> = self.order.values().take(tail + rest).cloned().collect();
-            let (front, back) = entries.split_at(tail);
-            for (seq, entry) in seqs.iter().zip(back.iter().chain(front)) {
-                self.order.insert(*seq, entry.clone());
-            }
+            self.defer(tail);
             self.parts.push_back(tail);
             return Ok(());
         }
@@ -754,13 +747,26 @@ impl Held {
         Ok(())
     }
 
+    /// A control's order: the `tail` leading records go behind the queued halves.
+    #[cfg(feature = "bench")]
+    fn defer(&mut self, tail: usize) {
+        let rest: usize = self.parts.iter().sum();
+        let seqs: Vec<u64> = self.order.keys().take(tail + rest).copied().collect();
+        let entries: Vec<(String, i64)> = self.order.values().take(tail + rest).cloned().collect();
+        let (front, back) = entries.split_at(tail.min(entries.len()));
+        for (seq, entry) in seqs.iter().zip(back.iter().chain(front)) {
+            self.order.insert(*seq, entry.clone());
+        }
+    }
+
     fn holding(&mut self, name: &str) -> Out<&mut Holding> {
         self.fields.get_mut(name).ok_or_else(|| broken("field"))
     }
 
     /// A transition of the session: every result valid at one version. Markers refuse first,
-    /// then the chunk answers land, the page's pairs are read, the status queries fold what they
-    /// show folded, and a folded record's overlay drops once the chunks are at its transition.
+    /// the status queries show what is folded, then the chunk answers land (a folded record's
+    /// chars the answer lacks leave with the head's), the page's pairs are read, and a folded
+    /// record's overlay drops once the chunks are at its transition.
     pub fn transition(&mut self, transition: Transition) -> Out<Vec<Settled>> {
         self.seen += 1;
         let at = self.seen;
@@ -778,10 +784,9 @@ impl Held {
                 continue;
             };
             for (counter, code) in &marker.flipped {
-                let judged = holding
-                    .pending
-                    .get(counter)
-                    .is_some_and(|pending| pending.writer == marker.writer && (unbound || pending.ts <= ts));
+                let judged = holding.pending.get(counter).is_some_and(|pending| {
+                    pending.writer == marker.writer && (unbound || pending.ts <= ts)
+                });
                 if !judged {
                     continue;
                 }
@@ -795,10 +800,24 @@ impl Held {
             }
             self.revised.insert(marker.id);
         }
-        for (name, chunks) in transition.chunks {
-            if let Some(holding) = self.fields.get_mut(&name) {
-                land(holding, chunks)?;
-                holding.ask = false;
+        for (writer, name, status) in &transition.status {
+            let Some(holding) = self.fields.get_mut(name) else {
+                continue;
+            };
+            for (counter, pending) in &mut holding.pending {
+                if pending.writer != *writer || pending.folded.is_some() {
+                    continue;
+                }
+                if !unbound && pending.ts > ts {
+                    continue;
+                }
+                let folded = status.is_none_or(|status| {
+                    *counter < status.counter
+                        || status.through.is_some_and(|through| *counter <= through)
+                });
+                if folded {
+                    pending.folded = Some(at);
+                }
             }
         }
         let digest = self.digest_only();
@@ -815,41 +834,31 @@ impl Held {
                 }
             }
         }
+        for (name, chunks) in transition.chunks {
+            if let Some(holding) = self.fields.get_mut(&name) {
+                land(holding, chunks, self.writer)?;
+                holding.ask = false;
+            }
+        }
         for holding in self.fields.values_mut() {
             if Self::agrees(digest, holding) {
                 holding.current = at;
-            }
-        }
-        for (writer, name, status) in &transition.status {
-            let Some(holding) = self.fields.get_mut(name) else {
-                continue;
-            };
-            for (counter, pending) in &mut holding.pending {
-                if pending.writer != *writer || pending.folded.is_some() {
-                    continue;
-                }
-                if !unbound && pending.ts > ts {
-                    continue;
-                }
-                let folded = match status {
-                    None => true,
-                    Some(status) => {
-                        *counter < status.counter
-                            || status.through.is_some_and(|through| *counter <= through)
-                    }
-                };
-                if folded {
-                    pending.folded = Some(at);
-                }
             }
         }
         for (name, holding) in &mut self.fields {
             let done: Vec<i64> = holding
                 .pending
                 .iter()
-                .filter(|(_, pending)| pending.folded.is_some_and(|folded| folded <= holding.current))
+                .filter(|(_, pending)| {
+                    pending
+                        .folded
+                        .is_some_and(|folded| folded <= holding.current)
+                })
                 .map(|(counter, _)| *counter)
                 .collect();
+            if !done.is_empty() {
+                unhead_unfolded(&mut holding.field, &done)?;
+            }
             for counter in done {
                 holding.pending.remove(&counter);
                 holding.field.forget(counter)?;
@@ -884,20 +893,19 @@ impl Held {
         false
     }
 
-    /// The subscriptions this state holds open: a field's chunks while its page's pair is not
-    /// its answer's, or while it has records to key and no answer, or a refusal asked; a
+    /// The subscriptions this state holds open: a field's chunks until its first answer, then
+    /// while its page's pair is not its answer's or a refusal asked; a
     /// (writer, field)'s status while it has pending records of that writer; each writer's
     /// markers while it has any.
     #[must_use]
     pub fn wanted(&self) -> Wanted {
         let digest = self.digest_only();
         let mut wanted = Wanted::default();
-        let unkeyed: BTreeSet<&String> = self.order.values().map(|(name, _)| name).collect();
         let mut writers = BTreeSet::new();
         writers.insert(self.writer);
         for (name, holding) in &self.fields {
             let behind = holding.answered.is_some() && !Self::agrees(digest, holding);
-            let first = holding.answered.is_none() && unkeyed.contains(name);
+            let first = holding.answered.is_none();
             if behind || first || holding.ask {
                 wanted
                     .chunks
@@ -1071,9 +1079,9 @@ fn send_some(field: &mut Field, counters: &BTreeSet<i64>) -> Vec<(i64, Vec<Op>)>
 
 /// A chunk answer lands on the field: an unstarted field stands at its seed; a started one
 /// takes the writer's index when the answer names it first, re-keys what the maps moved, then
-/// moves each answered chunk's head cells to the answer's: keys it no longer holds leave the
-/// head, keys it holds that the view's head lacks are placed.
-fn land(holding: &mut Holding, chunks: Chunks) -> Out<()> {
+/// moves each answered chunk to the answer's: a head cell whose key the answer no longer holds
+/// leaves the head, and a key the answer holds that the view's head lacks is placed.
+fn land(holding: &mut Holding, chunks: Chunks, current: Writer) -> Out<()> {
     match chunks {
         Chunks::Unstarted { page } => {
             holding.answered = Some((None, page));
@@ -1081,24 +1089,23 @@ fn land(holding: &mut Holding, chunks: Chunks) -> Out<()> {
         Chunks::Started {
             control,
             page,
+            writer,
             own,
             router,
             chunks,
             maps,
         } => {
             let field = &mut holding.field;
-            let own = own.or(field.own);
+            let own = own.filter(|_| writer == current).or(field.own);
             field.apply(&[], maps, router.clone(), own)?;
             let mut ops = Vec::new();
             for chunk in &chunks {
-                let held = field.view.of(chunk.inc)?;
-                let mut had: BTreeMap<i64, (Run, bool)> = BTreeMap::new();
-                for (handle, run, off, len) in held {
+                let mut had: Vec<(Run, i64)> = Vec::new();
+                for (handle, run, off, len) in field.view.of(chunk.inc)? {
                     for k in 0..len {
                         let (piece, _) = field.view.piece(handle + k)?;
-                        let head = piece.state == State::Head;
-                        if piece.state != State::Gap {
-                            had.insert(off + i64::from(k), (Run::clone(&run), head));
+                        if piece.state == State::Head {
+                            had.push((Run::clone(&run), off + i64::from(k)));
                         }
                     }
                 }
@@ -1108,18 +1115,20 @@ fn land(holding: &mut Holding, chunks: Chunks) -> Out<()> {
                     for (k, c) in seg.text.chars().enumerate() {
                         let off = seg.off + i64::try_from(k).map_err(|_| broken("offset"))?;
                         keys.insert((Run::clone(&seg.run), off));
-                        let stands = matches!(field.view.held(&seg.run, off)?, Some(keyed) if keyed.state == State::Head);
+                        let stands = matches!(
+                            field.view.held(&seg.run, off)?,
+                            Some(keyed) if keyed.state == State::Head
+                        );
                         if !stands {
                             inserts.push((Run::clone(&seg.run), off, c));
                         }
                     }
                 }
-                let mut deletes = Vec::new();
-                for (off, (run, head)) in had {
-                    if head && !keys.contains(&(Run::clone(&run), off)) {
-                        deletes.push(Span { run, off, len: 1 });
-                    }
-                }
+                let deletes: Vec<Span> = had
+                    .into_iter()
+                    .filter(|key| !keys.contains(key))
+                    .map(|(run, off)| Span { run, off, len: 1 })
+                    .collect();
                 if !deletes.is_empty() {
                     ops.push(Op::Delete { spans: deletes });
                 }
@@ -1137,5 +1146,41 @@ fn land(holding: &mut Holding, chunks: Chunks) -> Out<()> {
             holding.answered = Some((Some(control), page));
         }
     }
+    Ok(())
+}
+
+/// Records whose fold the chunks are at: a char of theirs the head never held was deleted by
+/// that fold, and leaves with it before the records' overlays drop.
+fn unhead_unfolded(field: &mut Field, done: &[i64]) -> Out<()> {
+    let mut spans = Vec::new();
+    for counter in done {
+        let Some(record) = field.records.get(counter) else {
+            continue;
+        };
+        for insert in &record.inserts {
+            for k in 0..insert.len {
+                let Ok((piece, item)) = field.view.piece(insert.handle + k) else {
+                    continue;
+                };
+                if piece.state != State::Own {
+                    continue;
+                }
+                if let Cell::Keyed { run, off } = &piece.cell {
+                    spans.push(Span {
+                        run: Run::clone(run),
+                        off: off + i64::from(item),
+                        len: 1,
+                    });
+                }
+            }
+        }
+    }
+    if spans.is_empty() {
+        return Ok(());
+    }
+    let own = field.own.unwrap_or(0);
+    let router = field.view.router.clone();
+    let ops = [Op::Delete { spans }];
+    field.apply(&[(own, None, ops.as_slice())], Vec::new(), router, field.own)?;
     Ok(())
 }
