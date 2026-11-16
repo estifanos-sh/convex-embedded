@@ -1,8 +1,8 @@
 //! The fold, view and diff of a container of any kind, over its chunks (build2.md §6, build3.md
 //! §8). A fold step reads chunks through a [`Chunks`] reader, so a kind whose op reaches past its
 //! own chunk (a mark across chunks, a list move, a tree's ancestor walk) reads them the same way,
-//! each read counted against the slice. Only text is built here; every other kind refuses, so
-//! nothing passes as folded that was not.
+//! each read counted against the slice. Text and rich text (`Content::Marks`, text with its
+//! marks) are built here; every other kind refuses, so nothing passes as folded that was not.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -36,7 +36,7 @@ fn unbuilt(content: Content) -> Error {
 #[cold]
 #[inline(never)]
 fn unmarked() -> Error {
-    Error::invalid("the chunk fold does not fold marks yet")
+    Error::invalid("a mark on a container that holds no marks")
 }
 
 /// What a fold reads a container's chunks through.
@@ -187,7 +187,21 @@ impl<'a> Fold<'a> {
                 }
                 Ok(())
             }
-            Op::Mark { .. } => Err(unmarked()),
+            Op::Mark { key, value, spans } => {
+                if self.content != Content::Marks {
+                    return Err(unmarked());
+                }
+                for span in spans {
+                    for piece in self.current(span, own)? {
+                        self.held(&piece.run)?;
+                        if let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) {
+                            self.walked +=
+                                chunk.paint(&self.router, &piece, key, value.as_ref())?;
+                        }
+                    }
+                }
+                Ok(())
+            }
         }
     }
 

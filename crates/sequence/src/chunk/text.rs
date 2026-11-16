@@ -200,40 +200,32 @@ impl Text {
     /// Drops the chars of a span it holds; a key it does not hold is no work. Answers what it
     /// dropped, where the chars stood before it dropped them.
     pub fn strike(&mut self, router: &Router, span: &Span) -> Result<Held, Error> {
-        let mut held = Held::default();
-        let mut pos = span.off;
-        let end = span.off + count(span.len);
-        while pos < end {
-            held.walked += 1;
-            let at = self
-                .upper(router, &Key::char(&span.run, pos))?
-                .checked_sub(1);
-            let found = at.and_then(|index| self.segs.get(index).map(|seg| (index, seg)));
-            let Some((index, seg)) =
-                found.filter(|(_, seg)| seg.run == span.run && pos >= seg.off && pos < seg.end())
-            else {
-                pos += 1;
+        let held = self.held(router, span)?;
+        let (Some(first), Some(last)) = (held.pieces.first(), held.pieces.last()) else {
+            return Ok(held);
+        };
+        let (lo, hi) = (first.index, last.index);
+        let mut kept = Vec::with_capacity(hi - lo + 2);
+        let mut pieces = held.pieces.iter().peekable();
+        for (index, seg) in self
+            .segs
+            .get(lo..=hi)
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
+            let Some(piece) = pieces.next_if(|piece| piece.index == lo + index) else {
+                kept.push(seg.clone());
                 continue;
             };
-            let from = usize::try_from(pos - seg.off).unwrap_or(0);
-            let n = (seg.len - from).min(usize::try_from(end - pos).unwrap_or(0));
-            let struck: usize = held.pieces.iter().map(|piece| piece.len).sum();
-            held.pieces.push(Piece {
-                index,
-                from,
-                len: n,
-                at: self.before(index) + from + struck,
-            });
-            let mut parts = Vec::with_capacity(2);
-            if from > 0 {
-                parts.push(seg.part(0, from));
+            if piece.from > 0 {
+                kept.push(seg.part(0, piece.from));
             }
-            if from + n < seg.len {
-                parts.push(seg.part(from + n, seg.len));
+            if piece.from + piece.len < seg.len {
+                kept.push(seg.part(piece.from + piece.len, seg.len));
             }
-            self.segs.splice(index..=index, parts);
-            pos += count(n);
         }
+        self.segs.splice(lo..=hi, kept);
         Ok(held)
     }
 

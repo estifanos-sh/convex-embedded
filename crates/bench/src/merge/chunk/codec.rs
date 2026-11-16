@@ -260,9 +260,33 @@ fn line(seed: u32) -> Out<serde_json::Value> {
     }))
 }
 
+/// A chunk of two chars whose second holds six marks: its last stretch names entry 5 with 3 bytes
+/// left, so an entry read as a count of what follows is refused.
+fn short() -> Out<serde_json::Value> {
+    let run: Run = Rc::from([El::Inc(1)].as_slice());
+    let mut chunk = Chunk::new(1, Text::new(vec![Seg::new(run, 0, "ab".to_owned())]));
+    chunk.marks = Marks::new(
+        (0..6)
+            .map(|at| Stretch {
+                start: 1,
+                len: 1,
+                key: format!("k{at}"),
+                value: Value::Int64(at),
+            })
+            .collect(),
+    );
+    let bytes = chunk.encode().map_err(fault)?;
+    let back = Chunk::decode(&bytes, 1).map_err(|refusal| format!("short: {refusal}"))?;
+    if back.encode().map_err(fault)? != bytes {
+        return Err("short: a chunk read back spelled apart".to_owned());
+    }
+    Ok(json!({ "codec": "short", "chunk": hex(&bytes) }))
+}
+
 pub(super) fn run() -> Out<()> {
     for seed in 1..=SEEDS {
         println!("{}", line(seed)?);
     }
+    println!("{}", short()?);
     Ok(())
 }

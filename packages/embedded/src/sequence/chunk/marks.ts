@@ -180,7 +180,7 @@ export class Marks {
     for (const { stretch, entry } of order) {
       out.u32(stretch.start - start);
       out.u32(stretch.len);
-      out.count(entry);
+      out.u32(entry);
       start = stretch.start;
     }
   }
@@ -199,7 +199,9 @@ export class Marks {
     for (let at = 0; at < count; at++) {
       start += reader.u32();
       const len = reader.u32();
-      const entry = table[reader.count()] ?? reader.refuse("a mark entry the section names");
+      // An index into the table, not a count of items after it: a short chunk's last stretch may
+      // name an entry past the bytes left.
+      const entry = table[reader.u32()] ?? reader.refuse("a mark entry the section names");
       if (len === 0 || start + len > chars) reader.refuse("a stretch within its chunk");
       stretches.push({ start, len, key: entry.key, value: entry.value });
     }

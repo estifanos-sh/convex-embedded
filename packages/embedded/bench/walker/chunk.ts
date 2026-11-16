@@ -1129,6 +1129,25 @@ const CONTROLS: Readonly<Record<string, Control>> = {
   reverse: "reverse",
 };
 
+/** A chunk of two chars whose second holds six marks: its last stretch names entry 5 with 3 bytes
+ * left, so an entry read as a count of what follows is refused. */
+const shortLine = (): Record<string, unknown> => {
+  const stretches: Stretch[] = [0, 1, 2, 3, 4, 5].map((at) => ({
+    start: 1,
+    len: 1,
+    key: `k${at}`,
+    value: BigInt(at),
+  }));
+  const bytes = new Chunk(
+    1,
+    new Text([Seg.of([Element.inc(1)], 0, "ab")]),
+    new Marks(stretches),
+  ).encode();
+  if (!same(Chunk.decode(bytes, 1).encode(), bytes))
+    throw new EmbeddedInvariantError("short: a chunk read back spelled apart");
+  return { codec: "short", chunk: Hex.encode(bytes) };
+};
+
 export class ChunkParity {
   /** Prints the lines; false when a non-control search failed or a control found nothing. */
   static run(this: void, args: readonly string[]): boolean {
@@ -1136,6 +1155,7 @@ export class ChunkParity {
     if (command === "codec") {
       for (let seed = 1; seed <= 64; seed++)
         process.stdout.write(`${JSON.stringify(codecLine(seed))}\n`);
+      process.stdout.write(`${JSON.stringify(shortLine())}\n`);
       return true;
     }
     if (command === "hostile") {

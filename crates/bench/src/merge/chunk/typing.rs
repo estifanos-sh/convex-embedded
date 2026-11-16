@@ -82,7 +82,7 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
     let (mut check_docs, mut check_bytes, mut routed_total) = (0usize, 0usize, 0usize);
     let mut looked = 0usize;
     let (mut typed, mut marks, mut mark_docs, mut mark_spans, mut mark_rows) = (0, 0, 0, 0, 0);
-    let mut mark_routed = 0;
+    let (mut mark_routed, mut mark_maps, mut mark_looked, mut mark_away) = (0, 0, 0, 0);
     for _ in 0..run.ops / 2 {
         for (index, d) in devices.iter_mut().enumerate() {
             let caret = carets.get_mut(index).ok_or("caret")?;
@@ -134,11 +134,12 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
                     marks += 1;
                     mark_spans += spans.len();
                     mark_rows += bytes;
+                    let away = own.iter().filter(|inc| **inc != head).count();
                     mark_routed += own.len();
-                    mark_docs += 4
-                        + usize::from(d.index.is_none())
-                        + read.len()
-                        + own.iter().filter(|inc| **inc != head).count();
+                    mark_maps += read.len();
+                    mark_looked += usize::from(d.index.is_none());
+                    mark_away += away;
+                    mark_docs += 4 + usize::from(d.index.is_none()) + read.len() + away;
                 }
             }
             row_bytes += row;
@@ -205,6 +206,9 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
             "ops": marks,
             "check: docs/mark": ratio(mark_docs, marks),
             "check: chunks routed/mark": ratio(mark_routed, marks),
+            "check: chunks past the head/mark": ratio(mark_away, marks),
+            "check: maps/mark": ratio(mark_maps, marks),
+            "check: dictionary reads/mark": ratio(mark_looked, marks),
             "spans/mark": ratio(mark_spans, marks),
             "row: bytes/mark": ratio(mark_rows, marks),
             "stretches": stretches,

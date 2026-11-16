@@ -2,8 +2,8 @@
  * The fold, view and diff of a container of any kind, over its chunks (build2.md §6, build3.md
  * §8). A fold step reads chunks through a {@link Chunks} reader, so a kind whose op reaches past
  * its own chunk (a mark across chunks, a list move, a tree's ancestor walk) reads them the same
- * way. Only text is built here; every other kind refuses, so nothing passes as folded that was
- * not. `crates/sequence/src/chunk/fold.rs` is the same.
+ * way. Text and rich text (`marks`, text with its marks) are built here; every other kind refuses,
+ * so nothing passes as folded that was not. `crates/sequence/src/chunk/fold.rs` is the same.
  */
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Chunk } from "./codec";
@@ -178,7 +178,17 @@ export class Fold {
             this.#walked += this.chunk(incOf(piece.run)).strike(this.router, piece);
         return;
       case "mark":
-        throw new EmbeddedInvariantError("sequence: the chunk fold does not fold marks yet");
+        if (this.content !== "marks")
+          throw new EmbeddedInvariantError("sequence: a mark on a container that holds no marks");
+        for (const span of op.spans)
+          for (const piece of this.current(span, own))
+            this.#walked += this.chunk(incOf(piece.run)).paint(
+              this.router,
+              piece,
+              op.key,
+              op.value,
+            );
+        return;
     }
   }
 

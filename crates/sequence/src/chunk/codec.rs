@@ -209,13 +209,20 @@ impl Chunk {
     /// whether it placed them.
     pub fn place(&mut self, router: &Router, ins: Seg) -> Result<bool, crate::Error> {
         let n = ins.len;
-        Ok(self.text.place(router, ins)?.is_some())
+        let Some(at) = self.text.place(router, ins)? else {
+            return Ok(false);
+        };
+        self.marks.open(at, n);
+        Ok(true)
     }
 
     /// Drops the chars of a span it holds, and their marks with them. Answers the segments its
     /// walk read.
     pub fn strike(&mut self, router: &Router, span: &Span) -> Result<usize, crate::Error> {
         let held = self.text.strike(router, span)?;
+        for piece in held.pieces.iter().rev() {
+            self.marks.close(piece.at, piece.len);
+        }
         Ok(held.walked)
     }
 

@@ -233,7 +233,7 @@ impl Marks {
         for (entry, stretch) in order {
             out.u32(stretch.start - start);
             out.u32(stretch.len);
-            out.count(entry);
+            out.u32(u32::try_from(entry).unwrap_or(u32::MAX));
             start = stretch.start;
         }
         Ok(())
@@ -256,7 +256,9 @@ impl Marks {
             let at = reader.at();
             start = start.saturating_add(reader.u32()?);
             let len = reader.u32()?;
-            let entry = reader.count()?;
+            // An index into the table, not a count of items after it: a short chunk's last
+            // stretch may name an entry past the bytes left.
+            let entry = usize::try_from(reader.u32()?).unwrap_or(usize::MAX);
             let Some((key, value)) = table.get(entry) else {
                 return Err(reader.refusal_at(at, "a mark entry the section names"));
             };

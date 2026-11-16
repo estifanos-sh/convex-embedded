@@ -159,15 +159,24 @@ export class Chunk {
     public marks: Marks = new Marks([]),
   ) {}
 
-  /** Places an insert's chars, unmarked ({@link Marks}). Answers whether it placed them. */
+  /** Places an insert's chars, unmarked. Answers whether it placed them. */
   place(router: Router, ins: Seg): boolean {
-    return this.text.place(router, ins) !== undefined;
+    const n = ins.len;
+    const at = this.text.place(router, ins);
+    if (at === undefined) return false;
+    this.marks = this.marks.open(at, n);
+    return true;
   }
 
   /** Drops the chars of a span it holds, and their marks with them. Answers the segments its walk
    * read. */
   strike(router: Router, span: Span): number {
-    return this.text.strike(router, span).walked;
+    const held = this.text.strike(router, span);
+    for (let at = held.pieces.length - 1; at >= 0; at--) {
+      const piece = held.pieces[at];
+      if (piece !== undefined) this.marks = this.marks.close(piece.at, piece.len);
+    }
+    return held.walked;
   }
 
   /** The chars of a span it holds take `value` under mark `key`, or lose the key when there is

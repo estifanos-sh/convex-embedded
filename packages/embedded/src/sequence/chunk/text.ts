@@ -179,30 +179,26 @@ export class Text {
   /** Drops the chars of a span it holds; a key it does not hold is no work. Answers what it
    * dropped, where the chars stood before it dropped them. */
   strike(router: Router, span: Span): Held {
-    const pieces: Piece[] = [];
-    let walked = 0;
-    let struck = 0;
-    let pos = span.off;
-    const end = span.off + span.len;
-    while (pos < end) {
-      walked += 1;
-      const index = this.upper(router, Key.char(span.run, pos)) - 1;
+    const held = this.held(router, span);
+    const first = held.pieces[0];
+    const last = held.pieces[held.pieces.length - 1];
+    if (first === undefined || last === undefined) return held;
+    const kept: Seg[] = [];
+    let next = 0;
+    for (let index = first.index; index <= last.index; index++) {
       const seg = this.segs[index];
-      if (seg === undefined || !Runs.equal(seg.run, span.run) || pos < seg.off || pos >= seg.end) {
-        pos += 1;
+      if (seg === undefined) continue;
+      const piece = held.pieces[next];
+      if (piece?.index !== index) {
+        kept.push(seg);
         continue;
       }
-      const from = pos - seg.off;
-      const n = Math.min(seg.len - from, end - pos);
-      pieces.push({ index, from, len: n, at: this.#before(index) + from + struck });
-      const parts: Seg[] = [];
-      if (from > 0) parts.push(seg.part(0, from));
-      if (from + n < seg.len) parts.push(seg.part(from + n, seg.len));
-      this.segs.splice(index, 1, ...parts);
-      struck += n;
-      pos += n;
+      next += 1;
+      if (piece.from > 0) kept.push(seg.part(0, piece.from));
+      if (piece.from + piece.len < seg.len) kept.push(seg.part(piece.from + piece.len, seg.len));
     }
-    return { pieces, walked };
+    this.segs.splice(first.index, last.index - first.index + 1, ...kept);
+    return held;
   }
 
   /** The chars of a span it holds. It walks the segments from the span's first key to its end, so
