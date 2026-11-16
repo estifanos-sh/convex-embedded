@@ -24,6 +24,15 @@ Landed:
     replayed across a core's restart or a tab's failover still names the same rows.
   from: [principles.Deterministic, principles.NoLoss]
 
+Shown:
+  rule: >-
+    A write diffed against a base short of head leaves the field's fold holding its argument and
+    every row filed after `V`, and the document shows that fold, not the argument: the answers its
+    client is handed next, and the landing its next call names, hold those rows, so that call's
+    base keeps them. A document showing the argument would hand the client a value without rows
+    filed at or before the landing it names, and its next write would delete what they inserted.
+  from: [Device, Landed, principles.NoLoss]
+
 Declared:
   rule: >-
     A written value is the call's when it equals one of the call's top-level arguments, the value

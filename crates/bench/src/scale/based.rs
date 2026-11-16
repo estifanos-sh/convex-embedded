@@ -1,7 +1,8 @@
 //! `based [dir]`: ten writers type into one text the device holds landed. Nine reach the device
 //! through its feed; the device writes the whole text its client read some feed rows earlier, its
-//! call naming the landing it read at (docs/spec/fields/base.yaml, Device), and once naming none,
-//! as a call of no client's answers does. Every keystroke inserts a character no other does, or
+//! call naming the landing it read at (docs/spec/fields/base.yaml, Device), then at once the next
+//! keystroke from what that write showed (Shown), and once naming none, as a call of no client's
+//! answers does. Every keystroke inserts a character no other does, or
 //! deletes one, so the deployment's text names each insert once unless it was deleted: lost,
 //! duplicated and resurrected characters are counted. Each device write's lens rows moved
 //! (`work.excluded`) are counted beside the feed rows its window held.
@@ -165,10 +166,28 @@ impl Typists {
         counted.excluded += self.excluded()?.saturating_sub(before);
         counted.window += window;
         counted.writes += 1;
-        self.device.merged(&sent)?;
-        let row = self.own(sent.row.as_ref())?;
-        self.device.feed(vec![(&row, false)])?;
+        let next = if handed {
+            Some(self.next(counted)?)
+        } else {
+            None
+        };
+        for sent in std::iter::once(sent).chain(next) {
+            self.device.merged(&sent)?;
+            let row = self.own(sent.row.as_ref())?;
+            self.device.feed(vec![(&row, false)])?;
+        }
         Ok(())
+    }
+
+    /// The client's next keystroke, made from what the write before showed it, before any feed
+    /// or answer reaches the device (docs/spec/fields/base.yaml, Shown).
+    fn next(&mut self, counted: &mut Counted) -> Result<super::fold::Sent, Failed> {
+        let landed = self.device.store.fields().landed()?;
+        let seen = Self::text(self.device.value()?);
+        let mut patch = Object::new();
+        patch.insert(BODY, Value::String(self.typed(&seen)));
+        counted.writes += 1;
+        self.device.handed(patch, landed)
     }
 
     fn counted(&mut self, mut counted: Counted) -> Result<Counted, Failed> {

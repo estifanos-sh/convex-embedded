@@ -669,7 +669,7 @@ impl Txn<'_> {
             // docs/spec/fields/merge.yaml, Frontier
             let own = meta.known.get(&writer);
             let handed = client.and_then(|(at, args)| declared(args, &value).then_some(at));
-            let row =
+            let (row, positioned) =
                 self.fields_landed_row(&place, &kind, (&writer, own, dot), clock, &value, handed)?;
             commands = counted(commands, row.ops.len())?;
             clock += row.ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
@@ -684,7 +684,7 @@ impl Txn<'_> {
                 keys.field_meta_write(at, &meta)
             })?;
             self.fields_flipped(&place)?;
-            rendered.extend(self.fields_landed_render(&place, &kind, &value)?);
+            rendered.extend(self.fields_landed_render(&place, &kind, &value, positioned)?);
             let (table, row_id, field) = place;
             let digest = digest_of(&value);
             let row = bytes;
@@ -711,14 +711,17 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/fields/kinds.yaml, Opaque
+    /// docs/spec/fields/kinds.yaml, Opaque; docs/spec/fields/base.yaml, Shown: the document
+    /// shows what the fold renders, which is the written value itself unless it names unnamed
+    /// items or was diffed against a base short of head.
     fn fields_landed_render(
         &self,
         place: &FieldPlace,
         kind: &Kind,
         written: &Value,
+        positioned: bool,
     ) -> Result<Option<(FieldPlace, Value)>, StorageError> {
-        if !Names::unnamed(kind, written) {
+        if !positioned && !Names::unnamed(kind, written) {
             return Ok(None);
         }
         self.fields_rendering();
@@ -781,7 +784,8 @@ impl Txn<'_> {
 
     /// docs/spec/fields/base.yaml, Device: a write of the call's argument is diffed against the
     /// field as the caller's client was handed it at the landing `handed`, with this writer's own
-    /// rows; any other against the field as it stands.
+    /// rows; any other against the field as it stands. Answers the row and whether its base fell
+    /// short of head.
     fn fields_landed_row(
         &self,
         place: &FieldPlace,
@@ -790,7 +794,7 @@ impl Txn<'_> {
         clock: u64,
         value: &Value,
         handed: Option<u64>,
-    ) -> Result<Row, StorageError> {
+    ) -> Result<(Row, bool), StorageError> {
         let since = match handed {
             Some(handed) => self.fields_since(place, writer, handed)?,
             None => Vec::new(),
@@ -814,17 +818,23 @@ impl Txn<'_> {
                 )
             };
             frontier.raise(*writer, own);
-            let base = (!since.is_empty()).then_some(&frontier);
+            let positioned = !since.is_empty();
             let ops = fold
-                .write(base, (writer, dot), (writer, clock), value)
+                .write(
+                    positioned.then_some(&frontier),
+                    (writer, dot),
+                    (writer, clock),
+                    value,
+                )
                 .map_err(engine)?;
-            Ok(Row {
+            let row = Row {
                 writer: *writer,
                 counter: dot,
                 stamp: PENDING,
                 frontier,
                 ops,
-            })
+            };
+            Ok((row, positioned))
         })
     }
 
