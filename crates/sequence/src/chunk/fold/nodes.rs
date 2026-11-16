@@ -242,7 +242,7 @@ impl Fold<'_> {
     }
 
     #[cfg(not(feature = "bench"))]
-    #[allow(
+    #[expect(
         clippy::unused_self,
         reason = "the bench build's control reads the fold"
     )]
