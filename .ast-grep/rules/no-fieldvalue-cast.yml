@@ -1,0 +1,14 @@
+id: no-fieldvalue-cast
+language: typescript
+severity: error
+message: "`fieldValue` answers a `Value`; a cast of it hides a type the document does not have."
+note: |
+  docs/engineering/shape.yaml, Types: `fieldValue` (`schema/field.ts`) is typed from the document
+  it reads, so its answer needs no cast; a row typed `unknown` is typed where it crosses in.
+files:
+  - packages/embedded/src/**/*.ts
+ignores:
+  - packages/embedded/src/**/_generated/**
+  - packages/embedded/src/runtime/**
+rule:
+  pattern: fieldValue($$$) as $T

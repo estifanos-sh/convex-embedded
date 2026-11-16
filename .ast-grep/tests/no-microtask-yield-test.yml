@@ -1,0 +1,6 @@
+id: no-microtask-yield
+valid:
+  - "socket.addEventListener('close', () => offline());"
+invalid:
+  - "queueMicrotask(() => offline());"
+  - "setImmediate(turn);"

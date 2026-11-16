@@ -56,7 +56,7 @@ export class Annotated<Value> {
 }
 
 /** The wire form of a `v.*` validator, as Convex's own `exportArgs` would print it. */
-export function validatorJson(validator: GenericValidator): ValidatorJSON {
+export function encodeValidator(validator: GenericValidator): ValidatorJSON {
   switch (validator.kind) {
     case "id":
       return { type: "id", tableName: validator.tableName };
@@ -67,36 +67,36 @@ export function validatorJson(validator: GenericValidator): ValidatorJSON {
     case "literal":
       return { type: "literal", value: convexToJson(validator.value) };
     case "array":
-      return { type: "array", value: validatorJson(validator.element) };
+      return { type: "array", value: encodeValidator(validator.element) };
     case "object":
-      return { type: "object", value: fieldsJson(validator.fields) };
+      return { type: "object", value: encodeFields(validator.fields) };
     case "record":
       // Convex's JSON type names string, id, and union keys, but `v.record` also prints the
       // literal keys its validators accept; the checker reads keys as any validator.
       return {
         type: "record",
-        keys: validatorJson(validator.key) as RecordKeyValidatorJSON,
-        values: { fieldType: validatorJson(validator.value), optional: false },
+        keys: encodeValidator(validator.key) as RecordKeyValidatorJSON,
+        values: { fieldType: encodeValidator(validator.value), optional: false },
       };
     case "union":
-      return { type: "union", value: validator.members.map(validatorJson) };
+      return { type: "union", value: validator.members.map(encodeValidator) };
     case "function":
       return {
         type: "function",
         ...(validator.fnType === undefined ? {} : { fnType: validator.fnType }),
-        ...(validator.args === undefined ? {} : { args: validatorJson(validator.args) }),
-        ...(validator.returns === undefined ? {} : { returns: validatorJson(validator.returns) }),
+        ...(validator.args === undefined ? {} : { args: encodeValidator(validator.args) }),
+        ...(validator.returns === undefined ? {} : { returns: encodeValidator(validator.returns) }),
       };
     default:
       return { type: validator.kind };
   }
 }
 
-export function fieldsJson(fields: PropertyValidators): Record<string, ObjectFieldType> {
+export function encodeFields(fields: PropertyValidators): Record<string, ObjectFieldType> {
   return Object.fromEntries(
     Object.entries(fields).map(([name, field]) => [
       name,
-      { fieldType: validatorJson(field), optional: field.isOptional === "optional" },
+      { fieldType: encodeValidator(field), optional: field.isOptional === "optional" },
     ]),
   );
 }

@@ -1,0 +1,7 @@
+id: no-three-way-ternary
+valid:
+  - "keys.sort(compare);"
+  - "const order = a.from - b.from || compare(a.key, b.key);"
+invalid:
+  - "keys.sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));"
+  - "const sign = (a: number, b: number): number => (a > b ? 1 : a < b ? -1 : 0);"

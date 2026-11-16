@@ -34,10 +34,22 @@ export class Signal<T> {
 Every observed value is a `Signal<T>`; a port exposes `Source<T>` (its `subscribe` side). Never a
 second event emitter or listener set.
 
+A class of statics alone is a value's decoder or codec only: its public statics are `decode` and
+`encode` (`Hex`, `Block`, `Reference` in `packages/embedded/src/lib`), with private helpers and
+constants beside them (**enforced**: `no-static-only-class`, `docs/engineering/shape.yaml`,
+Statics). Any other behaviour is an instance, built once at the composition root and passed in
+(`Lines`, `packages/embedded/src/client/lines.ts`, built by the client over its logger), or a
+method or getter on the class that owns the data (`new TableNumber(number).length`,
+`new Pointer(path).read(root)`, `new Seal(key).cap(...)`).
+
+One class per file (**enforced** for exported classes: `one-class-per-file`): a data record beside
+its owner goes in a file of its own too (`client/decoded.ts`, `lib/mark.ts`).
+
 Instead of:
 
 ```ts
 export const Rows = { read: (...) => ..., write: (...) => ... }; // enforced: no-namespace-object
+export class Pointer { static read(...) {...} static write(...) {...} } // enforced: no-static-only-class
 export function createRowsReader(store: Store) { return { read() {...} }; } // a method bag
 let current: Partition | undefined; // module state: make it a field on its owner
 ```
@@ -45,7 +57,8 @@ let current: Partition | undefined; // module state: make it a field on its owne
 ## 2. Construction is `new`; the one factory is `static open`
 
 `static open(...)` exists only where construction does I/O, and it returns the instance. There are
-no `createX`, `buildX`, `bindX` or `makeX` functions; `create` is reserved for persisted entities
+no `createX`, `buildX`, `bindX` or `makeX` functions and no `static of`, `make`, `init` or `create`
+(**enforced**: `no-make-of-init-factory`); `create` is reserved for persisted entities
 (`rows.create`, `revisions.create`).
 
 **Canonical: `Artifact.open`, `packages/embedded/src/storage/artifact.ts`** (loads the addon, then
@@ -109,7 +122,10 @@ export function decodeShape(value: unknown): Extract<Shape, { kind: "map" }> | u
 get empty(): boolean { return this.tables.size === 0 && this.rows.size === 0; }
 ```
 
-Instead of `isReplicaId(x): x is string`, `normalizeId(x)`, `toShape(x)`, `change.isEmpty()`.
+Instead of `isReplicaId(x): x is string` (**enforced** for exported functions and methods:
+`no-type-predicate-export`), `normalizeId(x)`, `toShape(x)`, `validatorJson(x)` (it is
+`encodeValidator`), `change.isEmpty()`. A check that throws is `ensure` (`ensureReplicatedTable`),
+never `assert` (**enforced**: `no-assert-fn`).
 
 ## 6. A long-lived process is a state machine
 
@@ -140,7 +156,10 @@ export `experimental_reuseContext` (`docs/engineering/shape.yaml`, State).
 No `any`, non-null `!` or value `as`. Types flow from the schema, the generated contracts and
 decoders; where they do not line up, change the code. `as const` and `satisfies` are fine.
 
-Not enforced by a gate: about 260 casts are debt, most of them `xs[i] as T` index narrowing under
+A cast through `unknown` (**enforced**: `no-double-cast`) and a cast of `fieldValue`, which is
+typed from the document it reads (**enforced**: `no-fieldvalue-cast`), are refused.
+
+Not enforced by a gate: about 200 casts in `src` are debt, most of them `xs[i] as T` index narrowing under
 `noUncheckedIndexedAccess` (`packages/embedded/src/sequence/tree.ts`, `lib/digest.ts`). The hook
 reports a file whose cast count rises above the lane's base. Narrow with a check (`const x =
 xs[i]; if (x === undefined) throw ...`) or restructure the loop; never add a cast across a
@@ -162,7 +181,8 @@ its reason.
 - Read time only through `packages/embedded/src/lib/time.ts` (`getTimerTime`, `getWallTime`)
   (**enforced**: oxlint `no-restricted-properties` on `Date.now` and `performance.timeOrigin`).
   A wait ends on its event (a reply, a socket's close, `online`, a lock grant, a message, a store
-  completion), never a timeout, poll, probe or zero-delay yield.
+  completion), never a timeout, poll, probe or zero-delay yield (**enforced**: `no-microtask-yield`
+  on `queueMicrotask` and `setImmediate` outside the three yields by design).
 - Code the React Native host reaches runs on Hermes: no `toSorted`/`toReversed`/`toSpliced`,
   no `Blob.arrayBuffer`/`stream`, `Object.groupBy` (**enforced**: oxlint
   `no-restricted-properties`).
@@ -171,7 +191,9 @@ its reason.
 - Each behaviour has one implementation. The engine has two ports and no third:
   `packages/embedded/src/sequence` and `crates/sequence`, held to one output by `--race merge`. A
   change to one is a change to both. A "reference" or "oracle" copy is dead code
-  (**enforced** for what nothing imports: `vp run dead`).
+  (**enforced** for what nothing imports: `vp run dead`). Small helpers are shared, not copied: a
+  three-way order is `compare` (`packages/embedded/src/lib/compare.ts`; **enforced**:
+  `no-three-way-ternary`).
 - Where Convex's own algorithm is the specification (search ranking, `.filter`), run it as Convex
   does, word for word, citing the upstream file and commit.
 - No path is quadratic (Principle 7). A loop inside a loop over two sizes that can both grow is a
@@ -198,22 +220,25 @@ words, and comments added to a file that had none.
 
 Apply to any TypeScript diff before it counts as done. Report each finding with the file, the line,
 the rule and the example above to follow. `vp check` and `vp run shape` cover the enforced rules;
-read for the rest.
+read for the rest. A rule's baseline (the files its `.ast-grep/rules` file `ignores` below
+"Baseline") is debt: a diff never adds a file to one, and a diff that fixes a file's last hit
+removes it.
 
 1. **Owner.** Is new behaviour a class owning state or a resource, and new data a plain record? Any
-   exported object of functions, method bag, module-level `let`, or side table?
+   exported object of functions, method bag, module-level `let`, or side table? A class of statics
+   alone that is not a value's decoder or codec (`decode`/`encode`)?
 2. **Construction.** `new`, or `static open` only where construction does I/O? Any
-   `create*`/`build*`/`make*`/`bind*` function?
+   `create*`/`build*`/`make*`/`bind*` function, or `static of`/`make`/`init`/`create`?
 3. **Names.** One-word receivers composing as `noun.noun.verb`, the lexicon's verbs, one receiver
    per file? A second name for an existing operation?
 4. **Boundaries.** Is untrusted input decoded once (`X.decode`, `decodeX`)? Any `is*` predicate,
-   `as`, `!` or `any`?
+   exported type predicate, `as`, `as unknown as`, `!` or `any`?
 5. **State.** Is a long-lived process a class with a `state` union, ended by events, not elapsed
    time?
 6. **Errors.** Typed, through `lib/error.ts`, with an existing code and Convex's text where Convex
    has one?
 7. **One path.** A second implementation, a fallback, a threshold that switches algorithms, or a
-   change to one engine port without the other?
+   change to one engine port without the other? A shared helper (`compare`) copied in place?
 8. **Cost.** Anything quadratic, or a value translated between shapes no outside party requires?
 9. **Spec.** Does the change move a behaviour `docs/spec` states? Then the rule changes in the
    same change (the `embedded-laws` skill names the file).

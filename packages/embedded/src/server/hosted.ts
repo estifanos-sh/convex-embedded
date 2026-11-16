@@ -17,7 +17,7 @@ import { Value } from "../client/value";
 import { Scan } from "../client/scan";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
-import { assertReplicatedIndex } from "../schema/define";
+import { ensureReplicatedIndex } from "../schema/define";
 import { fieldValue } from "../schema/field";
 import type { Capture } from "./capture";
 import { IndexKey } from "./key";
@@ -106,7 +106,7 @@ export class ProjectedQuery implements HostedQuery {
   }
 
   withIndex(...args: Parameters<HostedQuery["withIndex"]>): Query<GenericTableInfo> {
-    assertReplicatedIndex(this.capture.placements, this.table, args[0]);
+    ensureReplicatedIndex(this.capture.placements, this.table, args[0]);
     const range = this.capture.reads === undefined ? this.source.range : Range.record(args[1]);
     const make = this.make;
     return this.next(
@@ -119,7 +119,7 @@ export class ProjectedQuery implements HostedQuery {
   withSearchIndex(
     ...args: Parameters<HostedQuery["withSearchIndex"]>
   ): OrderedQuery<GenericTableInfo> {
-    assertReplicatedIndex(this.capture.placements, this.table, args[0]);
+    ensureReplicatedIndex(this.capture.placements, this.table, args[0]);
     return this.next((query) => query.withSearchIndex(args[0], args[1]), {}, null);
   }
 
@@ -131,7 +131,7 @@ export class ProjectedQuery implements HostedQuery {
     this.inner = this.inner.filter(predicate);
     const make = this.make;
     this.make = () => make().filter(predicate);
-    const expression = Expression.decode(Filter.serialize(predicate));
+    const expression = Expression.decode(Filter.encode(predicate));
     const test = (row: GenericDocument): boolean => {
       try {
         return expression.passes(row);

@@ -1,0 +1,60 @@
+id: one-class-per-file
+language: typescript
+severity: error
+message: One receiver per file; this class goes in a file of its own.
+note: |
+  docs/engineering/shape.yaml, Files: a file holds one receiver. Each exported class after the
+  first in a file is reported. `lib/error.ts` holds the typed errors, the one place that constructs
+  an `Error`, and generated files are written whole by `tools/generate.ts`.
+files:
+  - packages/embedded/src/**/*.ts
+ignores:
+  - packages/embedded/src/**/_generated/**
+  - packages/embedded/src/runtime/**
+  - packages/embedded/src/lib/error.ts
+  - packages/embedded/src/lib/domain.ts
+  # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
+  - packages/embedded/src/component/chunked/check.ts # Check, Head
+  - packages/embedded/src/component/chunked/snapshot.ts # Snapshot
+  - packages/embedded/src/component/chunked/store.ts # ConvexStore
+  - packages/embedded/src/component/sequenced/fragment.ts # Fragment
+  - packages/embedded/src/lib/digest.ts # Hex; Hasher and Hex: src/sequence imports Hex from here
+  - packages/embedded/src/node/client.ts # ConvexEmbeddedClient
+  - packages/embedded/src/sequence/chunk/codec.ts # Chunk
+  - packages/embedded/src/sequence/chunk/items.ts # Items, Node, Ids, Index
+  - packages/embedded/src/sequence/chunk/key.ts # Element, Key, Runs
+  - packages/embedded/src/sequence/chunk/keyed.ts # Slots, Directory, Keyeds
+  - packages/embedded/src/sequence/chunk/map.ts # KeyMaps
+  - packages/embedded/src/sequence/chunk/op.ts # Answer
+  - packages/embedded/src/sequence/chunk/text.ts # Seg, Text
+  - packages/embedded/src/sequence/digest.ts # Digest
+  - packages/embedded/src/sequence/fold/keyed.ts # Mapping, Members, Count
+  - packages/embedded/src/sequence/fold/row.ts # Ops, Row
+  - packages/embedded/src/sequence/fold/rows.ts # Rows
+  - packages/embedded/src/sequence/id.ts # Id
+  - packages/embedded/src/sequence/v2/codec.ts # Codec
+  - packages/embedded/src/sequence/v2/keyed.ts # Members
+  - packages/embedded/src/sequence/v2/list.ts # Miss, Sibling, List
+  - packages/embedded/src/sequence/v2/ops.ts # MarkOp, Edit, Op
+  - packages/embedded/src/sequence/v2/order.ts # Child, Spot, Ids, Order
+  - packages/embedded/src/sequence/v2/run.ts # Run
+  - packages/embedded/src/sequence/v2/store.ts # Key, Need, Pages, Memory
+  - packages/embedded/src/sequence/v2/summary.ts # Lazy
+  - packages/embedded/src/sequence/v2/view.ts # Item, ViewPage, Hashes, View
+  - packages/embedded/src/server/device/define.ts # Module
+  - packages/embedded/src/worker/identity.ts # RuntimeIdentityMismatchError
+rule:
+  kind: export_statement
+  has:
+    field: declaration
+    any:
+      - kind: class_declaration
+      - kind: abstract_class_declaration
+  follows:
+    stopBy: end
+    kind: export_statement
+    has:
+      field: declaration
+      any:
+        - kind: class_declaration
+        - kind: abstract_class_declaration

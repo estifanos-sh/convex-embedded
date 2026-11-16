@@ -11,7 +11,7 @@ import type {
 
 import { hashDocument, hashValue } from "../lib/hash";
 import { Domain } from "../lib/domain";
-import { assertReplicatedTable } from "../schema/define";
+import { ensureReplicatedTable } from "../schema/define";
 import { fieldValue } from "../schema/field";
 import { root } from "../schema/disclosure";
 import { ProjectedQuery } from "./hosted";
@@ -168,12 +168,12 @@ export class Capture implements HostedWriter {
     const [table, id] =
       address.length === 2 ? address : this.lineages.address(address[0], this.tables);
     if (table === undefined || id === undefined) return null;
-    assertReplicatedTable(this.installation.tableNames, table);
+    ensureReplicatedTable(this.installation.tableNames, table);
     return await this.turn.after(async () => await this.#held(table, await this.row(table, id)));
   }
 
   query(table: string): ProjectedQuery {
-    assertReplicatedTable(this.installation.tableNames, table);
+    ensureReplicatedTable(this.installation.tableNames, table);
     return new ProjectedQuery(this, table, this.real.query(table), () => this.real.query(table));
   }
 
@@ -188,11 +188,11 @@ export class Capture implements HostedWriter {
     if (DocumentSize.refusal(shortest) !== undefined || DocumentSize.refusal(longest) === undefined)
       return LIMITS.shortestId;
     const number = this.lineages.number(table);
-    return number === undefined ? LIMITS.shortestId : TableNumber.length(number);
+    return number === undefined ? LIMITS.shortestId : new TableNumber(number).length;
   }
 
   async insert<T extends string>(table: T, handed: GenericDocument): Promise<GenericId<T>> {
-    assertReplicatedTable(this.installation.tableNames, table);
+    ensureReplicatedTable(this.installation.tableNames, table);
     const value = owned(handed);
     bounded(value, this.idLength(table, value));
     const id = await this.turn.after(async () => await this.writer().insert(table, value));

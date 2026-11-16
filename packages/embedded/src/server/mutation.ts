@@ -31,7 +31,7 @@ import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { hashValue } from "../lib/hash";
 import { type HostedIds, validateJson } from "../client/validate";
-import { validatorJson } from "../schema/meta";
+import { encodeValidator } from "../schema/meta";
 import { fieldValue } from "../schema/field";
 import { Writer } from "../sequence/id";
 import { Identities } from "./identities";
@@ -132,8 +132,8 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
   const run = new Mutation(
     installation,
     handler,
-    returns && validatorJson(returns),
-    validatorJson(args),
+    returns && encodeValidator(returns),
+    encodeValidator(args),
   );
   const registered = base({
     args,
@@ -564,7 +564,7 @@ export class Mutation {
     if (verdict.verdict === "refused" || verdict.inserted) return undefined;
     const row = await capture.base(verdict.table, verdict.rowId);
     if (row === null) return undefined;
-    const value = fieldValue(row, verdict.field) as Value | undefined;
+    const value = fieldValue(row, verdict.field);
     const [moved = []] = await capture.lineages.ids(verdict.table, verdict.field, [value]);
     if (moved.length > 0) return undefined;
     if (cuts === undefined) return value === undefined ? {} : { value };
@@ -669,7 +669,7 @@ export class Mutation {
     field: string,
     cuts: readonly Cut[],
   ): Promise<Value | undefined> {
-    const moved = Cuts.apply(fieldValue(row, field) as Value | undefined, cuts);
+    const moved = Cuts.apply(fieldValue(row, field), cuts);
     return moved === undefined ? undefined : await capture.lineages.hosted(table, field, moved);
   }
 }

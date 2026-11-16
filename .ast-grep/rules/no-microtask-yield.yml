@@ -1,0 +1,23 @@
+id: no-microtask-yield
+language: typescript
+severity: error
+message: A zero-delay yield waits on nothing; a wait ends on its event (Principle 3).
+note: |
+  docs/spec/principles.yaml, Events: no zero-delay yields. `lib/signal.ts` (a deferred Signal's one
+  flush), `lib/error.ts` (the platform's report of a listener's error) and `storage/loop.ts` (the
+  store's turn posted to Node's and Bun's loop, an event of the host) are the yields by design.
+files:
+  - packages/embedded/src/**/*.ts
+ignores:
+  - packages/embedded/src/**/_generated/**
+  - packages/embedded/src/runtime/**
+  - packages/embedded/src/lib/signal.ts
+  - packages/embedded/src/lib/error.ts
+  - packages/embedded/src/storage/loop.ts
+  # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
+  - packages/embedded/src/browser/proxy.ts # 1 hit
+  - packages/embedded/src/worker/dialer.ts # 1 hit
+rule:
+  any:
+    - pattern: queueMicrotask($$$)
+    - pattern: setImmediate($$$)

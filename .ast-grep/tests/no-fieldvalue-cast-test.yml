@@ -1,0 +1,5 @@
+id: no-fieldvalue-cast
+valid:
+  - "const value = fieldValue(row, field);"
+invalid:
+  - "const value = fieldValue(row, field) as Value | undefined;"

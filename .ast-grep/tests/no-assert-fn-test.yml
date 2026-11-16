@@ -1,0 +1,7 @@
+id: no-assert-fn
+valid:
+  - "export function ensureReplicatedTable(tables: readonly string[], table: string): void {}"
+  - "assert.equal(a, b);"
+invalid:
+  - "export function assertReplicated(manifest: Manifest): void {}"
+  - "class Identity { assertSame(other: Identity): void {} }"

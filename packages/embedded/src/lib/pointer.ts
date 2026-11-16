@@ -6,16 +6,28 @@ const own = (value: unknown, part: string): unknown => {
   return fields !== undefined && Object.hasOwn(fields, part) ? fields[part] : undefined;
 };
 
-/** RFC 6901 JSON pointers over a value tree. */
+/** An RFC 6901 JSON pointer over a value tree. */
 export class Pointer {
-  /** The tree with `value` at `pointer`; the root pointer is the value itself. */
-  static write(root: unknown, pointer: string, value: unknown): unknown {
-    if (pointer === "") return value;
-    const parts = Pointer.parts(pointer);
-    const last = parts.pop();
-    if (last === undefined) return root;
+  /** The pointer's segments, unescaped. */
+  readonly parts: readonly string[];
+
+  constructor(pointer: string) {
+    this.parts =
+      pointer === ""
+        ? []
+        : pointer
+            .slice(1)
+            .split("/")
+            .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
+  }
+
+  /** The tree with `value` at the pointer; the root pointer is the value itself. */
+  write(root: unknown, value: unknown): unknown {
+    const last = this.parts.at(-1);
+    if (last === undefined) return value;
     let parent = root;
-    for (const part of parts) {
+    for (let at = 0; at < this.parts.length - 1; at++) {
+      const part = this.parts[at] ?? "";
       parent = Array.isArray(parent) ? parent[Number(part)] : own(parent, part);
     }
     if (Array.isArray(parent)) parent[Number(last)] = value;
@@ -33,19 +45,10 @@ export class Pointer {
     return root;
   }
 
-  static read(root: unknown, pointer: string): unknown {
+  read(root: unknown): unknown {
     let held = root;
-    for (const part of Pointer.parts(pointer))
+    for (const part of this.parts)
       held = Array.isArray(held) ? held[Number(part)] : own(held, part);
     return held;
-  }
-
-  /** The pointer's segments, unescaped. */
-  static parts(pointer: string): string[] {
-    if (pointer === "") return [];
-    return pointer
-      .slice(1)
-      .split("/")
-      .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
   }
 }

@@ -1,0 +1,9 @@
+id: no-make-of-init-factory
+valid:
+  - "class Store { static async open(path: string): Promise<Store> { return new Store(); } }"
+  - "class Seg { of(): number { return 0; } }"
+invalid:
+  - "class Seg { static of(text: string): Seg { return new Seg(); } }"
+  - "class Secret { static make(): Secret { return new Secret(); } }"
+  - "class Runtime { static init(): void {} }"
+  - "class Ref { static make<R>(name: string): R; static make(name: string): unknown { return name; } }"

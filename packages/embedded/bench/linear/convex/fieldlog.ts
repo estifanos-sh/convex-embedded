@@ -11,7 +11,7 @@ import {
 import { ConvexError, v } from "convex/values";
 
 import { components } from "./mount";
-import { Seal } from "../../../src/lib/digest";
+import { Seal } from "../../../src/lib/seal";
 import { LIMITS } from "../../../src/lib/limits";
 import schema from "./schema";
 
@@ -308,7 +308,7 @@ export const grant = mutation({
   handler: async (ctx, { field }) => {
     const upTo = ctx.meta.getSnapshotTs();
     const { caps } = await ctx.runQuery(components.embedded.rows.span, {});
-    const cap = Seal.cap(Seal.hasher(new Uint8Array(caps)), undefined, field, upTo);
+    const cap = new Seal(new Uint8Array(caps)).cap(undefined, field, upTo);
     return { cap, upTo };
   },
 });

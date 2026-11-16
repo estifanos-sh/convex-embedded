@@ -22,8 +22,10 @@ import type { Runner } from "./runner";
 import type { AuthSource } from "../storage/types";
 import type { StopOnUpdate } from "./watch";
 import type { Transition } from "../lib/transition";
-import { Queries, type QuerySource, type QueryWatch } from "./queries";
-import { Lines, Logger, type ConvexLogger } from "./logger";
+import { Queries, type QuerySource } from "./queries";
+import type { QueryWatch } from "./query-watch";
+import { Lines } from "./lines";
+import { Logger, type ConvexLogger } from "./logger";
 import {
   EMBEDDED_LOCAL_REFERENCE,
   LOCAL_UNCONFIGURED_ERROR,
@@ -196,6 +198,7 @@ export class EmbeddedClient implements QuerySource {
   private readonly queries = new Queries(this);
   private readonly unsaved: UnsavedWarning;
   private readonly log: ConvexLogger;
+  private readonly lines: Lines;
   private resetPromise: Promise<void> | undefined;
   private resetting: Promise<void> | undefined;
   private reviving: Promise<void> | undefined;
@@ -339,6 +342,7 @@ export class EmbeddedClient implements QuerySource {
     if (options.hosted !== undefined && convex.skipConvexDeploymentUrlCheck !== true)
       DeploymentUrl.decode(options.hosted.url);
     this.log = Logger.resolve(convex);
+    this.lines = new Lines(this.log);
     this.unsaved = new UnsavedWarning(
       convex.unsavedChangesWarning,
       () => this.inflight.size > 0 || this.convex.get().inflightMutations > 0,
@@ -896,7 +900,7 @@ export class EmbeddedClient implements QuerySource {
   protected apply(frame: ConnectionFrame): void {
     for (const { functionName, code, message, mutationId } of frame.refused ?? [])
       this.log.error(`[CONVEX M(${functionName})] ${code}: ${message} (mutation ${mutationId})`);
-    for (const { logged } of frame.logs ?? []) Lines.print(this.log, logged);
+    for (const { logged } of frame.logs ?? []) this.lines.print(logged);
     const current = this.state.get();
     const local = frame.local ?? current.local;
     const replication = frame.replication ?? current.replication;

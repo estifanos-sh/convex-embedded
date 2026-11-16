@@ -150,13 +150,13 @@ export class Runs {
         const seen: Seen = view;
         if (seen.chained !== true) return [];
         if (!chain.has(field)) {
-          const row: unknown = own[j]?.row;
+          const row: Value | undefined = own[j]?.row;
           const name = record.pushed.fields[j]?.field;
           chain.set(
             field,
             name === undefined || typeof row !== "object" || row === null
               ? undefined
-              : (fieldValue(row, name) as Value | undefined),
+              : fieldValue(row, name),
           );
         }
         return [{ field, value: chain.get(field) }];

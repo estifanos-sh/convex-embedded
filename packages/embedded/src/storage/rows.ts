@@ -1,14 +1,10 @@
 import { Value } from "../client/value";
-import { Stored, StoredMark } from "../lib/stored";
+import { StoredMark } from "../lib/mark";
+import { Stored } from "../lib/stored";
 import { Reader } from "../lib/reader";
-import { DocumentSize } from "../lib/size";
+import { CREATION_TIME, ID, PLACE_CREATION_TIME, PLACE_ID, type RowShape } from "./row-shape";
 import type { StoredDoc } from "./types";
 
-const ID = "_id";
-const CREATION_TIME = "_creationTime";
-/** A plan step that places the id or the creation time instead of a shape's field. */
-const PLACE_ID = -1;
-const PLACE_CREATION_TIME = -2;
 /** A native walk's row flag (`crates/binding/src/rows.rs`): the row holds bytes. */
 const BINARY = 1;
 /**
@@ -16,38 +12,6 @@ const BINARY = 1;
  * `_id` key and its string's marker, and `_creationTime` and its float.
  */
 const SYSTEM_SIZE = 2 + (ID.length + 1 + 2) + (CREATION_TIME.length + 1 + 9);
-
-/**
- * The names a table's rows carry their fields under (`Shape` in `crates/value`), with what reading
- * a row under them needs, built once for every page that names it: the order a row's fields are
- * placed in (the shape's, with the id and creation time among them), each name's part of a
- * document's Convex size, and the names joined by NULs as a native walk takes them.
- */
-export class RowShape {
-  readonly plan: readonly number[];
-  readonly sizes: readonly number[];
-  readonly joined: string;
-  readonly held: ReadonlySet<string>;
-
-  constructor(readonly names: readonly string[]) {
-    const plan: number[] = [];
-    const system: [string, number][] = [
-      [CREATION_TIME, PLACE_CREATION_TIME],
-      [ID, PLACE_ID],
-    ];
-    let next = 0;
-    for (let index = 0; index < names.length; index++) {
-      while (next < system.length && system[next][0] < names[index]) plan.push(system[next++][1]);
-      plan.push(index);
-    }
-    while (next < system.length) plan.push(system[next++][1]);
-    this.plan = plan;
-    const size = new DocumentSize();
-    this.sizes = names.map((name) => size.utf8(name) + 1);
-    this.joined = names.join("\0");
-    this.held = new Set(names);
-  }
-}
 
 /**
  * A page's documents as the artifact hands them over: each one the row its table stores

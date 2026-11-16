@@ -107,7 +107,7 @@ export class Application {
     const schema = EmbeddedSchema.decode(record(exports)?.schema);
     if (schema === undefined)
       throw new EmbeddedDefinitionError(`${url} exports no embedded schema; regenerate it.`);
-    return RuntimeSchema.join(schema.analysis.storeSchema);
+    return new RuntimeSchema(schema.analysis.storeSchema);
   }
 
   /** What every runtime of this application presents, and every worker admits. */

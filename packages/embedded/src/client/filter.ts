@@ -11,7 +11,7 @@ import { Value as RuntimeValue } from "./value";
  */
 export class Filter {
   /** The expression `predicate` builds, a Convex `filter` callback typed by its builder `B`. */
-  static serialize<B>(predicate: (q: B) => unknown): JSONValue {
+  static encode<B>(predicate: (q: B) => unknown): JSONValue {
     // The callback is typed by Convex's own filter builder; `FilterBuilder` answers the same calls.
     return Filter.term(predicate(new FilterBuilder(Filter.term) as unknown as B));
   }

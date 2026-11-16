@@ -115,7 +115,7 @@ export class Lineage {
   }
 
   static at(this: void, value: unknown, path: string): unknown {
-    return Pointer.read({ "": value }, `/${path}`);
+    return new Pointer(`/${path}`).read({ "": value });
   }
 
   static placed(this: void, value: unknown, placed: readonly Positions[]): Placed[] {
@@ -156,7 +156,7 @@ export class Lineage {
     const root: { "": Value | undefined } = { "": value };
     for (const { path, table, id } of placed) {
       const next = lineage(table, id);
-      if (next !== id) Pointer.write(root, `/${path}`, next);
+      if (next !== id) new Pointer(`/${path}`).write(root, next);
     }
     return root[""];
   }

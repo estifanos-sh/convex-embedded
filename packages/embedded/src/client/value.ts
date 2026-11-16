@@ -1,5 +1,6 @@
 import { EmbeddedInadmissibleError, EmbeddedInvalidArgumentError } from "../lib/error";
 import { commitTsPlaceholder } from "../lib/commit";
+import { compare } from "../lib/compare";
 import { record } from "../lib/record";
 import {
   CommitTsPlaceholder,
@@ -88,9 +89,7 @@ export class Value {
     const fields = Value.plain(value);
     if (fields === undefined || value === null) return convexToJson(value as ConvexValue);
     const out: Record<string, JSONValue> = {};
-    const keys = Object.keys(fields).sort((left, right) =>
-      left < right ? -1 : left > right ? 1 : 0,
-    );
+    const keys = Object.keys(fields).sort(compare);
     for (const key of keys) {
       const entry = fields[key];
       if (entry !== undefined) Value.put(out, key, Value.convexJson(entry));
@@ -298,7 +297,7 @@ export class Value {
     if (rank(a) === 2) {
       const left = typeof a === "bigint" ? a : MAX_INT64;
       const right = typeof b === "bigint" ? b : MAX_INT64;
-      return left < right ? -1 : left > right ? 1 : 0;
+      return compare(left, right);
     }
     const left = entries(a);
     const right = entries(b);

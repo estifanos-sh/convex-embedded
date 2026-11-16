@@ -233,7 +233,7 @@ export class Settle {
         }
         if (kind === undefined)
           throw hostedError("EMBEDDED_INVARIANT", `no field ${table}.${field} is declared`);
-        const valueOf = (doc: GenericDocument) => fieldValue(doc, field) as Value | undefined;
+        const valueOf = (doc: GenericDocument) => fieldValue(doc, field);
         const id = ctx.db.normalizeId(table, rowId);
         const judged: GenericDocument | undefined = view.row;
         let row = id === null ? null : (judged ?? (await ctx.db.get(table, id)));
@@ -411,7 +411,7 @@ export class Settle {
       if (kind === undefined) continue;
       const id = ctx.db.normalizeId(table, rowId);
       const row = id === null ? null : await ctx.db.get(table, id);
-      const held = row === null ? undefined : (fieldValue(row, field) as Value | undefined);
+      const held = row === null ? undefined : fieldValue(row, field);
       const ref = Lineage.ref(table, rowId, field);
       const renders = hashValue(Domain.PLAIN, held ?? null);
       const heads = lineages.placed(table, field, held).ids;

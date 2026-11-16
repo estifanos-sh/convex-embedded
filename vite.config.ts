@@ -190,8 +190,9 @@ export default defineConfig({
   },
   run: {
     tasks: {
-      // The Rust Shape rules oxlint cannot reach (`sgconfig.yml`), the docs' links and samples, and
-      // every tracked file's citations of the spec and engineering rules.
+      // The Shape rules oxlint does not hold (`sgconfig.yml`: Rust, and TypeScript's with their
+      // baselines of debt), the docs' links and samples, and every tracked file's citations of the
+      // spec and engineering rules.
       shape: {
         command: "ast-grep test --skip-snapshot-tests && ast-grep scan && node tools/citations.ts",
       },

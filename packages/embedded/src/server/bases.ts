@@ -576,7 +576,7 @@ export class Bases {
   }
 
   static #value(this: void, row: GenericDocument, field: string): Value | undefined {
-    return fieldValue(row, field) as Value | undefined;
+    return fieldValue(row, field);
   }
 
   async #moved(

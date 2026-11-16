@@ -1,0 +1,9 @@
+id: no-type-predicate-export
+valid:
+  - "export function decodeShape(value: unknown): Shape | undefined { return undefined; }"
+  - "const ids = all.filter((id): id is Id => id !== undefined);"
+  - "export class Reads { private static has(answer: Answer, kind: string): answer is Read { return true; } }"
+  - "function isObject(value: unknown): value is object { return typeof value === 'object'; }"
+invalid:
+  - "export function convexValidator(value: unknown): value is GenericValidator { return true; }"
+  - "export class Shapes { static known(value: unknown): value is Shape { return true; } }"

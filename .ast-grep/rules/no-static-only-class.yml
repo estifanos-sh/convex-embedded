@@ -1,0 +1,103 @@
+id: no-static-only-class
+language: typescript
+severity: error
+message: A class of statics alone is a namespace; only a value's decoder or codec may be one.
+note: |
+  docs/engineering/shape.yaml, Statics: a class with no instance member is a namespace, the
+  `no-namespace-object` object literal under another spelling. It may be one only as a value's
+  decoder or codec: its public statics are `decode` and `encode` (with private helpers and
+  constants beside them). Any other behaviour is an instance built once at the composition root and
+  passed in, or a method on the class that owns the data.
+files:
+  - packages/embedded/src/**/*.ts
+ignores:
+  - packages/embedded/src/**/_generated/**
+  - packages/embedded/src/runtime/**
+  # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
+  - packages/embedded/src/browser/runtime.ts # BrowserWorker
+  - packages/embedded/src/bundler/packer.ts # Packer
+  - packages/embedded/src/client/patch.ts # Patch; one apply's state threaded through statics; worker/port.ts calls it
+  - packages/embedded/src/client/value.ts # Value; the Convex value algebra (compare, equal, clone, freeze, JSON); 23 importers, component, server and devtools among them
+  - packages/embedded/src/component/chunked/authors.ts # Authors
+  - packages/embedded/src/component/chunked/chain.ts # Chain
+  - packages/embedded/src/component/chunked/check.ts # Check
+  - packages/embedded/src/component/chunked/version.ts # Versions
+  - packages/embedded/src/component/sequenced/bytes.ts # Bytes
+  - packages/embedded/src/component/sequenced/claim.ts # Claim
+  - packages/embedded/src/component/sequenced/cut.ts # Cuts
+  - packages/embedded/src/component/sequenced/fragment.ts # Scalars
+  - packages/embedded/src/component/sequenced/keyed.ts # Registers
+  - packages/embedded/src/component/sequenced/keys.ts # Keys
+  - packages/embedded/src/component/sequenced/lists.ts # Lists
+  - packages/embedded/src/component/sequenced/log.ts # Log
+  - packages/embedded/src/component/sequenced/route.ts # Routes
+  - packages/embedded/src/component/sequenced/same.ts # Same
+  - packages/embedded/src/component/sequenced/seat.ts # Seat
+  - packages/embedded/src/component/sequenced/secret.ts # Secret
+  - packages/embedded/src/component/sequenced/sown.ts # Sown
+  - packages/embedded/src/lib/limit.ts # Limit; Convex's limit refusal texts; component/meter.ts calls it 20 times
+  - packages/embedded/src/lib/minted.ts # Minted; the minted id's spelling; component and server read split, pack and owner
+  - packages/embedded/src/sequence/chunk/codec.ts # Spelling
+  - packages/embedded/src/sequence/chunk/items.ts # Items
+  - packages/embedded/src/sequence/chunk/key.ts # Element, Runs
+  - packages/embedded/src/sequence/chunk/keyed.ts # Edits, Keyeds
+  - packages/embedded/src/sequence/chunk/list.ts # List
+  - packages/embedded/src/sequence/chunk/mint.ts # Mint
+  - packages/embedded/src/sequence/chunk/text.ts # Scalars
+  - packages/embedded/src/sequence/chunk/tree.ts # Tree
+  - packages/embedded/src/sequence/digest.ts # Digest
+  - packages/embedded/src/sequence/fits.ts # Fits
+  - packages/embedded/src/sequence/fold/row.ts # Ops
+  - packages/embedded/src/sequence/key.ts # Key
+  - packages/embedded/src/sequence/schema.ts # Schema
+  - packages/embedded/src/sequence/v2/codec.ts # Codec
+  - packages/embedded/src/sequence/v2/collect.ts # Collect
+  - packages/embedded/src/sequence/v2/store.ts # Pages
+  - packages/embedded/src/sequence/values.ts # Values
+  - packages/embedded/src/server/answer.ts # Answer
+  - packages/embedded/src/server/batch.ts # Envelopes
+  - packages/embedded/src/server/identities.ts # Identities
+  - packages/embedded/src/server/inserts.ts # Inserts
+  - packages/embedded/src/server/kinds.ts # Kinds
+  - packages/embedded/src/server/numbers.ts # Numbers
+  - packages/embedded/src/server/restored.ts # Restored
+  - packages/embedded/src/server/tagged.ts # Tagged
+  - packages/embedded/src/server/transport.ts # Transport
+rule:
+  any:
+    - kind: class_declaration
+    - kind: abstract_class_declaration
+  has:
+    field: body
+    all:
+      - not:
+          has:
+            any:
+              - kind: method_definition
+              - kind: method_signature
+              - kind: abstract_method_signature
+              - kind: public_field_definition
+            not:
+              regex: ^((public|private|protected)\s+)?static\s
+      - has:
+          regex: ^((public|private|protected)\s+)?static\s
+      - any:
+          - has:
+              any:
+                - kind: method_definition
+                - kind: method_signature
+              regex: ^(public\s+)?static\s
+              has:
+                field: name
+                kind: property_identifier
+                not:
+                  regex: ^(decode|encode)$
+          - not:
+              has:
+                any:
+                  - kind: method_definition
+                  - kind: method_signature
+                regex: ^((public|private|protected)\s+)?static\s
+                has:
+                  field: name
+                  regex: ^(decode|encode)$

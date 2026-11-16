@@ -1,0 +1,37 @@
+id: no-three-way-ternary
+language: typescript
+severity: error
+message: A three-way comparison is `compare` (`lib/compare.ts`), not a ternary copied in place.
+note: |
+  docs/spec/principles.yaml, OnePath: one `compare` (`packages/embedded/src/lib/compare.ts`) orders
+  strings, numbers and bigints; a copy of it in place is a second implementation, and a copy that
+  drops the `: 0` never answers equal.
+files:
+  - packages/embedded/src/**/*.ts
+ignores:
+  - packages/embedded/src/**/_generated/**
+  - packages/embedded/src/runtime/**
+  - packages/embedded/src/lib/compare.ts
+  # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
+  - packages/embedded/src/bundler/bundle.ts # 1 hit
+  - packages/embedded/src/bundler/generated.ts # 1 hit
+  - packages/embedded/src/bundler/shell.ts # 1 hit
+  - packages/embedded/src/component/sequenced/cut.ts # 2 hits
+  - packages/embedded/src/component/sequenced/fragment.ts # 1 hit
+  - packages/embedded/src/component/sequenced/placing.ts # 1 hit
+  - packages/embedded/src/component/sequenced/sown.ts # 1 hit
+  - packages/embedded/src/component/sequenced/view.ts # 1 hit
+  - packages/embedded/src/sequence/chunk/items.ts # 1 hit
+  - packages/embedded/src/sequence/chunk/key.ts # 1 hit
+  - packages/embedded/src/sequence/chunk/marks.ts # 1 hit
+  - packages/embedded/src/sequence/fold/field.ts # 1 hit
+  - packages/embedded/src/sequence/fold/keyed.ts # 1 hit
+  - packages/embedded/src/sequence/fold/row.ts # 1 hit
+  - packages/embedded/src/sequence/fold/rows.ts # 1 hit
+  - packages/embedded/src/sequence/v2/aliases.ts # 1 hit
+  - packages/embedded/src/sequence/v2/roots.ts # 1 hit
+  - packages/embedded/src/server/terms.ts # 1 hit
+rule:
+  any:
+    - pattern: "$A < $B ? -1 : $A > $B ? 1 : 0"
+    - pattern: "$A > $B ? 1 : $A < $B ? -1 : 0"

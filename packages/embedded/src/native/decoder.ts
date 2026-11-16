@@ -1,7 +1,8 @@
 import { commitTsPlaceholder } from "../lib/commit";
 import { EmbeddedInvariantError, errorMessage } from "../lib/error";
 import type { RowDecoder } from "../storage/decoder";
-import { Rows, type RowShape } from "../storage/rows";
+import type { RowShape } from "../storage/row-shape";
+import { Rows } from "../storage/rows";
 import type { Spec } from "../../specs/NativeConvexEmbedded";
 
 /**

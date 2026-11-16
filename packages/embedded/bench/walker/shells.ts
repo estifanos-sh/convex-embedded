@@ -6,7 +6,8 @@
  */
 import { makeFunctionReference } from "convex/server";
 
-import { Queries, QueryWatch } from "../../src/client/queries";
+import { Queries } from "../../src/client/queries";
+import { QueryWatch } from "../../src/client/query-watch";
 import type { Transition } from "../../src/lib/transition";
 
 export class ShellCost {

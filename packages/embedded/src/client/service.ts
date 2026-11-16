@@ -9,5 +9,5 @@ export function functionName(ref: FunctionReference): string {
   if (typeof ref === "string") return ref;
   if ("kind" in ref)
     throw new EmbeddedInvalidArgumentError("Expected a registered local function reference.");
-  return Reference.read(ref);
+  return Reference.decode(ref);
 }

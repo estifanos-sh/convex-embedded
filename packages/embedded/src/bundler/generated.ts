@@ -129,7 +129,7 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(
   }
 
   private get schemaHash(): string | undefined {
-    return RuntimeSchema.join(this.project.analysis.storeSchema).hash;
+    return new RuntimeSchema(this.project.analysis.storeSchema).hash;
   }
 
   /** `file` as this module imports it: relative, and with the extension the build emits. */

@@ -1,6 +1,6 @@
 import { Meter, WARNING } from "../component/meter";
 import { Log } from "../component/sequenced/log";
-import { Seal } from "../lib/digest";
+import { Seal } from "../lib/seal";
 import type { Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";

@@ -6,6 +6,15 @@ Records:
     plain object; behaviour is a class (Rust: `impl`), and no function returns a bag of methods.
   from: []
 
+Statics:
+  rule: >-
+    A class of statics alone is a value's decoder or codec, `X.decode` and `X.encode` over a record
+    type with private helpers and constants beside them (`Hex`, `Block`, `Reference`); any other
+    behaviour is an instance, built once at the composition root and passed in (`new Lines(logger)`,
+    `new Seal(key).cap(...)`), or a method on the class that owns the data (`new
+    TableNumber(n).length`), never a class standing in for a namespace.
+  from: [Records]
+
 Construction:
   rule: >-
     Construction is `new`; the one factory is `static open(...)`, for construction doing I/O (Rust:

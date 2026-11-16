@@ -143,7 +143,7 @@ export interface EmbeddedSchemaPlacements {
 }
 
 /**
- * The application's tables as the device store lays them out; `RuntimeSchema.join` adds the
+ * The application's tables as the device store lays them out; `RuntimeSchema` adds the
  * component's and the hash, so defining a schema never reaches the hasher.
  */
 export type StoreTables = Pick<StoreSchema, "tables">;
@@ -379,7 +379,7 @@ export function defineEmbeddedSchema<Tables extends GenericSchema>(
 }
 
 /** @internal */
-export function assertReplicatedTable(tables: readonly string[], table: string): void {
+export function ensureReplicatedTable(tables: readonly string[], table: string): void {
   if (!tables.includes(table)) {
     throw hostedError(
       "EMBEDDED_UNSUPPORTED",
@@ -389,7 +389,7 @@ export function assertReplicatedTable(tables: readonly string[], table: string):
 }
 
 /** @internal */
-export function assertReplicatedIndex(
+export function ensureReplicatedIndex(
   placements: EmbeddedSchemaPlacements,
   table: string,
   index: unknown,
@@ -650,11 +650,11 @@ function storeTable(
     placement: placement === "local" ? "device" : "replicated",
   };
   stored.columns = [...columns].map(([field, named]) => ({ name: named, field }));
-  assertPhysicalIdentifiers(stored);
+  ensurePhysicalIdentifiers(stored);
   return stored;
 }
 
-export function assertPhysicalIdentifiers(table: TableDef): void {
+export function ensurePhysicalIdentifiers(table: TableDef): void {
   for (const identifier of [
     `doc__${table.name}`,
     ...[...table.indexes, ...(table.searchIndexes ?? [])].map(
@@ -691,7 +691,7 @@ function mergeFieldsForValidator(validator: GenericValidator): MergeField[] {
     if (field.includes(".")) {
       throw new EmbeddedDefinitionError(`collaborative field ${field} cannot contain a dot`);
     }
-    if (meta.merge.kind === "object") assertEmptyObject(field, meta.merge.validator);
+    if (meta.merge.kind === "object") ensureEmptyObject(field, meta.merge.validator);
     const optional = child.isOptional === "optional";
     return [{ field, ...meta.merge, ...(optional ? { optional: true as const } : {}) }];
   });
@@ -702,7 +702,7 @@ function mergeFieldsForValidator(validator: GenericValidator): MergeField[] {
  * `e.object` field materializes before its first edit. Fields that reject `{}` therefore declare a
  * field no reader can ever return; refuse it here rather than at the first read.
  */
-function assertEmptyObject(field: string, validator: ValidatorJSON): void {
+function ensureEmptyObject(field: string, validator: ValidatorJSON): void {
   const missing = requiredPath(validator, field);
   if (missing !== undefined) {
     throw new EmbeddedDefinitionError(

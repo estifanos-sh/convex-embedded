@@ -2,20 +2,13 @@ import { EmbeddedInvariantError, embeddedFailure, type HostedSource } from "../l
 import { Reader, type Spot } from "../lib/reader";
 import type { CoreAnswer, WatchEdit } from "../storage/call";
 import { CoreCalls } from "../storage/calls";
-import type { Lease } from "./objects";
+import { Decoded } from "./decoded";
+import type { Lease } from "./lease";
 import type { WatchEdit as PatchEdit, WatchPatch } from "./patch";
 import type { Core } from "./core";
 
 /** The path a file URL the core hands a handler names, which the host swaps for a local URL. */
 const FILE = "/__convex_embedded/file/";
-
-/** A value the core returned, with where each file URL it names stands in it. */
-export class Decoded {
-  constructor(
-    readonly value: unknown,
-    readonly spots: readonly Spot[],
-  ) {}
-}
 
 /** What a call's answer is to the application that made it. */
 export class Answers {

@@ -1,6 +1,6 @@
 import type { ValidatorJSON } from "convex/values";
 
-import { fieldsJson, validatorJson } from "../schema/meta";
+import { encodeFields, encodeValidator } from "../schema/meta";
 import type { Lazy } from "../../../../docs/spec/runtime/modules.yaml";
 
 /** What kind of function a registration is, as Convex names it. */
@@ -95,9 +95,9 @@ export class Registered {
     if (typeof declared !== "object" || declared === null) return null;
     const isValidator = typeof Reflect.get(declared, "kind") === "string";
     if (isValidator)
-      return JSON.stringify(validatorJson(declared as Parameters<typeof validatorJson>[0]));
+      return JSON.stringify(encodeValidator(declared as Parameters<typeof encodeValidator>[0]));
     if (!args) return null;
-    const fields = fieldsJson(declared as Parameters<typeof fieldsJson>[0]);
+    const fields = encodeFields(declared as Parameters<typeof encodeFields>[0]);
     return JSON.stringify({ type: "object", value: fields } satisfies ValidatorJSON);
   }
 

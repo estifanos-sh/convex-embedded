@@ -1,3 +1,4 @@
+import { compare } from "../lib/compare";
 import { record } from "../lib/record";
 import type { Accessors, Lazy } from "../../../../docs/spec/fields/disclosure.yaml";
 
@@ -223,7 +224,7 @@ export class Disclosure {
     }
     const roots = [...grouped]
       .map(([key, names]) => ({ key, names }))
-      .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
+      .sort((left, right) => compare(left.key, right.key));
     this.#layouts.set(declared, roots);
     return roots;
   }

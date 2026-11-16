@@ -126,7 +126,7 @@ export class Writes {
     const row = await this.capture.base(table, rowId);
     if (row === null)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field: document not found: ${rowId}`);
-    return fieldValue(row, field) as Value | undefined;
+    return fieldValue(row, field);
   }
 
   /** {@link WrittenLaw}, {@link Faithful} */

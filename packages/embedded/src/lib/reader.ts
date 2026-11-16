@@ -5,7 +5,8 @@ import { commitTsPlaceholder } from "./commit";
 import { Tag } from "./tag";
 import { LIMITS } from "./limits";
 import { Minted } from "./minted";
-import { Stored, StoredMark } from "./stored";
+import { StoredMark } from "./mark";
+import { Stored } from "./stored";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const TWO_POW_32 = 2 ** 32;

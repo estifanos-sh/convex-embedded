@@ -1,0 +1,33 @@
+id: no-type-predicate-export
+language: typescript
+severity: error
+message: An exported check on input is a decoder that returns the value or `undefined`, not a type predicate.
+note: |
+  docs/engineering/shape.yaml, Decoders: a check of input answers the typed value or `undefined`
+  (`X.decode`, `decodeX`). A filter callback (`(id): id is Id => ...`) and a private narrowing helper
+  are not reported.
+files:
+  - packages/embedded/src/**/*.ts
+ignores:
+  - packages/embedded/src/**/_generated/**
+  - packages/embedded/src/runtime/**
+  # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
+  - packages/embedded/src/schema/table.ts # 1 hit; convexValidator narrows its caller's union of a validator and a field map, which a decoder cannot do without a cast
+rule:
+  any:
+    - kind: function_declaration
+      inside:
+        kind: export_statement
+    - kind: method_definition
+      inside:
+        stopBy: end
+        kind: export_statement
+      not:
+        any:
+          - regex: ^private\s
+          - has:
+              field: name
+              kind: private_property_identifier
+  has:
+    field: return_type
+    kind: type_predicate_annotation

@@ -1,7 +1,8 @@
 import { ConvexError } from "convex/values";
 
 import { stateRefused } from "../../contract/wire";
-import { Hasher, Hex, Seal } from "../../lib/digest";
+import { Hasher, Hex } from "../../lib/digest";
+import { Seal } from "../../lib/seal";
 import { Keyed } from "../../lib/domain";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { QueryCtx } from "../server";
@@ -23,7 +24,7 @@ export type CapabilityRefusal = {
 
 /** {@link Capability} */
 export class Capabilities {
-  #caps: Hasher | undefined;
+  #caps: Seal | undefined;
 
   /** `secret` is absent until the deployment's first field mints it. */
   constructor(private readonly secret: Uint8Array | undefined) {}
@@ -43,7 +44,7 @@ export class Capabilities {
   }
 
   cap(identity: string | undefined, field: string, upTo: bigint): string {
-    return Seal.cap((this.#caps ??= Seal.hasher(Secret.caps(this.#secret))), identity, field, upTo);
+    return (this.#caps ??= new Seal(Secret.caps(this.#secret))).cap(identity, field, upTo);
   }
 
   handle(replicaId: string, counter: number): string {

@@ -13,11 +13,10 @@ import { reportListenerError } from "../lib/error";
 import type { FunctionReference } from "./functions";
 import { functionName } from "./service";
 import { Value as RuntimeValue } from "./value";
+import { type Args, QueryWatch } from "./query-watch";
 import type { StopOnUpdate } from "./watch";
 import type { Transition } from "../lib/transition";
 import type { Journal } from "../../../../docs/spec/queries/pagination.yaml";
-import type { Held } from "../../../../docs/spec/sync/pages.yaml";
-import type { Transition as TransitionLaw } from "../../../../docs/spec/queries/watches.yaml";
 
 /** What subscribes a query on the client's runner or its hosted session. */
 export interface QuerySource {
@@ -29,7 +28,6 @@ export interface QuerySource {
   ): Promise<StopOnUpdate>;
 }
 
-type Args = Record<string, Value | undefined>;
 type QueryRef = ConvexReference<"query"> | FunctionReference_future<"query">;
 
 /** A query's result as an optimistic update reads and writes it; `undefined` reads as loading. */
@@ -70,7 +68,7 @@ export class Queries {
     const key = Queries.key(query, args);
     let entry = this.entries.get(key);
     if (entry === undefined) {
-      entry = new QueryWatch(this.source, query, args, (transition) =>
+      entry = new QueryWatch(this.source, query, args, Queries.name(query), (transition) =>
         this.landed(key, transition),
       );
       this.entries.set(key, entry);
@@ -252,147 +250,5 @@ class LocalStore implements OptimisticLocalStore {
     const frozen = RuntimeValue.object(args, 1, "freeze");
     const key = Queries.key(query, frozen);
     this.set.set(key, { name: Queries.name(query), args: frozen, value });
-  }
-}
-
-/**
- * One query's subscription on the runner or the hosted session while anyone listens, and the
- * latest value or error it delivered.
- */
-export class QueryWatch {
-  private value: unknown;
-  private error: unknown;
-  private readonly callbacks = new Set<() => void>();
-  private subscription: Promise<StopOnUpdate> | undefined;
-  private detached = false;
-  private generation = 0;
-  private direct = 0;
-  readonly name: string;
-
-  constructor(
-    private readonly source: QuerySource,
-    private readonly query: FunctionReference,
-    readonly args: Args,
-    private readonly landed: (transition: Transition | undefined) => void,
-  ) {
-    this.name = Queries.name(query);
-  }
-
-  get idle(): boolean {
-    return this.callbacks.size === 0;
-  }
-
-  /** The value it last delivered, which an optimistic update reads; an error reads as loading. */
-  get settled(): unknown {
-    return this.error === undefined ? this.value : undefined;
-  }
-
-  onUpdate(callback: () => void): () => void {
-    if (!this.detached) this.subscription ??= this.open();
-    this.callbacks.add(callback);
-    let active = true;
-    return () => {
-      if (!active) return;
-      active = false;
-      this.callbacks.delete(callback);
-      if (this.callbacks.size === 0) this.stop();
-    };
-  }
-
-  localQueryResult(): unknown {
-    if (this.error !== undefined) throw this.error;
-    return this.value;
-  }
-
-  /**
-   * Takes the subscription off the runner that is about to close, keeping its listeners. Nothing
-   * is delivered until `attach` subscribes it on the runner the client reopened.
-   */
-  async detach(): Promise<void> {
-    const previous = this.subscription;
-    if (previous === undefined) return;
-    this.subscription = undefined;
-    this.detached = true;
-    this.generation += 1;
-    await previous.then((stop) => stop()).catch(() => undefined);
-  }
-
-  /**
-   * Subscribes a detached watch on the client's current runner. It reads as loading until that
-   * runner answers: what the runner it left delivered, an error among it, is never handed out.
-   */
-  attach(): void {
-    if (!this.detached) return;
-    this.detached = false;
-    this.value = undefined;
-    this.error = undefined;
-    if (this.callbacks.size === 0) return;
-    this.subscription = this.open();
-  }
-
-  // Each subscription publishes under its own generation, so a runner that is closing cannot
-  // deliver a late result into the subscription that replaced it.
-  private open(): Promise<StopOnUpdate> {
-    const generation = ++this.generation;
-    const publish = (value: unknown, error: unknown, transition: Transition | undefined) => {
-      if (generation === this.generation) this.publish(value, error, transition);
-    };
-    return this.source.subscribe(this, this.query, this.args, publish).catch((error: unknown) => {
-      publish(undefined, error, undefined);
-      return () => undefined;
-    });
-  }
-
-  /**
-   * Ends delivery as the client closes, leaving the subscription to the runner's close, which ends
-   * it with the store: an unsubscribe would reach the core first as the app dropping the query,
-   * and release its pages ({@link Held}).
-   */
-  end(): void {
-    this.subscription = undefined;
-    this.generation += 1;
-    this.callbacks.clear();
-  }
-
-  /** Ends the subscription; a value that lands afterwards is not delivered. */
-  stop(): void {
-    const { subscription } = this;
-    this.subscription = undefined;
-    this.generation += 1;
-    this.callbacks.clear();
-    void subscription?.then((stop) => stop());
-  }
-
-  /**
-   * Lands the result in the query set at its transition's end, where every query the transition
-   * reached takes its own before any listener hears ({@link TransitionLaw}): until then a read
-   * answers the result before it, though a later transition's answer arrived meanwhile. A result
-   * handed with no transition, the store's end, supersedes what is still staged.
-   */
-  private publish(value: unknown, error: unknown, transition: Transition | undefined): void {
-    if (this.subscription === undefined) return;
-    if (transition === undefined) {
-      this.direct += 1;
-      this.value = value;
-      this.error = error;
-      return this.landed(undefined);
-    }
-    const { generation, direct } = this;
-    transition.stage(() => {
-      if (generation !== this.generation || direct !== this.direct) return;
-      this.value = value;
-      this.error = error;
-    });
-    this.landed(transition);
-  }
-
-  notify(): void {
-    for (const callback of Array.from(this.callbacks)) {
-      try {
-        callback();
-      } catch (error) {
-        reportListenerError(error);
-      }
-    }
   }
 }

@@ -1,0 +1,12 @@
+id: no-static-only-class
+valid:
+  - "export class Hex { static encode(bytes: Uint8Array): string { return ''; } static decode(text: string): Uint8Array | undefined { return undefined; } }"
+  - "export class Block { static #bound(size: number): number { return size; } static encode(raw: Uint8Array): Uint8Array { return raw; } }"
+  - "export class Reference { static readonly NAME = Symbol.for('functionName'); static encode(name: string): unknown { return name; } }"
+  - "export class Seal { static readonly BYTES = 16; constructor(key: Uint8Array) {} cap(): string { return ''; } }"
+  - "export class Logger { private constructor(private readonly sink: Console) {} static resolve(): Logger { return new Logger(console); } log(): void {} }"
+invalid:
+  - "export class Pointer { static read(root: unknown, pointer: string): unknown { return root; } static write(root: unknown): unknown { return root; } }"
+  - "export class Limit { static readonly METRICS = []; static text(metric: string): string { return metric; } }"
+  - "class Codec { static decode(input: string): string | undefined { return input; } static parts(input: string): string[] { return []; } }"
+  - "export class Constants { static readonly A = 1; static readonly B = 2; }"

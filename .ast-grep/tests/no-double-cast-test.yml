@@ -1,0 +1,5 @@
+id: no-double-cast
+valid:
+  - "const x = value as const;"
+invalid:
+  - "const builder = new FilterBuilder(term) as unknown as B;"

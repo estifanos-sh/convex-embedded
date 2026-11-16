@@ -17,7 +17,7 @@ import {
   fieldMeta,
   type EmbeddedAnnotatedValidator,
   type EmbeddedFieldMeta,
-  validatorJson,
+  encodeValidator,
 } from "./meta";
 
 /**
@@ -112,7 +112,7 @@ function object(
 ): EmbeddedValue<VObject<Record<string, unknown>, PropertyValidators, "required">> {
   const validator = convexValidator(fields) ? fields : v.object(fields);
   return annotate(validator, {
-    merge: { kind: "object", validator: validatorJson(validator), shape: mapOf(validator) },
+    merge: { kind: "object", validator: encodeValidator(validator), shape: mapOf(validator) },
   });
 }
 
@@ -127,7 +127,7 @@ function set<T extends GenericValidator & { isOptional: "required" }>(
   member: T,
 ): EmbeddedValue<VArray<T["type"][], T>> {
   return annotate(v.array(member), {
-    merge: { kind: "set", member: validatorJson(member) },
+    merge: { kind: "set", member: encodeValidator(member) },
   });
 }
 
@@ -152,7 +152,7 @@ function list(item: GenericValidator): EmbeddedValue<VArray<unknown[], GenericVa
     : v.array(v.object({ ...item.fields, _id: v.optional(v.string()) }));
   const shape: Shape = { kind: "list", item: plain ? { kind: "value" } : mapOf(item) };
   return annotate(validator, {
-    merge: { kind: "list", validator: validatorJson(validator), shape: Object.freeze(shape) },
+    merge: { kind: "list", validator: encodeValidator(validator), shape: Object.freeze(shape) },
   });
 }
 
@@ -170,7 +170,7 @@ function tree<T extends VObject<Record<string, unknown>, PropertyValidators>>(
   );
   const shape: Shape = Object.freeze({ kind: "tree", item: mapOf(node) });
   return annotate(validator, {
-    merge: { kind: "tree", validator: validatorJson(validator), shape },
+    merge: { kind: "tree", validator: encodeValidator(validator), shape },
   });
 }
 

@@ -128,7 +128,7 @@ export class Packer {
   ): Promise<Packed> {
     const signing = signingKey === undefined ? undefined : Packer.#signing(signingKey);
     const seed = signing?.seed;
-    const schema = RuntimeSchema.join(bundle.project.analysis.storeSchema);
+    const schema = new RuntimeSchema(bundle.project.analysis.storeSchema);
     if (schema.hash === undefined)
       throw new EmbeddedDefinitionError("A device pack requires the store schema's hash.");
     const files: Record<string, string> = { ...bundle.modules };

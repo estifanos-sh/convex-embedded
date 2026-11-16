@@ -1,5 +1,6 @@
 import type { RowDecoder } from "./decoder";
-import { RowShape, type Rows } from "./rows";
+import { RowShape } from "./row-shape";
+import type { Rows } from "./rows";
 
 import type { StoreReads } from "./reads";
 

@@ -47,7 +47,7 @@ export const storeSchema = async (
   const application: { default: { tables: Record<string, never> } } = await import(
     pathToFileURL(join(paths.app ?? join(root, "crates/runtime/gate/convex"), "schema.ts")).href
   );
-  const schema = RuntimeSchema.join(
+  const schema = new RuntimeSchema(
     new EmbeddedSchema(application.default.tables, undefined, "replicated").analysis.storeSchema,
   );
   const out = new Writer();

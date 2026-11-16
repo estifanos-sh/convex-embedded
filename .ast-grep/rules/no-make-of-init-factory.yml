@@ -1,0 +1,44 @@
+id: no-make-of-init-factory
+language: typescript
+severity: error
+message: Construction is `new`, or `static open` where it does I/O; never `of`, `make`, `init` or `create`.
+note: |
+  docs/engineering/shape.yaml, Construction: a pure `of` is `new` (or a decoder if it can fail), an
+  async one `static open`; `make`, `init` and `create` are the factory spellings the rule bans.
+files:
+  - packages/embedded/src/**/*.ts
+ignores:
+  - packages/embedded/src/**/_generated/**
+  - packages/embedded/src/runtime/**
+  # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
+  - packages/embedded/src/browser/runtime.ts # 1 hit
+  - packages/embedded/src/component/sequenced/bytes.ts # 1 hit
+  - packages/embedded/src/component/sequenced/claim.ts # 1 hit
+  - packages/embedded/src/component/sequenced/route.ts # 1 hit
+  - packages/embedded/src/component/sequenced/secret.ts # 1 hit
+  - packages/embedded/src/component/sequenced/view.ts # 1 hit
+  - packages/embedded/src/component/viewed.ts # 1 hit
+  - packages/embedded/src/sequence/chunk/text.ts # 1 hit
+  - packages/embedded/src/sequence/diff.ts # 2 hits
+  - packages/embedded/src/sequence/key.ts # 1 hit
+  - packages/embedded/src/sequence/text/delta.ts # 1 hit
+  - packages/embedded/src/sequence/v2/frame.ts # 1 hit
+  - packages/embedded/src/sequence/v2/keyed.ts # 1 hit
+  - packages/embedded/src/sequence/v2/summary.ts # 1 hit
+  - packages/embedded/src/sequence/v2/text.ts # 1 hit
+  - packages/embedded/src/sequence/v2/view.ts # 1 hit
+  - packages/embedded/src/server/answer.ts # 1 hit
+  - packages/embedded/src/server/batch.ts # 1 hit
+  - packages/embedded/src/server/identities.ts # 1 hit
+  - packages/embedded/src/server/kinds.ts # 1 hit
+  - packages/embedded/src/server/numbers.ts # 1 hit
+  - packages/embedded/src/server/runs.ts # 1 hit
+  - packages/embedded/src/server/transport.ts # 2 hits
+rule:
+  any:
+    - kind: method_definition
+    - kind: method_signature
+  regex: ^((public|private|protected)\s+)?static\s
+  has:
+    field: name
+    regex: ^(of|make|init|create)$

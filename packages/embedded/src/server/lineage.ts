@@ -141,7 +141,7 @@ export class Lineages {
     const copy = Value.clone(value);
     for (const reference of references) {
       const next = named(reference);
-      if (next !== reference.id) Pointer.write(copy, reference.path, next);
+      if (next !== reference.id) new Pointer(reference.path).write(copy, next);
     }
     return { id: named({ table, id }), value: copy };
   }
@@ -236,7 +236,7 @@ export class Lineages {
     if (moved.length === 0) return value;
     const copy = Value.clone(value);
     const root: Record<string, T> = { [field]: copy };
-    for (const { path, id } of moved) Pointer.write(root, path, id);
+    for (const { path, id } of moved) new Pointer(path).write(root, id);
     return root[field] ?? copy;
   }
 
@@ -550,7 +550,7 @@ export class Lineages {
     const root: Record<string, T> = { [field]: copy };
     for (const reference of references) {
       const next = mapped(reference);
-      if (next !== reference.id) Pointer.write(root, reference.path, next);
+      if (next !== reference.id) new Pointer(reference.path).write(root, next);
     }
     return root[field] ?? copy;
   }

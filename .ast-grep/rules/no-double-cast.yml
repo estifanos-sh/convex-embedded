@@ -1,0 +1,19 @@
+id: no-double-cast
+language: typescript
+severity: error
+message: A cast through `unknown` asserts a type the checker cannot see; decode the value or fix the types.
+note: |
+  docs/engineering/shape.yaml, Types: no value `as`, and a double cast least of all. The sites in the
+  baseline are builder facades handing convex-js's own builder type a structural stand-in, each with
+  its reason beside it.
+files:
+  - packages/embedded/src/**/*.ts
+ignores:
+  - packages/embedded/src/**/_generated/**
+  - packages/embedded/src/runtime/**
+  # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
+  - packages/embedded/src/client/filter.ts # 1 hit; the filter callback typed by convex-js's FilterBuilder gets ours
+  - packages/embedded/src/server/range.ts # 1 hit; convex-js's IndexRangeBuilder stand-in
+  - packages/embedded/src/server/seek.ts # 1 hit; convex-js's query builder stand-in
+rule:
+  pattern: $X as unknown as $T

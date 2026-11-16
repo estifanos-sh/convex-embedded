@@ -5,6 +5,7 @@ import { Ops, Row } from "../../sequence/fold/row";
 import type { Path } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
+import { compare } from "../../lib/compare";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { record } from "../../lib/record";
 import type { Absorbed } from "./absorbed";
@@ -1070,7 +1071,7 @@ export class Field {
         folded.size === 0
           ? undefined
           : [...folded]
-              .sort(([a], [b]) => (a < b ? -1 : 1))
+              .sort(([a], [b]) => compare(a, b))
               .map(([writer, counter]) => ({ writer, counter })),
       clocks: clocks.bytes,
       counts: [...counts].map(([slot, sum]) => ({ slot, sum })),

@@ -3,7 +3,8 @@ import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "./error";
 import { Tag } from "./tag";
 import { LIMITS } from "./limits";
 import { Minted } from "./minted";
-import { Stored, type StoredMark } from "./stored";
+import type { StoredMark } from "./mark";
+import { Stored } from "./stored";
 
 const encoder = new TextEncoder();
 const TWO_POW_32 = 2 ** 32;

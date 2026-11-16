@@ -10,6 +10,13 @@ const BASE32 = "0123456789abcdefghjkmnpqrstvwxyz";
  * canonical spelling.
  */
 export class TableNumber {
+  constructor(readonly number: number) {}
+
+  /** The length of every hosted id of the table; the store's `hosted_length` agrees. */
+  get length(): number {
+    return Math.ceil(((Writer.width(this.number) + 18) * 8) / 5);
+  }
+
   /** The table number `id` carries, or `undefined` when the text is no hosted id. */
   static decode(id: string): number | undefined {
     if (id.length < LIMITS.shortestId || id.length > LIMITS.longestId) return undefined;
@@ -61,11 +68,6 @@ export class TableNumber {
       }
     }
     return bits > 0 ? text + BASE32.charAt((held << (5 - bits)) & 31) : text;
-  }
-
-  /** The length of every hosted id of table `number`; the store's `hosted_length` agrees. */
-  static length(number: number): number {
-    return Math.ceil(((Writer.width(number) + 18) * 8) / 5);
   }
 
   private static checksum(bytes: readonly number[]): [number, number] {

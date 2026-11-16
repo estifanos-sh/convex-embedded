@@ -67,7 +67,7 @@ const namespace = defineRule({
           context.report({
             node,
             message:
-              "An exported object literal with methods stands in for a class or for module functions.",
+              "An exported object literal with methods stands in for a class or for module functions; a class of statics alone is the same namespace (`no-static-only-class`).",
           });
         }
       },

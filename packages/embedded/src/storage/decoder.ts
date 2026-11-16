@@ -1,4 +1,5 @@
-import { Rows, type RowShape } from "./rows";
+import type { RowShape } from "./row-shape";
+import { Rows } from "./rows";
 
 /** How a host turns a page's rows into documents: the one way its engine runs fastest. */
 export interface RowDecoder {

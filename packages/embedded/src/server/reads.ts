@@ -1,5 +1,6 @@
 import { Hex } from "../lib/digest";
 import type { Infer } from "convex/values";
+import type { GenericDocument } from "convex/server";
 import { hostedError } from "../lib/error";
 
 import type { readValidator } from "../component/pages";
@@ -13,7 +14,7 @@ export type Read = Infer<typeof readValidator>;
 /** The rows a paginated read returned, before projection, and how the read ended. */
 export interface Paged {
   order: "asc" | "desc";
-  rows: readonly Record<string, unknown>[];
+  rows: readonly GenericDocument[];
   isDone: boolean;
   filtered: boolean;
 }

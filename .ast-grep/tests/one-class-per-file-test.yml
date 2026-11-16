@@ -1,0 +1,6 @@
+id: one-class-per-file
+valid:
+  - "export class Rows {} class Walk {}"
+  - "export class Rows {} export interface Shape { names: string[] }"
+invalid:
+  - "export class RowShape {} export class Rows {}"

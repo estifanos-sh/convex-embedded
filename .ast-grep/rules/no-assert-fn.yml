@@ -1,0 +1,23 @@
+id: no-assert-fn
+language: typescript
+severity: error
+message: A check that throws is `ensure` (docs/engineering/lexicon.yaml), not `assert`.
+note: |
+  docs/engineering/lexicon.yaml, Ensure: `ensure` makes sure a state holds before a call proceeds,
+  refusing otherwise, and answers nothing; `assert` is not a verb of the lexicon.
+files:
+  - packages/embedded/src/**/*.ts
+ignores:
+  - packages/embedded/src/**/_generated/**
+  - packages/embedded/src/runtime/**
+  # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
+  - packages/embedded/src/browser/coordinator/runtime.ts # 1 hit
+  - packages/embedded/src/server/query.ts # 1 hit
+  - packages/embedded/src/worker/identity.ts # 1 hit
+rule:
+  any:
+    - kind: function_declaration
+    - kind: method_definition
+  has:
+    field: name
+    regex: ^assert

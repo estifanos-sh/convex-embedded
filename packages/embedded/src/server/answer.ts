@@ -1,4 +1,4 @@
-import { v, type GenericId, type Infer } from "convex/values";
+import { v, type GenericId, type Infer, type Value as ConvexValue } from "convex/values";
 import type {
   DocumentByName,
   GenericDataModel,
@@ -396,12 +396,13 @@ function stood(skeleton: unknown, rows: readonly QueryRow[], minted: readonly Mi
   const spelled = new Map<string, string>();
   for (const { cursor, table, fields, rows: handed } of minted) {
     const last = handed.findLast((rowId) => byId.has(memberKey(table, rowId)));
-    const row = last === undefined ? undefined : record(byId.get(memberKey(table, last))?.fields);
+    const row: ConvexValue | undefined =
+      last === undefined ? undefined : byId.get(memberKey(table, last))?.fields;
     spelled.set(
       cursor,
       Position.handed(
         cursor,
-        row === undefined
+        record(row) === undefined
           ? undefined
           : new Position(
               fields.map((field) => fieldValue(row, field)),

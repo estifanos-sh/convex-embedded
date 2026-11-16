@@ -8,12 +8,12 @@ const BITS = 12;
 /** One LZ4 block (`docs/engineering/size.yaml`, Blocks). */
 export class Block {
   /** The most bytes a block of `size` bytes takes: LZ4's bound. */
-  static bound(this: void, size: number): number {
+  static #bound(this: void, size: number): number {
     return size + Math.floor(size / 255) + 16;
   }
 
   static encode(this: void, raw: Uint8Array): Uint8Array {
-    const out = new Uint8Array(Block.bound(raw.length));
+    const out = new Uint8Array(Block.#bound(raw.length));
     const table = new Int32Array(1 << BITS).fill(-1);
     const word = (at: number) =>
       (raw[at] ?? 0) |
