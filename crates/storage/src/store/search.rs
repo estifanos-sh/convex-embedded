@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::data::Sink;
 use crate::keyspace::search::{
-    self, rank, sort, Entry, Ranked, Ranking, Terms, Weight, UNIQUE_TERMS,
+    self, Entry, Ranked, Ranking, Terms, UNIQUE_TERMS, Weight, rank, sort,
 };
 use crate::objects::Objects;
 use crate::types::{SearchRanked, SearchRow, SearchSpec};

@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 
 use crate::error::Error;
 
-use super::key::{within, El, Key, Run};
+use super::key::{El, Key, Run, within};
 use super::router::Router;
 
 #[derive(Clone, Debug, Eq, PartialEq)]

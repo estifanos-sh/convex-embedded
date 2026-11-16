@@ -1,10 +1,11 @@
 use super::{scoped, subviews};
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
-    AuthoritativeApplyResult, EmbeddedStore, Ident, Queued, RemoteHeldPage, RemoteMember,
-    RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
-    RemotePageWriteResult, RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RemoteSettlementWriteResult, RowHead, RowKey, StorageError, Txn, REMOTE_PUSH_ENVELOPE_PREFIX,
+    AuthoritativeApplyResult, EmbeddedStore, Ident, Queued, REMOTE_PUSH_ENVELOPE_PREFIX,
+    RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
+    RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemotePending,
+    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, RowHead, RowKey,
+    StorageError, Txn,
 };
 use crate::types::{
     HeldWritten, Holding, IdMapping, IdMappingContent, Membership, Origin, OriginKind,

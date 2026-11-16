@@ -11,7 +11,7 @@ use sha1::Sha1;
 use sha2::{Sha256, Sha384, Sha512};
 
 use super::document::{self, Parameters};
-use super::{base64url, failed, member, optional, record, size, texts, Entropy, Hash};
+use super::{Entropy, Hash, base64url, failed, member, optional, record, size, texts};
 use crate::native::{Call, Fault};
 use crate::sys::JSValue;
 

@@ -253,11 +253,7 @@ pub(crate) unsafe extern "C" fn lsm_read(pointer: *const u8, length: usize) -> i
         })?;
         Ok(())
     });
-    if answered == 0 && absent {
-        1
-    } else {
-        answered
-    }
+    if answered == 0 && absent { 1 } else { answered }
 }
 
 /// Scans `[lower, upper)` (an empty upper is unbounded) into the result as

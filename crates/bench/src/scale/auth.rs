@@ -20,7 +20,7 @@ use std::process::ExitCode;
 
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Reply, Stand};
 
-use super::device::{now, request, watch_args, Driven};
+use super::device::{Driven, now, request, watch_args};
 use crate::HEAP;
 
 #[derive(Default)]

@@ -1,8 +1,8 @@
 mod performer;
 
 use std::{
-    ffi::{c_char, c_void, CStr},
-    panic::{catch_unwind, AssertUnwindSafe},
+    ffi::{CStr, c_char, c_void},
+    panic::{AssertUnwindSafe, catch_unwind},
     ptr,
 };
 
@@ -11,7 +11,7 @@ use pack::Renamed;
 
 pub use performer::CemPerformer;
 
-use super::{dial, json_read, json_write, open, BridgeError};
+use super::{BridgeError, dial, json_read, json_write, open};
 use crate::{Answer, Host, Settled as Settle};
 
 /// Owned byte buffer returned across the C ABI.

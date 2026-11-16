@@ -1,7 +1,7 @@
 //! `Intl.NumberFormat` and `Intl.PluralRules`.
 
-use icu::number::Value;
 use icu::Strings;
+use icu::number::Value;
 
 use super::{array, fault, first, index};
 use crate::native::{Call, Fault, Text};

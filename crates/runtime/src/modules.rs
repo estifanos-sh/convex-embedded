@@ -1,8 +1,8 @@
 use ::pack::{Digest, Lease, Name, Pack};
 use value::Value;
 
-use crate::contract::CURRENT_RUNTIME_CONTRACT_ID;
 use crate::ScriptError;
+use crate::contract::CURRENT_RUNTIME_CONTRACT_ID;
 
 /// The pack section an application's modules are: `app/<module name>` is a module's bytecode,
 /// beside `app/entry`, the entry module's name, and `app/functions`, what the pack registers.

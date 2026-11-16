@@ -9,7 +9,7 @@ use timezone_provider::zoneinfo64::ZoneInfo64TzdbProvider;
 use zoneinfo64::ZoneInfo64;
 
 use crate::data::Reader;
-use crate::{failed, Error};
+use crate::{Error, failed};
 
 pub use timezone_provider::provider::TimeZoneProvider;
 

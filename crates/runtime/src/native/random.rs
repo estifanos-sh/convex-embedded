@@ -3,7 +3,7 @@
 //! stays a function of its inputs.
 
 use crate::engine::draw;
-use crate::native::{context, entry, Call, Entry, Fault};
+use crate::native::{Call, Entry, Fault, context, entry};
 use crate::sys::{self, JSValue};
 
 pub(crate) const ENTRIES: &[Entry] = &[

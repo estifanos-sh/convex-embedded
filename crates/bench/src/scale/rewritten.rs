@@ -6,7 +6,7 @@ use std::path::Path;
 
 use binding::{CallKind, CoreEffect, CoreInput};
 
-use super::device::{request, watch_args, Driven};
+use super::device::{Driven, request, watch_args};
 use crate::HEAP;
 
 struct Rewriting {

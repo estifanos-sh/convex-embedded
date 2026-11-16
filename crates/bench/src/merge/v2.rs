@@ -33,11 +33,11 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use sequence::v2::{
-    absent, known, Edit, EditForm, Frame, Hashes, Integrate, Item, Key, Memory, Mint, Node, Nodes,
-    Op, OpForm, Order, Page, Placing, Roots as Tops, Spot, Tag, Text, TextEdit, Under, FOLD,
+    Edit, EditForm, FOLD, Frame, Hashes, Integrate, Item, Key, Memory, Mint, Node, Nodes, Op,
+    OpForm, Order, Page, Placing, Roots as Tops, Spot, Tag, Text, TextEdit, Under, absent, known,
 };
 use sequence::{Change, Id, Writer};
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 use value::Value;
 
 /// FNV-1a over 32 bits, as the TypeScript half computes it.
@@ -358,11 +358,7 @@ fn marking(at: u64, len: u64) -> Result<Option<Change>, String> {
 }
 
 fn text(rich: bool) -> Text {
-    if rich {
-        Text::rich(0)
-    } else {
-        Text::new(0)
-    }
+    if rich { Text::rich(0) } else { Text::new(0) }
 }
 
 #[expect(

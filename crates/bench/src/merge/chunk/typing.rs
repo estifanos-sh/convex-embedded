@@ -11,13 +11,13 @@ use std::collections::BTreeSet;
 
 use rustc_hash::FxHashSet;
 use sequence::chunk::fold::Bound;
-use sequence::chunk::key::{levels, El};
+use sequence::chunk::key::{El, levels};
 use sequence::chunk::marks::Marks;
 use sequence::chunk::op::{Op, Row};
 use serde_json::json;
 use value::Value;
 
-use super::world::{key_bytes, ratio, Control, Dev, Out, Random, World, DICTIONARY_ENTRY};
+use super::world::{Control, DICTIONARY_ENTRY, Dev, Out, Random, World, key_bytes, ratio};
 
 pub(super) struct Typists {
     pub(super) writers: usize,

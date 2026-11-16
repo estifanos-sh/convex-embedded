@@ -3,9 +3,9 @@
 //! pass between a client's hand-out and its local run.
 
 use kernel::acks::{Acks, Token};
-use kernel::rerun::{run, Ran};
+use kernel::rerun::{Ran, run};
 use sequence::chunk::key::{Author, Key, Run, Who};
-use sequence::chunk::mint::{mint, Minted};
+use sequence::chunk::mint::{Minted, mint};
 use sequence::chunk::op::Op;
 use sequence::chunk::text::Span;
 use storage::held::{Cell, Field};

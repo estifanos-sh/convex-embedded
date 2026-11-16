@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use crate::data::Reader;
 use crate::{
-    opaque, uloc_toLegacyType, Bytes, Cache, Error, Id, Owned, Spec, Status, UBool, UChar, Units,
+    Bytes, Cache, Error, Id, Owned, Spec, Status, UBool, UChar, Units, opaque, uloc_toLegacyType,
 };
 
 opaque!(ULocaleDisplayNames, UDateTimePatternGenerator);

@@ -3,8 +3,8 @@
 //! running (Convex's import phase, which refuses them in an action too); and how it ends the run
 //! past every catch, as Convex's `throwUncatchableDeveloperError` ends a function.
 
-use crate::engine::{state, Ending};
-use crate::native::{entry, Call, Entry, Fault};
+use crate::engine::{Ending, state};
+use crate::native::{Call, Entry, Fault, entry};
 use crate::port::Kind;
 use crate::sys::{self, JSContext, JSValue};
 

@@ -5,9 +5,9 @@ use sequence::Kind;
 use super::batch::BatchRows;
 use super::walk::Walk;
 use super::{
-    resolve_pending_commit_ts, Arc, ColValue, CommitOptions, CommitResult, DeleteIn, DocWrite,
-    EmbeddedStore, FxHashMap, Ident, Page, ReadSpec, StorageError, TableDef, Txn, WriteBatch,
-    DEFAULT_READ_PAGE, READ_CAP,
+    Arc, ColValue, CommitOptions, CommitResult, DEFAULT_READ_PAGE, DeleteIn, DocWrite,
+    EmbeddedStore, FxHashMap, Ident, Page, READ_CAP, ReadSpec, StorageError, TableDef, Txn,
+    WriteBatch, resolve_pending_commit_ts,
 };
 use crate::data::{Records, Sink};
 use crate::fields::Kinds;
@@ -283,12 +283,14 @@ pub(super) fn doc_scan_run(
     };
     let (lower, upper) = match bounds {
         [Bound::Eq { value }] => (Some((value, true)), Some((value, true))),
-        [Bound::Range {
-            lower,
-            lower_inclusive,
-            upper,
-            upper_inclusive,
-        }] => (
+        [
+            Bound::Range {
+                lower,
+                lower_inclusive,
+                upper,
+                upper_inclusive,
+            },
+        ] => (
             lower.as_ref().map(|value| (value, *lower_inclusive)),
             upper.as_ref().map(|value| (value, *upper_inclusive)),
         ),

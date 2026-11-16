@@ -15,10 +15,11 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Content, Fold};
 use sequence::chunk::items::{Ids, Index, Item, ItemId, Items, Node, Placed};
-use sequence::chunk::key::{resolve, Author, El, Inc, Run, Who};
+use sequence::chunk::key::{Author, El, Inc, Run, Who, resolve};
 use sequence::chunk::list;
 use sequence::chunk::map::Maps;
 use sequence::chunk::op::{Op, Row};
@@ -26,12 +27,11 @@ use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Seg, Span, Text};
 use sequence::chunk::tree::{self, Standing, Written};
 use sequence::chunk::writers::Writers;
-use sequence::Writer;
 use serde_json::json;
 use value::{Object, Value};
 
 use super::lists::Store;
-use super::world::{fault, ratio, writer, Out, Random};
+use super::world::{Out, Random, fault, ratio, writer};
 
 const DEPLOYMENT: Author = Author::deployment(Who::Index(0));
 const NONE: usize = usize::MAX;

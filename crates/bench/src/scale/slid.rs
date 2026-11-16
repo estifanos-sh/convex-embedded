@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use binding::{CallKind, CoreEffect, CoreInput};
 use value::{Object, Value};
 
-use super::device::{request, watch_args, Driven};
+use super::device::{Driven, request, watch_args};
 use crate::HEAP;
 
 const RUN: &str = "slid";

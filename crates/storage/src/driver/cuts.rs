@@ -1,7 +1,7 @@
 //! docs/spec/storage/outbox.md, Kept, Restored, Renames, Compact, on the driver's own paths.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use rustc_hash::FxHashSet;
 use value::{Object, Value};
@@ -10,7 +10,7 @@ use super::Driver;
 use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::keyspace::engine;
-use crate::outbox::{names, Filed, Frame, Keep, Outbox, COPY};
+use crate::outbox::{COPY, Filed, Frame, Keep, Outbox, names};
 
 const LOG: usize = 4;
 const TABLE: &str = "drafts";

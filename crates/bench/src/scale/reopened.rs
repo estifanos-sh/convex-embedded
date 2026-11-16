@@ -3568,8 +3568,7 @@ const COPIES: [Copied; 17] = [
         settled: "xaTc",
     },
     Copied {
-        name:
-            "at its counter, the copy minting its ids, a moved record deleting across its inserts",
+        name: "at its counter, the copy minting its ids, a moved record deleting across its inserts",
         records: &[
             Record::Field("xab"),
             Record::Field("xabc"),
@@ -3618,8 +3617,7 @@ const COPIES: [Copied; 17] = [
         settled: "xUTVQQQ",
     },
     Copied {
-        name:
-            "moved before the copy's ids, typed, the second moved record and the typed one refused",
+        name: "moved before the copy's ids, typed, the second moved record and the typed one refused",
         records: &[
             Record::Field("xab"),
             Record::Field("xabc"),

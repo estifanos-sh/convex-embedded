@@ -1,11 +1,11 @@
 use super::{scoped, subviews};
 use crate::keyspace::bootstrap::{
-    DeleteState, FinalizeState, Layout, MaterializeState, PolicyState,
-};
-use crate::keyspace::bootstrap::{
     ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, CANDIDATE_CONTRACT_KEY, CANDIDATE_DELETE_STATE_KEY,
     CANDIDATE_FINALIZE_STATE_KEY, CANDIDATE_GENERATION_KEY, CANDIDATE_MATERIALIZE_STATE_KEY,
     CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SOURCE_KEY,
+};
+use crate::keyspace::bootstrap::{
+    DeleteState, FinalizeState, Layout, MaterializeState, PolicyState,
 };
 use crate::store::documents::TableRuntime;
 use crate::store::migration::phases::{ActiveStore, MigrationSource};

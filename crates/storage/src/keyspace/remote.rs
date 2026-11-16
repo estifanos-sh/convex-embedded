@@ -18,12 +18,12 @@
 //!   row waits under in `RemoteSettled`, so the device's own write is found by its row;
 //! - settled rows by table: `[RemoteSettledTables][identity][table][at][hosted id]` → nothing.
 
+use super::Keys;
 use super::counts::Count;
 use super::fronts::Queue;
 use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
-use super::Keys;
 use crate::error::StorageError;
 use crate::types::{RemoteHeldPage, RemotePageAttempt, RemotePrint};
 

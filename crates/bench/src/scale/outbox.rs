@@ -33,12 +33,13 @@
 use std::process::ExitCode;
 
 use super::store::{
-    argued as probe_argued, carry_failing, cleared as probe_cleared, cut as probe_cut,
-    doubled as probe_doubled, doubled_full as probe_doubled_full, elsewhere as probe_elsewhere,
-    emptied as probe_emptied, filed as probe_filed, foreign as probe_foreign,
-    retyping as probe_retyping, revived as probe_revived, rotted as probe_rotted, stale as probe,
-    stranded as probe_stranded, uncarried as probe_uncarried, unkept as probe_unkept,
-    unplaced as probe_unplaced, unsettled as probe_unsettled, wiped as probe_wiped, Carry, Damage,
+    Carry, Damage, argued as probe_argued, carry_failing, cleared as probe_cleared,
+    cut as probe_cut, doubled as probe_doubled, doubled_full as probe_doubled_full,
+    elsewhere as probe_elsewhere, emptied as probe_emptied, filed as probe_filed,
+    foreign as probe_foreign, retyping as probe_retyping, revived as probe_revived,
+    rotted as probe_rotted, stale as probe, stranded as probe_stranded,
+    uncarried as probe_uncarried, unkept as probe_unkept, unplaced as probe_unplaced,
+    unsettled as probe_unsettled, wiped as probe_wiped,
 };
 
 fn grown(n: usize) -> Result<bool, String> {

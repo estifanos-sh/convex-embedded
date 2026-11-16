@@ -7,14 +7,14 @@
 //! (docs/spec/mutations/nested.yaml, Staged).
 
 use runtime::Kind;
-use storage::push::Call;
 use storage::StorageError;
+use storage::push::Call;
 use value::{Object, Value};
 
-use super::meter::{carried, filed, Mark, Meter, COUNT, METRICS};
-use super::registry::{canonical, component, scope_of, Placement};
+use super::meter::{COUNT, METRICS, Mark, Meter, carried, filed};
+use super::registry::{Placement, canonical, component, scope_of};
 use super::revision::RESTORE;
-use super::session::{fault, invalid, text, typed, unsupported, Fault, Session};
+use super::session::{Fault, Session, fault, invalid, text, typed, unsupported};
 use super::state::{EffectsMark, Frame, Staged};
 
 /// The component function that pages a row's revisions.

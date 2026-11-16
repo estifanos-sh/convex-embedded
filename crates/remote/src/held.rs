@@ -13,14 +13,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
+use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::key::Run;
 use sequence::chunk::map::Map;
 use sequence::chunk::op::Op;
 use sequence::chunk::router::Router;
 use sequence::chunk::text::Span;
-use sequence::Writer;
-use storage::held::{Cell, Field, Phase, Saved, State, ROW_BOUND};
+use storage::held::{Cell, Field, Phase, ROW_BOUND, Saved, State};
 
 use crate::error::RemoteError;
 

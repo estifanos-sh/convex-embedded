@@ -42,7 +42,7 @@ pub use once::Once;
 pub use performer::{Performer, Turn};
 
 use crate::clock::Clock;
-use crate::runner::{closed, Event, Runner};
+use crate::runner::{Event, Runner, closed};
 
 /// What settles once, from whichever thread answers: dropped unsent, it settles closed.
 pub type Settled<T> = Once<Result<T, Failure>>;

@@ -18,8 +18,8 @@ use std::cmp::Ordering;
 use std::ops::{Bound, ControlFlow};
 use std::sync::Arc;
 
-use super::key::{Fields, Key};
 use super::Keys;
+use super::key::{Fields, Key};
 use crate::data::Data;
 use crate::error::StorageError;
 

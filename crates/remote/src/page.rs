@@ -2,12 +2,12 @@
 //! the standing `rows` reads that watch them (docs/spec/sync/pages.yaml, Stateless).
 
 use crate::{
+    ConvexArgs, RemoteError, RemoteResult,
     codec::Object,
     fields::Fields,
     pull::{Listed, PullMember, PullPage, PullPart, PullTail},
     push::RuntimeWireIdentity,
     sync::{Timestamp, Value},
-    ConvexArgs, RemoteError, RemoteResult,
 };
 
 /// One page an `open` reads: a query's first page, or a later page of a held list.

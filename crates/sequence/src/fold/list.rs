@@ -7,10 +7,10 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 use crate::id::Id;
 use crate::v2::codec::Writers;
 
-use super::positions::{Positions, Shifts, ROOT};
-use super::row::Side;
-use super::rows::{Lens, Order, Rows, Scope, Seen, FLOOR, NONE};
 use super::Work;
+use super::positions::{Positions, ROOT, Shifts};
+use super::row::Side;
+use super::rows::{FLOOR, Lens, NONE, Order, Rows, Scope, Seen};
 
 pub(super) type Place = (Option<Id>, Id);
 
@@ -1472,11 +1472,7 @@ impl List {
                     Some(shifts) => shifts.rank(sequence, node, work),
                     None => sequence.before(node, work).1,
                 };
-                if held <= rank {
-                    rank + 1
-                } else {
-                    rank
-                }
+                if held <= rank { rank + 1 } else { rank }
             }
             None => rank,
         };

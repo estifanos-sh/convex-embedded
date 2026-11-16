@@ -3,11 +3,11 @@
 use std::path::Path;
 
 use binding::CallKind;
-use storage::push::Push;
 use storage::EmbeddedStore;
+use storage::push::Push;
 use value::{Object, Value};
 
-use super::device::{now, Driven};
+use super::device::{Driven, now};
 
 fn called(driven: &mut Driven, name: &str, args: Object) -> Result<(), String> {
     driven

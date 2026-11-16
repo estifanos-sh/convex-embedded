@@ -3,17 +3,17 @@
 //! and the interval format of a range.
 
 use std::cell::{OnceCell, RefCell};
-use std::ffi::{c_char, CStr};
+use std::ffi::{CStr, c_char};
 use std::ptr;
 use std::rc::Rc;
 
 use crate::data::Reader;
 use crate::formatted::{Fields, Formatted, Span, UFormattedValue};
-use crate::names::{udatpg_close, udatpg_open, UDateTimePatternGenerator};
+use crate::names::{UDateTimePatternGenerator, udatpg_close, udatpg_open};
 use crate::number::Systems;
 use crate::{
-    check, failed, opaque, Bytes, Cache, Error, Id, Owned, Slot, Spec, Status, UBool, UChar, Units,
-    Writer, ILLEGAL_ARGUMENT,
+    Bytes, Cache, Error, ILLEGAL_ARGUMENT, Id, Owned, Slot, Spec, Status, UBool, UChar, Units,
+    Writer, check, failed, opaque,
 };
 
 opaque!(

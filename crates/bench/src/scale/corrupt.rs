@@ -3,7 +3,7 @@
 //! (docs/spec/storage/end.md, Corrupt and Torn).
 use std::path::Path;
 
-use super::store::{corrupt as probe, Flaw, Recovery};
+use super::store::{Flaw, Recovery, corrupt as probe};
 
 fn printed(item: &str, name: &str, unit: &str, n: u64, small: u64, large: u64) {
     println!(

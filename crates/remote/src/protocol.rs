@@ -1,9 +1,9 @@
 use storage::{CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH};
 
 use crate::{
+    ConvexArgs, RemoteError, RemoteResult,
     config::RemoteFunction,
     sync::{ConvexError, Value},
-    ConvexArgs, RemoteError, RemoteResult,
 };
 
 pub(crate) fn pull_function() -> RemoteResult<RemoteFunction> {

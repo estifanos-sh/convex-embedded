@@ -12,7 +12,7 @@
 //! that names one: a handler's run, a watch's rerun, replication, the turn's effects.
 
 use std::collections::BTreeMap;
-use std::ffi::{c_int, c_void, CStr};
+use std::ffi::{CStr, c_int, c_void};
 use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
 /// Words a sample takes: its label, its depth, then its frames.

@@ -3,13 +3,13 @@
 
 use std::path::Path;
 
-use sequence::fold::{Fold, Frontier, Row, PENDING};
+use sequence::fold::{Fold, Frontier, PENDING, Row};
 use sequence::{Kind, Writer};
 use storage::{Tail, Value};
 use value::Object;
 
-use super::fielded::{failed, text, typed, Landed, Log};
-use super::fold::{Device, Sent, BODY, NOTES};
+use super::fielded::{Landed, Log, failed, text, typed};
+use super::fold::{BODY, Device, NOTES, Sent};
 use crate::HEAP;
 
 type Failed = storage::StorageError;

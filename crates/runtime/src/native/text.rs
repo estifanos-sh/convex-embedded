@@ -11,7 +11,7 @@ use std::ptr;
 
 use encoding_rs::{CoderResult, Decoder, DecoderResult, Encoding};
 
-use crate::native::{entry, Call, Entry, Fault};
+use crate::native::{Call, Entry, Fault, entry};
 use crate::sys::{self, JSClassDef, JSClassID, JSRuntime, JSValue};
 
 /// What a decode answers for input it cannot decode, Convex's `TypeError` texts.

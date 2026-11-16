@@ -4,7 +4,7 @@ use storage::CURRENT_WIRE_CONTRACT_ID;
 
 use crate::push::RuntimeWireIdentity;
 
-use crate::{sync::UdfPath, RemoteError, RemoteResult};
+use crate::{RemoteError, RemoteResult, sync::UdfPath};
 
 /// Reserved local partition key for unauthenticated data; non-hex so it never collides with a `hashValue` digest.
 pub(crate) const EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY: &str = "unauthenticated";

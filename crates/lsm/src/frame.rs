@@ -5,9 +5,9 @@
 
 use std::sync::Arc;
 
+use crate::Error;
 use crate::segment::Keyed;
 use crate::version::Copied;
-use crate::Error;
 
 pub(crate) const HEADER: usize = 24;
 const WRITE: u8 = 1;

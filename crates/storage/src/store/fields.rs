@@ -5,18 +5,18 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use sequence::fold::{Fold, Frontier, Op, Row, PENDING};
+use sequence::fold::{Fold, Frontier, Op, PENDING, Row};
 use sequence::{Kind, Step, Writer};
 use value::{Domain, Hasher, Hex, Object, Value};
 
 use super::Txn;
 use crate::error::StorageError;
 use crate::fields::{
-    engine, Deferred, Fed, Follow, Followed, Grant, Kept, Logged, Meta, Names, Refused, Renames,
-    Retired, Tail, Typed, Unlanded, Unshown,
+    Deferred, Fed, Follow, Followed, Grant, Kept, Logged, Meta, Names, Refused, Renames, Retired,
+    Tail, Typed, Unlanded, Unshown, engine,
 };
-use crate::keyspace::fields::{FieldPlace, Place};
 use crate::keyspace::Keys;
+use crate::keyspace::fields::{FieldPlace, Place};
 use crate::types::{
     CommitChanges, CommitOptions, CommitResult, CommitSource, DocWrite, FieldWrite,
     IdMappingContent, RemoteMember, RetainedRevision, RowKey, SettledRows, WriteBatch,

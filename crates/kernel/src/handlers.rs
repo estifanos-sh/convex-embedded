@@ -45,8 +45,8 @@ use crate::files::Urls;
 
 use self::ids::Ids;
 pub(crate) use self::query::stood;
-use self::registry::{canonical, Declared, Function, Placement, Registry};
-use self::session::{fault, thrown_name, typed, Env, Fault, Requested, Session};
+use self::registry::{Declared, Function, Placement, Registry, canonical};
+use self::session::{Env, Fault, Requested, Session, fault, thrown_name, typed};
 use self::sleepers::Sleepers;
 use self::state::{Finished, Grant, Replay, State};
 pub(crate) use self::tracker::{Paged, ReadSet};

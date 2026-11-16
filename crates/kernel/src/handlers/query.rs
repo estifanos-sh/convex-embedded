@@ -14,7 +14,7 @@ use super::convert::{at, expression};
 use super::cursor::{self, Answer, Cursor, Journal, Options, Position};
 use super::meter::{End, Interval};
 use super::session::{
-    count, fault, given, invalid, page_fault, system, text, typed, Fault, Session,
+    Fault, Session, count, fault, given, invalid, page_fault, system, text, typed,
 };
 use super::state::{Buffer, Search, SearchInputs, Stream, SystemRead};
 use super::tracker::Match;

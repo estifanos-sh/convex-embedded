@@ -2,16 +2,16 @@ mod android;
 #[cfg(target_os = "android")]
 mod assets;
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use jni::{
+    Env, EnvUnowned, Outcome,
     errors::JniError,
     jni_sig, jni_str,
     objects::{JByteArray, JByteBuffer, JClass, JObject, JObjectArray, JString, JValue},
     refs::Reference as _,
     strings::JNIString,
     sys::{jboolean, jbyte, jint, jlong, jobject, jstring},
-    Env, EnvUnowned, Outcome,
 };
 
 use binding::{CoreInput, Failure, Reply};
@@ -20,7 +20,7 @@ pub use android::*;
 #[cfg(target_os = "android")]
 pub(crate) use assets::Assets;
 
-use super::{dial, json_read, json_write, open, BridgeError};
+use super::{BridgeError, dial, json_read, json_write, open};
 use crate::{Answer, Host, Once, Performer, Settled, Turn};
 
 /// Admits this library for a platform whose generated contracts are `bridge`, `wire` and

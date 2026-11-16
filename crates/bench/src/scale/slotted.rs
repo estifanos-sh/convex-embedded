@@ -7,7 +7,7 @@ use std::path::Path;
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
 use value::{Object, Value};
 
-use super::device::{request, Driven};
+use super::device::{Driven, request};
 use super::store::convex_id;
 use crate::HEAP;
 

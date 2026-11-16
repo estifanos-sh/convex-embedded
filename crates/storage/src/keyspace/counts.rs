@@ -5,9 +5,9 @@
 //! ([`super::documents`]), a table no candidate carries, so a candidate's
 //! materialization recounts them as it writes the rows.
 
+use super::Keys;
 use super::record::{Record, Values};
 use super::table::Table;
-use super::Keys;
 use crate::error::StorageError;
 
 /// What a count counts.

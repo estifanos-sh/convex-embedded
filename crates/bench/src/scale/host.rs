@@ -15,7 +15,7 @@ use std::ffi::c_void;
 use binding::{
     CoreAnswer, CoreCall, CoreEffect, CoreInput, Failure, FetchRequest, Header, Reply, Upload,
 };
-use host::abi::c::{cem_buffer_free, CemBuffer, CemPerformer};
+use host::abi::c::{CemBuffer, CemPerformer, cem_buffer_free};
 use host::{Host, Once, Performer, Turn};
 use kernel::Outbox;
 use value::{Message, Value, Writer};

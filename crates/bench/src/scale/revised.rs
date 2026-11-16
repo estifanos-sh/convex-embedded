@@ -22,7 +22,7 @@ use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
 use storage::EmbeddedStore;
 use value::{Object, Value};
 
-use super::device::{now, request, Driven};
+use super::device::{Driven, now, request};
 
 const RUN: &str = "revised";
 const REVISIONS: &str = "__e_revisions";
@@ -157,11 +157,7 @@ impl Deployment {
     }
 
     const fn status(bumped: bool) -> &'static str {
-        if bumped {
-            "active"
-        } else {
-            "retained"
-        }
+        if bumped { "active" } else { "retained" }
     }
 
     fn row(request: &serde_json::Value) -> Option<usize> {

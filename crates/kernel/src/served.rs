@@ -11,8 +11,8 @@ use binding::{CoreEffect, Failure, PackFile};
 use remote::Lent;
 use rustc_hash::FxHashSet;
 
-use crate::handlers::{refused, Root};
-use crate::{failed, operations, Core, Time};
+use crate::handlers::{Root, refused};
+use crate::{Core, Time, failed, operations};
 
 /// The store's unit a download fills without a copy; a part takes any piece it is handed.
 const CHUNK: u32 = 64 * 1024;

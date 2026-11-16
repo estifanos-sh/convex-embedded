@@ -2,12 +2,12 @@
 //! formatter V8 builds, and the parts are flattened from ICU's fields as V8 flattens them.
 
 use std::cell::{OnceCell, RefCell};
-use std::ffi::{c_char, CStr};
+use std::ffi::{CStr, c_char};
 use std::rc::Rc;
 
 use crate::data::Reader;
 use crate::formatted::{Fields, Formatted, Span, UFormattedValue};
-use crate::{check, failed, opaque, Cache, Chars, Error, Id, Owned, Status, UChar, Writer};
+use crate::{Cache, Chars, Error, Id, Owned, Status, UChar, Writer, check, failed, opaque};
 
 opaque!(
     UNumberFormatter,
@@ -89,7 +89,7 @@ unsafe extern "C" {
         status: *mut Status,
     ) -> *const UFormattedValue;
     pub(crate) fn unumsys_open(locale: *const c_char, status: *mut Status)
-        -> *mut UNumberingSystem;
+    -> *mut UNumberingSystem;
     pub(crate) fn unumsys_close(system: *mut UNumberingSystem);
     pub(crate) fn unumsys_getName(system: *const UNumberingSystem) -> *const c_char;
     pub(crate) fn unumsys_isAlgorithmic(system: *const UNumberingSystem) -> i8;
@@ -780,11 +780,7 @@ impl Numbers {
             let mut status = 0;
             // SAFETY: the code is NUL-terminated within its 8 units.
             let digits = unsafe { ucurr_getDefaultFractionDigits(units.as_ptr(), &raw mut status) };
-            if status > 0 {
-                2
-            } else {
-                digits
-            }
+            if status > 0 { 2 } else { digits }
         })
     }
 

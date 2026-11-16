@@ -80,7 +80,7 @@ mod trees;
 mod typing;
 mod world;
 
-use typing::{typists, Typists, RULES};
+use typing::{RULES, Typists, typists};
 use world::Control;
 
 fn ratio(value: &serde_json::Value, key: &str) -> f64 {

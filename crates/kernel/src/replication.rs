@@ -19,9 +19,9 @@ use remote::{
 use storage::Queued;
 use value::{Entropy, Time};
 
-use crate::client::{exited, Client, Negotiation, Owner, Read, Report, NOBODY};
+use crate::client::{Client, NOBODY, Negotiation, Owner, Read, Report, exited};
 use crate::watches::Link;
-use crate::{done, failed, ClientState, Core};
+use crate::{ClientState, Core, done, failed};
 
 #[derive(Default)]
 pub(crate) struct Replication {

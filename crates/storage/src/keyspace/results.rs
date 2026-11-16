@@ -8,10 +8,10 @@
 
 use rustc_hash::FxHashSet;
 
+use super::Keys;
 use super::key::Key;
 use super::record::Values;
 use super::table::Table;
-use super::Keys;
 use crate::error::StorageError;
 use crate::types::{RemoteMember, ResultEntry, ResultSince, StoredPart};
 

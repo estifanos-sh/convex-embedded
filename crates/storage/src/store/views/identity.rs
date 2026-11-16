@@ -1,7 +1,7 @@
 use super::scoped;
 use crate::keyspace::bootstrap::Layout;
 use crate::keyspace::replicas::ReplicaRecord;
-use crate::store::{commit_seq_key, Clock, StorageError, Txn, IDENTITY_STATE_META};
+use crate::store::{Clock, IDENTITY_STATE_META, StorageError, Txn, commit_seq_key};
 use crate::types::IdentityState;
 
 scoped! { Identity }

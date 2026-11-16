@@ -7,24 +7,24 @@ use value::{Limits, Object, Reader, Value, Writer as Bytes};
 
 use crate::diff::Diff;
 use crate::error::Error;
-use crate::id::{Id, Writer, SAFE};
+use crate::id::{Id, SAFE, Writer};
 use crate::key::Key;
 use crate::op::{Change, Edit, Path, Step};
 use crate::schema::Kind;
-use crate::v2::codec::Writers;
 use crate::v2::Mint;
+use crate::v2::codec::Writers;
 use crate::values::Values;
 
+use super::Work;
 use super::keyed::{Count, Entry, Map, Register, Set};
 use super::list::{List, Move, Overlay};
 use super::row::{Form, Frontier, Op, Row, Side};
-use super::rows::{Dot, Lens, Rows, Scope, Seen, NOBODY, NONE, PENDING};
+use super::rows::{Dot, Lens, NOBODY, NONE, PENDING, Rows, Scope, Seen};
 use super::text::Lifted as Marks;
 #[cfg(feature = "bench")]
 use super::text::Sown;
 use super::text::Text;
 use super::view::View;
-use super::Work;
 
 pub(super) enum Container {
     Text(Box<Text>),

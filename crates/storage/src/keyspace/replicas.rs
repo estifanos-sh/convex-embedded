@@ -2,8 +2,8 @@
 //! replicas it left, whose pages the deployment still holds:
 //! `[RemoteRetiredReplicas][identity][id]` → none.
 
-use super::table::Table;
 use super::Keys;
+use super::table::Table;
 use crate::error::StorageError;
 
 /// An identity's replica: the id it pushes under now, and the root it was first minted as. A

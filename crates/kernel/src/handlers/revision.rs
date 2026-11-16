@@ -5,13 +5,13 @@
 
 use std::sync::Arc;
 
+use storage::Filing;
 use storage::push::Checkpoint;
 use storage::walk::Walk;
-use storage::Filing;
 use value::{Domain, Hasher, Hex, Object, Value};
 
 use super::meter::Reference;
-use super::session::{fault, invalid, system, text, typed, unsupported, Fault, Session};
+use super::session::{Fault, Session, fault, invalid, system, text, typed, unsupported};
 
 pub(super) const CREATE: &str = "_component/embedded/rev:create";
 pub(super) const RETAIN: &str = "_component/embedded/rev:retain";

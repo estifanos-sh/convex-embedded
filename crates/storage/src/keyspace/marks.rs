@@ -2,9 +2,9 @@
 //! varint, the identity by its ordinal: a one-field commit carries its mark in a few bytes rather
 //! than a text bootstrap row.
 
+use super::Keys;
 use super::key::Key;
 use super::names::Kind;
-use super::Keys;
 use crate::error::StorageError;
 
 pub(crate) const MARKS: u8 = 0x11;

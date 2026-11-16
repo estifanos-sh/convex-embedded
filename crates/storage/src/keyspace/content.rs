@@ -13,11 +13,11 @@
 //! A content entry's holder count is exactly the holds naming it, a body exists exactly while
 //! its content entry does, and an arena's live bytes are exactly what its bodies span.
 
+use super::Keys;
 use super::fronts::Queue;
 use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
-use super::Keys;
 use crate::arena::Runs;
 use crate::error::StorageError;
 

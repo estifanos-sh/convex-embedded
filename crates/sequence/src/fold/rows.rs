@@ -4,11 +4,11 @@ use std::collections::BTreeSet;
 use rustc_hash::FxHashMap;
 use value::{Reader, Refusal, Writer as Bytes};
 
-use crate::id::{Writer, SAFE, WRITER};
+use crate::id::{SAFE, WRITER, Writer};
 use crate::v2::codec::Writers;
 
-use super::row::Frontier;
 use super::Work;
+use super::row::Frontier;
 
 pub(super) const NONE: u32 = u32::MAX;
 
@@ -407,11 +407,7 @@ impl Rows {
     }
 
     pub(super) fn owned(&self, own: u32) -> Dot {
-        if own == NONE {
-            NOBODY
-        } else {
-            self.dot(own)
-        }
+        if own == NONE { NOBODY } else { self.dot(own) }
     }
 
     /// docs/spec/fields/merge.yaml, Filter

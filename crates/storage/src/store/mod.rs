@@ -3,7 +3,7 @@ use std::sync::{Arc, LazyLock, Weak};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::clock::{millis, Clock};
+use crate::clock::{Clock, millis};
 use crate::driver::Driver;
 use crate::error::StorageError;
 use crate::guarded::Guarded;
@@ -15,14 +15,14 @@ use crate::types::{
     AuthoritativeApplyResult, AuthoritativeRow, ColValue, CommitMutation, CommitOptions,
     CommitResult, CommitSource, DeleteIn, DocWrite, FileMetadata, FileStoreInput, Holding,
     HostedFile, IdMapping, IdMappingContent, Lease, MigrationCandidate, MigrationStep,
-    MutationRecord, MutationStatus, OriginCursor, OriginKind, OriginRecord, Page, PendingDownload,
-    PendingUpload, Queued, ReadSpec, RemoteFile, RemoteFileState, RemoteHeldPage, RemoteMember,
-    RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
-    RemotePageWriteResult, RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RemoteSettlementWriteResult, ResultEntry, ResultSince, RevKey, RevState, RowChange,
-    RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState,
-    StoreContract, StoreSchema, TableDef, TablePlacement, UploadClaim, UploadLeaseWrite,
-    UploadPlace, UploadReceipt, WriteBatch, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    MutationRecord, MutationStatus, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED, OriginCursor,
+    OriginKind, OriginRecord, Page, PendingDownload, PendingUpload, Queued, ReadSpec, RemoteFile,
+    RemoteFileState, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
+    RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemotePending,
+    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
+    ResultSince, RevKey, RevState, RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind,
+    ScheduledJob, ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement,
+    UploadClaim, UploadLeaseWrite, UploadPlace, UploadReceipt, WriteBatch,
 };
 
 mod batch;
@@ -60,7 +60,7 @@ pub use migration::target::{Check, Target};
 #[cfg(feature = "bench")]
 pub use records::Samples;
 pub(crate) use txn::Txn;
-pub use views::{doc::Builds, doc::Built, doc::Documents, maintenance::MaintenanceStep, FieldAt};
+pub use views::{FieldAt, doc::Builds, doc::Built, doc::Documents, maintenance::MaintenanceStep};
 
 #[cfg(not(target_arch = "wasm32"))]
 use lease::owner_lease;

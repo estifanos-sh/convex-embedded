@@ -11,7 +11,7 @@ use storage::{
 };
 use value::Object;
 
-use super::fielded::{failed, Failed};
+use super::fielded::{Failed, failed};
 use super::store::convex_id;
 
 const FIELDED: &str = "fielded";

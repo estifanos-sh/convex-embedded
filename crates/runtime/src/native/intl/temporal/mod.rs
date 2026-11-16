@@ -23,8 +23,8 @@ use temporal_rs::{
     TemporalError, TimeZone, ZonedDateTime,
 };
 
-use self::held::{held, wrap, Held};
-use self::record::{calendar_of, range, Record};
+use self::held::{Held, held, wrap};
+use self::record::{Record, calendar_of, range};
 use crate::engine::state;
 use crate::native::{Call, Fault};
 use crate::sys::{JSClassID, JSContext, JSValue};

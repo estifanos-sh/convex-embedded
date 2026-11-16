@@ -1,11 +1,11 @@
 use storage::{Epoch, PendingUpload};
 
 use crate::{
+    RemoteError, RemoteResult,
     codec::Object,
     fields::Fields,
-    push::{epoch, ReplicaId, RuntimeWireIdentity},
+    push::{ReplicaId, RuntimeWireIdentity, epoch},
     sync::Value,
-    RemoteError, RemoteResult,
 };
 
 /// A file to POST: the host reads its bytes a chunk at a time by the operation that posts it.

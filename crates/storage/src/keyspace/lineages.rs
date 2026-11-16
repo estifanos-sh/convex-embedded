@@ -3,10 +3,10 @@
 //! [id]` → the other id of the pair, keyed once by the hosted id and once by the minted id, each
 //! as a document key holds it ([`super::documents::id_field`]), so the two never share a key.
 
+use super::Keys;
 use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
-use super::Keys;
 use crate::error::StorageError;
 
 impl Keys<'_> {

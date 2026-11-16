@@ -9,7 +9,7 @@
 //! - `parity scale <dir>` holds the overrides quadratic's gate (`scale`).
 //!
 //! `packages/embedded/bench/walker.ts` is the TypeScript half; both must print the same lines.
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 
 use super::v2;
 
@@ -27,11 +27,7 @@ impl Random {
     }
 
     fn below(&mut self, bound: u64) -> u64 {
-        if bound == 0 {
-            0
-        } else {
-            self.next() % bound
-        }
+        if bound == 0 { 0 } else { self.next() % bound }
     }
 }
 

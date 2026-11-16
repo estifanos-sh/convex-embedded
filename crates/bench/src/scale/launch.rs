@@ -9,8 +9,8 @@ use storage::{EmbeddedStore, RemoteHeldPage, RemotePageReceipt, RemotePageWrite,
 use value::Object;
 
 use super::driver::{disclosing, listed, prepare, report, scoped, store};
-use crate::fixture::device::schema;
 use crate::HEAP;
+use crate::fixture::device::schema;
 
 fn page(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageError> {
     held(store, "page:s", &"0".repeat(64), n)

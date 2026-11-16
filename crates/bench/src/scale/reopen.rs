@@ -27,7 +27,7 @@ use std::path::Path;
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Replay, Reply, WatchChange};
 use value::{Object, Value};
 
-use super::device::{id, request, watch_args, Driven, Played};
+use super::device::{Driven, Played, id, request, watch_args};
 use super::scheduled::args;
 
 enum Seen {

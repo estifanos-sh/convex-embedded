@@ -9,7 +9,7 @@ use std::sync::Arc;
 use lsm::counted::{Class, Counted, Counts};
 use lsm::{Engine, Error, Io, MemoryIo, Next, Order, Wake};
 
-use super::lsm::{key, BATCH, VALUE};
+use super::lsm::{BATCH, VALUE, key};
 use crate::HEAP;
 
 const PAGE: u32 = 64;

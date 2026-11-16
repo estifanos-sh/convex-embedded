@@ -10,7 +10,7 @@ use remote::Lent;
 use storage::StorageError;
 use value::Time;
 
-use crate::{failed, Core};
+use crate::{Core, failed};
 
 /// How long an upload URL lives, as Convex's do.
 const LIFE_MS: u64 = 3_600_000;

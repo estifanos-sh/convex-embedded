@@ -19,14 +19,14 @@ use crate::error::Error;
 
 use super::codec::Chunk;
 use super::items::{Ids, Index, Item, ItemId, Items, Node, Placed, Shelf};
-use super::key::{resolve, El, Inc, Key, Run};
+use super::key::{El, Inc, Key, Run, resolve};
 use super::keyed::{Directory, Slots};
 use super::map::{Map, Maps, Moved};
 use super::marks::{Marks, Stretch};
-use super::mint::{mint, Minted};
+use super::mint::{Minted, mint};
 use super::op::Op;
 use super::router::{Entry, Router};
-use super::text::{count, Seg, Span, Text};
+use super::text::{Seg, Span, Text, count};
 use crate::schema::Kind;
 
 mod keyed;

@@ -14,7 +14,7 @@ use value::{Object, Value};
 
 use crate::digest::{Digest, Grammar};
 use crate::error::{Error, Miss};
-use crate::id::{Id, Writer, ID};
+use crate::id::{ID, Id, Writer};
 use crate::op::{Change, Edit as Positional, Path, Step};
 use crate::schema::Kind;
 #[cfg(feature = "bench")]
@@ -31,8 +31,8 @@ use super::mint::Mint;
 use super::ops::{Edit, EditForm, Op, OpForm};
 #[cfg(feature = "bench")]
 use super::run::Run;
-use super::shapes::{Shapes, NONE};
-use super::store::{Key, Nodes, Tree, BUDGET};
+use super::shapes::{NONE, Shapes};
+use super::store::{BUDGET, Key, Nodes, Tree};
 use super::tag::Tag;
 use super::text::{Placed, Placing, Roots, Text};
 use super::view::{Entered, Hashes, View};
@@ -442,11 +442,7 @@ impl Field {
 
     /// The claim a fold placed at `placing` holds a keyed slot by: its seq, none at the head.
     const fn claim(placing: &Placing) -> u64 {
-        if placing.seq >= FOLD {
-            placing.seq
-        } else {
-            0
-        }
+        if placing.seq >= FOLD { placing.seq } else { 0 }
     }
 
     /// Place a record's edits on `placing.writer`'s branch at the head (or on a `B` they fold
@@ -946,7 +942,7 @@ impl Field {
         let held: Vec<u32> = self
             .holding
             .range((writer, 0), (writer, u32::MAX))
-            .map(|entry| entry.0 .1)
+            .map(|entry| entry.0.1)
             .collect();
         for handle in held {
             let (here, holds) = match &mut self.node(handle).body {
@@ -1010,7 +1006,7 @@ impl Field {
         let moved: Vec<u32> = self
             .holding
             .range((from, 0), (from, u32::MAX))
-            .map(|entry| entry.0 .1)
+            .map(|entry| entry.0.1)
             .collect();
         self.holding.remove(&(from, 0), &(from, u32::MAX));
         for handle in moved {

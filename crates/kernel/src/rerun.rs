@@ -4,8 +4,8 @@
 //! the argument rebased onto the head, so what it writes is decided on what the field holds.
 //! Nothing in the product reaches it yet: the cutover runs mutations through it.
 
-use storage::held::Field;
 use storage::StorageError;
+use storage::held::Field;
 
 /// What a local run wrote.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

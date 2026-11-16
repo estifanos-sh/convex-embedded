@@ -8,7 +8,7 @@ use remote::{Command, Input};
 use storage::{RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite};
 use value::{Object, Value};
 
-use super::driver::{queue, report, watching, Deployment};
+use super::driver::{Deployment, queue, report, watching};
 
 const HOSTED: usize = 900_002;
 const FIRST: u64 = 1_762_000_000_000_000_000 / 1024 * 1024;

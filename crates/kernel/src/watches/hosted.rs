@@ -14,13 +14,13 @@ use crate::client::Client;
 use crate::handlers::cursor::{self, Answer, Cursor};
 use crate::handlers::registry::{self, Placement, Registry};
 use crate::handlers::tracker::{Copied, Paged, ReadEnd};
-use crate::handlers::{stood, Done, Pins, ReadSet, Reads};
+use crate::handlers::{Done, Pins, ReadSet, Reads, stood};
 use crate::outbox::Outbox;
 
+use super::Watches;
 use super::heard::{Filed, Heard, Inbox};
 use super::retained::{Edits, Hold, Reading, Retained};
 use super::scope::{Held, Scope, Watch};
-use super::Watches;
 
 /// The leading hex digits of a result's key, which every page of its query from one start shares.
 const SPAN: usize = 32;

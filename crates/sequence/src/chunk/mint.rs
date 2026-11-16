@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use crate::error::Error;
 
-use super::key::{author, Author, El, Key, Run};
+use super::key::{Author, El, Key, Run, author};
 use super::router::Router;
 
 /// The offset a mint with no left neighbour hangs its run under, before every char of its

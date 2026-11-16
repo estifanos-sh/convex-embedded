@@ -17,11 +17,11 @@
 )]
 
 use std::fs;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 
 use crate::HEAP;
 

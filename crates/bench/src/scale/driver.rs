@@ -78,8 +78,8 @@ use storage::{
 };
 use value::Object;
 
-use crate::fixture::device::schema;
 use crate::HEAP;
+use crate::fixture::device::schema;
 
 /// The partition a deployment's signed-out identity answer names, which the gates' stores open in.
 pub(super) const SIGNED_OUT: &str = "unauthenticated";

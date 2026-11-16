@@ -15,21 +15,21 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use rustc_hash::FxHashSet;
+use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
 use sequence::chunk::items::{Ids, Index, Item, ItemId, Items};
-use sequence::chunk::key::{resolve, Author, El, Inc, Run, Who};
+use sequence::chunk::key::{Author, El, Inc, Run, Who, resolve};
 use sequence::chunk::list::{self, Identity, Written};
 use sequence::chunk::map::Maps;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Seg, Span, Text};
 use sequence::chunk::writers::Writers;
-use sequence::Writer;
 use serde_json::json;
 use value::{Object, Value};
 
-use super::world::{fault, ratio, writer, Out, Random};
+use super::world::{Out, Random, fault, ratio, writer};
 
 /// How the fold finds the item a drop, a move or a set names.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

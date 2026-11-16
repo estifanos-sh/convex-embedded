@@ -6,24 +6,23 @@
 
 use std::{
     ffi::c_void,
-    panic::{catch_unwind, AssertUnwindSafe},
+    panic::{AssertUnwindSafe, catch_unwind},
     ptr,
     sync::{Arc, Mutex},
 };
 
 use jni::{
-    jni_sig, jni_str,
+    Env, JavaVM, jni_sig, jni_str,
     objects::{JByteArray, JObject, JObjectArray, JString, JValue},
     refs::Global,
     sys::jlong,
-    Env, JavaVM,
 };
 
 #[cfg(feature = "diagnostics")]
 use jni::objects::JDoubleArray;
 
-use crate::abi::c::{items, optional_text, text, CemBuffer, CemSlice};
 use crate::abi::BridgeResult;
+use crate::abi::c::{CemBuffer, CemSlice, items, optional_text, text};
 
 /// One header of a fetch, lent for the call.
 #[repr(C)]

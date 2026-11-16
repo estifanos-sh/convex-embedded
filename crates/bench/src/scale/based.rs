@@ -30,8 +30,8 @@ use sequence::{Kind, Writer};
 use storage::Value;
 use value::Object;
 
-use super::fielded::{failed, Failed};
-use super::fold::{stamped, Device, Sent, BODY, NOTES};
+use super::fielded::{Failed, failed};
+use super::fold::{BODY, Device, NOTES, Sent, stamped};
 use crate::fixture::Random;
 
 const WRITERS: u8 = 10;

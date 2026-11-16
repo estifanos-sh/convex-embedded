@@ -5,8 +5,8 @@ use value::{Object, Reader, Refusal, Value, Writer as Bytes};
 
 use crate::key::Key;
 
-use super::rows::{Rows, Seen, FLOOR, NONE};
 use super::Work;
+use super::rows::{FLOOR, NONE, Rows, Seen};
 
 pub(super) struct Entry {
     pub(super) row: u32,

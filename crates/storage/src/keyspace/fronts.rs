@@ -9,9 +9,9 @@
 
 use std::ops::{Bound, ControlFlow};
 
+use super::Keys;
 use super::key::Key;
 use super::table::{Table, Visit};
-use super::Keys;
 use crate::error::StorageError;
 
 /// A queue: its entries' prefix, and the key its front is kept under.

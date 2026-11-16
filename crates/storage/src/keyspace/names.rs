@@ -16,8 +16,8 @@ use std::ops::{Bound, ControlFlow};
 
 use rustc_hash::FxHashMap;
 
-use super::key::{Fields, Key};
 use super::Keys;
+use super::key::{Fields, Key};
 use crate::error::StorageError;
 
 pub(crate) const NAMES: u8 = 0x12;

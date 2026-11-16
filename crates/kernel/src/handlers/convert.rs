@@ -1,7 +1,7 @@
 //! Documents' fields and filter expressions as the store's queries take them.
 
-use storage::query::{Arithmetic, Comparison, Expression, FieldPath};
 use storage::StorageError;
+use storage::query::{Arithmetic, Comparison, Expression, FieldPath};
 use value::{Object, Value};
 
 /// The value at a dotted field path of a document, or `None` when it is absent.

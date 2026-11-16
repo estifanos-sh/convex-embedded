@@ -30,7 +30,7 @@ use super::held::Held;
 use super::integrate::Own;
 use super::pack::Pack;
 use super::run::Run;
-use super::store::{Key, Nodes, Page, Position, Span, BUDGET};
+use super::store::{BUDGET, Key, Nodes, Page, Position, Span};
 use super::summary::{Lazy, Summary};
 
 /// A node as its page holds it.

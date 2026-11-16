@@ -10,17 +10,17 @@ use value::Limits;
 
 use super::{
     ops::Waiter,
-    session::{function_result_error, Session},
+    session::{Session, function_result_error},
     settle::Settlement,
 };
 use crate::{
+    RemoteError, RemoteResult, RemoteTick,
     json::Json,
     protocol,
     push::{
         Batch, Outcome, PushEnvelope, RecordAnswer, RejectionCode, ReplicaId, RuntimeWireIdentity,
     },
     sync::{FunctionResult, SessionRequestSeqNumber, Timestamp},
-    RemoteError, RemoteResult, RemoteTick,
 };
 
 /// The one batch call on the wire, the replica it went under, and the answers read from it that

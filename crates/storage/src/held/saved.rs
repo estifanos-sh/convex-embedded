@@ -6,16 +6,16 @@
 
 use rustc_hash::FxHashSet;
 use sequence::chunk::codec::{self, Chunk};
-use sequence::chunk::key::{resolve, Run};
+use sequence::chunk::key::{Run, resolve};
 use sequence::chunk::map::Maps;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::Router;
 use sequence::chunk::text::{Seg, Span, Text};
 use value::Writer as Bytes;
 
-use super::record::{Anchor, Delete, Insert, Phase, Record, Target};
-use super::view::{inc_of, lost, Cell, Handle, State};
 use super::Field;
+use super::record::{Anchor, Delete, Insert, Phase, Record, Target};
+use super::view::{Cell, Handle, State, inc_of, lost};
 use crate::error::StorageError;
 
 /// A pending record as its row holds it: its anchors and chars while unsent, its row once

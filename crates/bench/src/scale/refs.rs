@@ -28,8 +28,8 @@ use storage::{
 use value::Object;
 
 use super::store::{convex_id, files};
-use crate::fixture::fresh;
 use crate::HEAP;
+use crate::fixture::fresh;
 
 pub(super) const REFS: &str = "refs";
 const TEXTS: &str = "texts";

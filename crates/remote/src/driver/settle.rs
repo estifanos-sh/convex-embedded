@@ -7,10 +7,10 @@ use storage::{AuthoritativeRow, EmbeddedStore};
 
 use super::{dispatch::hosted_id_of, session::Session};
 use crate::{
-    push::{AuthoritativeChange, Outcome, PushEnvelope, RecordAnswer, RejectionCode},
-    sync::Timestamp,
     RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
     RemoteResult, RemoteTick,
+    push::{AuthoritativeChange, Outcome, PushEnvelope, RecordAnswer, RejectionCode},
+    sync::Timestamp,
 };
 
 /// One record's answer as the store takes it.

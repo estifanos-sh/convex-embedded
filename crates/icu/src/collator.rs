@@ -5,7 +5,7 @@ use std::ffi::c_char;
 use std::rc::Rc;
 
 use crate::data::Reader;
-use crate::{check, opaque, Cache, Error, Id, Owned, Spec, Status, Writer};
+use crate::{Cache, Error, Id, Owned, Spec, Status, Writer, check, opaque};
 
 opaque!(UCollator);
 
@@ -93,11 +93,7 @@ impl Collators {
                     &raw mut status,
                 )
             };
-            if status > 0 {
-                0
-            } else {
-                order
-            }
+            if status > 0 { 0 } else { order }
         })
     }
 }

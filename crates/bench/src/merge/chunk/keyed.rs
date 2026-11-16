@@ -18,17 +18,17 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use sequence::Kind;
 use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
 use sequence::chunk::key::Inc;
 use sequence::chunk::keyed::{self, Directory, Slots};
 use sequence::chunk::map::Maps;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::Router;
-use sequence::Kind;
 use serde_json::json;
 use value::{Object, Value};
 
-use super::world::{fault, ratio, Out, Random};
+use super::world::{Out, Random, fault, ratio};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Root {

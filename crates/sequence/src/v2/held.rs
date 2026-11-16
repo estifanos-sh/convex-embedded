@@ -149,7 +149,7 @@ impl<T: Track> Held<T> {
         while let Some(least) = self
             .minima
             .range((writer, floor.saturating_add(1), 0), Self::high(writer))
-            .find(|entry| entry.0 .1 > floor)
+            .find(|entry| entry.0.1 > floor)
         {
             if least.1.pin() >= floor {
                 break;
@@ -188,7 +188,7 @@ impl<T: Track> Held<T> {
                 (writer, seq.saturating_add(1), 0),
                 (writer, u64::MAX, u64::MAX),
             )
-            .filter(move |entry| entry.0 .1 > seq)
+            .filter(move |entry| entry.0.1 > seq)
             .map(|entry| &entry.1)
     }
 

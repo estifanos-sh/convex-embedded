@@ -1,4 +1,4 @@
-use std::collections::{btree_set, BTreeSet};
+use std::collections::{BTreeSet, btree_set};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Few<T> {

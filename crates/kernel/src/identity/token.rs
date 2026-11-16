@@ -1,4 +1,4 @@
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use value::Value;
 
 /// Who an auth token names: Convex derives an identity's `tokenIdentifier` from these two claims.

@@ -1,4 +1,4 @@
-use crate::{codec::Number, sync::Value, RemoteError, RemoteResult};
+use crate::{RemoteError, RemoteResult, codec::Number, sync::Value};
 
 /// A function result's fields, taken one at a time and each read as the one type it holds, so a
 /// result decodes from the Convex value the sync protocol delivered, through this one reader.

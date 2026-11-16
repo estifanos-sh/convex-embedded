@@ -4,9 +4,9 @@ use storage::{RowChange, RowChangeOp};
 use value::{Domain, Hasher, Hex};
 
 use crate::{
+    RemoteError, RemoteResult,
     fields::Fields,
     sync::{Timestamp, Value},
-    RemoteError, RemoteResult,
 };
 
 /// One authoritative app-row change returned by the retained pull query.

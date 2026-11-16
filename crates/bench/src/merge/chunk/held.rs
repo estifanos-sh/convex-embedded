@@ -12,16 +12,16 @@
 //! held state adds, peak its high-water above them.
 
 use sequence::chunk::fold::Bound;
-use sequence::chunk::key::{levels, Author, Key, Who};
+use sequence::chunk::key::{Author, Key, Who, levels};
 use sequence::chunk::mint::mint;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::text::Span;
 use sequence::chunk::writers::Writers;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use storage::held::{Field, ROW_BOUND};
 
 use super::replica::Deployment;
-use super::world::{fault, ratio, writer, Container, Control, Out, Random};
+use super::world::{Container, Control, Out, Random, fault, ratio, writer};
 use crate::HEAP;
 
 const BOUND: Bound = Bound {

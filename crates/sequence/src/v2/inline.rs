@@ -13,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 use crate::error::Error;
 
 use super::order::OrderPage;
-use super::store::{Key, Nodes, Page, Tree, BUDGET};
+use super::store::{BUDGET, Key, Nodes, Page, Tree};
 use super::view::ViewPage;
 
 /// A container's trees, as [`Inline::persist`] measures and releases them.

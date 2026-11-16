@@ -3,8 +3,8 @@
 
 use storage::{EmbeddedStore, Replayed, Restored, StorageError};
 
-use super::registry::canonical;
 use super::Handlers;
+use super::registry::canonical;
 
 impl Handlers {
     /// Queues again, in the order they were written, the current partition's calls the outbox

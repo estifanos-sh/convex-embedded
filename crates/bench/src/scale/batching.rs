@@ -114,13 +114,14 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         "= 1",
         small == 1 && large == 1,
     );
-    Ok(lift & report(
-        "batching: push calls for a fixed record stream, k unrelated transitions between commits",
-        "push calls",
-        k,
-        i64::try_from(busy.len()).unwrap_or(i64::MAX),
-        i64::try_from(busier.len()).unwrap_or(i64::MAX),
-        &format!("= {}", quiet.len()),
-        same,
-    ))
+    Ok(lift
+        & report(
+            "batching: push calls for a fixed record stream, k unrelated transitions between commits",
+            "push calls",
+            k,
+            i64::try_from(busy.len()).unwrap_or(i64::MAX),
+            i64::try_from(busier.len()).unwrap_or(i64::MAX),
+            &format!("= {}", quiet.len()),
+            same,
+        ))
 }

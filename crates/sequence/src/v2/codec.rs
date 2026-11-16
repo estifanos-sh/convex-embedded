@@ -4,7 +4,7 @@
 use rustc_hash::FxHashMap;
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
-use crate::id::{Id, Writer, ID, SAFE, WRITER};
+use crate::id::{ID, Id, SAFE, WRITER, Writer};
 
 use super::resolve::{Interval, Range};
 

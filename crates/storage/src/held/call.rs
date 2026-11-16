@@ -10,9 +10,9 @@ use sequence::chunk::mint::mint;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::text::Span;
 
-use super::record::Phase;
-use super::view::{lost, Cell, Handle, State};
 use super::Field;
+use super::record::Phase;
+use super::view::{Cell, Handle, State, lost};
 use crate::error::StorageError;
 
 /// What a sweep keyed: the records it minted, the cells it keyed, and the writer's counter before

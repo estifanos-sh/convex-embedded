@@ -1,12 +1,12 @@
 //! Ed25519 and X25519. A private key crosses to the shim as its 32 secret bytes, a public key as
 //! its 32 bytes.
 
-use der::asn1::OctetStringRef;
 use der::Decode;
+use der::asn1::OctetStringRef;
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
 
 use super::document::{self, Parameters};
-use super::{failed, Entropy};
+use super::{Entropy, failed};
 use crate::native::{Call, Fault};
 use crate::sys::JSValue;
 

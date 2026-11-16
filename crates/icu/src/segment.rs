@@ -5,7 +5,7 @@ use std::ffi::c_char;
 use std::rc::Rc;
 
 use crate::data::Reader;
-use crate::{check, failed, opaque, Bytes, Cache, Error, Id, Owned, Status, UChar};
+use crate::{Bytes, Cache, Error, Id, Owned, Status, UChar, check, failed, opaque};
 
 opaque!(UBreakIterator);
 

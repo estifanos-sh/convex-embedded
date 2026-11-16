@@ -25,7 +25,7 @@ use super::keyed::{self, Edit};
 use super::mint::mint;
 use super::op::Op;
 use super::router::Router;
-use super::text::{count, Span};
+use super::text::{Span, count};
 
 /// How a write's items are matched to the view's.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

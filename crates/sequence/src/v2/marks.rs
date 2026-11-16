@@ -33,9 +33,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
-use crate::digest::{Grammar, CLAIM, MARK, START};
+use crate::digest::{CLAIM, Grammar, MARK, START};
 use crate::error::Error;
-use crate::id::{Id, ID};
+use crate::id::{ID, Id};
 #[cfg(feature = "bench")]
 use crate::shared::ARC;
 use crate::values::Values;

@@ -3,10 +3,10 @@ use crate::keyspace::documents::Stored;
 use crate::keyspace::record::{Record, Values};
 use crate::push::Image;
 use crate::store::{
-    json_decode, millis, origin_disposition_decode, origin_hash, origin_key, push_decode,
-    record_mutation, DocWrite, FxHashSet, MigrationStep, OriginCursor, OriginKind, OriginRecord,
-    RowChangeOp, RowHead, RowKey, StorageError, TablePlacement, Txn, ORIGIN_FLAG_DISCARDED,
-    ORIGIN_FLAG_QUARANTINED, REMOTE_PUSH_ENVELOPE_PREFIX,
+    DocWrite, FxHashSet, MigrationStep, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    OriginCursor, OriginKind, OriginRecord, REMOTE_PUSH_ENVELOPE_PREFIX, RowChangeOp, RowHead,
+    RowKey, StorageError, TablePlacement, Txn, json_decode, millis, origin_disposition_decode,
+    origin_hash, origin_key, push_decode, record_mutation,
 };
 use crate::types::Origin;
 use value::Value;

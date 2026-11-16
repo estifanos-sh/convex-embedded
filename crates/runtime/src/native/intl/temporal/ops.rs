@@ -8,8 +8,8 @@ use temporal_rs::options::{OffsetDisambiguation, Overflow, RelativeTo, Unit};
 use temporal_rs::provider::TransitionDirection;
 use temporal_rs::{Calendar, Duration, PlainDate, PlainTime, TimeZone};
 
-use super::held::{held, wrap, Held};
-use super::record::{calendar_of, range, Record};
+use super::held::{Held, held, wrap};
+use super::record::{Record, calendar_of, range};
 use super::{fault, provider};
 use crate::native::{Call, Fault};
 use crate::sys::{JSContext, JSValue};

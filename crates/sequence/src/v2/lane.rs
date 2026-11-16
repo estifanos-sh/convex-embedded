@@ -9,7 +9,7 @@ use crate::id::Id;
 
 use super::frame::{Frame, Override};
 use super::held::Held;
-use super::integrate::{Integrate, Own, Placement, FOLD};
+use super::integrate::{FOLD, Integrate, Own, Placement};
 use super::order::{Order, Spot};
 use super::resolve::{Interval, Range, Resolve};
 use super::run::Run;

@@ -8,14 +8,14 @@ use super::scoped;
 use crate::arena::Arenas;
 use crate::keyspace::bootstrap::carried_key;
 use crate::keyspace::names::Kind;
-use crate::outbox::{rename, Carried, Filed, Frame, Items, Keep, Latest, Restored};
+use crate::outbox::{Carried, Filed, Frame, Items, Keep, Latest, Restored, rename};
 use crate::push::Image;
 use crate::store::id::Alias;
 use crate::store::revision::REVISIONS;
 use crate::store::{
     CommitMutation, CommitOptions, CommitSource, DocWrite, FileMetadata, IdMapping,
-    IdMappingContent, StorageError, Txn, WriteBatch, ORIGIN_FLAGS_NONE,
-    REMOTE_PUSH_ENVELOPE_PREFIX,
+    IdMappingContent, ORIGIN_FLAGS_NONE, REMOTE_PUSH_ENVELOPE_PREFIX, StorageError, Txn,
+    WriteBatch,
 };
 use crate::types::{CommitChanges, CommitPush, OriginKind, TablePlacement};
 

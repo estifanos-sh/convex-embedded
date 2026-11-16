@@ -1,5 +1,5 @@
 use sequence::fold::{Frontier, Row};
-use sequence::{Writer, WRITER};
+use sequence::{WRITER, Writer};
 use value::{Reader, Refusal, Writer as Bytes};
 
 /// docs/spec/fields/log.yaml, Cursor

@@ -50,11 +50,11 @@ use value::Entropy;
 pub use value::Time;
 
 #[cfg(unix)]
-pub use crate::handlers::{mapped, place, Placed};
+pub use crate::handlers::{Placed, mapped, place};
 
 use crate::calls::{Calls, Standing};
 use crate::client::{Arrived, Client};
-use crate::fan::{Joined, Left, FIRST};
+use crate::fan::{FIRST, Joined, Left};
 use crate::files::Urls;
 use crate::handlers::{Handlers, Root};
 use crate::hosted::Hosted;

@@ -1,17 +1,17 @@
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, Reply};
 use kernel::Core;
 
+use crate::Settled;
 use crate::answer::Answer;
 use crate::clock::Clock;
 use crate::once::Once;
 use crate::performer::{Performer, Turn};
-use crate::Settled;
 
 pub(crate) enum Event {
     Call {

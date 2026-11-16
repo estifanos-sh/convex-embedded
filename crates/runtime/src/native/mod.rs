@@ -8,13 +8,13 @@
 //! decoders and answers a value it made, or a [`Fault`] the call throws as the JavaScript error
 //! Convex's runtime throws for the same input.
 
-use std::ffi::{c_char, c_int, CStr, CString};
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::ptr;
 
 use icu::Icu;
 use value::Value;
 
-use crate::engine::{state, Ending, State};
+use crate::engine::{Ending, State, state};
 use crate::sys::{self, JSContext, JSValue};
 use crate::walk::Encoder;
 
@@ -311,11 +311,7 @@ impl<'a> Call<'a> {
     }
 
     pub(crate) fn boolean_value(value: bool) -> JSValue {
-        if value {
-            JSValue::TRUE
-        } else {
-            JSValue::FALSE
-        }
+        if value { JSValue::TRUE } else { JSValue::FALSE }
     }
 
     /// A new array of `items`, which it takes.

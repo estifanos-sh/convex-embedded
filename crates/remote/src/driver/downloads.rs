@@ -3,9 +3,9 @@
 use storage::PendingDownload;
 
 use super::{
+    Effect,
     ops::{Host, OpId, Retry},
     session::Session,
-    Effect,
 };
 use crate::{ChangedRow, RemoteResult, RemoteTick};
 

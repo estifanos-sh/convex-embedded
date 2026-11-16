@@ -6,10 +6,10 @@
 //!   that last touched them, and `[DirtyHeadsByCommit][identity][committed at][table][row]` a
 //!   queue of those a settled write keeps, by the deployment time each waits for.
 
+use super::Keys;
 use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
-use super::Keys;
 use crate::error::StorageError;
 use crate::types::{RevKey, RevLifecycle, RevState, RowChangeOp, RowKey};
 

@@ -1,7 +1,7 @@
 //! `performance`'s clock for the shim's `Performance`: `now()` and `timeOrigin`, the run's as
 //! [`crate::Now`] gives them.
 
-use crate::native::{entry, Call, Entry, Fault};
+use crate::native::{Call, Entry, Fault, entry};
 use crate::sys::JSValue;
 
 pub(crate) const ENTRIES: &[Entry] = &[entry(c"now", 0, now), entry(c"origin", 0, origin)];

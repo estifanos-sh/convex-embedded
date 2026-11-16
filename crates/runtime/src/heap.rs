@@ -7,7 +7,7 @@
     reason = "every block starts on a HEADER-aligned address, where its size is stored"
 )]
 
-use std::alloc::{alloc, dealloc, realloc, Layout};
+use std::alloc::{Layout, alloc, dealloc, realloc};
 use std::ffi::c_void;
 use std::ptr;
 

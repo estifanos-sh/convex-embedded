@@ -20,7 +20,7 @@ use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Stand, TickEvent};
 use storage::EmbeddedStore;
 use value::{Object, Value};
 
-use super::device::{now, request, watch_args, Driven};
+use super::device::{Driven, now, request, watch_args};
 use super::driver::Served;
 
 const ISSUER: &str = "https://issuer.test";

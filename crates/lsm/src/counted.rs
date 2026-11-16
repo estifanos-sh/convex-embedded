@@ -2,8 +2,8 @@
 //! alone: a write that ends past the file's size grows it, which on APFS is a metadata
 //! transaction (`maintenance.md`, Growth), and a sync on Apple is a whole device cache flush.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{Error, File, Io};
 

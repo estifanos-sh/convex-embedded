@@ -41,8 +41,8 @@ use storage::{
 use value::Object;
 
 use super::store::convex_id;
-use crate::fixture::fresh;
 use crate::HEAP;
+use crate::fixture::fresh;
 
 pub(super) const NOTES: &str = "notes";
 pub(super) const BODY: &str = "body";

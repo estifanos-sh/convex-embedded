@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::id::{Writer, WRITER};
+use crate::id::{WRITER, Writer};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Aliases {

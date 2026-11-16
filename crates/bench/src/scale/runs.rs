@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::rc::Rc;
 
-use runtime::{Answer, Effect, Engine, Kind, Now, Outcome, Port, Rejected, Run, RunId, ENGINE};
+use runtime::{Answer, ENGINE, Effect, Engine, Kind, Now, Outcome, Port, Rejected, Run, RunId};
 use value::{Object, Value};
 
 use super::device::WALL_MS;

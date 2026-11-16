@@ -3,14 +3,14 @@ use std::collections::BTreeMap;
 use rustc_hash::FxHashMap;
 use value::{Reader, Refusal, Writer as Bytes};
 
-use crate::id::{Id, Writer, WRITER};
+use crate::id::{Id, WRITER, Writer};
 use crate::shared::Shared;
 use crate::tree::{At, Total, Tree, Unit, Write};
 use crate::v2::codec::Writers;
 
-use super::row::{read_side, write_side, Side};
-use super::rows::{FLOOR, NONE};
 use super::Work;
+use super::row::{Side, read_side, write_side};
+use super::rows::{FLOOR, NONE};
 
 pub(super) const ROOT: u32 = 0;
 

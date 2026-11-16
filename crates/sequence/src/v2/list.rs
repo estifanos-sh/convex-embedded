@@ -16,15 +16,15 @@
 //! Fix).
 
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::sync::Arc;
 #[cfg(feature = "bench")]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 
 use value::{Domain, Reader, Refusal, Value, Writer as Bytes};
 
 use crate::digest::{Digest, Grammar};
 use crate::error::{Error, Miss};
-use crate::id::{Id, Writer, ID};
+use crate::id::{ID, Id, Writer};
 use crate::op::Change;
 #[cfg(feature = "bench")]
 use crate::shared::ARC;
@@ -751,7 +751,7 @@ impl List {
             Some(writer) => self
                 .holding
                 .range((writer, 0), (writer, u32::MAX))
-                .map(|entry| entry.0 .1)
+                .map(|entry| entry.0.1)
                 .collect(),
             None => self.history.all().map(|entry| entry.0).collect(),
         }
@@ -2144,7 +2144,7 @@ impl List {
     pub fn holders(&self) -> impl Iterator<Item = Writer> + '_ {
         let mut last = None;
         self.holding.all().filter_map(move |entry| {
-            let writer = entry.0 .0;
+            let writer = entry.0.0;
             (last.replace(writer) != Some(writer)).then_some(writer)
         })
     }

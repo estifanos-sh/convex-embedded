@@ -1,9 +1,9 @@
 //! The bootstrap table, which outlives every generation: `[bootstrap][key]` → the value's bytes.
 
+use super::Keys;
 use super::key::Key;
 use super::record::Record;
 use super::table::Table;
-use super::Keys;
 use crate::error::StorageError;
 
 pub(crate) const ACTIVE_GENERATION_KEY: &str = "active_generation";

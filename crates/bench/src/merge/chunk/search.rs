@@ -13,7 +13,7 @@ use sequence::chunk::fold::Bound;
 use serde_json::json;
 use value::Value;
 
-use super::world::{check, Control, Dev, Faults, Out, Random, World};
+use super::world::{Control, Dev, Faults, Out, Random, World, check};
 
 /// wmarkspike.md's mark rate a step.
 const MARKS: f64 = 0.15;

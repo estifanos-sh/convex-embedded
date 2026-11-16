@@ -10,7 +10,7 @@ use value::{Object, Value};
 use super::played::{Played, SEED, WORDS};
 use super::profile::Profile;
 use super::trace;
-use super::{label, Device, Run, Sample, Until};
+use super::{Device, Run, Sample, Until, label};
 use crate::HEAP;
 
 use super::super::device::request;

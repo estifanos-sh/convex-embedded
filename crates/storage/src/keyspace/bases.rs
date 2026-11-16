@@ -5,8 +5,8 @@ use std::hash::{Hash, Hasher};
 
 use rustc_hash::FxHasher;
 
-use super::key::Key;
 use super::Keys;
+use super::key::Key;
 use crate::error::StorageError;
 use crate::outbox::{Placed, Placing, Row};
 

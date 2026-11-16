@@ -16,7 +16,7 @@ mod temporal;
 use icu::{Bytes, Error, Strings};
 
 pub(crate) use self::temporal::State as TemporalState;
-use crate::native::{entry, Call, Entry, Fault, Text};
+use crate::native::{Call, Entry, Fault, Text, entry};
 use crate::sys::{self, JSValue};
 
 pub(crate) const ENTRIES: &[Entry] = &[

@@ -10,8 +10,8 @@ use crate::number::{
     UNumberRangeFormatter, Value,
 };
 use crate::{
-    check, enumerate, failed, opaque, Bytes, Cache, Error, Id, Owned, Status, UChar, UEnumeration,
-    Writer,
+    Bytes, Cache, Error, Id, Owned, Status, UChar, UEnumeration, Writer, check, enumerate, failed,
+    opaque,
 };
 
 opaque!(UPluralRules);

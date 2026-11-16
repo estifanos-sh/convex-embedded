@@ -11,11 +11,11 @@
 
 use sequence::Writer;
 
+use super::Keys;
 use super::documents::{id_field, read_id};
 use super::key::Key;
 use super::names::Kind;
 use super::table::Table;
-use super::Keys;
 use crate::error::StorageError;
 use crate::fields::{Deferred, Grant, Kept, Logged, Meta, Names, Owed, Replica, Typed};
 

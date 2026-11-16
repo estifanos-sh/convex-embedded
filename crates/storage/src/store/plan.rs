@@ -9,9 +9,9 @@ use std::cmp::Ordering;
 use std::collections::btree_map;
 use std::ops::Bound as Edge;
 
-use super::documents::{doc_scan, doc_scan_run, TableRuntime};
-use super::run::{no_run, Ordered, Run};
-use super::{ColValue, StorageError, Txn, DEFAULT_READ_PAGE, READ_CAP};
+use super::documents::{TableRuntime, doc_scan, doc_scan_run};
+use super::run::{Ordered, Run, no_run};
+use super::{ColValue, DEFAULT_READ_PAGE, READ_CAP, StorageError, Txn};
 use crate::data::{Data, Fields};
 use crate::keyspace::documents::Found;
 use crate::objects::Objects;

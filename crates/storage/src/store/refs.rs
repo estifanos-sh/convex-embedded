@@ -10,8 +10,8 @@ use value::{Minted, Value};
 
 use super::documents::TableRuntime;
 use super::{
-    origin_key, Arc, CommitOptions, CommitResult, CommitSource, FxHashMap, FxHashSet, OriginKind,
-    StorageError, Txn, WriteBatch,
+    Arc, CommitOptions, CommitResult, CommitSource, FxHashMap, FxHashSet, OriginKind, StorageError,
+    Txn, WriteBatch, origin_key,
 };
 use crate::keyspace::documents::Doc;
 use crate::push::{Image, Push};

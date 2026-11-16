@@ -7,16 +7,16 @@
 use std::collections::HashSet;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use sequence::Writer;
 use sequence::chunk::fold::{Bound, Content, Fold};
-use sequence::chunk::key::{author, resolve, Author, Run, Who};
+use sequence::chunk::key::{Author, Run, Who, author, resolve};
 use sequence::chunk::map::Map;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::Router;
 use sequence::chunk::writers::Writers;
-use sequence::Writer;
 use storage::held::{Cell, Field, Saved, State};
 
-use super::world::{char_id, fault, id_char, writer, Container, Control, Out, Random};
+use super::world::{Container, Control, Out, Random, char_id, fault, id_char, writer};
 
 pub(super) fn held(error: &storage::StorageError) -> String {
     error.to_string()
@@ -877,8 +877,7 @@ fn configs() -> Vec<Named> {
             },
         },
         Named {
-            name:
-                "crash 0.20, deletes 0.6, folds a round late (delete-only sends, re-keys between)",
+            name: "crash 0.20, deletes 0.6, folds a round late (delete-only sends, re-keys between)",
             config: Config {
                 refuse: 0.05,
                 multi: true,

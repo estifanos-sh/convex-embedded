@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use sequence::Writer;
 use sequence::chunk::fold::Bound;
 use sequence::chunk::key::{Author, Key, Who};
 use sequence::chunk::mint::mint;
@@ -14,11 +15,10 @@ use sequence::chunk::op::Op;
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::Span;
 use sequence::chunk::writers::Writers;
-use sequence::Writer;
 use serde_json::json;
 
 use super::world::{
-    fault, key_bytes, ratio, writer, Container, Control, Out, Random, DICTIONARY_ENTRY,
+    Container, Control, DICTIONARY_ENTRY, Out, Random, fault, key_bytes, ratio, writer,
 };
 
 const ITEM_BYTES: usize = 30;

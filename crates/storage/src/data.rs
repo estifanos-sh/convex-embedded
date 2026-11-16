@@ -3,16 +3,16 @@
 //! the device path parses JSON: a read decodes the row once into the document [`Value`].
 
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use value::{Entries, Minted, Parts, Reader, Refusal, Shape, Tag, Value, Writer};
 
+use crate::StorageError;
 use crate::chunks::Chunks;
 use crate::keyspace::documents::Doc;
 use crate::objects::Objects;
 use crate::types::{ColValue, TableDef};
-use crate::StorageError;
 
 pub(crate) type Fields = value::Object;
 

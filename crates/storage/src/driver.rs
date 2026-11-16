@@ -1,19 +1,19 @@
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 
 use crate::arena::Arenas;
 use crate::error::StorageError;
 use crate::guarded::Guarded;
-use crate::keyspace::bootstrap::{carried_key, Synced, OUTBOX_KEY};
+use crate::keyspace::bootstrap::{OUTBOX_KEY, Synced, carried_key};
 use crate::keyspace::names::Names;
-use crate::keyspace::{engine, Keys};
-use crate::outbox::{Frame, Outbox, Placing, Restored, Restoring, Unplaced, RESERVE};
+use crate::keyspace::{Keys, engine};
+use crate::outbox::{Frame, Outbox, Placing, RESERVE, Restored, Restoring, Unplaced};
 use crate::types::OriginKind;
 
 #[cfg(feature = "bench")]
 mod cuts;
 #[cfg(feature = "bench")]
-pub use cuts::{cuts, Cuts};
+pub use cuts::{Cuts, cuts};
 
 #[cold]
 #[inline(never)]

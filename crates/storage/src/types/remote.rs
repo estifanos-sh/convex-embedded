@@ -1,5 +1,5 @@
-use crate::keyspace::record::{Record, Values};
 use crate::StorageError;
+use crate::keyspace::record::{Record, Values};
 use rustc_hash::FxHashSet;
 use std::cmp::Ordering;
 

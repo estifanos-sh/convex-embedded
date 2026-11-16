@@ -28,7 +28,7 @@ use storage::{
 };
 use value::Object;
 
-use crate::fixture::{fresh, Random};
+use crate::fixture::{Random, fresh};
 
 const TABLE: &str = "ordered";
 const FIELD: &str = "v";

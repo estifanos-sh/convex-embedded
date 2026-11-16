@@ -22,7 +22,7 @@ use crate::id::ID;
 #[cfg(feature = "bench")]
 use crate::shared::ARC;
 
-use super::store::{Key, Nodes, Page, Position, Span, Tree, BUDGET};
+use super::store::{BUDGET, Key, Nodes, Page, Position, Span, Tree};
 
 /// Items a page holds on average: a key's level is `⌊clz256(H) / 5⌋`, so a page closes after one
 /// of every `2^5` (`Digest::level`).

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use storage::PageTail;
 
 use super::session::Session;
-use crate::{page::Follows, pull::PullTail, RemoteResult};
+use crate::{RemoteResult, page::Follows, pull::PullTail};
 
 type Place = (String, String, String);
 

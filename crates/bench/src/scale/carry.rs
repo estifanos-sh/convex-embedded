@@ -8,7 +8,7 @@ use binding::{CallKind, Carried, CoreAnswer, CoreEffect, CoreInput, Fate, Replay
 use storage::EmbeddedStore;
 use value::Value;
 
-use super::device::{now, remote_options, request, watch_args, Driven};
+use super::device::{Driven, now, remote_options, request, watch_args};
 use super::scheduled::Played;
 use crate::HEAP;
 

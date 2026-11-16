@@ -1,14 +1,14 @@
 use std::ops::{Bound, ControlFlow};
 
+use crate::keyspace::Keys;
 use crate::keyspace::bootstrap::CopyState;
 use crate::keyspace::counts::Count;
 use crate::keyspace::key::{Fields, Key};
 use crate::keyspace::record::{Record, Values};
 use crate::keyspace::replicas::ReplicaRecord;
 use crate::keyspace::table::Table;
-use crate::keyspace::Keys;
 use crate::store::{
-    origin_record_check, MigrationStep, OriginCursor, StorageError, Txn, IDENTITY_STATE_META,
+    IDENTITY_STATE_META, MigrationStep, OriginCursor, StorageError, Txn, origin_record_check,
 };
 
 /// Entries the table copy reads from the engine at once, between checks of its step's bytes.

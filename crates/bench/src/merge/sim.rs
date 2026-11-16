@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use sequence::v2::{Field, Hashes, Memory, Mint, Op, OpForm, Placed, Placing, Tag, FOLD};
+use sequence::v2::{FOLD, Field, Hashes, Memory, Mint, Op, OpForm, Placed, Placing, Tag};
 use sequence::{Diff, Edits, Entry, Error, Kind, Own, Path, Record, Write, Writer};
 use value::{Domain, Value};
 

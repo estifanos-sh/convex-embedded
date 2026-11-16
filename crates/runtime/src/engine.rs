@@ -1,17 +1,17 @@
-use std::ffi::{c_char, c_int, c_void, CStr};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::{self, NonNull};
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::FxHashMap;
 
+use crate::ScriptError;
 use crate::budget;
 use crate::modules;
 use crate::native::{self, Natives, Text};
 use crate::port::{Effect, Kind, Now, Outcome, Port, Rejected, Run, RunId, Thrown};
 use crate::sys::{self, JSContext, JSModuleDef, JSRuntime, JSValue};
 use crate::walk::{Builder, Encoder, Realm, Unencodable};
-use crate::ScriptError;
 
 /// The global object an application's pack defines for the engine to enter it through: its `run`
 /// is called with a function's name and its arguments and answers the handler's result or its

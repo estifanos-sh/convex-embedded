@@ -22,7 +22,7 @@ use super::list::{assigned, increasing, keyed, unheld};
 use super::mint::mint;
 use super::op::Op;
 use super::router::Router;
-use super::text::{count, Span};
+use super::text::{Span, count};
 
 /// One node of a tree as it renders: its key, its item, its parent (none: a root) and its level
 /// (a root's 1).

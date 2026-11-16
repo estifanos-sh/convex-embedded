@@ -2,10 +2,10 @@ use super::documents::TableRuntime;
 #[cfg(not(target_arch = "wasm32"))]
 use super::owner_lease;
 use super::{
-    contract_matches_current_layout, Arc, Clock, CommitResult, Driver, EmbeddedStore, FxHashMap,
-    Guarded, Ordering, StorageError, StoreContract, StoreSchema, TableDef, TablePlacement, Txn,
-    Weak, COMMIT_SEQ_CACHE, IDENTITY_STATE_META, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY,
-    STORE_META_IDENTITY,
+    Arc, COMMIT_SEQ_CACHE, Clock, CommitResult, Driver, EmbeddedStore, FxHashMap, Guarded,
+    IDENTITY_STATE_META, Ordering, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
+    StorageError, StoreContract, StoreSchema, TableDef, TablePlacement, Txn, Weak,
+    contract_matches_current_layout,
 };
 use crate::keyspace::bootstrap::Layout;
 use crate::keyspace::marks::Mark;

@@ -21,13 +21,13 @@
 use std::collections::VecDeque;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use sequence::chunk::op::Op;
 use sequence::Writer;
-use serde_json::{json, Value};
+use sequence::chunk::op::Op;
+use serde_json::{Value, json};
 use storage::held::Field;
 
-use super::replica::{held, Deployment, Folded};
-use super::world::{char_id, id_char, ratio, writer, Out, Random};
+use super::replica::{Deployment, Folded, held};
+use super::world::{Out, Random, char_id, id_char, ratio, writer};
 use crate::HEAP;
 
 const BOUND: sequence::chunk::fold::Bound = sequence::chunk::fold::Bound {

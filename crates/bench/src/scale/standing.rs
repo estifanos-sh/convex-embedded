@@ -6,10 +6,10 @@ use std::path::Path;
 use remote::RemoteScope;
 use storage::Value;
 
-use super::driver::{carrying, entries, prepare, report, Deployment};
+use super::driver::{Deployment, carrying, entries, prepare, report};
 use super::rewatch::{entry, scoped};
-use crate::fixture::device::schema;
 use crate::HEAP;
+use crate::fixture::device::schema;
 
 fn opened(dir: &Path, name: &str, n: usize, rows: usize) -> Result<Deployment, String> {
     let mut deployment = entries(dir, name, n, None)?;

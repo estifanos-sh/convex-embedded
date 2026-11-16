@@ -7,7 +7,7 @@ use remote::{Command, Input};
 use storage::{RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite};
 use value::{Object, Value};
 
-use super::driver::{entered, prepare, queue, report, store, Deployment};
+use super::driver::{Deployment, entered, prepare, queue, report, store};
 use crate::fixture::device::schema;
 
 const HOSTED: usize = 900_003;

@@ -100,11 +100,7 @@ pub(crate) unsafe extern "C" fn race_load(pointer: *const u8, length: usize) -> 
     let saved = unsafe { bytes(pointer, length) };
     FIELD.with_borrow_mut(|field| {
         *field = V2::load(saved);
-        if field.is_some() {
-            0
-        } else {
-            -1
-        }
+        if field.is_some() { 0 } else { -1 }
     })
 }
 

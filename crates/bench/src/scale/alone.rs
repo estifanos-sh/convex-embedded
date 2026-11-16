@@ -10,7 +10,7 @@ use std::path::Path;
 use remote::{Command, Input};
 use serde_json::Value as Json;
 
-use super::driver::{entered, prepare, queue, report, store, timestamp, Deployment};
+use super::driver::{Deployment, entered, prepare, queue, report, store, timestamp};
 use crate::fixture::device::schema;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

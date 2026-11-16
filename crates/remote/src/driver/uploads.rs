@@ -8,16 +8,15 @@ use storage::{
 };
 
 use super::{
-    ops::{Host, OpId, Retry, Waiter},
-    session::{function_result_error, Session},
     Effect,
+    ops::{Host, OpId, Retry, Waiter},
+    session::{Session, function_result_error},
 };
 use crate::{
-    protocol,
+    RemoteError, RemoteResult, RemoteTick, protocol,
     push::ReplicaId,
     sync::{FunctionResult, Value},
     upload::{RemoteUploadReceipt, RemoteUploadReply, RemoteUploadRequest, Reservation, Upload},
-    RemoteError, RemoteResult, RemoteTick,
 };
 
 /// The upload lane: the host's blob transfer between a push that reserves the upload and one

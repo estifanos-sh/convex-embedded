@@ -3,5 +3,5 @@
 mod expression;
 mod filter;
 
-pub use expression::{compare, Arithmetic, Comparison, Environ, Expression, FieldPath, Refused};
+pub use expression::{Arithmetic, Comparison, Environ, Expression, FieldPath, Refused, compare};
 pub use filter::Filters;

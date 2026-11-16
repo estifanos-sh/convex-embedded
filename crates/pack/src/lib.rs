@@ -24,7 +24,7 @@ use std::ops::Deref;
 
 #[cfg(unix)]
 pub use dat::Mapped;
-pub use dat::{encode, Dat, Memory, Source};
+pub use dat::{Dat, Memory, Source, encode};
 #[cfg(unix)]
 pub use install::{Directory, Install, Kept, Origin, Part, Renamed};
 #[cfg(unix)]

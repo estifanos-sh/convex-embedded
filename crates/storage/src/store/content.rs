@@ -5,7 +5,7 @@
 use rustc_hash::FxHashMap;
 
 use super::{StorageError, Txn};
-use crate::arena::{Arenas, Cleaning, Moving, Phase, Runs, CHUNK};
+use crate::arena::{Arenas, CHUNK, Cleaning, Moving, Phase, Runs};
 use crate::keyspace::content::{Body, Content, Tally};
 
 /// A content a write is streaming in: the hash and size of the pieces so far, the arena its

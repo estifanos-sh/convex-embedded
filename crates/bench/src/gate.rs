@@ -14,8 +14,8 @@
 use std::io::BufRead;
 use std::path::Path;
 
-use runtime::{Effect, Engine, Kind, Now, Run, RunId, ENGINE};
-use serde_json::{json, Value as Json};
+use runtime::{ENGINE, Effect, Engine, Kind, Now, Run, RunId};
+use serde_json::{Value as Json, json};
 use storage::query::FieldPath;
 use value::Value;
 

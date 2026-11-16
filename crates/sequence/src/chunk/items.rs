@@ -25,7 +25,7 @@ use std::cmp::Ordering;
 
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
-use super::codec::{read_run, read_slot, run, slot, Names};
+use super::codec::{Names, read_run, read_slot, run, slot};
 use super::directory::{Directory, Edge, Shelf as Chunk};
 use super::key::{Author, Inc, Key, Run};
 

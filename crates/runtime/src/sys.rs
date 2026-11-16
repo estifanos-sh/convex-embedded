@@ -308,7 +308,7 @@ unsafe extern "C" {
         values: *const JSValue,
     ) -> JSValue;
     pub(crate) fn JS_NewArrayBufferCopy(ctx: *mut JSContext, buf: *const u8, len: usize)
-        -> JSValue;
+    -> JSValue;
     pub(crate) fn JS_GetArrayBuffer(ctx: *mut JSContext, size: *mut usize, v: JSValue) -> *mut u8;
     pub(crate) fn JS_IsArrayBuffer(v: JSValue) -> bool;
     pub(crate) fn JS_GetTypedArrayType(v: JSValue) -> c_int;

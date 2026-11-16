@@ -7,7 +7,7 @@ use std::path::Path;
 
 use remote::{Command, Input};
 
-use super::driver::{entered, prepare, queue, report, store, Deployment};
+use super::driver::{Deployment, entered, prepare, queue, report, store};
 use crate::fixture::device::schema;
 
 const HOSTED: usize = 900_001;

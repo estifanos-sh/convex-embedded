@@ -7,13 +7,13 @@
 use std::iter::once;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use sequence::chunk::key::Run;
 use sequence::Change;
 use sequence::Diff;
+use sequence::chunk::key::Run;
 
-use super::record::{Delete, Insert, Record, Target};
-use super::view::{lost, Cell, Handle};
 use super::Field;
+use super::record::{Delete, Insert, Record, Target};
+use super::view::{Cell, Handle, lost};
 use crate::error::StorageError;
 
 /// The edit a write makes of B: B's cells, the run of them it deletes, and the text it inserts

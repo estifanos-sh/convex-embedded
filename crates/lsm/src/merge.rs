@@ -1,9 +1,9 @@
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
+use crate::Error;
 use crate::frame::{Item, Source};
 use crate::range::Shadow;
-use crate::Error;
 
 /// Sorted sources merged into one, the earliest source winning a key several hold, and a key
 /// an earlier source's range deletes left out. The sources' heads sit in a binary heap, so each

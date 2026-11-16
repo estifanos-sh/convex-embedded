@@ -67,7 +67,7 @@ use std::sync::Arc;
 use remote::{Command, Input, RemoteScope, RemoteSubscription};
 use storage::{EmbeddedStore, Value};
 
-use super::driver::{connected, open, queue, split, watching, Deployment};
+use super::driver::{Deployment, connected, open, queue, split, watching};
 
 /// What a reopened store's first run cost: the store's commits and the bytes its files grew by,
 /// and the driver's allocations and bytes allocated.

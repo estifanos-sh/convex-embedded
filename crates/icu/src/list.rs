@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use crate::data::Reader;
 use crate::formatted::{Fields, Formatted, UFormattedValue};
-use crate::{check, failed, opaque, Bytes, Cache, Error, Id, Owned, Slot, Status, UChar};
+use crate::{Bytes, Cache, Error, Id, Owned, Slot, Status, UChar, check, failed, opaque};
 
 opaque!(UListFormatter, UFormattedList);
 

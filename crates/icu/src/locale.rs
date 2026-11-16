@@ -11,22 +11,22 @@
 //! tables of its own at its first canonicalization, where this looks each up in the bundle.
 
 use std::cell::{OnceCell, RefCell};
-use std::ffi::{c_char, CStr};
+use std::ffi::{CStr, c_char};
 use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 
 use crate::data::Reader;
 use crate::date::{
-    uloc_toUnicodeLocaleType, ures_close, ures_getStringByKey, ures_open, UResourceBundle,
+    UResourceBundle, uloc_toUnicodeLocaleType, ures_close, ures_getStringByKey, ures_open,
 };
 use crate::names::ucurr_getName;
 use crate::number::{
-    unumsys_close, unumsys_getName, unumsys_isAlgorithmic, unumsys_open, UNumberingSystem,
+    UNumberingSystem, unumsys_close, unumsys_getName, unumsys_isAlgorithmic, unumsys_open,
 };
 use crate::{
-    enumerate, failed, opaque, uenum_close, Bytes, Chars, Error, Id, Owned, Status, UBool, UChar,
-    UEnumeration, ILLEGAL_ARGUMENT,
+    Bytes, Chars, Error, ILLEGAL_ARGUMENT, Id, Owned, Status, UBool, UChar, UEnumeration,
+    enumerate, failed, opaque, uenum_close,
 };
 
 opaque!(ULocaleBuilder);

@@ -7,9 +7,9 @@
 
 use rustc_hash::FxHashSet;
 
+use super::Keys;
 use super::record::{Record, Values};
 use super::table::Table;
-use super::Keys;
 use crate::error::StorageError;
 use crate::types::{MutationRecord, MutationStatus};
 

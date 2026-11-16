@@ -16,7 +16,7 @@ use storage::{
 };
 use value::Object;
 
-use super::fold::{stamped, unlanded_device, Device, BODY, DOC, NOTES, PAGES};
+use super::fold::{BODY, DOC, Device, NOTES, PAGES, stamped, unlanded_device};
 
 const ROOM: RunRoom = RunRoom {
     read: usize::MAX,

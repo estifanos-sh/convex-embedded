@@ -7,7 +7,7 @@
 
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
-use crate::id::{Id, Writer, SAFE, WRITER};
+use crate::id::{Id, SAFE, WRITER, Writer};
 use crate::v2::codec::Writers;
 
 /// A view's repair kept with the record authored on it: the placement at `pos` of one list taken

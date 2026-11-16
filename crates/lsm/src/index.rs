@@ -26,11 +26,11 @@
 use std::cmp::Ordering;
 use std::ops::{Bound, Range};
 
+use crate::Error;
 use crate::filter::{self, Filter};
 use crate::frame::length;
 use crate::pages::Pages;
 use crate::range::Ranges;
-use crate::Error;
 
 /// Bytes a page of keys holds; a key longer gets a page of its own.
 const KEY_PAGE: usize = 16_384;

@@ -9,13 +9,13 @@
 
 use std::ops::{Bound, ControlFlow};
 
+use super::Keys;
 use super::key::{Fields, Key};
 use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
-use super::Keys;
 use crate::error::StorageError;
-use crate::types::{OriginRecord, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED};
+use crate::types::{ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED, OriginRecord};
 
 fn record_decode(
     identity_key: String,

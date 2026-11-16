@@ -5,6 +5,7 @@
 use std::ops::Bound;
 use std::sync::Arc;
 
+use crate::Error;
 use crate::engine::{Admit, Order, Visit};
 use crate::filter;
 use crate::frame::length;
@@ -13,8 +14,7 @@ use crate::memtable::{Entries, Memtable};
 use crate::merge::Merge;
 use crate::range::{Layer, Shadow};
 use crate::ranged::Ranged;
-use crate::segment::{Reach, Reader, Run, Segment, RESTART};
-use crate::Error;
+use crate::segment::{RESTART, Reach, Reader, Run, Segment};
 
 /// One memtable and its range deletions.
 #[derive(Clone)]

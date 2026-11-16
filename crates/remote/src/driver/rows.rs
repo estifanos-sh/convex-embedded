@@ -7,21 +7,21 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use super::{
+    RemoteSubscription,
     backlog::Backlog,
     front::Front,
     ops::Waiter,
     scope::{ResultKey, Scope},
-    session::{contract_failure, failure_parts, Session},
+    session::{Session, contract_failure, failure_parts},
     subscription::{PendingRemoteWrite, PullLane, RemoteWrite, Settling, WriteQueue},
-    RemoteSubscription,
 };
 
 use crate::{
+    QueryRefusal, RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
     page::{Open, PageAnswer, PageRead, PageRequest, Span, Spanned},
     protocol, pull,
     push::ReplicaId,
     sync::{FunctionResult, QueryId, SubscriberId, SyncClient, Timestamp, Value},
-    QueryRefusal, RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
 };
 
 /// The page answers held pages' `rows` subscriptions gave, and the subscription and stamp of the

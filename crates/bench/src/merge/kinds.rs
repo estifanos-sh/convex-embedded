@@ -15,9 +15,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::process::ExitCode;
 
 use super::apps::{diverge, mutate};
-use super::sim::{field, short, Deployment, Device};
+use super::sim::{Deployment, Device, field, short};
 use sequence::{Entry, Kind, Own, Record, Writer};
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 use value::Value;
 
 type Fail = Box<dyn std::error::Error>;

@@ -14,7 +14,7 @@ use value::{Reader, Refusal, Writer as Bytes};
 use crate::error::Error;
 
 use super::key::{El, Inc, Key, Run};
-use super::text::{count, Seg, Span};
+use super::text::{Seg, Span, count};
 
 /// One span of the old incarnation's chars, and where its first char went.
 #[derive(Clone, Debug, Eq, PartialEq)]

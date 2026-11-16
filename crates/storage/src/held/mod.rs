@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::key::{resolve, El, Run, Who};
+use sequence::chunk::key::{El, Run, Who, resolve};
 use sequence::chunk::map::{Map, Maps};
 use sequence::chunk::op::Op;
 use sequence::chunk::router::{Entry, Router};
@@ -25,7 +25,7 @@ use sequence::chunk::text::{Seg, Span, Text};
 
 #[cfg(feature = "bench")]
 pub use call::Controls;
-pub use call::{Sweep, ROW_BOUND};
+pub use call::{ROW_BOUND, Sweep};
 pub use record::{Anchor, Delete, Insert, Phase, Record, Target};
 pub use saved::{Kept, Saved};
 pub use view::{Cell, Count, Handle, Keyed, Piece, State, View};

@@ -291,7 +291,7 @@ impl Held for Span {
 
 impl Source for Memory {
     fn size(&self) -> Result<u64, Error> {
-        Ok(self.0 .0.len() as u64)
+        Ok(self.0.0.len() as u64)
     }
 
     fn lease(&self, at: u64, length: usize) -> Result<Lease, Error> {
@@ -299,7 +299,7 @@ impl Source for Memory {
             .ok()
             .filter(|at| {
                 at.checked_add(length)
-                    .is_some_and(|end| end <= self.0 .0.len())
+                    .is_some_and(|end| end <= self.0.0.len())
             })
             .ok_or_else(|| Error::Malformed("a range past the data file".to_owned()))?;
         Ok(Lease::new(Span {

@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use sequence::chunk::key::{El, Inc, Key, Run};
 use sequence::chunk::router::Router;
-use sequence::chunk::text::{byte, Seg};
+use sequence::chunk::text::{Seg, byte};
 use sequence::shared::Shared;
 use sequence::tree::{At, Total, Tree, Unit, Write};
 

@@ -9,9 +9,9 @@ use std::pin::pin;
 use std::str::FromStr as _;
 use std::task::{Context, Poll, Waker};
 
-use url::{form_urlencoded, quirks, Url};
+use url::{Url, form_urlencoded, quirks};
 
-use crate::native::{entry, Call, Entry, Fault, Text};
+use crate::native::{Call, Entry, Fault, Text, entry};
 use crate::sys::{self, JSValue};
 
 pub(crate) const ENTRIES: &[Entry] = &[

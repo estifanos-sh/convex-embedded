@@ -6,7 +6,7 @@
 
 use std::ffi::c_int;
 
-use super::{entry, Call, Entry, Fault, Text};
+use super::{Call, Entry, Fault, Text, entry};
 use crate::engine::state;
 use crate::modules;
 use crate::sys::{self, JSAtom, JSContext, JSLazy, JSValue};

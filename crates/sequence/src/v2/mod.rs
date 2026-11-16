@@ -54,7 +54,7 @@ pub use frame::{Frame, Override, Segment};
 pub use held::{Held, Track};
 #[cfg(feature = "bench")]
 pub use integrate::known;
-pub use integrate::{absent, Integrate, Placement, FOLD};
+pub use integrate::{FOLD, Integrate, Placement, absent};
 pub use keyed::{KeyedEdit, Map, Set};
 #[cfg(feature = "bench")]
 pub use list::CLIMBED;

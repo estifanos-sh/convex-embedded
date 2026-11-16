@@ -6,16 +6,16 @@ use rustc_hash::FxHashMap;
 use value::{Object, Reader, Refusal, Value, Writer as Bytes};
 
 use crate::error::Error;
-use crate::id::{Id, Writer, SAFE};
-use crate::v2::codec::Writers;
+use crate::id::{Id, SAFE, Writer};
 use crate::v2::Rendered;
+use crate::v2::codec::Writers;
 use crate::values::Values;
 
-use super::keyed::{Entry, Register};
-use super::positions::{Positions, Shifts, ROOT};
-use super::row::{Form, Frontier, Side};
-use super::rows::{Dot, Rows, Scope, Seen, FLOOR, NONE};
 use super::Work;
+use super::keyed::{Entry, Register};
+use super::positions::{Positions, ROOT, Shifts};
+use super::row::{Form, Frontier, Side};
+use super::rows::{Dot, FLOOR, NONE, Rows, Scope, Seen};
 
 pub(super) type Lifted = Vec<(u32, Arc<str>, Vec<Entry>)>;
 

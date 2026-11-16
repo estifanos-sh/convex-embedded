@@ -34,8 +34,8 @@ pub use contract::{
     WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_REASON_CHARS, WIRE_RECORD_TAG,
 };
 #[cfg(feature = "bench")]
-pub use driver::{cuts, fenced, filled, withdrawn, Cuts, Filled};
-pub use error::{panic_message, StorageError};
+pub use driver::{Cuts, Filled, cuts, fenced, filled, withdrawn};
+pub use error::{StorageError, panic_message};
 #[cfg(feature = "bench")]
 pub use fields::Kinds;
 pub use fields::{Cursor, Fed, Follow, Followed, Tail, TailRow, Unshown};
@@ -48,9 +48,9 @@ pub use lsm::STEP;
 pub use objects::{Document, Objects};
 #[cfg(feature = "bench")]
 pub use outbox::{
-    appended, compacted, extents, grown, moved, rebased, rebound, refused, reopened, resynced,
-    rewritten, rotted, torn, typed, unemptied, unkept_moved, unlaid, unread_page, withdrawn_pinned,
-    Appends, Extents, Rotted, Typed, Unlaid, COPY, FRAMES,
+    Appends, COPY, Extents, FRAMES, Rotted, Typed, Unlaid, appended, compacted, extents, grown,
+    moved, rebased, rebound, refused, reopened, resynced, rewritten, rotted, torn, typed,
+    unemptied, unkept_moved, unlaid, unread_page, withdrawn_pinned,
 };
 pub use outbox::{Carried, Restored};
 /// docs/spec/storage/outbox.md, Restored
@@ -59,15 +59,15 @@ pub static AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 /// Every file operation the store's files took, by class, which the bench reads.
 #[cfg(feature = "bench")]
 pub static FILES: lsm::counted::Counts = lsm::counted::Counts::new();
-pub use store::views::deployment::Epoch;
-pub use store::views::fields::Fields;
-pub use store::views::file::{FileBody, CHUNK_ROOM};
-pub use store::views::outbox::Replayed;
-pub use store::walk;
 #[cfg(feature = "bench")]
 pub use store::Samples;
+pub use store::views::deployment::Epoch;
+pub use store::views::fields::Fields;
+pub use store::views::file::{CHUNK_ROOM, FileBody};
+pub use store::views::outbox::Replayed;
+pub use store::walk;
 pub use store::{
-    reference, Builds, Built, Check, Documents, EmbeddedStore, FieldAt, MaintenanceStep, Target,
+    Builds, Built, Check, Documents, EmbeddedStore, FieldAt, MaintenanceStep, Target, reference,
 };
 pub use types::push;
 pub use types::{
@@ -84,9 +84,9 @@ pub use types::{
     RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
     ResultRow, ResultSince, RetainedRevision, RowChange, RowChangeOp, RowHead, RowKey, RunCall,
     RunChange, RunEffects, RunFinish, RunFinished, RunMerged, RunPush, RunPushed, RunRoom, RunRow,
-    RunStart, RunStarted, RunWrite, RunWritten, ScheduledFunctionKind, ScheduledJob,
-    ScheduledState, SearchRanked, SearchRow, SearchSpec, SettledRows, StoreContract, StoreSchema,
-    TableDef, TablePlacement, UploadClaim, UploadLeaseWrite, UploadPlace, UploadReceipt, Walk,
-    WriteBatch, SCHEDULED_JOB_RETENTION_MS,
+    RunStart, RunStarted, RunWrite, RunWritten, SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind,
+    ScheduledJob, ScheduledState, SearchRanked, SearchRow, SearchSpec, SettledRows, StoreContract,
+    StoreSchema, TableDef, TablePlacement, UploadClaim, UploadLeaseWrite, UploadPlace,
+    UploadReceipt, Walk, WriteBatch,
 };
 pub use value::Value;

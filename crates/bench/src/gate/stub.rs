@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use runtime::{Answer, Effect, Outcome, Port, RunId};
-use storage::query::{compare, Arithmetic, Comparison, Expression, FieldPath};
+use storage::query::{Arithmetic, Comparison, Expression, FieldPath, compare};
 use value::{Object, Value};
 
 /// The port's operations (`port.ts`, `Op`).
@@ -334,7 +334,7 @@ impl Stub {
         }
         if name.ends_with(".by_id") {
             return Ok(vec![
-                FieldPath::decode("_id").map_err(|refused| refused.message)?
+                FieldPath::decode("_id").map_err(|refused| refused.message)?,
             ]);
         }
         let mut fields = self

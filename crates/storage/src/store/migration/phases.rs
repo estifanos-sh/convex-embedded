@@ -11,8 +11,8 @@ use crate::keyspace::bootstrap::{
 use crate::keyspace::record::Values;
 use crate::store::documents::TableRuntime;
 use crate::store::{
-    contract_matches_current_layout, MigrationCandidate, StorageError, StoreContract, StoreSchema,
-    Txn, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY,
+    MigrationCandidate, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, StorageError, StoreContract,
+    StoreSchema, Txn, contract_matches_current_layout,
 };
 
 /// The active generation as every prepared candidate reports it.

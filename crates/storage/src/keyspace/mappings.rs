@@ -17,12 +17,12 @@
 
 use std::borrow::Cow;
 
+use super::Keys;
 use super::documents::{id_field, read_id};
 use super::hosted::Hosted;
 use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
-use super::Keys;
 use crate::error::StorageError;
 use crate::types::{IdMapping, IdMappingContent, RowHead};
 

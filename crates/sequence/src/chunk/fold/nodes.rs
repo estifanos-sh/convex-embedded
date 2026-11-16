@@ -13,7 +13,7 @@ use crate::error::Error;
 use super::super::items::{Item, ItemId, Node};
 use super::super::op::Op;
 use super::super::text::Span;
-use super::{inc_of, unkinded, unread, Doc, Fold};
+use super::{Doc, Fold, inc_of, unkinded, unread};
 
 impl Fold<'_> {
     /// One op of a tree's record by the writer of index `own`; `placed` gathers the nodes it put

@@ -28,7 +28,7 @@ use std::process::ExitCode;
 use binding::{CallKind, CoreAnswer, CoreInput, RemoteOptions};
 use value::{Object, Value};
 
-use super::device::{request, Driven};
+use super::device::{Driven, request};
 use super::gate;
 
 pub(super) fn run(args: &[String]) -> ExitCode {

@@ -40,10 +40,10 @@ mod ranged;
 mod segment;
 mod version;
 
-pub use checksum::of as checksum;
 pub use checksum::Running;
+pub use checksum::of as checksum;
 pub use engine::{
-    Admit, Batch, Counters, Engine, Options, Order, Row, Step, Transaction, Visit, STEP,
+    Admit, Batch, Counters, Engine, Options, Order, Row, STEP, Step, Transaction, Visit,
 };
 pub use error::Error;
 #[cfg(not(target_arch = "wasm32"))]

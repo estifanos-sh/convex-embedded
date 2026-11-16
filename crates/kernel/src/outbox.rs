@@ -11,7 +11,7 @@ use binding::{CallRequest, CoreAnswer, CoreEffect, Stand, Writer};
 use storage::EmbeddedStore;
 
 use crate::edits;
-use crate::fan::{Fan, FIRST};
+use crate::fan::{FIRST, Fan};
 use crate::journal::REPLAYED;
 
 /// A client of the core: the provider its host numbered, as its calls stand and its subscribers

@@ -16,7 +16,7 @@ use p521::NistP521;
 use sec1::EcPrivateKey;
 
 use super::document::{self, Parameters};
-use super::{base64url, failed, member, optional, record, texts, Entropy, Hash};
+use super::{Entropy, Hash, base64url, failed, member, optional, record, texts};
 use crate::native::{Call, Fault};
 use crate::sys::JSValue;
 

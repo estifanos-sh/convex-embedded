@@ -10,7 +10,7 @@
 //! the wait is the harness's, never measured.
 
 use std::collections::HashMap;
-use std::ffi::{c_void, CString};
+use std::ffi::{CString, c_void};
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -19,10 +19,10 @@ use std::time::{Duration, Instant};
 
 use binding::{CoreAnswer, CoreEffect, CoreInput, Reply};
 use host::abi::c::{
-    cem_buffer_free, cem_close, cem_frame, cem_give, cem_open_path, CemBuffer, CemPerformer,
+    CemBuffer, CemPerformer, cem_buffer_free, cem_close, cem_frame, cem_give, cem_open_path,
 };
 
-use super::kernel::{size, Seen};
+use super::kernel::{Seen, size};
 use super::played::Played;
 use super::trace::{self, Hop};
 use super::{Device, Sample, Until};

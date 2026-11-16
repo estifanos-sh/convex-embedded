@@ -24,8 +24,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use sequence::v2::{
-    Edit, EditForm, Field, Hashes, Interval, Key, ListEdit, MarkOp, Memory, Mint, Nodes, OpForm,
-    Page, Placing, Range, Tag, Text, TextOp, FOLD,
+    Edit, EditForm, FOLD, Field, Hashes, Interval, Key, ListEdit, MarkOp, Memory, Mint, Nodes,
+    OpForm, Page, Placing, Range, Tag, Text, TextOp,
 };
 use sequence::{Id, Kind, Writer};
 use value::{Object, Value};

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::checksum::Running;
-use crate::frame::{self, Framed, Op, HEADER};
+use crate::frame::{self, Framed, HEADER, Op};
 use crate::{Error, File, Io};
 
 /// Bytes an open reads, and a commit encodes, at a time: a log is replayed through one window,

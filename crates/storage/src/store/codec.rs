@@ -1,6 +1,6 @@
 use super::{
-    CommitMutation, CommitOptions, OriginKind, OriginRecord, StorageError, WriteBatch,
-    ORIGIN_FLAGS_NONE, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    CommitMutation, CommitOptions, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    ORIGIN_FLAGS_NONE, OriginKind, OriginRecord, StorageError, WriteBatch,
 };
 use crate::types::{Origin, OriginDisposition};
 

@@ -1054,15 +1054,17 @@ impl<U: Unit> Tree<U> {
     pub fn spans(&self) -> impl Iterator<Item = &U> + Clone {
         let mut leaf = self.first;
         let mut units: std::slice::Iter<'_, U> = [].iter();
-        std::iter::from_fn(move || loop {
-            if let Some(unit) = units.next() {
-                return Some(unit);
+        std::iter::from_fn(move || {
+            loop {
+                if let Some(unit) = units.next() {
+                    return Some(unit);
+                }
+                if leaf == NIL {
+                    return None;
+                }
+                units = self.leaves[wide(leaf)].units.iter();
+                leaf = self.leaves[wide(leaf)].next;
             }
-            if leaf == NIL {
-                return None;
-            }
-            units = self.leaves[wide(leaf)].units.iter();
-            leaf = self.leaves[wide(leaf)].next;
         })
     }
 
@@ -1079,15 +1081,17 @@ impl<U: Unit> Tree<U> {
             node = last;
         };
         let mut units: std::iter::Rev<std::slice::Iter<'_, U>> = [].iter().rev();
-        std::iter::from_fn(move || loop {
-            if let Some(unit) = units.next() {
-                return Some(unit);
+        std::iter::from_fn(move || {
+            loop {
+                if let Some(unit) = units.next() {
+                    return Some(unit);
+                }
+                if leaf == NIL {
+                    return None;
+                }
+                units = self.leaves[wide(leaf)].units.iter().rev();
+                leaf = self.leaves[wide(leaf)].prev;
             }
-            if leaf == NIL {
-                return None;
-            }
-            units = self.leaves[wide(leaf)].units.iter().rev();
-            leaf = self.leaves[wide(leaf)].prev;
         })
     }
 

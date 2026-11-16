@@ -34,9 +34,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
-use sequence::fold::{Fold, Form, Frontier, Op, Placed, Row, Side, Work, PENDING};
+use sequence::fold::{Fold, Form, Frontier, Op, PENDING, Placed, Row, Side, Work};
 use sequence::{Change, Edit, Id, Kind, Step, Values, Writer};
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 use value::{Limits, Object, Value};
 
 use super::apps::mutate;
@@ -665,8 +665,22 @@ fn counters(work: &Work) -> [u64; 14] {
 }
 
 fn work(counts: [u64; 14]) -> Work {
-    let [compares, steps, passed, walked, undone, redone, replayed, climbed, sought, corrected, rendered, excluded, reheld, reseated] =
-        counts;
+    let [
+        compares,
+        steps,
+        passed,
+        walked,
+        undone,
+        redone,
+        replayed,
+        climbed,
+        sought,
+        corrected,
+        rendered,
+        excluded,
+        reheld,
+        reseated,
+    ] = counts;
     Work {
         compares,
         steps,

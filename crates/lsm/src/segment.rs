@@ -24,8 +24,8 @@ use crate::cache::Cache;
 use crate::checksum::Checksum;
 use crate::engine::Admit;
 use crate::filter::{self, Filter};
-use crate::frame::{length, varint, Cursor, Item, Plain, Source};
-use crate::index::{word, Closed, Index, Keys};
+use crate::frame::{Cursor, Item, Plain, Source, length, varint};
+use crate::index::{Closed, Index, Keys, word};
 use crate::range::Ranges;
 use crate::{Error, File, Io};
 

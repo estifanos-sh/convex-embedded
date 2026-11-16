@@ -15,19 +15,19 @@ use remote::held::{
     Verdict, Version,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Content, Fold};
-use sequence::chunk::key::{author, Author, Key, Run, Who};
+use sequence::chunk::key::{Author, Key, Run, Who, author};
 use sequence::chunk::map::Map;
-use sequence::chunk::mint::{mint, Minted};
+use sequence::chunk::mint::{Minted, mint};
 use sequence::chunk::op::Op;
 use sequence::chunk::text::{Span, Text};
 use sequence::chunk::writers::Writers;
-use sequence::Writer;
 use storage::held::{Cell, Field, State};
 
 use super::world::{
-    char_id, fault, id_char, ratio, translate, writer, Container, Control, Out, Random,
+    Container, Control, Out, Random, char_id, fault, id_char, ratio, translate, writer,
 };
 
 const FIELD: &str = "body";

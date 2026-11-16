@@ -4,7 +4,7 @@
 //! client rejects a raw chunk outright, so the transport joins the sequence and hands the driver the
 //! `Transition` the protocol promises.
 
-use crate::{sync::ServerMessage, RemoteError, RemoteResult};
+use crate::{RemoteError, RemoteResult, sync::ServerMessage};
 
 #[derive(Debug)]
 struct Pending {

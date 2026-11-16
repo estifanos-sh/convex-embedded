@@ -15,7 +15,7 @@ use sequence::chunk::text::{Seg, Span, Text};
 use serde_json::json;
 use value::Value;
 
-use super::world::{fault, Out, Random};
+use super::world::{Out, Random, fault};
 
 const SEEDS: u32 = 64;
 const KEYS: [&str; 3] = ["bold", "italic", "link"];

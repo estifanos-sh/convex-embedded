@@ -1,5 +1,5 @@
-use crate::engine::{Engine, State, Step, STEP};
 use crate::Error;
+use crate::engine::{Engine, STEP, State, Step};
 
 /// Where the engine stands in its life: open to commits, closing toward the target its close
 /// captured, or closed.

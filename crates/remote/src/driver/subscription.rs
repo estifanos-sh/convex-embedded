@@ -7,19 +7,19 @@ use std::sync::Arc;
 use storage::AuthoritativeRow;
 
 use super::{
+    RemoteSubscription,
     dispatch::Echo,
     feeds::Feeds,
     ops::Waiter,
     scope::Scope,
-    session::{contract_failure, function_result_error, Session},
-    RemoteSubscription,
+    session::{Session, contract_failure, function_result_error},
 };
 use crate::{
+    ChangedRow, RemoteError, RemoteResult, RemoteTick,
     codec::Object,
     fields::Fields,
     protocol, pull,
     sync::{FunctionResult, Timestamp, Value},
-    ChangedRow, RemoteError, RemoteResult, RemoteTick,
 };
 
 pub(crate) struct PendingRemoteWrite {

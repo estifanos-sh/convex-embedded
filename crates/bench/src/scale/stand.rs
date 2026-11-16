@@ -13,7 +13,7 @@ use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
 use kernel::Queued;
 use value::{Object, Value};
 
-use super::device::{request, Driven};
+use super::device::{Driven, request};
 
 const RUN: &str = "stand";
 const PAGE: u32 = 4;

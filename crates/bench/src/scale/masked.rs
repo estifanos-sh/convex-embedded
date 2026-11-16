@@ -19,7 +19,7 @@ use std::process::ExitCode;
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
 use value::{Object, Value};
 
-use super::device::{request, Driven};
+use super::device::{Driven, request};
 use super::gate;
 use crate::HEAP;
 

@@ -22,7 +22,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 use value::{Reader, Refusal, Writer as Bytes};
 
-use crate::id::{Id, Writer, SAFE, WRITER};
+use crate::id::{Id, SAFE, WRITER, Writer};
 
 use super::order::Child;
 use super::run::{Branch, Extra, Run};

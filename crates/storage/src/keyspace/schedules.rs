@@ -6,14 +6,14 @@
 //! time][job]` → empty holds it until Convex's retention ends
 //! (docs/spec/mutations/scheduler.yaml, Retention).
 
+use super::Keys;
 use super::fronts::Queue;
 use super::record::{Record, Values};
 use super::table::Table;
-use super::Keys;
 use crate::error::StorageError;
 use crate::types::Walk;
 use crate::types::{
-    ScheduledFunctionKind, ScheduledJob, ScheduledState, SCHEDULED_JOB_RETENTION_MS,
+    SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind, ScheduledJob, ScheduledState,
 };
 
 /// Jobs one expiry batch deletes (`SCHEDULED_JOB_GARBAGE_COLLECTION_BATCH_SIZE` in

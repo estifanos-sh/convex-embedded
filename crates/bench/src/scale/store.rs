@@ -52,14 +52,14 @@ use storage::{
     Value,
 };
 use storage::{
-    ScheduledFunctionKind, ScheduledJob, ScheduledState, UploadLeaseWrite, UploadPlace,
-    SCHEDULED_JOB_RETENTION_MS,
+    SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind, ScheduledJob, ScheduledState,
+    UploadLeaseWrite, UploadPlace,
 };
 use value::Object;
 
-use crate::fixture::device::{schema, TABLE};
-use crate::fixture::fresh;
 use crate::HEAP;
+use crate::fixture::device::{TABLE, schema};
+use crate::fixture::fresh;
 
 const ITEMS: &str = "items";
 

@@ -9,17 +9,17 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use rustc_hash::FxHashSet;
+use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
-use sequence::chunk::key::{levels, resolve, Author, El, Inc, Key, Run, Who};
+use sequence::chunk::key::{Author, El, Inc, Key, Run, Who, levels, resolve};
 use sequence::chunk::map::Maps;
 use sequence::chunk::marks::{Marks, Stretch};
 use sequence::chunk::mint::mint;
 use sequence::chunk::op::Op;
 use sequence::chunk::router::{Entry, Router};
-use sequence::chunk::text::{count, Seg, Span, Text};
+use sequence::chunk::text::{Seg, Span, Text, count};
 use sequence::chunk::writers::Writers;
-use sequence::Writer;
 use value::Value;
 
 pub(super) type Out<T> = Result<T, String>;

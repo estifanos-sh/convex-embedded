@@ -6,9 +6,9 @@
 
 use std::ops::{Bound, ControlFlow};
 
+use super::Keys;
 use super::key::{self, Fields, Key, Spelled};
 use super::names::Kind;
-use super::Keys;
 use crate::error::StorageError;
 use crate::types::{Order, Walk};
 

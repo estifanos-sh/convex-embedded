@@ -10,6 +10,7 @@ use binding::{
 use runtime::Kind;
 use value::{Time, Value};
 
+use crate::Core;
 use crate::calls::{Calls, Ready};
 use crate::client::Client;
 use crate::fan::FIRST;
@@ -19,7 +20,6 @@ use crate::handlers::{
 use crate::outbox::On;
 use crate::schedule::Outcome;
 use crate::watches::Lens;
-use crate::Core;
 
 /// The id a scheduled job's run answers under: only one job runs at a time.
 const JOB: u32 = u32::MAX;

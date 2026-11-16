@@ -18,7 +18,7 @@ use crate::files::Urls;
 
 use super::ids::Ids;
 use super::meter::{Metric, Room};
-use super::registry::{canonical, Placement, Registry, Scope, EMBEDDED_PREFIX};
+use super::registry::{EMBEDDED_PREFIX, Placement, Registry, Scope, canonical};
 use super::rows;
 use super::state::{Buffer, Finished, State};
 

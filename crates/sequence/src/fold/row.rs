@@ -2,7 +2,7 @@
 
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
-use crate::id::{Id, Writer, SAFE, WRITER};
+use crate::id::{Id, SAFE, WRITER, Writer};
 use crate::op::{Path, Step};
 use crate::v2::codec::Writers;
 

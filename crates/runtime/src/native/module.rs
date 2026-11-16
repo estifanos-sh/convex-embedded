@@ -2,8 +2,8 @@
 //! loads only the called function's module (docs/spec/runtime/modules.yaml, Lazy), so opening a pack
 //! costs the shim alone and a device holds the state of the modules its calls reached.
 
-use super::{entry, Call, Entry, Fault, Text};
-use crate::engine::{self, state, Ending, Failed};
+use super::{Call, Entry, Fault, Text, entry};
+use crate::engine::{self, Ending, Failed, state};
 use crate::sys::{self, JSContext, JSValue};
 
 pub(crate) const ENTRIES: &[Entry] = &[entry(c"evaluate", 1, evaluate)];

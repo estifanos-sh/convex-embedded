@@ -3,7 +3,7 @@
 //! which Convex's runtime builds `AsyncLocalStorage` on (`udf-runtime/src/04_async_hooks.ts`).
 //! The slot is `undefined` or `[stores, generator]` (docs/spec/mutations/nested.yaml, Random).
 
-use crate::native::{entry, Call, Entry, Fault};
+use crate::native::{Call, Entry, Fault, entry};
 use crate::sys::{self, JSContext, JSValue};
 
 pub(crate) const ENTRIES: &[Entry] = &[entry(c"get", 0, get), entry(c"set", 1, set)];

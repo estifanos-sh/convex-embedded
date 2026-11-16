@@ -16,7 +16,7 @@ use storage::{
 };
 use value::Object;
 
-use super::fold::{stamped, Device, Sent, BODY, KINDS, NOTES};
+use super::fold::{BODY, Device, KINDS, NOTES, Sent, stamped};
 use super::stays;
 use crate::HEAP;
 

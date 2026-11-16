@@ -10,7 +10,7 @@
 
 use std::ffi::CStr;
 
-use crate::native::{entry, Call, Entry, Fault};
+use crate::native::{Call, Entry, Fault, entry};
 use crate::port::Kind;
 use crate::sys::{self, JSValue};
 

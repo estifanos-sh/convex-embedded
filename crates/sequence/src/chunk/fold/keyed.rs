@@ -6,9 +6,9 @@ use value::Value;
 
 use crate::error::Error;
 
-use super::super::keyed::{plan, Act, Shelf, Slots};
+use super::super::keyed::{Act, Shelf, Slots, plan};
 use super::super::op::Op;
-use super::{unkinded, Bound, Doc, Fold, Inc};
+use super::{Bound, Doc, Fold, Inc, unkinded};
 
 #[cold]
 #[inline(never)]

@@ -1,6 +1,6 @@
 use super::{
-    durable_doc_data, millis, DirtyHead, RevKey, RowChangeOp, RowKey, StorageError, TableDef, Txn,
-    WriteBatch,
+    DirtyHead, RevKey, RowChangeOp, RowKey, StorageError, TableDef, Txn, WriteBatch,
+    durable_doc_data, millis,
 };
 use crate::keyspace::revisions::Base;
 

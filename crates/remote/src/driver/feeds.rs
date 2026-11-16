@@ -6,15 +6,15 @@ use storage::{Fed, Follow, WIRE_ENDPOINT_PUSH};
 
 use super::{
     ops::Waiter,
-    session::{capability_refused, function_result_error, Session},
+    session::{Session, capability_refused, function_result_error},
 };
 use crate::{
+    RemoteResult,
     codec::Object,
     fields::Fields,
     protocol,
     pull::decode_grant,
     sync::{FunctionResult, Value},
-    RemoteResult,
 };
 
 type Place = (String, String, String);

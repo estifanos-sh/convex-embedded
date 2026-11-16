@@ -10,10 +10,10 @@
 //! (docs/spec/sync/pages.yaml, Unreturned): `[Withheld][identity][page][table][server id]` → empty
 //! and `[WithheldByRow][identity][table][server id][page]` → empty.
 
+use super::Keys;
 use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
-use super::Keys;
 use crate::error::StorageError;
 use crate::types::RemoteMember;
 

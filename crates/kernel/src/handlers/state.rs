@@ -14,7 +14,7 @@ use storage::{
 use value::{Object, Tag, Value, Writer};
 
 use super::meter::{Mark, Meter};
-use super::registry::{scope_of, Placement, Scope};
+use super::registry::{Placement, Scope, scope_of};
 use super::tracker::Tracker;
 
 /// One function the run is inside: the one it was called as, then each nested call.

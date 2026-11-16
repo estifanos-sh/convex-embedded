@@ -1,4 +1,4 @@
-use crate::{sync::Value, ConvexArgs};
+use crate::{ConvexArgs, sync::Value};
 
 /// A wire number: JSON and JavaScript carry every number as a double.
 pub(crate) struct Number;

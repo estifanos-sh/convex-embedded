@@ -1,6 +1,6 @@
 //! An Android package's assets as a pack's origin, read through the NDK's asset manager.
 
-use std::ffi::{c_char, c_int, c_void, CString};
+use std::ffi::{CString, c_char, c_int, c_void};
 use std::io::Read;
 
 use pack::{Error, Origin};

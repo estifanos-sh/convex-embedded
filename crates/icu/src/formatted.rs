@@ -3,7 +3,7 @@
 
 use std::marker::PhantomData;
 
-use crate::{check, failed, opaque, Error, Owned, Status, UBool, UChar};
+use crate::{Error, Owned, Status, UBool, UChar, check, failed, opaque};
 
 opaque!(UConstrainedFieldPosition, UFormattedValue);
 

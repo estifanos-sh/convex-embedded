@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use sequence::fold::{Fold, Frontier, Op, Row, Sown};
 use sequence::{Kind, Writer};
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 use value::{Object, Value};
 
 use super::fold::{hex, unhex};
@@ -352,11 +352,7 @@ impl Draw {
     }
 
     fn below(&mut self, n: usize) -> usize {
-        if n == 0 {
-            0
-        } else {
-            self.next() % n
-        }
+        if n == 0 { 0 } else { self.next() % n }
     }
 
     fn chance(&mut self, percent: usize) -> bool {

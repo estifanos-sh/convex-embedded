@@ -1,5 +1,5 @@
 use super::{
-    origin_hash, origin_key, push_encode, OriginKind, RowHead, StorageError, Txn, ORIGIN_FLAGS_NONE,
+    ORIGIN_FLAGS_NONE, OriginKind, RowHead, StorageError, Txn, origin_hash, origin_key, push_encode,
 };
 use crate::push::{Image, Push, Runtime, Unset};
 use crate::types::{Origin, OriginRecord};

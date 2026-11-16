@@ -1,14 +1,14 @@
 //! Digests, HMAC, AES-CBC, AES-CTR, AES-GCM, PBKDF2 and HKDF.
 
 use aes::cipher::{Array, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
-use ghash::universal_hash::UniversalHash;
 use ghash::GHash;
+use ghash::universal_hash::UniversalHash;
 use hmac::{Hmac, Mac};
 use sha1::Sha1;
 use sha2::digest::block_api::EagerHash;
 use sha2::{Digest, Sha256, Sha384, Sha512};
 
-use super::{failed, size, Hash};
+use super::{Hash, failed, size};
 use crate::native::{Call, Fault};
 use crate::sys::JSValue;
 

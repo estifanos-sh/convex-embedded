@@ -22,7 +22,7 @@ use value::{Object, Value};
 
 use crate::digest::{Digest, Grammar, RICH, TEXT};
 use crate::error::Error;
-use crate::id::{Id, Writer, ID};
+use crate::id::{ID, Id, Writer};
 use crate::op::Change;
 #[cfg(feature = "bench")]
 use crate::shared::ARC;
@@ -31,7 +31,7 @@ use super::aliases::Aliases;
 use super::codec::Writers;
 use super::frame::{Frame, Override};
 use super::held::{Held, Track};
-use super::integrate::{Own, FOLD};
+use super::integrate::{FOLD, Own};
 use super::lane::Lane;
 use super::marks::{MarkEdit, MarkOp, Marks};
 use super::mint::Mint;

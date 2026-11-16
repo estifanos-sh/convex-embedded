@@ -15,13 +15,14 @@ use super::migration::copy::ReplicaCursor;
 use super::migration::materialize::DocumentCursor;
 use crate::driver::Driver;
 use crate::error::StorageError;
+use crate::keyspace::Keys;
 use crate::keyspace::bootstrap::{
-    self, CopyState, DeleteState, FinalizeState, MaterializeState, PolicyState,
-    ACTIVE_GENERATION_KEY, CANDIDATE_COPY_CURSOR_KEY, CANDIDATE_COPY_STATE_KEY,
+    self, ACTIVE_GENERATION_KEY, CANDIDATE_COPY_CURSOR_KEY, CANDIDATE_COPY_STATE_KEY,
     CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY, CANDIDATE_GENERATION_KEY,
     CANDIDATE_MATERIALIZE_CURSOR_KEY, CANDIDATE_MATERIALIZE_STATE_KEY,
-    CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SOURCE_KEY, COMMIT_TS_FLOOR_KEY,
-    DELETED_GENERATIONS_KEY, DEPLOYMENT_KEY, EPOCH_KEY, LEADER_FENCE_KEY, NEXT_GENERATION_KEY,
+    CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SOURCE_KEY, COMMIT_TS_FLOOR_KEY, CopyState,
+    DELETED_GENERATIONS_KEY, DEPLOYMENT_KEY, DeleteState, EPOCH_KEY, FinalizeState,
+    LEADER_FENCE_KEY, MaterializeState, NEXT_GENERATION_KEY, PolicyState,
 };
 use crate::keyspace::counts::Count;
 use crate::keyspace::documents::Layout;
@@ -30,15 +31,14 @@ use crate::keyspace::marks::Mark;
 use crate::keyspace::remote::Watermark;
 use crate::keyspace::revisions::Base;
 use crate::keyspace::table::{Entry, Table};
-use crate::keyspace::Keys;
 use crate::types::{
     ColumnDef, FileMetadata, HostedFile, IdMapping, IdMappingContent, IndexDef, Lease,
-    MergeFieldDef, MergeFieldKind, MutationStatus, Origin, OriginCursor, OriginDisposition,
-    OriginKind, OriginRecord, PendingDownload, PendingUpload, RemoteHeldPage, RemoteMember,
-    RemotePageAttempt, RemotePrint, ResultEntry, ResultRow, RevKey, RevLifecycle, RevState,
-    RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState,
-    StoreContract, StoreSchema, TableDef, TablePlacement, UploadReceipt, ORIGIN_FLAG_DISCARDED,
-    ORIGIN_FLAG_QUARANTINED,
+    MergeFieldDef, MergeFieldKind, MutationStatus, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    Origin, OriginCursor, OriginDisposition, OriginKind, OriginRecord, PendingDownload,
+    PendingUpload, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePrint, ResultEntry,
+    ResultRow, RevKey, RevLifecycle, RevState, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind,
+    ScheduledJob, ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement,
+    UploadReceipt,
 };
 
 const IDENTITY: &str = "identity";

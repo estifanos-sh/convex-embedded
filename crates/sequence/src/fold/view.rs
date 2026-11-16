@@ -12,11 +12,11 @@ use crate::op::{Path, Step};
 use crate::schema::Kind;
 use crate::v2::{Leaf, Rendered, Set};
 
+use super::Work;
 use super::field::Container;
 use super::list::Overlay;
 use super::rows::{Rows, Seen};
 use super::text::Text;
-use super::Work;
 
 struct Shown<'a> {
     text: &'a Text,

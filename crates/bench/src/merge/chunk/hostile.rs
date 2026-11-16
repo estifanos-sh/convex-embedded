@@ -11,7 +11,7 @@ use sequence::chunk::text::Span;
 use serde_json::json;
 use value::Value;
 
-use super::world::{writer, Control, Dev, Out, Random, World};
+use super::world::{Control, Dev, Out, Random, World, writer};
 
 pub(super) const LENGTH: usize = 1_000_000;
 

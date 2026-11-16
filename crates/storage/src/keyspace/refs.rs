@@ -7,8 +7,8 @@
 //! mutation ran and is read through their lineage, so it keeps none. A row's plain
 //! fields name their ids again (docs/spec/storage/ids.md, Unnamed).
 
-use super::table::Table;
 use super::Keys;
+use super::table::Table;
 use crate::error::StorageError;
 
 impl Keys<'_> {

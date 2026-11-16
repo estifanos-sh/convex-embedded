@@ -23,7 +23,7 @@ use binding::{
 };
 use value::{Object, Value};
 
-use super::device::{request, watch_args, Driven};
+use super::device::{Driven, request, watch_args};
 
 const SLEEP: u32 = 50;
 

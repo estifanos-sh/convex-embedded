@@ -3,11 +3,11 @@
 use storage::Unshown;
 use value::Limits;
 
+use crate::RemoteResult;
 use crate::sync::{FunctionResult, SubscriberId, Value};
 use crate::tick::Wedged;
-use crate::RemoteResult;
 
-use super::session::{failure_parts, Session};
+use super::session::{Session, failure_parts};
 
 /// The rows one watch names: Convex's index ranges a query reads, less one, over the four a row
 /// costs `embedded:pull` `owed` (its log row, the field's live mark, a shown mark, a flagged row);
