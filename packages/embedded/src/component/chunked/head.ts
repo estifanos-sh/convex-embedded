@@ -7,10 +7,13 @@
  * Deployment }` at the admission row's counter, at kept anchors. The deployment never takes a base
  * from the device (wbase.md §1): `S` is its own.
  */
-import { EmbeddedInvariantError } from "../../lib/error";
-import { Fold } from "../../sequence/chunk/fold";
+import type { Value } from "convex/values";
+
+import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
+import { type Edited, Fold } from "../../sequence/chunk/fold";
 import { Author, Runs } from "../../sequence/chunk/key";
-import type { Op } from "../../sequence/chunk/op";
+import type { Kind } from "../../sequence/schema";
+import { Values } from "../../sequence/values";
 import type { Asked } from "./check";
 import { Field, PENDING } from "./field";
 import type { Further } from "./further";
@@ -42,7 +45,7 @@ export class Head {
     counter: number,
     private readonly snap: Snapshot,
     /** The row's value, which the chunks render as the control stands once adopted. */
-    private readonly value: string,
+    private readonly value: Value,
     private readonly further: Further | undefined,
   ) {
     this.#counter = counter;
@@ -57,15 +60,16 @@ export class Head {
     this: void,
     snap: Snap,
     asked: Asked,
-    value: string,
+    kind: Kind,
+    value: Value,
     further?: Further,
   ): Promise<Head> {
     const reads = new Snapshot(snap);
     const admission = await reads.admission(asked.writer);
     const counter = admission?.deployed ?? 0;
-    const stored = await Field.open(reads, asked.field, false);
+    const stored = await Field.open(reads, asked.field, kind);
     const place = { field: asked.field, table: "", rowId: "", name: "" };
-    const field = stored ?? Field.seeded(reads, place, value);
+    const field = stored ?? Field.seeded(reads, place, kind, value);
     const named = await reads.name(asked.field, asked.writer);
     const own = named?.index ?? PENDING;
     const adopted = (await field.adopted(value)).length > 0 ? await field.render() : value;
@@ -105,33 +109,57 @@ export class Head {
 
   /** `render(S)`: the value with the chunks `S` moved rendered again, the rest as the row holds
    * it, so a check renders no chunk it did not read (T1). */
-  render(): string {
+  render(): Value {
     return this.field.spliced(this.value);
   }
 
-  /** A record's ops checked and applied to `S`: an insert any author but the pusher's device
-   * minted (C11), or at a key `S` holds (build5.md §4.3), refuses it `EMBEDDED_INVARIANT`. */
-  async admit(ops: readonly Op[]): Promise<"invariant" | undefined> {
-    for (const op of ops)
-      if (op.kind === "insert")
+  /** A record's ops checked and applied to `S`: a char, item or node any author but the pusher's
+   * device minted (C11), or at a key `S` holds (build5.md §4.3), refuses it `EMBEDDED_INVARIANT`;
+   * one its fold refuses (a tree past its depth) refuses it with that refusal's code. */
+  async admit(edits: readonly Edited[]): Promise<string | undefined> {
+    const own = Author.device("own");
+    for (const edited of edits)
+      for (const op of edited.ops) {
+        if (op.kind !== "insert" && op.kind !== "put" && op.kind !== "nest") continue;
         for (const span of op.spans) {
           const author = Runs.author(span.run);
-          if (author === undefined || author.order(Author.device("own")) !== 0) return "invariant";
+          if (author === undefined || author.order(own) !== 0) return "EMBEDDED_INVARIANT";
         }
+        if (op.kind !== "insert")
+          for (const item of op.items)
+            if (item.id.author.order(own) !== 0) return "EMBEDDED_INVARIANT";
+      }
     const field = this.field;
-    await field.need(ops, this.own);
-    const judged = field.judge(ops, this.own);
-    if (judged.held) return "invariant";
-    field.apply(ops, this.own, judged);
-    return undefined;
+    await field.need(edits, this.own);
+    const judged = field.judge(edits, this.own);
+    if (judged.held) return "EMBEDDED_INVARIANT";
+    const refused = field.apply(edits, this.own, judged);
+    return refused === undefined ? undefined : Head.#code(refused);
+  }
+
+  static #code(refused: Error): string {
+    return "code" in refused && typeof refused.code === "string"
+      ? refused.code
+      : "EMBEDDED_INVARIANT";
   }
 
   /** The correction that takes `S + ops` to what the handler wrote, minted under the pusher's
    * deployment author from its counter, applied to `S` and spelled as the row logs it: none when
    * the chunks it spans are neither read nor answered at `S`'s control version. */
-  async correct(written: string): Promise<Op[] | undefined> {
+  async correct(written: Value): Promise<Edited[] | undefined> {
     const field = this.field;
-    const old = Array.from(this.render());
+    if (!field.text) {
+      const counter = { next: this.#counter };
+      const edits = field.diff(written, Author.deployment(this.own), counter);
+      this.#counter = counter.next;
+      const refused = field.apply(edits, this.own, field.judge(edits, this.own));
+      if (refused !== undefined) throw refused;
+      return Field.spell(edits, this.own);
+    }
+    const rendered = this.render();
+    if (typeof written !== "string" || typeof rendered !== "string")
+      throw new EmbeddedInvalidArgumentError("a text field's value is a string");
+    const old = Array.from(rendered);
     const now = Array.from(written);
     let prefix = 0;
     while (prefix < old.length && prefix < now.length && old[prefix] === now[prefix]) prefix += 1;
@@ -154,33 +182,34 @@ export class Head {
       throw new EmbeddedInvariantError("chunked: a correction's chunks unanswered");
     const part = now.slice(window.start, now.length - (old.length - window.end)).join("");
     const counter = { next: this.#counter };
-    const ops = Fold.diff(
-      { kind: "text" },
+    const edits = Fold.diff(
+      field.kind,
       Fold.alone(field.router, window.chunks),
       part,
       Author.deployment(this.own),
       counter,
       0,
-    ).flatMap((edited) => edited.ops);
+    );
     this.#counter = counter.next;
-    for (const op of ops) {
-      await field.need([op], this.own);
-      field.step(op, this.own);
-    }
-    return Field.spell(ops, this.own);
+    for (const edited of edits)
+      for (const op of edited.ops) {
+        await field.need([{ address: edited.address, ops: [op] }], this.own);
+        field.step(op, this.own);
+      }
+    return Field.spell(edits, this.own);
   }
 
   /** A record judged: refused, applied, or replaced by its correction. */
   async verdict(
     counter: number,
-    ops: readonly Op[],
-    written: (argument: string) => string,
+    ops: readonly Edited[],
+    written: (argument: Value) => Value,
   ): Promise<Verdict> {
-    if ((await this.admit(ops)) !== undefined)
-      return { kind: "refused", code: "EMBEDDED_INVARIANT" };
+    const code = await this.admit(ops);
+    if (code !== undefined) return { kind: "refused", code };
     const expected = this.render();
     const wrote = written(expected);
-    if (wrote === expected) return { kind: "applied", logged: { counter, ops } };
+    if (Values.equal(wrote, expected)) return { kind: "applied", logged: { counter, ops } };
     const correction = await this.correct(wrote);
     if (correction === undefined) return { kind: "unread" };
     return { kind: "replaced", logged: { counter, ops, correction } };

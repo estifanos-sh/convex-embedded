@@ -48,6 +48,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           digest: string;
           field: string;
+          kind: any;
           ops: Array<ArrayBuffer>;
           whole?: boolean;
           writer: string;
@@ -74,8 +75,9 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           entry?: { counter: number; nonce: string };
           field: string;
           identity?: string;
+          kind: any;
           upTo?: bigint;
-          value: string;
+          value: any;
           version?: { counter: number; nonce: string };
         },
         | { kind: "unstarted" }
@@ -83,7 +85,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             adopted: boolean;
             chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
             control: { counter: number; nonce: string };
+            directory?: ArrayBuffer;
             kind: "started";
+            nested: Array<{
+              address: Array<string>;
+              directory?: ArrayBuffer;
+              router: ArrayBuffer;
+            }>;
             router: ArrayBuffer;
             row: {
               digest: string;
@@ -118,11 +126,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           entry?: { counter: number; nonce: string };
           field: string;
           job?: string;
+          kind: any;
           name: string;
           rest: number;
           rowId: string;
           table: string;
-          value?: string;
+          value?: any;
         },
         | { kind: "idle" }
         | {
@@ -130,7 +139,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             kind: "folded";
             more: boolean;
             records: number;
-            value: string;
+            value: any;
             version: { counter: number; nonce: string };
           }
         | { flipped: number; kind: "collected"; more: boolean },
@@ -142,11 +151,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           entry?: { counter: number; nonce: string };
           field: string;
+          kind: any;
           name: string;
           rowId: string;
           table: string;
-          value: string;
-          written: string;
+          value: any;
+          written: any;
         },
         null | string,
         Name
@@ -193,11 +203,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           entry?: { counter: number; nonce: string };
           field: string;
           job?: string;
+          kind: any;
           name: string;
           rest: number;
           rowId: string;
           table: string;
-          value?: string;
+          value?: any;
         },
         null | number,
         Name

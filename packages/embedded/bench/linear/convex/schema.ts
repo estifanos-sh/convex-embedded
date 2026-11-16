@@ -188,7 +188,9 @@ export default defineEmbeddedSchema({
   // its fold wrote beside it.
   chunkNotes: defineTable({
     run: v.string(),
-    body: v.string(),
+    // The gate's kind (`kinds.ts`), none for a text.
+    kind: v.optional(v.string()),
+    body: v.any(),
     embedded: v.optional(v.object({ counter: v.number(), nonce: v.string() })),
   }),
   // The `unions` check's rows (`bench/unions.ts`): a table declared by a union of objects, as a

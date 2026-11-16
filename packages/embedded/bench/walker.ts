@@ -77,6 +77,8 @@ import { FoldReplay } from "./walker/fold";
 import { ChunkParity } from "./walker/chunk";
 import { ComponentGate } from "./walker/component";
 import { ChunkLoad } from "./walker/chunkload";
+import { decodeNamed } from "./linear/chunkkinds";
+import { EmbeddedInvariantError } from "../src/lib/error";
 import { Chains } from "./walker/chains";
 import { Race } from "./walker/v2";
 import { PublishCost } from "./walker/publish";
@@ -140,8 +142,11 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
 } else if (command === "component") {
   if (!(await ComponentGate.run(rest))) process.exitCode = 1;
 } else if (command === "chunkload" && rest.length >= 2) {
-  const [url = "", log = "", writers = "4", keys = "50", phases] = rest;
-  if (!(await ChunkLoad.run(url, log, Number(writers), Number(keys), phases))) process.exitCode = 1;
+  const [url = "", log = "", writers = "4", keys = "50", phases, kind = "text"] = rest;
+  const named = decodeNamed(kind);
+  if (named === undefined) throw new EmbeddedInvariantError(`chunkload: no kind ${kind}`);
+  if (!(await ChunkLoad.run(url, log, Number(writers), Number(keys), phases, named)))
+    process.exitCode = 1;
 } else if (command === "fold" && rest[0] === "replay") {
   FoldReplay.run(rest.slice(1));
 } else if (command === "fence" && rest[0] === "emit") {

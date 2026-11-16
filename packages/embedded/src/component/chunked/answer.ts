@@ -11,7 +11,11 @@
  * - the settle's driving read: the control's owner chain and the oldest unfolded row, on a stale
  *   snapshot.
  */
+import type { Value } from "convex/values";
+
+import type { Kind } from "../../sequence/schema";
 import { Field } from "./field";
+import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc } from "../server";
 import { Records } from "./records";
 import type { Reads } from "./store";
@@ -24,10 +28,22 @@ export type Chunks =
       readonly control: Version;
       readonly row: { readonly version?: Version; readonly digest: string };
       readonly router: Uint8Array;
+      /** The root's id index or directory, beside its router. */
+      readonly directory?: Uint8Array;
+      /** Each nested container's router and directory, by its address. */
+      readonly nested: readonly Nested[];
+      /** Every document of its containers whose version is past the device's: chunks, index
+       * chunks and keyed chunks alike, each by its number. */
       readonly chunks: readonly { readonly inc: number; readonly chunk: Uint8Array }[];
       /** Whether the answer adopted an outside write. */
       readonly adopted: boolean;
     };
+
+export interface Nested {
+  readonly address: readonly string[];
+  readonly router: Uint8Array;
+  readonly directory?: Uint8Array;
+}
 
 export interface Status {
   readonly counter: number;
@@ -56,11 +72,12 @@ export class Answers {
    * chunk. */
   async chunks(
     field: string,
-    value: string,
+    kind: Kind,
+    value: Value,
     entry: Version | undefined,
     version?: Version,
   ): Promise<Chunks> {
-    const held = await Field.open(this.reads, field, true);
+    const held = await Field.open(this.reads, field, kind);
     if (held === undefined) return { kind: "unstarted" };
     const control = held.control;
     const adopted = (await held.adopted(value)).length > 0;
@@ -69,15 +86,45 @@ export class Answers {
         ? -1
         : version.counter;
     const chunks: { inc: number; chunk: Uint8Array }[] = [];
-    if (!sameVersion(version, control.version) || adopted)
-      for (const each of held.router.entries)
+    const nested: Nested[] = [];
+    const [root, ...parts] = held.parts.map((part) => part.container);
+    if (root === undefined) throw new EmbeddedInvariantError("chunked: a field with no root");
+    for (const [at, container] of [root, ...parts].entries()) {
+      if (at > 0) {
+        const shelves = container.shelves;
+        nested.push({
+          address: held.parts[at]?.address ?? [],
+          router: container.routed(),
+          ...(shelves === undefined ? {} : { directory: shelves }),
+        });
+      }
+      if (sameVersion(version, control.version) && !adopted) continue;
+      for (const each of container.router.entries)
         if (each.version > since)
-          chunks.push({ inc: each.inc, chunk: (await held.load(each.inc)).encode() });
+          chunks.push({ inc: each.inc, chunk: await container.document(each.inc, "chunk") });
+      if (container.content === "tree" || container.content === "list")
+        for (const shelf of container.index.shelves)
+          if (shelf.version > since)
+            chunks.push({
+              inc: shelf.number,
+              chunk: await container.document(shelf.number, "ids"),
+            });
+      if (container.content === "keyed")
+        for (const shelf of container.directory.shelves)
+          if (shelf.version > since)
+            chunks.push({
+              inc: shelf.number,
+              chunk: await container.document(shelf.number, "slots"),
+            });
+    }
+    const directory = root.shelves;
     return {
       kind: "started",
       control: control.version,
       row: { ...(entry === undefined ? {} : { version: entry }), digest: digest(value) },
       router: Field.router(held.router),
+      ...(directory === undefined ? {} : { directory }),
+      nested,
       chunks,
       adopted,
     };

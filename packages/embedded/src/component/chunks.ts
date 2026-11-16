@@ -19,6 +19,7 @@ import { Log } from "./chunked/log";
 import { type Snap, snapValidator } from "./chunked/snapshot";
 import { ConvexReads } from "./chunked/reads";
 import { ConvexStore, stored } from "./chunked/store";
+import { ensureKind, kindValidator } from "./chunked/kind";
 import { pairValidator, versionValidator } from "./chunked/version";
 import { Capabilities } from "./sequenced/capabilities";
 
@@ -36,7 +37,8 @@ const askedValidator = {
   table: v.string(),
   rowId: v.string(),
   name: v.string(),
-  value: v.optional(v.string()),
+  kind: kindValidator,
+  value: v.optional(v.any()),
   rest: v.number(),
   entry: v.optional(versionValidator),
   job: v.optional(v.string()),
@@ -52,13 +54,15 @@ const cursorValidator = v.object({
 export const check = query({
   args: {
     field: v.string(),
+    kind: kindValidator,
     writer: v.string(),
     digest: v.string(),
     ops: v.array(v.bytes()),
     whole: v.optional(v.boolean()),
   },
   returns: snapValidator,
-  handler: (ctx, args) => new Check(new ConvexReads(ctx)).read(args),
+  handler: (ctx, args) =>
+    new Check(new ConvexReads(ctx)).read({ ...args, kind: ensureKind(args.kind) }),
 });
 
 /** The newest counter the writer's calls logged, which the push reads in its transaction to
@@ -121,7 +125,7 @@ export const fold = mutation({
     v.object({ kind: v.literal("idle") }),
     v.object({
       kind: v.literal("folded"),
-      value: v.string(),
+      value: v.any(),
       version: versionValidator,
       records: v.number(),
       flipped: v.number(),
@@ -129,7 +133,8 @@ export const fold = mutation({
     }),
     v.object({ kind: v.literal("collected"), flipped: v.number(), more: v.boolean() }),
   ),
-  handler: (ctx, args) => new Folding(new ConvexStore(ctx)).run(args),
+  handler: (ctx, args) =>
+    new Folding(new ConvexStore(ctx)).run({ ...args, kind: ensureKind(args.kind) }),
 });
 
 /** A fold that failed narrows the field's next slice by half, down to one record, which the next
@@ -139,7 +144,10 @@ export const narrow = mutation({
   args: { ...askedValidator, code: v.string(), digest: v.string() },
   returns: v.union(v.null(), v.number()),
   handler: (ctx, { code, digest, ...asked }) =>
-    new Folding(new ConvexStore(ctx)).narrow(asked, { code, digest }),
+    new Folding(new ConvexStore(ctx)).narrow(
+      { ...asked, kind: ensureKind(asked.kind) },
+      { code, digest },
+    ),
 });
 
 /** A hosted (c) run's write of one field: `S` read stale inside, its row logged (build3.md §6);
@@ -150,25 +158,29 @@ export const hosted = mutation({
     table: v.string(),
     rowId: v.string(),
     name: v.string(),
-    value: v.string(),
+    kind: kindValidator,
+    value: v.any(),
     entry: v.optional(versionValidator),
-    written: v.string(),
+    written: v.any(),
   },
   returns: v.union(v.null(), v.id("chunkRows")),
   handler: async (ctx, args): Promise<Id<"chunkRows"> | null> => {
     const snap: Snap = await ctx.runQuery(
       internal.chunks.hostedState,
-      { field: args.field },
+      { field: args.field, kind: args.kind },
       { useStaleSnapshot: true },
     );
-    return await new Hosting(new ConvexStore(ctx)).write(args, snap);
+    return await new Hosting(new ConvexStore(ctx)).write(
+      { ...args, kind: ensureKind(args.kind) },
+      snap,
+    );
   },
 });
 
 export const hostedState = internalQuery({
-  args: { field: v.string() },
+  args: { field: v.string(), kind: kindValidator },
   returns: snapValidator,
-  handler: (ctx, args) => Hosting.read(new ConvexReads(ctx), args.field),
+  handler: (ctx, args) => Hosting.read(new ConvexReads(ctx), args.field, ensureKind(args.kind)),
 });
 
 /** The table pass (build5.md §8): the fields of `table` past `after` with unfolded hosted rows,
@@ -187,7 +199,8 @@ export const chunks = query({
     identity: v.optional(v.string()),
     upTo: v.optional(v.int64()),
     cap: v.optional(v.string()),
-    value: v.string(),
+    kind: kindValidator,
+    value: v.any(),
     entry: v.optional(versionValidator),
     version: v.optional(versionValidator),
   },
@@ -198,6 +211,14 @@ export const chunks = query({
       control: versionValidator,
       row: v.object({ version: v.optional(versionValidator), digest: v.string() }),
       router: v.bytes(),
+      directory: v.optional(v.bytes()),
+      nested: v.array(
+        v.object({
+          address: v.array(v.string()),
+          router: v.bytes(),
+          directory: v.optional(v.bytes()),
+        }),
+      ),
       chunks: v.array(v.object({ inc: v.number(), chunk: v.bytes() })),
       adopted: v.boolean(),
     }),
@@ -206,14 +227,22 @@ export const chunks = query({
     (await Capabilities.open(ctx.db)).check(args.identity, args.field, args.upTo, args.cap);
     const answer = await new Answers(new ConvexReads(ctx)).chunks(
       args.field,
+      ensureKind(args.kind),
       args.value,
       args.entry,
       args.version,
     );
     if (answer.kind === "unstarted") return answer;
+    const directory = answer.directory;
     return {
       ...answer,
       router: stored(answer.router),
+      directory: directory === undefined ? undefined : stored(directory),
+      nested: answer.nested.map((each) => ({
+        address: [...each.address],
+        router: stored(each.router),
+        ...(each.directory === undefined ? {} : { directory: stored(each.directory) }),
+      })),
       chunks: answer.chunks.map((each) => ({ inc: each.inc, chunk: stored(each.chunk) })),
     };
   },

@@ -51,15 +51,34 @@ import type { Chunked, Document, Fields, Patch, Store } from "../../src/componen
 import { type Pair, type Version, digest } from "../../src/component/chunked/version";
 import type { Doc, Id } from "../../src/component/server";
 import { EmbeddedInvariantError } from "../../src/lib/error";
-import { Fold } from "../../src/sequence/chunk/fold";
+import type { Value } from "convex/values";
+
+import { Addressed } from "../../src/component/chunked/addressed";
+import type { Edited } from "../../src/sequence/chunk/fold";
 import { Author } from "../../src/sequence/chunk/key";
-import { type Op, Row } from "../../src/sequence/chunk/op";
-import { Text } from "../../src/sequence/chunk/text";
+import type { Op } from "../../src/sequence/chunk/op";
 import { Writer } from "../../src/sequence/id";
 import type { Kind as Declared } from "../../src/sequence/schema";
 import type { Cursor } from "../../src/component/chunked/version";
 
 const TEXT: Declared = { kind: "text" };
+
+/** A text's ops as the one container they land in. */
+const rooted = (ops: readonly Op[]): Edited[] => (ops.length === 0 ? [] : [{ address: [], ops }]);
+
+const flat = (edits: readonly Edited[]): Op[] => edits.flatMap((edited) => edited.ops);
+
+/** A text field's value, which every value this gate writes is. */
+const textual = (value: Value): string => {
+  if (typeof value !== "string") throw new EmbeddedInvariantError("gate: a text that is no string");
+  return value;
+};
+
+/** A text handler as the check runs it, over the field's value. */
+const over =
+  (handler: (argument: string) => string) =>
+  (argument: Value): Value =>
+    handler(textual(argument));
 
 /** k4fix's seeded generator. */
 class Random {
@@ -737,9 +756,9 @@ class App {
     const stale = this.db.open("query", snapshot);
     const note = this.db.notes.read(stale, field);
     const value = note?.body ?? "";
-    const asked = { field, writer: device.hex, digest: digest(value), ops: [] };
+    const asked = { field, kind: TEXT, writer: device.hex, digest: digest(value), ops: [] };
     const snap = await new Check(new ModelStore(this.db, stale)).read({ ...asked, digest: "" });
-    return await Head.open(snap, asked, value);
+    return await Head.open(snap, asked, TEXT, value);
   }
 
   /** A device's ops taking its view to `edit(view)`, spelled as its row logs them. */
@@ -751,34 +770,11 @@ class App {
   ): Promise<Op[]> {
     const at = snapshot ?? this.db.clock;
     const head = await this.view(device, field, at);
-    const field0 = head.field;
-    if (field0 === undefined) {
-      const seed = Field.seed(this.db.notes.peek(this.db.open("query", at), field)?.body ?? "");
-      const counter = { next: device.minted };
-      const ops = Fold.diff(
-        TEXT,
-        Fold.alone(seed.router, [seed.chunk]),
-        edit(seed.chunk.text.render()),
-        Author.device("own"),
-        counter,
-        0,
-      ).flatMap((edited) => edited.ops);
-      device.minted = counter.next;
-      return ops;
-    }
-    const chunks = await field0.all();
-    const view = new Text(chunks.flatMap((chunk) => chunk.text.segs));
+    await head.field.all();
     const counter = { next: device.minted };
-    const ops = Fold.diff(
-      TEXT,
-      Fold.alone(field0.router, chunks),
-      edit(view.render()),
-      Author.device(head.own),
-      counter,
-      0,
-    ).flatMap((edited) => edited.ops);
+    const edits = head.field.diff(edit(textual(head.render())), Author.device(head.own), counter);
     device.minted = counter.next;
-    return Field.spell(ops, head.own);
+    return flat(Field.spell(edits, head.own));
   }
 
   /** One push of `records` on `field`, each its ops and its handler's write, at a stale snapshot
@@ -802,11 +798,11 @@ class App {
       const snapshot =
         options.snapshot ?? floor + BigInt(this.random.below(Number(this.db.clock - floor) + 1));
       const stale = this.db.open("query", snapshot);
-      const ops = records.map((record) => new Row(record.ops).encode().slice().buffer);
+      const ops = records.map((record) => Addressed.encode(rooted(record.ops)).slice().buffer);
       const read = async (txn: Txn, whole: boolean) => {
         const note = this.db.notes.read(txn, field);
         const value = note?.body ?? "";
-        const asked = { field, writer: device.hex, digest: digest(value), ops, whole };
+        const asked = { field, kind: TEXT, writer: device.hex, digest: digest(value), ops, whole };
         return {
           note,
           value,
@@ -831,7 +827,7 @@ class App {
           checked = await read(txn, whole);
         }
         const { note, value, asked, snap } = checked;
-        const head = await Head.open(snap, asked, value, further);
+        const head = await Head.open(snap, asked, TEXT, value, further);
         const verdicts: string[] = [];
         const logged: Logged[] = [];
         const pair = options.pair ?? device.pair;
@@ -847,8 +843,8 @@ class App {
           }
           const verdict = await head.verdict(
             counter,
-            record.ops,
-            record.handler ?? ((argument) => argument),
+            rooted(record.ops),
+            over(record.handler ?? ((argument) => argument)),
           );
           if (verdict.kind === "unread") return undefined;
           if (verdict.kind === "refused") verdicts.push(verdict.code);
@@ -961,6 +957,7 @@ class App {
         table: "notes",
         rowId: field,
         name: "body",
+        kind: TEXT,
         ...(note === null ? {} : { value: note.body }),
         rest: 64,
         ...(note?.embedded === undefined ? {} : { entry: note.embedded }),
@@ -983,7 +980,7 @@ class App {
           txn,
           field,
           system<Note>(
-            { ...note, body: answer.value, embedded: answer.version },
+            { ...note, body: textual(answer.value), embedded: answer.version },
             field,
             note._creationTime,
           ),
@@ -1056,13 +1053,14 @@ class App {
       const snap =
         options.within === true
           ? undefined
-          : await Hosting.read(new ModelStore(this.db, stale), field);
+          : await Hosting.read(new ModelStore(this.db, stale), field, TEXT);
       const row = await new Hosting(new ModelStore(this.db, txn)).write(
         {
           field,
           table: "notes",
           rowId: field,
           name: "body",
+          kind: TEXT,
           value: note.body,
           ...(note.embedded === undefined ? {} : { entry: note.embedded }),
           written,
@@ -1084,7 +1082,7 @@ class App {
     let bodies = 0;
     for (const field of fields) {
       const txn = this.db.open("query");
-      const held = await Field.open(new ModelStore(this.db, txn), field, true);
+      const held = await Field.open(new ModelStore(this.db, txn), field, TEXT);
       const note = this.db.notes.read(txn, field);
       if (held !== undefined && note !== null && (await held.render()) !== note.body) bodies += 1;
     }
@@ -1242,7 +1240,9 @@ const markers = async (seed: number): Promise<Line> => {
     const ops = await app.edit(device, "m", (t) => `${t}${device.char()}`);
     await app.push(device, "m", [{ ops }], { snapshot: app.db.clock });
     await app.drain();
-    const repeated = new Records([{ counter: 1_000 + n, ops }]).encode().slice().buffer;
+    const repeated = new Records([{ counter: 1_000 + n, ops: rooted(ops) }])
+      .encode()
+      .slice().buffer;
     const txn = app.db.open("push");
     const wake = app.db.schedule(txn, "wake", "m");
     await new Log(new ModelStore(app.db, txn)).write({
@@ -1363,29 +1363,31 @@ const held = async (seed: number, skip: boolean): Promise<Line> => {
     const value = note?.body ?? "";
     const asked = {
       field: "h",
+      kind: TEXT,
       writer: device.hex,
       digest: digest(value),
-      ops: [new Row(again).encode().slice().buffer],
+      ops: [Addressed.encode(rooted(again)).slice().buffer],
     };
     const head = await Head.open(
       await new Check(new ModelStore(app.db, stale)).read(asked),
       asked,
+      TEXT,
       value,
     );
-    const verdict = await head.verdict(8, again, (argument) => argument);
+    const verdict = await head.verdict(8, rooted(again), (argument) => argument);
     checked = verdict.kind === "refused" ? verdict.code : verdict.kind;
   }
   const typed = device.typed[1] ?? "\0";
   if (skip) {
     const control = app.db.open("settle");
     const store = new ModelStore(app.db, control);
-    const field = await Field.open(store, "h", false);
+    const field = await Field.open(store, "h", TEXT);
     if (field === undefined) throw new EmbeddedInvariantError("gate: an unstarted held field");
     const own = (await store.name("h", device.hex))?.index ?? 0;
-    await field.need(again, own);
+    await field.need(rooted(again), own);
     for (const op of again)
-      if (op.kind !== "insert" || !field.judge([op], own).held) field.step(op, own);
-    const body = await field.render();
+      if (op.kind !== "insert" || !field.judge(rooted([op]), own).held) field.step(op, own);
+    const body = textual(await field.render());
     const whole = body.includes(typed) && !body.includes("x");
     const untouched = !body.includes(typed) && body.includes("x");
     return {
@@ -1404,7 +1406,7 @@ const held = async (seed: number, skip: boolean): Promise<Line> => {
     rows: [
       {
         field: "h",
-        records: new Records([{ counter: 7, ops: again }]).encode().slice().buffer,
+        records: new Records([{ counter: 7, ops: rooted(again) }]).encode().slice().buffer,
         last: 7,
         wake,
       },
@@ -1520,6 +1522,7 @@ const adopt = async (seed: number): Promise<Line[]> => {
     const stale = app.db.open("query");
     const answer = await new Answers(new ModelStore(app.db, stale)).chunks(
       "d",
+      TEXT,
       app.body("d"),
       undefined,
     );
@@ -1679,6 +1682,7 @@ const adopt = async (seed: number): Promise<Line[]> => {
       const stale = app.db.open("query");
       const answer = await new Answers(new ModelStore(app.db, stale)).chunks(
         "i",
+        TEXT,
         app.body("i"),
         undefined,
       );
@@ -1803,7 +1807,7 @@ const page = async (rows: number, changed: number, seed: number): Promise<Line> 
   for (const [name, pair] of after.pairs) {
     if (before.pairs.get(name) === pair) continue;
     const txn = app.db.open("query");
-    await new Answers(new ModelStore(app.db, txn)).chunks(name, app.body(name), undefined);
+    await new Answers(new ModelStore(app.db, txn)).chunks(name, TEXT, app.body(name), undefined);
     answers += 1;
     answerDocs += txn.spent.docs;
   }
@@ -1830,27 +1834,16 @@ const halving = async (rows: number, records: number, seed: number): Promise<Lin
   let n = 0;
   for (let r = 0; r < rows; r++) {
     const batch: { ops: Op[] }[] = [];
-    let text = app.body("x");
     const stale = await app.view(device, "x", app.db.clock);
     const field = stale.field;
+    await field.all();
     for (let k = 0; k < records; k++, n++) {
       const c = n === bad ? POISON : device.char();
-      const chunks = field === undefined ? [Field.seed(text).chunk] : await field.all();
-      const view = new Text(chunks.flatMap((chunk) => chunk.text.segs));
       const counter = { next: device.minted };
-      const router = field?.router ?? Field.seed(text).router;
-      const ops = Fold.diff(
-        TEXT,
-        Fold.alone(router, chunks),
-        `${view.render()}${c}`,
-        Author.device(stale.own),
-        counter,
-        0,
-      ).flatMap((edited) => edited.ops);
+      const edits = field.diff(`${textual(stale.render())}${c}`, Author.device(stale.own), counter);
       device.minted = counter.next;
-      if (field !== undefined) for (const op of ops) field.step(op, stale.own);
-      batch.push({ ops: Field.spell(ops, stale.own) });
-      text = `${text}${c}`;
+      for (const op of flat(edits)) field.step(op, stale.own);
+      batch.push({ ops: flat(Field.spell(edits, stale.own)) });
     }
     await app.push(device, "x", batch, { snapshot: app.db.clock });
   }

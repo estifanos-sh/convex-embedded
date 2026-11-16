@@ -298,7 +298,8 @@ export default defineSchema({
     .index("by_table_and_rowid_and_revid", ["table", "rowId", "revId"])
     .index("by_table_and_rowid_and_status", ["table", "rowId", "status"])
     .index("by_table_and_rowid_and_createdat_and_revid", ["table", "rowId", "createdAt", "revId"]),
-  /** A field's control: its root container's head chunk, router and owner chain (`chunked/`). */
+  /** A field's control: its containers' routers, its root's head chunk, and its owner chain
+   * (`chunked/`). */
   chunkHeads: defineTable({
     field: v.string(),
     table: v.string(),
@@ -308,6 +309,19 @@ export default defineSchema({
     digest: v.string(),
     router: v.bytes(),
     head: v.bytes(),
+    /** A list's or tree's id index, or a keyed root's directory, beside its router. */
+    directory: v.optional(v.bytes()),
+    /** Each container a declared map nests, by its address (docs/spec/fields/kinds.yaml,
+     * Nesting): its router and the directory beside it; its chunks are bodies. */
+    nested: v.optional(
+      v.array(
+        v.object({
+          address: v.array(v.string()),
+          router: v.bytes(),
+          directory: v.optional(v.bytes()),
+        }),
+      ),
+    ),
     next: v.number(),
     writers: v.number(),
     bytes: v.number(),

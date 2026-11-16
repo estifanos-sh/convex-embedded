@@ -10,34 +10,36 @@
  *   thirds, which must not grow third to third, jobs and folds a push, exits by why;
  * - T3: OCC by function and table;
  *
- * and every typed char in the settled body exactly once.
+ * and every typed char in the settled body exactly once. A run is of one kind (`chunkkinds.ts`): a
+ * text's keystroke inserts its char, a rich text's inserts it and marks every eighth, a list's
+ * inserts an item holding it, a tree's a node under a node above the tree's depth, and the keyed
+ * map's adds it to its set or inserts it into its nested text, turn about.
  */
 import { closeSync, openSync, readSync, statSync, watch } from "node:fs";
 
 import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
+import type { Value } from "convex/values";
 
+import { Addressed } from "../../src/component/chunked/addressed";
 import { Head } from "../../src/component/chunked/head";
 import { Field } from "../../src/component/chunked/field";
 import type { Snap } from "../../src/component/chunked/snapshot";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { record } from "../../src/lib/record";
-import { Fold } from "../../src/sequence/chunk/fold";
 import { Author } from "../../src/sequence/chunk/key";
-import { type Op, Row } from "../../src/sequence/chunk/op";
-import { Text } from "../../src/sequence/chunk/text";
 import { Writer } from "../../src/sequence/id";
-import type { Kind } from "../../src/sequence/schema";
+import { KINDS, type Named } from "../linear/chunkkinds";
 
-const TEXT: Kind = { kind: "text" };
-
-const create = makeFunctionReference<"mutation", { run: string; count: number }, string[]>(
-  "chunked:create",
-);
+const create = makeFunctionReference<
+  "mutation",
+  { run: string; count: number; kind: string },
+  string[]
+>("chunked:create");
 const view = makeFunctionReference<
   "query",
   { note: string; writer: string },
-  { value: string; snap: Snap }
+  { value: Value; named: Named; snap: Snap }
 >("chunked:view");
 const push = makeFunctionReference<
   "mutation",
@@ -47,7 +49,7 @@ const push = makeFunctionReference<
 const settled = makeFunctionReference<
   "query",
   { notes: string[] },
-  { unfolded: number; live: number; bodies: string[] }
+  { unfolded: number; live: number; bodies: Value[] }
 >("chunked:settled");
 const mark = makeFunctionReference<"mutation">("sequencer:mark");
 
@@ -148,47 +150,23 @@ class Device {
     return String.fromCodePoint(code);
   }
 
-  /** One keystroke: the device's view, its insert at `at` of the view, one call of one record. */
+  /** One keystroke: the device's view, its kind's edit of the view at `at`, one call of one
+   * record. */
   async key(note: string, at: (length: number) => number): Promise<string> {
     const writer = this.writer.hex;
-    const { value, snap } = await Device.again(() => this.client.query(view, { note, writer }));
-    const head = await Head.open(snap, { field: note, writer, digest: "", ops: [] }, value);
+    const { value, named, snap } = await Device.again(() =>
+      this.client.query(view, { note, writer }),
+    );
+    const kind = KINDS[named];
+    const asked = { field: note, kind, writer, digest: "", ops: [] };
+    const head = await Head.open(snap, asked, kind, value);
+    await head.field.all();
     const c = this.char();
-    const edit = (text: string): string => {
-      const chars = Array.from(text);
-      chars.splice(at(chars.length), 0, c);
-      return chars.join("");
-    };
+    const written = Typed.edit(named, head.render(), c, this.typed, at);
     const counter = { next: this.minted };
-    let ops: Op[];
-    const field = head.field;
-    if (field === undefined) {
-      const seed = Field.seed(value);
-      ops = Fold.diff(
-        TEXT,
-        Fold.alone(seed.router, [seed.chunk]),
-        edit(seed.chunk.text.render()),
-        Author.device("own"),
-        counter,
-        0,
-      ).flatMap((edited) => edited.ops);
-    } else {
-      const chunks = await field.all();
-      const text = new Text(chunks.flatMap((chunk) => chunk.text.segs));
-      ops = Field.spell(
-        Fold.diff(
-          TEXT,
-          Fold.alone(field.router, chunks),
-          edit(text.render()),
-          Author.device(head.own),
-          counter,
-          0,
-        ).flatMap((edited) => edited.ops),
-        head.own,
-      );
-    }
+    const edits = Field.spell(head.field.diff(written, Author.device(head.own), counter), head.own);
     this.minted = counter.next;
-    const records = [new Row(ops).encode().slice().buffer];
+    const records = [Addressed.encode(edits).slice().buffer];
     await Device.again(() =>
       this.client.mutation(push, { note, writer, counter: this.counter, records }),
     );
@@ -207,8 +185,115 @@ interface Phase {
   /** When the next phase began, or the mark: the jobs of this one that end after it settled count
    * to here. */
   until: number;
+  readonly named: Named;
   readonly typed: string[];
-  readonly body: string;
+  readonly body: Value;
+}
+
+/** A keystroke's write of each kind, and the chars a settled value holds. */
+class Typed {
+  static #insert(text: string, c: string, at: (length: number) => number): [string, number] {
+    const chars = Array.from(text);
+    const place = at(chars.length);
+    chars.splice(place, 0, c);
+    return [chars.join(""), place];
+  }
+
+  static edit(
+    named: Named,
+    value: Value,
+    c: string,
+    typed: number,
+    at: (length: number) => number,
+  ): Value {
+    const held = record(value);
+    switch (named) {
+      case "text":
+        return Typed.#insert(typeof value === "string" ? value : "", c, at)[0];
+      case "rich": {
+        const [text, place] = Typed.#insert(typeof held?.text === "string" ? held.text : "", c, at);
+        const marks: { from: number; key: string; to: number; value: Value }[] = [];
+        for (const mark of Array.isArray(held?.marks) ? held.marks : []) {
+          const each = record(mark);
+          const from = typeof each?.from === "number" ? each.from : 0;
+          const to = typeof each?.to === "number" ? each.to : 0;
+          marks.push({
+            from: from >= place ? from + 1 : from,
+            key: typeof each?.key === "string" ? each.key : "b",
+            to: to > place ? to + 1 : to,
+            value: true,
+          });
+        }
+        if (typed % 8 === 0) marks.push({ from: place, key: "b", to: place + 1, value: true });
+        marks.sort((a, b) => a.from - b.from);
+        const merged: typeof marks = [];
+        for (const mark of marks) {
+          const last = merged[merged.length - 1];
+          if (last !== undefined && last.to >= mark.from) last.to = Math.max(last.to, mark.to);
+          else merged.push({ ...mark });
+        }
+        return { marks: merged, text };
+      }
+      case "list": {
+        const items: Value[] = Array.isArray(value) ? [...value] : [];
+        items.splice(at(items.length), 0, { c });
+        return items;
+      }
+      case "tree": {
+        const roots: Value[] = Array.isArray(value) ? value : [];
+        const places: Value[][] = [roots];
+        const walk = (nodes: readonly Value[], depth: number): void => {
+          for (const node of nodes) {
+            const children = record(node)?.children;
+            if (!Array.isArray(children)) continue;
+            if (depth < 6) places.push(children);
+            walk(children, depth + 1);
+          }
+        };
+        walk(roots, 1);
+        const under = places[at(places.length - 1)] ?? roots;
+        under.splice(at(under.length), 0, { c, children: [] });
+        return roots;
+      }
+      case "keyed": {
+        const tags: Value[] = Array.isArray(held?.tags) ? [...held.tags] : [];
+        const title = typeof held?.title === "string" ? held.title : "";
+        return typed % 2 === 0
+          ? { tags: [...tags, c], title }
+          : { tags, title: Typed.#insert(title, c, at)[0] };
+      }
+    }
+  }
+
+  /** The chars a value of `named` holds, in order. */
+  static chars(named: Named, value: Value): string[] {
+    const held = record(value);
+    switch (named) {
+      case "text":
+        return Array.from(typeof value === "string" ? value : "");
+      case "rich":
+        return Array.from(typeof held?.text === "string" ? held.text : "");
+      case "list":
+        return (Array.isArray(value) ? value : []).map((item) => String(record(item)?.c));
+      case "tree": {
+        const out: string[] = [];
+        const walk = (nodes: readonly unknown[]): void => {
+          for (const node of nodes) {
+            const each = record(node);
+            out.push(String(each?.c));
+            if (Array.isArray(each?.children)) walk(each.children);
+          }
+        };
+        walk(Array.isArray(value) ? value : []);
+        return out;
+      }
+      case "keyed":
+        return [
+          ...(Array.isArray(held?.tags) ? held.tags.map(String) : []),
+          ...Array.from(typeof held?.title === "string" ? held.title : ""),
+        ];
+    }
+  }
 }
 
 const messages = (event: Event): string[][] =>
@@ -245,16 +330,18 @@ export class ChunkLoad {
     log: string,
     writers: number,
     keys: number,
-    given?: string,
+    given: string | undefined,
+    named: Named,
   ): Promise<boolean> {
     const tail = new Tail(log);
     const hosted = new ConvexHttpClient(url, { logger: false });
     const live = new ConvexClient(url, { logger: false });
     const phases: Phase[] = [];
-    const progress: { label: string; note: string; typed: string[] } = {
+    const progress: { label: string; note: string; typed: string[]; named: Named } = {
       label: "",
       note: "",
       typed: [],
+      named,
     };
     const alarm = (): void => {
       void ChunkLoad.abandoned(hosted, progress).finally(() => process.exit(142));
@@ -274,7 +361,9 @@ export class ChunkLoad {
             });
       for (const [label, w, k] of planned) {
         const run = `${label}-${Date.now()}`;
-        const [note] = await Device.again(() => hosted.mutation(create, { run, count: 1 }));
+        const [note] = await Device.again(() =>
+          hosted.mutation(create, { run, count: 1, kind: named }),
+        );
         if (note === undefined) return false;
         const last = phases[phases.length - 1];
         if (last !== undefined) last.until = Date.now() / 1000;
@@ -306,11 +395,12 @@ export class ChunkLoad {
           to,
           seconds: to - from,
           until: Number.POSITIVE_INFINITY,
+          named,
           typed,
           body,
         });
         process.stdout.write(
-          `${JSON.stringify({ phase: label, writers: w, keys: k, seconds: Math.round(to - from), ...ChunkLoad.oracle(typed, body) })}\n`,
+          `${JSON.stringify({ phase: label, writers: w, keys: k, seconds: Math.round(to - from), kind: named, ...ChunkLoad.oracle(typed, Typed.chars(named, body)) })}\n`,
         );
       }
       const before = tail.take().filter((event) => event.identifier === "sequencer:mark").length;
@@ -344,8 +434,8 @@ export class ChunkLoad {
 
   /** The settled answer of `note`, ended by the event: the subscription's answer with nothing
    * unfolded and no job live. A transport failure of the subscription opens it again. */
-  static settle(live: ConvexClient, note: string): Promise<string> {
-    return new Promise<string>((resolve, reject) => {
+  static settle(live: ConvexClient, note: string): Promise<Value> {
+    return new Promise<Value>((resolve, reject) => {
       const open = (): void => {
         let off = (): void => undefined;
         off = live.onUpdate(
@@ -355,7 +445,7 @@ export class ChunkLoad {
             const { unfolded, bodies } = answer;
             if (unfolded !== 0 || answer.live !== 0) return;
             off();
-            resolve(bodies[0] ?? "");
+            resolve(bodies[0] ?? null);
           },
           (error) => {
             off();
@@ -368,13 +458,12 @@ export class ChunkLoad {
     });
   }
 
-  /** Every typed char in the body exactly once: how many are not, and the body's length against
+  /** Every typed char in the body exactly once: how many are not, and the body's chars against
    * the chars typed. */
   static oracle(
     typed: readonly string[],
-    body: string,
+    chars: readonly string[],
   ): { typed: number; chars: number; wrong: number } {
-    const chars = Array.from(body);
     const counts = new Map<string, number>();
     for (const c of chars) counts.set(c, (counts.get(c) ?? 0) + 1);
     const wrong =
@@ -385,12 +474,16 @@ export class ChunkLoad {
   /** The harness's alarm: what the phase in flight holds, its oracle against the body read now. */
   static async abandoned(
     hosted: ConvexHttpClient,
-    progress: { label: string; note: string; typed: string[] },
+    progress: { label: string; note: string; typed: string[]; named: Named },
   ): Promise<void> {
     const line: Record<string, unknown> = { alarm: progress.label, typed: progress.typed.length };
     try {
       const { unfolded, live, bodies } = await hosted.query(settled, { notes: [progress.note] });
-      Object.assign(line, { unfolded, live }, ChunkLoad.oracle(progress.typed, bodies[0] ?? ""));
+      Object.assign(
+        line,
+        { unfolded, live },
+        ChunkLoad.oracle(progress.typed, Typed.chars(progress.named, bodies[0] ?? null)),
+      );
     } catch (error) {
       line.unread = String(error).slice(0, 160);
     }
@@ -509,9 +602,10 @@ export class ChunkLoad {
     const lag = thirds(backlog, (n) => n);
     const [first = 0, second = 0, third = 0] = lag;
     const grows = first < second && second < third;
-    const { wrong } = ChunkLoad.oracle(phase.typed, phase.body);
+    const { wrong } = ChunkLoad.oracle(phase.typed, Typed.chars(phase.named, phase.body));
     return {
       gate: "chunkload",
+      kind: phase.named,
       phase: phase.label,
       writers: phase.writers,
       keys: phase.keys,

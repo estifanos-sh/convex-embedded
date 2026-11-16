@@ -5,9 +5,12 @@
  * logged as one row past the `hosted:{field}` counter, and flagged hosted so the table pass finds
  * it. A flip of a hosted record writes a log line, never a marker: no device holds it.
  */
+import type { Value } from "convex/values";
+
 import type { Behind } from "../../../../../docs/spec/fields/log.yaml";
-import { Fold } from "../../sequence/chunk/fold";
 import { Author } from "../../sequence/chunk/key";
+import type { Kind } from "../../sequence/schema";
+import { Values } from "../../sequence/values";
 import type { Doc, Id } from "../server";
 import { Authors } from "./authors";
 import { Field, PENDING } from "./field";
@@ -22,11 +25,12 @@ export interface Hosted {
   readonly table: string;
   readonly rowId: string;
   readonly name: string;
+  readonly kind: Kind;
   /** The row's value before the run's write. */
-  readonly value: string;
+  readonly value: Value;
   /** The row's `embedded` entry for the field, read with `value`. */
   readonly entry?: Version;
-  readonly written: string;
+  readonly written: Value;
 }
 
 export class Hosting {
@@ -34,10 +38,10 @@ export class Hosting {
 
   /** `S`'s documents on a stale snapshot: the counter, the control, every chunk, and the hosted
    * writer's dictionary entry, own rows and the maps they reach. */
-  static async read(this: void, reads: Reads, field: string): Promise<Snap> {
+  static async read(this: void, reads: Reads, field: string, kind: Kind): Promise<Snap> {
     const recorded = new Recorded(reads);
     await recorded.hosted(field);
-    const held = await Field.open(recorded, field, true);
+    const held = await Field.open(recorded, field, kind);
     if (held === undefined) return recorded.snap;
     const writer = new Authors(field).hosted.hex;
     const own = (await recorded.name(field, writer))?.index ?? PENDING;
@@ -55,8 +59,8 @@ export class Hosting {
     const stale = snap === undefined ? undefined : new Snapshot(snap);
     const reads =
       stale !== undefined && (await Hosting.#trusts(stale, hosted, counter)) ? stale : this.store;
-    const field = await Field.open(reads, hosted.field, false);
-    if (field === undefined || hosted.value === hosted.written) return null;
+    const field = await Field.open(reads, hosted.field, hosted.kind);
+    if (field === undefined || Values.equal(hosted.value, hosted.written)) return null;
     const writer = new Authors(hosted.field).hosted.hex;
     const named = await reads.name(hosted.field, writer);
     const own = named?.index ?? PENDING;
@@ -67,14 +71,9 @@ export class Hosting {
         await field.need(ops, own);
         field.apply(ops, own, field.judge(ops, own));
       }
-    const views = Fold.alone(field.router, await field.all());
+    await field.all();
     const next = { next: counter?.counter ?? 0 };
-    const ops = Field.spell(
-      Fold.diff({ kind: "text" }, views, hosted.written, Author.device(own), next, 0).flatMap(
-        (edited) => edited.ops,
-      ),
-      own,
-    );
+    const ops = Field.spell(field.diff(hosted.written, Author.device(own), next), own);
     if (ops.length === 0) return null;
     if (counter === null)
       await this.store.insert("chunkHosted", { field: hosted.field, counter: next.next });

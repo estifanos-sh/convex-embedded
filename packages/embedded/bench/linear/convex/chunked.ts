@@ -18,9 +18,10 @@ import {
   type MutationBuilder,
   type QueryBuilder,
 } from "convex/server";
-import { v } from "convex/values";
+import { type Value, v } from "convex/values";
 
 import { components } from "./mount";
+import { KINDS, type Named, decodeNamed } from "../chunkkinds";
 import schema from "./schema";
 import type { Driving } from "../../../src/component/chunked/answer";
 import { Chain } from "../../../src/component/chunked/chain";
@@ -30,8 +31,10 @@ import { type Logged, Records } from "../../../src/component/chunked/records";
 import { type Snap, Snapshot } from "../../../src/component/chunked/snapshot";
 import { type Version, digest, versionValidator } from "../../../src/component/chunked/version";
 import type { Doc } from "../../../src/component/server";
+import { Addressed } from "../../../src/component/chunked/addressed";
 import { EmbeddedInvariantError } from "../../../src/lib/error";
-import { Row } from "../../../src/sequence/chunk/op";
+import { Schema } from "../../../src/sequence/schema";
+import { Values } from "../../../src/sequence/values";
 
 type Model = DataModelFromSchemaDefinition<typeof schema>;
 const mutation: MutationBuilder<Model, "public"> = mutationGeneric;
@@ -43,7 +46,7 @@ const SETTLE = makeFunctionReference<"mutation", { field: string }, null>("chunk
 const STALE = makeFunctionReference<
   "query",
   { note: string; writer: string; ops: ArrayBuffer[]; whole: boolean },
-  { value: string; snap: Snap; at: bigint }
+  { value: Value; named: Named; snap: Snap; at: bigint }
 >("chunked:stale");
 const FURTHER = makeFunctionReference<
   "query",
@@ -58,43 +61,59 @@ const DRIVING = makeFunctionReference<
 const CODE = { code: "component", digest: "chunked" };
 const TABLE = "chunkNotes";
 
-/** `run`'s notes, each an empty body. */
+/** `run`'s notes of `kind`, each its kind's empty value. */
 export const create = mutation({
-  args: { run: v.string(), count: v.number() },
-  handler: async (ctx, { run, count }) => {
+  args: { run: v.string(), count: v.number(), kind: v.optional(v.string()) },
+  handler: async (ctx, { run, count, kind }) => {
+    const named = decodeNamed(kind ?? "text") ?? "text";
+    const body = Schema.empty(KINDS[named]) ?? null;
     const ids: string[] = [];
-    for (let n = 0; n < count; n += 1) ids.push(await ctx.db.insert(TABLE, { run, body: "" }));
+    for (let n = 0; n < count; n += 1)
+      ids.push(await ctx.db.insert(TABLE, { run, kind: named, body }));
     return ids;
   },
 });
 
-const body = async (ctx: GenericQueryCtx<Model>, note: string): Promise<string> => {
+/** A note's value and its kind's name, a missing note's text empty. */
+const body = async (
+  ctx: GenericQueryCtx<Model>,
+  note: string,
+): Promise<{ value: Value; named: Named }> => {
   const id = ctx.db.normalizeId(TABLE, note);
-  return (id === null ? null : await ctx.db.get(id))?.body ?? "";
+  const doc = id === null ? null : await ctx.db.get(id);
+  const named = decodeNamed(doc?.kind ?? "text") ?? "text";
+  const value: Value = doc?.body ?? Schema.empty(KINDS[named]) ?? null;
+  return { value, named };
 };
+
+/** The size a fold's log line reports of a value: a text's chars, any other kind's bytes. */
+const size = (value: Value): number =>
+  typeof value === "string" ? value.length : Values.encode(value).length;
 
 /** A device's view of `note`: its value and every chunk, with the writer's own unfolded rows. */
 export const view = query({
   args: { note: v.string(), writer: v.string() },
   handler: async (ctx, { note, writer }) => {
-    const value = await body(ctx, note);
+    const { value, named } = await body(ctx, note);
     const snap = await ctx.runQuery(components.embedded.chunks.check, {
       field: note,
+      kind: KINDS[named],
       writer,
       digest: "",
       ops: [],
     });
-    return { value, snap };
+    return { value, named, snap };
   },
 });
 
 export const stale = internalQuery({
   args: { note: v.string(), writer: v.string(), ops: v.array(v.bytes()), whole: v.boolean() },
   handler: async (ctx, { note, writer, ops, whole }) => {
-    const value = await body(ctx, note);
+    const { value, named } = await body(ctx, note);
     const before = await ctx.meta.getTransactionMetrics();
     const snap = await ctx.runQuery(components.embedded.chunks.check, {
       field: note,
+      kind: KINDS[named],
       writer,
       digest: digest(value),
       ops,
@@ -112,7 +131,7 @@ export const stale = internalQuery({
       snap.bodies.length,
       rowBytes,
     );
-    return { value, snap, at: ctx.meta.getSnapshotTs() };
+    return { value, named, snap, at: ctx.meta.getSnapshotTs() };
   },
 });
 
@@ -147,15 +166,16 @@ export const push = mutation({
         console.log("chunk-behind");
         checked = await ctx.runQuery(STALE, args);
       }
-      const { value, snap } = checked;
-      const asked = { field: note, writer, digest: digest(value), ops: records };
-      const head = await Head.open(snap, asked, value, further);
+      const { value, named, snap } = checked;
+      const kind = KINDS[named];
+      const asked = { field: note, kind, writer, digest: digest(value), ops: records };
+      const head = await Head.open(snap, asked, kind, value, further);
       const logged: Logged[] = [];
       const verdicts: string[] = [];
       for (const [at, bytes] of records.entries()) {
         const verdict = await head.verdict(
           counter + at,
-          Row.decode(new Uint8Array(bytes)).ops,
+          Addressed.decode(new Uint8Array(bytes)),
           (argument) => argument,
         );
         if (verdict.kind === "unread") return undefined;
@@ -225,11 +245,13 @@ const fold = async (ctx: GenericMutationCtx<Model>, field: string, job: string):
   const id = ctx.db.normalizeId(TABLE, field);
   const note = id === null ? null : await ctx.db.get(id);
   const link = await ctx.scheduler.runAfter(0, SETTLE, { field });
+  const named = decodeNamed(note?.kind ?? "text") ?? "text";
   const asked = {
     field,
     table: TABLE,
     rowId: field,
     name: "body",
+    kind: KINDS[named],
     ...(note === null ? {} : { value: note.body }),
     rest: 64,
     ...(note?.embedded === undefined ? {} : { entry: note.embedded }),
@@ -253,7 +275,7 @@ const fold = async (ctx: GenericMutationCtx<Model>, field: string, job: string):
       answer.more,
       component.bytesWritten.used - before.bytesWritten.used,
       component.documentsWritten.used - before.documentsWritten.used,
-      answer.value.length,
+      size(answer.value),
     );
   } else if (answer.kind === "collected" && answer.more) console.log("chunk-collected");
   else {
@@ -291,13 +313,13 @@ export const settled = query({
   handler: async (ctx, { notes }) => {
     let running = 0;
     let unfolded = 0;
-    const bodies: string[] = [];
+    const bodies: Value[] = [];
     for (const note of notes) {
       const read: Driving = await ctx.runQuery(components.embedded.chunks.driving, { field: note });
       if (read.oldest !== undefined) unfolded += 1;
       for (const job of [read.control?.job, read.oldest?.wake])
         if (await live(ctx, job)) running += 1;
-      bodies.push(await body(ctx, note));
+      bodies.push((await body(ctx, note)).value);
     }
     return { unfolded, live: running, bodies };
   },
