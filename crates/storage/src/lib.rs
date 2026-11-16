@@ -19,6 +19,7 @@ mod driver;
 mod error;
 mod fields;
 mod guarded;
+pub mod held;
 pub mod json;
 mod keyspace;
 mod objects;

@@ -28,13 +28,16 @@
 //!   `bench/walker.ts chunk lists` prints the same lines;
 //! - `chunk listcost` counts build2.md §5's lists with real chunks and whole-array writes at 2,000
 //!   and 20,000 items and 10 and 100 writers: documents an op within 1.5x of the spike's 3.85 and
-//!   within 1.5x at 10x items and at 10x writers, no duplicate, one move a moving write.
+//!   within 1.5x at 10x items and at 10x writers, no duplicate, one move a moving write;
+//! - `chunk held` counts lane 7's held field (`storage::held`): install, view and read at N and
+//!   10N, pending records held as anchors, and the offline nest (`chunk/held.rs`).
 //!
 //! Each prints its report line last, the size beside its counted cause
 //! (`docs/engineering/size.yaml`: size is reported, never gated).
 
 mod codec;
 mod containers;
+mod held;
 mod hostile;
 mod lists;
 mod search;
@@ -381,6 +384,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command] if command == "containers" => containers(),
         [command, seeds, rest @ ..] if command == "lists" => listed(seeds, rest.first()),
         [command] if command == "listcost" => listcost(),
+        [command] if command == "held" => held::run(),
         _ => Err(
             "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost"
                 .to_owned(),

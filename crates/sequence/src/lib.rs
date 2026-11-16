@@ -22,7 +22,7 @@ mod key;
 mod op;
 mod schema;
 pub mod shared;
-mod tree;
+pub mod tree;
 pub mod v2;
 mod values;
 

@@ -1,0 +1,515 @@
+//! The held field's view (arch/writers wmint2.md C1): its cells in display order in one counted
+//! tree, each keyed (a head char, an own char the head does not hold yet, or the key of a gap
+//! whose char the head no longer holds) or local (an unsent own char), and hidden while a pending
+//! record deletes it. Keyed cells stand in key order, so a key is found by a search of the keyed
+//! cells alone; a keyed cell is placed before the first keyed cell past it, after every local of
+//! its gap.
+
+use std::cmp::Ordering;
+use std::rc::Rc;
+
+use sequence::chunk::key::{El, Inc, Key, Run};
+use sequence::chunk::router::Router;
+use sequence::chunk::text::{byte, Seg};
+use sequence::shared::Shared;
+use sequence::tree::{At, Total, Tree, Unit, Write};
+
+use crate::error::StorageError;
+
+/// A cell's identity in the tree, minted once and never reused.
+pub type Handle = u32;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cell {
+    Keyed { run: Run, off: i64 },
+    Local { record: i64, index: u32 },
+}
+
+impl Cell {
+    fn at(&self, item: u32) -> Self {
+        match self {
+            Self::Keyed { run, off } => Self::Keyed {
+                run: Run::clone(run),
+                off: off + i64::from(item),
+            },
+            Self::Local { record, index } => Self::Local {
+                record: *record,
+                index: index + item,
+            },
+        }
+    }
+}
+
+/// What a keyed cell is to the view.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum State {
+    Head,
+    Own,
+    /// A key the head no longer holds, kept while a local of its gap follows it.
+    Gap,
+}
+
+#[derive(Clone, Debug)]
+pub struct Piece {
+    pub first: Handle,
+    pub len: u32,
+    /// The pending records deleting it, and one more for a gap.
+    pub hidden: u32,
+    pub state: State,
+    pub cell: Cell,
+    pub text: String,
+}
+
+impl Piece {
+    #[must_use]
+    pub const fn keyed(&self) -> bool {
+        matches!(self.cell, Cell::Keyed { .. })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Count {
+    pub items: u64,
+    pub shown: u64,
+    pub keyed: u64,
+}
+
+impl Total for Count {
+    const ZERO: Self = Self {
+        items: 0,
+        shown: 0,
+        keyed: 0,
+    };
+
+    fn add(&mut self, other: &Self) {
+        self.items += other.items;
+        self.shown += other.shown;
+        self.keyed += other.keyed;
+    }
+
+    fn items(&self) -> u64 {
+        self.items
+    }
+}
+
+impl Unit for Piece {
+    type Key = Handle;
+    type Sum = Count;
+    type Tag = ();
+    type Layout = Shared;
+    const CAP: usize = 32;
+    const TAGGED: bool = false;
+
+    fn key(&self) -> Handle {
+        self.first
+    }
+
+    fn last(&self) -> Handle {
+        self.first + self.len - 1
+    }
+
+    fn len(&self) -> u32 {
+        self.len
+    }
+
+    fn offset(&self, key: &Handle) -> Option<u32> {
+        (self.first..self.first + self.len)
+            .contains(key)
+            .then(|| key - self.first)
+    }
+
+    fn split(&mut self, at: u32) -> Self {
+        let cut = byte(&self.text, at as usize);
+        let tail = Self {
+            first: self.first + at,
+            len: self.len - at,
+            hidden: self.hidden,
+            state: self.state,
+            cell: self.cell.at(at),
+            text: self.text.split_off(cut),
+        };
+        self.len = at;
+        tail
+    }
+
+    fn continues(&self, next: &Self) -> bool {
+        next.first == self.first + self.len
+            && next.hidden == self.hidden
+            && next.state == self.state
+            && next.cell == self.cell.at(self.len)
+    }
+
+    fn absorb(&mut self, next: &Self) {
+        self.len += next.len;
+        self.text.push_str(&next.text);
+    }
+
+    fn sum(&self) -> Count {
+        let items = u64::from(self.len);
+        Count {
+            items,
+            shown: if self.hidden == 0 { items } else { 0 },
+            keyed: if self.keyed() { items } else { 0 },
+        }
+    }
+}
+
+/// A keyed cell the view holds.
+#[derive(Clone, Copy, Debug)]
+pub struct Keyed {
+    pub handle: Handle,
+    pub state: State,
+    pub hidden: u32,
+    /// The cells after it in its piece: the same run at the next offsets.
+    pub rest: u32,
+}
+
+#[derive(Clone, Default)]
+pub struct View {
+    pub tree: Tree<Piece>,
+    next: Handle,
+    pub router: Router,
+    /// Keys compared by the view's searches.
+    pub compared: u64,
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn lost(what: &str) -> StorageError {
+    StorageError::Invariant(format!("the held view holds no {what}"))
+}
+
+pub(super) fn engine(error: sequence::Error) -> StorageError {
+    crate::fields::engine(error)
+}
+
+pub(super) fn inc_of(run: &[El]) -> Result<Inc, StorageError> {
+    match run.first() {
+        Some(El::Inc(inc)) => Ok(*inc),
+        _ => Err(lost("incarnation of a key")),
+    }
+}
+
+impl View {
+    #[must_use]
+    pub fn new(router: Router) -> Self {
+        Self {
+            router,
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn total(&self) -> Count {
+        self.tree.total()
+    }
+
+    #[must_use]
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        for piece in self.tree.spans() {
+            if piece.hidden == 0 {
+                out.push_str(&piece.text);
+            }
+        }
+        out
+    }
+
+    fn alloc(&mut self, len: u32) -> Handle {
+        let first = self.next;
+        self.next += len;
+        first
+    }
+
+    /// The position of `handle` among every cell.
+    pub fn locate(&self, handle: Handle) -> Result<u64, StorageError> {
+        let at = self.tree.find(handle).ok_or_else(|| lost("handle"))?;
+        let (before, ()) = self.tree.prefix(at);
+        Ok(before.items + u64::from(at.item))
+    }
+
+    pub fn piece(&self, handle: Handle) -> Result<(&Piece, u32), StorageError> {
+        let at = self.tree.find(handle).ok_or_else(|| lost("handle"))?;
+        Ok((self.tree.span(at), at.item))
+    }
+
+    /// The handle of the shown char at `index`.
+    #[must_use]
+    pub fn shown(&self, index: u64) -> Option<Handle> {
+        let found = self.tree.seek(&|sum| sum.shown, index)?;
+        Some(self.tree.span(found.at).first + found.at.item)
+    }
+
+    /// The `index`th keyed cell, hidden ones counted: its piece, its item in it, and its
+    /// position among every cell.
+    fn keyed(&self, index: u64) -> Option<(&Piece, u32, u64)> {
+        let found = self.tree.seek(&|sum| sum.keyed, index)?;
+        let piece = self.tree.span(found.at);
+        Some((
+            piece,
+            found.at.item,
+            found.before.items + u64::from(found.at.item),
+        ))
+    }
+
+    /// The first keyed cell whose key is not below `key`: its index among keyed cells and
+    /// whether its key is `key`.
+    fn lower(&mut self, key: &Key<'_>) -> Result<(u64, bool), StorageError> {
+        let (mut lo, mut hi) = (0, self.tree.total().keyed);
+        let mut compared = 0;
+        let mut equal = false;
+        while lo < hi {
+            let mid = u64::midpoint(lo, hi);
+            let (piece, item, _) = self.keyed(mid).ok_or_else(|| lost("keyed cell"))?;
+            let Cell::Keyed { run, off } = &piece.cell else {
+                return Err(lost("keyed cell"));
+            };
+            compared += 1;
+            match self
+                .router
+                .cmp(&Key::char(run, off + i64::from(item)), key)
+                .map_err(engine)?
+            {
+                Ordering::Less => lo = mid + 1,
+                Ordering::Equal => {
+                    equal = true;
+                    hi = mid;
+                }
+                Ordering::Greater => hi = mid,
+            }
+        }
+        self.compared += compared;
+        Ok((lo, equal))
+    }
+
+    /// The keyed cell at `run`, `off`, when the view holds it.
+    pub fn held(&mut self, run: &Run, off: i64) -> Result<Option<Keyed>, StorageError> {
+        if !self.router.holds(inc_of(run)?) {
+            return Ok(None);
+        }
+        let (index, equal) = self.lower(&Key::char(run, off))?;
+        if !equal {
+            return Ok(None);
+        }
+        let (piece, item, _) = self.keyed(index).ok_or_else(|| lost("keyed cell"))?;
+        Ok(Some(Keyed {
+            handle: piece.first + item,
+            state: piece.state,
+            hidden: piece.hidden,
+            rest: piece.len - item - 1,
+        }))
+    }
+
+    /// Places the keyed cells of `seg` the view does not hold, each before the first keyed cell
+    /// past it; one it holds is left as it stands, raised to `Head` when `state` is. Answers the
+    /// cells placed.
+    pub fn place(&mut self, seg: &Seg, state: State) -> Result<usize, StorageError> {
+        let mut done = 0;
+        let mut placed = 0;
+        while done < seg.len {
+            let rest = seg.part(done, seg.len);
+            let (index, equal) = self.lower(&rest.key())?;
+            let next = self
+                .keyed(index)
+                .map(|(piece, item, items)| (piece.clone(), item, items));
+            let items = next
+                .as_ref()
+                .map_or(self.tree.total().items, |(_, _, items)| *items);
+            if equal {
+                let (piece, item, _) = next.ok_or_else(|| lost("keyed cell"))?;
+                let n = usize::try_from(piece.len - item)
+                    .unwrap_or(usize::MAX)
+                    .min(rest.len);
+                if state == State::Head && piece.state != State::Head {
+                    self.change(piece.first + item, n, &mut |piece| {
+                        piece.state = State::Head;
+                    })?;
+                }
+                done += n;
+                continue;
+            }
+            let n = match &next {
+                Some((piece, item, _)) => {
+                    let Cell::Keyed { run, off } = &piece.cell else {
+                        return Err(lost("keyed cell"));
+                    };
+                    self.compared += 1;
+                    rest.below(&self.router, &Key::char(run, off + i64::from(*item)))
+                        .map_err(engine)?
+                        .max(1)
+                }
+                None => rest.len,
+            };
+            let len = u32::try_from(n).map_err(|_| lost("length"))?;
+            let first = self.alloc(len);
+            let at = self.at_items(items);
+            self.tree.insert(
+                at,
+                Piece {
+                    first,
+                    len,
+                    hidden: 0,
+                    state,
+                    cell: Cell::Keyed {
+                        run: Run::clone(&rest.run),
+                        off: rest.off,
+                    },
+                    text: rest
+                        .text
+                        .get(..byte(&rest.text, n))
+                        .unwrap_or_default()
+                        .to_owned(),
+                },
+            );
+            done += n;
+            placed += n;
+        }
+        Ok(placed)
+    }
+
+    /// Places a gap's key the head no longer holds, hidden, so the locals after it keep their
+    /// gap.
+    pub fn place_gap(&mut self, run: &Run, off: i64) -> Result<Handle, StorageError> {
+        let seg = Seg {
+            run: Run::clone(run),
+            off,
+            len: 1,
+            text: String::from("\u{fffc}"),
+        };
+        self.place(&seg, State::Gap)?;
+        let held = self.held(run, off)?.ok_or_else(|| lost("gap"))?;
+        if held.state == State::Gap && held.hidden == 0 {
+            self.change(held.handle, 1, &mut |piece| piece.hidden = 1)?;
+        }
+        Ok(held.handle)
+    }
+
+    fn at_items(&self, items: u64) -> At {
+        if let Some(found) = self.tree.seek(&|sum| sum.items, items) {
+            return found.at;
+        }
+        match items
+            .checked_sub(1)
+            .and_then(|last| self.tree.seek(&|sum| sum.items, last))
+        {
+            Some(found) => At {
+                span: found.at.span + 1,
+                item: 0,
+                ..found.at
+            },
+            None => self.tree.start(),
+        }
+    }
+
+    /// Places local cells of `record` from `index` at position `items`, answering the first
+    /// one's handle.
+    pub fn place_local(&mut self, items: u64, record: i64, index: u32, text: &str) -> Handle {
+        let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+        let first = self.alloc(len);
+        let at = self.at_items(items);
+        self.tree.insert(
+            at,
+            Piece {
+                first,
+                len,
+                hidden: 0,
+                state: State::Own,
+                cell: Cell::Local { record, index },
+                text: text.to_owned(),
+            },
+        );
+        first
+    }
+
+    /// Applies `change` to the `len` cells from `handle`, piece by piece.
+    pub fn change(
+        &mut self,
+        handle: Handle,
+        len: usize,
+        change: &mut dyn FnMut(&mut Piece),
+    ) -> Result<(), StorageError> {
+        self.each(handle, len, &mut Write::Change(change))
+    }
+
+    /// Takes the `len` cells from `handle` out of the order.
+    pub fn remove(&mut self, handle: Handle, len: usize) -> Result<(), StorageError> {
+        self.each(handle, len, &mut Write::Remove)
+    }
+
+    fn each(
+        &mut self,
+        handle: Handle,
+        len: usize,
+        write: &mut Write<'_, Piece>,
+    ) -> Result<(), StorageError> {
+        let end = u64::from(handle) + u64::try_from(len).unwrap_or(u64::MAX);
+        let mut at = handle;
+        while u64::from(at) < end {
+            let found = self.tree.find(at).ok_or_else(|| lost("handle"))?;
+            let piece = self.tree.span(found);
+            let n = u64::from(piece.len - found.item).min(end - u64::from(at));
+            let (before, ()) = self.tree.prefix(found);
+            let from = before.items + u64::from(found.item);
+            self.tree.write(from, from + n, write);
+            at += u32::try_from(n).map_err(|_| lost("length"))?;
+        }
+        Ok(())
+    }
+
+    /// Whether the cell after `handle` is a local: a gap a head delete must keep.
+    pub fn local_follows(&self, handle: Handle) -> Result<bool, StorageError> {
+        let items = self.locate(handle)?;
+        Ok(self
+            .tree
+            .seek(&|sum| sum.items, items + 1)
+            .is_some_and(|found| !self.tree.span(found.at).keyed()))
+    }
+
+    /// Every piece in order.
+    pub fn pieces(&self) -> impl Iterator<Item = &Piece> {
+        self.tree.spans()
+    }
+
+    /// The keyed cells of incarnation `inc` in key order, a piece's cells at a time: each one's
+    /// first handle, key and length.
+    pub fn of(&mut self, inc: Inc) -> Result<Vec<(Handle, Run, i64, u32)>, StorageError> {
+        let run: Run = Rc::from([El::Inc(inc)].as_slice());
+        let (mut index, _) = self.lower(&Key {
+            run: &run,
+            off: None,
+        })?;
+        let mut out = Vec::new();
+        while let Some((piece, item, _)) = self.keyed(index) {
+            let Cell::Keyed { run, off } = &piece.cell else {
+                return Err(lost("keyed cell"));
+            };
+            if inc_of(run)? != inc {
+                break;
+            }
+            out.push((
+                piece.first + item,
+                Run::clone(run),
+                off + i64::from(item),
+                piece.len - item,
+            ));
+            index += u64::from(piece.len - item);
+        }
+        Ok(out)
+    }
+
+    /// Re-keys the `len` cells from `handle` to `run`, `off`.
+    pub fn rekey(
+        &mut self,
+        handle: Handle,
+        len: usize,
+        run: &Run,
+        off: i64,
+    ) -> Result<(), StorageError> {
+        self.change(handle, len, &mut |piece| {
+            piece.cell = Cell::Keyed {
+                run: Run::clone(run),
+                off: off + i64::from(piece.first - handle),
+            };
+        })
+    }
+}
