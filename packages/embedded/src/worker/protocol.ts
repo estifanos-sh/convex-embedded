@@ -133,8 +133,12 @@ export type WatchAnswer =
   | { error: SerializedError; watchId: number };
 
 export type WorkerResponse =
-  /** A query's result names the landing the store stood at when it was answered. */
-  | { error?: SerializedError; id: number; landed?: number; op: "result"; result?: unknown }
+  | { error?: SerializedError; id: number; op: "result"; result?: unknown }
+  /**
+   * The landing a query's answer was told at, posted in order with the transitions' answers and
+   * ahead of its result: the page names it in the mutations it makes after.
+   */
+  | { landed: number; op: "landed" }
   /**
    * The answers of one transition, each whole or as the edits from the one its subscriber holds,
    * posted in the order the core released them: before the result of any mutation whose commit

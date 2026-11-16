@@ -46,8 +46,6 @@ final class Device: CorePerformer, @unchecked Sendable {
   private(set) var state = State.open
   private var answers: [UInt32: (Result<Wire.CoreAnswer, Error>) -> Void] = [:]
   private var writes: Set<UInt32> = []
-  /// The calls and commits whose settlements the turn's block tells, after its answers.
-  private var ordered: Set<UInt32> = []
   private var edges: [NSObjectProtocol] = []
   private var watches: [UInt32: Watching] = [:]
   /// Whether `close` began, which a turn's block on the main thread reads before it hands anything.
@@ -285,10 +283,8 @@ final class Device: CorePerformer, @unchecked Sendable {
     switch input {
     case .commit:
       writes.insert(call)
-      ordered.insert(call)
-    case .call(_, let request):
-      if request.kind == .mutation { writes.insert(call) }
-      ordered.insert(call)
+    case .call(_, let request) where request.kind == .mutation:
+      writes.insert(call)
     default: break
     }
     return call
@@ -364,7 +360,6 @@ final class Device: CorePerformer, @unchecked Sendable {
     let written = writes
     answers = [:]
     writes = []
-    ordered = []
     for (call, answered) in waiting { answered(.failure(written.contains(call) ? unknown : ended)) }
   }
 
@@ -394,7 +389,6 @@ final class Device: CorePerformer, @unchecked Sendable {
         let waiting = self.answers
         self.answers = [:]
         self.writes = []
-        self.ordered = []
         for answered in waiting.values { answered(.failure(Wire.Refused(failure: Self.ended))) }
         continuation.resume()
       }
@@ -420,11 +414,13 @@ final class Device: CorePerformer, @unchecked Sendable {
 
   /// Hands a turn's answers to their subscribers in one block on the main thread, so every watch
   /// holds its answer before any later main-thread work reads one (docs/spec/queries/watches.yaml,
-  /// Transition), then tells its calls' and commits' settlements. A block still queued once `close`
-  /// began hands nothing. The landing the turn stood at is the one a call names once the block ran,
-  /// whether or not it handed an answer, so a caller resumed by its settlement names it.
+  /// Transition). A block still queued once `close` began hands nothing. The landing the turn stood
+  /// at is the one a call names once the block ran, whether or not it handed an answer. Its
+  /// settlements are told once it is queued, so a caller resumed on the main actor runs after it,
+  /// and a main thread blocked on one is not needed to settle it (docs/spec/fields/base.yaml,
+  /// Device).
   private func land(_ turn: Turn, moved: Bool) {
-    guard !turn.landing.isEmpty || !turn.ordered.isEmpty || moved else { return }
+    guard !turn.landing.isEmpty || moved else { return }
     let shut = self.shut
     let handed = self.handed
     let at = stamp
@@ -433,7 +429,6 @@ final class Device: CorePerformer, @unchecked Sendable {
         handed.write(at)
         for hand in turn.landing { hand() }
       }
-      for settle in turn.ordered { settle() }
     }
   }
 
@@ -449,25 +444,18 @@ final class Device: CorePerformer, @unchecked Sendable {
     }
   }
 
-  /// Performs one effect of `turn`: a call's or commit's settlement is told by the turn's block
-  /// after its answers, any other once the block is queued on the main thread, never waiting for
-  /// it to run, so a main thread blocked on one is not needed to settle it.
+  /// Performs one effect of `turn`: a settlement is told once the turn's block is queued.
   private func perform(_ effect: Wire.CoreEffect, _ turn: inout Turn) {
     switch effect {
     case .settle(let call, let answer):
       guard let answered = answers.removeValue(forKey: call) else { return }
       writes.remove(call)
-      let settle = {
+      turn.settled.append {
         if case .failed(let failure) = answer {
           answered(.failure(Wire.Refused(failure: failure)))
         } else {
           answered(.success(answer))
         }
-      }
-      if ordered.remove(call) != nil {
-        turn.ordered.append(settle)
-      } else {
-        turn.settled.append(settle)
       }
     case .status(let status):
       self.status = status
@@ -521,11 +509,9 @@ final class Device: CorePerformer, @unchecked Sendable {
   }
 }
 
-/// What one turn released: its answers, the settlements its block tells after them, and those told
-/// once it is queued.
+/// What one turn released: its answers, and the settlements told once its block is queued.
 private struct Turn {
   var landing: [() -> Void] = []
-  var ordered: [() -> Void] = []
   var settled: [() -> Void] = []
 }
 

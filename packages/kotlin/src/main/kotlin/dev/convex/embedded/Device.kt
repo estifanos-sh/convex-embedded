@@ -113,8 +113,6 @@ internal class Device private constructor(
 
   private val answers = HashMap<Long, CompletableDeferred<CoreAnswer>>()
   private val writes = HashSet<Long>()
-  /** The calls and commits whose settlements the turn's block tells, after its answers. */
-  private val ordered = HashSet<Long>()
   private var edges: Pair<Context, ComponentCallbacks2>? = null
   private val watches = HashMap<Long, Watching>()
   /** Whether [close] began, which a turn's block on the main thread reads before it hands anything. */
@@ -238,7 +236,6 @@ internal class Device private constructor(
     } else {
       answers[call] = answered
       if (input is CoreInput.Commit || (input is CoreInput.Call && input.request.kind == CallKind.Mutation)) writes.add(call)
-      if (input is CoreInput.Commit || input is CoreInput.Call) ordered.add(call)
     }
     return call to answered
   }
@@ -246,7 +243,6 @@ internal class Device private constructor(
   fun settled(call: Long) {
     answers.remove(call)
     writes.remove(call)
-    ordered.remove(call)
   }
 
   /** Opens the watch `build` makes under the number the core gives it, its answers published to `handler`. */
@@ -294,19 +290,19 @@ internal class Device private constructor(
   /**
    * Hands a turn's answers to their subscribers in one block on the main thread, so every watch
    * holds its answer before any later main-thread work reads one (docs/spec/queries/watches.yaml,
-   * Transition), then tells its calls' and commits' settlements. A block still queued once [close]
-   * began hands nothing. The landing the turn stood at, [stood] when it moved, is the one its calls
-   * name once the block ran, so a caller resumed by its settlement names it.
+   * Transition). A block still queued once [close] began hands nothing. The landing the turn stood
+   * at, [stood] when it moved, is the one its calls name once the block ran. Its settlements are
+   * told once it is queued, so a caller resumed on the main thread runs after it, and a main
+   * thread blocked on one is not needed to settle it (docs/spec/fields/base.yaml, Device).
    */
   private fun land(turn: Turn, stood: Long?) {
-    if (turn.landing.isEmpty() && turn.ordered.isEmpty() && stood == null) return
+    if (turn.landing.isEmpty() && stood == null) return
     val at = stamp
     main {
       if (!shut) {
         handed.at = at
         for (hand in turn.landing) hand()
       }
-      for (settle in turn.ordered) settle()
     }
   }
 
@@ -319,11 +315,7 @@ internal class Device private constructor(
     Dispatchers.Main.dispatch(EmptyCoroutineContext, Runnable { block() })
   }
 
-  /**
-   * Performs one effect of [turn]: a call's or commit's settlement is told by the turn's block after
-   * its answers, any other once the block is queued on the main thread, never waiting for it to
-   * run, so a main thread blocked on one is not needed to settle it.
-   */
+  /** Performs one effect of [turn]: a settlement is told once the turn's block is queued. */
   private fun perform(effect: CoreEffect, turn: Turn) {
     when (effect) {
       is CoreEffect.Settle -> {
@@ -337,7 +329,7 @@ internal class Device private constructor(
             answered.complete(answer)
           }
         }
-        if (ordered.remove(effect.call)) turn.ordered.add { settle() } else turn.settled.add { settle() }
+        turn.settled.add { settle() }
       }
       is CoreEffect.Connect -> {
         mark("connect")
@@ -388,7 +380,6 @@ internal class Device private constructor(
     for ((call, answered) in answers) answered.completeExceptionally(if (call in writes) unknown else ended)
     answers.clear()
     writes.clear()
-    ordered.clear()
   }
 
   /** Fences the store each time the application's UI is hidden, the process's `ON_STOP`. */
@@ -438,7 +429,6 @@ internal class Device private constructor(
         for (answered in answers.values) answered.completeExceptionally(StoreFailure(ENDED))
         answers.clear()
         writes.clear()
-        ordered.clear()
       }
       release()
     }
@@ -542,10 +532,9 @@ internal class Device private constructor(
   }
 }
 
-/** What one turn released: its answers, the settlements its block tells after them, and those told once it is queued. */
+/** What one turn released: its answers, and the settlements told once its block is queued. */
 private class Turn {
   val landing = ArrayList<() -> Unit>()
-  val ordered = ArrayList<() -> Unit>()
   val settled = ArrayList<() -> Unit>()
 }
 

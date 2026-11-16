@@ -670,7 +670,7 @@ impl Txn<'_> {
             let own = meta.known.get(&writer);
             let handed =
                 client.and_then(|(at, args)| declared(args, &value).then_some(at.min(meta.shown)));
-            let (row, positioned) =
+            let (row, based) =
                 self.fields_landed_row(&place, &kind, (&writer, own, dot), clock, &value, handed)?;
             commands = counted(commands, row.ops.len())?;
             clock += row.ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
@@ -686,15 +686,15 @@ impl Txn<'_> {
                 keys.field_meta_write(at, &meta)
             })?;
             self.fields_flipped(&place)?;
-            rendered.extend(self.fields_landed_render(&place, &kind, &value, positioned)?);
+            let based = based.map(|handed| (at, &mut meta, handed));
+            rendered.extend(self.fields_landed_render(&place, &kind, &value, based)?);
             let (table, row_id, field) = place;
             let digest = digest_of(&value);
-            let row = bytes;
             fields.push(crate::push::FieldRow {
                 table,
                 row_id,
                 field,
-                row,
+                row: bytes,
                 digest,
             });
         }
@@ -715,21 +715,27 @@ impl Txn<'_> {
 
     /// docs/spec/fields/kinds.yaml, Opaque; docs/spec/fields/base.yaml, Shown: the document
     /// shows what the fold renders, which is the written value itself unless it names unnamed
-    /// items or was diffed against a base short of head.
+    /// items or was diffed, as `based` names, against a base short of head at a landing; a fold
+    /// past Depth leaves the document the argument, and the field showing that landing.
     fn fields_landed_render(
         &self,
         place: &FieldPlace,
         kind: &Kind,
         written: &Value,
-        positioned: bool,
+        based: Option<(Place<'_>, &mut Meta, u64)>,
     ) -> Result<Option<(FieldPlace, Value)>, StorageError> {
-        if !positioned && !Names::unnamed(kind, written) {
+        if based.is_none() && !Names::unnamed(kind, written) {
             return Ok(None);
         }
         self.fields_rendering();
         let rendered =
             self.fields_fold(place, kind, &mut |fold| shown(&place.2, fold.value(None)))?;
         let Some(mut value) = rendered else {
+            if let Some((at, meta, handed)) = based {
+                meta.shown = handed;
+                self.driver
+                    .keys(&mut |keys| keys.field_meta_write(at, meta))?;
+            }
             return Ok(None);
         };
         let runtime = self.store().runtime(&place.0)?;
@@ -786,8 +792,8 @@ impl Txn<'_> {
 
     /// docs/spec/fields/base.yaml, Device: a write of the call's argument is diffed against the
     /// field as the caller's client was handed it at the landing `handed`, with this writer's own
-    /// rows; any other against the field as it stands. Answers the row and whether its base fell
-    /// short of head.
+    /// rows; any other against the field as it stands. Answers the row and, when its base fell
+    /// short of head, the landing it was taken at.
     fn fields_landed_row(
         &self,
         place: &FieldPlace,
@@ -796,7 +802,7 @@ impl Txn<'_> {
         clock: u64,
         value: &Value,
         handed: Option<u64>,
-    ) -> Result<(Row, bool), StorageError> {
+    ) -> Result<(Row, Option<u64>), StorageError> {
         let since = match handed {
             Some(handed) => self.fields_since(place, writer, handed)?,
             None => FxHashMap::default(),
@@ -837,7 +843,7 @@ impl Txn<'_> {
                 frontier,
                 ops,
             };
-            Ok((row, positioned))
+            Ok((row, handed.filter(|_| positioned)))
         })
     }
 

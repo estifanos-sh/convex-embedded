@@ -748,6 +748,14 @@ impl Core {
         self.watches.closed_ends()
     }
 
+    /// Whether the core's store instance is open, neither stopping nor closed, which the release
+    /// gates step a reopen by.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn serving(&self) -> bool {
+        self.phase == Phase::Open
+    }
+
     /// The watch runs the core took so far, which the scale gates count.
     #[cfg(feature = "bench")]
     #[must_use]
@@ -1069,6 +1077,7 @@ impl Core {
         {
             self.idle();
         }
+        self.outbox.depart(provider);
     }
 
     /// The application set the token source of `provider`, the `generation`th when a reopen sets
@@ -1278,6 +1287,7 @@ impl Core {
                         hosted,
                     },
                     Joined::Shared { watch, scoped } => {
+                        self.outbox.reach(watch, asked);
                         if scoped.is_some_and(|hosted| self.scoped(watch, hosted, false)) {
                             self.outbox.rescoped(subscriber);
                         } else {
@@ -1697,6 +1707,10 @@ impl Core {
                     return Ok(Step::Busy);
                 }
                 self.refuse_carried();
+                if self.reopening {
+                    self.outbox.pay_all(&failed(&indeterminate().into()));
+                }
+                self.outbox.end();
                 let answer = closed.map(|_| ()).map_err(Failure::from);
                 for call in std::mem::take(&mut self.asked.closes) {
                     self.outbox.settle(call, done(answer.clone()));
@@ -1993,6 +2007,7 @@ impl Core {
                 self.emptying = false;
                 self.refuse_carried();
                 self.outbox.pay_all(&failed(&indeterminate().into()));
+                self.outbox.end();
                 self.hosted.stir();
                 self.outbox.effect(&binding::CoreEffect::Ended {
                     failure: error.into(),

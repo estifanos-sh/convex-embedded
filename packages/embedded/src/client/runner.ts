@@ -18,7 +18,10 @@ export interface RunOptions {
   hosted?: boolean;
   /** Ends the call before it begins: its caller is gone. */
   signal?: AbortSignal;
-  /** Told the landing a query's answer was released at, for the page that asked it. */
+  /**
+   * Told the landing a query's answer was released at, for the page that asked it, as the answer
+   * is told: before any later turn's publication.
+   */
   landing?: (landed: number) => void;
 }
 

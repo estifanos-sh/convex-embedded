@@ -1,8 +1,9 @@
 //! The one queue of what the core hands its host, in the order the core released it: the answers
 //! to the host's calls and the effects for its performers. It alone builds a `settle` and a
 //! `publish` (`.ast-grep/rules/outbox-only.yml`), so no answer can overtake what was released
-//! before it, and no commit is settled before the watches it changed have published. It is not
-//! the store's outbox of unsent writes (`crates/storage/src/outbox.rs`).
+//! before it, and no commit is settled before the watches of its caller's client that owe a run
+//! for it have published (docs/spec/queries/watches.yaml, Landed). It is not the store's outbox
+//! of unsent writes (`crates/storage/src/outbox.rs`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -66,6 +67,8 @@ pub struct Outbox {
     ended: Vec<u32>,
     joined: BTreeMap<u32, Vec<(u32, CallRequest)>>,
     unjoined: Vec<(u32, CallRequest)>,
+    /// The store ended for good: no watch runs again and no landing is read, so nothing waits.
+    over: bool,
 }
 
 impl Outbox {
@@ -84,6 +87,10 @@ impl Outbox {
     /// releases leaves at once, behind the landing it was last handed. What no client's waits
     /// behind whatever waits.
     fn hand(&mut self, effect: &CoreEffect, client: Option<Client>, answers: bool) {
+        if self.over {
+            effect.encode(&mut self.released);
+            return;
+        }
         let waits = match client {
             Some(client) => {
                 answers
@@ -286,6 +293,37 @@ impl Outbox {
         self.owed.insert(watch, (at, clients));
     }
 
+    /// `client` subscribed to `watch`: while the watch owes, what that client is released waits for
+    /// its run as what its other clients are released does.
+    pub(crate) fn reach(&mut self, watch: u32, client: Client) {
+        let Some((owed, clients)) = self.owed.get_mut(&watch) else {
+            return;
+        };
+        if clients.contains(&client) {
+            return;
+        }
+        clients.push(client);
+        let owed = *owed;
+        Self::counted(self.owing.entry(client).or_default(), owed, true);
+    }
+
+    /// The client `client` is gone: no watch's run holds what it is released, and what waits of
+    /// it leaves now.
+    pub(crate) fn depart(&mut self, client: Client) {
+        for (_, clients) in self.owed.values_mut() {
+            clients.retain(|reached| *reached != client);
+        }
+        self.owing.remove(&client);
+        for (_, call, answer, on) in self.held.remove(&Some(client)).into_iter().flatten() {
+            if let On::Device(Some(mutation)) = on {
+                self.pushed.remove(&mutation);
+            }
+            self.settle(call, answer);
+        }
+        self.leave(Some(client), None);
+        self.stamps.remove(&client);
+    }
+
     /// The watch answered at or after every change it owed: its publication, if it moved (the
     /// sequence it stands at and its answer, `None` while it loads), leaves first, then every
     /// settlement no watch still precedes.
@@ -451,6 +489,25 @@ impl Outbox {
     pub(crate) fn pay_all(&mut self, ended: &CoreAnswer) {
         self.lose(ended);
         self.end_replays(ended);
+        self.owed.clear();
+        self.oldest.clear();
+        self.owing.clear();
+        self.pushed.clear();
+        for (_, call, answer, _) in std::mem::take(&mut self.held).into_values().flatten() {
+            self.settle(call, answer);
+        }
+    }
+
+    /// The store ended for good, closed or not reopened: no watch publishes again and no landing
+    /// is read, so every held settlement leaves with its answer and every client's waiting
+    /// release unled, and what the core hands from now on leaves at once
+    /// (docs/spec/storage/close.md, Drained).
+    pub(crate) fn end(&mut self) {
+        self.over = true;
+        let waiting: Vec<Option<Client>> = self.waiting.keys().copied().collect();
+        for client in waiting {
+            self.leave(client, None);
+        }
         self.owed.clear();
         self.oldest.clear();
         self.owing.clear();

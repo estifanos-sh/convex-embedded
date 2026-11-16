@@ -503,12 +503,12 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   protected receive(link: L, message: WorkerResponse): void {
     switch (message.op) {
       case "result":
-        if (message.landed !== undefined && this.pending.has(message.id))
-          this.landed = Math.max(this.landed ?? message.landed, message.landed);
         return this.settle(link, message.id, message.error, message.result);
+      case "landed":
+        this.landed = message.landed;
+        return;
       case "watches":
-        if (message.landed !== undefined)
-          this.landed = Math.max(this.landed ?? message.landed, message.landed);
+        if (message.landed !== undefined) this.landed = message.landed;
         return this.land(message.answers);
       case "span":
         return this.trace.publish(message.span);

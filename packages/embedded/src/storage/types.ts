@@ -16,7 +16,6 @@ import type {
   WatchEdit,
 } from "./call";
 import type { Transition } from "../lib/transition";
-import type { Told } from "./performer";
 import type { Publish } from "../../../../docs/spec/queries/watches.yaml";
 import type { Answered as Settled } from "../../../../docs/spec/mutations/settlement.yaml";
 import type { Drained } from "../../../../docs/spec/storage/close.md";
@@ -350,9 +349,12 @@ export interface WatchSurface {
  * not in answers `left`. `signal` ends a call that has not begun.
  */
 export interface CallSurface {
-  call(request: CallRequest, signal?: AbortSignal): Promise<CoreAnswer>;
-  /** A call's answer with the landing of the turn that told it ({@link Device}). */
-  answer(request: CallRequest, signal?: AbortSignal): Promise<Told>;
+  /** `told` hears the landing of the turn that tells the call's answer, as it is told ({@link Device}). */
+  call(
+    request: CallRequest,
+    signal?: AbortSignal,
+    told?: (landed: number) => void,
+  ): Promise<CoreAnswer>;
   /**
    * The landing of the last answers this host's own client was handed, which its mutations name
    * ({@link Device}).

@@ -9,10 +9,13 @@
 //!
 //! - `waited`: the window's rows arrive in a tail that waits for more, filed and counted in the
 //!   store's landing but not yet shown, and the client is handed that landing.
+//! - `unshown`: a write whose fold renders past Depth, so its document holds the argument, then
+//!   the client's next write from it (`fold.rs`).
 //! - `writers`: the steps a write's base takes (rows walked back, entries looked up) at 10 and 100
 //!   writers, the window one row of each other writer at most: held linear in the writers.
 //! - `reopened`, with the bench application's `pack`: the landing the core hands its host after
-//!   its store instance ended and reopened under it, against the store's own (`reopen.rs`).
+//!   its store instance ended and reopened under it, against the store's own (`reopen.rs`), and
+//!   what two clients sharing a watch are released while it owes a run (`released.rs`).
 
 #![expect(
     clippy::cast_precision_loss,
@@ -320,6 +323,7 @@ pub(super) fn run(dir: &Path, pack: Option<&str>) -> Result<bool, Failed> {
     report("waited: the window filed unshown", WRITERS, &waited);
     let mut held = exact(&handed) && exact(&waited);
     held &= writers(dir)?;
+    held &= super::fold::unshown(dir)? == 0;
     if let Some(pack) = pack {
         held &= reopened(dir, pack)?;
     }
@@ -335,5 +339,7 @@ fn reopened(_: &Path, _: &str) -> Result<bool, Failed> {
 
 #[cfg(feature = "device")]
 fn reopened(dir: &Path, pack: &str) -> Result<bool, Failed> {
-    super::reopen::landed(&dir.join("based-reopened"), pack).map_err(failed)
+    let landed = super::reopen::landed(&dir.join("based-reopened"), pack).map_err(failed)?;
+    let released = super::released::run(dir, pack).map_err(failed)?;
+    Ok(landed && released)
 }

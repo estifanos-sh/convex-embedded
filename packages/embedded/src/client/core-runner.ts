@@ -200,13 +200,12 @@ export class CoreRunner implements Runner {
 
   /** {@link Device}: the answer's landing is the one the caller's next mutation names. */
   async query(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
-    const { answer, landed } = await this.store.calls.answer(
+    const answer = await this.store.calls.call(
       this.request("query", ref, args, options),
       options.signal,
+      options.landing,
     );
-    const value = await this.answers.value(answer);
-    if (landed !== undefined) options.landing?.(landed);
-    return value;
+    return await this.answers.value(answer);
   }
 
   async mutation(

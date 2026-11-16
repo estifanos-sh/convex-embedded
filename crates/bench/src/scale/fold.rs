@@ -1765,6 +1765,92 @@ fn moved(model: &mut Fold, other: Writer, counter: u64, to_root: bool) -> Result
     })
 }
 
+/// One whole outline `tree` written by `writer` at the head of `model`, settled at `stamp`.
+fn authored(
+    model: &mut Fold,
+    (writer, counter, stamp): (Writer, u64, u64),
+    tree: &Value,
+) -> Result<Row, Failed> {
+    let frontier = model.frontier();
+    let ops = model
+        .write(None, (&writer, counter), (&writer, 1_000 * counter), tree)
+        .map_err(sequence_error)?;
+    model
+        .settle(&writer, counter, stamp)
+        .map_err(sequence_error)?;
+    Ok(Row {
+        writer,
+        counter,
+        stamp,
+        frontier,
+        ops,
+    })
+}
+
+/// docs/spec/fields/base.yaml, Shown: two other writers, each from the outline a client read,
+/// one placing a chain under its second root and one moving that root under the first's chain,
+/// leave a fold past Depth that no document shows. The client then writes a whole outline from
+/// what it read, a root added, so the document holds its argument, and writes again from what
+/// the document shows, that root taken out. Answers how many of the other writers' two edits the
+/// deployment's fold lost: the second write's base holds them only if the field claims the
+/// document showed them.
+pub(super) fn unshown(dir: &Path) -> Result<usize, Failed> {
+    const CHAIN: usize = 4;
+    const PLACED: usize = 6;
+    let mut device = Device::open_on(dir, "fold-unshown", OUTLINES, OUTLINE)?;
+    let kind = Kind::Tree(Box::new(Kind::Map(Vec::new())));
+    let mut model = Fold::new(kind.clone(), Fold::TOP);
+    let mut moving = Fold::new(kind, Fold::TOP);
+    let first = device.put(outline(Value::Array(vec![chain(CHAIN), chain(1)])))?;
+    device.merged(&first)?;
+    let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
+        return Err(invariant("the first write carried no row".to_owned()));
+    };
+    device.feed(vec![(&base, false)])?;
+    model.apply(&base).map_err(sequence_error)?;
+    moving.apply(&base).map_err(sequence_error)?;
+    let read = device.store.fields().landed()?;
+    let Some(seen) = device.value()? else {
+        return Err(invariant("the outline did not land".to_owned()));
+    };
+    let mut tree = model.value(None).map_err(sequence_error)?;
+    *children(&mut roots(&mut tree)?[1])? = vec![chain(PLACED)];
+    let deeper = authored(&mut model, (Writer([7; sequence::WRITER]), 1, 2), &tree)?;
+    let mover = moved(&mut moving, Writer([8; sequence::WRITER]), 1, false)?;
+    let mover = stamped(&mover, 3);
+    model.apply(&mover).map_err(sequence_error)?;
+    device.feed(vec![(&deeper, false), (&mover, false)])?;
+    let mut added = seen;
+    roots(&mut added)?.push(chain(1));
+    let one = device.handed(outline(added), read)?;
+    let Some(mut next) = device.value()? else {
+        return Err(invariant("the write left no outline".to_owned()));
+    };
+    let shown = roots(&mut next)?.len();
+    roots(&mut next)?.pop();
+    let read = device.store.fields().landed()?;
+    let two = device.handed(outline(next), read)?;
+    for (sent, stamp) in [(&one, 4), (&two, 5)] {
+        let Some(row) = sent.row.as_ref() else {
+            return Err(invariant("a write carried no row".to_owned()));
+        };
+        model.apply(&stamped(row, stamp)).map_err(sequence_error)?;
+    }
+    let lost = match model.value(None) {
+        Ok(mut tree) => {
+            let nodes = roots(&mut tree)?.len();
+            usize::from(nodes != 1) + usize::from(levels(&tree) < CHAIN + 1 + PLACED)
+        }
+        Err(sequence::Error::Limit(_)) => 0,
+        Err(error) => return Err(sequence_error(error)),
+    };
+    println!(
+        "based: unshown: the document showed {shown} roots over a fold past Depth; the next write \
+         lost {lost} of the other writers' 2 edits"
+    );
+    Ok(lost)
+}
+
 #[derive(Clone, Copy)]
 enum Deep {
     Answered,

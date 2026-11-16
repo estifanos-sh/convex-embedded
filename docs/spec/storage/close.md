@@ -52,6 +52,8 @@ Its `Settle` answers once closed and rejects rather than drops a failure; a late
 
 The core settles every call asked before the close ahead of its `Settle`, so a host fails none itself;
 a host call after the store has gone answers `EMBEDDED_CLOSED`, and the host frees the core only after.
+A settlement or publication held for a watch's run leaves at the close, as at a reopen that failed:
+no watch runs again (queries/watches.yaml, Landed).
 
 ## Ended
 

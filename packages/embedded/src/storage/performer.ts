@@ -20,6 +20,7 @@ import { Transition } from "../lib/transition";
 import { decodeTick } from "./shape";
 import type { Turn, Unknown } from "../../../../docs/spec/storage/end.md";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
+import type { Landed } from "../../../../docs/spec/queries/watches.yaml";
 
 type State = { kind: "open" } | { kind: "closed"; error: Error };
 
@@ -28,14 +29,9 @@ interface Inputs {
 }
 
 interface Answer {
-  resolve(told: Told): void;
+  resolve(answer: CoreAnswer): void;
   reject(error: unknown): void;
-}
-
-/** A call's answer, with the landing of the turn that told it ({@link Device}). */
-export interface Told {
-  readonly answer: CoreAnswer;
-  readonly landed: number | undefined;
+  told: ((landed: number) => void) | undefined;
 }
 
 type Asked = Exclude<Extract<CoreInput, { call: number }>, { kind: "abandon" }>;
@@ -70,7 +66,8 @@ export class Performer {
   private stamp: number | undefined;
   /**
    * The landing of the last turn whose publications or call answers were told, which a call of
-   * this host's own client names ({@link Device}).
+   * this host's own client names ({@link Device}). Every client's releases write it, so it is that
+   * one client's only where the host has one: a worker's pages name their own (`worker/port.ts`).
    */
   handed: number | undefined;
 
@@ -80,10 +77,18 @@ export class Performer {
   ) {}
 
   ask(request: Request): Promise<CoreAnswer> {
-    return this.open(request).answered.then(({ answer }) => answer);
+    return this.open(request).answered;
   }
 
-  open(request: Request): { call: number; answered: Promise<Told> } {
+  /**
+   * Gives the core `request` and answers its number with its answer. `told` hears the landing of
+   * the turn that tells the answer, as it is told, so before any later turn's publication
+   * ({@link Device}).
+   */
+  open(
+    request: Request,
+    told?: (landed: number) => void,
+  ): { call: number; answered: Promise<CoreAnswer> } {
     if (this.state.kind === "closed")
       return { call: 0, answered: Promise.reject(this.state.error) };
     if (this.calls === 0xffff_ffff)
@@ -98,8 +103,8 @@ export class Performer {
     if (given.kind === "call" || given.kind === "commit") this.ordered.add(call);
     if (given.kind === "commit" || (given.kind === "call" && given.request.kind === "mutation"))
       this.writes.add(call);
-    const answered = new Promise<Told>((resolve, reject) => {
-      this.answers.set(call, { resolve, reject });
+    const answered = new Promise<CoreAnswer>((resolve, reject) => {
+      this.answers.set(call, { resolve, reject, told });
       this.inputs.give(given);
     });
     return { call, answered };
@@ -196,10 +201,6 @@ export class Performer {
     for (const held of frames.values()) for (const unread of held) unread(error.message);
   }
 
-  /**
-   * Performs one effect of the turn `transition` holds: the settlement of a call or a commit is
-   * told once the turn's publications are, as the core released it behind them.
-   */
   /** Tells the host's client the landing `transition` was released behind ({@link Landed}). */
   private hand(transition: Transition): () => void {
     return () => {
@@ -207,6 +208,10 @@ export class Performer {
     };
   }
 
+  /**
+   * Performs one effect of the turn `transition` holds: the settlement of a call or a commit is
+   * told once the turn's publications are, as the core released it behind them.
+   */
   private perform(effect: CoreEffect, transition: Transition, hand: () => void): void {
     switch (effect.kind) {
       case "landed":
@@ -218,7 +223,10 @@ export class Performer {
         const settle = () => {
           if (effect.answer.kind === "failed")
             answer?.reject(embeddedFailure(effect.answer.failure));
-          else answer?.resolve({ answer: effect.answer, landed: transition.landed });
+          else {
+            if (transition.landed !== undefined) answer?.told?.(transition.landed);
+            answer?.resolve(effect.answer);
+          }
         };
         if (this.ordered.delete(effect.call)) {
           transition.defer(hand);

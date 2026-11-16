@@ -243,22 +243,16 @@ export class Leader {
 
   /**
    * Hands `request` the core at once: a call's input is given before this returns, so nothing
-   * the runner asked after it, its departure least of all, reaches the core before it.
+   * the runner asked after it, its departure least of all, reaches the core before it. A query's
+   * landing is posted as its answer is told, in order with the transitions' answers, ahead of its
+   * result.
    */
   private run(runner: RunnerState, request: WorkerRequest): void {
-    let landed: number | undefined;
-    const answered = this.answer(runner, request, (at) => {
-      landed = at;
-    });
+    const answered = this.answer(runner, request, (landed) =>
+      runner.post({ landed, op: "landed" }),
+    );
     void answered.then(
-      (result) => {
-        runner.post({
-          id: request.id,
-          op: "result",
-          result,
-          ...(landed === undefined ? {} : { landed }),
-        });
-      },
+      (result) => runner.post({ id: request.id, op: "result", result }),
       (error: unknown) =>
         runner.post({ error: serializeError(error), id: request.id, op: "result" }),
     );

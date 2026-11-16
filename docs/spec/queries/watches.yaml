@@ -392,12 +392,18 @@ Landed:
     query call's own watch through its call): what a turn publishes to a client waits until one ends
     so, in the order it came, and a query call's answer is its watch's last before then, so every
     answer a turn hands a client is of one version of the store, and no client waits on another's
-    watches. A commit's settlement waits only for the watches of its caller's client that owe an
-    answer for it or an earlier change. Each client's release is led by a `landed` effect naming
+    watches. A client that subscribes to a watch while it owes a run waits for that run as the
+    watch's other clients do, so it is handed no answer of a version before it and none of its
+    commits settles ahead of it. A commit's settlement waits only for the watches of its caller's
+    client that owe an answer for it or an earlier change; a commit the host made to the store
+    itself (an upload, a clear), which no client's call makes, waits for every watch that owes.
+    Each client's release is led by a `landed` effect naming
     the landing the store stands at (fields/base.yaml, Landed) when it moved, and what that client
     is handed before its next release by the one its last named; a host keeps the landing that
     leads what it lands and names it in the mutations its client makes after (fields/base.yaml,
-    Device). A call no client made is settled behind whatever any client's waits.
+    Device). A call no client made is settled behind whatever any client's waits. Once the store
+    has ended for good, closed or not reopened, no watch runs again and no landing is read: what
+    waits, and every settlement held for a run, leaves at once, unled (storage/close.md, Drained).
   from: [Publish, Transition, principles.Deterministic]
 
 Shared:

@@ -129,6 +129,8 @@ mod outbox;
 mod refs;
 #[cfg(not(target_arch = "wasm32"))]
 mod refusal;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod released;
 #[cfg(not(target_arch = "wasm32"))]
 mod remoteloss;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]

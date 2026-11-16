@@ -2,7 +2,7 @@ import { EmbeddedError } from "../lib/error";
 import type { CallRequest, CoreAnswer, Logged, Stand } from "./call";
 import type { Host } from "./host";
 import { decodeIdentity } from "./shape";
-import type { Performer, Told } from "./performer";
+import type { Performer } from "./performer";
 import type { StoreReads } from "./reads";
 import type { CallSurface, Grant } from "./types";
 
@@ -26,15 +26,15 @@ export class CoreCalls implements CallSurface {
     this.loop.handed = landed;
   }
 
-  async call(request: CallRequest, signal?: AbortSignal): Promise<CoreAnswer> {
-    return (await this.answer(request, signal)).answer;
-  }
-
-  async answer(request: CallRequest, signal?: AbortSignal): Promise<Told> {
+  async call(
+    request: CallRequest,
+    signal?: AbortSignal,
+    told?: (landed: number) => void,
+  ): Promise<CoreAnswer> {
     if (signal?.aborted === true) throw signal.reason;
-    const { call, answered } = this.loop.open({ kind: "call", request });
+    const { call, answered } = this.loop.open({ kind: "call", request }, told);
     if (signal === undefined) return answered;
-    return await new Promise<Told>((resolve, reject) => {
+    return await new Promise<CoreAnswer>((resolve, reject) => {
       const abandoned = () => {
         this.loop.give({ kind: "abandon", call });
         reject(signal.reason);

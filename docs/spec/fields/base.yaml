@@ -16,7 +16,11 @@ Device:
     hop; on iOS at the entry of the client's `mutation`, which Swift runs after leaving the
     caller's actor (SE-0338), so a turn's block the main thread runs in between hands the call a
     landing its caller did not read at, and the iOS API takes no landing of its own (owner: the
-    official SDK's shape).
+    official SDK's shape). On iOS and Android a turn's settlements are told once the block that
+    hands its answers is queued on the main thread, never inside it, so a main thread blocked on a
+    call is not needed to settle it: a caller resumed on the main thread runs after the block and
+    names its landing, while one resumed off it may run first and name the landing before it, a
+    base short of what it read, whose rows filed in between its write inserts again.
   from: [principles.Convex, principles.Deterministic, principles.NoLoss]
 
 Landed:
@@ -41,6 +45,8 @@ Shown:
     client is handed next, and the landing its next call names, hold those rows, so that call's
     base keeps them. A document showing the argument would hand the client a value without rows
     filed at or before the landing it names, and its next write would delete what they inserted.
+    Where that fold renders past Depth (fields/log.yaml, Deep), the document holds the argument,
+    and the field keeps the landing the write was diffed at as the one its document shows.
   from: [Device, Landed, principles.NoLoss]
 
 Declared:
