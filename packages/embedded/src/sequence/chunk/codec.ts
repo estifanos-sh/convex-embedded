@@ -17,10 +17,13 @@
  * codec, its incarnation included and its offset whole, so spans stand in any offset order
  * (spikes-review F12). `crates/sequence/src/chunk/codec.rs` is the same.
  */
+import type { Value } from "convex/values";
+
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Author, type El, Element, type Inc, type Run, Runs, type Who } from "./key";
 import { Marks } from "./marks";
+import type { Router } from "./router";
 import { Scalars, Seg, type Span, Text } from "./text";
 
 export class Spelling {
@@ -155,6 +158,29 @@ export class Chunk {
     public text: Text,
     public marks: Marks = new Marks([]),
   ) {}
+
+  /** Places an insert's chars, unmarked ({@link Marks}). Answers whether it placed them. */
+  place(router: Router, ins: Seg): boolean {
+    return this.text.place(router, ins) !== undefined;
+  }
+
+  /** Drops the chars of a span it holds, and their marks with them. Answers the segments its walk
+   * read. */
+  strike(router: Router, span: Span): number {
+    return this.text.strike(router, span).walked;
+  }
+
+  /** The chars of a span it holds take `value` under mark `key`, or lose the key when there is
+   * none. Answers the segments its walk read. */
+  paint(router: Router, span: Span, key: string, value: Value | undefined): number {
+    const held = this.text.held(router, span);
+    this.marks = this.marks.paint(
+      held.pieces.map((piece) => [piece.at, piece.len] as const),
+      key,
+      value,
+    );
+    return held.walked;
+  }
 
   /** Its bytes; a mark section that names a char it does not hold is refused. */
   write(out: Bytes): void {

@@ -2,7 +2,8 @@
 //! into a router of chunks, and devices that hold the head they last received plus their own
 //! pending records in the keys they were authored in, minted again in the head's keys on every
 //! head (fix 3). Every inserted char is a unique scalar, so the oracle reads identities, not
-//! text. `packages/embedded/bench/walker/chunk.ts` is the same harness over the TypeScript core.
+//! text, and a mark's oracle the identities its author saw (wmarkspike.md). `packages/embedded/
+//! bench/walker/chunk.ts` is the same harness over the TypeScript core.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -12,12 +13,14 @@ use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
 use sequence::chunk::key::{levels, resolve, Author, El, Inc, Key, Run, Who};
 use sequence::chunk::map::Maps;
+use sequence::chunk::marks::{Marks, Stretch};
 use sequence::chunk::mint::mint;
 use sequence::chunk::op::Op;
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{count, Seg, Span, Text};
 use sequence::chunk::writers::Writers;
 use sequence::Writer;
+use value::Value;
 
 pub(super) type Out<T> = Result<T, String>;
 
@@ -89,6 +92,16 @@ pub(super) fn writer(index: usize) -> Writer {
     Writer::replica(&format!("chunk writer {index}"))
 }
 
+/// A mark as its author saw it: the identities of the chars it named, and their visible
+/// positions, which only the positional control reads.
+#[derive(Clone)]
+pub(super) struct Marked {
+    pub(super) key: String,
+    pub(super) value: Option<Value>,
+    pub(super) ids: Vec<u32>,
+    pub(super) at: (usize, usize),
+}
+
 #[derive(Clone)]
 pub(super) struct Rec {
     pub(super) id: usize,
@@ -96,7 +109,45 @@ pub(super) struct Rec {
     pub(super) ops: Vec<Op>,
     pub(super) ins: Vec<u32>,
     pub(super) del: Vec<u32>,
+    pub(super) mark: Option<Marked>,
     pub(super) sent: bool,
+}
+
+/// What a search breaks on purpose, so its oracle is shown to see it: re-keyed incarnations seated
+/// at the router's end, or one of wmarkspike.md's three mark controls.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Control {
+    None,
+    Append,
+    /// A mark's spans folded in the keys its author saw, not through the maps.
+    Untranslated,
+    /// A mark folded over the visible positions its author saw, not its keys.
+    Positional,
+    /// A fold's marks applied after its text, latest committed first.
+    Reverse,
+}
+
+impl Control {
+    pub(super) fn decode(flag: Option<&str>) -> Option<Self> {
+        match flag {
+            None => Some(Self::None),
+            Some("control") => Some(Self::Append),
+            Some("untranslated") => Some(Self::Untranslated),
+            Some("positional") => Some(Self::Positional),
+            Some("reverse") => Some(Self::Reverse),
+            Some(_) => None,
+        }
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Append => "append",
+            Self::Untranslated => "untranslated",
+            Self::Positional => "positional",
+            Self::Reverse => "reverse",
+        }
+    }
 }
 
 /// The chunks a deployment stores, read by incarnation and counted.
@@ -124,11 +175,13 @@ pub(super) struct Container {
     pub(super) next: Inc,
     pub(super) version: u32,
     pub(super) bound: Bound,
-    /// The control: incarnations a re-key made are appended to the router, not seated in place.
-    pub(super) append: bool,
+    pub(super) content: Content,
+    pub(super) control: Control,
     pub(super) rekeys: usize,
     pub(super) by_levels: usize,
     pub(super) translated: usize,
+    /// The segments the fold's deletes and marks walked.
+    pub(super) walked: usize,
     /// The most segments a chunk held as a fold wrote or re-keyed it: what one place or strike
     /// moves at most.
     pub(super) most_segments: usize,
@@ -137,7 +190,7 @@ pub(super) struct Container {
 }
 
 impl Container {
-    pub(super) fn new(seed: &str, bound: Bound, append: bool) -> Self {
+    pub(super) fn new(seed: &str, bound: Bound, control: Control) -> Self {
         let run: Run = Rc::from([El::Inc(1)].as_slice());
         let segs = if seed.is_empty() {
             Vec::new()
@@ -159,36 +212,81 @@ impl Container {
             next: 1,
             version: 1,
             bound,
-            append,
+            content: Content::Marks,
+            control,
             rekeys: 0,
             by_levels: 0,
             translated: 0,
+            walked: 0,
             most_segments: 0,
             renumbered: 0,
         }
     }
 
     /// One fold over records in commit order, a record's ops in order, giving each record's
-    /// writer an index in the field's dictionary `writers` at its first record.
-    pub(super) fn fold(&mut self, records: &[(Writer, &[Op])], writers: &mut Writers) -> Out<()> {
+    /// writer an index in the field's dictionary `writers` at its first record. `at` holds each
+    /// record's mark as its author saw it, for the positional control.
+    pub(super) fn fold(
+        &mut self,
+        records: &[(Writer, &[Op])],
+        at: &[Option<(usize, usize)>],
+        writers: &mut Writers,
+    ) -> Out<()> {
         let owns: Vec<u32> = records
             .iter()
             .map(|(writer, _)| writers.admit(*writer))
             .collect();
+        let control = self.control;
         let mut fold = Fold::new(
-            Content::Text,
+            self.content,
             self.router.clone(),
             &self.maps,
             &mut self.store,
         );
-        for ((_, ops), own) in records.iter().zip(owns) {
+        let mut late = Vec::new();
+        for (index, ((_, ops), own)) in records.iter().zip(owns).enumerate() {
             for op in *ops {
-                fold.step(op, own).map_err(fault)?;
+                let Op::Mark { key, value, spans } = op else {
+                    fold.step(op, own).map_err(fault)?;
+                    continue;
+                };
+                match control {
+                    Control::Untranslated => {
+                        let router = fold.router().clone();
+                        for span in spans {
+                            let span = Span {
+                                run: resolve(&span.run, own),
+                                off: span.off,
+                                len: span.len,
+                            };
+                            let Some(El::Inc(inc)) = span.run.first() else {
+                                continue;
+                            };
+                            if router.holds(*inc) {
+                                fold.chunk(*inc)
+                                    .map_err(fault)?
+                                    .paint(&router, &span, key, value.as_ref())
+                                    .map_err(fault)?;
+                            }
+                        }
+                    }
+                    Control::Positional => {
+                        if let Some(Some((from, len))) = at.get(index) {
+                            positional(&mut fold, *from, *len, key, value.as_ref())?;
+                        }
+                    }
+                    Control::Reverse => late.push((op, own)),
+                    Control::None | Control::Append => fold.step(op, own).map_err(fault)?,
+                }
             }
+        }
+        for (op, own) in late.into_iter().rev() {
+            fold.step(op, own).map_err(fault)?;
         }
         let folded = fold
             .finish(&self.bound, &mut self.next, self.version)
             .map_err(fault)?;
+        self.walked += folded.walked;
         self.translated += folded.translated;
         self.rekeys += folded.maps.len();
         let before: HashSet<Inc> = self
@@ -218,7 +316,7 @@ impl Container {
             self.store.chunks.remove(&map.inc);
             self.maps.insert(map);
         }
-        self.router = if self.append {
+        self.router = if self.control == Control::Append {
             let (old, made): (Vec<Entry>, Vec<Entry>) = folded
                 .router
                 .entries()
@@ -232,15 +330,28 @@ impl Container {
         Ok(())
     }
 
-    /// Every chunk in router order, as one text.
-    pub(super) fn head(&self) -> Text {
+    /// Every chunk in router order, as one text and its marks.
+    pub(super) fn head(&self) -> Chunk {
         let mut segs = Vec::new();
+        let mut stretches = Vec::new();
+        let mut base = 0u32;
         for entry in self.router.entries() {
             if let Some(chunk) = self.store.chunks.get(&entry.inc) {
                 segs.extend(chunk.text.segs.iter().cloned());
+                for stretch in &chunk.marks.stretches {
+                    stretches.push(Stretch {
+                        start: stretch.start + base,
+                        ..stretch.clone()
+                    });
+                }
+                base += u32::try_from(chunk.text.chars()).unwrap_or(u32::MAX);
             }
         }
-        Text::new(segs)
+        Chunk {
+            inc: 0,
+            text: Text::new(segs),
+            marks: Marks::new(stretches),
+        }
     }
 
     /// The chunks' bytes and the router's, FNV-1a, for the ports to compare.
@@ -263,14 +374,65 @@ impl Container {
     }
 }
 
-/// A record's ops in the keys of the incarnations that stand at `upto`: its deletes, then its
-/// insert's pieces.
-pub(super) fn translate(
-    maps: &Maps,
-    ops: &[Op],
-    upto: u32,
-    own: Option<u32>,
-) -> Out<(Vec<Span>, Vec<Seg>)> {
+/// A mark op's key, value and spans.
+pub(super) type Mark = (String, Option<Value>, Vec<Span>);
+
+/// A record's ops in the keys of the incarnations that stand at `upto`: its deletes, its
+/// insert's pieces, then its marks.
+pub(super) struct Translated {
+    pub(super) dels: Vec<Span>,
+    pub(super) ins: Vec<Seg>,
+    pub(super) marks: Vec<Mark>,
+}
+
+impl Translated {
+    /// Applies them to a view whose keys are `router`'s.
+    pub(super) fn apply(self, view: &mut Chunk, router: &Router) -> Out<()> {
+        for span in &self.dels {
+            view.strike(router, span).map_err(fault)?;
+        }
+        for seg in self.ins {
+            view.place(router, seg).map_err(fault)?;
+        }
+        for (key, value, spans) in &self.marks {
+            for span in spans {
+                view.paint(router, span, key, value.as_ref())
+                    .map_err(fault)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The positional control: a mark over the chars at visible positions `from` to `from + len` of
+/// the fold's chunks as they stand.
+fn positional(
+    fold: &mut Fold<'_>,
+    from: usize,
+    len: usize,
+    key: &str,
+    value: Option<&Value>,
+) -> Out<()> {
+    let incs: Vec<Inc> = fold
+        .router()
+        .entries()
+        .iter()
+        .map(|entry| entry.inc)
+        .collect();
+    let mut base = 0;
+    for inc in incs {
+        let chunk = fold.chunk(inc).map_err(fault)?;
+        let chars = chunk.text.chars();
+        let (lo, hi) = (from.max(base), (from + len).min(base + chars));
+        if lo < hi {
+            chunk.marks.paint(&[(lo - base, hi - lo)], key, value);
+        }
+        base += chars;
+    }
+    Ok(())
+}
+
+pub(super) fn translate(maps: &Maps, ops: &[Op], upto: u32, own: Option<u32>) -> Out<Translated> {
     let mut read = FxHashSet::default();
     let named = |span: &Span| match own {
         Some(own) => Span {
@@ -282,6 +444,7 @@ pub(super) fn translate(
     };
     let mut dels = Vec::new();
     let mut ins = Vec::new();
+    let mut marks = Vec::new();
     for op in ops {
         match op {
             Op::Delete { spans } => {
@@ -300,10 +463,41 @@ pub(super) fn translate(
                     }
                 }
             }
-            Op::Mark { .. } => return Err("marks are not in this harness".to_owned()),
+            Op::Mark { key, value, spans } => {
+                let mut pieces = Vec::new();
+                for span in spans {
+                    pieces.extend(maps.current(&named(span), upto, &mut read).map_err(fault)?);
+                }
+                marks.push((key.clone(), value.clone(), pieces));
+            }
         }
     }
-    Ok((dels, ins))
+    Ok(Translated { dels, ins, marks })
+}
+
+/// What the mark oracle found, by (char, mark key) (wmarkspike.md, The search): the store lacks
+/// the oracle's value (lost), holds one a later committed op cleared (resurrected) or superseded
+/// (wrong), or marks a char no op named (extra).
+#[derive(Clone, Copy, Default)]
+pub(super) struct Faults {
+    pub(super) lost: usize,
+    pub(super) resurrected: usize,
+    pub(super) wrong: usize,
+    pub(super) extra: usize,
+    pub(super) marked: usize,
+}
+
+impl Faults {
+    pub(super) const fn bad(&self) -> bool {
+        self.lost + self.resurrected + self.wrong + self.extra > 0
+    }
+
+    pub(super) const fn add(&mut self, other: &Self) {
+        self.lost += other.lost;
+        self.resurrected += other.resurrected;
+        self.wrong += other.wrong;
+        self.extra += other.extra;
+    }
 }
 
 pub(super) struct World {
@@ -322,6 +516,8 @@ pub(super) struct World {
     pub(super) quiet: bool,
     /// Typing's text: one-byte letters in place of identities.
     pub(super) letters: bool,
+    /// The mark oracle against the deployment after every fold, summed.
+    pub(super) at_folds: Faults,
 }
 
 const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvw";
@@ -332,7 +528,7 @@ impl World {
         bound: Bound,
         random: Random,
         refuse: f64,
-        append: bool,
+        control: Control,
     ) -> Self {
         let mut seed = String::new();
         let mut seed_ids = Vec::new();
@@ -343,7 +539,7 @@ impl World {
             next_id += 1;
         }
         Self {
-            field: Container::new(&seed, bound, append),
+            field: Container::new(&seed, bound, control),
             writers: Writers::default(),
             rows: Vec::new(),
             folded: HashSet::new(),
@@ -357,6 +553,7 @@ impl World {
             sent_deepest: 0,
             quiet: false,
             letters: false,
+            at_folds: Faults::default(),
         }
     }
 
@@ -366,13 +563,23 @@ impl World {
             .iter()
             .map(|rec| (rec.writer, rec.ops.as_slice()))
             .collect();
-        self.field.fold(&ops, &mut self.writers)?;
+        let at: Vec<Option<(usize, usize)>> = rows
+            .iter()
+            .map(|rec| rec.mark.as_ref().map(|mark| mark.at))
+            .collect();
+        self.field.fold(&ops, &at, &mut self.writers)?;
+        let marked = rows.iter().any(|rec| rec.mark.is_some());
         for rec in rows {
             self.folded.insert(rec.id);
             self.applied.push(rec);
         }
         if !self.quiet {
-            self.snapshots.push(self.field.head().render());
+            let head = self.field.head();
+            self.snapshots.push(head.text.render());
+            if marked {
+                let faults = marks_against(self, &head)?;
+                self.at_folds.add(&faults);
+            }
         }
         Ok(())
     }
@@ -383,16 +590,35 @@ pub(super) struct Dev {
     /// Its index in the field's dictionary, once a check read it.
     pub(super) index: Option<u32>,
     pub(super) chars: i64,
-    pub(super) head: Text,
+    pub(super) head: Chunk,
     pub(super) router: Router,
     pub(super) since: u32,
     pub(super) pending: Vec<Rec>,
-    seen: Option<(Text, usize)>,
+    seen: Option<(Chunk, usize)>,
     pub(super) offline: bool,
 }
 
 fn key_of(span: &Span) -> Key<'_> {
     Key::char(&span.run, span.off)
+}
+
+fn joined(spans: &mut Vec<Span>, char: Span) {
+    match spans.last_mut() {
+        Some(last) if last.run == char.run && last.off + count(last.len) == char.off => {
+            last.len += 1;
+        }
+        _ => spans.push(Span { len: 1, ..char }),
+    }
+}
+
+/// A mark section's canonical bytes over a whole view: equal marks on equal chars, whatever their
+/// keys.
+fn section(view: &Chunk) -> Out<Vec<u8>> {
+    let mut out = value::Writer::new();
+    view.marks
+        .write(&mut out, view.text.chars())
+        .map_err(fault)?;
+    Ok(out.finish())
 }
 
 impl Dev {
@@ -417,21 +643,16 @@ impl Dev {
         })
     }
 
-    pub(super) fn view(&mut self, world: &World) -> Out<&Text> {
-        let (mut text, mut count) = self.seen.take().unwrap_or_else(|| (self.head.clone(), 0));
+    pub(super) fn view(&mut self, world: &World) -> Out<&Chunk> {
+        let (mut view, mut count) = self.seen.take().unwrap_or_else(|| (self.head.clone(), 0));
         while count < self.pending.len() {
             if let Some(rec) = self.pending.get(count) {
-                let (dels, ins) = translate(&world.field.maps, &rec.ops, self.since, self.index)?;
-                for span in &dels {
-                    text.strike(&self.router, span).map_err(fault)?;
-                }
-                for seg in ins {
-                    text.place(&self.router, seg).map_err(fault)?;
-                }
+                translate(&world.field.maps, &rec.ops, self.since, self.index)?
+                    .apply(&mut view, &self.router)?;
             }
             count += 1;
         }
-        let seen = self.seen.insert((text, count));
+        let seen = self.seen.insert((view, count));
         Ok(&seen.0)
     }
 
@@ -439,17 +660,17 @@ impl Dev {
         if world.quiet {
             return Ok(());
         }
-        let text = self.view(world)?.render();
+        let text = self.view(world)?.text.render();
         world.snapshots.push(text);
         Ok(())
     }
 
     pub(super) fn len(&mut self, world: &World) -> Out<usize> {
-        Ok(self.view(world)?.chars())
+        Ok(self.view(world)?.text.chars())
     }
 
     pub(super) fn kind(&mut self, world: &mut World, pos: usize, len: usize) -> Out<()> {
-        let view = self.view(world)?;
+        let view = &self.view(world)?.text;
         let n = view.chars();
         let p = pos.min(n);
         let left = p.checked_sub(1).and_then(|at| view.at(at));
@@ -490,18 +711,18 @@ impl Dev {
             }],
             ins: ids,
             del: Vec::new(),
+            mark: None,
             sent: false,
         });
         self.snap(world)
     }
 
-    pub(super) fn erase(&mut self, world: &mut World, pos: usize, len: usize) -> Out<()> {
-        let view = self.view(world)?;
+    /// The chars at visible positions `pos` to `pos + len` of its view, as spans, and their
+    /// identities.
+    fn named(&mut self, world: &World, pos: usize, len: usize) -> Out<(Vec<Span>, Vec<u32>)> {
+        let view = &self.view(world)?.text;
         let n = view.chars();
-        if pos >= n {
-            return Ok(());
-        }
-        let take = len.min(n - pos);
+        let take = len.min(n.saturating_sub(pos));
         let rendered: Vec<char> = view.render().chars().collect();
         let mut spans: Vec<Span> = Vec::new();
         let mut ids = Vec::new();
@@ -512,13 +733,16 @@ impl Dev {
             if let Some(c) = rendered.get(at) {
                 ids.push(char_id(*c));
             }
-            match spans.last_mut() {
-                Some(last) if last.run == char.run && last.off + count(last.len) == char.off => {
-                    last.len += 1;
-                }
-                _ => spans.push(char),
-            }
+            joined(&mut spans, char);
         }
+        Ok((spans, ids))
+    }
+
+    pub(super) fn erase(&mut self, world: &mut World, pos: usize, len: usize) -> Out<()> {
+        if pos >= self.len(world)? {
+            return Ok(());
+        }
+        let (spans, ids) = self.named(world, pos, len)?;
         let id = world.next_rec;
         world.next_rec += 1;
         self.pending.push(Rec {
@@ -527,6 +751,45 @@ impl Dev {
             ops: vec![Op::Delete { spans }],
             ins: Vec::new(),
             del: ids,
+            mark: None,
+            sent: false,
+        });
+        self.snap(world)
+    }
+
+    /// Marks the chars at visible positions `pos` to `pos + len` of its view: the op names their
+    /// keys as a delete range does.
+    pub(super) fn mark(
+        &mut self,
+        world: &mut World,
+        pos: usize,
+        len: usize,
+        key: &str,
+        value: Option<Value>,
+    ) -> Out<()> {
+        let n = self.len(world)?;
+        if pos >= n {
+            return Ok(());
+        }
+        let (spans, ids) = self.named(world, pos, len)?;
+        let id = world.next_rec;
+        world.next_rec += 1;
+        self.pending.push(Rec {
+            id,
+            writer: self.writer,
+            ops: vec![Op::Mark {
+                key: key.to_owned(),
+                value: value.clone(),
+                spans,
+            }],
+            ins: Vec::new(),
+            del: Vec::new(),
+            mark: Some(Marked {
+                key: key.to_owned(),
+                value,
+                at: (pos, ids.len()),
+                ids,
+            }),
             sent: false,
         });
         self.snap(world)
@@ -581,7 +844,7 @@ impl Dev {
     /// the keys it was sent in.
     #[expect(
         clippy::too_many_lines,
-        reason = "one record re-minted, its deletes then its insert"
+        reason = "one record re-minted, its deletes, its insert, then its marks"
     )]
     fn remint(&mut self, world: &World) -> Out<()> {
         let maps = &world.field.maps;
@@ -590,41 +853,41 @@ impl Dev {
         let mut now: HashMap<(Run, i64), Span> = HashMap::new();
         let mut pending = std::mem::take(&mut self.pending);
         for rec in &mut pending {
-            let (dels, ins) = translate(maps, &rec.ops, self.since, self.index)?;
+            let translated = translate(maps, &rec.ops, self.since, self.index)?;
             if rec.sent {
-                for span in &dels {
-                    esc.strike(&self.router, span).map_err(fault)?;
-                    fresh.strike(&self.router, span).map_err(fault)?;
+                let Translated { dels, ins, marks } = translated;
+                Translated {
+                    dels: dels.clone(),
+                    ins: ins.clone(),
+                    marks: marks.clone(),
                 }
-                for seg in ins {
-                    esc.place(&self.router, seg.clone()).map_err(fault)?;
-                    fresh.place(&self.router, seg).map_err(fault)?;
-                }
+                .apply(&mut esc, &self.router)?;
+                Translated { dels, ins, marks }.apply(&mut fresh, &self.router)?;
                 continue;
             }
-            let mut spans: Vec<Span> = Vec::new();
-            for span in &dels {
-                esc.strike(&self.router, span).map_err(fault)?;
-                for k in 0..span.len {
-                    let off = span.off + count(k);
-                    let char = now
-                        .get(&(Run::clone(&span.run), off))
-                        .cloned()
-                        .unwrap_or_else(|| Span {
-                            run: Run::clone(&span.run),
-                            off,
-                            len: 1,
-                        });
-                    match spans.last_mut() {
-                        Some(last)
-                            if last.run == char.run && last.off + count(last.len) == char.off =>
-                        {
-                            last.len += 1;
-                        }
-                        _ => spans.push(Span { len: 1, ..char }),
+            let Translated { dels, ins, marks } = translated;
+            let through = |spans: &[Span]| {
+                let mut out: Vec<Span> = Vec::new();
+                for span in spans {
+                    for k in 0..span.len {
+                        let off = span.off + count(k);
+                        let char = now
+                            .get(&(Run::clone(&span.run), off))
+                            .cloned()
+                            .unwrap_or_else(|| Span {
+                                run: Run::clone(&span.run),
+                                off,
+                                len: 1,
+                            });
+                        joined(&mut out, char);
                     }
                 }
+                out
+            };
+            for span in &dels {
+                esc.strike(&self.router, span).map_err(fault)?;
             }
+            let spans = through(&dels);
             for span in &spans {
                 fresh.strike(&self.router, span).map_err(fault)?;
             }
@@ -632,18 +895,37 @@ impl Dev {
             if !spans.is_empty() {
                 ops.push(Op::Delete { spans });
             }
+            let mut marked = Vec::new();
+            for (key, value, spans) in &marks {
+                for span in spans {
+                    esc.paint(&self.router, span, key, value.as_ref())
+                        .map_err(fault)?;
+                }
+                let spans = through(spans);
+                for span in &spans {
+                    fresh
+                        .paint(&self.router, span, key, value.as_ref())
+                        .map_err(fault)?;
+                }
+                marked.push(Op::Mark {
+                    key: key.clone(),
+                    value: value.clone(),
+                    spans,
+                });
+            }
             if let Some(first) = ins.first() {
                 let first_key = (Run::clone(&first.run), first.off);
                 for seg in &ins {
                     esc.place(&self.router, seg.clone()).map_err(fault)?;
                 }
                 let at = esc
+                    .text
                     .position(&self.router, &Key::char(&first_key.0, first_key.1))
                     .map_err(fault)?;
                 let text: String = ins.iter().map(|seg| seg.text.as_str()).collect();
                 let len = text.chars().count();
-                let left = at.checked_sub(1).and_then(|at| fresh.at(at));
-                let right = fresh.at(at);
+                let left = at.checked_sub(1).and_then(|at| fresh.text.at(at));
+                let right = fresh.text.at(at);
                 let made = mint(
                     left.as_ref().map(key_of).as_ref(),
                     right.as_ref().map(key_of).as_ref(),
@@ -682,14 +964,78 @@ impl Dev {
                     text,
                 });
             }
+            ops.extend(marked);
             rec.ops = ops;
         }
         self.pending = pending;
-        if esc.render() != fresh.render() {
+        if esc.text.render() != fresh.text.render() || section(&esc)? != section(&fresh)? {
             return Err("remint: the re-minted view differs from the translated one".to_owned());
         }
         Ok(())
     }
+}
+
+/// The mark oracle: each surviving char's value under each mark key is the last committed op
+/// whose author saw that char, none when it cleared it.
+pub(super) fn marks_against(world: &World, head: &Chunk) -> Out<Faults> {
+    let mut oracle: HashMap<(u32, &str), Vec<u8>> = HashMap::new();
+    let mut ever: HashSet<(u32, &str)> = HashSet::new();
+    for rec in &world.applied {
+        let Some(mark) = &rec.mark else {
+            continue;
+        };
+        for id in &mark.ids {
+            ever.insert((*id, mark.key.as_str()));
+            match &mark.value {
+                Some(value) => {
+                    oracle.insert((*id, mark.key.as_str()), value.encode());
+                }
+                None => {
+                    oracle.remove(&(*id, mark.key.as_str()));
+                }
+            }
+        }
+    }
+    let ids: Vec<u32> = head.text.render().chars().map(char_id).collect();
+    let mut store: HashMap<(u32, &str), Vec<u8>> = HashMap::new();
+    for stretch in &head.marks.stretches {
+        let start = usize::try_from(stretch.start).unwrap_or(usize::MAX);
+        let len = usize::try_from(stretch.len).unwrap_or(0);
+        let value = stretch.value.encode();
+        for at in start..start + len {
+            let id = ids.get(at).ok_or("a stretch past the head's chars")?;
+            if store
+                .insert((*id, stretch.key.as_str()), value.clone())
+                .is_some()
+            {
+                return Err("two stretches of one mark key overlap".to_owned());
+            }
+        }
+    }
+    let alive: HashSet<u32> = ids.iter().copied().collect();
+    let mut faults = Faults::default();
+    for (key, want) in &oracle {
+        if !alive.contains(&key.0) {
+            continue;
+        }
+        faults.marked += 1;
+        match store.get(key) {
+            None => faults.lost += 1,
+            Some(got) if got != want => faults.wrong += 1,
+            Some(_) => {}
+        }
+    }
+    for key in store.keys() {
+        if oracle.contains_key(key) {
+            continue;
+        }
+        if ever.contains(key) {
+            faults.resurrected += 1;
+        } else {
+            faults.extra += 1;
+        }
+    }
+    Ok(faults)
 }
 
 #[derive(Default)]
@@ -699,16 +1045,23 @@ pub(super) struct Checked {
     pub(super) lost: usize,
     pub(super) extra: usize,
     pub(super) inversions: usize,
+    pub(super) marks: Faults,
 }
 
 impl Checked {
     pub(super) const fn bad(&self) -> bool {
-        !self.converged || self.dup > 0 || self.lost > 0 || self.extra > 0 || self.inversions > 0
+        !self.converged
+            || self.dup > 0
+            || self.lost > 0
+            || self.extra > 0
+            || self.inversions > 0
+            || self.marks.bad()
     }
 }
 
 pub(super) fn check(world: &World, devices: &mut [Dev]) -> Out<Checked> {
-    let text = world.field.head().render();
+    let head = world.field.head();
+    let text = head.text.render();
     let mut pos: HashMap<u32, usize> = HashMap::new();
     let mut dup = 0;
     for (index, c) in text.chars().enumerate() {
@@ -740,15 +1093,23 @@ pub(super) fn check(world: &World, devices: &mut [Dev]) -> Out<Checked> {
             prev = Some(*at);
         }
     }
+    let marked = section(&head)?;
     let mut converged = true;
     for device in devices.iter_mut() {
-        converged &= device.pending.is_empty() && device.view(world)?.render() == text;
+        let view = device.view(world)?;
+        converged &= view.text.render() == text && section(view)? == marked;
+        converged &= device.pending.is_empty();
     }
+    let mut marks = marks_against(world, &head)?;
+    let at_end = marks.marked;
+    marks.add(&world.at_folds);
+    marks.marked = at_end;
     Ok(Checked {
         converged,
         dup,
         lost,
         extra,
         inversions,
+        marks,
     })
 }

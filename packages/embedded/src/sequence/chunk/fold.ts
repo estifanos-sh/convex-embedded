@@ -45,6 +45,8 @@ export interface Folded {
   readonly translated: number;
   /** Re-keys whose chunk passed the bound by its deepest key's levels alone. */
   readonly byLevels: number;
+  /** The segments its deletes and marks walked. */
+  readonly walked: number;
 }
 
 /** An author's next incarnation, which a fold's re-keys advance. */
@@ -121,6 +123,7 @@ export class Fold {
   #touched: Inc[] = [];
   readonly #translated = new Set<Inc>();
   #reads = 0;
+  #walked = 0;
 
   constructor(
     readonly content: Content,
@@ -152,7 +155,7 @@ export class Fold {
 
   /** One op of a record by the writer of index `own`, in commit order. */
   step(op: Op, own: number): void {
-    if (this.content !== "text") unbuilt(this.content);
+    if (this.content !== "text" && this.content !== "marks") unbuilt(this.content);
     switch (op.kind) {
       case "insert": {
         let rest = op.text;
@@ -164,10 +167,7 @@ export class Fold {
             const at = Scalars.unit(from, piece.len);
             const part = from.slice(0, at);
             from = from.slice(at);
-            this.chunk(incOf(piece.run)).text.place(
-              this.router,
-              Seg.of(piece.run, piece.off, part),
-            );
+            this.chunk(incOf(piece.run)).place(this.router, Seg.of(piece.run, piece.off, part));
           }
         }
         return;
@@ -175,7 +175,7 @@ export class Fold {
       case "delete":
         for (const span of op.spans)
           for (const piece of this.current(span, own))
-            this.chunk(incOf(piece.run)).text.strike(this.router, piece);
+            this.#walked += this.chunk(incOf(piece.run)).strike(this.router, piece);
         return;
       case "mark":
         throw new EmbeddedInvariantError("sequence: the chunk fold does not fold marks yet");
@@ -232,6 +232,7 @@ export class Fold {
       reads: this.#reads,
       translated: this.#translated.size,
       byLevels,
+      walked: this.#walked,
     };
   }
 

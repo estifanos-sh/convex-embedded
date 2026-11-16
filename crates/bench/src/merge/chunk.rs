@@ -5,6 +5,15 @@
 //!   prints one line each, with a digest of every seed's final chunks and router; `control` seats
 //!   re-keyed incarnations at the router's end, which must fail. `bench/walker.ts chunk search`
 //!   prints the same lines;
+//! - `chunk marks <seeds> [untranslated|positional|reverse]` runs the same search with
+//!   wmarkspike.md's mark ops and its mark oracle; each control must fail it, and
+//!   `bench/walker.ts chunk marks` prints the same lines;
+//! - `chunk hostile` folds one row naming 1,000,000 offsets over 10 chars in 10 segments, as a
+//!   delete and as a mark: the segments walked must not pass the segments held. `bench/walker.ts
+//!   chunk hostile` prints the same line;
+//! - `chunk markcost` counts typists with a mark every 20 and every 2 keystrokes: a mark's
+//!   documents a check within 1.5x at 10x keystrokes and at 10x writers; its spans, row bytes and
+//!   the mark section's bytes are a report;
 //! - `chunk codec` encodes chunks with mark sections from seeded stretches in any order, and rows
 //!   and answers, one line each with their bytes in hex; `bench/walker.ts chunk codec` prints the
 //!   same lines;
@@ -19,11 +28,13 @@
 
 mod codec;
 mod containers;
+mod hostile;
 mod search;
 mod typing;
 mod world;
 
 use typing::{typists, Typists, RULES};
+use world::Control;
 
 fn ratio(value: &serde_json::Value, key: &str) -> f64 {
     value
@@ -58,6 +69,7 @@ fn typing() -> Result<(), String> {
                 bound,
                 rule,
                 seed: 2000,
+                marks: 0,
             })?;
             println!("{line}");
             docs.push((
@@ -170,31 +182,124 @@ fn containers() -> Result<(), String> {
     }
 }
 
-pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
-    match arguments {
-        [command, seeds, rest @ ..] if command == "search" => {
-            let seeds: u32 = seeds.parse().map_err(|error| format!("{seeds}: {error}"))?;
-            let control = rest.first().is_some_and(|flag| flag == "control");
-            let mut failed = 0;
-            for config in &search::CONFIGS {
-                let line = search::search(config, seeds, control)?;
-                failed += line
-                    .get("failures")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(1);
-                println!("{line}");
+fn searched(command: &str, seeds: &str, flag: Option<&String>) -> Result<(), String> {
+    let seeds: u32 = seeds.parse().map_err(|error| format!("{seeds}: {error}"))?;
+    let marks = command == "marks";
+    let control = Control::decode(flag.map(String::as_str))
+        .filter(|control| {
+            if marks {
+                *control != Control::Append
+            } else {
+                matches!(control, Control::None | Control::Append)
             }
-            match (control, failed) {
-                (false, 0) | (true, 1..) => Ok(()),
-                (false, _) => Err(format!("chunk search: {failed} failing runs")),
-                (true, 0) => Err("chunk search: the control found nothing".to_owned()),
+        })
+        .ok_or_else(|| format!("chunk {command}: no control {flag:?}"))?;
+    let mut failed = 0;
+    for config in &search::CONFIGS {
+        let line = search::search(config, seeds, control, marks)?;
+        failed += line
+            .get("failures")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(1);
+        println!("{line}");
+    }
+    match (control == Control::None, failed) {
+        (true, 0) | (false, 1..) => Ok(()),
+        (true, _) => Err(format!("chunk {command}: {failed} failing runs")),
+        (false, 0) => Err(format!(
+            "chunk {command}: the {} control found nothing",
+            control.name()
+        )),
+    }
+}
+
+fn hostile() -> Result<(), String> {
+    let line = hostile::run()?;
+    println!("{line}");
+    let red: Vec<String> = ["delete", "mark"]
+        .iter()
+        .filter(|op| {
+            let at = |key: &str| {
+                line.get(**op)
+                    .and_then(|row| row.get(key))
+                    .and_then(serde_json::Value::as_u64)
+            };
+            at("walked")
+                .zip(at("segments"))
+                .is_none_or(|(walked, segments)| walked > segments)
+        })
+        .map(|op| (*op).to_owned())
+        .collect();
+    if red.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "chunk hostile: a {} walked past the segments it holds",
+            red.join(" and a ")
+        ))
+    }
+}
+
+fn markcost() -> Result<(), String> {
+    let mut red = Vec::new();
+    let mut lines = Vec::new();
+    let Some((_, bound)) = RULES.first() else {
+        return Err("no rule".to_owned());
+    };
+    for (writers, ops) in [(10, 200), (10, 2000), (100, 20), (100, 200)] {
+        for every in [20, 2] {
+            let line = typists(&Typists {
+                writers,
+                ops,
+                deletes: 0.05,
+                bound: *bound,
+                rule: "4k",
+                seed: 2000,
+                marks: every,
+            })?;
+            println!("{line}");
+            let docs = line
+                .get("marks")
+                .map_or(f64::NAN, |marks| ratio(marks, "check: docs/mark"));
+            lines.push((writers, ops, every, docs));
+        }
+    }
+    for &(writers, ops, every, docs) in &lines {
+        for (w, o, why) in [
+            (writers, ops / 10, "10x keystrokes"),
+            (writers / 10, ops * 10, "10x writers"),
+        ] {
+            let few = lines
+                .iter()
+                .find(|&&(a, b, c, _)| a == w && b == o && c == every);
+            if let Some(&(_, _, _, few)) = few {
+                if docs.is_nan() || docs > few * 1.5 {
+                    red.push(format!(
+                        "{writers}w x {ops}, a mark every {every}: {docs} documents a check against {few} at {why} fewer"
+                    ));
+                }
             }
         }
+    }
+    if red.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("chunk markcost: {}", red.join("; ")))
+    }
+}
+
+pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
+    match arguments {
+        [command, seeds, rest @ ..] if command == "search" || command == "marks" => {
+            searched(command, seeds, rest.first())
+        }
+        [command] if command == "hostile" => hostile(),
+        [command] if command == "markcost" => markcost(),
         [command] if command == "codec" => codec::run(),
         [command] if command == "typing" => typing(),
         [command] if command == "containers" => containers(),
         _ => Err(
-            "usage: chunk search <seeds> [control] | chunk codec | chunk typing | chunk containers"
+            "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk markcost | chunk codec | chunk typing | chunk containers"
                 .to_owned(),
         ),
     }

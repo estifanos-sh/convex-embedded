@@ -17,7 +17,9 @@ use sequence::chunk::writers::Writers;
 use sequence::Writer;
 use serde_json::json;
 
-use super::world::{fault, key_bytes, ratio, writer, Container, Out, Random, DICTIONARY_ENTRY};
+use super::world::{
+    fault, key_bytes, ratio, writer, Container, Control, Out, Random, DICTIONARY_ENTRY,
+};
 
 const ITEM_BYTES: usize = 30;
 const ITEM_CHUNK: usize = 4096;
@@ -76,7 +78,7 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
             i,
             Node {
                 parent,
-                content: Container::new(&".".repeat(chars), bound, false),
+                content: Container::new(&".".repeat(chars), bound, Control::None),
             },
         );
         live.push(i);
@@ -125,7 +127,7 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
                     let router = out.finish().len();
                     check_router += router;
                     check_chunk += bytes - router;
-                    let head = node.content.head();
+                    let head = node.content.head().text;
                     let n = head.chars();
                     let op = if insert {
                         let pos = edits.below(n + 1);
@@ -183,7 +185,7 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
                         nid,
                         Node {
                             parent,
-                            content: Container::new(&".".repeat(chars), bound, false),
+                            content: Container::new(&".".repeat(chars), bound, Control::None),
                         },
                     );
                     live.push(nid);
@@ -216,7 +218,7 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
                     .iter()
                     .map(|(writer, ops)| (*writer, ops.as_slice()))
                     .collect();
-                node.content.fold(&ops, &mut dictionary)?;
+                node.content.fold(&ops, &[], &mut dictionary)?;
             }
             if live.contains(id) {
                 written += head_bytes(node)?.0;
@@ -240,7 +242,7 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
     let (mut chars, mut chunks, mut content_bytes, mut segments) = (0, 0, 0, 0);
     for id in &live {
         if let Some(node) = nodes.get(id) {
-            let head = node.content.head();
+            let head = node.content.head().text;
             chars += head.chars();
             segments += head.segs.len();
             chunks += node.content.router.entries().len();

@@ -56,6 +56,76 @@ interface Spelled {
 export class Marks {
   constructor(readonly stretches: readonly Stretch[]) {}
 
+  /** `n` unmarked chars come in at char `at`; a stretch across `at` is cut around them. */
+  open(at: number, n: number): Marks {
+    const out: Stretch[] = [];
+    for (const stretch of this.stretches) {
+      const end = stretch.start + stretch.len;
+      if (stretch.start >= at) out.push({ ...stretch, start: stretch.start + n });
+      else if (end > at) {
+        out.push({ ...stretch, len: at - stretch.start });
+        out.push({ ...stretch, start: at + n, len: end - at });
+      } else out.push(stretch);
+    }
+    return new Marks(out);
+  }
+
+  /** Chars `at` to `at + n` are gone. */
+  close(at: number, n: number): Marks {
+    const hi = at + n;
+    const moved = (edge: number): number => (edge >= hi ? edge - n : Math.min(edge, at));
+    const out: Stretch[] = [];
+    for (const stretch of this.stretches) {
+      const start = moved(stretch.start);
+      const len = moved(stretch.start + stretch.len) - start;
+      if (len > 0) out.push({ ...stretch, start, len });
+    }
+    return new Marks(out);
+  }
+
+  /** Chars of `ranges` (each a start and a length, in order and apart) take `value` under mark
+   * `key`, or lose the key when there is none: the last paint of a char and key stands. */
+  paint(
+    ranges: readonly (readonly [number, number])[],
+    key: string,
+    value: Value | undefined,
+  ): Marks {
+    if (ranges.length === 0) return this;
+    const kept: Stretch[] = [];
+    const own: Stretch[] = [];
+    for (const stretch of this.stretches) {
+      if (stretch.key !== key) {
+        kept.push(stretch);
+        continue;
+      }
+      const end = stretch.start + stretch.len;
+      let start = stretch.start;
+      for (const [lo, n] of ranges) {
+        const hi = lo + n;
+        if (hi <= start) continue;
+        if (lo >= end) break;
+        if (lo > start) own.push({ ...stretch, start, len: lo - start });
+        start = Math.max(start, hi);
+      }
+      if (start < end) own.push({ ...stretch, start, len: end - start });
+    }
+    if (value !== undefined)
+      for (const [start, len] of ranges) own.push({ start, len, key, value });
+    own.sort((a, b) => a.start - b.start);
+    const merged: Stretch[] = [];
+    for (const stretch of own) {
+      const last = merged[merged.length - 1];
+      if (
+        last !== undefined &&
+        last.start + last.len === stretch.start &&
+        bytes(spelled(last.value), spelled(stretch.value)) === 0
+      )
+        merged[merged.length - 1] = { ...last, len: last.len + stretch.len };
+      else merged.push(stretch);
+    }
+    return new Marks([...kept, ...merged]);
+  }
+
   /** The section of a chunk of `chars` chars, in the canonical spelling. */
   write(out: Bytes, chars: number): void {
     const sorted: Spelled[] = this.stretches

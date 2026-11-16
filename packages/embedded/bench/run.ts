@@ -1331,9 +1331,10 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
 
 /**
  * The chunk core's gates and its two ports' parity (`crates/bench/src/merge/chunk.rs`,
- * `bench/walker/chunk.ts`): the adversarial search and its control, typing's and build2's
- * containers' documents a check and a fold in Rust (their chunk bytes a report), then the search,
- * its control and the codec's fixtures in both ports, line for line. Answers each red gate and
+ * `bench/walker/chunk.ts`): the adversarial search and its control, the marks search and its
+ * three controls, the hostile span, a mark's documents a check, typing's and build2's containers'
+ * documents a check and a fold in Rust (their chunk bytes a report), then the searches, their
+ * controls, the hostile span and the codec's fixtures in both ports, line for line. Answers each red gate and
  * each line the ports part on.
  */
 const chunkParity = async (runner: string, prefix: string): Promise<string[]> => {
@@ -1342,6 +1343,12 @@ const chunkParity = async (runner: string, prefix: string): Promise<string[]> =>
   for (const args of [
     ["search", "500"],
     ["search", "200", "control"],
+    ["marks", "500"],
+    ["marks", "200", "untranslated"],
+    ["marks", "200", "positional"],
+    ["marks", "200", "reverse"],
+    ["hostile"],
+    ["markcost"],
     ["typing"],
     ["containers"],
   ]) {
@@ -1350,7 +1357,16 @@ const chunkParity = async (runner: string, prefix: string): Promise<string[]> =>
     console.log(ran.output.trim());
     if (ran.code !== 0) red.push(`chunk ${args.join(" ")} exited ${ran.code}`);
   }
-  for (const args of [["search", "100"], ["search", "50", "control"], ["codec"]]) {
+  for (const args of [
+    ["search", "100"],
+    ["search", "50", "control"],
+    ["marks", "100"],
+    ["marks", "50", "untranslated"],
+    ["marks", "50", "positional"],
+    ["marks", "50", "reverse"],
+    ["hostile"],
+    ["codec"],
+  ]) {
     const [rust, typescript] = await Promise.all([
       workspace.capture(harness, ["merge", "chunk", ...args], {}, false),
       workspace.capture("node", [runner, "chunk", ...args], {}, false),

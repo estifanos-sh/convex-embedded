@@ -3,11 +3,43 @@
 //! to break K4 (nest-then-delete, prepend-at-top). Every snapshot of every view must be a
 //! subsequence of the final order, with no char lost, extra or duplicated, and every device must
 //! end on the head. The control seats re-keyed incarnations at the router's end and must fail.
+//!
+//! With marks, 15% of steps are wmarkspike.md's mark ops (`b` and `i` set or cleared, `a` one of
+//! four values or cleared, over 1 to 6 visible chars), and the mark oracle reads every surviving
+//! char's marks after every fold and at the end. Its three controls (no translation, no key
+//! identity, no commit order) must fail.
 
 use sequence::chunk::fold::Bound;
 use serde_json::json;
+use value::Value;
 
-use super::world::{check, Dev, Out, Random, World};
+use super::world::{check, Control, Dev, Faults, Out, Random, World};
+
+/// wmarkspike.md's mark rate a step.
+const MARKS: f64 = 0.15;
+const MARK_KEYS: [&str; 3] = ["b", "i", "a"];
+
+fn mark(d: &mut Dev, world: &mut World) -> Out<()> {
+    let n = d.len(world)?;
+    let key = MARK_KEYS
+        .get(world.random.below(MARK_KEYS.len()))
+        .copied()
+        .unwrap_or("b");
+    let value = if key == "a" {
+        if world.random.next() < 0.3 {
+            None
+        } else {
+            Some(Value::String(format!("u{}", world.random.below(4))))
+        }
+    } else if world.random.next() < 0.5 {
+        Some(Value::Boolean(true))
+    } else {
+        None
+    };
+    let pos = world.random.below(n.max(1));
+    let len = 1 + world.random.below(6);
+    d.mark(world, pos, len, key, value)
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Shape {
@@ -219,16 +251,17 @@ pub(super) struct Ran {
     pub(super) world: World,
     pub(super) bad: bool,
     pub(super) kinds: [bool; 5],
+    pub(super) marks: Faults,
 }
 
 #[expect(clippy::too_many_lines, reason = "one run of k4fix's search")]
-fn fuzz(seed: u32, o: &Config, append: bool) -> Out<Ran> {
+fn fuzz(seed: u32, o: &Config, control: Control, marks: bool) -> Out<Ran> {
     let bound = Bound {
         bytes: o.bytes,
         chars: NONE,
         runs: o.runs,
     };
-    let mut world = World::new(o.seed_len, bound, Random::new(seed), o.refuse, append);
+    let mut world = World::new(o.seed_len, bound, Random::new(seed), o.refuse, control);
     let mut devices: Vec<Dev> = (0..o.devices)
         .map(|index| Dev::new(index + 1, &world))
         .collect();
@@ -238,6 +271,10 @@ fn fuzz(seed: u32, o: &Config, append: bool) -> Out<Ran> {
         let Some(d) = devices.get_mut(which) else {
             continue;
         };
+        if marks && world.random.next() < MARKS {
+            mark(d, &mut world)?;
+            continue;
+        }
         let roll = world.random.next();
         let nest = matches!(o.shape, Shape::Nest) && roll < 0.55;
         let prepend = matches!(o.shape, Shape::Prepend) && roll < 0.55;
@@ -326,22 +363,30 @@ fn fuzz(seed: u32, o: &Config, append: bool) -> Out<Ran> {
             result.extra > 0,
             result.inversions > 0,
         ],
+        marks: result.marks,
         world,
     })
 }
 
 /// One line a config: its failures by kind, what it re-keyed, and a digest of every seed's final
 /// chunks and router, which the TypeScript port must print the same.
-pub(super) fn search(o: &Config, seeds: u32, append: bool) -> Out<serde_json::Value> {
+pub(super) fn search(
+    o: &Config,
+    seeds: u32,
+    control: Control,
+    marks: bool,
+) -> Out<serde_json::Value> {
     let mut failures = 0;
     let mut threw = 0;
     let mut first: Option<String> = None;
     let mut kinds = [0usize; 5];
+    let mut faults = Faults::default();
+    let (mut mark_ops, mut marked, mut walked) = (0, 0, 0);
     let (mut rekeys, mut by_levels, mut most, mut applied, mut sent_deepest) = (0, 0, 0, 0, 0);
     let (mut translated, mut bytes) = (0, 0);
     let mut hash: u32 = 0x811c_9dc5;
     for seed in 1..=seeds {
-        let ran = match fuzz(seed, o, append) {
+        let ran = match fuzz(seed, o, control, marks) {
             Ok(ran) => ran,
             Err(error) => {
                 threw += 1;
@@ -358,6 +403,30 @@ pub(super) fn search(o: &Config, seeds: u32, append: bool) -> Out<serde_json::Va
         applied += ran.world.applied.len();
         sent_deepest = sent_deepest.max(ran.world.sent_deepest);
         bytes += field.digest(&mut hash)?;
+        walked += field.walked;
+        mark_ops += ran
+            .world
+            .applied
+            .iter()
+            .filter(|rec| rec.mark.is_some())
+            .count();
+        marked += ran.marks.marked;
+        let mut runs = [0usize; 4];
+        for (count, n) in runs.iter_mut().zip([
+            ran.marks.lost,
+            ran.marks.resurrected,
+            ran.marks.wrong,
+            ran.marks.extra,
+        ]) {
+            *count = usize::from(n > 0);
+        }
+        faults.add(&Faults {
+            lost: runs[0],
+            resurrected: runs[1],
+            wrong: runs[2],
+            extra: runs[3],
+            marked: 0,
+        });
         if ran.bad {
             failures += 1;
             first.get_or_insert_with(|| format!("seed {seed}"));
@@ -366,9 +435,19 @@ pub(super) fn search(o: &Config, seeds: u32, append: bool) -> Out<serde_json::Va
             }
         }
     }
+    let marks = marks.then(|| {
+        json!({
+            "opsApplied": mark_ops,
+            "charKeysMarkedAtEnd": marked,
+            "runsLost": faults.lost,
+            "runsResurrected": faults.resurrected,
+            "runsWrong": faults.wrong,
+            "runsExtra": faults.extra,
+        })
+    });
     Ok(json!({
         "search": o.name,
-        "control": append,
+        "control": control.name(),
         "seeds": seeds,
         "failures": failures,
         "kinds": {
@@ -384,6 +463,8 @@ pub(super) fn search(o: &Config, seeds: u32, append: bool) -> Out<serde_json::Va
         "deepestKeySent": sent_deepest,
         "mapsTranslatedThrough": translated,
         "finalChunkBytes": bytes,
+        "segmentsWalked": walked,
+        "marks": marks,
         "digest": format!("{hash:08x}"),
     }))
 }

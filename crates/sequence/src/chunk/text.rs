@@ -27,6 +27,23 @@ pub struct Span {
     pub len: usize,
 }
 
+/// Held chars of a span: `len` chars from scalar `from` of segment `index`, which stand at char
+/// `at` of the text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Piece {
+    pub index: usize,
+    pub from: usize,
+    pub len: usize,
+    pub at: usize,
+}
+
+/// The chars a span names that a text holds, in order, and the segments the walk read.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Held {
+    pub pieces: Vec<Piece>,
+    pub walked: usize,
+}
+
 impl Seg {
     #[must_use]
     pub fn new(run: Run, off: i64, text: String) -> Self {
@@ -134,26 +151,28 @@ impl Text {
     }
 
     /// Places an insert at its key, joining a segment of its run it continues; a key held already
-    /// is left as it is. Answers the chars placed.
-    pub fn place(&mut self, router: &Router, ins: Seg) -> Result<usize, Error> {
+    /// is left as it is. Answers the char at which its chars now stand, or none when it held them.
+    pub fn place(&mut self, router: &Router, ins: Seg) -> Result<Option<usize>, Error> {
         let n = ins.len;
         let at = self.upper(router, &ins.key())?;
+        let before = self.before(at);
         if let Some(prev) = at.checked_sub(1).and_then(|index| self.segs.get_mut(index)) {
             let same = prev.run == ins.run;
+            let start = before - prev.len;
             if same && ins.off >= prev.off && ins.off < prev.end() {
-                return Ok(0);
+                return Ok(None);
             }
             if same && prev.end() == ins.off {
                 prev.text.push_str(&ins.text);
                 prev.len += n;
-                return Ok(n);
+                return Ok(Some(before));
             }
             let cut = prev.below(router, &ins.key())?;
             if cut < prev.len {
                 let rest = prev.part(cut, prev.len);
                 *prev = prev.part(0, cut);
                 self.segs.splice(at..at, [ins, rest]);
-                return Ok(n);
+                return Ok(Some(start + cut));
             }
         }
         if let Some(next) = self.segs.get_mut(at) {
@@ -161,33 +180,50 @@ impl Text {
                 next.off = ins.off;
                 next.text.insert_str(0, &ins.text);
                 next.len += n;
-                return Ok(n);
+                return Ok(Some(before));
             }
         }
         self.segs.insert(at, ins);
-        Ok(n)
+        Ok(Some(before))
     }
 
-    /// Drops the chars of a span it holds; a key it does not hold is no work. Answers the chars
-    /// dropped. A step is a held piece of the span or one offset it does not hold, so the walk
-    /// costs what the span names.
-    pub fn strike(&mut self, router: &Router, span: &Span) -> Result<usize, Error> {
-        let mut struck = 0;
+    /// The chars of the segments before segment `index`.
+    fn before(&self, index: usize) -> usize {
+        self.segs
+            .get(..index)
+            .unwrap_or_default()
+            .iter()
+            .map(|seg| seg.len)
+            .sum()
+    }
+
+    /// Drops the chars of a span it holds; a key it does not hold is no work. Answers what it
+    /// dropped, where the chars stood before it dropped them.
+    pub fn strike(&mut self, router: &Router, span: &Span) -> Result<Held, Error> {
+        let mut held = Held::default();
         let mut pos = span.off;
         let end = span.off + count(span.len);
         while pos < end {
+            held.walked += 1;
             let at = self
                 .upper(router, &Key::char(&span.run, pos))?
                 .checked_sub(1);
-            let held = at.and_then(|index| self.segs.get(index).map(|seg| (index, seg)));
+            let found = at.and_then(|index| self.segs.get(index).map(|seg| (index, seg)));
             let Some((index, seg)) =
-                held.filter(|(_, seg)| seg.run == span.run && pos >= seg.off && pos < seg.end())
+                found.filter(|(_, seg)| seg.run == span.run && pos >= seg.off && pos < seg.end())
             else {
                 pos += 1;
                 continue;
             };
             let from = usize::try_from(pos - seg.off).unwrap_or(0);
             let n = (seg.len - from).min(usize::try_from(end - pos).unwrap_or(0));
+            let struck: usize = held.pieces.iter().map(|piece| piece.len).sum();
+            held.pieces.push(Piece {
+                index,
+                from,
+                len: n,
+                at: self.before(index) + from + struck,
+            });
             let mut parts = Vec::with_capacity(2);
             if from > 0 {
                 parts.push(seg.part(0, from));
@@ -196,10 +232,45 @@ impl Text {
                 parts.push(seg.part(from + n, seg.len));
             }
             self.segs.splice(index..=index, parts);
-            struck += n;
             pos += count(n);
         }
-        Ok(struck)
+        Ok(held)
+    }
+
+    /// The chars of a span it holds. It walks the segments from the span's first key to its end,
+    /// so its cost is the chars held between them, never the span's length.
+    pub fn held(&self, router: &Router, span: &Span) -> Result<Held, Error> {
+        let end = span.off.saturating_add(count(span.len));
+        let stop = Key::char(&span.run, end);
+        let mut index = self.upper(router, &Key::char(&span.run, span.off))?;
+        if let Some(prev) = index.checked_sub(1).and_then(|at| self.segs.get(at)) {
+            if prev.run == span.run && span.off < prev.end() {
+                index -= 1;
+            }
+        }
+        let mut at = self.before(index);
+        let mut held = Held::default();
+        while let Some(seg) = self.segs.get(index) {
+            if router.cmp(&seg.key(), &stop)? != Ordering::Less {
+                break;
+            }
+            held.walked += 1;
+            if seg.run == span.run {
+                let (lo, hi) = (seg.off.max(span.off), seg.end().min(end));
+                if lo < hi {
+                    let from = usize::try_from(lo - seg.off).unwrap_or(0);
+                    held.pieces.push(Piece {
+                        index,
+                        from,
+                        len: usize::try_from(hi - lo).unwrap_or(0),
+                        at: at + from,
+                    });
+                }
+            }
+            at += seg.len;
+            index += 1;
+        }
+        Ok(held)
     }
 
     /// The char at visible position `index`, as a span of one.

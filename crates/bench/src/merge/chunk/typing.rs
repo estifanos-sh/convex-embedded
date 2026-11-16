@@ -3,17 +3,21 @@
 //! syncs skipped. It reports chunk bytes a live char beside their cause (the segments section's
 //! bytes, apart from the text), row bytes a record, and what a check reads: the head chunk holding the router (the field's
 //! control, build3.md §8), the chunks its spans route to, its own row, and its writer's dictionary
-//! entry until it has an index, with the plain value counted apart.
+//! entry until it has an index, with the plain value counted apart. With marks (wmarkspike.md's
+//! cost runs), a mark over 1 to 32 chars comes every `marks` keystrokes, and its own check is
+//! counted apart from the keystrokes'.
 
 use std::collections::BTreeSet;
 
 use rustc_hash::FxHashSet;
 use sequence::chunk::fold::Bound;
 use sequence::chunk::key::{levels, El};
-use sequence::chunk::op::Row;
+use sequence::chunk::marks::Marks;
+use sequence::chunk::op::{Op, Row};
 use serde_json::json;
+use value::Value;
 
-use super::world::{key_bytes, ratio, Dev, Out, Random, World, DICTIONARY_ENTRY};
+use super::world::{key_bytes, ratio, Control, Dev, Out, Random, World, DICTIONARY_ENTRY};
 
 pub(super) struct Typists {
     pub(super) writers: usize,
@@ -22,6 +26,26 @@ pub(super) struct Typists {
     pub(super) bound: Bound,
     pub(super) rule: &'static str,
     pub(super) seed: usize,
+    /// A mark every this many keystrokes; 0 for none.
+    pub(super) marks: usize,
+}
+
+const MARK_KEYS: [&str; 3] = ["b", "i", "a"];
+
+fn mark(d: &mut Dev, world: &mut World) -> Out<()> {
+    let n = d.len(world)?;
+    let key = MARK_KEYS
+        .get(world.random.below(MARK_KEYS.len()))
+        .copied()
+        .unwrap_or("b");
+    let value = if key == "a" {
+        (world.random.next() >= 0.3).then(|| Value::String(format!("u{}", world.random.below(4))))
+    } else {
+        (world.random.next() < 0.5).then_some(Value::Boolean(true))
+    };
+    let pos = world.random.below(n.max(1));
+    let len = 1 + world.random.below(32);
+    d.mark(world, pos, len, key, value)
 }
 
 fn keystroke(d: &mut Dev, world: &mut World, caret: &mut usize, deletes: f64) -> Out<()> {
@@ -43,8 +67,8 @@ fn keystroke(d: &mut Dev, world: &mut World, caret: &mut usize, deletes: f64) ->
 #[expect(clippy::too_many_lines, reason = "one run and its counts")]
 pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
     let seed: String = ".".repeat(run.seed);
-    let mut world = World::new(0, run.bound, Random::new(1), 0.0, false);
-    world.field = super::world::Container::new(&seed, run.bound, false);
+    let mut world = World::new(0, run.bound, Random::new(1), 0.0, Control::None);
+    world.field = super::world::Container::new(&seed, run.bound, Control::None);
     world.quiet = true;
     world.letters = true;
     let mut devices: Vec<Dev> = (0..run.writers)
@@ -57,11 +81,18 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
     let (mut pushes, mut records, mut row_bytes) = (0usize, 0usize, 0usize);
     let (mut check_docs, mut check_bytes, mut routed_total) = (0usize, 0usize, 0usize);
     let mut looked = 0usize;
+    let (mut typed, mut marks, mut mark_docs, mut mark_spans, mut mark_rows) = (0, 0, 0, 0, 0);
+    let mut mark_routed = 0;
     for _ in 0..run.ops / 2 {
         for (index, d) in devices.iter_mut().enumerate() {
             let caret = carets.get_mut(index).ok_or("caret")?;
-            keystroke(d, &mut world, caret, run.deletes)?;
-            keystroke(d, &mut world, caret, run.deletes)?;
+            for _ in 0..2 {
+                keystroke(d, &mut world, caret, run.deletes)?;
+                typed += 1;
+                if run.marks > 0 && typed % run.marks == 0 {
+                    mark(d, &mut world)?;
+                }
+            }
         }
         for d in &mut devices {
             let before = world.rows.len();
@@ -73,6 +104,7 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
             pushes += 1;
             let mut routed = BTreeSet::new();
             let mut row = 0;
+            let head = world.field.router.first().ok_or("an empty router")?;
             for rec in call {
                 records += 1;
                 let bytes = Row {
@@ -82,6 +114,7 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
                 .len();
                 row += bytes;
                 let mut read = FxHashSet::default();
+                let mut own = BTreeSet::new();
                 for op in &rec.ops {
                     for span in op.spans() {
                         for piece in world
@@ -92,13 +125,23 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
                         {
                             if let Some(El::Inc(inc)) = piece.run.first() {
                                 routed.insert(*inc);
+                                own.insert(*inc);
                             }
                         }
                     }
                 }
+                if let [Op::Mark { spans, .. }] = rec.ops.as_slice() {
+                    marks += 1;
+                    mark_spans += spans.len();
+                    mark_rows += bytes;
+                    mark_routed += own.len();
+                    mark_docs += 4
+                        + usize::from(d.index.is_none())
+                        + read.len()
+                        + own.iter().filter(|inc| **inc != head).count();
+                }
             }
             row_bytes += row;
-            let head = world.field.router.first().ok_or("an empty router")?;
             let mut control = value::Writer::new();
             world.field.router.write(&mut control);
             let mut bytes = control.finish().len() + row;
@@ -131,11 +174,21 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
     }
     world.fold()?;
     let (mut chunk_bytes, mut keys, mut deepest, mut segments) = (0usize, 0usize, 0usize, 0usize);
+    let (mut section, mut stretches) = (0usize, 0usize);
     for entry in world.field.router.entries() {
         let Some(chunk) = world.field.store.chunks.get(&entry.inc) else {
             continue;
         };
-        chunk_bytes += chunk.encode().map_err(super::world::fault)?.len();
+        let encoded = chunk.encode().map_err(super::world::fault)?;
+        let mut bare = chunk.clone();
+        bare.marks = Marks::default();
+        section += encoded.len() + 1 - bare.encode().map_err(super::world::fault)?.len();
+        stretches += sequence::chunk::codec::Chunk::decode(&encoded, chunk.inc)
+            .map_err(|refusal| refusal.to_string())?
+            .marks
+            .stretches
+            .len();
+        chunk_bytes += encoded.len();
         keys += key_bytes(&chunk.text.segs);
         for seg in &chunk.text.segs {
             segments += 1;
@@ -145,7 +198,20 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
     let mut router = value::Writer::new();
     world.field.router.write(&mut router);
     let router = router.finish().len();
-    let live = world.field.head().chars().max(1);
+    let live = world.field.head().text.chars().max(1);
+    let marked = (run.marks > 0).then(|| {
+        json!({
+            "every": run.marks,
+            "ops": marks,
+            "check: docs/mark": ratio(mark_docs, marks),
+            "check: chunks routed/mark": ratio(mark_routed, marks),
+            "spans/mark": ratio(mark_spans, marks),
+            "row: bytes/mark": ratio(mark_rows, marks),
+            "stretches": stretches,
+            "sectionBytes/liveChar": ratio(section, live),
+            "sectionBytes/stretch": ratio(section, stretches),
+        })
+    });
     Ok(json!({
         "typists": format!(
             "{}: {}w x {}, {}",
@@ -154,6 +220,7 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
             run.ops,
             run.rule
         ),
+        "marks": marked,
         "value": live,
         "chunks": world.field.router.entries().len(),
         "segments": segments,

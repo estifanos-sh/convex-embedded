@@ -43,6 +43,10 @@ struct Entry<'a> {
     value: Vec<u8>,
 }
 
+fn position(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
 fn spelled(value: &Value) -> Vec<u8> {
     let mut out = Bytes::new();
     value.write(&mut out);
@@ -53,6 +57,108 @@ impl Marks {
     #[must_use]
     pub const fn new(stretches: Vec<Stretch>) -> Self {
         Self { stretches }
+    }
+
+    /// `n` unmarked chars come in at char `at`; a stretch across `at` is cut around them.
+    pub fn open(&mut self, at: usize, n: usize) {
+        let (at, n) = (position(at), position(n));
+        let mut cut = Vec::new();
+        for stretch in &mut self.stretches {
+            if stretch.start >= at {
+                stretch.start = stretch.start.saturating_add(n);
+            } else if stretch.end() > at {
+                cut.push(Stretch {
+                    start: at.saturating_add(n),
+                    len: stretch.end() - at,
+                    key: stretch.key.clone(),
+                    value: stretch.value.clone(),
+                });
+                stretch.len = at - stretch.start;
+            }
+        }
+        self.stretches.extend(cut);
+    }
+
+    /// Chars `at` to `at + n` are gone.
+    pub fn close(&mut self, at: usize, n: usize) {
+        let (lo, n) = (position(at), position(n));
+        let hi = lo.saturating_add(n);
+        self.stretches.retain_mut(|stretch| {
+            let moved = |edge: u32| if edge >= hi { edge - n } else { edge.min(lo) };
+            let (start, end) = (moved(stretch.start), moved(stretch.end()));
+            stretch.start = start;
+            stretch.len = end - start;
+            stretch.len > 0
+        });
+    }
+
+    /// Chars of `ranges` (each a start and a length, in order and apart) take `value` under mark
+    /// `key`, or lose the key when there is none: the last paint of a char and key stands.
+    pub fn paint(&mut self, ranges: &[(usize, usize)], key: &str, value: Option<&Value>) {
+        if ranges.is_empty() {
+            return;
+        }
+        let ranges: Vec<(u32, u32)> = ranges
+            .iter()
+            .map(|&(at, n)| (position(at), position(at).saturating_add(position(n))))
+            .collect();
+        let mut kept = Vec::with_capacity(self.stretches.len() + ranges.len());
+        let mut own = Vec::new();
+        for stretch in std::mem::take(&mut self.stretches) {
+            if stretch.key != key {
+                kept.push(stretch);
+                continue;
+            }
+            let mut start = stretch.start;
+            for &(lo, hi) in &ranges {
+                if hi <= start {
+                    continue;
+                }
+                if lo >= stretch.end() {
+                    break;
+                }
+                if lo > start {
+                    own.push(Stretch {
+                        start,
+                        len: lo - start,
+                        key: stretch.key.clone(),
+                        value: stretch.value.clone(),
+                    });
+                }
+                start = start.max(hi);
+            }
+            if start < stretch.end() {
+                own.push(Stretch {
+                    start,
+                    len: stretch.end() - start,
+                    key: stretch.key,
+                    value: stretch.value,
+                });
+            }
+        }
+        if let Some(value) = value {
+            for &(lo, hi) in &ranges {
+                own.push(Stretch {
+                    start: lo,
+                    len: hi - lo,
+                    key: key.to_owned(),
+                    value: value.clone(),
+                });
+            }
+        }
+        own.sort_by_key(|stretch| stretch.start);
+        let mut merged: Vec<Stretch> = Vec::with_capacity(own.len());
+        for stretch in own {
+            if let Some(last) = merged.last_mut() {
+                if last.end() == stretch.start && spelled(&last.value) == spelled(&stretch.value) {
+                    last.len += stretch.len;
+                    continue;
+                }
+            }
+            merged.push(stretch);
+        }
+        kept.extend(merged);
+        self.stretches = kept;
     }
 
     /// The section of a chunk of `chars` chars, in the canonical spelling, whatever order and

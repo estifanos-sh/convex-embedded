@@ -70,6 +70,8 @@ pub struct Folded {
     pub translated: usize,
     /// Re-keys whose chunk passed the bound by its deepest key's levels alone.
     pub by_levels: usize,
+    /// The segments its deletes and marks walked.
+    pub walked: usize,
 }
 
 pub struct Fold<'a> {
@@ -81,6 +83,7 @@ pub struct Fold<'a> {
     touched: Vec<Inc>,
     translated: FxHashSet<Inc>,
     reads: usize,
+    walked: usize,
 }
 
 impl<'a> Fold<'a> {
@@ -99,6 +102,7 @@ impl<'a> Fold<'a> {
             touched: Vec::new(),
             translated: FxHashSet::default(),
             reads: 0,
+            walked: 0,
         }
     }
 
@@ -147,7 +151,7 @@ impl<'a> Fold<'a> {
 
     /// One op of a record by the writer of index `own`, in commit order.
     pub fn step(&mut self, op: &Op, own: u32) -> Result<(), Error> {
-        if self.content != Content::Text {
+        if !matches!(self.content, Content::Text | Content::Marks) {
             return Err(unbuilt(self.content));
         }
         match op {
@@ -166,7 +170,7 @@ impl<'a> Fold<'a> {
                         let chunk = self.held.get_mut(&inc_of(&piece.run)?);
                         let seg = Seg::new(piece.run, piece.off, part.to_owned());
                         if let Some(chunk) = chunk {
-                            chunk.text.place(&self.router, seg)?;
+                            chunk.place(&self.router, seg)?;
                         }
                     }
                 }
@@ -177,7 +181,7 @@ impl<'a> Fold<'a> {
                     for piece in self.current(span, own)? {
                         self.held(&piece.run)?;
                         if let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) {
-                            chunk.text.strike(&self.router, &piece)?;
+                            self.walked += chunk.strike(&self.router, &piece)?;
                         }
                     }
                 }
@@ -246,6 +250,7 @@ impl<'a> Fold<'a> {
             reads: self.reads,
             translated: self.translated.len(),
             by_levels,
+            walked: self.walked,
         })
     }
 }

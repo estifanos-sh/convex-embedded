@@ -2,8 +2,10 @@
  * The TypeScript half of the chunk core's parity (`crates/bench/src/merge/chunk.rs` is the Rust
  * half, `crates/bench/src/merge/chunk/world.rs` the same harness): `search <seeds> [control]` runs
  * k4fix.md's adversarial search over every config and prints one line each, with a digest of every
- * seed's final chunks and router; `codec` prints seeded chunks, rows and answers in hex. Every line
- * must match the Rust core's.
+ * seed's final chunks and router; `marks <seeds> [untranslated|positional|reverse]` the same with
+ * wmarkspike.md's mark ops and mark oracle; `hostile` one row naming 1,000,000 offsets over 10
+ * chars; `codec` prints seeded chunks, rows and answers in hex. Every line must match the Rust
+ * core's.
  */
 import type { Value } from "convex/values";
 
@@ -12,7 +14,7 @@ import { EmbeddedInvariantError, errorMessage } from "../../src/lib/error";
 import { Writer as Bytes } from "../../src/lib/writer";
 import { Writer } from "../../src/sequence/id";
 import { Chunk } from "../../src/sequence/chunk/codec";
-import { type Bound, type Chunks, Fold } from "../../src/sequence/chunk/fold";
+import { type Bound, type Chunks, type Content, Fold } from "../../src/sequence/chunk/fold";
 import { Author, Element, type Inc, Key, type Run, Runs } from "../../src/sequence/chunk/key";
 import { KeyMaps } from "../../src/sequence/chunk/map";
 import { Marks, type Stretch } from "../../src/sequence/chunk/marks";
@@ -62,14 +64,28 @@ const runKey = (run: Run): string =>
     )
     .join(",");
 
+/** A mark as its author saw it: the identities of the chars it named, and their visible
+ * positions, which only the positional control reads. */
+interface Marked {
+  readonly key: string;
+  readonly value: Value | undefined;
+  readonly ids: readonly number[];
+  readonly at: readonly [number, number];
+}
+
 interface Rec {
   readonly id: number;
   readonly writer: Writer;
   ops: Op[];
   readonly ins: number[];
   readonly del: number[];
+  readonly mark: Marked | undefined;
   sent: boolean;
 }
+
+/** What a search breaks on purpose: re-keyed incarnations seated at the router's end, or one of
+ * wmarkspike.md's three mark controls. */
+type Control = "none" | "append" | "untranslated" | "positional" | "reverse";
 
 class Store implements Chunks {
   readonly chunks = new Map<Inc, Chunk>();
@@ -83,20 +99,40 @@ class Store implements Chunks {
   }
 }
 
+/** The positional control: a mark over the chars at visible positions `from` to `from + len` of
+ * the fold's chunks as they stand. */
+const positional = (
+  fold: Fold,
+  [from, len]: readonly [number, number],
+  key: string,
+  value: Value | undefined,
+): void => {
+  let base = 0;
+  for (const { inc } of fold.router.entries) {
+    const chunk = fold.chunk(inc);
+    const chars = chunk.text.chars;
+    const [lo, hi] = [Math.max(from, base), Math.min(from + len, base + chars)];
+    if (lo < hi) chunk.marks = chunk.marks.paint([[lo - base, hi - lo]], key, value);
+    base += chars;
+  }
+};
+
 class Container {
   router: Router;
   readonly store = new Store();
   readonly maps = new KeyMaps();
   readonly next = { inc: 1 };
+  readonly content: Content = "marks";
   version = 1;
   rekeys = 0;
   byLevels = 0;
   translated = 0;
+  walked = 0;
 
   constructor(
     seed: string,
     readonly bound: Bound,
-    readonly append: boolean,
+    readonly control: Control,
   ) {
     const segs = seed.length === 0 ? [] : [Seg.of([Element.inc(1)], 0, seed)];
     const chunk = new Chunk(1, new Text(segs));
@@ -106,13 +142,36 @@ class Container {
 
   /** One fold, giving each record's writer an index in the field's dictionary `writers` at its
    * first record. */
-  fold(records: readonly (readonly [Writer, readonly Op[]])[], writers: Writers): void {
+  fold(
+    records: readonly (readonly [Writer, readonly Op[]])[],
+    at: readonly (readonly [number, number] | undefined)[],
+    writers: Writers,
+  ): void {
     const owns = records.map(([writer]) => writers.admit(writer));
-    const fold = new Fold("text", this.router.clone(), this.maps, this.store);
-    records.forEach(([, ops], at) => {
-      for (const op of ops) fold.step(op, owns[at] ?? 0);
+    const fold = new Fold(this.content, this.router.clone(), this.maps, this.store);
+    const late: [Op, number][] = [];
+    records.forEach(([, ops], index) => {
+      const own = owns[index] ?? 0;
+      for (const op of ops) {
+        if (op.kind !== "mark" || this.control === "none" || this.control === "append")
+          fold.step(op, own);
+        else if (this.control === "untranslated") {
+          const router = fold.router.clone();
+          for (const span of op.spans) {
+            const held = { run: Runs.resolve(span.run, own), off: span.off, len: span.len };
+            const first = held.run[0];
+            if (first?.kind === "inc" && router.holds(first.inc))
+              fold.chunk(first.inc).paint(router, held, op.key, op.value);
+          }
+        } else if (this.control === "positional") {
+          const seen = at[index];
+          if (seen !== undefined) positional(fold, seen, op.key, op.value);
+        } else late.push([op, own]);
+      }
     });
+    for (const [op, own] of late.reverse()) fold.step(op, own);
     const folded = fold.finish(this.bound, this.next, this.version);
+    this.walked += folded.walked;
     this.translated += folded.translated;
     this.rekeys += folded.maps.length;
     const before = new Set(this.router.entries.map((entry) => entry.inc));
@@ -122,7 +181,7 @@ class Container {
       this.store.chunks.delete(map.inc);
       this.maps.insert(map);
     }
-    if (this.append) {
+    if (this.control === "append") {
       const entries = folded.router.entries;
       this.router = new Router([
         ...entries.filter((entry) => before.has(entry.inc)),
@@ -132,14 +191,20 @@ class Container {
     this.version += 1;
   }
 
-  head(): Text {
+  /** Every chunk in router order, as one text and its marks. */
+  head(): Chunk {
     const segs: Seg[] = [];
+    const stretches: Stretch[] = [];
+    let base = 0;
     for (const entry of this.router.entries) {
       const chunk = this.store.chunks.get(entry.inc);
-      if (chunk !== undefined)
-        for (const seg of chunk.text.segs) segs.push(new Seg(seg.run, seg.off, seg.len, seg.text));
+      if (chunk === undefined) continue;
+      for (const seg of chunk.text.segs) segs.push(new Seg(seg.run, seg.off, seg.len, seg.text));
+      for (const stretch of chunk.marks.stretches)
+        stretches.push({ ...stretch, start: stretch.start + base });
+      base += chunk.text.chars;
     }
-    return new Text(segs);
+    return new Chunk(0, new Text(segs), new Marks(stretches));
   }
 
   digest(hash: { value: number }): number {
@@ -160,17 +225,39 @@ class Container {
   }
 }
 
+/** A mark op's key, value and spans. */
+type Mark = readonly [string, Value | undefined, readonly Span[]];
+
+/** A record's ops in the keys of the incarnations that stand at `upto`: its deletes, its insert's
+ * pieces, then its marks. */
+class Translated {
+  constructor(
+    readonly dels: readonly Span[],
+    readonly ins: readonly Seg[],
+    readonly marks: readonly Mark[],
+  ) {}
+
+  /** Applies them to a view whose keys are `router`'s. */
+  apply(view: Chunk, router: Router): void {
+    for (const span of this.dels) view.strike(router, span);
+    for (const seg of this.ins) view.place(router, new Seg(seg.run, seg.off, seg.len, seg.text));
+    for (const [key, value, spans] of this.marks)
+      for (const span of spans) view.paint(router, span, key, value);
+  }
+}
+
 const translate = (
   maps: KeyMaps,
   ops: readonly Op[],
   upto: number,
   own: number | undefined,
-): [Span[], Seg[]] => {
+): Translated => {
   const read = new Set<Inc>();
   const held = (span: Span): Span =>
     own === undefined ? span : { run: Runs.resolve(span.run, own), off: span.off, len: span.len };
   const dels: Span[] = [];
   const ins: Seg[] = [];
+  const marks: Mark[] = [];
   for (const op of ops) {
     if (op.kind === "delete")
       for (const span of op.spans) dels.push(...maps.current(held(span), upto, read));
@@ -182,13 +269,47 @@ const translate = (
           ins.push(Seg.of(piece.run, piece.off, rest.slice(0, cut)));
           rest = rest.slice(cut);
         }
-    } else throw new EmbeddedInvariantError("marks are not in this harness");
+    } else {
+      const spans: Span[] = [];
+      for (const span of op.spans) spans.push(...maps.current(held(span), upto, read));
+      marks.push([op.key, op.value, spans]);
+    }
   }
-  return [dels, ins];
+  return new Translated(dels, ins, marks);
+};
+
+/** What the mark oracle found, by (char, mark key) (wmarkspike.md, The search). */
+interface Faults {
+  lost: number;
+  resurrected: number;
+  wrong: number;
+  extra: number;
+  marked: number;
+}
+
+const faultless = (): Faults => ({ lost: 0, resurrected: 0, wrong: 0, extra: 0, marked: 0 });
+
+const faulty = (faults: Faults): boolean =>
+  faults.lost + faults.resurrected + faults.wrong + faults.extra > 0;
+
+const spelled = (value: Value): string => {
+  const out = new Bytes();
+  out.value(value);
+  return Hex.encode(out.finish());
+};
+
+/** A mark section's canonical bytes over a whole view: equal marks on equal chars, whatever their
+ * keys. */
+const section = (view: Chunk): string => {
+  const out = new Bytes();
+  view.marks.write(out, view.text.chars);
+  return Hex.encode(out.finish());
 };
 
 class World {
   readonly field: Container;
+  quiet = false;
+  readonly atFolds: Faults = faultless();
   readonly writers = new Writers();
   rows: Rec[] = [];
   readonly folded = new Set<number>();
@@ -204,7 +325,7 @@ class World {
     bound: Bound,
     readonly random: Random,
     readonly refuse: number,
-    append: boolean,
+    control: Control,
   ) {
     let seed = "";
     for (let at = 0; at < seedLen; at++) {
@@ -212,7 +333,7 @@ class World {
       seed += idChar(this.nextId);
       this.nextId += 1;
     }
-    this.field = new Container(seed, bound, append);
+    this.field = new Container(seed, bound, control);
   }
 
   fold(): void {
@@ -220,15 +341,70 @@ class World {
     this.rows = [];
     this.field.fold(
       rows.map((rec) => [rec.writer, rec.ops] as const),
+      rows.map((rec) => rec.mark?.at),
       this.writers,
     );
     for (const rec of rows) {
       this.folded.add(rec.id);
       this.applied.push(rec);
     }
-    this.snapshots.push(this.field.head().render());
+    if (this.quiet) return;
+    const head = this.field.head();
+    this.snapshots.push(head.text.render());
+    if (rows.some((rec) => rec.mark !== undefined)) {
+      const faults = marksAgainst(this, head);
+      this.atFolds.lost += faults.lost;
+      this.atFolds.resurrected += faults.resurrected;
+      this.atFolds.wrong += faults.wrong;
+      this.atFolds.extra += faults.extra;
+    }
   }
 }
+
+/** The mark oracle: each surviving char's value under each mark key is the last committed op whose
+ * author saw that char, none when it cleared it. */
+const marksAgainst = (world: World, head: Chunk): Faults => {
+  const oracle = new Map<string, string>();
+  const ever = new Set<string>();
+  for (const rec of world.applied) {
+    const mark = rec.mark;
+    if (mark === undefined) continue;
+    for (const id of mark.ids) {
+      const name = `${id}|${mark.key}`;
+      ever.add(name);
+      if (mark.value === undefined) oracle.delete(name);
+      else oracle.set(name, spelled(mark.value));
+    }
+  }
+  const ids = Array.from(head.text.render(), charId);
+  const store = new Map<string, string>();
+  for (const stretch of head.marks.stretches) {
+    const value = spelled(stretch.value);
+    for (let at = stretch.start; at < stretch.start + stretch.len; at++) {
+      const id = ids[at];
+      if (id === undefined) throw new EmbeddedInvariantError("a stretch past the head's chars");
+      const name = `${id}|${stretch.key}`;
+      if (store.has(name))
+        throw new EmbeddedInvariantError("two stretches of one mark key overlap");
+      store.set(name, value);
+    }
+  }
+  const alive = new Set(ids);
+  const faults = faultless();
+  for (const [name, want] of oracle) {
+    if (!alive.has(Number(name.slice(0, name.indexOf("|"))))) continue;
+    faults.marked += 1;
+    const got = store.get(name);
+    if (got === undefined) faults.lost += 1;
+    else if (got !== want) faults.wrong += 1;
+  }
+  for (const name of store.keys()) {
+    if (oracle.has(name)) continue;
+    if (ever.has(name)) faults.resurrected += 1;
+    else faults.extra += 1;
+  }
+  return faults;
+};
 
 const joined = (spans: Span[], char: Span): void => {
   const last = spans[spans.length - 1];
@@ -245,11 +421,11 @@ class Dev {
   /** Its index in the field's dictionary, once a check read it. */
   index: number | undefined;
   readonly chars: Counter = { next: 1 };
-  head: Text;
+  head: Chunk;
   router: Router;
   since: number;
   pending: Rec[] = [];
-  #seen: [Text, number] | undefined;
+  #seen: [Chunk, number] | undefined;
   offline = false;
 
   constructor(index: number, world: World) {
@@ -263,29 +439,27 @@ class Dev {
     return Author.device(this.index ?? "own");
   }
 
-  view(world: World): Text {
-    let [text, count] = this.#seen ?? [this.head.clone(), 0];
+  view(world: World): Chunk {
+    let [view, count] = this.#seen ?? [this.head.clone(), 0];
     for (; count < this.pending.length; count++) {
       const rec = this.pending[count];
       if (rec === undefined) continue;
-      const [dels, ins] = translate(world.field.maps, rec.ops, this.since, this.index);
-      for (const span of dels) text.strike(this.router, span);
-      for (const seg of ins) text.place(this.router, seg);
+      translate(world.field.maps, rec.ops, this.since, this.index).apply(view, this.router);
     }
-    this.#seen = [text, count];
-    return text;
+    this.#seen = [view, count];
+    return view;
   }
 
   #snap(world: World): void {
-    world.snapshots.push(this.view(world).render());
+    if (!world.quiet) world.snapshots.push(this.view(world).text.render());
   }
 
   len(world: World): number {
-    return this.view(world).chars;
+    return this.view(world).text.chars;
   }
 
   kind(world: World, pos: number, len: number): void {
-    const view = this.view(world);
+    const view = this.view(world).text;
     const p = Math.min(pos, view.chars);
     const left = p > 0 ? view.at(p - 1) : undefined;
     const right = view.at(p);
@@ -303,16 +477,17 @@ class Dev {
       ops: [{ kind: "insert", spans: [{ run: made.run, off: made.off, len }], text }],
       ins: ids,
       del: [],
+      mark: undefined,
       sent: false,
     });
     this.#snap(world);
   }
 
-  erase(world: World, pos: number, len: number): void {
-    const view = this.view(world);
-    const n = view.chars;
-    if (pos >= n) return;
-    const take = Math.min(len, n - pos);
+  /** The chars at visible positions `pos` to `pos + len` of its view, as spans, and their
+   * identities. */
+  #named(world: World, pos: number, len: number): [Span[], number[]] {
+    const view = this.view(world).text;
+    const take = Math.min(len, Math.max(view.chars - pos, 0));
     const rendered = Array.from(view.render());
     const spans: Span[] = [];
     const ids: number[] = [];
@@ -323,12 +498,36 @@ class Dev {
       if (c !== undefined) ids.push(charId(c));
       joined(spans, char);
     }
+    return [spans, ids];
+  }
+
+  erase(world: World, pos: number, len: number): void {
+    if (pos >= this.len(world)) return;
+    const [spans, ids] = this.#named(world, pos, len);
     this.pending.push({
       id: world.nextRec++,
       writer: this.writer,
       ops: [{ kind: "delete", spans }],
       ins: [],
       del: ids,
+      mark: undefined,
+      sent: false,
+    });
+    this.#snap(world);
+  }
+
+  /** Marks the chars at visible positions `pos` to `pos + len` of its view: the op names their
+   * keys as a delete range does. */
+  mark(world: World, pos: number, len: number, key: string, value: Value | undefined): void {
+    if (pos >= this.len(world)) return;
+    const [spans, ids] = this.#named(world, pos, len);
+    this.pending.push({
+      id: world.nextRec++,
+      writer: this.writer,
+      ops: [{ kind: "mark", key, value, spans }],
+      ins: [],
+      del: [],
+      mark: { key, value, ids, at: [pos, ids.length] },
       sent: false,
     });
     this.#snap(world);
@@ -379,38 +578,43 @@ class Dev {
     const esc = this.head.clone();
     const fresh = this.head.clone();
     const now = new Map<string, Span>();
-    for (const rec of this.pending) {
-      const [dels, ins] = translate(maps, rec.ops, this.since, this.index);
-      if (rec.sent) {
-        for (const span of dels) {
-          esc.strike(this.router, span);
-          fresh.strike(this.router, span);
-        }
-        for (const seg of ins) {
-          esc.place(this.router, new Seg(seg.run, seg.off, seg.len, seg.text));
-          fresh.place(this.router, seg);
-        }
-        continue;
-      }
-      const spans: Span[] = [];
-      for (const span of dels) {
-        esc.strike(this.router, span);
+    const through = (spans: readonly Span[]): Span[] => {
+      const out: Span[] = [];
+      for (const span of spans)
         for (let k = 0; k < span.len; k++) {
           const off = span.off + k;
-          joined(spans, now.get(`${runKey(span.run)}|${off}`) ?? { run: span.run, off, len: 1 });
+          joined(out, now.get(`${runKey(span.run)}|${off}`) ?? { run: span.run, off, len: 1 });
         }
+      return out;
+    };
+    for (const rec of this.pending) {
+      const translated = translate(maps, rec.ops, this.since, this.index);
+      if (rec.sent) {
+        translated.apply(esc, this.router);
+        translated.apply(fresh, this.router);
+        continue;
       }
+      const { dels, ins, marks } = translated;
+      for (const span of dels) esc.strike(this.router, span);
+      const spans = through(dels);
       for (const span of spans) fresh.strike(this.router, span);
       const ops: Op[] = [];
       if (spans.length > 0) ops.push({ kind: "delete", spans });
+      const marked: Op[] = [];
+      for (const [key, value, named] of marks) {
+        for (const span of named) esc.paint(this.router, span, key, value);
+        const mapped = through(named);
+        for (const span of mapped) fresh.paint(this.router, span, key, value);
+        marked.push({ kind: "mark", key, value, spans: mapped });
+      }
       const first = ins[0];
       if (first !== undefined) {
         for (const seg of ins) esc.place(this.router, new Seg(seg.run, seg.off, seg.len, seg.text));
-        const at = esc.position(this.router, Key.char(first.run, first.off));
+        const at = esc.text.position(this.router, Key.char(first.run, first.off));
         const text = ins.map((seg) => seg.text).join("");
         const len = Scalars.count(text);
-        const left = at > 0 ? fresh.at(at - 1) : undefined;
-        const right = fresh.at(at);
+        const left = at > 0 ? fresh.text.at(at - 1) : undefined;
+        const right = fresh.text.at(at);
         const made = Mint.run(keyOf(left), keyOf(right), len, this.author, this.chars, this.router);
         fresh.place(this.router, Seg.of(made.run, made.off, text));
         let k = 0;
@@ -425,9 +629,10 @@ class Dev {
           }
         ops.push({ kind: "insert", spans: [{ run: made.run, off: made.off, len }], text });
       }
+      ops.push(...marked);
       rec.ops = ops;
     }
-    if (esc.render() !== fresh.render())
+    if (esc.text.render() !== fresh.text.render() || section(esc) !== section(fresh))
       throw new EmbeddedInvariantError(
         "remint: the re-minted view differs from the translated one",
       );
@@ -440,10 +645,12 @@ interface Checked {
   readonly lost: number;
   readonly extra: number;
   readonly inversions: number;
+  readonly marks: Faults;
 }
 
 const check = (world: World, devices: readonly Dev[]): Checked => {
-  const text = world.field.head().render();
+  const head = world.field.head();
+  const text = head.text.render();
   const pos = new Map<number, number>();
   let dup = 0;
   let index = 0;
@@ -468,10 +675,22 @@ const check = (world: World, devices: readonly Dev[]): Checked => {
       prev = at;
     }
   }
+  const marked = section(head);
   let converged = true;
-  for (const device of devices)
-    converged &&= device.pending.length === 0 && device.view(world).render() === text;
-  return { converged, dup, lost, extra, inversions };
+  for (const device of devices) {
+    const view = device.view(world);
+    converged &&= view.text.render() === text && section(view) === marked;
+    converged &&= device.pending.length === 0;
+  }
+  const end = marksAgainst(world, head);
+  const marks: Faults = {
+    lost: end.lost + world.atFolds.lost,
+    resurrected: end.resurrected + world.atFolds.resurrected,
+    wrong: end.wrong + world.atFolds.wrong,
+    extra: end.extra + world.atFolds.extra,
+    marked: end.marked,
+  };
+  return { converged, dup, lost, extra, inversions, marks };
 };
 
 type Shape = "any" | "nest" | "prepend";
@@ -550,13 +769,37 @@ const CONFIGS: readonly Config[] = [
   ),
 ];
 
-const fuzz = (seed: number, o: Config, append: boolean): { world: World; checked: Checked } => {
+/** wmarkspike.md's mark rate a step. */
+const MARKS = 0.15;
+const MARK_KEYS = ["b", "i", "a"] as const;
+
+const markStep = (d: Dev, world: World): void => {
+  const n = d.len(world);
+  const key = MARK_KEYS[world.random.below(MARK_KEYS.length)] ?? "b";
+  const value =
+    key === "a"
+      ? world.random.next() < 0.3
+        ? undefined
+        : `u${world.random.below(4)}`
+      : world.random.next() < 0.5
+        ? true
+        : undefined;
+  const pos = world.random.below(Math.max(n, 1));
+  d.mark(world, pos, 1 + world.random.below(6), key, value);
+};
+
+const fuzz = (
+  seed: number,
+  o: Config,
+  control: Control,
+  marks: boolean,
+): { world: World; checked: Checked } => {
   const world = new World(
     o.seedLen,
     { bytes: o.bytes, chars: NONE, runs: o.runs },
     new Random(seed),
     o.refuse,
-    append,
+    control,
   );
   const devices = Array.from({ length: o.devices }, (_, index) => new Dev(index + 1, world));
   const carets = devices.map(() => 0);
@@ -564,6 +807,10 @@ const fuzz = (seed: number, o: Config, append: boolean): { world: World; checked
     const which = world.random.below(devices.length);
     const d = devices[which];
     if (d === undefined) continue;
+    if (marks && world.random.next() < MARKS) {
+      markStep(d, world);
+      continue;
+    }
     const roll = world.random.next();
     if (o.shape === "nest" && roll < 0.55) {
       const n = d.len(world);
@@ -608,17 +855,24 @@ const fuzz = (seed: number, o: Config, append: boolean): { world: World; checked
   return { world, checked: check(world, devices) };
 };
 
-const search = (o: Config, seeds: number, append: boolean): Record<string, unknown> => {
+const search = (
+  o: Config,
+  seeds: number,
+  control: Control,
+  marks: boolean,
+): Record<string, unknown> => {
   let failures = 0;
   let threw = 0;
   let first: string | null = null;
   const kinds = { converged: 0, dup: 0, lost: 0, extra: 0, inversions: 0 };
+  const runs = { lost: 0, resurrected: 0, wrong: 0, extra: 0 };
+  let [markOps, marked, walked] = [0, 0, 0];
   let [rekeys, byLevels, most, applied, sentDeepest, translated, bytes] = [0, 0, 0, 0, 0, 0, 0];
   const hash = { value: 0x811c9dc5 };
   for (let seed = 1; seed <= seeds; seed++) {
     let ran: { world: World; checked: Checked };
     try {
-      ran = fuzz(seed, o, append);
+      ran = fuzz(seed, o, control, marks);
     } catch (error) {
       threw += 1;
       failures += 1;
@@ -633,8 +887,22 @@ const search = (o: Config, seeds: number, append: boolean): Record<string, unkno
     applied += ran.world.applied.length;
     sentDeepest = Math.max(sentDeepest, ran.world.sentDeepest);
     bytes += field.digest(hash);
+    walked += field.walked;
+    markOps += ran.world.applied.filter((rec) => rec.mark !== undefined).length;
     const c = ran.checked;
-    if (!c.converged || c.dup > 0 || c.lost > 0 || c.extra > 0 || c.inversions > 0) {
+    marked += c.marks.marked;
+    runs.lost += c.marks.lost > 0 ? 1 : 0;
+    runs.resurrected += c.marks.resurrected > 0 ? 1 : 0;
+    runs.wrong += c.marks.wrong > 0 ? 1 : 0;
+    runs.extra += c.marks.extra > 0 ? 1 : 0;
+    if (
+      !c.converged ||
+      c.dup > 0 ||
+      c.lost > 0 ||
+      c.extra > 0 ||
+      c.inversions > 0 ||
+      faulty(c.marks)
+    ) {
       failures += 1;
       first ??= `seed ${seed}`;
       kinds.converged += c.converged ? 0 : 1;
@@ -646,7 +914,7 @@ const search = (o: Config, seeds: number, append: boolean): Record<string, unkno
   }
   return {
     search: o.name,
-    control: append,
+    control,
     seeds,
     failures,
     kinds,
@@ -659,6 +927,17 @@ const search = (o: Config, seeds: number, append: boolean): Record<string, unkno
     deepestKeySent: sentDeepest,
     mapsTranslatedThrough: translated,
     finalChunkBytes: bytes,
+    segmentsWalked: walked,
+    marks: marks
+      ? {
+          opsApplied: markOps,
+          charKeysMarkedAtEnd: marked,
+          runsLost: runs.lost,
+          runsResurrected: runs.resurrected,
+          runsWrong: runs.wrong,
+          runsExtra: runs.extra,
+        }
+      : null,
     digest: hash.value.toString(16).padStart(8, "0"),
   };
 };
@@ -802,6 +1081,54 @@ const codecLine = (seed: number): Record<string, unknown> => {
   };
 };
 
+/** The hostile span's length: bounded only by its message. */
+const LENGTH = 1_000_000;
+
+/** A container of 5 seed chars with a char typed after each, folded: 10 chars in 10 segments. */
+const ten = (): World => {
+  const world = new World(5, { bytes: NONE, chars: NONE, runs: NONE }, new Random(1), 0, "none");
+  const d = new Dev(1, world);
+  for (const at of [1, 3, 5, 7, 9]) d.kind(world, at, 1);
+  d.send(world, NONE);
+  world.fold();
+  return world;
+};
+
+const hostileRow = (world: World, op: Op): Record<string, unknown> => {
+  const before = world.field.head();
+  const [chars, segments] = [before.text.chars, before.text.segs.length];
+  const walked = world.field.walked;
+  try {
+    world.field.fold([[writer(99), [op]]], [], world.writers);
+  } catch (error) {
+    return { chars, segments, error: errorMessage(error) };
+  }
+  const head = world.field.head();
+  return {
+    chars,
+    segments,
+    walked: world.field.walked - walked,
+    charsAfter: head.text.chars,
+    stretchesAfter: head.marks.stretches.length,
+  };
+};
+
+const hostile = (): Record<string, unknown> => {
+  const span: Span = { run: [Element.inc(1)], off: 0, len: LENGTH };
+  return {
+    hostile: LENGTH,
+    delete: hostileRow(ten(), { kind: "delete", spans: [span] }),
+    mark: hostileRow(ten(), { kind: "mark", key: "b", value: true, spans: [span] }),
+  };
+};
+
+const CONTROLS: Readonly<Record<string, Control>> = {
+  control: "append",
+  untranslated: "untranslated",
+  positional: "positional",
+  reverse: "reverse",
+};
+
 export class ChunkParity {
   /** Prints the lines; false when a non-control search failed or a control found nothing. */
   static run(this: void, args: readonly string[]): boolean {
@@ -811,13 +1138,20 @@ export class ChunkParity {
         process.stdout.write(`${JSON.stringify(codecLine(seed))}\n`);
       return true;
     }
-    const control = flag === "control";
+    if (command === "hostile") {
+      process.stdout.write(`${JSON.stringify(hostile())}\n`);
+      return true;
+    }
+    const marks = command === "marks";
+    const control = flag === undefined ? "none" : CONTROLS[flag];
+    const allowed = marks ? control !== "append" : control === "none" || control === "append";
+    if (control === undefined || !allowed) return false;
     let failed = 0;
     for (const o of CONFIGS) {
-      const line = search(o, Number(seeds), control);
+      const line = search(o, Number(seeds), control, marks);
       failed += Number(line.failures);
       process.stdout.write(`${JSON.stringify(line)}\n`);
     }
-    return control ? failed > 0 : failed === 0;
+    return control === "none" ? failed === 0 : failed > 0;
   }
 }

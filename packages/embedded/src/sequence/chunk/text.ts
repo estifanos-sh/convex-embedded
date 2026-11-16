@@ -15,6 +15,21 @@ export interface Span {
   readonly len: number;
 }
 
+/** Held chars of a span: `len` chars from scalar `from` of segment `index`, which stand at char
+ * `at` of the text. */
+export interface Piece {
+  readonly index: number;
+  readonly from: number;
+  readonly len: number;
+  readonly at: number;
+}
+
+/** The chars a span names that a text holds, in order, and the segments the walk read. */
+export interface Held {
+  readonly pieces: readonly Piece[];
+  readonly walked: number;
+}
+
 export class Scalars {
   static count(this: void, text: string): number {
     let n = 0;
@@ -120,25 +135,27 @@ export class Text {
   }
 
   /** Places an insert at its key, joining a segment of its run it continues; a key held already
-   * is left as it is. Answers the chars placed. */
-  place(router: Router, ins: Seg): number {
+   * is left as it is. Answers the char at which its chars now stand, or none when it held them. */
+  place(router: Router, ins: Seg): number | undefined {
     const n = ins.len;
     const at = this.upper(router, ins.key);
+    const before = this.#before(at);
     const prev = this.segs[at - 1];
     if (prev !== undefined) {
       const same = Runs.equal(prev.run, ins.run);
-      if (same && ins.off >= prev.off && ins.off < prev.end) return 0;
+      const start = before - prev.len;
+      if (same && ins.off >= prev.off && ins.off < prev.end) return undefined;
       if (same && prev.end === ins.off) {
         prev.text += ins.text;
         prev.len += n;
-        return n;
+        return before;
       }
       const cut = prev.below(router, ins.key);
       if (cut < prev.len) {
         const rest = prev.part(cut, prev.len);
         this.segs[at - 1] = prev.part(0, cut);
         this.segs.splice(at, 0, ins, rest);
-        return n;
+        return start + cut;
       }
     }
     const next = this.segs[at];
@@ -146,19 +163,29 @@ export class Text {
       next.off = ins.off;
       next.text = ins.text + next.text;
       next.len += n;
-      return n;
+      return before;
     }
     this.segs.splice(at, 0, ins);
+    return before;
+  }
+
+  /** The chars of the segments before segment `index`. */
+  #before(index: number): number {
+    let n = 0;
+    for (let at = 0; at < index; at++) n += this.segs[at]?.len ?? 0;
     return n;
   }
 
-  /** Drops the chars of a span it holds; a key it does not hold is no work. Answers the chars
-   * dropped. */
-  strike(router: Router, span: Span): number {
+  /** Drops the chars of a span it holds; a key it does not hold is no work. Answers what it
+   * dropped, where the chars stood before it dropped them. */
+  strike(router: Router, span: Span): Held {
+    const pieces: Piece[] = [];
+    let walked = 0;
     let struck = 0;
     let pos = span.off;
     const end = span.off + span.len;
     while (pos < end) {
+      walked += 1;
       const index = this.upper(router, Key.char(span.run, pos)) - 1;
       const seg = this.segs[index];
       if (seg === undefined || !Runs.equal(seg.run, span.run) || pos < seg.off || pos >= seg.end) {
@@ -167,6 +194,7 @@ export class Text {
       }
       const from = pos - seg.off;
       const n = Math.min(seg.len - from, end - pos);
+      pieces.push({ index, from, len: n, at: this.#before(index) + from + struck });
       const parts: Seg[] = [];
       if (from > 0) parts.push(seg.part(0, from));
       if (from + n < seg.len) parts.push(seg.part(from + n, seg.len));
@@ -174,7 +202,31 @@ export class Text {
       struck += n;
       pos += n;
     }
-    return struck;
+    return { pieces, walked };
+  }
+
+  /** The chars of a span it holds. It walks the segments from the span's first key to its end, so
+   * its cost is the chars held between them, never the span's length. */
+  held(router: Router, span: Span): Held {
+    const end = span.off + span.len;
+    const stop = Key.char(span.run, end);
+    let index = this.upper(router, Key.char(span.run, span.off));
+    const prev = this.segs[index - 1];
+    if (prev !== undefined && Runs.equal(prev.run, span.run) && span.off < prev.end) index -= 1;
+    let at = this.#before(index);
+    const pieces: Piece[] = [];
+    let walked = 0;
+    for (let seg = this.segs[index]; seg !== undefined; seg = this.segs[++index]) {
+      if (router.cmp(seg.key, stop) >= 0) break;
+      walked += 1;
+      if (Runs.equal(seg.run, span.run)) {
+        const [lo, hi] = [Math.max(seg.off, span.off), Math.min(seg.end, end)];
+        if (lo < hi)
+          pieces.push({ index, from: lo - seg.off, len: hi - lo, at: at + lo - seg.off });
+      }
+      at += seg.len;
+    }
+    return { pieces, walked };
   }
 
   /** The char at visible position `index`, as a span of one. */

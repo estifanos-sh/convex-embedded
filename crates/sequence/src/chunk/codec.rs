@@ -18,10 +18,11 @@
 
 use std::rc::Rc;
 
-use value::{Reader, Refusal, Writer as Bytes};
+use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::key::{Author, El, Inc, Minter, Run, Who};
 use super::marks::Marks;
+use super::router::Router;
 use super::text::{Seg, Span, Text};
 
 fn element(out: &mut Bytes, element: &El) {
@@ -202,6 +203,39 @@ impl Chunk {
             text,
             marks: Marks::default(),
         }
+    }
+
+    /// Places an insert's chars, unmarked (docs/spec/fields/conflicts.yaml, Marks). Answers
+    /// whether it placed them.
+    pub fn place(&mut self, router: &Router, ins: Seg) -> Result<bool, crate::Error> {
+        let n = ins.len;
+        Ok(self.text.place(router, ins)?.is_some())
+    }
+
+    /// Drops the chars of a span it holds, and their marks with them. Answers the segments its
+    /// walk read.
+    pub fn strike(&mut self, router: &Router, span: &Span) -> Result<usize, crate::Error> {
+        let held = self.text.strike(router, span)?;
+        Ok(held.walked)
+    }
+
+    /// The chars of a span it holds take `value` under mark `key`, or lose the key when there is
+    /// none. Answers the segments its walk read.
+    pub fn paint(
+        &mut self,
+        router: &Router,
+        span: &Span,
+        key: &str,
+        value: Option<&Value>,
+    ) -> Result<usize, crate::Error> {
+        let held = self.text.held(router, span)?;
+        let ranges: Vec<(usize, usize)> = held
+            .pieces
+            .iter()
+            .map(|piece| (piece.at, piece.len))
+            .collect();
+        self.marks.paint(&ranges, key, value);
+        Ok(held.walked)
     }
 
     /// Its bytes; a mark section that names a char it does not hold is refused.
