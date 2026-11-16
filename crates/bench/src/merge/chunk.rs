@@ -70,6 +70,8 @@ mod driver;
 mod held;
 mod hostile;
 mod keyed;
+#[cfg(feature = "device")]
+mod kernel;
 mod lists;
 #[cfg(not(target_arch = "wasm32"))]
 mod replica;
@@ -613,6 +615,10 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         }
         #[cfg(not(target_arch = "wasm32"))]
         [command, case] if command == "driver" && case == "flip" => driver::flip(),
+        #[cfg(feature = "device")]
+        [command, case, rest @ ..] if command == "driver" && case == "kernel" => {
+            kernel::gate(rest.first().map(String::as_str))
+        }
         [command, case, rest @ ..] if command == "driver" && case == "order" => {
             driver::order(rest.first().is_some_and(|control| control == "anchor"))
         }

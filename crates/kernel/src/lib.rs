@@ -13,6 +13,7 @@
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod acks;
 mod calls;
 mod client;
 mod dispatch;
@@ -27,6 +28,7 @@ mod journal;
 mod outbox;
 mod reads;
 mod replication;
+pub mod rerun;
 mod schedule;
 mod scope;
 #[cfg(unix)]
@@ -184,6 +186,7 @@ pub struct Core {
     #[cfg(unix)]
     served: Option<served::Served>,
     replication: Replication,
+    acks: acks::Acks,
     /// The effects the host performs for an action, by the id its answer names.
     awaiting: BTreeMap<u32, (u64, u64)>,
     /// The scheduled job the core runs, and its kind.
@@ -378,6 +381,7 @@ impl Core {
             entropy,
             client: ClientState::default(),
             replication: Replication::default(),
+            acks: acks::Acks::default(),
             posted: VecDeque::new(),
             outbox: Outbox::default(),
             calls: Calls::new(Standing { key, identity }),
@@ -1071,6 +1075,7 @@ impl Core {
     /// replicates left, replication stops.
     fn leave(&mut self, provider: u32) {
         self.journal.retired(provider);
+        self.acks.leave(provider);
         if self
             .identity
             .retire(provider, &mut self.calls, &mut self.outbox)
