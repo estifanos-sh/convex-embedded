@@ -12,9 +12,10 @@ import type { Doc, Id } from "../server";
 import { Authors } from "./authors";
 import { Field, PENDING } from "./field";
 import { Records } from "./records";
-import { Recorded, type Snap, Snapshot } from "./snapshot";
+import { Recorded } from "./recorded";
+import { type Snap, Snapshot } from "./snapshot";
 import { type Reads, type Store, stored } from "./store";
-import { type Version, Versions } from "./version";
+import { type Version, sameVersion, digest } from "./version";
 
 export interface Hosted {
   readonly field: string;
@@ -38,7 +39,7 @@ export class Hosting {
     await recorded.hosted(field);
     const held = await Field.open(recorded, field, true);
     if (held === undefined) return recorded.snap;
-    const writer = Authors.hosted(field).hex;
+    const writer = new Authors(field).hosted.hex;
     const own = (await recorded.name(field, writer))?.index ?? PENDING;
     await held.all();
     for (const row of await recorded.own(field, writer))
@@ -56,7 +57,7 @@ export class Hosting {
       stale !== undefined && (await Hosting.#trusts(stale, hosted, counter)) ? stale : this.store;
     const field = await Field.open(reads, hosted.field, false);
     if (field === undefined || hosted.value === hosted.written) return null;
-    const writer = Authors.hosted(hosted.field).hex;
+    const writer = new Authors(hosted.field).hosted.hex;
     const named = await reads.name(hosted.field, writer);
     const own = named?.index ?? PENDING;
     await field.adopted(hosted.value);
@@ -98,9 +99,6 @@ export class Hosting {
       return false;
     const control = await stale.head(hosted.field);
     if (control === null) return hosted.entry === undefined;
-    return (
-      Versions.digest(hosted.value) === control.digest ||
-      Versions.equal(hosted.entry, control.version)
-    );
+    return digest(hosted.value) === control.digest || sameVersion(hosted.entry, control.version);
   }
 }

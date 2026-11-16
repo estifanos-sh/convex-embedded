@@ -10,13 +10,15 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { type Id, internalQuery, mutation, query } from "./server";
 import { Answers } from "./chunked/answer";
-import { Check, FurtherReads } from "./chunked/check";
+import { Check } from "./chunked/check";
+import { FurtherReads } from "./chunked/further";
 import { Folding } from "./chunked/fold";
 import { Hosting } from "./chunked/hosted";
 import { Tabled } from "./chunked/pass";
 import { Log } from "./chunked/log";
 import { type Snap, snapValidator } from "./chunked/snapshot";
-import { ConvexReads, ConvexStore, stored } from "./chunked/store";
+import { ConvexReads } from "./chunked/reads";
+import { ConvexStore, stored } from "./chunked/store";
 import { pairValidator, versionValidator } from "./chunked/version";
 import { Capabilities } from "./sequenced/capabilities";
 
@@ -56,11 +58,11 @@ export const check = query({
     whole: v.optional(v.boolean()),
   },
   returns: snapValidator,
-  handler: (ctx, args) => Check.read(new ConvexReads(ctx), args),
+  handler: (ctx, args) => new Check(new ConvexReads(ctx)).read(args),
 });
 
 /** The newest counter the writer's calls logged, which the push reads in its transaction to
- * trust its check's stale snapshot (`Check.behind`). */
+ * trust its check's stale snapshot (`Snapshot.behind`). */
 export const admitted = query({
   args: { writer: v.string() },
   returns: v.union(v.null(), v.number()),

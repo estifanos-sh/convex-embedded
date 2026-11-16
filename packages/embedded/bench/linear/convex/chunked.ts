@@ -24,10 +24,11 @@ import { components } from "./mount";
 import schema from "./schema";
 import type { Driving } from "../../../src/component/chunked/answer";
 import { Chain } from "../../../src/component/chunked/chain";
-import { Check, type Further, Head } from "../../../src/component/chunked/check";
+import type { Further } from "../../../src/component/chunked/further";
+import { Head } from "../../../src/component/chunked/head";
 import { type Logged, Records } from "../../../src/component/chunked/records";
-import type { Snap } from "../../../src/component/chunked/snapshot";
-import { type Version, Versions, versionValidator } from "../../../src/component/chunked/version";
+import { type Snap, Snapshot } from "../../../src/component/chunked/snapshot";
+import { type Version, digest, versionValidator } from "../../../src/component/chunked/version";
 import type { Doc } from "../../../src/component/server";
 import { EmbeddedInvariantError } from "../../../src/lib/error";
 import { Row } from "../../../src/sequence/chunk/op";
@@ -95,7 +96,7 @@ export const stale = internalQuery({
     const snap = await ctx.runQuery(components.embedded.chunks.check, {
       field: note,
       writer,
-      digest: Versions.digest(value),
+      digest: digest(value),
       ops,
       whole,
     });
@@ -142,12 +143,12 @@ export const push = mutation({
     const judge = async (whole: boolean) => {
       const args = { note, writer, ops: records, whole };
       let checked = await ctx.runQuery(STALE, args, { useStaleSnapshot: true });
-      if (await Check.behind(checked.snap, writer, admitted)) {
+      if (await new Snapshot(checked.snap).behind(writer, admitted)) {
         console.log("chunk-behind");
         checked = await ctx.runQuery(STALE, args);
       }
       const { value, snap } = checked;
-      const asked = { field: note, writer, digest: Versions.digest(value), ops: records };
+      const asked = { field: note, writer, digest: digest(value), ops: records };
       const head = await Head.open(snap, asked, value, further);
       const logged: Logged[] = [];
       const verdicts: string[] = [];
@@ -203,7 +204,7 @@ export const driving = internalQuery({
     const named = [job, read.control?.job, read.oldest?.wake];
     const held = new Map<string, boolean>();
     for (const id of named) if (id !== undefined) held.set(id, await live(ctx, id));
-    const decision = Chain.decide(read, job, (id) => held.get(id) === true, CODE);
+    const decision = new Chain(CODE).decide(read, job, (id) => held.get(id) === true);
     const at = ctx.meta.getSnapshotTs();
     if (decision.kind === "exit") return { exit: decision.why, at };
     if (decision.kind === "behind") return { at, why: "behind" };

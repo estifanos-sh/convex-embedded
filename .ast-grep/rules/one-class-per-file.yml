@@ -14,9 +14,6 @@ ignores:
   - packages/embedded/src/lib/error.ts
   - packages/embedded/src/lib/domain.ts
   # Baseline: debt, a file each, exempt whole until its last hit is fixed; remove it then.
-  - packages/embedded/src/component/chunked/check.ts # Check, Head
-  - packages/embedded/src/component/chunked/snapshot.ts # Snapshot
-  - packages/embedded/src/component/chunked/store.ts # ConvexStore
   - packages/embedded/src/component/sequenced/fragment.ts # Fragment
   - packages/embedded/src/lib/digest.ts # Hex; Hasher and Hex: src/sequence imports Hex from here
   - packages/embedded/src/node/client.ts # ConvexEmbeddedClient

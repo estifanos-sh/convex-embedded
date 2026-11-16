@@ -19,21 +19,23 @@ const derived = (hasher: Hasher): Writer => {
   return new Writer(bytes);
 };
 
-/** {@link Deployed} */
+/** {@link Deployed}: the writers of one field's deployment runs. */
 export class Authors {
-  /** A field's hosted writer, whose counter is `hosted:{field}`'s (build3.md §6). */
-  static hosted(this: void, field: string): Writer {
-    return derived(new Hasher(Domain.AUTHOR).text("hosted").text(field));
+  constructor(private readonly field: string) {}
+
+  /** The field's hosted writer, whose counter is `hosted:{field}`'s (build3.md §6). */
+  get hosted(): Writer {
+    return derived(new Hasher(Domain.AUTHOR).text("hosted").text(this.field));
   }
 
   /** The writer an outside write's adoption mints under, from counter 0: a pure function of the
    * control's version and the row value's digest, so every reader in the window mints the same
    * keys and two values never share one (build5.md §2.2). */
-  static adopt(this: void, field: string, version: Version, digest: string): Writer {
+  adopt(version: Version, digest: string): Writer {
     return derived(
       new Hasher(Domain.AUTHOR)
         .text("adopt")
-        .text(field)
+        .text(this.field)
         .text(`${version.counter}`)
         .text(version.nonce)
         .text(digest),

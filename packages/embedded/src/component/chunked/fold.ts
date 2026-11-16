@@ -19,7 +19,7 @@ import type { Doc, Id } from "../server";
 import { Field, type Judged } from "./field";
 import { Records } from "./records";
 import { type Store, stored } from "./store";
-import { type Cursor, UNFOLDED, type Version, Versions } from "./version";
+import { type Cursor, UNFOLDED, type Version, sameVersion, digest } from "./version";
 import type { Collected, Settled, Wedged } from "../../../../../docs/spec/fields/log.yaml";
 
 /** Why a fold flips a record, and the code its marker carries (build4.md §4, build5.md §4.3). */
@@ -222,7 +222,7 @@ export class Folding {
         break;
       }
     }
-    if (!changed && Versions.equal(asked.entry, control.version)) return { kind: "idle" };
+    if (!changed && sameVersion(asked.entry, control.version)) return { kind: "idle" };
     const doubled =
       narrowed === undefined || narrowed === 0 || applied < limit ? undefined : 2 * narrowed;
     const counter = control.version.counter + 1;
@@ -234,7 +234,7 @@ export class Folding {
     await this.#write(control, folded.router, folded.chunks, folded.maps);
     await this.store.patch("chunkHeads", control._id, {
       version,
-      digest: Versions.digest(value),
+      digest: digest(value),
       router: stored(Field.router(folded.router)),
       head: this.#headBytes(field, folded.router),
       next: field.next,

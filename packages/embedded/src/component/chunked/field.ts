@@ -22,7 +22,7 @@ import type { Kind } from "../../sequence/schema";
 import type { Doc } from "../server";
 import { Authors } from "./authors";
 import { type Fields, type Reads, stored } from "./store";
-import { UNFOLDED, Versions } from "./version";
+import { UNFOLDED, digest } from "./version";
 import type { Paged } from "../../../../../docs/spec/fields/log.yaml";
 
 /** {@link Paged}: a chunk is written again past 4 KB (build2.md §5), or past its run bound. */
@@ -127,7 +127,7 @@ export class Field {
   }
 
   static digestSeed(this: void, value: string): string {
-    return Versions.digest(Field.seed(value).chunk.encode());
+    return digest(Field.seed(value).chunk.encode());
   }
 
   /** The control an unstarted field's first fold writes (build4.md §8). */
@@ -139,7 +139,7 @@ export class Field {
       rowId: place.rowId,
       name: place.name,
       version: { counter: 0, nonce: "" },
-      digest: Versions.digest(value),
+      digest: digest(value),
       router: stored(Field.router(router)),
       head: stored(chunk.encode()),
       next: 2,
@@ -228,10 +228,10 @@ export class Field {
 
   /** {@link Field.adopted}'s writer, when the value is not the chunks'. */
   adopter(value: string): Writer | undefined {
-    const digest = Versions.digest(value);
-    return digest === this.control.digest
+    const held = digest(value);
+    return held === this.control.digest
       ? undefined
-      : Authors.adopt(this.field, this.control.version, digest);
+      : new Authors(this.field).adopt(this.control.version, held);
   }
 
   /** `adopt(control version, row value)`: the ops that take the chunks to `value`, applied, or

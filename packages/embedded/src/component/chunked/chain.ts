@@ -20,13 +20,9 @@ export type Decision =
  * rows; an older read is `behind`, and the job reads the same documents again in its transaction,
  * where it trusts them, and decides there. `code`: this deployment's wedge digest pair. */
 export class Chain {
-  static decide(
-    this: void,
-    driving: Driving,
-    job: string,
-    live: (id: string) => boolean,
-    code: { readonly code: string; readonly digest: string },
-  ): Decision {
+  constructor(private readonly code: { readonly code: string; readonly digest: string }) {}
+
+  decide(driving: Driving, job: string, live: (id: string) => boolean): Decision {
     const control = driving.control;
     const owns = control?.job === job;
     const trusted =
@@ -35,7 +31,7 @@ export class Chain {
     const oldest = driving.oldest;
     if (oldest === undefined) return { kind: "exit", why: "idle" };
     const wedge = control?.wedge;
-    if (wedge !== undefined && wedge.code === code.code && wedge.digest === code.digest)
+    if (wedge !== undefined && wedge.code === this.code.code && wedge.digest === this.code.digest)
       return { kind: "exit", why: "wedged" };
     if (owns && control?.bound !== undefined && oldest.ts > control.bound)
       return { kind: "exit", why: "owner" };

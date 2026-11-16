@@ -37,7 +37,10 @@ import { CommitTsPlaceholder, type GenericId } from "convex/values";
 
 import { Answers } from "../../src/component/chunked/answer";
 import { Chain } from "../../src/component/chunked/chain";
-import { Check, FurtherReads, Head } from "../../src/component/chunked/check";
+import { Check } from "../../src/component/chunked/check";
+import { FurtherReads } from "../../src/component/chunked/further";
+import { Head } from "../../src/component/chunked/head";
+import { Snapshot } from "../../src/component/chunked/snapshot";
 import { Field } from "../../src/component/chunked/field";
 import { FLIPS, Folding } from "../../src/component/chunked/fold";
 import { Hosting } from "../../src/component/chunked/hosted";
@@ -45,7 +48,7 @@ import { Log } from "../../src/component/chunked/log";
 import { Tabled } from "../../src/component/chunked/pass";
 import { type Logged, Records } from "../../src/component/chunked/records";
 import type { Chunked, Document, Fields, Patch, Store } from "../../src/component/chunked/store";
-import { type Pair, type Version, Versions } from "../../src/component/chunked/version";
+import { type Pair, type Version, digest } from "../../src/component/chunked/version";
 import type { Doc, Id } from "../../src/component/server";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Fold } from "../../src/sequence/chunk/fold";
@@ -632,8 +635,6 @@ class ModelStore implements Store {
   }
 }
 
-const digest = (value: string): string => Versions.digest(value);
-
 /** A device: its writer, its mint counter, and the records it keyed. */
 class Device {
   readonly writer: Writer;
@@ -737,7 +738,7 @@ class App {
     const note = this.db.notes.read(stale, field);
     const value = note?.body ?? "";
     const asked = { field, writer: device.hex, digest: digest(value), ops: [] };
-    const snap = await Check.read(new ModelStore(this.db, stale), { ...asked, digest: "" });
+    const snap = await new Check(new ModelStore(this.db, stale)).read({ ...asked, digest: "" });
     return await Head.open(snap, asked, value);
   }
 
@@ -806,7 +807,12 @@ class App {
         const note = this.db.notes.read(txn, field);
         const value = note?.body ?? "";
         const asked = { field, writer: device.hex, digest: digest(value), ops, whole };
-        return { note, value, asked, snap: await Check.read(new ModelStore(this.db, txn), asked) };
+        return {
+          note,
+          value,
+          asked,
+          snap: await new Check(new ModelStore(this.db, txn)).read(asked),
+        };
       };
       const txn = this.db.open("push");
       const admission = this.#admission(txn, device.hex);
@@ -818,7 +824,7 @@ class App {
         let checked = await read(stale, whole);
         const behind = this.trusting
           ? checked.snap.behind === true
-          : await Check.behind(checked.snap, device.hex, admission.logged);
+          : await new Snapshot(checked.snap).behind(device.hex, admission.logged);
         if (behind) {
           this.behind += 1;
           again = true;
@@ -905,7 +911,7 @@ class App {
     const decide = async (snapshot: bigint) => {
       const stale = this.db.open("query", snapshot);
       const driving = await new Answers(new ModelStore(this.db, stale)).driving(job.field);
-      return Chain.decide(driving, id, (other) => this.db.live(other, snapshot), this.code);
+      return new Chain(this.code).decide(driving, id, (other) => this.db.live(other, snapshot));
     };
     let decision = await decide(at);
     if (decision.kind === "behind") {
@@ -1362,7 +1368,7 @@ const held = async (seed: number, skip: boolean): Promise<Line> => {
       ops: [new Row(again).encode().slice().buffer],
     };
     const head = await Head.open(
-      await Check.read(new ModelStore(app.db, stale), asked),
+      await new Check(new ModelStore(app.db, stale)).read(asked),
       asked,
       value,
     );

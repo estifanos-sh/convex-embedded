@@ -33,15 +33,9 @@ export type Cursor = Infer<typeof cursorValidator>;
 /** The cursor before a field's first row. */
 export const UNFOLDED: Cursor = { ts: 0n, seq: -1 };
 
-export class Versions {
-  static equal(this: void, a: Version | undefined, b: Version | undefined): boolean {
-    return a === undefined || b === undefined
-      ? a === b
-      : a.counter === b.counter && a.nonce === b.nonce;
-  }
+/** Whether two versions are one identity: both absent, or one counter and one nonce. */
+export const sameVersion = (a: Version | undefined, b: Version | undefined): boolean =>
+  a === undefined || b === undefined ? a === b : a.counter === b.counter && a.nonce === b.nonce;
 
-  /** The 16 B digest of a collaborative value as its row holds it. */
-  static digest(this: void, value: unknown): string {
-    return hashValue(Domain.PLAIN, value).slice(0, 32);
-  }
-}
+/** The 16 B digest of a collaborative value as its row holds it. */
+export const digest = (value: unknown): string => hashValue(Domain.PLAIN, value).slice(0, 32);

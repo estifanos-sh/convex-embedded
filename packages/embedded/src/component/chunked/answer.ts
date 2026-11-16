@@ -15,7 +15,7 @@ import { Field } from "./field";
 import type { Doc } from "../server";
 import { Records } from "./records";
 import type { Reads } from "./store";
-import { type Cursor, UNFOLDED, type Version, Versions } from "./version";
+import { type Cursor, UNFOLDED, type Version, sameVersion, digest } from "./version";
 
 export type Chunks =
   | { readonly kind: "unstarted" }
@@ -69,14 +69,14 @@ export class Answers {
         ? -1
         : version.counter;
     const chunks: { inc: number; chunk: Uint8Array }[] = [];
-    if (!Versions.equal(version, control.version) || adopted)
+    if (!sameVersion(version, control.version) || adopted)
       for (const each of held.router.entries)
         if (each.version > since)
           chunks.push({ inc: each.inc, chunk: (await held.load(each.inc)).encode() });
     return {
       kind: "started",
       control: control.version,
-      row: { ...(entry === undefined ? {} : { version: entry }), digest: Versions.digest(value) },
+      row: { ...(entry === undefined ? {} : { version: entry }), digest: digest(value) },
       router: Field.router(held.router),
       chunks,
       adopted,

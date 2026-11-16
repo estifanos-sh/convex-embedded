@@ -17,7 +17,7 @@ import { closeSync, openSync, readSync, statSync, watch } from "node:fs";
 import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Head } from "../../src/component/chunked/check";
+import { Head } from "../../src/component/chunked/head";
 import { Field } from "../../src/component/chunked/field";
 import type { Snap } from "../../src/component/chunked/snapshot";
 import { EmbeddedInvariantError } from "../../src/lib/error";
