@@ -168,9 +168,8 @@ impl Container {
         }
     }
 
-    /// One fold over records in commit order; a record's ops apply in order.
-    /// One fold, giving each record's writer an index in the field's dictionary `writers` at its
-    /// first record.
+    /// One fold over records in commit order, a record's ops in order, giving each record's
+    /// writer an index in the field's dictionary `writers` at its first record.
     pub(super) fn fold(&mut self, records: &[(Writer, &[Op])], writers: &mut Writers) -> Out<()> {
         let owns: Vec<u32> = records
             .iter()
@@ -383,8 +382,6 @@ pub(super) struct Dev {
     pub(super) writer: Writer,
     /// Its index in the field's dictionary, once a check read it.
     pub(super) index: Option<u32>,
-    /// The dictionary entries its checks read.
-    pub(super) looked: usize,
     pub(super) chars: i64,
     pub(super) head: Text,
     pub(super) router: Router,
@@ -403,7 +400,6 @@ impl Dev {
         Self {
             writer: writer(index),
             index: None,
-            looked: 0,
             chars: 1,
             head: world.field.head(),
             router: world.field.router.clone(),
@@ -573,7 +569,6 @@ impl Dev {
         self.router = world.field.router.clone();
         self.since = world.field.version;
         if self.index.is_none() {
-            self.looked += 1;
             self.index = world.writers.get(&self.writer);
         }
         self.pending.retain(|rec| !world.folded.contains(&rec.id));
