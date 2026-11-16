@@ -430,7 +430,7 @@ fn keyed(seeds: &str, flag: Option<&String>) -> Result<(), String> {
     };
     let mut failed = 0;
     for config in &keyed::CONFIGS {
-        let line = keyed::search(config, seeds, unordered)?;
+        let line = keyed::search(config, seeds, unordered);
         failed += line
             .get("failures")
             .and_then(serde_json::Value::as_u64)

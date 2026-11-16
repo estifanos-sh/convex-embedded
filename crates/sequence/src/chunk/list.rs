@@ -6,7 +6,8 @@
 //! their view order (O(n log n)), and moves only the others, so a write that moves one item
 //! authors one move. Items the write leaves out are dropped, new ones put with ids minted under
 //! the writer's counter, and each key a matched object item changed is set, by its bytes, one op a
-//! key (docs/spec/fields/kinds.yaml, Diff: other keys as a map).
+//! key, by the object law a keyed map holds (`keyed.rs`; docs/spec/fields/kinds.yaml, Diff: other
+//! keys as a map).
 
 use std::collections::VecDeque;
 
@@ -14,11 +15,13 @@ use rustc_hash::FxHashMap;
 use value::{Value, Writer as Bytes};
 
 use crate::error::Error;
+use crate::schema::Kind;
 
 use super::codec::Chunk;
 use super::fold::Bound;
 use super::items::{Ids, Index, Item, ItemId, Placed, Shelf};
 use super::key::{Author, Inc, Key, Run};
+use super::keyed::{self, Edit};
 use super::mint::mint;
 use super::op::Op;
 use super::router::Router;
@@ -272,34 +275,38 @@ fn unobject() -> Error {
     Error::invalid("a list item matched by _id that is not an object")
 }
 
-/// A set of each key `now` changed on `item`, compared by bytes, in key order: assigned, or unset
-/// when `now` lacks it.
+/// A set of each key `now` changed on `item`, by the object law of a map that declares no key
+/// (`keyed.rs`): assigned when its bytes changed, unset when `now` lacks it, in key order.
 pub(super) fn assigned(item: &Item, now: &Value, ops: &mut Vec<Op>) -> Result<(), Error> {
-    let (Value::Object(was), Value::Object(now)) = (&item.value, now) else {
+    if !matches!((&item.value, now), (Value::Object(_), Value::Object(_))) {
         return if item.value.encode() == now.encode() {
             Ok(())
         } else {
             Err(unobject())
         };
-    };
-    let mut keys: Vec<&str> = was.keys().chain(now.keys()).collect();
-    keys.sort_unstable();
-    keys.dedup();
-    for key in keys {
-        match (was.get(key), now.get(key)) {
-            (Some(old), Some(new)) if old.encode() == new.encode() => {}
-            (_, Some(new)) => ops.push(Op::Set {
-                id: item.id,
-                key: key.to_owned(),
-                value: Some(new.clone()),
-            }),
-            (Some(_), None) => ops.push(Op::Set {
-                id: item.id,
-                key: key.to_owned(),
-                value: None,
-            }),
-            (None, None) => {}
-        }
+    }
+    let mut changes = Vec::new();
+    keyed::changes(
+        &Kind::Map(Vec::new()),
+        &mut Vec::new(),
+        Some(&item.value),
+        now,
+        &mut changes,
+    )?;
+    for (mut path, edit) in changes {
+        let (Some(key), true) = (path.pop(), path.is_empty()) else {
+            return Err(Error::mismatch("an object's change past its own keys"));
+        };
+        let value = match edit {
+            Edit::Assign(value) => Some(value),
+            Edit::Unset => None,
+            _ => return Err(Error::mismatch("an object's change past assign and unset")),
+        };
+        ops.push(Op::Set {
+            id: item.id,
+            key,
+            value,
+        });
     }
     Ok(())
 }

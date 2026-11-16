@@ -1,16 +1,108 @@
-//! A keyed container's fold (`../keyed.rs`): each op in commit order on the entries it names.
+//! A keyed container's fold (`../keyed.rs`): each op in commit order on the entries it names,
+//! each chunk read through the directory once a fold.
+
+use rustc_hash::FxHashSet;
+use value::Value;
 
 use crate::error::Error;
 
-use super::super::keyed::Slots;
+use super::super::keyed::{plan, Act, Shelf, Slots};
 use super::super::op::Op;
-use super::{unbuilt, Bound, Content, Fold, Inc};
+use super::{unkinded, Bound, Doc, Fold, Inc};
+
+#[cold]
+#[inline(never)]
+fn unfiled() -> Error {
+    Error::mismatch("a keyed chunk the fold read")
+}
+
+#[cold]
+#[inline(never)]
+fn unsummed() -> Error {
+    Error::mismatch("a count's entry that is not a number")
+}
 
 impl Fold<'_> {
     /// One keyed op in commit order.
     pub(super) fn entry_op(&mut self, op: &Op) -> Result<(), Error> {
-        let _ = op;
-        Err(unbuilt(Content::Keyed))
+        let Op::Keyed { path, edit } = op else {
+            return Err(unkinded(self.content));
+        };
+        let plan = plan(&self.kind, path, edit)?;
+        let mut docs = FxHashSet::default();
+        for (name, head) in plan.heads {
+            let slots = self.file(&name, &mut docs)?;
+            if slots.get(&name).is_none() && slots.put(&name, head) {
+                self.restock_at(&name)?;
+            }
+        }
+        match plan.act {
+            Act::Put(name, value) => {
+                if self.file(&name, &mut docs)?.put(&name, value) {
+                    self.restock_at(&name)?;
+                }
+            }
+            Act::Sum(name, difference) => {
+                let slots = self.file(&name, &mut docs)?;
+                let held = match slots.get(&name) {
+                    None => 0.0,
+                    Some(Value::Float64(held)) => *held,
+                    Some(_) => return Err(unsummed()),
+                };
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "docs/spec/fields/conflicts.yaml, Exact: a difference below 2^53, \
+                              added as Convex adds it"
+                )]
+                let sum = held + difference as f64;
+                if slots.put(&name, Value::Float64(sum)) {
+                    self.restock_at(&name)?;
+                }
+            }
+            Act::Take(name) => {
+                if self.file(&name, &mut docs)?.take(&name) {
+                    self.restock_at(&name)?;
+                }
+            }
+            Act::Strip(prefix) => {
+                let mut number = self.directory.find(&prefix)?;
+                loop {
+                    let slots = self.load_slots(number, &mut docs)?;
+                    if slots.strip(&prefix) > 0 {
+                        self.restocked.insert(number);
+                    }
+                    let Some(after) = self.directory.after(number, &prefix) else {
+                        break;
+                    };
+                    number = after;
+                }
+            }
+            Act::None => {}
+        }
+        self.tally(docs);
+        Ok(())
+    }
+
+    /// The chunk that holds `name`, read once a fold.
+    fn file(&mut self, name: &[u8], docs: &mut FxHashSet<Doc>) -> Result<&mut Slots, Error> {
+        let number = self.directory.find(name)?;
+        self.load_slots(number, docs)
+    }
+
+    fn restock_at(&mut self, name: &[u8]) -> Result<(), Error> {
+        self.restocked.insert(self.directory.find(name)?);
+        Ok(())
+    }
+
+    fn load_slots(&mut self, number: Inc, docs: &mut FxHashSet<Doc>) -> Result<&mut Slots, Error> {
+        docs.insert(Doc::Slots(number));
+        if !self.slots.contains_key(&number) {
+            let slots = self.reader.slots(number)?;
+            self.reads += 1;
+            self.slots.insert(number, slots);
+            self.filed.push(number);
+        }
+        self.slots.get_mut(&number).ok_or_else(unfiled)
     }
 
     /// Every chunk an op changed, one past `bound`'s bytes split in two by name, new numbers
@@ -22,7 +114,41 @@ impl Fold<'_> {
         version: u32,
         splits: &mut usize,
     ) -> Result<Vec<Slots>, Error> {
-        let _ = (bound, next, version, splits);
-        Ok(Vec::new())
+        let mut queue = std::mem::take(&mut self.filed);
+        queue.retain(|number| self.restocked.contains(number));
+        let mut out = Vec::new();
+        while let Some(number) = queue.pop() {
+            let Some(mut slots) = self.slots.remove(&number) else {
+                continue;
+            };
+            if slots.entries.len() >= 2 && slots.encode().len() > bound.bytes {
+                let half = slots.entries.split_off(slots.entries.len() / 2);
+                let first = half
+                    .first()
+                    .map(|slot| slot.name.clone())
+                    .ok_or_else(unfiled)?;
+                *next += 1;
+                self.directory.seat(
+                    number,
+                    Shelf {
+                        number: *next,
+                        first,
+                        version,
+                        entries: 0,
+                    },
+                )?;
+                *splits += 1;
+                queue.push(number);
+                queue.push(*next);
+                self.slots.insert(*next, Slots::new(*next, half));
+                self.slots.insert(number, slots);
+                continue;
+            }
+            let held = self.directory.shelf(number)?;
+            held.version = version;
+            held.entries = u32::try_from(slots.entries.len()).unwrap_or(u32::MAX);
+            out.push(slots);
+        }
+        Ok(out)
     }
 }

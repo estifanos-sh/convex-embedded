@@ -31,9 +31,10 @@
 use std::cmp::Ordering;
 
 use rustc_hash::FxHashMap;
-use value::{Object, Reader, Refusal, Value, Writer as Bytes};
+use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use crate::error::Error;
+use crate::key::Key;
 use crate::schema::Kind;
 
 use super::key::Inc;
@@ -163,6 +164,14 @@ impl Slots {
         to - from
     }
 
+    /// `name` taken out; answers whether it stood.
+    pub fn take(&mut self, name: &[u8]) -> bool {
+        self.search(name).is_ok_and(|at| {
+            self.entries.remove(at);
+            true
+        })
+    }
+
     pub fn write(&self, out: &mut Bytes) {
         out.count(self.entries.len());
         let mut prev: &[u8] = &[];
@@ -172,7 +181,7 @@ impl Slots {
                 .zip(&slot.name)
                 .take_while(|(a, b)| a == b)
                 .count();
-            out.count(shared);
+            out.u32(u32::try_from(shared).unwrap_or(u32::MAX));
             out.bytes(slot.name.get(shared..).unwrap_or_default());
             slot.value.write(out);
             prev = &slot.name;
@@ -191,7 +200,7 @@ impl Slots {
         let mut entries: Vec<Slot> = Vec::with_capacity(n.min(reader.rest().len()));
         for _ in 0..n {
             let at = reader.at();
-            let shared = reader.count()?;
+            let shared = usize::try_from(reader.u32()?).unwrap_or(usize::MAX);
             let rest = reader.slice()?;
             let prev = entries.last().map_or(&[][..], |slot| slot.name.as_slice());
             let Some(head) = prev.get(..shared) else {
@@ -333,25 +342,278 @@ fn unshelved() -> Error {
 
 #[cold]
 #[inline(never)]
+fn unkeyed(what: &str) -> Error {
+    Error::mismatch(format!("a keyed container's {what}"))
+}
+
+#[cold]
+#[inline(never)]
 fn unbuilt() -> Error {
-    Error::mismatch("the chunk core does not fold keyed values yet")
+    Error::mismatch("a text, list or tree inside a keyed container: the chunk core keys none")
 }
 
-/// A container of `kind`'s value, from its chunks in directory order.
+/// A path's name: `lp(key)` a step.
+#[must_use]
+pub fn name(path: &[String]) -> Vec<u8> {
+    let mut out = Bytes::new();
+    for key in path {
+        out.str(key);
+    }
+    out.finish()
+}
+
+/// A set member's name under its set's.
+fn member(set: &[u8], value: &Value) -> Vec<u8> {
+    let mut out = set.to_vec();
+    Key::write(value, &mut out);
+    out
+}
+
+/// What a fold does at a keyed op's names: put each head where none stands, then its act.
+pub(super) struct Plan {
+    pub heads: Vec<(Vec<u8>, Value)>,
+    pub act: Act,
+}
+
+pub(super) enum Act {
+    Put(Vec<u8>, Value),
+    /// A count's sum moved by its difference.
+    Sum(Vec<u8>, i64),
+    Take(Vec<u8>),
+    /// A name and every name under it.
+    Strip(Vec<u8>),
+    None,
+}
+
+/// A declared map's or set's head: it stands while the key does.
+const HEAD: Value = Value::Null;
+
+/// The plan of `edit` at `path` in a container of `kind`: the heads of the declared maps above it
+/// and of the map or set it reaches, and what it does there.
+pub(super) fn plan(kind: &Kind, path: &[String], edit: &Edit) -> Result<Plan, Error> {
+    let mut heads = Vec::new();
+    let mut at = Some(kind);
+    for (depth, key) in path.iter().enumerate() {
+        let Some(map @ Kind::Map(_)) = at else {
+            return Err(unkeyed("path through a key that is not a declared map"));
+        };
+        if depth > 0 {
+            heads.push((name(path.get(..depth).unwrap_or_default()), HEAD));
+        }
+        at = map.field(key);
+    }
+    let here = name(path);
+    let act = match (at, edit) {
+        (None | Some(Kind::Cell), Edit::Assign(value)) => Act::Put(here, value.clone()),
+        (_, Edit::Unset) if !path.is_empty() => Act::Strip(here),
+        (Some(Kind::Count), Edit::Count(difference)) => Act::Sum(here, *difference),
+        (Some(Kind::Count), Edit::Reach) if !path.is_empty() => Act::Sum(here, 0),
+        (Some(Kind::Set), Edit::Add(value) | Edit::Remove(value)) => {
+            let named = member(&here, value);
+            if !path.is_empty() {
+                heads.push((here, HEAD));
+            }
+            match edit {
+                Edit::Add(_) => Act::Put(named, value.clone()),
+                _ => Act::Take(named),
+            }
+        }
+        (Some(Kind::Map(_) | Kind::Set), Edit::Reach) if !path.is_empty() => {
+            heads.push((here, HEAD));
+            Act::None
+        }
+        (Some(Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_) | Kind::Value), _) => {
+            return Err(unbuilt())
+        }
+        _ => return Err(unkeyed("edit its key does not take")),
+    };
+    Ok(Plan { heads, act })
+}
+
+/// A container of `kind`'s value, from its chunks in directory order: a key, a member or a map no
+/// entry reaches is absent, a root its kind's empty value, a cell's null.
 pub fn render(kind: &Kind, slots: &[&Slots]) -> Result<Value, Error> {
-    let _ = (kind, slots);
-    Err(unbuilt())
+    let mut root = kind.empty().unwrap_or(Value::Null);
+    for chunk in slots {
+        for slot in &chunk.entries {
+            place(kind, &mut root, &slot.name, &slot.value)?;
+        }
+    }
+    Ok(root)
 }
 
-/// The ops that take `view` to `written`, a container of `kind`.
+/// The entry `name` holding `value` placed in `at`, a value of `kind`.
+fn place(kind: &Kind, at: &mut Value, name: &[u8], value: &Value) -> Result<(), Error> {
+    if name.is_empty() && matches!(kind, Kind::Map(_) | Kind::Set) {
+        return Ok(());
+    }
+    match (kind, at) {
+        (Kind::Map(_), Value::Object(object)) => {
+            let mut reader = Reader::new(name);
+            let key = reader
+                .text()
+                .map_err(|_| unkeyed("name that spells no key"))?;
+            let rest = reader.rest();
+            match kind.field(key) {
+                Some(inner @ (Kind::Map(_) | Kind::Set)) => {
+                    if !object.contains_key(key) {
+                        object.insert(key, inner.empty().unwrap_or(Value::Null));
+                    }
+                    let child = object
+                        .get_mut(key)
+                        .ok_or_else(|| unkeyed("key it placed"))?;
+                    place(inner, child, rest, value)
+                }
+                None | Some(Kind::Count | Kind::Cell) if rest.is_empty() => {
+                    object.insert(key, value.clone());
+                    Ok(())
+                }
+                Some(Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_) | Kind::Value) => {
+                    Err(unbuilt())
+                }
+                _ => Err(unkeyed("name past a plain key")),
+            }
+        }
+        (Kind::Set, Value::Array(members)) => {
+            members.push(value.clone());
+            Ok(())
+        }
+        (Kind::Count | Kind::Cell, at) if name.is_empty() => {
+            *at = value.clone();
+            Ok(())
+        }
+        _ => Err(unkeyed("entry its kind does not hold")),
+    }
+}
+
+/// The ops that take `view` to `written`, a container of `kind`, in key order
+/// (docs/spec/fields/kinds.yaml, Diff).
 pub fn diff(kind: &Kind, view: &Value, written: &Value) -> Result<Vec<Op>, Error> {
-    let _ = (kind, view, written);
-    Err(unbuilt())
+    let mut out = Vec::new();
+    changes(kind, &mut Vec::new(), Some(view), written, &mut out)?;
+    Ok(out
+        .into_iter()
+        .map(|(path, edit)| Op::Keyed { path, edit })
+        .collect())
 }
 
-/// The plain keys of an object written from `was` to `now`: each a changed key's value, none for
-/// one `now` drops, in key order.
-pub(super) fn object(was: &Object, now: &Object) -> Vec<(String, Option<Value>)> {
-    let _ = (was, now);
-    Vec::new()
+/// The edits that take `base` to `written` at `path`, a value of `kind`: a count its difference,
+/// a cell its value, a set its removes then its adds by index key, a map each key in key order, a
+/// plain one assigned when its bytes changed and unset when dropped, a declared one diffed by its
+/// kind and unset when dropped; a declared key the base lacks that its write changes nothing in
+/// is reached (docs/spec/fields/kinds.yaml, Unwritten). A list item's sets are a map's
+/// (`list.rs`).
+pub(super) fn changes(
+    kind: &Kind,
+    path: &mut Vec<String>,
+    base: Option<&Value>,
+    written: &Value,
+    out: &mut Vec<(Vec<String>, Edit)>,
+) -> Result<(), Error> {
+    let before = out.len();
+    match kind {
+        Kind::Count => {
+            let Value::Float64(now) = written else {
+                return Err(Error::invalid("a count's value is a number"));
+            };
+            let held = match base {
+                None => 0.0,
+                Some(Value::Float64(held)) => *held,
+                Some(_) => return Err(unkeyed("count that is not a number")),
+            };
+            let difference = now - held;
+            if difference.fract() != 0.0 || difference.abs() >= 9_007_199_254_740_992.0 {
+                return Err(Error::invalid(
+                    "a count changes by an integer: the written value less the base",
+                ));
+            }
+            if difference != 0.0 {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "an integer below 2^53, checked above"
+                )]
+                out.push((path.clone(), Edit::Count(difference as i64)));
+            }
+        }
+        Kind::Cell => {
+            if base.is_none_or(|base| base.encode() != written.encode()) {
+                out.push((path.clone(), Edit::Assign(written.clone())));
+            }
+        }
+        Kind::Set => {
+            let Value::Array(items) = written else {
+                return Err(Error::invalid("a set's value is an array"));
+            };
+            let held = match base {
+                None => &[][..],
+                Some(Value::Array(held)) => held.as_slice(),
+                Some(_) => return Err(unkeyed("set that is not an array")),
+            };
+            let wanted = keyed(items);
+            let had = keyed(held);
+            for (key, value) in &had {
+                if wanted
+                    .binary_search_by(|(held, _)| held.as_slice().cmp(key))
+                    .is_err()
+                {
+                    out.push((path.clone(), Edit::Remove((*value).clone())));
+                }
+            }
+            for (key, value) in &wanted {
+                if had
+                    .binary_search_by(|(held, _)| held.as_slice().cmp(key))
+                    .is_err()
+                {
+                    out.push((path.clone(), Edit::Add((*value).clone())));
+                }
+            }
+        }
+        Kind::Map(_) => {
+            let Value::Object(now) = written else {
+                return Err(Error::invalid("a map's value is an object"));
+            };
+            let was = match base {
+                None => None,
+                Some(Value::Object(was)) => Some(was),
+                Some(_) => return Err(unkeyed("map that is not an object")),
+            };
+            let mut keys: Vec<&str> = was
+                .iter()
+                .flat_map(|was| was.keys())
+                .chain(now.keys())
+                .collect();
+            keys.sort_unstable();
+            keys.dedup();
+            for key in keys {
+                let (old, new) = (was.and_then(|was| was.get(key)), now.get(key));
+                path.push(key.to_owned());
+                match (kind.field(key), old, new) {
+                    (Some(inner), _, Some(new)) => changes(inner, path, old, new, out)?,
+                    (None, Some(old), Some(new)) if old.encode() == new.encode() => {}
+                    (None, _, Some(new)) => out.push((path.clone(), Edit::Assign(new.clone()))),
+                    (_, Some(_), None) => out.push((path.clone(), Edit::Unset)),
+                    (_, None, None) => {}
+                }
+                path.pop();
+            }
+        }
+        Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_) | Kind::Value => {
+            return Err(unbuilt());
+        }
+    }
+    if base.is_none() && out.len() == before && !path.is_empty() {
+        out.push((path.clone(), Edit::Reach));
+    }
+    Ok(())
+}
+
+/// A set's members by index key, in key order, each once.
+fn keyed(members: &[Value]) -> Vec<(Vec<u8>, &Value)> {
+    let mut out: Vec<(Vec<u8>, &Value)> = members
+        .iter()
+        .map(|member| (Key::of(member), member))
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.dedup_by(|a, b| a.0 == b.0);
+    out
 }

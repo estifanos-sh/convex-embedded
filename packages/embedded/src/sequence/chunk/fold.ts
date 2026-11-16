@@ -2,9 +2,10 @@
  * The fold, view and diff of a container of any kind, over its chunks (build2.md §6, build3.md
  * §8). A fold step reads chunks through a {@link Chunks} reader, so a kind whose op reaches past
  * its own chunk (a mark across chunks, a list move, a tree's ancestor walk) reads them the same
- * way, each read counted against the slice. Text, rich text (`marks`, text with its marks), lists
- * and trees (an op on a tree's nodes, below) are built here; every other kind refuses, so nothing
- * passes as folded that was not. `crates/sequence/src/chunk/fold.rs` is the
+ * way, each read counted against the slice. Text, rich text (`marks`, text with its marks), lists,
+ * trees (an op on a tree's nodes, below) and keyed values (`keyed.ts`, each op on the chunk of the
+ * names it touches, found through the container's directory) are built here; every other kind
+ * refuses, so nothing passes as folded that was not. `crates/sequence/src/chunk/fold.rs` is the
  * same.
  *
  * A list's op finds its item through the id index (`items.ts`) and applies in commit order: the
@@ -26,11 +27,13 @@ import { Values } from "../values";
 import { Chunk } from "./codec";
 import { Ids, Index, type Item, type ItemId, Node } from "./items";
 import { type Author, Element, type Inc, Key, type Run, Runs } from "./key";
+import { Directory, Keyeds, Slots } from "./keyed";
 import { KeyMap, KeyMaps, type Moved } from "./map";
 import { Marks, type Stretch } from "./marks";
 import { type Counter, Mint } from "./mint";
 import type { Op } from "./op";
 import type { Entry, Router } from "./router";
+import type { Kind } from "../schema";
 import { Scalars, Seg, type Span, Text } from "./text";
 import type { Cycle, Retracted } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Paged } from "../../../../../docs/spec/fields/log.yaml";
@@ -42,10 +45,12 @@ const unbuilt = (content: Content): never => {
   throw new EmbeddedInvariantError(`sequence: the chunk fold does not fold ${content} yet`);
 };
 
-/** What a fold reads a container's chunks through, and a list's index chunks. */
+/** What a fold reads a container's chunks through, a list's index chunks and a keyed
+ * container's chunks. */
 export interface Chunks {
   read(inc: Inc): Chunk;
   ids?(number: Inc): Ids;
+  slots?(number: Inc): Slots;
 }
 
 const unindexed = (): never => {
@@ -75,8 +80,8 @@ const unread = (): never => {
   throw new EmbeddedInvariantError("sequence: a chunk the fold read");
 };
 
-/** A document an op read: a chunk, an index chunk or a map, each by its number. */
-type Doc = `c${number}` | `i${number}` | `m${number}`;
+/** A document an op read: a chunk, an index chunk, a map or a keyed chunk, each by its number. */
+type Doc = `c${number}` | `i${number}` | `m${number}` | `s${number}`;
 
 /** Where a fold writes a chunk again as new incarnations: past `bytes` or `chars` in two, past
  * `runs` runs or levels in one ({@link Paged}; k4fix.md, fix 2). */
@@ -110,6 +115,9 @@ export interface Folded {
    * nodes its ancestor walks climbed. */
   readonly cycles: number;
   readonly climbed: number;
+  /** A keyed container's directory after it, and the chunks it wrote. */
+  readonly directory: Directory;
+  readonly slots: readonly Slots[];
 }
 
 /** What a record of a tree touched, as it stood before, so a record past Depth is put back whole. */
@@ -209,9 +217,15 @@ export class Fold {
   #journal: Journal | undefined;
   #cycles = 0;
   #climbed = 0;
+  /** A keyed container's chunks the fold read, in the order it read them, and those an op
+   * changed. */
+  readonly #slots = new Map<Inc, Slots>();
+  #filed: Inc[] = [];
+  readonly #restocked = new Set<Inc>();
 
   /** `index`: a list's id index, through which its ops find their items. `levels`: a tree's
-   * levels ({@link Depth}). */
+   * levels ({@link Depth}). `directory` and `kind`: a keyed container's, through which its ops
+   * find their entries. */
   constructor(
     readonly content: Content,
     readonly router: Router,
@@ -219,6 +233,8 @@ export class Fold {
     readonly reader: Chunks,
     readonly index: Index = new Index(),
     readonly levels = 0,
+    readonly directory: Directory = new Directory(),
+    readonly kind: Kind = { kind: "cell" },
   ) {}
 
   /** A chunk of the container, read once a fold. */
@@ -273,6 +289,10 @@ export class Fold {
       this.#list(op, own);
       return;
     }
+    if (this.content === "keyed") {
+      this.#keyed(op);
+      return;
+    }
     if (this.content === "tree")
       throw new EmbeddedInvariantError("sequence: a tree's op folded outside its record");
     if (this.content !== "text" && this.content !== "marks") unbuilt(this.content);
@@ -315,8 +335,99 @@ export class Fold {
       case "set":
       case "nest":
       case "hang":
+      case "keyed":
         unkinded(this.content);
     }
+  }
+
+  /** One keyed op in commit order. */
+  #keyed(op: Op): void {
+    if (op.kind !== "keyed") return unkinded(this.content);
+    const plan = Keyeds.plan(this.kind, op.path, op.edit);
+    const docs = new Set<Doc>();
+    for (const name of plan.heads) {
+      const [number, slots] = this.#file(name, docs);
+      if (slots.get(name) === undefined && slots.put(name, null)) this.#restocked.add(number);
+    }
+    const act = plan.act;
+    switch (act.kind) {
+      case "put": {
+        const [number, slots] = this.#file(act.name, docs);
+        if (slots.put(act.name, act.value)) this.#restocked.add(number);
+        break;
+      }
+      case "sum": {
+        const [number, slots] = this.#file(act.name, docs);
+        const held = slots.get(act.name) === undefined ? 0 : slots.get(act.name);
+        if (typeof held !== "number")
+          throw new EmbeddedInvariantError("sequence: a count's entry that is not a number");
+        if (slots.put(act.name, held + act.difference)) this.#restocked.add(number);
+        break;
+      }
+      case "take": {
+        const [number, slots] = this.#file(act.name, docs);
+        if (slots.take(act.name)) this.#restocked.add(number);
+        break;
+      }
+      case "strip": {
+        let number: Inc | undefined = this.directory.find(act.name);
+        while (number !== undefined) {
+          if (this.#slotted(number, docs).strip(act.name) > 0) this.#restocked.add(number);
+          number = this.directory.after(number, act.name);
+        }
+        break;
+      }
+      case "none":
+    }
+    this.#tally(docs);
+  }
+
+  /** The chunk that holds `name`, read once a fold. */
+  #file(name: Uint8Array, docs: Set<Doc>): [Inc, Slots] {
+    const number = this.directory.find(name);
+    return [number, this.#slotted(number, docs)];
+  }
+
+  #slotted(number: Inc, docs: Set<Doc>): Slots {
+    docs.add(`s${number}`);
+    let slots = this.#slots.get(number);
+    if (slots === undefined) {
+      slots = this.reader.slots?.(number) ?? unindexed();
+      this.#reads += 1;
+      this.#slots.set(number, slots);
+      this.#filed.push(number);
+    }
+    return slots;
+  }
+
+  /** Every keyed chunk an op changed, one past `bound`'s bytes split in two by name, new numbers
+   * counted from `next`; answers them and the splits. */
+  #restock(bound: Bound, next: Next, version: number): [Slots[], number] {
+    const queue = this.#filed.filter((number) => this.#restocked.has(number));
+    this.#filed = [];
+    const out: Slots[] = [];
+    let splits = 0;
+    for (let number = queue.pop(); number !== undefined; number = queue.pop()) {
+      const slots = this.#slots.get(number);
+      if (slots === undefined) continue;
+      this.#slots.delete(number);
+      if (slots.entries.length >= 2 && slots.encode().length > bound.bytes) {
+        const half = slots.entries.splice(Math.floor(slots.entries.length / 2));
+        const first = half[0]?.name ?? unread();
+        next.inc += 1;
+        this.directory.seat(number, { number: next.inc, first, version, entries: 0 });
+        splits += 1;
+        queue.push(number, next.inc);
+        this.#slots.set(next.inc, new Slots(next.inc, half));
+        this.#slots.set(number, slots);
+        continue;
+      }
+      const shelf = this.directory.shelf(number);
+      shelf.version = version;
+      shelf.entries = slots.entries.length;
+      out.push(slots);
+    }
+    return [out, splits];
   }
 
   /** A span of a record by the writer of index `own` in the standing keys, each map it went
@@ -476,7 +587,8 @@ export class Fold {
   /** The documents one op read: the router and every document in `docs`. */
   #tally(docs: Set<Doc>): void {
     this.#documents += docs.size + 1;
-    for (const doc of docs) this.#parts[doc[0] === "i" ? 0 : doc[0] === "c" ? 1 : 2] += 1;
+    for (const doc of docs)
+      this.#parts[doc[0] === "i" ? 0 : doc[0] === "c" || doc[0] === "s" ? 1 : 2] += 1;
   }
 
   /** One op of a tree's record by the writer of index `own`; `placed` gathers the nodes it put or
@@ -673,7 +785,9 @@ export class Fold {
     this.#rekeyed(maps);
     const shelved = this.#shelved.filter((number) => this.#changed.has(number));
     this.#shelved = [];
-    const [ids, splits] = Fold.shelve(this.index, this.#ids, shelved, bound, next, version);
+    const [ids, shelvedSplits] = Fold.shelve(this.index, this.#ids, shelved, bound, next, version);
+    const [slots, restocked] = this.#restock(bound, next, version);
+    const splits = shelvedSplits + restocked;
     return {
       router: this.router,
       chunks,
@@ -689,6 +803,8 @@ export class Fold {
       parts: [...this.#parts],
       cycles: this.#cycles,
       climbed: this.#climbed,
+      directory: this.directory,
+      slots,
     };
   }
 

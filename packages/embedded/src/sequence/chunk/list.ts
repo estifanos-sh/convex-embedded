@@ -6,8 +6,9 @@
  * and occurrence for a list of plain values, keeps one longest run of matched items standing in
  * their view order (O(n log n)), and moves only the others, so a write that moves one item authors
  * one move. Items the write leaves out are dropped, new ones put with ids minted under the
- * writer's counter, and each key a matched object item changed is set, by its bytes, one op a key
- * (docs/spec/fields/kinds.yaml, Diff: other keys as a map).
+ * writer's counter, and each key a matched object item changed is set, by its bytes, one op a key,
+ * by the object law a keyed map holds (`keyed.ts`; docs/spec/fields/kinds.yaml, Diff: other keys
+ * as a map).
  * `crates/sequence/src/chunk/list.rs` is the same.
  */
 import type { Value } from "convex/values";
@@ -20,6 +21,7 @@ import type { Bound, Next } from "./fold";
 import { Ids, Index, type Item, ItemId, type Placed, type Shelf } from "./items";
 import { Values as Plain } from "../values";
 import { type Author, Key } from "./key";
+import { type Edit, Keyeds } from "./keyed";
 import { type Counter, Mint } from "./mint";
 import type { Op } from "./op";
 import type { Router } from "./router";
@@ -216,23 +218,24 @@ export class List {
     return ops;
   }
 
-  /** A set of each key `now` changed on `item`, compared by bytes, in key order: assigned, or
-   * unset when `now` lacks it. */
+  /** A set of each key `now` changed on `item`, by the object law of a map that declares no key
+   * (`keyed.ts`): assigned when its bytes changed, unset when `now` lacks it, in key order. */
   static assigned(this: void, item: Item, now: Value, ops: Op[]): void {
-    const was = Plain.object(item.value);
-    const is = Plain.object(now);
-    if (was === undefined || is === undefined) {
+    if (Plain.object(item.value) === undefined || Plain.object(now) === undefined) {
       if (spelled(item.value) === spelled(now)) return;
       throw new EmbeddedInvalidArgumentError("a list item matched by _id that is not an object");
     }
-    const keys = [...new Set([...Object.keys(was), ...Object.keys(is)])].sort(Plain.compare);
-    for (const key of keys) {
-      const [old, value] = [was[key], is[key]];
-      if (value !== undefined) {
-        if (old === undefined || spelled(old) !== spelled(value))
-          ops.push({ kind: "set", id: item.id, key, value, spans: [] });
-      } else if (old !== undefined)
+    const changes: [string[], Edit][] = [];
+    Keyeds.changes({ kind: "map", fields: [] }, [], item.value, now, changes);
+    for (const [path, edit] of changes) {
+      const [key, ...past] = path;
+      if (key === undefined || past.length > 0)
+        throw new EmbeddedInvariantError("sequence: an object's change past its own keys");
+      if (edit.kind === "assign")
+        ops.push({ kind: "set", id: item.id, key, value: edit.value, spans: [] });
+      else if (edit.kind === "unset")
         ops.push({ kind: "set", id: item.id, key, value: undefined, spans: [] });
+      else throw new EmbeddedInvariantError("sequence: an object's change past assign and unset");
     }
   }
 

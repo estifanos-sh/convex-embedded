@@ -12,6 +12,7 @@
  *         | 6 slot zig(counter) lp(key) opt(value) -- a set: one key of the item; none unsets it
  *         | 7 parent spans (slot zig(counter) value)* -- a tree's put: nodes of one parent
  *         | 8 slot zig(counter) parent spans  -- a tree's move: the node under its parent, to one key
+ *         | 9 change                          -- a keyed value's (`keyed.ts`)
  * parent  = opt(slot zig(counter))            -- none: a root
  * answer  = uv(records) (zig(counter) uv(ops) op*)* router
  * ```
@@ -27,6 +28,7 @@ import { Writer as Bytes } from "../../lib/writer";
 import { Codec } from "../v2/codec";
 import { Spelling } from "./codec";
 import { type Item, ItemId, Items } from "./items";
+import { type Edit, Edits } from "./keyed";
 import { type Entry, Router } from "./router";
 import { Scalars, type Span } from "./text";
 
@@ -67,6 +69,14 @@ export type Op =
       readonly kind: "hang";
       readonly id: ItemId;
       readonly parent: ItemId | undefined;
+      readonly spans: readonly Span[];
+    }
+  /** A keyed value's edit at the path of declared keys and the key it names, none for the
+   * container itself; its spans are none. */
+  | {
+      readonly kind: "keyed";
+      readonly path: readonly string[];
+      readonly edit: Edit;
       readonly spans: readonly Span[];
     };
 
@@ -151,6 +161,12 @@ const write = (out: Bytes, ops: readonly Op[]): void => {
         op.id.write(out);
         writeParent(out, op.parent);
         Spelling.spans(out, op.spans);
+        break;
+      case "keyed":
+        out.u32(9);
+        out.count(op.path.length);
+        for (const key of op.path) out.str(key);
+        Edits.write(out, op.edit);
     }
   }
 };
@@ -159,7 +175,7 @@ const read = (reader: Reader): Op[] => {
   const n = reader.count();
   const ops: Op[] = [];
   for (let at = 0; at < n; at++) {
-    const tag = reader.tag(9);
+    const tag = reader.tag(10);
     if (tag === 0) {
       const spans = Spelling.readSpans(reader);
       const text = reader.str();
@@ -187,10 +203,15 @@ const read = (reader: Reader): Op[] => {
       const parent = readParent(reader);
       const [spans, items] = readPut(reader);
       ops.push({ kind: "nest", parent, spans, items });
-    } else {
+    } else if (tag === 8) {
       const id = ItemId.read(reader, true);
       const parent = readParent(reader);
       ops.push({ kind: "hang", id, parent, spans: [readOne(reader)] });
+    } else {
+      const n = reader.count();
+      const path: string[] = [];
+      for (let step = 0; step < n; step++) path.push(reader.str());
+      ops.push({ kind: "keyed", path, edit: Edits.read(reader), spans: [] });
     }
   }
   return ops;

@@ -653,9 +653,8 @@ impl<'a> Fold<'a> {
         for doc in docs {
             let part = match doc {
                 Doc::Ids(_) => 0,
-                Doc::Chunk(_) => 1,
+                Doc::Chunk(_) | Doc::Slots(_) => 1,
                 Doc::Map(_) => 2,
-                Doc::Slots(_) => 1,
             };
             if let Some(count) = self.parts.get_mut(part) {
                 *count += 1;

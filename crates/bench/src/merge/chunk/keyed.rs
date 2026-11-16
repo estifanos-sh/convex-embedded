@@ -136,9 +136,16 @@ pub(super) const CONFIGS: [Config; 9] = [
 /// The members every writer may add or remove, beside the unique ones it adds.
 const SHARED: [&str; 3] = ["x", "y", "z"];
 
-/// A keyed chunk's bound: build3.md §9's C.
+/// A keyed chunk's bound: build3.md §9's C, and the search's, small so its containers split
+/// and an unset strips across chunks.
 const BOUND: Bound = Bound {
     bytes: 4096,
+    chars: 4096,
+    runs: Bound::RUNS,
+};
+
+const SEARCHED: Bound = Bound {
+    bytes: 96,
     chars: 4096,
     runs: Bound::RUNS,
 };
@@ -164,6 +171,7 @@ impl Chunks for Store {
 /// A keyed container on the deployment.
 struct Container {
     kind: Kind,
+    bound: Bound,
     directory: Directory,
     store: Store,
     next: Inc,
@@ -174,11 +182,12 @@ struct Container {
 }
 
 impl Container {
-    fn new(kind: Kind) -> Self {
+    fn new(kind: Kind, bound: Bound) -> Self {
         let mut store = Store::default();
         store.slots.insert(1, Slots::new(1, Vec::new()));
         Self {
             kind,
+            bound,
             directory: Directory::empty(1),
             store,
             next: 1,
@@ -201,7 +210,7 @@ impl Container {
             }
         }
         let folded = fold
-            .finish(&BOUND, &mut self.next, self.version)
+            .finish(&self.bound, &mut self.next, self.version)
             .map_err(fault)?;
         self.documents += folded.documents;
         self.splits += folded.splits;
@@ -276,15 +285,25 @@ struct Intent {
     members: Vec<(String, bool)>,
     /// The cell's or `title`'s value it assigned.
     cell: Option<Value>,
-    /// `a` assigned, and `b` assigned or unset (none).
+    /// `a` assigned, and `b` assigned or unset.
     a: Option<Value>,
-    b: Option<Option<Value>>,
+    b: Option<Toggle>,
     /// The nested object dropped; its count's increment and its set's members, each when the
     /// write changed it or wrote it where the view had none.
     dropped: bool,
     votes: Option<i64>,
     labels: Option<Vec<(String, bool)>>,
 }
+
+/// A plain key's write: its value, or unset.
+#[derive(Clone)]
+enum Toggle {
+    Assign(Value),
+    Unset,
+}
+
+/// The nested object as the oracle holds it: its count and its set, each once a write reached it.
+type Meta = (Option<i64>, Option<BTreeMap<String, bool>>);
 
 /// What the oracle expects the head to render.
 #[derive(Default)]
@@ -294,7 +313,7 @@ struct Expected {
     cell: Option<Value>,
     a: Option<Value>,
     b: Option<Value>,
-    meta: Option<(Option<i64>, Option<BTreeMap<String, bool>>)>,
+    meta: Option<Meta>,
     increments: usize,
 }
 
@@ -311,8 +330,10 @@ impl Expected {
         if let Some(value) = &intent.a {
             self.a = Some(value.clone());
         }
-        if let Some(value) = &intent.b {
-            self.b.clone_from(value);
+        match &intent.b {
+            Some(Toggle::Assign(value)) => self.b = Some(value.clone()),
+            Some(Toggle::Unset) => self.b = None,
+            None => {}
         }
         if intent.dropped {
             self.meta = None;
@@ -412,15 +433,12 @@ impl Author<'_> {
             let held = members
                 .iter()
                 .position(|member| matches!(member, Value::String(held) if held == shared));
-            match held {
-                Some(at) => {
-                    members.remove(at);
-                    meant.push((shared.to_owned(), false));
-                }
-                None => {
-                    members.push(Value::String(shared.to_owned()));
-                    meant.push((shared.to_owned(), true));
-                }
+            if let Some(at) = held {
+                members.remove(at);
+                meant.push((shared.to_owned(), false));
+            } else {
+                members.push(Value::String(shared.to_owned()));
+                meant.push((shared.to_owned(), true));
             }
         }
         let unique: Vec<usize> = members
@@ -508,10 +526,10 @@ impl Author<'_> {
         }
         if self.random.next() < 0.3 {
             if object.remove("b").is_some() {
-                intent.b = Some(None);
+                intent.b = Some(Toggle::Unset);
             } else {
                 let b = Value::String(self.fresh());
-                intent.b = Some(Some(b.clone()));
+                intent.b = Some(Toggle::Assign(b.clone()));
                 object.insert("b", b);
             }
         }
@@ -566,7 +584,7 @@ struct Run {
 fn run(config: &Config, seed: u32, unordered: bool) -> Out<(Run, Option<String>)> {
     let mut random = Random::new(seed.wrapping_mul(2_654_435_761) ^ 0x6b65_7973);
     let mut fresh = 0;
-    let mut container = Container::new(config.root.kind());
+    let mut container = Container::new(config.root.kind(), SEARCHED);
     let mut heads = vec![container.render()?];
     let mut expected = Expected::default();
     let mut records = 0;
@@ -626,9 +644,7 @@ fn run(config: &Config, seed: u32, unordered: bool) -> Out<(Run, Option<String>)
                     increments: expected.increments,
                     container,
                 },
-                Some(format!(
-                    "round {round}: rendered {head:?}, the oracle {want:?}"
-                )),
+                Some(format!("round {round}: the head is not the oracle's")),
             ));
         }
         heads.push(head);
@@ -645,24 +661,21 @@ fn run(config: &Config, seed: u32, unordered: bool) -> Out<(Run, Option<String>)
 
 /// One line a config: its failures over `seeds`, its counts and a digest of every seed's final
 /// chunks and directory.
-pub(super) fn search(config: &Config, seeds: u32, unordered: bool) -> Out<serde_json::Value> {
+pub(super) fn search(config: &Config, seeds: u32, unordered: bool) -> serde_json::Value {
     let mut failures = 0;
     let mut first = None;
     let mut hash = 0x811c_9dc5_u32;
     let (mut records, mut ops, mut documents, mut increments, mut splits) = (0, 0, 0, 0, 0);
     let (mut chunk_bytes, mut directory_bytes) = (0, 0);
     for seed in 0..seeds {
-        let (run, fault) = match run(config, seed, unordered) {
-            Ok(done) => done,
-            Err(error) => {
-                failures += 1;
-                first.get_or_insert(format!("seed {seed}: {error}"));
-                continue;
-            }
+        let Ok((run, fault)) = run(config, seed, unordered) else {
+            failures += 1;
+            first.get_or_insert_with(|| format!("seed {seed}: the core refused"));
+            continue;
         };
         if let Some(fault) = fault {
             failures += 1;
-            first.get_or_insert(format!("seed {seed}: {fault}"));
+            first.get_or_insert_with(|| format!("seed {seed}: {fault}"));
         }
         records += run.records;
         increments += run.increments;
@@ -693,17 +706,21 @@ pub(super) fn search(config: &Config, seeds: u32, unordered: bool) -> Out<serde_
     if let (Some(first), Some(object)) = (first, line.as_object_mut()) {
         object.insert("first".to_owned(), json!(first));
     }
-    Ok(line)
+    line
 }
 
 /// A set of `members` seeded by one deployment write, then `rounds` rounds of `writers` writes,
 /// each adding a unique member, removing one it saw, assigning `a` and incrementing `n`, against
 /// heads at most one fold old: the documents an op, the count against every increment and the
 /// set against every member meant.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one measured run: the seed, the rounds and their line read in order"
+)]
 pub(super) fn cost(members: usize, writers: usize) -> Out<serde_json::Value> {
     let rounds = 10;
     let mut random = Random::new(0x636f_7374);
-    let mut container = Container::new(Root::Object.kind());
+    let mut container = Container::new(Root::Object.kind(), BOUND);
     let mut fresh = 0_u64;
     let mut expected = Expected::default();
     let mut seed = Object::new();
