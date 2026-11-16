@@ -23,6 +23,178 @@ import type { FunctionReference } from "convex/server";
  */
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
+    chunks: {
+      check: FunctionReference<
+        "query",
+        "internal",
+        {
+          digest: string;
+          field: string;
+          ops: Array<ArrayBuffer>;
+          writer: string;
+        },
+        {
+          admissions: Array<any>;
+          bodies: Array<any>;
+          heads: Array<any>;
+          maps: Array<any>;
+          markers: Array<any>;
+          names: Array<any>;
+          rows: Array<any>;
+          snapshot: bigint;
+        },
+        Name
+      >;
+      chunks: FunctionReference<
+        "query",
+        "internal",
+        {
+          cap?: string;
+          entry?: { counter: number; nonce: string };
+          field: string;
+          identity?: string;
+          upTo?: bigint;
+          value: string;
+          version?: { counter: number; nonce: string };
+        },
+        | { kind: "unstarted" }
+        | {
+            adopted: boolean;
+            chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
+            control: { counter: number; nonce: string };
+            kind: "started";
+            router: ArrayBuffer;
+            row: {
+              digest: string;
+              version?: { counter: number; nonce: string };
+            };
+          },
+        Name
+      >;
+      driving: FunctionReference<
+        "query",
+        "internal",
+        { field: string },
+        {
+          control?: {
+            bound?: bigint;
+            cursor: { seq: number; through?: number; ts: bigint };
+            job?: string;
+            name: string;
+            rowId: string;
+            table: string;
+            wedge?: { code: string; digest: string };
+          };
+          oldest?: { seq: number; ts: bigint; wake?: string };
+          snapshot: bigint;
+        },
+        Name
+      >;
+      fold: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          entry?: { counter: number; nonce: string };
+          field: string;
+          job?: string;
+          name: string;
+          rest: number;
+          rowId: string;
+          table: string;
+          value?: string;
+        },
+        | { kind: "idle" }
+        | {
+            flipped: number;
+            kind: "folded";
+            more: boolean;
+            records: number;
+            value: string;
+            version: { counter: number; nonce: string };
+          }
+        | { flipped: number; kind: "collected" },
+        Name
+      >;
+      hosted: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          field: string;
+          name: string;
+          rowId: string;
+          table: string;
+          value: string;
+          written: string;
+        },
+        null | string,
+        Name
+      >;
+      log: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          deployed?: number;
+          forget: Array<string>;
+          rows: Array<{
+            counter: number;
+            field: string;
+            last: number;
+            pair?: {
+              control?: { counter: number; nonce: string };
+              row?: { counter: number; nonce: string };
+            };
+            records: ArrayBuffer;
+            seed?: string;
+            table: string;
+            wake: string;
+          }>;
+          writer: string;
+        },
+        Array<string>,
+        Name
+      >;
+      markers: FunctionReference<
+        "query",
+        "internal",
+        { writer: string },
+        Array<{
+          _id: string;
+          field: string;
+          flipped: Array<{ code: string; counter: number }>;
+        }>,
+        Name
+      >;
+      narrow: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          entry?: { counter: number; nonce: string };
+          field: string;
+          job?: string;
+          name: string;
+          rest: number;
+          rowId: string;
+          table: string;
+          value?: string;
+        },
+        null | number,
+        Name
+      >;
+      status: FunctionReference<
+        "query",
+        "internal",
+        { field: string; writer: string },
+        null | { counter: number; through?: number },
+        Name
+      >;
+      tabled: FunctionReference<
+        "query",
+        "internal",
+        { after?: string; limit: number; table: string },
+        Array<string>,
+        Name
+      >;
+    };
     contracts: {
       epoch: FunctionReference<
         "query",

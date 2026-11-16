@@ -1,0 +1,197 @@
+/**
+ * The chunked field's component functions (hybrid H, build2.md to build5.md): the push's stale
+ * `check` and its `log`, the settle's stale `driving` read and its `fold`, a hosted run's `hosted`
+ * and the table pass's `tabled`, and the device's `chunks`, `status` and `markers` subscriptions.
+ * Each is one call of its application function: the push calls `check` then `log`, the settle
+ * `driving` then `fold`.
+ */
+import { v } from "convex/values";
+
+import { mutation, query } from "./server";
+import { Answers } from "./chunked/answer";
+import { Check } from "./chunked/check";
+import { Folding } from "./chunked/fold";
+import { Hosting } from "./chunked/hosted";
+import { Tabled } from "./chunked/pass";
+import { Log } from "./chunked/log";
+import { snapValidator } from "./chunked/snapshot";
+import { ConvexReads, ConvexStore, stored } from "./chunked/store";
+import { pairValidator, versionValidator } from "./chunked/version";
+import { Capabilities } from "./sequenced/capabilities";
+
+const rowValidator = v.object({
+  field: v.string(),
+  table: v.string(),
+  records: v.bytes(),
+  counter: v.number(),
+  last: v.number(),
+  wake: v.string(),
+  pair: v.optional(pairValidator),
+  seed: v.optional(v.string()),
+});
+
+const askedValidator = {
+  field: v.string(),
+  table: v.string(),
+  rowId: v.string(),
+  name: v.string(),
+  value: v.optional(v.string()),
+  rest: v.number(),
+  entry: v.optional(versionValidator),
+  job: v.optional(v.string()),
+};
+
+const cursorValidator = v.object({
+  ts: v.int64(),
+  seq: v.number(),
+  through: v.optional(v.number()),
+});
+
+/** `S`'s documents on the caller's (stale) snapshot. */
+export const check = query({
+  args: { field: v.string(), writer: v.string(), digest: v.string(), ops: v.array(v.bytes()) },
+  returns: snapValidator,
+  handler: (ctx, args) => Check.read(new ConvexReads(ctx), args),
+});
+
+export const log = mutation({
+  args: {
+    writer: v.string(),
+    rows: v.array(rowValidator),
+    forget: v.array(v.id("chunkMarkers")),
+    deployed: v.optional(v.number()),
+  },
+  returns: v.array(v.id("chunkRows")),
+  handler: (ctx, args) => new Log(new ConvexStore(ctx)).write(args),
+});
+
+export const driving = query({
+  args: { field: v.string() },
+  returns: v.object({
+    control: v.optional(
+      v.object({
+        job: v.optional(v.string()),
+        bound: v.optional(v.int64()),
+        cursor: cursorValidator,
+        table: v.string(),
+        rowId: v.string(),
+        name: v.string(),
+        wedge: v.optional(v.object({ code: v.string(), digest: v.string() })),
+      }),
+    ),
+    oldest: v.optional(v.object({ ts: v.int64(), seq: v.number(), wake: v.optional(v.string()) })),
+    snapshot: v.int64(),
+  }),
+  handler: (ctx, args) => new Answers(new ConvexReads(ctx)).driving(args.field),
+});
+
+export const fold = mutation({
+  args: askedValidator,
+  returns: v.union(
+    v.object({ kind: v.literal("idle") }),
+    v.object({
+      kind: v.literal("folded"),
+      value: v.string(),
+      version: versionValidator,
+      records: v.number(),
+      flipped: v.number(),
+      more: v.boolean(),
+    }),
+    v.object({ kind: v.literal("collected"), flipped: v.number() }),
+  ),
+  handler: (ctx, args) => new Folding(new ConvexStore(ctx)).run(args),
+});
+
+/** A fold that failed narrows the field's next slice by half, down to one record, which the next
+ * fold then flips `limitExceeded` (build4.md §4, build5.md §8). */
+export const narrow = mutation({
+  args: askedValidator,
+  returns: v.union(v.null(), v.number()),
+  handler: (ctx, args) => new Folding(new ConvexStore(ctx)).narrow(args),
+});
+
+/** A hosted (c) run's write of one field: `S` read stale inside, its row logged (build3.md §6). */
+export const hosted = mutation({
+  args: {
+    field: v.string(),
+    table: v.string(),
+    rowId: v.string(),
+    name: v.string(),
+    value: v.string(),
+    written: v.string(),
+  },
+  returns: v.union(v.null(), v.id("chunkRows")),
+  handler: (ctx, args) => new Hosting(new ConvexStore(ctx)).write(args),
+});
+
+/** The table pass (build5.md §8): the fields of `table` past `after` with unfolded hosted rows,
+ * by the skip scan, at most `limit`. */
+export const tabled = query({
+  args: { table: v.string(), after: v.optional(v.string()), limit: v.number() },
+  returns: v.array(v.string()),
+  handler: (ctx, args) =>
+    new Tabled(new ConvexReads(ctx)).fields(args.table, args.after, args.limit),
+});
+
+/** The chunk subscription (build5.md §2.4), refused by capability first. */
+export const chunks = query({
+  args: {
+    field: v.string(),
+    identity: v.optional(v.string()),
+    upTo: v.optional(v.int64()),
+    cap: v.optional(v.string()),
+    value: v.string(),
+    entry: v.optional(versionValidator),
+    version: v.optional(versionValidator),
+  },
+  returns: v.union(
+    v.object({ kind: v.literal("unstarted") }),
+    v.object({
+      kind: v.literal("started"),
+      control: versionValidator,
+      row: v.object({ version: v.optional(versionValidator), digest: v.string() }),
+      router: v.bytes(),
+      chunks: v.array(v.object({ inc: v.number(), chunk: v.bytes() })),
+      adopted: v.boolean(),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    (await Capabilities.open(ctx.db)).check(args.identity, args.field, args.upTo, args.cap);
+    const answer = await new Answers(new ConvexReads(ctx)).chunks(
+      args.field,
+      args.value,
+      args.entry,
+      args.version,
+    );
+    if (answer.kind === "unstarted") return answer;
+    return {
+      ...answer,
+      router: stored(answer.router),
+      chunks: answer.chunks.map((each) => ({ inc: each.inc, chunk: stored(each.chunk) })),
+    };
+  },
+});
+
+export const status = query({
+  args: { writer: v.string(), field: v.string() },
+  returns: v.union(v.null(), v.object({ counter: v.number(), through: v.optional(v.number()) })),
+  handler: async (ctx, args) =>
+    (await new Answers(new ConvexReads(ctx)).status(args.writer, args.field)) ?? null,
+});
+
+export const markers = query({
+  args: { writer: v.string() },
+  returns: v.array(
+    v.object({
+      _id: v.id("chunkMarkers"),
+      field: v.string(),
+      flipped: v.array(v.object({ counter: v.number(), code: v.string() })),
+    }),
+  ),
+  handler: async (ctx, args) =>
+    (await new Answers(new ConvexReads(ctx)).markers(args.writer)).map((marker) => ({
+      _id: marker._id,
+      field: marker.field,
+      flipped: marker.flipped,
+    })),
+});

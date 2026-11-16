@@ -1,0 +1,236 @@
+/**
+ * A reader's documents carried across the component boundary: the check query reads a field on
+ * its stale snapshot through {@link Recorded}, which keeps every document it read, and the push
+ * reads the same documents again through {@link Snapshot}, so the field's state the handler runs
+ * at is built by one implementation (`field.ts`) on both sides, and no document crosses twice.
+ */
+import { type Infer, v } from "convex/values";
+
+import type { Doc, Id } from "../server";
+import type { Reads } from "./store";
+import type { Cursor } from "./version";
+
+export const snapValidator = v.object({
+  snapshot: v.int64(),
+  heads: v.array(v.any()),
+  bodies: v.array(v.any()),
+  maps: v.array(v.any()),
+  names: v.array(v.any()),
+  rows: v.array(v.any()),
+  markers: v.array(v.any()),
+  admissions: v.array(v.any()),
+});
+export type Snap = Infer<typeof snapValidator>;
+
+interface Held {
+  heads: Doc<"chunkHeads">[];
+  bodies: Doc<"chunkBodies">[];
+  maps: Doc<"chunkMaps">[];
+  names: Doc<"chunkNames">[];
+  rows: Doc<"chunkRows">[];
+  markers: Doc<"chunkMarkers">[];
+  admissions: Doc<"admissions">[];
+}
+
+const empty = (): Held => ({
+  heads: [],
+  bodies: [],
+  maps: [],
+  names: [],
+  rows: [],
+  markers: [],
+  admissions: [],
+});
+
+const keep = <T extends { _id: string }>(into: T[], doc: T | null): T | null => {
+  if (doc !== null && !into.some((held) => held._id === doc._id)) into.push(doc);
+  return doc;
+};
+
+/** {@link Reads} that keeps what it read. */
+export class Recorded implements Reads {
+  readonly held: Held = empty();
+
+  constructor(private readonly reads: Reads) {}
+
+  get snapshot(): bigint {
+    return this.reads.snapshot;
+  }
+
+  get snap(): Snap {
+    return { snapshot: this.snapshot, ...this.held };
+  }
+
+  async head(field: string): Promise<Doc<"chunkHeads"> | null> {
+    return keep(this.held.heads, await this.reads.head(field));
+  }
+
+  async body(field: string, inc: number): Promise<Doc<"chunkBodies"> | null> {
+    return keep(this.held.bodies, await this.reads.body(field, inc));
+  }
+
+  async map(field: string, inc: number): Promise<Doc<"chunkMaps"> | null> {
+    return keep(this.held.maps, await this.reads.map(field, inc));
+  }
+
+  async name(field: string, writer: string): Promise<Doc<"chunkNames"> | null> {
+    return keep(this.held.names, await this.reads.name(field, writer));
+  }
+
+  async bodies(field: string): Promise<Doc<"chunkBodies">[]> {
+    const docs = await this.reads.bodies(field);
+    for (const doc of docs) keep(this.held.bodies, doc);
+    return docs;
+  }
+
+  async maps(field: string): Promise<Doc<"chunkMaps">[]> {
+    const docs = await this.reads.maps(field);
+    for (const doc of docs) keep(this.held.maps, doc);
+    return docs;
+  }
+
+  async names(field: string): Promise<Doc<"chunkNames">[]> {
+    const docs = await this.reads.names(field);
+    for (const doc of docs) keep(this.held.names, doc);
+    return docs;
+  }
+
+  async rows(
+    field: string,
+    cursor: Cursor,
+    upto: bigint,
+    limit: number,
+  ): Promise<Doc<"chunkRows">[]> {
+    const docs = await this.reads.rows(field, cursor, upto, limit);
+    for (const doc of docs) keep(this.held.rows, doc);
+    return docs;
+  }
+
+  async oldest(field: string): Promise<Doc<"chunkRows"> | null> {
+    return keep(this.held.rows, await this.reads.oldest(field));
+  }
+
+  async own(field: string, writer: string): Promise<Doc<"chunkRows">[]> {
+    const docs = await this.reads.own(field, writer);
+    for (const doc of docs) keep(this.held.rows, doc);
+    return docs;
+  }
+
+  async row(id: Id<"chunkRows">): Promise<Doc<"chunkRows"> | null> {
+    return keep(this.held.rows, await this.reads.row(id));
+  }
+
+  stub(writer: string, field: string): Promise<Doc<"chunkStubs"> | null> {
+    return this.reads.stub(writer, field);
+  }
+
+  async markers(writer: string): Promise<Doc<"chunkMarkers">[]> {
+    const docs = await this.reads.markers(writer);
+    for (const doc of docs) keep(this.held.markers, doc);
+    return docs;
+  }
+
+  async marker(id: Id<"chunkMarkers">): Promise<Doc<"chunkMarkers"> | null> {
+    return keep(this.held.markers, await this.reads.marker(id));
+  }
+
+  hosted(field: string): Promise<Doc<"chunkHosted"> | null> {
+    return this.reads.hosted(field);
+  }
+
+  hostedField(table: string, after: string | undefined): Promise<string | undefined> {
+    return this.reads.hostedField(table, after);
+  }
+
+  async admission(writer: string): Promise<Doc<"admissions"> | null> {
+    return keep(this.held.admissions, await this.reads.admission(writer));
+  }
+}
+
+/** {@link Reads} over a {@link Recorded} reader's documents: a read the recording did not make
+ * answers nothing. */
+export class Snapshot implements Reads {
+  readonly #held: Held;
+  readonly snapshot: bigint;
+
+  constructor(snap: Snap) {
+    this.snapshot = snap.snapshot;
+    this.#held = snap;
+  }
+
+  head(field: string): Promise<Doc<"chunkHeads"> | null> {
+    return Promise.resolve(this.#held.heads.find((doc) => doc.field === field) ?? null);
+  }
+
+  body(field: string, inc: number): Promise<Doc<"chunkBodies"> | null> {
+    return Promise.resolve(
+      this.#held.bodies.find((doc) => doc.field === field && doc.inc === inc) ?? null,
+    );
+  }
+
+  map(field: string, inc: number): Promise<Doc<"chunkMaps"> | null> {
+    return Promise.resolve(
+      this.#held.maps.find((doc) => doc.field === field && doc.inc === inc) ?? null,
+    );
+  }
+
+  name(field: string, writer: string): Promise<Doc<"chunkNames"> | null> {
+    return Promise.resolve(
+      this.#held.names.find((doc) => doc.field === field && doc.writer === writer) ?? null,
+    );
+  }
+
+  bodies(field: string): Promise<Doc<"chunkBodies">[]> {
+    return Promise.resolve(this.#held.bodies.filter((doc) => doc.field === field));
+  }
+
+  maps(field: string): Promise<Doc<"chunkMaps">[]> {
+    return Promise.resolve(this.#held.maps.filter((doc) => doc.field === field));
+  }
+
+  names(field: string): Promise<Doc<"chunkNames">[]> {
+    return Promise.resolve(this.#held.names.filter((doc) => doc.field === field));
+  }
+
+  rows(field: string): Promise<Doc<"chunkRows">[]> {
+    return Promise.resolve(this.#held.rows.filter((doc) => doc.field === field));
+  }
+
+  oldest(field: string): Promise<Doc<"chunkRows"> | null> {
+    return Promise.resolve(this.#held.rows.find((doc) => doc.field === field) ?? null);
+  }
+
+  own(field: string, writer: string): Promise<Doc<"chunkRows">[]> {
+    return Promise.resolve(
+      this.#held.rows.filter((doc) => doc.field === field && doc.writer === writer),
+    );
+  }
+
+  row(id: Id<"chunkRows">): Promise<Doc<"chunkRows"> | null> {
+    return Promise.resolve(this.#held.rows.find((doc) => doc._id === id) ?? null);
+  }
+
+  stub(): Promise<Doc<"chunkStubs"> | null> {
+    return Promise.resolve(null);
+  }
+
+  markers(writer: string): Promise<Doc<"chunkMarkers">[]> {
+    return Promise.resolve(this.#held.markers.filter((doc) => doc.writer === writer));
+  }
+
+  marker(id: Id<"chunkMarkers">): Promise<Doc<"chunkMarkers"> | null> {
+    return Promise.resolve(this.#held.markers.find((doc) => doc._id === id) ?? null);
+  }
+
+  hosted(): Promise<Doc<"chunkHosted"> | null> {
+    return Promise.resolve(null);
+  }
+
+  hostedField(): Promise<string | undefined> {
+    return Promise.resolve(undefined);
+  }
+
+  admission(writer: string): Promise<Doc<"admissions"> | null> {
+    return Promise.resolve(this.#held.admissions.find((doc) => doc.writer === writer) ?? null);
+  }
+}

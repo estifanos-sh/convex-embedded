@@ -8,6 +8,20 @@
  * @module
  */
 
+import type * as chunked_answer from "../chunked/answer.js";
+import type * as chunked_authors from "../chunked/authors.js";
+import type * as chunked_chain from "../chunked/chain.js";
+import type * as chunked_check from "../chunked/check.js";
+import type * as chunked_field from "../chunked/field.js";
+import type * as chunked_fold from "../chunked/fold.js";
+import type * as chunked_hosted from "../chunked/hosted.js";
+import type * as chunked_log from "../chunked/log.js";
+import type * as chunked_pass from "../chunked/pass.js";
+import type * as chunked_records from "../chunked/records.js";
+import type * as chunked_snapshot from "../chunked/snapshot.js";
+import type * as chunked_store from "../chunked/store.js";
+import type * as chunked_version from "../chunked/version.js";
+import type * as chunks from "../chunks.js";
 import type * as contracts from "../contracts.js";
 import type * as definitions from "../definitions.js";
 import type * as fields from "../fields.js";
@@ -76,6 +90,20 @@ import type {
 import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
+  "chunked/answer": typeof chunked_answer;
+  "chunked/authors": typeof chunked_authors;
+  "chunked/chain": typeof chunked_chain;
+  "chunked/check": typeof chunked_check;
+  "chunked/field": typeof chunked_field;
+  "chunked/fold": typeof chunked_fold;
+  "chunked/hosted": typeof chunked_hosted;
+  "chunked/log": typeof chunked_log;
+  "chunked/pass": typeof chunked_pass;
+  "chunked/records": typeof chunked_records;
+  "chunked/snapshot": typeof chunked_snapshot;
+  "chunked/store": typeof chunked_store;
+  "chunked/version": typeof chunked_version;
+  chunks: typeof chunks;
   contracts: typeof contracts;
   definitions: typeof definitions;
   fields: typeof fields;

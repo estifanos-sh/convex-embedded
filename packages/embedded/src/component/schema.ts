@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import { workValidator } from "./pass";
 import { receiptValidator } from "./sequenced/answers";
 import { containerValidator, entryValidator } from "./sequenced/tree";
+import { cursorValidator, pairValidator, versionValidator } from "./chunked/version";
 import {
   revisionCodeValidator,
   revisionOriginValidator,
@@ -174,6 +175,8 @@ export default defineSchema({
     clock: v.number(),
     /** The newest counter its device acknowledged: its receipts through it are retired. */
     acked: v.optional(v.number()),
+    /** The counter the deployment mints the writer's corrections under (`chunked/`). */
+    deployed: v.optional(v.number()),
   }).index("by_writer", ["writer"]),
   /**
    * A writer's receipt its device has not acknowledged, one a record in flight.
@@ -292,4 +295,66 @@ export default defineSchema({
     .index("by_table_and_rowid_and_revid", ["table", "rowId", "revId"])
     .index("by_table_and_rowid_and_status", ["table", "rowId", "status"])
     .index("by_table_and_rowid_and_createdat_and_revid", ["table", "rowId", "createdAt", "revId"]),
+  /** A field's control: its root container's head chunk, router and owner chain (`chunked/`). */
+  chunkHeads: defineTable({
+    field: v.string(),
+    table: v.string(),
+    rowId: v.string(),
+    name: v.string(),
+    version: versionValidator,
+    digest: v.string(),
+    router: v.bytes(),
+    head: v.bytes(),
+    next: v.number(),
+    writers: v.number(),
+    bytes: v.number(),
+    seed: v.string(),
+    cursor: cursorValidator,
+    job: v.optional(v.string()),
+    bound: v.optional(v.commitTs()),
+    narrowed: v.optional(v.number()),
+    wedge: v.optional(v.object({ code: v.string(), digest: v.string() })),
+  }).index("by_field", ["field"]),
+  chunkBodies: defineTable({ field: v.string(), inc: v.number(), chunk: v.bytes() }).index(
+    "by_inc",
+    ["field", "inc"],
+  ),
+  chunkMaps: defineTable({ field: v.string(), inc: v.number(), map: v.bytes() }).index("by_inc", [
+    "field",
+    "inc",
+  ]),
+  chunkNames: defineTable({ field: v.string(), writer: v.string(), index: v.number() }).index(
+    "by_writer",
+    ["field", "writer"],
+  ),
+  chunkRows: defineTable({
+    field: v.string(),
+    table: v.string(),
+    ts: v.commitTs(),
+    seq: v.number(),
+    writer: v.string(),
+    counter: v.number(),
+    last: v.number(),
+    records: v.bytes(),
+    pair: v.optional(pairValidator),
+    seed: v.optional(v.string()),
+    stub: v.optional(v.id("chunkStubs")),
+    wake: v.optional(v.string()),
+    hosted: v.optional(v.literal(true)),
+  })
+    .index("by_cursor", ["field", "ts", "seq"])
+    .index("by_writer", ["field", "writer", "counter"])
+    .index("by_hosted", ["table", "hosted", "field", "ts", "seq"]),
+  chunkStubs: defineTable({
+    writer: v.string(),
+    field: v.string(),
+    counter: v.number(),
+    through: v.optional(v.number()),
+  }).index("by_writer", ["writer", "field", "counter"]),
+  chunkMarkers: defineTable({
+    writer: v.string(),
+    field: v.string(),
+    flipped: v.array(v.object({ counter: v.number(), code: v.string() })),
+  }).index("by_writer", ["writer"]),
+  chunkHosted: defineTable({ field: v.string(), counter: v.number() }).index("by_field", ["field"]),
 });

@@ -1,0 +1,1831 @@
+/**
+ * Lane 6's in-process gate (build5.md §11, the component side of hybrid H): the chunked field's
+ * component code (`src/component/chunked`) run over a counted model of Convex's transactions, as
+ * hybrid's spike modelled them: a mutation's reads are recorded as Convex records them (the
+ * documents it read and each index range up to the last key it yielded), a stale query's are not,
+ * and a commit conflicts when a write committed after its snapshot meets its read set. Scheduled
+ * jobs are live from their scheduler's commit until their own transaction commits or they exit, an
+ * exit being no transaction. Every line is one gate, printed as JSON with what it counted; the run
+ * fails when a gate's verdict does.
+ *
+ * - `race`: the owner chain under random interleavings, with stale snapshots and exits that land
+ *   after their reads, at `w` writers and `10w`: every row folded, every insert exactly once, OCC
+ *   by pair;
+ * - `markers`: push × settle with markers inserted by the fold and forgotten by the push;
+ * - `flips`: per-record flips with the `(row, counter)` cursor and a replaced record (§4.1);
+ * - `held`: a counter repeat injected at the fold (§4.3), and its skip control, which must be red;
+ * - `adopt`: the dashboard patch, restore, forged-ahead version, snapshot restore, erased entry with
+ *   live rows, and an idle field read by 100 holders (§2);
+ * - `status`: the status query's ranges at F = 3 and 3,000 fields, and the stall at 20 and 2,300
+ *   calls (§3);
+ * - `page`: a page of P = 2,000 rows and the chunk answers a change reports (§2.6);
+ * - `halving`: failed folds to isolate one bad record inside a row, at N and 10N (§8);
+ * - `hosted`: a hosted burst past 1,000 fields through the table pass (§8);
+ * - `updated`: `updatedAt` patches × folds, against a plain control (§6).
+ */
+import { CommitTsPlaceholder, type GenericId } from "convex/values";
+
+import { Answers } from "../../src/component/chunked/answer";
+import { Chain } from "../../src/component/chunked/chain";
+import { Check, Head } from "../../src/component/chunked/check";
+import { Field } from "../../src/component/chunked/field";
+import { FLIPS, Folding } from "../../src/component/chunked/fold";
+import { Hosting } from "../../src/component/chunked/hosted";
+import { Log } from "../../src/component/chunked/log";
+import { Tabled } from "../../src/component/chunked/pass";
+import { type Logged, Records } from "../../src/component/chunked/records";
+import type { Chunked, Document, Fields, Patch, Store } from "../../src/component/chunked/store";
+import { type Pair, type Version, Versions } from "../../src/component/chunked/version";
+import type { Doc, Id } from "../../src/component/server";
+import { EmbeddedInvariantError } from "../../src/lib/error";
+import { Fold } from "../../src/sequence/chunk/fold";
+import { Author } from "../../src/sequence/chunk/key";
+import { type Op, Row } from "../../src/sequence/chunk/op";
+import { Text } from "../../src/sequence/chunk/text";
+import { Writer } from "../../src/sequence/id";
+import type { Cursor } from "../../src/component/chunked/version";
+
+/** k4fix's seeded generator. */
+class Random {
+  constructor(private state: number) {}
+
+  next(): number {
+    this.state = (this.state + 0x6d2b79f5) >>> 0;
+    let t = this.state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+
+  below(n: number): number {
+    return Math.floor(this.next() * n);
+  }
+
+  pick<T>(from: readonly T[]): T {
+    const at = from[this.below(from.length)];
+    if (at === undefined) throw new EmbeddedInvariantError("gate: a pick from nothing");
+    return at;
+  }
+}
+
+type Key = readonly (bigint | number | string | boolean | undefined)[];
+
+const rank = (value: bigint | number | string | boolean | undefined): number =>
+  value === undefined ? 0 : typeof value === "boolean" ? 1 : typeof value === "string" ? 3 : 2;
+
+const compare = (a: Key, b: Key): number => {
+  for (let at = 0; at < Math.max(a.length, b.length); at++) {
+    const x = a[at];
+    const y = b[at];
+    if (rank(x) !== rank(y)) return rank(x) - rank(y);
+    if (x === y || x === undefined || y === undefined) continue;
+    return x < y ? -1 : 1;
+  }
+  return 0;
+};
+
+const size = (value: unknown): number => {
+  if (value instanceof ArrayBuffer) return value.byteLength;
+  if (typeof value === "string") return value.length;
+  if (typeof value === "number" || typeof value === "bigint") return 8;
+  if (Array.isArray(value)) return value.reduce((n: number, each) => n + size(each), 0);
+  if (typeof value === "object" && value !== null)
+    return Object.entries(value).reduce((n, [key, each]) => n + key.length + size(each), 0);
+  return 1;
+};
+
+/** What one transaction read and wrote, as Convex's function log reports it. */
+class Spent {
+  docs = 0;
+  ranges = 0;
+  bytes = 0;
+  written = 0;
+  wrote = 0;
+}
+
+interface Doc0 {
+  readonly _id: string;
+  readonly _creationTime: number;
+}
+
+/** One table's versions, its commits after each snapshot, and each open transaction's writes. */
+class Table<D> {
+  readonly versions = new Map<string, { ts: bigint; doc: D | null }[]>();
+  readonly commits: { ts: bigint; id: string; before: D | null; after: D | null }[] = [];
+  readonly pending = new Map<number, Map<string, D | null>>();
+
+  constructor(
+    readonly name: string,
+    private readonly resolve: (doc: D, ts: bigint) => D,
+  ) {}
+
+  #at(id: string, ts: bigint): D | null {
+    const versions = this.versions.get(id);
+    if (versions === undefined) return null;
+    for (let at = versions.length - 1; at >= 0; at--) {
+      const version = versions[at];
+      if (version !== undefined && version.ts <= ts) return version.doc;
+    }
+    return null;
+  }
+
+  read(txn: Txn, id: string): D | null {
+    const mine = this.pending.get(txn.id);
+    const doc = mine?.has(id) === true ? (mine.get(id) ?? null) : this.#at(id, txn.snapshot);
+    txn.spent.docs += 1;
+    txn.spent.bytes += size(doc);
+    txn.reads.push((since) => this.hit(since, (_, each) => each === id));
+    return doc;
+  }
+
+  /** The documents matching `range`, by `key`, at most `limit`; the read recorded to the last
+   * yielded key when the limit ended it, as Convex records a `take` that stopped at its limit. */
+  scan(txn: Txn, range: (doc: D) => boolean, key: (doc: D) => Key, limit?: number): D[] {
+    const mine = this.pending.get(txn.id);
+    const all: { id: string; doc: D }[] = [];
+    for (const id of this.versions.keys()) {
+      if (mine?.has(id) === true) continue;
+      const doc = this.#at(id, txn.snapshot);
+      if (doc !== null && range(doc)) all.push({ id, doc });
+    }
+    if (mine !== undefined)
+      for (const [id, doc] of mine) if (doc !== null && range(doc)) all.push({ id, doc });
+    all.sort((a, b) => compare([...key(a.doc), a.id], [...key(b.doc), b.id]));
+    const out = limit === undefined ? all : all.slice(0, limit);
+    txn.spent.ranges += 1;
+    txn.spent.docs += out.length;
+    for (const each of out) txn.spent.bytes += size(each.doc);
+    const last = limit !== undefined && out.length === limit ? out[out.length - 1] : undefined;
+    const upto = last === undefined ? undefined : [...key(last.doc), last.id];
+    txn.reads.push((since) =>
+      this.hit(
+        since,
+        (doc, id) => range(doc) && (upto === undefined || compare([...key(doc), id], upto) <= 0),
+      ),
+    );
+    return out.map((each) => each.doc);
+  }
+
+  hit(snapshot: bigint, test: (doc: D, id: string) => boolean): bigint | undefined {
+    let first: bigint | undefined;
+    for (let at = this.commits.length - 1; at >= 0; at--) {
+      const commit = this.commits[at];
+      if (commit === undefined || commit.ts <= snapshot) break;
+      if (
+        (commit.before !== null && test(commit.before, commit.id)) ||
+        (commit.after !== null && test(commit.after, commit.id))
+      )
+        first = commit.ts;
+    }
+    return first;
+  }
+
+  write(txn: Txn, id: string, doc: D | null): void {
+    let mine = this.pending.get(txn.id);
+    if (mine === undefined) {
+      mine = new Map();
+      this.pending.set(txn.id, mine);
+      txn.tables.push(this);
+    }
+    mine.set(id, doc);
+    txn.spent.written += 1;
+    txn.spent.wrote += size(doc);
+  }
+
+  /** The transaction's own view of `id`, unrecorded. */
+  peek(txn: Txn, id: string): D | null {
+    const mine = this.pending.get(txn.id);
+    return mine?.has(id) === true ? (mine.get(id) ?? null) : this.#at(id, txn.snapshot);
+  }
+
+  commit(txn: Txn, ts: bigint): void {
+    const mine = this.pending.get(txn.id);
+    this.pending.delete(txn.id);
+    if (mine === undefined) return;
+    for (const [id, written] of mine) {
+      const doc = written === null ? null : this.resolve(written, ts);
+      const before = this.#at(id, ts);
+      let versions = this.versions.get(id);
+      if (versions === undefined) {
+        versions = [];
+        this.versions.set(id, versions);
+      }
+      versions.push({ ts, doc });
+      this.commits.push({ ts, id, before, after: doc });
+    }
+  }
+
+  drop(txn: Txn): void {
+    this.pending.delete(txn.id);
+  }
+
+  /** Every live document now. */
+  get now(): D[] {
+    const out: D[] = [];
+    for (const versions of this.versions.values()) {
+      const last = versions[versions.length - 1];
+      if (last?.doc !== null && last !== undefined) out.push(last.doc);
+    }
+    return out;
+  }
+}
+
+interface Rollback {
+  commit(txn: Txn, ts: bigint): void;
+  drop(txn: Txn): void;
+}
+
+type Kind = "push" | "settle" | "hosted" | "edit" | "query" | "outside" | "pass";
+
+class Txn {
+  /** Each read: the commit timestamp of the first later write that meets it. */
+  readonly reads: ((since: bigint) => bigint | undefined)[] = [];
+  readonly tables: Rollback[] = [];
+  readonly spent = new Spent();
+  readonly jobs: Job[] = [];
+  failed = false;
+  against = "";
+
+  constructor(
+    readonly id: number,
+    readonly kind: Kind,
+    readonly snapshot: bigint,
+  ) {}
+}
+
+interface Job {
+  readonly id: string;
+  readonly kind: "wake" | "link" | "pass";
+  readonly field: string;
+  readonly after?: string;
+  created: bigint;
+  ended?: bigint;
+}
+
+interface Note extends Doc0 {
+  readonly body: string;
+  readonly embedded?: Version;
+  readonly updatedAt: number;
+}
+
+type Tables = { readonly [K in Chunked]: Table<Document<K>> };
+
+const commitTs = new CommitTsPlaceholder();
+const POISON = "\u{1F480}";
+const poisoned = new TextEncoder().encode(POISON);
+
+const holds = (bytes: ArrayBuffer, needle: Uint8Array): boolean => {
+  const hay = new Uint8Array(bytes);
+  outer: for (let at = 0; at + needle.length <= hay.length; at++) {
+    for (let k = 0; k < needle.length; k++) if (hay[at + k] !== needle[k]) continue outer;
+    return true;
+  }
+  return false;
+};
+
+/** The bench's ids, which Convex's `GenericId` brands. */
+const branded = <T extends string>(id: string): GenericId<T> =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  id as GenericId<T>;
+
+const system = <D>(value: object, id: string, at: number): D =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  ({ ...value, _id: id, _creationTime: at }) as D;
+
+class Db {
+  clock = 1n;
+  #ids = 0;
+  #txns = 0;
+  readonly jobs = new Map<string, Job>();
+  readonly ready: string[] = [];
+  readonly occ = new Map<string, number>();
+  readonly spent: { kind: Kind; spent: Spent }[] = [];
+  readonly kinds = new Map<bigint, Kind>();
+  readonly tables: Tables;
+  readonly notes = new Table<Note>("notes", (doc) => doc);
+  /** Fails a settle transaction whose written chunks hold the poison char (`halving`). */
+  poison = false;
+
+  constructor() {
+    const plain = <D extends Doc0>(name: string): Table<D> => new Table<D>(name, (doc) => doc);
+    this.tables = {
+      chunkHeads: new Table<Doc<"chunkHeads">>("chunkHeads", (doc, ts) =>
+        doc.bound === undefined || typeof doc.bound === "bigint" ? doc : { ...doc, bound: ts },
+      ),
+      chunkBodies: plain("chunkBodies"),
+      chunkMaps: plain("chunkMaps"),
+      chunkNames: plain("chunkNames"),
+      chunkRows: new Table<Doc<"chunkRows">>("chunkRows", (doc, ts) =>
+        typeof doc.ts === "bigint" ? doc : { ...doc, ts },
+      ),
+      chunkStubs: plain("chunkStubs"),
+      chunkMarkers: plain("chunkMarkers"),
+      chunkHosted: plain("chunkHosted"),
+      admissions: plain("admissions"),
+    };
+  }
+
+  id(table: string): string {
+    this.#ids += 1;
+    return `${table}:${this.#ids}`;
+  }
+
+  open(kind: Kind, snapshot = this.clock): Txn {
+    this.#txns += 1;
+    return new Txn(this.#txns, kind, snapshot);
+  }
+
+  schedule(txn: Txn, kind: Job["kind"], field: string, after?: string): string {
+    const id = this.id("job");
+    txn.jobs.push({ id, kind, field, ...(after === undefined ? {} : { after }), created: 0n });
+    return id;
+  }
+
+  cancel(txn: Txn, id: string): void {
+    const at = txn.jobs.findIndex((job) => job.id === id);
+    if (at >= 0) txn.jobs.splice(at, 1);
+  }
+
+  /** Commits, or keeps the kind of the commit it conflicted with in `txn.against`. */
+  commit(txn: Txn): boolean {
+    let against: bigint | undefined;
+    for (const read of txn.reads) {
+      const hit = read(txn.snapshot);
+      if (hit !== undefined && (against === undefined || hit < against)) against = hit;
+    }
+    if (against !== undefined) {
+      for (const table of txn.tables) table.drop(txn);
+      txn.against = this.kinds.get(against) ?? "?";
+      return false;
+    }
+    this.clock += 1n;
+    const ts = this.clock;
+    this.kinds.set(ts, txn.kind);
+    for (const table of txn.tables) table.commit(txn, ts);
+    for (const job of txn.jobs) {
+      job.created = ts;
+      this.jobs.set(job.id, job);
+      this.ready.push(job.id);
+    }
+    this.spent.push({ kind: txn.kind, spent: txn.spent });
+    return true;
+  }
+
+  drop(txn: Txn): void {
+    for (const table of txn.tables) table.drop(txn);
+  }
+
+  conflict(kind: Kind, against: string): void {
+    const pair = `${kind}×${against}`;
+    this.occ.set(pair, (this.occ.get(pair) ?? 0) + 1);
+  }
+
+  /** A job is live at `snapshot` from its scheduler's commit until it ends. */
+  live(id: string, snapshot: bigint): boolean {
+    const job = this.jobs.get(id);
+    return (
+      job !== undefined &&
+      job.created <= snapshot &&
+      (job.ended === undefined || job.ended > snapshot)
+    );
+  }
+
+  end(id: string): void {
+    const job = this.jobs.get(id);
+    if (job === undefined || job.ended !== undefined) return;
+    this.clock += 1n;
+    job.ended = this.clock;
+  }
+
+  /** The kind of the committed transaction `txn` conflicted with. */
+  against(txn: Txn): string {
+    return txn.against;
+  }
+}
+
+/** {@link Store} over the model, recording what Convex records. */
+class ModelStore implements Store {
+  constructor(
+    private readonly db: Db,
+    private readonly txn: Txn,
+  ) {}
+
+  get snapshot(): bigint {
+    return this.txn.snapshot;
+  }
+
+  get commit(): CommitTsPlaceholder {
+    return commitTs;
+  }
+
+  nonce(): string {
+    return this.db.id("nonce");
+  }
+
+  #first<T extends Chunked>(
+    table: T,
+    range: (doc: Document<T>) => boolean,
+    key: (doc: Document<T>) => Key,
+  ): Promise<Document<T> | null> {
+    return Promise.resolve(this.#table(table).scan(this.txn, range, key, 1)[0] ?? null);
+  }
+
+  #table<T extends Chunked>(table: T): Table<Document<T>> {
+    return this.db.tables[table];
+  }
+
+  head(field: string) {
+    return this.#first(
+      "chunkHeads",
+      (doc) => doc.field === field,
+      (doc) => [doc.field],
+    );
+  }
+
+  body(field: string, inc: number) {
+    return this.#first(
+      "chunkBodies",
+      (doc) => doc.field === field && doc.inc === inc,
+      (doc) => [doc.field, doc.inc],
+    );
+  }
+
+  map(field: string, inc: number) {
+    return this.#first(
+      "chunkMaps",
+      (doc) => doc.field === field && doc.inc === inc,
+      (doc) => [doc.field, doc.inc],
+    );
+  }
+
+  name(field: string, writer: string) {
+    return this.#first(
+      "chunkNames",
+      (doc) => doc.field === field && doc.writer === writer,
+      (doc) => [doc.field, doc.writer],
+    );
+  }
+
+  bodies(field: string) {
+    return Promise.resolve(
+      this.db.tables.chunkBodies.scan(
+        this.txn,
+        (doc) => doc.field === field,
+        (doc) => [doc.inc],
+      ),
+    );
+  }
+
+  maps(field: string) {
+    return Promise.resolve(
+      this.db.tables.chunkMaps.scan(
+        this.txn,
+        (doc) => doc.field === field,
+        (doc) => [doc.inc],
+      ),
+    );
+  }
+
+  names(field: string) {
+    return Promise.resolve(
+      this.db.tables.chunkNames.scan(
+        this.txn,
+        (doc) => doc.field === field,
+        (doc) => [doc.writer],
+      ),
+    );
+  }
+
+  rows(field: string, cursor: Cursor, upto: bigint, limit: number) {
+    const ts = (doc: Doc<"chunkRows">): bigint => (typeof doc.ts === "bigint" ? doc.ts : upto + 1n);
+    return Promise.resolve(
+      this.db.tables.chunkRows.scan(
+        this.txn,
+        (doc) =>
+          doc.field === field &&
+          ts(doc) >= cursor.ts &&
+          ts(doc) <= upto &&
+          !(ts(doc) === cursor.ts && doc.seq <= cursor.seq),
+        (doc) => [ts(doc), doc.seq],
+        limit,
+      ),
+    );
+  }
+
+  oldest(field: string) {
+    return this.#first(
+      "chunkRows",
+      (doc) => doc.field === field,
+      (doc) => [typeof doc.ts === "bigint" ? doc.ts : undefined, doc.seq],
+    );
+  }
+
+  own(field: string, writer: string) {
+    return Promise.resolve(
+      this.db.tables.chunkRows.scan(
+        this.txn,
+        (doc) => doc.field === field && doc.writer === writer,
+        (doc) => [doc.counter],
+      ),
+    );
+  }
+
+  row(id: Id<"chunkRows">) {
+    return Promise.resolve(this.db.tables.chunkRows.read(this.txn, id));
+  }
+
+  stub(writer: string, field: string) {
+    return this.#first(
+      "chunkStubs",
+      (doc) => doc.writer === writer && doc.field === field,
+      (doc) => [doc.counter],
+    );
+  }
+
+  markers(writer: string) {
+    return Promise.resolve(
+      this.db.tables.chunkMarkers.scan(
+        this.txn,
+        (doc) => doc.writer === writer,
+        () => [],
+      ),
+    );
+  }
+
+  marker(id: Id<"chunkMarkers">) {
+    return Promise.resolve(this.db.tables.chunkMarkers.read(this.txn, id));
+  }
+
+  hosted(field: string) {
+    return this.#first(
+      "chunkHosted",
+      (doc) => doc.field === field,
+      () => [],
+    );
+  }
+
+  async hostedField(table: string, after: string | undefined) {
+    const row = await this.#first(
+      "chunkRows",
+      (doc) =>
+        doc.table === table && doc.hosted === true && (after === undefined || doc.field > after),
+      (doc) => [doc.field, typeof doc.ts === "bigint" ? doc.ts : undefined, doc.seq],
+    );
+    return row?.field;
+  }
+
+  admission(writer: string) {
+    return this.#first(
+      "admissions",
+      (doc) => doc.writer === writer,
+      () => [],
+    );
+  }
+
+  insert<T extends Chunked>(table: T, value: Fields<T>): Promise<Id<T>> {
+    const id = this.db.id(table);
+    this.#guard(table, value);
+    this.#table(table).write(this.txn, id, system<Document<T>>(value, id, Number(this.db.clock)));
+    return Promise.resolve(branded<T>(id));
+  }
+
+  patch<T extends Chunked>(table: T, id: Id<T>, value: Patch<T>): Promise<void> {
+    const held = this.#table(table).peek(this.txn, id);
+    if (held === null) throw new EmbeddedInvariantError(`gate: a patch of ${table} ${id} absent`);
+    this.#guard(table, value);
+    const next: Record<string, unknown> = { ...held };
+    for (const [key, each] of Object.entries(value))
+      if (each === undefined) delete next[key];
+      else next[key] = each;
+    this.#table(table).write(this.txn, id, system<Document<T>>(next, id, held._creationTime));
+    return Promise.resolve();
+  }
+
+  delete<T extends Chunked>(table: T, id: Id<T>): Promise<void> {
+    this.#table(table).write(this.txn, id, null);
+    return Promise.resolve();
+  }
+
+  #guard(table: Chunked, value: object): void {
+    if (!this.db.poison || this.txn.kind !== "settle") return;
+    for (const each of Object.values(value))
+      if (
+        each instanceof ArrayBuffer &&
+        (table === "chunkBodies" || table === "chunkHeads") &&
+        holds(each, poisoned)
+      )
+        this.txn.failed = true;
+  }
+}
+
+const digest = (value: string): string => Versions.digest(value);
+
+/** A device: its writer, its mint counter, and the records it keyed. */
+class Device {
+  readonly writer: Writer;
+  minted = 0;
+  counter = 0;
+  /** Every char it inserted, for the oracle. */
+  readonly typed: string[] = [];
+  last = 0n;
+  pair: Pair | undefined;
+
+  constructor(
+    readonly index: number,
+    readonly app: App,
+  ) {
+    this.writer = Writer.replica(`component gate device ${index}`);
+  }
+
+  get hex(): string {
+    return this.writer.hex;
+  }
+
+  /** A char only this device types. */
+  char(): string {
+    const code = 0x4e00 + this.index * 512 + (this.typed.length % 512);
+    const c = String.fromCodePoint(code);
+    this.typed.push(c);
+    return c;
+  }
+}
+
+interface Pushed {
+  readonly verdicts: string[];
+  readonly logged: number;
+}
+
+/** The bench app: notes whose `body` is chunked, its push, its settle and its hosted writes,
+ * shaped as the generated module (`server/settle.ts`): one component call an op. */
+class App {
+  readonly db = new Db();
+  readonly random: Random;
+  readonly code = { code: "component", digest: "settle" };
+  folds = 0;
+  failed = 0;
+  exits = new Map<string, number>();
+  idle = 0;
+  pushes = 0;
+  /** A skip in place of the held flip, for the control. */
+  skip = false;
+
+  constructor(seed: number) {
+    this.random = new Random(seed);
+  }
+
+  note(id: string, body: string): void {
+    const txn = this.db.open("outside");
+    this.db.notes.write(txn, id, system<Note>({ body, updatedAt: 0 }, id, 0));
+    if (!this.db.commit(txn)) throw new EmbeddedInvariantError("gate: a note unwritten");
+  }
+
+  /** An outside write of a note, the dashboard's or an import's. */
+  outside(
+    id: string,
+    change: (note: Note) => Partial<Note> & { embedded?: Version | undefined },
+  ): void {
+    const txn = this.db.open("outside");
+    const note = this.db.notes.read(txn, id);
+    if (note === null) throw new EmbeddedInvariantError("gate: an outside write of no note");
+    const next: Record<string, unknown> = { ...note, ...change(note) };
+    if ("embedded" in next && next.embedded === undefined) delete next.embedded;
+    this.db.notes.write(txn, id, system<Note>(next, id, note._creationTime));
+    if (!this.db.commit(txn)) this.db.conflict("outside", this.db.against(txn));
+  }
+
+  #admission(txn: Txn, writer: string): Doc<"admissions"> {
+    const store = new ModelStore(this.db, txn);
+    const held = this.db.tables.admissions.scan(
+      txn,
+      (doc) => doc.writer === writer,
+      () => [],
+      1,
+    )[0];
+    if (held !== undefined) return held;
+    const id = this.db.id("admissions");
+    const doc = system<Doc<"admissions">>({ writer, clock: 0, readyThrough: 0 }, id, 0);
+    this.db.tables.admissions.write(txn, id, doc);
+    void store;
+    return doc;
+  }
+
+  /** The device's state of a field on `snapshot`, every chunk read (a check reads them all when
+   * the row is not the chunks'), with its own unfolded rows over it. */
+  async view(device: Device, field: string, snapshot: bigint): Promise<Head> {
+    const stale = this.db.open("query", snapshot);
+    const note = this.db.notes.read(stale, field);
+    const value = note?.body ?? "";
+    const asked = { field, writer: device.hex, digest: digest(value), ops: [] };
+    const snap = await Check.read(new ModelStore(this.db, stale), { ...asked, digest: "" });
+    return await Head.open(snap, asked, value);
+  }
+
+  /** A device's ops taking its view to `edit(view)`, spelled as its row logs them. */
+  async edit(
+    device: Device,
+    field: string,
+    edit: (text: string) => string,
+    snapshot?: bigint,
+  ): Promise<Op[]> {
+    const at = snapshot ?? this.db.clock;
+    const head = await this.view(device, field, at);
+    const field0 = head.field;
+    if (field0 === undefined) {
+      const seed = Field.seed(this.db.notes.peek(this.db.open("query", at), field)?.body ?? "");
+      const view = seed.chunk.text;
+      const counter = { next: device.minted };
+      const ops = Fold.diff(
+        "text",
+        view,
+        edit(view.render()),
+        Author.device("own"),
+        counter,
+        seed.router,
+      );
+      device.minted = counter.next;
+      return ops;
+    }
+    const view = new Text((await field0.all()).flatMap((chunk) => chunk.text.segs));
+    const counter = { next: device.minted };
+    const ops = Fold.diff(
+      "text",
+      view,
+      edit(view.render()),
+      Author.device(head.own),
+      counter,
+      field0.router,
+    );
+    device.minted = counter.next;
+    return Field.spell(ops, head.own);
+  }
+
+  /** One push of `records` on `field`, each its ops and its handler's write, at a stale snapshot
+   * at or past the device's last push. */
+  async push(
+    device: Device,
+    field: string,
+    records: readonly { ops: readonly Op[]; handler?: (argument: string) => string }[],
+    options: {
+      snapshot?: bigint;
+      forget?: Id<"chunkMarkers">[];
+      pair?: Pair;
+      /** Runs between the push's reads and its commit: another transaction's whole life. */
+      between?: () => Promise<void>;
+    } = {},
+  ): Promise<Pushed> {
+    for (let attempt = 0; ; attempt++) {
+      const snapshot =
+        options.snapshot ??
+        device.last + BigInt(this.random.below(Number(this.db.clock - device.last) + 1));
+      const stale = this.db.open("query", snapshot < device.last ? device.last : snapshot);
+      const note = this.db.notes.read(stale, field);
+      const value = note?.body ?? "";
+      const asked = {
+        field,
+        writer: device.hex,
+        digest: digest(value),
+        ops: records.map((record) => new Row(record.ops).encode().slice().buffer),
+      };
+      const snap = await Check.read(new ModelStore(this.db, stale), asked);
+      const txn = this.db.open("push");
+      const admission = this.#admission(txn, device.hex);
+      const head = await Head.open(snap, asked, value);
+      const verdicts: string[] = [];
+      const logged: Logged[] = [];
+      const pair = options.pair ?? device.pair;
+      const restored = head.restored(pair, note?.embedded);
+      for (const record of records) {
+        const counter =
+          device.counter +
+          logged.length +
+          verdicts.filter((v) => v !== "applied" && v !== "replaced").length;
+        if (restored) {
+          verdicts.push("EMBEDDED_REJECTED");
+          continue;
+        }
+        const verdict = await head.verdict(
+          counter,
+          record.ops,
+          record.handler ?? ((argument) => argument),
+        );
+        if (verdict.kind === "refused") verdicts.push(verdict.code);
+        else {
+          verdicts.push(verdict.kind);
+          logged.push(verdict.logged);
+        }
+      }
+      const store = new ModelStore(this.db, txn);
+      this.db.tables.admissions.write(txn, admission._id, {
+        ...admission,
+        clock: admission.clock + 1,
+      });
+      const first = logged[0];
+      const last = logged[logged.length - 1];
+      if (first !== undefined && last !== undefined) {
+        const wake = this.db.schedule(txn, "wake", field);
+        await new Log(store).write({
+          writer: device.hex,
+          rows: [
+            {
+              field,
+              table: "notes",
+              records: new Records(logged).encode().slice().buffer,
+              counter: first.counter,
+              last: last.counter,
+              wake,
+              ...(pair === undefined ? {} : { pair }),
+            },
+          ],
+          forget: options.forget ?? [],
+          deployed: head.counter,
+        });
+      } else if ((options.forget ?? []).length > 0)
+        await new Log(store).write({ writer: device.hex, rows: [], forget: options.forget ?? [] });
+      if (attempt === 0) await options.between?.();
+      if (!this.db.commit(txn)) {
+        this.db.conflict("push", this.db.against(txn));
+        if (attempt > 64) throw new EmbeddedInvariantError("gate: a push retried past 64");
+        continue;
+      }
+      device.counter += records.length;
+      device.last = this.db.clock;
+      this.pushes += 1;
+      return { verdicts, logged: logged.length };
+    }
+  }
+
+  /** Runs a ready job: its stale decision, then (unless it exits) its fold transaction. */
+  async job(id: string, snapshot?: bigint, between?: () => Promise<void>): Promise<void> {
+    const job = this.db.jobs.get(id);
+    if (job === undefined || job.ended !== undefined) return;
+    const at =
+      snapshot ?? job.created + BigInt(this.random.below(Number(this.db.clock - job.created) + 1));
+    const stale = this.db.open("query", at);
+    const driving = await new Answers(new ModelStore(this.db, stale)).driving(job.field);
+    const decision = Chain.decide(driving, id, (other) => this.db.live(other, at), this.code);
+    if (decision.kind === "exit") {
+      this.exits.set(decision.why, (this.exits.get(decision.why) ?? 0) + 1);
+      await between?.();
+      this.db.end(id);
+      return;
+    }
+    await this.fold(id, job.field, between);
+  }
+
+  async fold(id: string, field: string, between?: () => Promise<void>): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      const txn = this.db.open("settle");
+      const note = this.db.notes.read(txn, field);
+      const link = this.db.schedule(txn, "link", field);
+      const asked = {
+        field,
+        table: "notes",
+        rowId: field,
+        name: "body",
+        ...(note === null ? {} : { value: note.body }),
+        rest: 64,
+        ...(note?.embedded === undefined ? {} : { entry: note.embedded }),
+        job: link,
+      };
+      const answer = await new Folding(new ModelStore(this.db, txn)).run(asked);
+      if (txn.failed) {
+        this.db.drop(txn);
+        this.failed += 1;
+        const retry = this.db.open("settle");
+        const { job: _, ...narrowing } = asked;
+        await new Folding(new ModelStore(this.db, retry)).narrow(narrowing);
+        this.db.schedule(retry, "link", field);
+        if (!this.db.commit(retry)) this.db.conflict("settle", this.db.against(retry));
+        this.db.end(id);
+        return;
+      }
+      if (answer.kind === "folded" && note !== null)
+        this.db.notes.write(
+          txn,
+          field,
+          system<Note>(
+            { ...note, body: answer.value, embedded: answer.version },
+            field,
+            note._creationTime,
+          ),
+        );
+      else this.db.cancel(txn, link);
+      if (attempt === 0) await between?.();
+      if (!this.db.commit(txn)) {
+        this.db.conflict("settle", this.db.against(txn));
+        if (attempt > 64) throw new EmbeddedInvariantError("gate: a fold retried past 64");
+        continue;
+      }
+      if (answer.kind === "folded") this.folds += 1;
+      else this.idle += 1;
+      this.db.end(id);
+      return;
+    }
+  }
+
+  /** Runs every ready job in a random order until none is left. */
+  async drain(limit = 1_000_000): Promise<number> {
+    let ran = 0;
+    while (this.db.ready.length > 0 && ran < limit) {
+      const at = this.random.below(this.db.ready.length);
+      const [id] = this.db.ready.splice(at, 1);
+      if (id === undefined) continue;
+      const job = this.db.jobs.get(id);
+      if (job?.kind === "pass") await this.pass(id);
+      else await this.job(id);
+      ran += 1;
+    }
+    return ran;
+  }
+
+  /** The table pass: one stale read, then at most `line` field wakes and itself for the rest. */
+  async pass(id: string, line = 800): Promise<void> {
+    const job = this.db.jobs.get(id);
+    if (job === undefined) return;
+    const stale = this.db.open("query");
+    const fields = await new Tabled(new ModelStore(this.db, stale)).fields(
+      "notes",
+      job.after,
+      line + 1,
+    );
+    const txn = this.db.open("pass");
+    for (const field of fields.slice(0, line)) this.db.schedule(txn, "wake", field);
+    const rest = fields[line];
+    const lastWoken = fields[line - 1];
+    if (rest !== undefined && lastWoken !== undefined)
+      this.db.schedule(txn, "pass", "notes", lastWoken);
+    this.scheduled = Math.max(this.scheduled, txn.jobs.length);
+    if (!this.db.commit(txn)) this.db.conflict("pass", this.db.against(txn));
+    this.db.end(id);
+  }
+
+  scheduled = 0;
+
+  /** A hosted run writing `values` into its notes in one mutation: one table wake. */
+  async hosted(values: ReadonlyMap<string, string>): Promise<number> {
+    const txn = this.db.open("hosted");
+    let rows = 0;
+    for (const [field, written] of values) {
+      const note = this.db.notes.read(txn, field);
+      if (note === null) continue;
+      const row = await new Hosting(new ModelStore(this.db, txn)).write({
+        field,
+        table: "notes",
+        rowId: field,
+        name: "body",
+        value: note.body,
+        written,
+      });
+      if (row !== null) rows += 1;
+    }
+    this.db.schedule(txn, "pass", "notes");
+    if (!this.db.commit(txn)) this.db.conflict("hosted", this.db.against(txn));
+    return rows;
+  }
+
+  /** The invariant: no unfolded row, stub or marker is left, and each note's body is its chunks'. */
+  async settled(
+    fields: readonly string[],
+  ): Promise<{ rows: number; stubs: number; bodies: number }> {
+    let bodies = 0;
+    for (const field of fields) {
+      const txn = this.db.open("query");
+      const held = await Field.open(new ModelStore(this.db, txn), field, true);
+      const note = this.db.notes.read(txn, field);
+      if (held !== undefined && note !== null && (await held.render()) !== note.body) bodies += 1;
+    }
+    return {
+      rows: this.db.tables.chunkRows.now.length,
+      stubs: this.db.tables.chunkStubs.now.length,
+      bodies,
+    };
+  }
+
+  body(field: string): string {
+    return this.db.notes.now.find((note) => note._id === field)?.body ?? "";
+  }
+}
+
+/** Each char typed is in the bodies exactly once. */
+const exactly = (app: App, devices: readonly Device[], fields: readonly string[]): number => {
+  const counts = new Map<string, number>();
+  for (const field of fields)
+    for (const c of app.body(field)) counts.set(c, (counts.get(c) ?? 0) + 1);
+  let wrong = 0;
+  for (const device of devices) for (const c of device.typed) if (counts.get(c) !== 1) wrong += 1;
+  return wrong;
+};
+
+const insertAt =
+  (c: string, random: Random) =>
+  (text: string): string => {
+    const chars = Array.from(text);
+    chars.splice(random.below(chars.length + 1), 0, c);
+    return chars.join("");
+  };
+
+const occ = (app: App): Record<string, number> => Object.fromEntries(app.db.occ);
+
+type Line = Record<string, unknown> & { gate: string; pass: boolean };
+
+/** The owner chain under random interleaving at `writers` writers on `fields` fields. */
+const race = async (
+  writers: number,
+  fields: number,
+  pushes: number,
+  seed: number,
+): Promise<Line> => {
+  const app = new App(seed);
+  const names = Array.from({ length: fields }, (_, at) => `note${at}`);
+  for (const name of names) app.note(name, "");
+  const devices = Array.from({ length: writers }, (_, at) => new Device(at, app));
+  for (let n = 0; n < pushes; n++) {
+    const device = app.random.pick(devices);
+    const field = app.random.pick(names);
+    const c = device.char();
+    const ops = await app.edit(device, field, insertAt(c, app.random), device.last);
+    const next = (): string | undefined =>
+      app.db.ready.length === 0
+        ? undefined
+        : app.db.ready.splice(app.random.below(app.db.ready.length), 1)[0];
+    const overlap = app.random.below(3);
+    await app.push(device, field, [{ ops }], {
+      between: async () => {
+        if (overlap !== 1) return;
+        const id = next();
+        if (id !== undefined) await app.job(id);
+      },
+    });
+    const jobs = app.random.below(3);
+    for (let k = 0; k < jobs; k++) {
+      const id = next();
+      const inner = next();
+      if (id === undefined) break;
+      await app.job(id, undefined, async () => {
+        if (inner === undefined) return;
+        if (overlap === 2) await app.job(inner);
+        else app.db.ready.push(inner);
+      });
+    }
+  }
+  const ran = await app.drain();
+  const left = await app.settled(names);
+  const wrong = exactly(app, devices, names);
+  const conflicts = occ(app);
+  const pushOcc = Object.entries(conflicts)
+    .filter(([pair]) => pair.startsWith("push"))
+    .reduce((n, [, k]) => n + k, 0);
+  const jobs = app.db.jobs.size;
+  return {
+    gate: "race",
+    writers,
+    fields,
+    pushes: app.pushes,
+    jobs,
+    "jobs/push": Math.round((jobs / app.pushes) * 100) / 100,
+    folds: app.folds,
+    idle: app.idle,
+    exits: Object.fromEntries(app.exits),
+    drained: ran,
+    occ: conflicts,
+    left,
+    wrong,
+    pass: left.rows === 0 && left.stubs === 0 && left.bodies === 0 && wrong === 0 && pushOcc === 0,
+  };
+};
+
+/** The model's own control: two folds of one field overlapping, with no chain to exit either,
+ * must conflict, or the race's 0 says nothing. */
+const unchained = async (seed: number): Promise<Line> => {
+  const app = new App(seed);
+  app.note("c", "ab");
+  const device = new Device(0, app);
+  await app.push(device, "c", [
+    { ops: await app.edit(device, "c", (t) => `${t}${device.char()}`) },
+  ]);
+  app.db.ready.splice(0);
+  await app.fold("x", "c", async () => await app.fold("y", "c"));
+  const conflicts = occ(app);
+  return {
+    gate: "race",
+    control: "unchained",
+    occ: conflicts,
+    pass: (conflicts["settle×settle"] ?? 0) === 1,
+  };
+};
+
+/** Markers inserted by folds (a counter repeat each, injected) while the writer's pushes forget
+ * the ones a stale read showed: no push × settle conflict by pair. */
+const markers = async (seed: number): Promise<Line> => {
+  const app = new App(seed);
+  app.note("m", "ab");
+  const device = new Device(0, app);
+  let flipped = 0;
+  let forgotten = 0;
+  for (let n = 0; n < 40; n++) {
+    const ops = await app.edit(device, "m", (t) => `${t}${device.char()}`);
+    await app.push(device, "m", [{ ops }], { snapshot: app.db.clock });
+    await app.drain();
+    const repeated = new Records([{ counter: 1_000 + n, ops }]).encode().slice().buffer;
+    const txn = app.db.open("push");
+    const wake = app.db.schedule(txn, "wake", "m");
+    await new Log(new ModelStore(app.db, txn)).write({
+      writer: device.hex,
+      rows: [
+        {
+          field: "m",
+          table: "notes",
+          records: repeated,
+          counter: 1_000 + n,
+          last: 1_000 + n,
+          wake,
+        },
+      ],
+      forget: [],
+    });
+    app.db.commit(txn);
+    const stale = app.db.open("query");
+    const marks = await new Answers(new ModelStore(app.db, stale)).markers(device.hex);
+    const next = await app.edit(device, "m", (t) => `${device.char()}${t}`);
+    await app.push(device, "m", [{ ops: next }], {
+      snapshot: app.db.clock,
+      forget: marks.map((mark) => mark._id),
+      between: async () => {
+        const id = app.db.ready.shift();
+        if (id !== undefined) await app.job(id, app.db.clock);
+      },
+    });
+    forgotten += marks.length;
+    await app.drain();
+    flipped = app.db.tables.chunkMarkers.now.length + forgotten;
+  }
+  const conflicts = occ(app);
+  const pushSettle = (conflicts["push×settle"] ?? 0) + (conflicts["settle×push"] ?? 0);
+  const wrong = exactly(app, [device], ["m"]);
+  return {
+    gate: "markers",
+    flipped,
+    forgotten,
+    held: app.db.tables.chunkMarkers.now.length,
+    occ: conflicts,
+    wrong,
+    pass: pushSettle === 0 && flipped >= 40 && wrong === 0,
+  };
+};
+
+/** §4.1: a row whose replaced record (its correction deletes another writer's char) flips on the
+ * value bound; the records around it stand, and the head holds the char and not the correction. */
+const flips = async (seed: number): Promise<Line> => {
+  const app = new App(seed);
+  app.note("f", "");
+  const other = new Device(1, app);
+  await app.push(other, "f", [{ ops: await app.edit(other, "f", () => "Z") }]);
+  await app.drain();
+  const device = new Device(0, app);
+  const first = await app.edit(device, "f", (t) => `${t}a`);
+  const big = "b".repeat(1_100_000);
+  const view = await app.view(device, "f", app.db.clock);
+  const fieldView = view.field;
+  if (fieldView === undefined) throw new EmbeddedInvariantError("gate: an unstarted flips field");
+  void fieldView;
+  const second = await app.edit(device, "f", (t) => `${t}${big}`);
+  const third = await app.edit(device, "f", (t) => `${t}c`);
+  const pushed = await app.push(
+    device,
+    "f",
+    [
+      { ops: first },
+      { ops: second, handler: (argument) => argument.replace("Z", "Y") },
+      { ops: third },
+    ],
+    { snapshot: app.db.clock },
+  );
+  const row = app.db.tables.chunkRows.now[0];
+  const records = row === undefined ? [] : Records.decode(row.records).records;
+  const corrected = records.filter((record) => record.correction !== undefined).length;
+  await app.drain();
+  const body = app.body("f");
+  const marks = app.db.tables.chunkMarkers.now;
+  const flipped = marks.flatMap((mark) => mark.flipped);
+  return {
+    gate: "flips",
+    verdicts: pushed.verdicts,
+    corrected,
+    body: body.length > 16 ? `${body.slice(0, 16)}…(${body.length})` : body,
+    flipped,
+    pass:
+      corrected === 1 &&
+      body.includes("Z") &&
+      !body.includes("Y") &&
+      !body.includes("b") &&
+      body.includes("a") &&
+      body.includes("c") &&
+      flipped.length === 1 &&
+      flipped[0]?.code === FLIPS.bound,
+  };
+};
+
+/** §4.3: a counter repeat (a record minting a key the head holds, round one's W9 shape) injected
+ * at the fold flips its record `EMBEDDED_INVARIANT`, ops and all; the check refuses it the same.
+ * Every record ends whole in the head or named by a marker; with the flip replaced by a skip, the
+ * record's delete lands without its insert and no marker names it. */
+const held = async (seed: number, skip: boolean): Promise<Line> => {
+  const app = new App(seed);
+  app.note("h", "xy");
+  const device = new Device(0, app);
+  const minted = device.minted;
+  const base = app.db.clock;
+  const original = await app.edit(device, "h", (t) => `${t}${device.char()}`, base);
+  await app.push(device, "h", [{ ops: original }]);
+  await app.drain();
+  device.minted = minted;
+  const repeat = await app.edit(device, "h", (t) => `${t}${device.char()}`, base);
+  const strike = await app.edit(device, "h", (t) => t.replace("x", ""));
+  const again = [...repeat, ...strike];
+  let checked = "";
+  {
+    const stale = app.db.open("query");
+    const note = app.db.notes.read(stale, "h");
+    const value = note?.body ?? "";
+    const asked = {
+      field: "h",
+      writer: device.hex,
+      digest: digest(value),
+      ops: [new Row(again).encode().slice().buffer],
+    };
+    const head = await Head.open(
+      await Check.read(new ModelStore(app.db, stale), asked),
+      asked,
+      value,
+    );
+    const verdict = await head.verdict(8, again, (argument) => argument);
+    checked = verdict.kind === "refused" ? verdict.code : verdict.kind;
+  }
+  const typed = device.typed[1] ?? "\0";
+  if (skip) {
+    const control = app.db.open("settle");
+    const store = new ModelStore(app.db, control);
+    const field = await Field.open(store, "h", false);
+    if (field === undefined) throw new EmbeddedInvariantError("gate: an unstarted held field");
+    const own = (await store.name("h", device.hex))?.index ?? 0;
+    await field.need(again, own);
+    for (const op of again)
+      if (op.kind !== "insert" || !field.judge([op], own).held) field.step(op, own);
+    const body = await field.render();
+    const whole = body.includes(typed) && !body.includes("x");
+    const untouched = !body.includes(typed) && body.includes("x");
+    return {
+      gate: "held",
+      control: "skip",
+      checked,
+      body,
+      lost: !whole && !untouched,
+      pass: whole || untouched,
+    };
+  }
+  const txn = app.db.open("push");
+  const wake = app.db.schedule(txn, "wake", "h");
+  await new Log(new ModelStore(app.db, txn)).write({
+    writer: device.hex,
+    rows: [
+      {
+        field: "h",
+        table: "notes",
+        records: new Records([{ counter: 7, ops: again }]).encode().slice().buffer,
+        counter: 7,
+        last: 7,
+        wake,
+      },
+    ],
+    forget: [],
+  });
+  if (!app.db.commit(txn)) throw new EmbeddedInvariantError("gate: the injected row uncommitted");
+  await app.drain();
+  const body = app.body("h");
+  const flipped = app.db.tables.chunkMarkers.now.flatMap((mark) => mark.flipped);
+  const untouched = !body.includes(typed) && body.includes("x");
+  const named = flipped.some((each) => each.counter === 7 && each.code === FLIPS.held);
+  return {
+    gate: "held",
+    control: "flip",
+    checked,
+    body,
+    flipped,
+    pass: checked === "EMBEDDED_INVARIANT" && named && untouched,
+  };
+};
+
+/** §2: the outside writes, each adopted where it is read. */
+const adopt = async (seed: number): Promise<Line[]> => {
+  const out: Line[] = [];
+  {
+    const app = new App(seed);
+    app.note("d", "hello");
+    const device = new Device(0, app);
+    await app.push(device, "d", [{ ops: await app.edit(device, "d", (t) => `${t}!`) }]);
+    await app.drain();
+    app.outside("d", (note) => ({ body: `${note.body} world` }));
+    const stale = app.db.open("query");
+    const answer = await new Answers(new ModelStore(app.db, stale)).chunks(
+      "d",
+      app.body("d"),
+      undefined,
+    );
+    const adopted = answer.kind === "started" && answer.adopted;
+    const c = device.char();
+    const pushed = await app.push(device, "d", [
+      { ops: await app.edit(device, "d", (t) => `${c}${t}`) },
+    ]);
+    await app.drain();
+    out.push({
+      gate: "adopt",
+      case: "dashboard",
+      adopted,
+      verdicts: pushed.verdicts,
+      body: app.body("d"),
+      pass:
+        adopted &&
+        app.body("d") === `${c}hello! world` &&
+        pushed.verdicts.every((v) => v === "applied"),
+    });
+  }
+  {
+    const app = new App(seed);
+    app.note("r", "abc");
+    const device = new Device(0, app);
+    await app.push(device, "r", [{ ops: await app.edit(device, "r", (t) => `${t}d`) }]);
+    await app.drain();
+    const old = app.db.notes.now.find((note) => note._id === "r");
+    const oldStale = app.db.open("query");
+    const control0 = (await new ModelStore(app.db, oldStale).head("r"))?.version;
+    const other = new Device(1, app);
+    await app.push(other, "r", [{ ops: await app.edit(other, "r", (t) => t.replace("b", "")) }]);
+    await app.drain();
+    if (old === undefined || control0 === undefined)
+      throw new EmbeddedInvariantError("gate: no restore base");
+    app.outside("r", () => ({
+      body: old.body,
+      ...(old.embedded === undefined ? {} : { embedded: old.embedded }),
+    }));
+    const restored = await app.push(
+      device,
+      "r",
+      [{ ops: await app.edit(device, "r", (t) => t.replace("c", "")) }],
+      {
+        pair: { control: control0, ...(old.embedded === undefined ? {} : { row: old.embedded }) },
+      },
+    );
+    const fresh = new Device(2, app);
+    const current = await app.push(fresh, "r", [
+      { ops: await app.edit(fresh, "r", (t) => `${t}e`) },
+    ]);
+    await app.drain();
+    out.push({
+      gate: "adopt",
+      case: "restore",
+      restored: restored.verdicts,
+      current: current.verdicts,
+      body: app.body("r"),
+      pass:
+        restored.verdicts.every((v) => v === "EMBEDDED_REJECTED") &&
+        current.verdicts.every((v) => v === "applied"),
+    });
+  }
+  {
+    const app = new App(seed);
+    app.note("g", "abc");
+    const device = new Device(0, app);
+    await app.push(device, "g", [{ ops: await app.edit(device, "g", (t) => `${t}d`) }]);
+    await app.drain();
+    app.outside("g", (note) => ({
+      embedded: { counter: (note.embedded?.counter ?? 0) + 5, nonce: "forged" },
+    }));
+    const pushed = await app.push(device, "g", [
+      { ops: await app.edit(device, "g", (t) => `${t}e`) },
+    ]);
+    await app.drain();
+    const entry = app.db.notes.now.find((note) => note._id === "g")?.embedded;
+    out.push({
+      gate: "adopt",
+      case: "forged",
+      verdicts: pushed.verdicts,
+      entry,
+      pass:
+        pushed.verdicts.every((v) => v === "applied") &&
+        entry?.nonce !== "forged" &&
+        app.body("g") === "abcde",
+    });
+  }
+  {
+    const app = new App(seed);
+    app.note("s", "abc");
+    const device = new Device(0, app);
+    const issued = new Set<string>();
+    const snapshots: { ts: bigint }[] = [];
+    for (let n = 0; n < 4; n++) {
+      await app.push(device, "s", [{ ops: await app.edit(device, "s", (t) => `${t}${n}`) }]);
+      await app.drain();
+      const entry = app.db.notes.now.find((note) => note._id === "s")?.embedded;
+      if (entry !== undefined) issued.add(`${entry.counter}:${entry.nonce}`);
+      snapshots.push({ ts: app.db.clock });
+    }
+    const back = snapshots[1]?.ts ?? 0n;
+    for (const table of [...Object.values(app.db.tables), app.db.notes])
+      for (const versions of table.versions.values()) {
+        let keep = versions.length;
+        while (keep > 0 && (versions[keep - 1]?.ts ?? 0n) > back) keep -= 1;
+        versions.splice(keep);
+      }
+    await app.push(device, "s", [{ ops: await app.edit(device, "s", (t) => `${t}x`) }]);
+    await app.drain();
+    const entry = app.db.notes.now.find((note) => note._id === "s")?.embedded;
+    const reissued = entry !== undefined && issued.has(`${entry.counter}:${entry.nonce}`);
+    out.push({
+      gate: "adopt",
+      case: "snapshot",
+      entry,
+      reissued,
+      pass: !reissued && entry !== undefined,
+    });
+  }
+  {
+    const app = new App(seed);
+    app.note("e", "abc");
+    const devices = Array.from({ length: 10 }, (_, at) => new Device(at, app));
+    await app.push(devices[0] ?? new Device(0, app), "e", [
+      { ops: await app.edit(devices[0] ?? new Device(0, app), "e", (t) => `${t}.`) },
+    ]);
+    await app.drain();
+    let refused = 0;
+    for (const device of devices) {
+      const rows = 1 + app.random.below(4);
+      for (let n = 0; n < rows; n++) {
+        const c = device.char();
+        const pushed = await app.push(device, "e", [
+          { ops: await app.edit(device, "e", insertAt(c, app.random)) },
+        ]);
+        refused += pushed.verdicts.filter((v) => v !== "applied").length;
+        if (n === 0 && device.index === 3) app.outside("e", () => ({ embedded: undefined }));
+      }
+    }
+    await app.drain();
+    const wrong = exactly(app, devices, ["e"]);
+    out.push({ gate: "adopt", case: "erased", refused, wrong, pass: refused === 0 && wrong === 0 });
+  }
+  {
+    const app = new App(seed);
+    app.note("i", "idle");
+    const device = new Device(0, app);
+    await app.push(device, "i", [{ ops: await app.edit(device, "i", (t) => `${t}!`) }]);
+    await app.drain();
+    const rows = app.db.tables.chunkRows.now.length;
+    const jobs = app.db.jobs.size;
+    app.outside("i", (note) => ({ body: `${note.body} edited` }));
+    const answers = new Set<string>();
+    let adopted = 0;
+    for (let holder = 0; holder < 100; holder++) {
+      const stale = app.db.open("query");
+      const answer = await new Answers(new ModelStore(app.db, stale)).chunks(
+        "i",
+        app.body("i"),
+        undefined,
+      );
+      if (answer.kind === "started" && answer.adopted) adopted += 1;
+      if (answer.kind === "started")
+        answers.add(answer.chunks.map((each) => Array.from(each.chunk).join(",")).join("|"));
+    }
+    out.push({
+      gate: "adopt",
+      case: "idle",
+      holders: 100,
+      rows: app.db.tables.chunkRows.now.length - rows,
+      jobs: app.db.jobs.size - jobs,
+      adopted,
+      distinct: answers.size,
+      pass:
+        app.db.tables.chunkRows.now.length === rows &&
+        app.db.jobs.size === jobs &&
+        adopted === 100 &&
+        answers.size === 1,
+    });
+  }
+  return out;
+};
+
+/** §3: the status query's runs and ranges, a query a (writer, field). */
+const status = async (
+  fields: number,
+  calls: number,
+  stall: boolean,
+  seed: number,
+): Promise<Line> => {
+  const app = new App(seed);
+  const names = Array.from({ length: fields }, (_, at) => `s${at}`);
+  for (const name of names) app.note(name, "");
+  const device = new Device(0, app);
+  const subscriptions = new Map<string, { txn: Txn; checked: bigint }>();
+  let runs = 0;
+  let ranges = 0;
+  let most = 0;
+  const by = new Map<string, number>();
+  const run = async (field: string): Promise<void> => {
+    by.set(field, (by.get(field) ?? 0) + 1);
+    const txn = app.db.open("query");
+    await new Answers(new ModelStore(app.db, txn)).status(device.hex, field);
+    runs += 1;
+    ranges += txn.spent.ranges;
+    most = Math.max(most, txn.spent.ranges);
+    subscriptions.set(field, { txn, checked: txn.snapshot });
+  };
+  const rerun = async (): Promise<void> => {
+    for (const [field, held] of subscriptions) {
+      const hit = held.txn.reads.some((read) => read(held.checked) !== undefined);
+      held.checked = app.db.clock;
+      if (hit) await run(field);
+    }
+  };
+  const wedged = names[0];
+  for (let call = 0; call < calls; call++) {
+    for (const field of names) {
+      const c = device.char();
+      await app.push(device, field, [{ ops: await app.edit(device, field, (t) => `${t}${c}`) }], {
+        snapshot: app.db.clock,
+      });
+      if (!subscriptions.has(field)) await run(field);
+      await rerun();
+    }
+    const order = [...names].sort(() => app.random.next() - 0.5);
+    for (const field of order) {
+      if (stall && field === wedged) continue;
+      const wakes = app.db.ready.filter((id) => app.db.jobs.get(id)?.field === field);
+      for (const id of wakes) {
+        app.db.ready.splice(app.db.ready.indexOf(id), 1);
+        await app.fold(id, field);
+      }
+      await rerun();
+    }
+  }
+  const wedgedRuns = wedged === undefined ? 0 : (by.get(wedged) ?? 1) - 1;
+  return {
+    gate: "status",
+    fields,
+    calls,
+    stall,
+    runs,
+    ranges,
+    "ranges/run": most,
+    ...(stall ? { "wedged re-runs": wedgedRuns } : {}),
+    pass: most <= 1 && (!stall || wedgedRuns === 0),
+  };
+};
+
+/** §2.6: a page of P rows reads P documents in 1 range, as plain Convex's does; a change reported
+ * costs one chunk answer a changed field. */
+const page = async (rows: number, changed: number, seed: number): Promise<Line> => {
+  const app = new App(seed);
+  const names = Array.from({ length: rows }, (_, at) => `p${String(at).padStart(5, "0")}`);
+  for (const name of names) app.note(name, `title ${name}`);
+  const read = (): { pairs: Map<string, string>; spent: Spent } => {
+    const txn = app.db.open("query");
+    const docs = app.db.notes.scan(
+      txn,
+      () => true,
+      (doc) => [doc._id],
+    );
+    const pairs = new Map<string, string>();
+    for (const doc of docs) pairs.set(doc._id, `${doc.embedded?.nonce ?? "-"}:${digest(doc.body)}`);
+    return { pairs, spent: txn.spent };
+  };
+  const before = read();
+  for (let n = 0; n < changed; n++)
+    app.outside(app.random.pick(names), (note) => ({ body: `${note.body}+` }));
+  const after = read();
+  let answers = 0;
+  let answerDocs = 0;
+  for (const [name, pair] of after.pairs) {
+    if (before.pairs.get(name) === pair) continue;
+    const txn = app.db.open("query");
+    await new Answers(new ModelStore(app.db, txn)).chunks(name, app.body(name), undefined);
+    answers += 1;
+    answerDocs += txn.spent.docs;
+  }
+  return {
+    gate: "page",
+    rows,
+    "page docs": after.spent.docs,
+    "page ranges": after.spent.ranges,
+    plain: { docs: rows, ranges: 1 },
+    changed,
+    answers,
+    "answer docs": answerDocs,
+    pass: after.spent.docs === rows && after.spent.ranges === 1,
+  };
+};
+
+/** §8: one bad record among `rows` rows of `records` records: failed folds to isolate it, and rows
+ * past the cursor meanwhile. */
+const halving = async (rows: number, records: number, seed: number): Promise<Line> => {
+  const app = new App(seed);
+  app.note("x", "");
+  const device = new Device(0, app);
+  const bad = app.random.below(rows * records);
+  let n = 0;
+  for (let r = 0; r < rows; r++) {
+    const batch: { ops: Op[] }[] = [];
+    let text = app.body("x");
+    const stale = await app.view(device, "x", app.db.clock);
+    const field = stale.field;
+    for (let k = 0; k < records; k++, n++) {
+      const c = n === bad ? POISON : device.char();
+      const view =
+        field === undefined
+          ? Field.seed(text).chunk.text
+          : new Text((await field.all()).flatMap((chunk) => chunk.text.segs));
+      const counter = { next: device.minted };
+      const router = field?.router ?? Field.seed(text).router;
+      const ops = Fold.diff(
+        "text",
+        view,
+        `${view.render()}${c}`,
+        Author.device(stale.own),
+        counter,
+        router,
+      );
+      device.minted = counter.next;
+      if (field !== undefined) for (const op of ops) field.step(op, stale.own);
+      batch.push({ ops: Field.spell(ops, stale.own) });
+      text = `${text}${c}`;
+    }
+    await app.push(device, "x", batch, { snapshot: app.db.clock });
+  }
+  app.db.poison = true;
+  let peak = 0;
+  let ran = 0;
+  while (app.db.ready.length > 0 && ran++ < 100_000) {
+    peak = Math.max(peak, app.db.tables.chunkRows.now.length);
+    const [id] = app.db.ready.splice(0, 1);
+    if (id !== undefined) await app.job(id, app.db.clock);
+  }
+  const flipped = app.db.tables.chunkMarkers.now.flatMap((mark) => mark.flipped);
+  const body = app.body("x");
+  return {
+    gate: "halving",
+    rows,
+    records: rows * records,
+    failed: app.failed,
+    folds: app.folds,
+    "rows past cursor, most": peak,
+    jobs: ran,
+    flipped: flipped.length,
+    pass:
+      flipped.length === 1 &&
+      !body.includes(POISON) &&
+      Array.from(body).length === rows * records - 1,
+  };
+};
+
+/** §8: a hosted run past 1,000 fields, woken through the table pass. */
+const hosted = async (fields: number, seed: number): Promise<Line> => {
+  const app = new App(seed);
+  const names = Array.from({ length: fields }, (_, at) => `t${String(at).padStart(5, "0")}`);
+  for (const name of names) app.note(name, "old");
+  const device = new Device(0, app);
+  for (const name of names)
+    await app.push(device, name, [{ ops: await app.edit(device, name, (t) => `${t}.`) }], {
+      snapshot: app.db.clock,
+    });
+  await app.drain();
+  const jobs = app.db.jobs.size;
+  const values = new Map(names.map((name) => [name, `new ${name}`]));
+  const rows = await app.hosted(values);
+  const before = app.db.jobs.size;
+  await app.drain();
+  const passes = [...app.db.jobs.values()].filter((job) => job.kind === "pass").length;
+  const wakes = [...app.db.jobs.values()].filter(
+    (job, at) => at >= before && job.kind === "wake",
+  ).length;
+  const left = await app.settled(names);
+  const right = names.every((name) => app.body(name) === `new ${name}`);
+  return {
+    gate: "hosted",
+    fields,
+    rows,
+    "jobs in the run": before - jobs,
+    passes,
+    wakes,
+    "most scheduled a job": app.scheduled,
+    occ: occ(app),
+    left,
+    pass:
+      right &&
+      left.rows === 0 &&
+      before - jobs === 1 &&
+      passes === Math.ceil(fields / 800) &&
+      app.scheduled <= 801 &&
+      app.db.occ.size === 0,
+  };
+};
+
+/** §6: a `notes:edit`-shaped handler patching `updatedAt` against folds of the note, and the plain
+ * control, where every keystroke patches the document. */
+const updated = async (writers: number, keystrokes: number, seed: number): Promise<Line> => {
+  const app = new App(seed);
+  app.note("u", "");
+  const devices = Array.from({ length: writers }, (_, at) => new Device(at, app));
+  let edits = 0;
+  for (let n = 0; n < keystrokes; n++) {
+    const device = app.random.pick(devices);
+    await app.push(device, "u", [
+      { ops: await app.edit(device, "u", insertAt(device.char(), app.random)) },
+    ]);
+    const txn = app.db.open("edit", app.db.clock);
+    const note = app.db.notes.read(txn, "u");
+    if (app.db.ready.length > 0 && app.random.below(2) === 0) {
+      const [id] = app.db.ready.splice(0, 1);
+      if (id !== undefined) await app.job(id);
+    }
+    if (note !== null)
+      app.db.notes.write(txn, "u", system<Note>({ ...note, updatedAt: n }, "u", 0));
+    if (!app.db.commit(txn)) app.db.conflict("edit", app.db.against(txn));
+    edits += 1;
+  }
+  await app.drain();
+  const plain = new App(seed);
+  plain.note("u", "");
+  let plainOcc = 0;
+  for (let n = 0; n < keystrokes; n++) {
+    const a = plain.db.open("edit");
+    const b = plain.db.open("edit");
+    const na = plain.db.notes.read(a, "u");
+    const nb = plain.db.notes.read(b, "u");
+    if (na !== null)
+      plain.db.notes.write(
+        a,
+        "u",
+        system<Note>({ ...na, body: `${na.body}a`, updatedAt: n }, "u", 0),
+      );
+    if (nb !== null)
+      plain.db.notes.write(
+        b,
+        "u",
+        system<Note>({ ...nb, body: `${nb.body}b`, updatedAt: n }, "u", 0),
+      );
+    plain.db.commit(a);
+    if (app.random.below(writers) !== 0 && !plain.db.commit(b)) plainOcc += 1;
+  }
+  const conflicts = occ(app);
+  return {
+    gate: "updated",
+    writers,
+    keystrokes,
+    edits,
+    folds: app.folds,
+    "edit×settle": conflicts["edit×settle"] ?? 0,
+    occ: conflicts,
+    "plain control": plainOcc,
+    pass: true,
+  };
+};
+
+export class ComponentGate {
+  /** Prints one line a gate; false when a gate's verdict failed. */
+  static async run(this: void, args: readonly string[]): Promise<boolean> {
+    const [which = "all"] = args;
+    const lines: Line[] = [];
+    const want = (name: string): boolean => which === "all" || which === name;
+    if (want("race")) {
+      lines.push(await race(4, 2, 400, 1));
+      lines.push(await race(40, 2, 4_000, 2));
+      lines.push(await unchained(2));
+    }
+    if (want("markers")) lines.push(await markers(3));
+    if (want("flips")) lines.push(await flips(4));
+    if (want("held")) {
+      lines.push(await held(5, false));
+      const control = await held(5, true);
+      lines.push({ ...control, pass: !control.pass });
+    }
+    if (want("adopt")) lines.push(...(await adopt(6)));
+    if (want("status")) {
+      lines.push(await status(3, 3, false, 7));
+      lines.push(await status(3_000, 3, false, 7));
+      lines.push(await status(3, 20, true, 8));
+      lines.push(await status(3, 2_300, true, 8));
+    }
+    if (want("page")) lines.push(await page(2_000, 20, 9));
+    if (want("halving")) {
+      lines.push(await halving(16, 32, 10));
+      lines.push(await halving(160, 32, 10));
+    }
+    if (want("hosted")) lines.push(await hosted(1_001, 11));
+    if (want("updated")) lines.push(await updated(4, 400, 12));
+    let ok = true;
+    for (const line of lines) {
+      process.stdout.write(
+        `${JSON.stringify(line, (_, value) => (typeof value === "bigint" ? `${value}` : value))}\n`,
+      );
+      ok &&= line.pass;
+    }
+    return ok;
+  }
+}
