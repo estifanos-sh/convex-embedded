@@ -94,11 +94,6 @@ export class Leader {
   private tokenRequests = 0;
   /** The runner whose page's provider the replication session takes its tokens from. */
   private owner: string | undefined;
-  /**
-   * The clients whose ended page's frames a page carried: an original of theirs still in flight
-   * can reach the core after its carried copy, so each of their mutations reads its receipt first.
-   */
-  private readonly carried = new Set<string>();
   private readonly closing = new Once();
   private deadError: Error | undefined;
 
@@ -299,7 +294,6 @@ export class Leader {
         case "ack":
         case "keep":
         case "depart":
-        case "lost":
         case "init":
         case "owner":
         case "program":
@@ -366,12 +360,7 @@ export class Leader {
         ...record(args.at(-1)),
         provider: this.provider(runner),
       };
-      if (path === "mutation") {
-        options.receipt ??= runner.client;
-        const owner = String(options.receipt);
-        if (options.carried === true) this.carried.add(owner);
-        else if (this.carried.has(owner)) options.carried = true;
-      }
+      if (path === "mutation") options.receipt = runner.client;
       if (path === "query") options.landing = landing;
       if (ABANDONABLE.has(path)) options.signal = runner.gone.signal;
       args = [...args.slice(0, -1), options];
@@ -442,10 +431,14 @@ export class Leader {
       this.runtime.store.scope.ack(runner.client, mutationIds);
   }
 
-  keep(worker: string, mutationIds: readonly string[]): void {
+  /**
+   * The receipts of `client` that stay, the runner's own client's unless it names another: only a
+   * page holding an ended client's lock does, having found none of its frames left.
+   */
+  keep(worker: string, mutationIds: readonly string[], client?: string): void {
     const runner = this.runners.get(worker);
     if (runner !== undefined && !this.runtime.abandoned)
-      this.runtime.store.scope.keep(runner.client, mutationIds);
+      this.runtime.store.scope.keep(client ?? runner.client, mutationIds);
   }
 
   /** The leader heard the term `term`, which the core judges against its own. */

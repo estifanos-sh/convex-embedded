@@ -1,0 +1,42 @@
+# Stage: every mutation a browser page has no answer to, held in the origin's localStorage from its
+# call, in a container frozen for good.
+
+Staged:
+  rule: >-
+    A page writes each mutation it calls as one key, `<scope>:stage:<version>:<mutationId>`, in the
+    call's own task once the page holds its client's lock (a call made before is written in the
+    grant's task), holding only what Convex's call holds: the function's path, its arguments as
+    Convex JSON and its page's stamp epoch (Stamped); the key goes once an answer decides the call,
+    a result or the run's own error, never on a refusal as closed, an indeterminate answer or a
+    worker's death. A key a reader cannot decode is reported `EMBEDDED_STORE_INCOMPATIBLE` on the
+    core's trace and removed, and the client's other keys are carried.
+  from: [principles.NoLoss, runtime/tabs.Stranded]
+
+Frozen:
+  rule: >-
+    The stage is the second container Principle 9 exempts, beside the outbox and apart from it: a
+    key's version names its format, every later build reads each version, and one that meets a
+    version it does not know passes over it. It holds no store's internal number, so an emptying or
+    a layout change leaves every key meaning what it meant.
+  from: [Staged, principles.NoCompat, storage/outbox.Frozen]
+
+Quota:
+  rule: >-
+    The stage shares the origin's localStorage quota with the application and every other tab's
+    calls in flight, so the bound is no constant: a call whose key the origin cannot hold beside
+    what it holds is refused in the call, `EMBEDDED_INADMISSIBLE` `limitExceeded` naming
+    `stageBytes`, and writes nothing, posted to no worker. The application sees the stage's keys in
+    its `storage` events.
+  from: [Staged, principles.OnePath, errors/codes.Inadmissible]
+
+Stamped:
+  rule: >-
+    Each key names whom its call runs as through its epoch, the page's count of `identity.set`
+    calls before it, and the page writes one stamp a client and epoch, known in a call's task: the
+    issuer and subject of the last token it handed (unverified, as sync/auth/admit.yaml, Set reads
+    them), signed out once it set none, or before any set the store's own identity by its partition
+    key. A carrier runs a signed-out epoch as signed out, a token's epoch only under its own source
+    naming the same issuer and subject, and the store's epoch only while the store's identity stands
+    in the same partition; a key whose epoch no stamp names, or whose stamp no carrier can run as,
+    stays, never running as anyone else, until the core keeps it as a `rejected` revision.
+  from: [Staged, principles.Authorization, sync/auth/partitions.Unpushed]

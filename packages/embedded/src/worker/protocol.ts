@@ -98,7 +98,8 @@ export type WorkerRequest =
   | { id: number; op: "watch.close"; watchId: number }
   | { id: number; op: "observe"; spans: boolean }
   | { id: number; mutationIds: string[]; op: "ack" }
-  | { id: number; mutationIds: string[]; op: "keep" }
+  /** `client` names an ended client whose lock the page holds, none of its frames left. */
+  | { client?: string; id: number; mutationIds: string[]; op: "keep" }
   | { id: number; online: boolean; op: "network" }
   | {
       authRequestId: number;
@@ -124,9 +125,7 @@ export type WorkerRequest =
    */
   | { id: number; op: "depart" }
   /** Deletes the scope's store and reopens it; answered once this worker reaches the fresh one. */
-  | { id: number; op: "reset" }
-  /** The client's page ended and its frames were carried: its receipts go. Unanswered. */
-  | { client: string; id: number; op: "lost" };
+  | { id: number; op: "reset" };
 
 /** One watch's answer in a transition the worker posts ({@link Transition}). */
 export type WatchAnswer =

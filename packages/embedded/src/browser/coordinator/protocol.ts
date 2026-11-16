@@ -53,7 +53,13 @@ export type Message =
   | { op: "request"; request: WorkerRequest; term: Term; workerId: string }
   | { op: "ended"; term: Term; workerId: string }
   | { mutationIds: readonly string[]; op: "ack"; term: Term; workerId: string }
-  | { mutationIds: readonly string[]; op: "keep"; term: Term; workerId: string }
+  | {
+      client?: string;
+      mutationIds: readonly string[];
+      op: "keep";
+      term: Term;
+      workerId: string;
+    }
   | { localConfigured: boolean; op: "attached"; term: Term }
   | { error: SerializedError; op: "rejected"; term: Term }
   | { op: "response"; response: WorkerResponse; term: Term };

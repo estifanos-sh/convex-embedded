@@ -235,10 +235,7 @@ export class Coordinator {
       case "ack":
         return this.acknowledge(request.mutationIds);
       case "keep":
-        return this.keep(request.mutationIds);
-      case "lost":
-        if (this.state.kind === "leader") this.state.leader.lost(request.client);
-        return;
+        return this.keep(request.mutationIds, request.client);
     }
     if (this.closing.started) return this.refuse(request.id, new EmbeddedClosedError());
     if (request.op === "reset" && (this.erasing !== undefined || this.state.kind === "leader")) {
@@ -346,14 +343,15 @@ export class Coordinator {
       });
   }
 
-  private keep(mutationIds: string[]): void {
-    if (this.state.kind === "leader") this.state.leader.keep(this.workerId, mutationIds);
+  private keep(mutationIds: string[], client: string | undefined): void {
+    if (this.state.kind === "leader") this.state.leader.keep(this.workerId, mutationIds, client);
     else if (this.state.kind === "follower" || this.state.kind === "attaching")
       this.inbox?.send({
         mutationIds,
         op: "keep",
         term: this.state.term,
         workerId: this.workerId,
+        ...(client === undefined ? {} : { client }),
       });
   }
 
@@ -462,7 +460,7 @@ export class Coordinator {
         return;
       case "keep":
         if (message.workerId !== this.workerId)
-          this.leading(message.term)?.keep(message.workerId, message.mutationIds);
+          this.leading(message.term)?.keep(message.workerId, message.mutationIds, message.client);
         return;
       case "resetting":
         this.heard(message.term);

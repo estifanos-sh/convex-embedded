@@ -52,30 +52,32 @@ Leave:
 
 Receipt:
   rule: >-
-    Every mutation of a client that carries what it posted to its next worker (a browser page) keeps
-    its answer as its client's receipt, written in the commit's own transaction, whichever worker
-    leads, under the store's selector and no partition's: a client outlives its partition, so a
-    replay after the store's identity moved or its partition was cleared is answered from it, as
-    Convex's request record is read whatever identity the session holds. A device run that threw is
-    Convex's too: it committed nothing and keeps no answer, so a replay runs it again. A receipt goes only by
-    an event: the page takes the answer from its current worker and acknowledges it; the page, told
-    its worker attached to a term, names every mutation it awaits and the rest of its receipts go,
-    all it posts later running behind that frame (`keep`), so an acknowledgement a dead leader never
-    handed its store goes at the next attach and a client's receipts stay what it awaits, in flight
-    answers aside; or the client ends (the lock it holds from before its first worker until it closes
-    is released), once no call that keeps a receipt of it runs. A new term attends every client a
-    receipt names.
+    Every mutation of a client that carries what it posted to its next worker (a browser page)
+    keeps its answer as its client's receipt, written in the commit's own transaction, whichever
+    worker leads, under the store's selector and no partition's: a client outlives its
+    partition, so a replay after the store's identity moved or its partition was cleared is
+    answered from it, as Convex's request record is read whatever identity the session holds. A
+    device run that threw is Convex's too: it committed nothing and keeps no answer, so a replay
+    runs it again. A receipt goes only by an event, and never while its call is staged
+    (storage/stage.yaml, Staged): the page takes the answer from its current worker, removes its
+    key and acknowledges it; the page, told its worker attached to a term, names every mutation
+    it awaits or left staged and the rest of its receipts go, all it posts later running behind
+    that frame (`keep`), so an acknowledgement a dead leader never handed its store goes at the
+    next attach and a client's receipts stay what it awaits, in flight answers aside; or a page
+    holding the client's lock once its page ended names what the stage still holds of it
+    (Carried). A new term attends every client a receipt names.
   from: [principles.NoLoss, principles.Convex]
   checked: [failover, reload, carried]
 
 Suspended:
   rule: >-
     A page that suspends, or whose new worker meets files an ended one still holds, keeps the
-    mutations it has no answer to, what its client asks before each, and those called until a worker
-    runs again, and hands them to its next worker, sent if they reached one. Each is judged under its
-    client's receipt: answered from it when it committed, joined to its original while that runs, run
-    when it did not commit. A suspension settles no mutation indeterminate. A client that closes or
-    erases its store waits on none of them: what no worker runs then settles as closed. The next
+    mutations it has no answer to, what its client asks before each, and those called until a
+    worker runs again, and hands them to its next worker, sent if they reached one; an ended
+    client's next worker is its carrier's (Carried). Each is judged under its client's receipt:
+    answered from it when it committed, joined to its original while that runs, run when it did
+    not commit. A suspension settles no mutation indeterminate. A client that closes or erases
+    its store waits on none of them: what no worker runs then settles as closed. The next
     worker's init hands the token source the page set before them, so each runs as its page's
     provider, never as the store's own identity.
   from: [Receipt, Leave]
@@ -83,16 +85,20 @@ Suspended:
 
 Stranded:
   rule: >-
-    A write whose own page ends before its answer is Convex's unanswered mutation
-    (principles.Convex): Convex's socket delivers the frame and the deployment drops what it had not
-    finished when the socket closes, and ours goes to the page's worker, whose queued tasks the
-    browser discards as the page ends. What the worker ran or handed on before its end commits, the
-    rest is gone with the page, no tab holding it, and the page warns of it first as Convex's
-    `unsavedChangesWarning` does, counted from its call to its answer. Who runs a function is its
-    build's to say, so a page holds it, and a write awaits nothing before it posts: it reaches the
-    page's worker in its call's own task, behind what the page queued before it (its open, reset
-    and token source), or, while no worker can take it, is held for the next, as Convex's client
-    puts a mutation on its socket's queue in the call. No other write is lost by a page's end.
+    No write is lost by its page's end, which goes past Convex: Convex's socket delivers the
+    frame and the deployment drops what it had not finished when the socket closes
+    (principles.Convex), and the owner ruled Principle 5 decides here. A page stages each
+    mutation it calls in its call's own task (storage/stage.yaml, Staged), so the browser's
+    storage process holds every call the page has no answer to whatever ends the page or its
+    browser process (a close, a navigation, a reload, a crash, a quit, the back-forward cache),
+    and a page that holds the ended client's lock carries them (Carried); what the browser had
+    not yet written to disk when the device lost power or its process was killed outright is
+    gone, as the store's unsynced commits are (storage/durability.md). The page still warns of a
+    mutation from its call to its answer as Convex's `unsavedChangesWarning` does. Who runs a
+    function is its build's to say, so a page holds it, and a write awaits nothing before it
+    posts: it reaches the page's worker in its call's own task, behind what the page queued
+    before it (its open, reset and token source), or, while no worker can take it, is held for
+    the next, as Convex's client puts a mutation on its socket's queue in the call.
   from: [Suspended, principles.Convex, principles.NoLoss]
   checked: [failover, carried]
   source:
@@ -121,11 +127,31 @@ Stranded:
 
 Superseded:
   rule: >-
-    A client's workers are ordered. Once a newer one attaches, an older one's later frames drop, and
-    an older one that attaches after it is refused `EMBEDDED_RUNTIME`, the newer one ended or not
-    until the client ends; what the older one handed the core before still commits, and a replay
-    joins it or reads its receipt.
+    A client's workers are ordered. Once a newer one attaches, an older one's later frames drop,
+    and an older one that attaches after it is refused `EMBEDDED_RUNTIME`, the newer one ended
+    or not until the client ends; what the older one handed the core before still commits, and a
+    replay joins it or reads its receipt. A carrier attaches above every generation a page
+    takes, so an ended client stays ended for the term: its late frames drop and its late attach
+    is refused.
   from: [Receipt, Channels]
+
+Carried:
+  rule: >-
+    A page that holds the lock of a client whose page ended (it queues for each other client the
+    stage holds keys of whenever its worker attaches to a term, and for each client its leader
+    attends) reads that client's keys in the grant's task and opens the client's next worker: a
+    dedicated worker that attaches as that client above every generation (Superseded), holding
+    each key its stamps let it run as as a sent mutation (storage/stage.yaml, Stamped), judged
+    under the client's receipt (Suspended, Judge). It removes a key once an answer decides it,
+    never acknowledges one, and once none waits names what the stage still holds of the client,
+    whose receipts stay; finding none, it names nothing and the client's receipts go. A worker
+    that dies or closes mid-carry leaves its undecided keys to the next holder of the lock. A
+    page whose own client lock the browser lets go of while the page lives on (WebKit's
+    back-forward cache) takes a new client before its next worker and carries the old one like any
+    other, each of its calls settling by its key's answer, or indeterminate once another page
+    carried it.
+  from: [Superseded, Suspended, Receipt, Judge, principles.NoLoss]
+  checked: [carried]
 
 Handoff:
   rule: >-

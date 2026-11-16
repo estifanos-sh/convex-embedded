@@ -4,6 +4,7 @@ import {
   EmbeddedClosedError,
   EmbeddedError,
   EmbeddedInvariantError,
+  IndeterminateMutationError,
   StoreHeldError,
 } from "../lib/error";
 import { Signal } from "../lib/signal";
@@ -21,14 +22,28 @@ import { runtimeScope, type BundleIdentity } from "../worker/identity";
 import type { Functions } from "../client/described";
 import { Opfs } from "./opfs";
 import { Program } from "./program";
-import type { EmbeddedWorker, RuntimeIdentity, WorkerResponse } from "../worker/protocol";
+import type {
+  EmbeddedWorker,
+  RemoteInit,
+  RuntimeIdentity,
+  WorkerResponse,
+} from "../worker/protocol";
 import { asError, PortRunner, type Link as PortLink } from "../worker/port";
 import { record } from "../lib/record";
 import { browserStorageId, browserStoragePath } from "./storage";
 import { Once } from "../lib/once";
-import { Stage } from "./stage";
+import { Carrier } from "./carrier";
+import { Stage, type Left, type Stamp } from "./stage";
+import type { AuthSource } from "../storage/types";
 import type { Again, Written } from "../../../../docs/spec/storage/opfs.md";
-import type { Leave, Receipt, Suspended } from "../../../../docs/spec/runtime/tabs.yaml";
+import type {
+  Carried,
+  Leave,
+  Receipt,
+  Stranded,
+  Suspended,
+} from "../../../../docs/spec/runtime/tabs.yaml";
+import type { Stamped } from "../../../../docs/spec/storage/stage.yaml";
 import type { Edges } from "../../../../docs/spec/storage/durability.md";
 
 export interface WorkerRunnerInit {
@@ -127,12 +142,23 @@ export class WorkerRunner extends PortRunner<Link> {
   private readonly global: BrowserGlobal = globalThis;
   /** {@link Receipt} */
   private holding: Promise<void> | undefined;
+  /** The page holds its client's lock, granted once and lost only while the page lives on. */
+  private granted = false;
+  /** The browser let go of the page's client lock while the page lived ({@link Stranded}). */
+  private lapsed = false;
+  /** The frames of calls made before the client's lock was granted, staged in its grant's task. */
+  private readonly early: Array<() => void> = [];
   private readonly leaving = new AbortController();
   private readonly left = Promise.withResolvers<void>();
   private generation = 0;
   private hearing: readonly Peer[] = [];
   /** {@link Stranded} */
   private staging: Stage | undefined;
+  /** {@link Stamped}: how many times the page set its token source, and whom it runs as since. */
+  private epoch = 0;
+  private stamped: Stamp | undefined;
+  /** The partition key the store's own identity stood in when the page last read it. */
+  private store: string | undefined;
   /** The ended clients this page carries, or waits on the lock of to carry. */
   private readonly carrying = new Set<string>();
 
@@ -174,59 +200,216 @@ export class WorkerRunner extends PortRunner<Link> {
     return this.init.functions.hosted(name);
   }
 
-  private get stages(): Stage | undefined {
-    this.staging ??= Stage.open(
-      runtimeScope(this.runtime ?? this.init.bundle.runtime(browserStorageId())),
-    );
-    return this.staging;
-  }
-
+  /**
+   * {@link Stranded}: written in the call's task once the page holds its client's lock, so no page
+   * can take a live page's frames; a call made before is staged in the grant's task.
+   */
   protected override stage(
     mutationId: string,
     path: string,
     args: Record<string, unknown>,
-    landed: number | undefined,
+    refuse: (error: Error) => void,
   ): void {
-    this.stages?.write({ mutationId, path, args, ...(landed === undefined ? {} : { landed }) });
+    const { epoch } = this;
+    const write = () => this.staging?.write({ mutationId, path, args, epoch });
+    if (this.granted) return write();
+    this.early.push(() => {
+      try {
+        write();
+      } catch (error) {
+        refuse(asError(error));
+      }
+    });
   }
 
   protected override unstage(mutationId: string): void {
-    this.stages?.remove(mutationId);
+    this.staging?.remove(mutationId);
   }
 
-  /** Every other client whose frames the stage holds is carried once its page ends. */
+  /** {@link Receipt}: every frame the page's client left staged keeps its receipt too. */
+  protected override awaited(): string[] {
+    const awaited = new Set(super.awaited());
+    for (const { mutationId } of this.scan().get(this.client)?.frames ?? [])
+      awaited.add(mutationId);
+    return [...awaited];
+  }
+
+  /** {@link Stamped} */
+  protected override installing(source: AuthSource | undefined): void {
+    this.epoch += 1;
+    this.stamped = undefined;
+    if (source === undefined) this.stamp({ out: true });
+  }
+
+  /** {@link Stamped}: a token naming another subject than the epoch's begins another epoch. */
+  protected override tokened(token: string | null): void {
+    const stamp = token === null ? { out: true as const } : Stage.bearer(token);
+    if (stamp === undefined) return;
+    if (this.stamped !== undefined && Stage.same(this.stamped, stamp)) return;
+    if (this.stamped !== undefined) this.epoch += 1;
+    this.stamp(stamp);
+  }
+
+  private stamp(stamp: Stamp): void {
+    this.stamped = stamp;
+    try {
+      this.staging?.stamp(this.client, this.epoch, stamp);
+    } catch {}
+  }
+
+  /** Each other client the stage holds frames of is carried once its page ends ({@link Carried}). */
   protected override attached(): void {
-    for (const client of this.stages?.clients() ?? [])
-      if (client !== this.client) this.take(client, false);
+    void this.identity
+      .read()
+      .then((read) => {
+        if (read === undefined) return;
+        this.store = read.identityKey;
+        if (this.epoch === 0 && this.stamped === undefined) this.stamp({ store: read.identityKey });
+      })
+      .catch(() => undefined);
+    for (const client of this.scan().keys()) if (client !== this.client) this.take(client);
   }
 
   protected override attend(client: string): void {
     this.take(client, true);
   }
 
+  /** One pass over the stage; a key it cannot decode is reported and removed. */
+  private scan(): Map<string, Left> {
+    const stage = this.staging;
+    if (stage === undefined) return new Map();
+    const { clients, damaged } = stage.scan();
+    for (const key of damaged) {
+      const span = this.trace.open("stage.damaged", { key });
+      this.trace.close(
+        span,
+        new EmbeddedError("EMBEDDED_STORE_INCOMPATIBLE", "A staged frame could not be read."),
+      );
+      stage.drop(key);
+    }
+    return clients;
+  }
+
   /**
-   * Takes `client`'s lock, granted once its page ended, and in the grant's task reads its frames
-   * and carries them; once each settled, the lock goes and the leader hears the client ended.
+   * {@link Carried}: takes `client`'s lock, granted once its page ended, and in the grant reads its
+   * frames and carries each group a stamp this page can run as; with none left, its receipts go.
+   * `orphans` are this page's own calls of a client it left, each settled by its frame's answer.
    */
-  private take(client: string, told: boolean): void {
+  private take(
+    client: string,
+    told = false,
+    orphans = new Map<string, { resolve(value: unknown): void; reject(error: unknown): void }>(),
+  ): void {
     const { runtime } = this;
     const locks = this.global.navigator?.locks;
     if (runtime === undefined || locks === undefined) return;
-    if (this.carrying.has(client) && !told) return;
+    if (this.carrying.has(client) && !told && orphans.size === 0) return;
     this.carrying.add(client);
     void locks
-      .request(clientName(runtimeScope(runtime), client), { signal: this.leaving.signal }, () => {
-        const carried = (this.stages?.read(client) ?? []).map((staged) =>
-          this.carry(client, staged.mutationId, staged.path, staged.args, staged.landed).catch(
-            () => undefined,
-          ),
+      .request(clientName(runtimeScope(runtime), client), { signal: this.leaving.signal }, () =>
+        this.carried(client, runtime, orphans),
+      )
+      .catch(() => undefined)
+      .finally(() => {
+        this.carrying.delete(client);
+        for (const orphan of orphans.values()) orphan.reject(new IndeterminateMutationError());
+      });
+  }
+
+  private async carried(
+    client: string,
+    runtime: RuntimeIdentity,
+    orphans: Map<string, { resolve(value: unknown): void; reject(error: unknown): void }>,
+  ): Promise<void> {
+    const stage = this.staging;
+    const locks = this.global.navigator?.locks;
+    if (stage === undefined || locks === undefined) return;
+    let left = this.scan().get(client);
+    if (left === undefined || left.frames.length === 0) {
+      stage.unstamp(client);
+      const link = this.serving;
+      link?.port.postMessage({ client, id: this.nextId++, mutationIds: [], op: "keep" });
+      return;
+    }
+    const found = left;
+    const staged = found.frames.map(({ mutationId }) => mutationId);
+    for (const [epoch, install] of this.runnable(found)) {
+      const frames = found.frames.filter((frame) => frame.epoch === epoch);
+      const carrier = new Carrier({
+        client,
+        frames,
+        identity: runtime,
+        ...(install === undefined ? {} : { install }),
+        locks,
+        remote: this.remote(runtime),
+        stage,
+        staged,
+        start: () => WorkerRunner.source(),
+        storagePath: browserStoragePath(runtime.storageId),
+      });
+      const answers = carrier.carry(this.leaving.signal);
+      for (const [mutationId, answer] of answers) {
+        const orphan = orphans.get(mutationId);
+        if (orphan === undefined) continue;
+        orphans.delete(mutationId);
+        answer.then(
+          (value) => orphan.resolve(value),
+          (error: unknown) => orphan.reject(error),
         );
-        return Promise.all(carried).then(() => {
-          this.carrying.delete(client);
-          this.link?.port.postMessage({ client, id: this.nextId++, op: "lost" });
-        });
-      })
-      .catch(() => undefined);
+      }
+      await Promise.allSettled(answers.values());
+      await carrier.close();
+      left = this.scan().get(client);
+    }
+    if (left === undefined || left.frames.length === 0) stage.unstamp(client);
+  }
+
+  /**
+   * {@link Stamped}: the epochs of `left` this page can run as, in order, and the source each
+   * runs under: signed out always, a token's subject only as this page's own, the store's
+   * identity only while it stands where it stood. A frame of an epoch no stamp names stays.
+   */
+  private runnable(left: Left): Map<number, { source: AuthSource | undefined } | undefined> {
+    const runnable = new Map<number, { source: AuthSource | undefined } | undefined>();
+    const epochs = [...new Set(left.frames.map(({ epoch }) => epoch))].sort((a, b) => a - b);
+    for (const epoch of epochs) {
+      const stamp = left.stamps.get(epoch);
+      if (stamp === undefined) continue;
+      if ("out" in stamp) runnable.set(epoch, { source: undefined });
+      else if ("store" in stamp) {
+        if (stamp.store === this.store) runnable.set(epoch, undefined);
+      } else if (this.stamped !== undefined && Stage.same(stamp, this.stamped))
+        runnable.set(epoch, { source: this.source });
+    }
+    return runnable;
+  }
+
+  private remote(identity: RuntimeIdentity): RemoteInit | undefined {
+    const { remote } = this.init;
+    return remote === undefined
+      ? undefined
+      : {
+          convexClientHeader: remote.convexClientHeader,
+          moduleGraphHash: identity.moduleGraphHash,
+          contractId: identity.contractId,
+          schemaHash: identity.schemaHash,
+          url: remote.url,
+          ...(this.networkOnline === false ? { offline: true } : {}),
+        };
+  }
+
+  /**
+   * {@link Carried}: a page whose client lock the browser let go of while it lived (WebKit's
+   * back-forward cache) takes another client before its next worker; whoever holds the old one's
+   * lock, this page first, carries its frames, and each of its calls settles by its frame's answer.
+   */
+  private relapse(): void {
+    if (!this.lapsed) return;
+    this.lapsed = false;
+    const old = this.client;
+    const orphans = this.rotate();
+    if (this.stamped !== undefined) this.stamp(this.stamped);
+    this.take(old, true, orphans);
   }
 
   /**
@@ -248,6 +431,7 @@ export class WorkerRunner extends PortRunner<Link> {
     let link: Link;
     try {
       this.runtime = this.init.bundle.runtime(browserStorageId());
+      this.staging ??= Stage.open(runtimeScope(this.runtime));
       new Opfs().persist();
       link = this.spawn();
     } catch (error) {
@@ -263,7 +447,8 @@ export class WorkerRunner extends PortRunner<Link> {
    * and reopens it while every tab's worker waits for the new term. Without one (the open failed)
    * the page deletes the files itself, and the next `open` starts fresh.
    */
-  reset(): Promise<void> {
+  async reset(): Promise<void> {
+    await this.prune();
     const link = this.link;
     if (
       link !== undefined &&
@@ -273,6 +458,28 @@ export class WorkerRunner extends PortRunner<Link> {
     )
       return this.request(link, { op: "reset" }, true).then(() => undefined);
     return this.erase(this.nextId);
+  }
+
+  /**
+   * The frames of every client whose page ended go with the store; a live page's are its live
+   * calls, which the reset's next term carries.
+   */
+  private async prune(): Promise<void> {
+    const { runtime, staging } = this;
+    const locks = this.global.navigator?.locks;
+    if (runtime === undefined || staging === undefined || locks === undefined) return;
+    for (const [client, left] of this.scan()) {
+      if (client === this.client) continue;
+      await locks.request(
+        clientName(runtimeScope(runtime), client),
+        { ifAvailable: true },
+        (lock) => {
+          if (lock === null) return;
+          for (const { mutationId } of left.frames) staging.remove(mutationId);
+          staging.unstamp(client);
+        },
+      );
+    }
   }
 
   private async erase(before: number): Promise<void> {
@@ -346,6 +553,7 @@ export class WorkerRunner extends PortRunner<Link> {
     if (this.state !== "suspended") return;
     this.state = "active";
     this.error = undefined;
+    this.relapse();
     const link = this.spawn();
     this.link = link;
     for (const [watchId, watch] of this.watches) this.startWatch(link, watchId, watch);
@@ -446,7 +654,6 @@ export class WorkerRunner extends PortRunner<Link> {
     worker.start?.();
     this.adopt(link);
     link.posted.promise.catch(() => undefined);
-    const { init } = this;
     const generation = ++this.generation;
     link.ready = Promise.all([link.claim.promise, this.hold(identity)]).then(
       async ([storageOwner]) => {
@@ -459,16 +666,7 @@ export class WorkerRunner extends PortRunner<Link> {
           identity,
           op: "init",
           runnerId: link.runnerId,
-          remote: init.remote
-            ? {
-                convexClientHeader: init.remote.convexClientHeader,
-                moduleGraphHash: identity.moduleGraphHash,
-                contractId: identity.contractId,
-                schemaHash: identity.schemaHash,
-                url: init.remote.url,
-                ...(this.networkOnline === false ? { offline: true } : {}),
-              }
-            : undefined,
+          remote: this.remote(identity),
           storagePath: browserStoragePath(identity.storageId),
           storageOwner,
           ...(compiling === undefined ? {} : { compiling: true }),
@@ -494,16 +692,31 @@ export class WorkerRunner extends PortRunner<Link> {
     this.holding ??= new Promise<void>((resolve, reject) => {
       const locks = this.global.navigator?.locks;
       if (!locks) return resolve();
+      const lapse = () => {
+        if (this.state === "closed") return;
+        this.holding = undefined;
+        if (!this.granted) return;
+        this.granted = false;
+        this.lapsed = true;
+        if (this.state !== "active") return;
+        this.suspend();
+        void this.resume();
+      };
       void locks
         .request(
           clientName(runtimeScope(identity), this.client),
           { signal: this.leaving.signal },
           () => {
+            this.granted = true;
+            for (const write of this.early.splice(0)) write();
             resolve();
             return this.left.promise;
           },
         )
-        .catch(reject);
+        .then(lapse, (error: unknown) => {
+          lapse();
+          reject(error);
+        });
     });
     return this.holding;
   }
