@@ -608,6 +608,11 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
             driver::contract(seeds, rest.first().map(String::as_str))
         }
         #[cfg(not(target_arch = "wasm32"))]
+        [command, case, rest @ ..] if command == "driver" && case == "stale" => {
+            driver::stale(rest.first().is_some_and(|control| control == "digest"))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        [command, case] if command == "driver" && case == "flip" => driver::flip(),
         [command, case, rest @ ..] if command == "driver" && case == "order" => {
             driver::order(rest.first().is_some_and(|control| control == "anchor"))
         }

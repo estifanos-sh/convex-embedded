@@ -232,8 +232,10 @@ struct Holding {
     /// The pair the last applied chunk answer read; none before the first.
     answered: Option<(Option<Version>, Page)>,
     page: Option<Page>,
-    /// The last transition at which the chunks were the page's.
-    current: u64,
+    /// The last transition a chunk answer landed at: a pending record drops only once one has
+    /// landed at or past the transition its status showed it folded, for a page pair an outside
+    /// write restored can read as current while the chunks are not (build5.md §2.5).
+    chunked: u64,
     /// The pair each minted record keyed against.
     pairs: BTreeMap<i64, Pair>,
     pending: BTreeMap<i64, Pending>,
@@ -348,7 +350,7 @@ impl Held {
                 field,
                 answered: None,
                 page: None,
-                current: 0,
+                chunked: 0,
                 pairs: BTreeMap::new(),
                 pending: BTreeMap::new(),
                 ask: false,
@@ -820,7 +822,6 @@ impl Held {
                 }
             }
         }
-        let digest = self.digest_only();
         let by_version = self.by_version_on();
         for (name, page) in &transition.pages {
             let Some(holding) = self.fields.get_mut(name) else {
@@ -838,11 +839,7 @@ impl Held {
             if let Some(holding) = self.fields.get_mut(&name) {
                 land(holding, chunks, self.writer)?;
                 holding.ask = false;
-            }
-        }
-        for holding in self.fields.values_mut() {
-            if Self::agrees(digest, holding) {
-                holding.current = at;
+                holding.chunked = at;
             }
         }
         for (name, holding) in &mut self.fields {
@@ -852,7 +849,7 @@ impl Held {
                 .filter(|(_, pending)| {
                     pending
                         .folded
-                        .is_some_and(|folded| folded <= holding.current)
+                        .is_some_and(|folded| folded <= holding.chunked)
                 })
                 .map(|(counter, _)| *counter)
                 .collect();
@@ -894,7 +891,8 @@ impl Held {
     }
 
     /// The subscriptions this state holds open: a field's chunks until its first answer, then
-    /// while its page's pair is not its answer's or a refusal asked; a
+    /// while its page's pair is not its answer's, a folded record waits on an answer past its
+    /// fold, or a refusal asked; a
     /// (writer, field)'s status while it has pending records of that writer; each writer's
     /// markers while it has any.
     #[must_use]
@@ -906,7 +904,11 @@ impl Held {
         for (name, holding) in &self.fields {
             let behind = holding.answered.is_some() && !Self::agrees(digest, holding);
             let first = holding.answered.is_none();
-            if behind || first || holding.ask {
+            let folded = holding
+                .pending
+                .values()
+                .any(|pending| pending.folded.is_some());
+            if behind || first || folded || holding.ask {
                 wanted
                     .chunks
                     .push((name.clone(), holding.answered.and_then(|(control, _)| control)));

@@ -90,6 +90,10 @@ pub(super) struct Config {
     pub(super) delay: bool,
     /// The drain's world: no view snapshots and no save at each commit, the oracle unread.
     pub(super) light: bool,
+    /// The seed value's length.
+    pub(super) seed: u32,
+    /// An outside plain write of the row a round.
+    pub(super) outside: f64,
     pub(super) controls: Controls,
     /// `DAUTHOR=pusher`: a correction minted under the pusher's device author and the
     /// deployment's counter.
@@ -121,6 +125,8 @@ impl Config {
         handler: Handler::Mix,
         delay: true,
         light: false,
+        seed: 20,
+        outside: 0.0,
         controls: Controls {
             release_tail: false,
             tail_last: false,
@@ -146,7 +152,6 @@ struct Logged {
 
 struct Row {
     writer: Writer,
-    ts: u64,
     records: Vec<Logged>,
 }
 
@@ -200,6 +205,14 @@ pub(super) struct Deployment {
     pub(super) restored: usize,
     /// Each fold's committed `ts`, to judge what a transition at a `ts` saw.
     pub(super) fold_ts: Vec<u64>,
+    /// A char that reads as another (build4 §1's retyped `x`): the page's digest is over what
+    /// a value reads, not over identities.
+    pub(super) looks: FxHashMap<u32, u32>,
+    /// Records the next fold flips, by writer and counter.
+    pub(super) flip_next: FxHashSet<(Writer, i64)>,
+    /// Each version the row held and its value, for an outside write that restores one.
+    history: Vec<(Version, String)>,
+    pub(super) outside: usize,
 }
 
 impl Deployment {
@@ -247,6 +260,10 @@ impl Deployment {
             not_run: 0,
             restored: 0,
             fold_ts: Vec::new(),
+            looks: FxHashMap::default(),
+            flip_next: FxHashSet::default(),
+            history: vec![(control, seed.to_owned())],
+            outside: 0,
         }
     }
 
@@ -259,10 +276,44 @@ impl Deployment {
     }
 
     fn page(&self) -> Page {
+        let read: String = self
+            .value
+            .chars()
+            .map(|c| id_char(self.reads(char_id(c))))
+            .collect();
         Page {
             row: self.entry,
-            digest: digest(&self.value),
+            digest: digest(&read),
         }
+    }
+
+    /// The char `id` reads as.
+    fn reads(&self, id: u32) -> u32 {
+        self.looks.get(&id).copied().unwrap_or(id)
+    }
+
+    /// An outside plain write of the row (build4 §5, build5 §2.5): it restores an old (value,
+    /// version) pair, forges a version no fold wrote, or erases the entry. The chunks stay the
+    /// control's until the next fold.
+    fn write_outside(&mut self) {
+        self.outside += 1;
+        match self.random.below(3) {
+            0 => {
+                let at = self.random.below(self.history.len());
+                if let Some((version, value)) = self.history.get(at).cloned() {
+                    self.entry = Some(version);
+                    self.value = value;
+                }
+            }
+            1 => {
+                self.entry = Some(Version {
+                    counter: self.control.counter,
+                    nonce: u64::from(u32::try_from(self.random.below(1 << 30)).unwrap_or(0)) + (1 << 40),
+                });
+            }
+            _ => self.entry = None,
+        }
+        self.ts += 1;
     }
 
     fn put(&self, view: &mut Chunk, ops: &[Op], own: u32) -> Out<()> {
@@ -571,7 +622,6 @@ impl Deployment {
         if !logged.is_empty() {
             self.rows.push(Row {
                 writer: call.writer,
-                ts: self.ts,
                 records: logged,
             });
         }
@@ -614,7 +664,6 @@ impl Deployment {
         self.ts += 1;
         self.rows.push(Row {
             writer,
-            ts: self.ts,
             records: vec![Logged {
                 counter: self.ts.try_into().unwrap_or(0),
                 ops,
@@ -654,7 +703,8 @@ impl Deployment {
         for (row, own) in rows.iter().zip(&owns) {
             let mut flipped = Vec::new();
             for logged in &row.records {
-                if row.writer != self.hosted && self.random.next() < flip {
+                let forced = self.flip_next.remove(&(row.writer, logged.counter));
+                if row.writer != self.hosted && (forced || self.random.next() < flip) {
                     flipped.push((logged.counter, Code::Rejected));
                     continue;
                 }
@@ -705,6 +755,7 @@ impl Deployment {
         };
         self.entry = Some(self.control);
         self.value = self.render();
+        self.history.push((self.control, self.value.clone()));
         self.folds += 1;
         self.ts += 1;
         self.fold_ts.push(self.ts);
@@ -899,7 +950,7 @@ impl World {
     pub(super) fn new(config: Config, seed: u32) -> Out<Self> {
         let mut text = String::new();
         let mut seed_ids = Vec::new();
-        for id in 0..20 {
+        for id in 0..config.seed {
             seed_ids.push(id);
             text.push(id_char(id));
         }
@@ -931,7 +982,7 @@ impl World {
             devices,
             ledger,
             random: Random::new(seed),
-            next_id: 20,
+            next_id: config.seed.max(20),
             seed_ids,
             config,
             counts: Counts::default(),
@@ -1185,6 +1236,9 @@ impl World {
         }
         if self.random.next() < self.config.hosted {
             self.deployment.host(&mut self.next_id)?;
+        }
+        if self.random.next() < self.config.outside {
+            self.deployment.write_outside();
         }
         for index in 0..self.devices.len() {
             if self.random.next() < self.config.rotate {
@@ -1467,6 +1521,14 @@ fn configs() -> Vec<Named> {
             },
         },
         Named {
+            name: "outside writes 0.15 (restored, forged, erased), offline 0.10",
+            config: Config {
+                outside: 0.15,
+                offline: 0.10,
+                ..base
+            },
+        },
+        Named {
             name: "two corrections and hosted writes 0.3 on a stale S, flips 0.03",
             config: Config {
                 hosted: 0.3,
@@ -1529,7 +1591,7 @@ fn line(named: &Named, seeds: u32) -> (serde_json::Value, usize) {
     let mut failed = 0;
     let mut total = Failures::default();
     let mut counts = Counts::default();
-    let mut deployment = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut deployment = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let mut first_error = None;
     for seed in 0..seeds {
         let played = World::new(named.config, seed + 1).and_then(|mut world| {
@@ -1572,6 +1634,8 @@ fn line(named: &Named, seeds: u32) -> (serde_json::Value, usize) {
         deployment.5 += d.folds;
         deployment.6 += d.own_rows;
         deployment.7 += d.checks;
+        deployment.8 += d.outside;
+        deployment.9 += d.restored;
     }
     let calls = usize::try_from(counts.calls).unwrap_or(0);
     let out = serde_json::json!({
@@ -1605,6 +1669,8 @@ fn line(named: &Named, seeds: u32) -> (serde_json::Value, usize) {
         "closed": deployment.1,
         "notRun": deployment.2,
         "resentFromReceipts": deployment.3,
+        "outsideWrites": deployment.8,
+        "restoredRefusals": deployment.9,
         "flipped": deployment.4,
         "folds": deployment.5,
         "ownRows/check": ratio(deployment.6, deployment.7),
@@ -1638,6 +1704,7 @@ fn probe() -> Option<Named> {
             "offline" => config.offline = f,
             "multi" => config.multi = n == 1,
             "burst" => config.burst = n,
+            "outside" => config.outside = f,
             "write" => config.handler = if n == 1 { Handler::Write } else { Handler::Mix },
             "delay" => config.delay = n == 1,
             _ => return None,
@@ -1826,6 +1893,158 @@ pub(super) fn order(anchor: bool) -> Out<()> {
         (false, _) => Err(format!("chunk driver order: y before f in {wrong} of {cases}")),
         (true, 0) => Err("chunk driver order: the deleted-anchor control put y first nowhere".to_owned()),
     }
+}
+
+/// build4 §1's three interleavings on one field "ax", each with the chunk answer landing before
+/// the device's delete (`early`) or between its local commit and its send: the device deletes
+/// the x it shows once the page delivered the fold. Answers the final value by identity and as it
+/// reads.
+fn interleaving(case: usize, early: bool, digest: bool) -> Out<(Vec<u32>, Vec<u32>)> {
+    let config = Config {
+        devices: 3,
+        refuse: 0.0,
+        delay: false,
+        handler: Handler::Write,
+        seed: 2,
+        controls: Controls {
+            digest,
+            ..Config::BASE.controls
+        },
+        ..Config::BASE
+    };
+    let mut world = World::new(config, 11)?;
+    let look = |world: &mut World, index: usize, at: usize| -> Out<()> {
+        let id = world.next_id;
+        world.next_id += 1;
+        world.deployment.looks.insert(id, 1);
+        world.type_ids(index, at, &[id])
+    };
+    let fold = |world: &mut World| -> Out<()> {
+        world.deployment.ripen(false);
+        world.fold()
+    };
+    match case {
+        0 => {
+            world.delete(1, 1, 1)?;
+            look(&mut world, 2, 2)?;
+            world.send(1)?;
+            world.send(2)?;
+            fold(&mut world)?;
+        }
+        1 => {
+            world.delete(1, 1, 1)?;
+            world.send(1)?;
+            fold(&mut world)?;
+            world.exchange(1)?;
+            world.exchange(1)?;
+            look(&mut world, 1, 1)?;
+            world.send(1)?;
+            fold(&mut world)?;
+        }
+        _ => {
+            look(&mut world, 0, 2)?;
+            world.delete(1, 1, 1)?;
+            world.send(0)?;
+            world.send(1)?;
+            fold(&mut world)?;
+        }
+    }
+    world.exchange(0)?;
+    if early {
+        world.exchange(0)?;
+        world.exchange(0)?;
+    }
+    world.delete(0, 1, 1)?;
+    if !early {
+        world.exchange(0)?;
+        world.exchange(0)?;
+    }
+    world.send(0)?;
+    world.finish()?;
+    let head = ids(&world.deployment.render());
+    let read = head.iter().map(|id| world.deployment.reads(*id)).collect();
+    Ok((head, read))
+}
+
+/// The stale-key gate: 0 stale-key deletes under the version, red under the digest. Fed before
+/// the delete, the device deletes the x the page delivered, so the value must read "a"; fed after
+/// its commit, it deleted the x it was handed, so by wbase.md's ground truth (a scalar is meant
+/// gone only if a typist deleted it from a value it was handed) that x must be gone and the x it
+/// was never handed kept.
+pub(super) fn stale(digest: bool) -> Out<()> {
+    let names = ["third party", "undo across folds", "own row"];
+    let mut stale = 0;
+    let mut late = 0;
+    let mut cases = Vec::new();
+    for (case, name) in names.iter().enumerate() {
+        for early in [true, false] {
+            let (head, read) = interleaving(case, early, digest)?;
+            let bad = if early {
+                read != [0]
+            } else {
+                head.len() != 2 || head.first() != Some(&0) || head.contains(&1)
+            };
+            if early {
+                stale += usize::from(bad);
+            } else {
+                late += usize::from(bad);
+            }
+            cases.push(serde_json::json!({"case": name, "feed": if early { "before the delete" } else { "between commit and send" }, "value": head, "reads": read, "staleKeyDelete": bad}));
+        }
+    }
+    println!(
+        "{}",
+        serde_json::json!({"driver": "stale", "signal": if digest { "digest" } else { "version" }, "cases": cases, "staleKeyDeletes": stale, "afterCommit": late})
+    );
+    match (digest, stale + late) {
+        (false, 0) | (true, 1..) => Ok(()),
+        (false, _) => Err(format!("chunk driver stale: {stale} stale-key deletes, {late} after the commit")),
+        (true, 0) => Err("chunk driver stale: the digest control deleted nothing stale".to_owned()),
+    }
+}
+
+/// A fold that folds one of a call's records and flips the next, both reaching the device
+/// between two of its transitions: the folded record leaves by its status, the flipped one by
+/// its marker, in the one transition, and the view is the head.
+pub(super) fn flip() -> Out<()> {
+    let config = Config {
+        devices: 2,
+        refuse: 0.0,
+        delay: false,
+        handler: Handler::Write,
+        ..Config::BASE
+    };
+    let mut world = World::new(config, 5)?;
+    world.insert(0, 3, 2)?;
+    world.insert(0, 8, 1)?;
+    world.delete(0, 12, 2)?;
+    let flipped = world
+        .devices
+        .first()
+        .and_then(|device| device.held.field(FIELD))
+        .and_then(|field| field.records.keys().nth(1).copied())
+        .ok_or("flip: a second record")?;
+    let writer = world.devices.first().ok_or("device")?.held.writer;
+    world.deployment.flip_next.insert((writer, flipped));
+    world.send(0)?;
+    world.deployment.ripen(false);
+    world.fold()?;
+    let before = world.counts.refused;
+    world.exchange(0)?;
+    let refused = world.counts.refused - before;
+    world.exchange(0)?;
+    let device = world.devices.first().ok_or("device")?;
+    let pending = device.held.unsettled();
+    world.finish()?;
+    let failures = world.judge();
+    println!(
+        "{}",
+        serde_json::json!({"driver": "flip", "refusedInTheTransition": refused, "pendingAfter": pending, "failed": failures.any()})
+    );
+    if refused != 1 || pending != 0 || failures.any() {
+        return Err(format!("chunk driver flip: refused {refused}, pending {pending}, {failures:?}"));
+    }
+    Ok(())
 }
 
 /// Text helpers the scripted cases read.
