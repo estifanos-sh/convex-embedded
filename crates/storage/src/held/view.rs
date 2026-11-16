@@ -240,6 +240,31 @@ impl View {
         Some(self.tree.span(found.at).first + found.at.item)
     }
 
+    /// Keyed cells before position `items`, and shown chars before it.
+    #[must_use]
+    pub fn before(&self, items: u64) -> (u64, u64) {
+        match self.tree.seek(&|sum| sum.items, items) {
+            Some(found) => {
+                let piece = self.tree.span(found.at);
+                let item = u64::from(found.at.item);
+                (
+                    found.before.keyed + if piece.keyed() { item } else { 0 },
+                    found.before.shown + if piece.hidden == 0 { item } else { 0 },
+                )
+            }
+            None => {
+                let total = self.tree.total();
+                (total.keyed, total.shown)
+            }
+        }
+    }
+
+    /// The `index`th keyed cell, hidden ones counted.
+    #[must_use]
+    pub fn keyed_at(&self, index: u64) -> Option<(&Piece, u32, u64)> {
+        self.keyed(index)
+    }
+
     /// The `index`th keyed cell, hidden ones counted: its piece, its item in it, and its
     /// position among every cell.
     fn keyed(&self, index: u64) -> Option<(&Piece, u32, u64)> {

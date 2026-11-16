@@ -40,6 +40,7 @@ mod containers;
 mod held;
 mod hostile;
 mod lists;
+mod replica;
 mod search;
 mod typing;
 mod world;
@@ -384,7 +385,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command] if command == "containers" => containers(),
         [command, seeds, rest @ ..] if command == "lists" => listed(seeds, rest.first()),
         [command] if command == "listcost" => listcost(),
-        [command] if command == "held" => held::run(),
+        [command, rest @ ..] if command == "held" => held::run(rest),
         _ => Err(
             "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost"
                 .to_owned(),

@@ -1,0 +1,283 @@
+//! A call's rows (wmint2.md C2, C3; build5.md §10): the sweep that keys a writer's unsent records
+//! against its view, and the prefix of them one call carries.
+
+use std::collections::BTreeMap;
+
+use sequence::chunk::key::{Author, El, Key, Run, Who};
+use sequence::chunk::mint::mint;
+use sequence::chunk::op::{Op, Row};
+use sequence::chunk::text::Span;
+
+use super::record::Phase;
+use super::view::{lost, Cell, Handle, State};
+use super::Field;
+use crate::error::StorageError;
+
+/// What a sweep keyed: the records it minted, the cells it keyed, and the writer's counter before
+/// it, which a crash before the call's fence returns to (C4).
+#[derive(Clone, Debug, Default)]
+pub struct Sweep {
+    pub minted: Vec<i64>,
+    pub keyed: Vec<Handle>,
+    pub base: i64,
+    /// Cells the sweep passed in its gaps that stay local: other records' unsent chars.
+    pub passed: u64,
+    pub gaps: u64,
+}
+
+/// The variants a control runs in place of the contract (wmint2.md, Controls); a bench build
+/// alone carries them.
+#[cfg(feature = "bench")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Controls {
+    /// `NEIGHBOR=visible`: mint between the visible keyed cells either side, passing ghosts.
+    pub visible: bool,
+    /// `EMPTY=root`: a mint with no neighbour goes into the seed's incarnation, standing or not.
+    pub root: bool,
+    /// `ADOPT=0`: a re-key does not move the view's cells.
+    pub unadopted: bool,
+}
+
+/// The largest field row a call carries: Convex's document bound.
+pub const ROW_BOUND: usize = 1 << 20;
+
+#[cold]
+#[inline(never)]
+fn oversized(bytes: usize, bound: usize) -> StorageError {
+    StorageError::Inadmissible(
+        crate::types::Refusal::LimitExceeded,
+        format!(
+            "a collaborative record's row of {bytes} bytes is past the {bound}-byte document bound"
+        ),
+    )
+}
+
+impl Field {
+    fn author(&self) -> Author {
+        Author::device(self.own.map_or(Who::Own, Who::Index))
+    }
+
+    /// C2: keys the local records among the first `limit` unsent ones, in counter order. Each gap
+    /// of the view, between two keyed cells (a ghost is one), takes one minted run for every char
+    /// of those records it holds, in view order; each record's row is then its deletes and its
+    /// insert's spans in those keys.
+    pub fn mint(&mut self, limit: usize) -> Result<Sweep, StorageError> {
+        if limit > 0 {
+            return Err(lost("built sweep"));
+        }
+        let mut sweep = Sweep {
+            base: self.offs,
+            ..Sweep::default()
+        };
+        let chosen: Vec<i64> = self
+            .records
+            .values()
+            .filter(|record| record.phase != Phase::Sent)
+            .take(limit)
+            .filter(|record| record.phase == Phase::Local)
+            .map(|record| record.counter)
+            .collect();
+        let mut gaps: BTreeMap<u64, Vec<(u64, Handle)>> = BTreeMap::new();
+        for counter in &chosen {
+            let record = self.records.get(counter).ok_or_else(|| lost("record"))?;
+            for insert in &record.inserts {
+                for k in 0..insert.len {
+                    let handle = insert.handle + k;
+                    let items = self.view.locate(handle)?;
+                    let (keyed, _) = self.view.before(items);
+                    gaps.entry(keyed).or_default().push((items, handle));
+                }
+            }
+        }
+        for (gap, mut cells) in gaps.into_iter().rev() {
+            cells.sort_unstable();
+            self.key_gap(gap, &cells, &mut sweep)?;
+        }
+        for counter in &chosen {
+            let row = self.row(*counter)?;
+            let record = self
+                .records
+                .get_mut(counter)
+                .ok_or_else(|| lost("record"))?;
+            record.row = row;
+            record.phase = Phase::Minted;
+            sweep.minted.push(*counter);
+        }
+        Ok(sweep)
+    }
+
+    fn neighbour(&self, mut index: u64, down: bool) -> Result<Option<(Run, i64)>, StorageError> {
+        loop {
+            let Some((piece, item, _)) = self.view.keyed_at(index) else {
+                return Ok(None);
+            };
+            #[cfg(feature = "bench")]
+            if self.controls.visible && piece.hidden > 0 {
+                if down {
+                    let Some(next) = index.checked_sub(1) else {
+                        return Ok(None);
+                    };
+                    index = next;
+                } else {
+                    index += 1;
+                }
+                continue;
+            }
+            let _ = down;
+            let Cell::Keyed { run, off } = &piece.cell else {
+                return Err(lost("keyed cell"));
+            };
+            return Ok(Some((Run::clone(run), off + i64::from(item))));
+        }
+    }
+
+    fn key_gap(
+        &mut self,
+        gap: u64,
+        cells: &[(u64, Handle)],
+        sweep: &mut Sweep,
+    ) -> Result<(), StorageError> {
+        let left = match gap.checked_sub(1) {
+            Some(index) => self.neighbour(index, true)?,
+            None => None,
+        };
+        let right = self.neighbour(gap, false)?;
+        if let (Some(&(first, _)), Some(&(last, _))) = (cells.first(), cells.last()) {
+            sweep.passed += last - first + 1 - cells.len() as u64;
+        }
+        sweep.gaps += 1;
+        let left_key = left.as_ref().map(|(run, off)| Key::char(run, *off));
+        let right_key = right.as_ref().map(|(run, off)| Key::char(run, *off));
+        let author = self.author();
+        let mut made = mint(
+            left_key.as_ref(),
+            right_key.as_ref(),
+            cells.len(),
+            author,
+            &mut self.offs,
+            &self.view.router,
+        )
+        .map_err(super::view::engine)?;
+        #[cfg(feature = "bench")]
+        if self.controls.root && left.is_none() && right.is_none() {
+            let mut run: Vec<El> = made.run.to_vec();
+            if let Some(first) = run.first_mut() {
+                *first = El::Inc(1);
+            }
+            made.run = run.into();
+        }
+        let _ = &mut made;
+        for (k, (_, handle)) in cells.iter().enumerate() {
+            let off = made.off + i64::try_from(k).map_err(|_| lost("length"))?;
+            let run = Run::clone(&made.run);
+            self.view.change(*handle, 1, &mut |piece| {
+                piece.cell = Cell::Keyed {
+                    run: Run::clone(&run),
+                    off,
+                };
+                piece.state = State::Own;
+            })?;
+            sweep.keyed.push(*handle);
+        }
+        Ok(())
+    }
+
+    /// A minted record's row: its deletes in the keys its targets hold now, a target the head no
+    /// longer holds being no work, then its insert's chars in record order.
+    fn row(&self, counter: i64) -> Result<Vec<Op>, StorageError> {
+        let record = self.records.get(&counter).ok_or_else(|| lost("record"))?;
+        let mut ops = Vec::new();
+        let mut dels: Vec<Span> = Vec::new();
+        for delete in &record.deletes {
+            for k in 0..delete.len {
+                let Ok((piece, item)) = self.view.piece(delete.handle + k) else {
+                    continue;
+                };
+                let Cell::Keyed { run, off } = &piece.cell else {
+                    return Err(lost("key of a delete's target"));
+                };
+                if piece.state == State::Gap {
+                    continue;
+                }
+                push(&mut dels, run, off + i64::from(item));
+            }
+        }
+        if !dels.is_empty() {
+            ops.push(Op::Delete { spans: dels });
+        }
+        for insert in &record.inserts {
+            let mut spans: Vec<Span> = Vec::new();
+            for k in 0..insert.len {
+                let (piece, item) = self.view.piece(insert.handle + k)?;
+                let Cell::Keyed { run, off } = &piece.cell else {
+                    return Err(lost("key of a minted char"));
+                };
+                push(&mut spans, run, off + i64::from(item));
+            }
+            ops.push(Op::Insert {
+                spans,
+                text: self.view.text(insert.handle, insert.len),
+            });
+        }
+        Ok(ops)
+    }
+
+    /// C3: how many of the minted unsent records, in counter order, one call carries: the longest
+    /// prefix whose rows fit `bound` bytes. A record alone past it is refused. Records on the
+    /// wire stand before them.
+    pub fn size(&self, bound: usize) -> Result<usize, StorageError> {
+        let mut bytes = 0;
+        let mut taken = 0;
+        for record in self.records.values() {
+            match record.phase {
+                Phase::Sent => continue,
+                Phase::Local => break,
+                Phase::Minted => {}
+            }
+            let row = Row {
+                ops: record.row.clone(),
+            }
+            .encode()
+            .len();
+            if bytes + row > bound {
+                if taken == 0 {
+                    return Err(oversized(row, bound));
+                }
+                break;
+            }
+            bytes += row;
+            taken += 1;
+        }
+        Ok(taken)
+    }
+
+    /// The first `count` minted records go on the wire: their rows, in counter order.
+    pub fn send(&mut self, count: usize) -> Vec<(i64, Vec<Op>)> {
+        let mut out = Vec::new();
+        for record in self.records.values_mut() {
+            if out.len() == count || record.phase == Phase::Local {
+                break;
+            }
+            if record.phase == Phase::Sent {
+                continue;
+            }
+            record.phase = Phase::Sent;
+            out.push((record.counter, record.row.clone()));
+        }
+        out
+    }
+}
+
+fn push(spans: &mut Vec<Span>, run: &Run, off: i64) {
+    if let Some(last) = spans.last_mut() {
+        if last.run == *run && last.off + i64::try_from(last.len).unwrap_or(i64::MAX) == off {
+            last.len += 1;
+            return;
+        }
+    }
+    spans.push(Span {
+        run: Run::clone(run),
+        off,
+        len: 1,
+    });
+}

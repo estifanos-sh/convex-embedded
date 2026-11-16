@@ -6,6 +6,7 @@
 //! so a record refused or folded leaves the view by its own overlay alone. Nothing in the product
 //! reaches it yet.
 
+mod call;
 mod record;
 mod view;
 
@@ -14,13 +15,16 @@ use std::rc::Rc;
 
 use rustc_hash::FxHashSet;
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::key::{resolve, El, Run};
+use sequence::chunk::key::{resolve, El, Run, Who};
 use sequence::chunk::map::{Map, Maps};
 use sequence::chunk::op::Op;
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Seg, Span, Text};
 
-pub use record::{Anchor, Insert, Phase, Record, Target};
+#[cfg(feature = "bench")]
+pub use call::Controls;
+pub use call::{Sweep, ROW_BOUND};
+pub use record::{Anchor, Delete, Insert, Phase, Record, Target};
 pub use view::{Cell, Count, Handle, Keyed, Piece, State, View};
 
 use crate::error::StorageError;
@@ -43,8 +47,12 @@ pub struct Field {
     pub own: Option<u32>,
     /// The device's last record counter.
     pub counter: i64,
+    /// The writer's key counter: the offset its next minted run starts at.
+    pub offs: i64,
     pub records: BTreeMap<i64, Record>,
     pub work: Work,
+    #[cfg(feature = "bench")]
+    pub controls: Controls,
 }
 
 impl Field {
@@ -75,8 +83,11 @@ impl Field {
             maps,
             own: None,
             counter: 0,
+            offs: 1,
             records: BTreeMap::new(),
             work: Work::default(),
+            #[cfg(feature = "bench")]
+            controls: Controls::default(),
         };
         for chunk in chunks {
             for seg in &chunk.text.segs {
@@ -165,7 +176,11 @@ impl Field {
             self.view
                 .change(handle, n, &mut |piece| piece.hidden += 1)?;
             self.work.hidden += n as u64;
-            record.deletes.push(target);
+            record.deletes.push(Delete {
+                handle,
+                len: u32::try_from(n).map_err(|_| lost("length"))?,
+                target,
+            });
             left -= n as u64;
         }
         Ok(())
@@ -182,15 +197,20 @@ impl Field {
     }
 
     /// Applies what the deployment folded: each record's ops by its writer's index, in commit
-    /// order, then the maps its re-keys made and the router it wrote. A record of this device's
-    /// raises its own cells to the head; a delete takes a cell out unless a local of its gap
-    /// follows it, which keeps it as the gap's key.
+    /// order, then the maps its re-keys made and the router it wrote. `own` is this writer's
+    /// index once the field's dictionary gave it one, which its own keys take before anything is
+    /// placed against them. A record of this device's raises its own cells to the head; a delete
+    /// takes a cell out unless a local of its gap follows it, which keeps it as the gap's key.
     pub fn apply(
         &mut self,
         records: &[(u32, &[Op])],
         made: Vec<Map>,
         router: Router,
+        own: Option<u32>,
     ) -> Result<(), StorageError> {
+        if let (None, Some(index)) = (self.own, own) {
+            self.resolve(index)?;
+        }
         let mut read = FxHashSet::default();
         for (own, ops) in records {
             for op in *ops {
@@ -274,9 +294,115 @@ impl Field {
         Ok(())
     }
 
+    /// Every key naming `Own` names the writer's index `own` from now on: the view's cells and
+    /// the rows minted but not sent.
+    fn resolve(&mut self, own: u32) -> Result<(), StorageError> {
+        let names = |run: &Run| {
+            run.iter()
+                .any(|element| matches!(element, El::At(_, author) if author.who == Who::Own))
+        };
+        let pieces: Vec<(Handle, u32, Run, i64)> = self
+            .view
+            .pieces()
+            .filter_map(|piece| match &piece.cell {
+                Cell::Keyed { run, off } if names(run) => {
+                    Some((piece.first, piece.len, Run::clone(run), *off))
+                }
+                _ => None,
+            })
+            .collect();
+        for (handle, len, run, off) in pieces {
+            self.view
+                .rekey(handle, len as usize, &resolve(&run, own), off)?;
+        }
+        for record in self.records.values_mut() {
+            if record.phase != Phase::Minted {
+                continue;
+            }
+            for op in &mut record.row {
+                let spans = match op {
+                    Op::Insert { spans, .. } | Op::Delete { spans } | Op::Mark { spans, .. } => {
+                        spans
+                    }
+                };
+                for span in spans {
+                    span.run = resolve(&span.run, own);
+                }
+            }
+        }
+        self.own = Some(own);
+        Ok(())
+    }
+
+    /// C5: a folded record's ghosts are forgotten. Its targets lose its hide, and a gap's key
+    /// no local follows any more goes.
+    pub fn forget(&mut self, counter: i64) -> Result<(), StorageError> {
+        let Some(record) = self.records.remove(&counter) else {
+            return Ok(());
+        };
+        self.unhide(&record)
+    }
+
+    fn unhide(&mut self, record: &Record) -> Result<(), StorageError> {
+        for delete in &record.deletes {
+            for k in 0..delete.len {
+                let handle = delete.handle + k;
+                let Ok((piece, _)) = self.view.piece(handle) else {
+                    continue;
+                };
+                let (state, hidden) = (piece.state, piece.hidden);
+                if state == State::Gap && hidden <= 2 && !self.view.local_follows(handle)? {
+                    self.view.remove(handle, 1)?;
+                    self.work.removed += 1;
+                    continue;
+                }
+                self.view.change(handle, 1, &mut |piece| {
+                    piece.hidden = piece.hidden.saturating_sub(1);
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A record the deployment refused (after the wire, never logged) leaves the view: its
+    /// deletes show their targets again, and its chars go, each kept as a gap's key while a local
+    /// follows it. Its revision is the caller's to keep (docs/spec/mutations/revisions.yaml).
+    pub fn refuse(&mut self, counter: i64) -> Result<Option<Record>, StorageError> {
+        let Some(record) = self.records.remove(&counter) else {
+            return Ok(None);
+        };
+        self.unhide(&record)?;
+        for insert in &record.inserts {
+            for k in 0..insert.len {
+                let handle = insert.handle + k;
+                if self.view.piece(handle).is_err() {
+                    continue;
+                }
+                if self.view.local_follows(handle)? {
+                    self.view.change(handle, 1, &mut |piece| {
+                        piece.state = State::Gap;
+                        piece.hidden += 1;
+                    })?;
+                } else {
+                    self.view.remove(handle, 1)?;
+                    self.work.removed += 1;
+                }
+            }
+        }
+        Ok(Some(record))
+    }
+
     /// Re-keys every keyed cell of an incarnation a map retired, and takes the router the fold
     /// wrote.
     fn adopt(&mut self, made: Vec<Map>, router: Router) -> Result<(), StorageError> {
+        #[cfg(feature = "bench")]
+        if self.controls.unadopted {
+            self.view.router = router;
+            for map in made {
+                self.maps.insert(map);
+            }
+            return Ok(());
+        }
         let mut moved = Vec::new();
         for map in &made {
             for (handle, run, off, len) in self.view.of(map.inc)? {

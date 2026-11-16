@@ -12,14 +12,15 @@
 //! held state adds, peak its high-water above them.
 
 use sequence::chunk::fold::Bound;
-use sequence::chunk::key::{Author, Key, Who};
+use sequence::chunk::key::{levels, Author, Key, Who};
 use sequence::chunk::mint::mint;
-use sequence::chunk::op::Op;
+use sequence::chunk::op::{Op, Row};
 use sequence::chunk::text::Span;
 use sequence::chunk::writers::Writers;
 use serde_json::{json, Value};
-use storage::held::Field;
+use storage::held::{Field, ROW_BOUND};
 
+use super::replica::Deployment;
 use super::world::{fault, ratio, writer, Container, Control, Out, Random};
 use crate::HEAP;
 
@@ -211,27 +212,143 @@ fn pending(records: usize) -> Out<Value> {
     }))
 }
 
-/// Offline writes, each placed in the middle of the one before: the nest a mint at authoring
-/// deepens a key level a write, and positions hold flat.
-fn nest(writes: usize) -> Out<Value> {
+/// Offline writes, each placed in the middle of the one before (build2.md §7): unsent bytes held
+/// while offline, then the row bytes sent on reconnect in calls of 64 records, a fold between
+/// calls. `authoring` is the control that mints each write as it is made: its keys deepen a level
+/// a write, so the bytes it holds grow with the nest.
+fn nest(writes: usize, authoring: bool) -> Out<Value> {
     let mut field = Field::seed("ab").map_err(held)?;
     let steps0 = steps(&field);
     let mut at = 1u64;
     for _ in 0..writes {
         field.insert(at, "nest").map_err(held)?;
+        if authoring {
+            field.mint(usize::MAX).map_err(held)?;
+        }
         at += 2;
     }
     let held_bytes: usize = field
         .records
         .values()
-        .map(|record| field.encode(record).len())
+        .map(|record| {
+            if authoring {
+                Row {
+                    ops: record.row.clone(),
+                }
+                .encode()
+                .len()
+            } else {
+                field.encode(record).len()
+            }
+        })
         .sum();
+    let authored_steps = steps(&field) - steps0;
+    let mut deployment = Deployment::new("ab", BOUND);
+    let me = writer(1);
+    let (mut sent, mut calls, mut deepest) = (0usize, 0usize, 0usize);
+    loop {
+        field.mint(64).map_err(held)?;
+        let count = field.size(ROW_BOUND).map_err(held)?;
+        let rows = field.send(count);
+        if rows.is_empty() {
+            break;
+        }
+        calls += 1;
+        for (counter, ops) in rows {
+            sent += Row { ops: ops.clone() }.encode().len();
+            for op in &ops {
+                for span in op.spans() {
+                    deepest = deepest.max(levels(&span.run));
+                }
+            }
+            if !deployment.check(me, &ops) {
+                return Err(format!("nest {writes}: an honest record refused"));
+            }
+            deployment.queue(me, counter, ops);
+        }
+        let folded = deployment.fold()?;
+        let records: Vec<(u32, &[Op])> = folded
+            .records
+            .iter()
+            .map(|(own, _, _, ops)| (*own, ops.as_slice()))
+            .collect();
+        let own = folded.records.first().map(|(own, _, _, _)| *own);
+        field
+            .apply(&records, folded.made.clone(), folded.router.clone(), own)
+            .map_err(held)?;
+        for (_, _, counter, _) in &folded.records {
+            field.forget(*counter).map_err(held)?;
+        }
+    }
+    if field.render() != deployment.field.head().text.render() {
+        return Err(format!("nest {writes}: the device's view is not the head"));
+    }
     Ok(json!({
-        "held": "nest",
+        "held": if authoring { "nest, minted at authoring (control)" } else { "nest" },
         "writes": writes,
         "unsentBytesHeld": held_bytes,
         "unsentBytes/write": ratio(held_bytes, writes),
-        "steps/write": per(steps(&field) - steps0, writes),
+        "steps/write": per(authored_steps, writes),
+        "calls": calls,
+        "rowBytesSent/write": ratio(sent, writes),
+        "deepestKeyLevels": deepest,
+    }))
+}
+
+/// An offline drain of nest writes sent in calls of 500 records with no fold between them
+/// (wmint2.md F8, the bound scaled to 64 KiB): sized by row bytes, no row passes the bound;
+/// `count` is the control that sizes a call by its records alone.
+fn drain(writes: usize, count: bool) -> Out<Value> {
+    const SCALED: usize = 64 << 10;
+    let mut field = Field::seed("ab").map_err(held)?;
+    let mut at = 1u64;
+    for _ in 0..writes {
+        field.insert(at, "nest").map_err(held)?;
+        at += 2;
+    }
+    let (mut calls, mut trimmed, mut largest, mut sent, mut deepest) = (0, 0, 0, 0, 0);
+    loop {
+        field.mint(500).map_err(held)?;
+        let minted = field
+            .records
+            .values()
+            .filter(|record| record.phase == storage::held::Phase::Minted)
+            .count();
+        let taken = if count {
+            minted.min(500)
+        } else {
+            field.size(SCALED).map_err(held)?
+        };
+        if taken < minted.min(500) {
+            trimmed += 1;
+        }
+        let rows = field.send(taken);
+        if rows.is_empty() {
+            break;
+        }
+        calls += 1;
+        let mut call = 0;
+        for (_, ops) in &rows {
+            let bytes = Row { ops: ops.clone() }.encode().len();
+            call += bytes;
+            for op in ops {
+                for span in op.spans() {
+                    deepest = deepest.max(levels(&span.run));
+                }
+            }
+        }
+        largest = largest.max(call);
+        sent += call;
+    }
+    Ok(json!({
+        "held": if count { "drain, sized by count (control)" } else { "drain" },
+        "writes": writes,
+        "calls": calls,
+        "callsTrimmed": trimmed,
+        "largestCall": largest,
+        "bound": SCALED,
+        "rowBytesSent": sent,
+        "deepestKeyLevels": deepest,
     }))
 }
 
@@ -244,7 +361,21 @@ fn grown(red: &mut Vec<String>, what: &str, small: &Value, large: &Value, keys: 
     }
 }
 
-pub(super) fn run() -> Out<()> {
+pub(super) fn run(arguments: &[String]) -> Out<()> {
+    match arguments {
+        [] => {}
+        [command, seeds, rest @ ..] if command == "contract" => {
+            let seeds = seeds
+                .parse()
+                .map_err(|_| "chunk held contract <seeds> [control]")?;
+            return super::replica::run(rest.first().map(String::as_str), seeds);
+        }
+        _ => {
+            return Err(
+                "usage: bench merge chunk held [contract <seeds> [ghost|visible|adopt]]".to_owned(),
+            )
+        }
+    }
     let mut red = Vec::new();
     let mut lines = Vec::new();
     for chars in [10_000, 100_000] {
@@ -276,15 +407,36 @@ pub(super) fn run() -> Out<()> {
         &p2,
         &["compared/record", "steps/record"],
     );
-    let (n1, n2) = (nest(100)?, nest(1000)?);
+    let (n1, n2) = (nest(100, false)?, nest(1000, false)?);
     println!("{n1}\n{n2}");
     grown(
         &mut red,
         "nest",
         &n1,
         &n2,
-        &["unsentBytes/write", "steps/write"],
+        &["unsentBytes/write", "steps/write", "rowBytesSent/write"],
     );
+    let (c1, c2) = (nest(100, true)?, nest(1000, true)?);
+    println!("{c1}\n{c2}");
+    let mut control = Vec::new();
+    grown(
+        &mut control,
+        "nest control",
+        &c1,
+        &c2,
+        &["unsentBytes/write"],
+    );
+    if control.is_empty() {
+        red.push("the mint-at-authoring control held its nest flat".to_owned());
+    }
+    let (d1, d2) = (drain(10_000, false)?, drain(10_000, true)?);
+    println!("{d1}\n{d2}");
+    if super::ratio(&d1, "largestCall") > super::ratio(&d1, "bound") {
+        red.push("a drain call past the row bound".to_owned());
+    }
+    if super::ratio(&d2, "largestCall") <= super::ratio(&d2, "bound") {
+        red.push("the count-sized control stayed within the row bound".to_owned());
+    }
     if red.is_empty() {
         Ok(())
     } else {

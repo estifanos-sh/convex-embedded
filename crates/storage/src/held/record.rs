@@ -35,6 +35,14 @@ pub enum Target {
     Local(i64, u32, u64),
 }
 
+/// A delete's cells: the first one's handle in the view and their identity when it was authored.
+#[derive(Clone, Debug)]
+pub struct Delete {
+    pub handle: Handle,
+    pub len: u32,
+    pub target: Target,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Phase {
     Local,
@@ -46,8 +54,10 @@ pub enum Phase {
 pub struct Record {
     pub counter: i64,
     pub inserts: Vec<Insert>,
-    pub deletes: Vec<Target>,
+    pub deletes: Vec<Delete>,
     pub phase: Phase,
+    /// Its row once a call minted it: its deletes, then its insert's spans.
+    pub row: Vec<sequence::chunk::op::Op>,
 }
 
 impl Record {
@@ -58,6 +68,7 @@ impl Record {
             inserts: Vec::new(),
             deletes: Vec::new(),
             phase: Phase::Local,
+            row: Vec::new(),
         }
     }
 
@@ -102,8 +113,8 @@ impl Record {
             out.str(&text(insert.handle, insert.len));
         }
         out.count(self.deletes.len());
-        for target in &self.deletes {
-            match target {
+        for delete in &self.deletes {
+            match &delete.target {
                 Target::Key(run, off, len) => {
                     out.u32(0);
                     key(&mut out, run, *off, *len);
