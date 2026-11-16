@@ -258,6 +258,9 @@ impl Field {
                         }
                     }
                     Op::Mark { .. } => return Err(unmarked()),
+                    Op::Put { .. } | Op::Drop { .. } | Op::Move { .. } | Op::Set { .. } => {
+                        return Err(itemized());
+                    }
                 }
             }
         }
@@ -394,9 +397,12 @@ impl Field {
             }
             for op in &mut record.row {
                 let spans = match op {
-                    Op::Insert { spans, .. } | Op::Delete { spans } | Op::Mark { spans, .. } => {
-                        spans
-                    }
+                    Op::Insert { spans, .. }
+                    | Op::Delete { spans }
+                    | Op::Mark { spans, .. }
+                    | Op::Put { spans, .. } => spans.as_mut_slice(),
+                    Op::Move { span, .. } => std::slice::from_mut(span),
+                    Op::Drop { .. } | Op::Set { .. } => &mut [],
                 };
                 for span in spans {
                     span.run = resolve(&span.run, own);
@@ -523,4 +529,10 @@ impl Field {
 #[inline(never)]
 fn unmarked() -> StorageError {
     StorageError::Invariant("marks reach the held field with lane 2".to_owned())
+}
+
+#[cold]
+#[inline(never)]
+fn itemized() -> StorageError {
+    StorageError::Invariant("a held text field takes no item ops".to_owned())
 }
