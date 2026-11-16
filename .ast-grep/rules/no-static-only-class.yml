@@ -40,7 +40,6 @@ ignores:
   - packages/embedded/src/sequence/chunk/codec.ts # Spelling
   - packages/embedded/src/sequence/chunk/items.ts # Items
   - packages/embedded/src/sequence/chunk/key.ts # Element, Runs
-  - packages/embedded/src/sequence/chunk/keyed.ts # Edits, Keyeds
   - packages/embedded/src/sequence/chunk/list.ts # List
   - packages/embedded/src/sequence/chunk/mint.ts # Mint
   - packages/embedded/src/sequence/chunk/text.ts # Scalars

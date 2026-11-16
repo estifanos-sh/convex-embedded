@@ -92,8 +92,12 @@ impl Fold<'_> {
     fn load_slots(&mut self, number: Inc, docs: &mut FxHashSet<Doc>) -> Result<&mut Slots, Error> {
         docs.insert(Doc::Slots(number));
         if !self.slots.contains_key(&number) {
-            let slots = self.reader.slots(number)?;
-            self.reads += 1;
+            let slots = if let Some(slots) = self.seen_slots.remove(&number) {
+                slots
+            } else {
+                self.reads += 1;
+                self.reader.slots(number)?
+            };
             self.slots.insert(number, slots);
             self.filed.push(number);
         }

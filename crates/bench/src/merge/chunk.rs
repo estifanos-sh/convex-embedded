@@ -46,12 +46,16 @@
 //!   its intent oracle (a count the sum of every increment meant, each set member and value as the
 //!   last committed write meant it) and prints one line each; `unordered` folds each round's rows
 //!   out of commit order, which must fail. `bench/walker.ts chunk keyed` prints the same lines;
-//! - `chunk keyedhostile` reads a count's difference at and past 2^53 - 1, unsets a key the core
-//!   does not key and sums a count past 2^53; `bench/walker.ts chunk keyedhostile` prints the same
+//! - `chunk keyedhostile` reads a count's difference at and past 2^53 - 1, reaches, unsets and
+//!   assigns a nested container's key and sums a count past 2^53; `bench/walker.ts chunk keyedhostile` prints the same
 //!   line;
 //! - `chunk keyedcost` counts an object holding a set of 2,000 and 20,000 members written by 10
 //!   and 100 writers: documents an op within 1.5x at 10x members and at 10x writers, the count
 //!   and the set exact;
+//! - `chunk kinds <seeds>` runs every kind's field, an object's nested containers among them,
+//!   through `fold::render` and `fold::diff` (`kinds.rs`): a lone writer's every write renders back
+//!   as written, and one line a config with a digest of every render, row and chunk.
+//!   `bench/walker.ts chunk kinds` prints the same lines;
 //! - `chunk driver contract <seeds> [control]` runs lane 8's driver (`remote::held`) against a
 //!   simulated deployment through the identity oracle; `chunk driver drain [unlined]` drains 1,000
 //!   and 10,000 records at the Lines with no halving and no send waiting on a fold
@@ -72,6 +76,7 @@ mod hostile;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod kernel;
 mod keyed;
+mod kinds;
 mod lists;
 #[cfg(not(target_arch = "wasm32"))]
 mod replica;
@@ -464,7 +469,9 @@ fn keyedhostile() -> Result<(), String> {
     let wanted = [
         "boundRead",
         "negativeBoundRead",
-        "keylessUnsetRefused",
+        "nestedReached",
+        "nestedUnset",
+        "nestedAssignRefused",
         "sumExact",
     ];
     let missed: Vec<&str> = wanted.into_iter().filter(|key| !held(key)).collect();
@@ -604,6 +611,11 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command, seeds, rest @ ..] if command == "keyed" => keyed(seeds, rest.first()),
         [command] if command == "keyedcost" => keyedcost(),
         [command] if command == "keyedhostile" => keyedhostile(),
+        [command, seeds] if command == "kinds" => kinds::run(
+            seeds
+                .parse()
+                .map_err(|error| format!("{seeds}: {error}"))?,
+        ),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         [command, case, rest @ ..] if command == "driver" && case == "kernel" => {
             kernel::gate(rest.first().map(String::as_str))
@@ -611,7 +623,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         #[cfg(not(target_arch = "wasm32"))]
         [command, rest @ ..] if command == "driver" => driver::run(rest),
         _ => Err(
-            "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost | chunk trees <seeds> [cycles] | chunk treecost | chunk keyed <seeds> [unordered] | chunk keyedcost | chunk keyedhostile"
+            "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost | chunk trees <seeds> [cycles] | chunk treecost | chunk keyed <seeds> [unordered] | chunk keyedcost | chunk keyedhostile | chunk kinds <seeds>"
                 .to_owned(),
         ),
     }

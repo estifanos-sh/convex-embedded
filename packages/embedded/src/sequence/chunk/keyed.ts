@@ -17,16 +17,15 @@
  * ({@link Exact}). Every op reaches the declared maps above its key, and an add, a remove or a
  * reach the set or map it names; an unset takes its name and every name under it.
  *
+ * A text, rich text, list or tree a declared map holds is a container of its own ({@link Nesting}):
+ * its key's entry holds a null while a write reached it, as a declared map's does, and its content
+ * folds and diffs in its own container.
+ *
  * The diff is the object law a list item's set shares (`list.ts`): a plain key assigned when its
  * bytes changed and unset when dropped, a declared key diffed by its kind ({@link Diff}).
  *
- * ```text
- * slots     = uv(n) (uv(shared) lp(rest) value)*   -- in name order, each against the one before
- * directory = uv(n) (u32(chunk) lp(first) u32(version) u32(entries))*
- * change    = uv(steps) lp(key)* edit
- * edit      = 0 value | 1 | 2 zig(difference) | 3 value | 4 value | 5
- *             -- assign, unset, count, add, remove, reach
- * ```
+ * A container's chunks are `slots.ts`, its directory `shelves.ts` and an op's edit `edits.ts`; a
+ * change is `uv(steps) lp(key)* edit`.
  *
  * `crates/sequence/src/chunk/keyed.rs` is the same.
  */
@@ -38,246 +37,14 @@ import { Writer as Bytes } from "../../lib/writer";
 import { Key } from "../key";
 import { type Kind, Schema } from "../schema";
 import { Values } from "../values";
-import { Directory as Directories, type Edge, type Shelf as Chunked } from "./directory";
-import type { Inc } from "./key";
+import type { Edit } from "./edits";
 import type { Op } from "./op";
+import { Slots } from "./slots";
 import type { Exact, Keyed } from "../../../../../docs/spec/fields/conflicts.yaml";
-import type { Diff, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
-
-/** What an op does at its path. */
-export type Edit =
-  /** A plain key's or a cell's value. */
-  | { readonly kind: "assign"; readonly value: Value }
-  /** The key and everything under it. */
-  | { readonly kind: "unset" }
-  /** A count's difference. */
-  | { readonly kind: "count"; readonly difference: number }
-  | { readonly kind: "add"; readonly value: Value }
-  | { readonly kind: "remove"; readonly value: Value }
-  /** A declared key written with its kind's empty value where the view had none. */
-  | { readonly kind: "reach" };
-
-const TAGS = ["assign", "unset", "count", "add", "remove", "reach"] as const;
-
-export class Edits {
-  static write(this: void, out: Bytes, edit: Edit): void {
-    out.u32(TAGS.indexOf(edit.kind));
-    switch (edit.kind) {
-      case "assign":
-      case "add":
-      case "remove":
-        out.value(edit.value);
-        break;
-      case "count":
-        out.i64(edit.difference);
-        break;
-      case "unset":
-      case "reach":
-    }
-  }
-
-  static read(this: void, reader: Reader): Edit {
-    const kind = TAGS[reader.tag(TAGS.length)] ?? "reach";
-    switch (kind) {
-      case "assign":
-      case "add":
-      case "remove":
-        return { kind, value: reader.value() };
-      case "count": {
-        const difference = reader.i64();
-        if (Math.abs(difference) >= 2 ** 53) reader.refuse("a count's difference within 2^53 - 1");
-        return { kind, difference };
-      }
-      case "unset":
-      case "reach":
-        return { kind };
-    }
-  }
-}
-
-const order = (left: Uint8Array, right: Uint8Array): number => {
-  const length = Math.min(left.length, right.length);
-  for (let at = 0; at < length; at++) {
-    const a = left[at] ?? 0;
-    const b = right[at] ?? 0;
-    if (a !== b) return a - b;
-  }
-  return left.length - right.length;
-};
-
-const opens = (name: Uint8Array, prefix: Uint8Array): boolean =>
-  name.length >= prefix.length && prefix.every((byte, at) => name[at] === byte);
-
-const spelled = (value: Value): Uint8Array => {
-  const out = new Bytes();
-  out.value(value);
-  return out.finish();
-};
-
-const same = (left: Value, right: Value): boolean => order(spelled(left), spelled(right)) === 0;
-
-/** One entry: its name and its value. */
-export interface Slot {
-  readonly name: Uint8Array;
-  value: Value;
-}
-
-/** A chunk of a keyed container: its entries in name order. */
-export class Slots {
-  constructor(
-    readonly number: Inc,
-    public entries: Slot[] = [],
-  ) {}
-
-  #search(name: Uint8Array): [boolean, number] {
-    let [lo, hi] = [0, this.entries.length];
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      const slot = this.entries[mid];
-      if (slot === undefined) break;
-      const at = order(slot.name, name);
-      if (at === 0) return [true, mid];
-      if (at < 0) lo = mid + 1;
-      else hi = mid;
-    }
-    return [false, lo];
-  }
-
-  get(name: Uint8Array): Value | undefined {
-    const [found, at] = this.#search(name);
-    return found ? this.entries[at]?.value : undefined;
-  }
-
-  /** `name` holding `value`; answers whether the entries changed. */
-  put(name: Uint8Array, value: Value): boolean {
-    const [found, at] = this.#search(name);
-    const slot = found ? this.entries[at] : undefined;
-    if (slot !== undefined) {
-      if (same(slot.value, value)) return false;
-      slot.value = value;
-      return true;
-    }
-    this.entries.splice(at, 0, { name, value });
-    return true;
-  }
-
-  /** Every entry whose name `prefix` opens taken out; answers how many. */
-  strip(prefix: Uint8Array): number {
-    const [, from] = this.#search(prefix);
-    let to = from;
-    while (to < this.entries.length && opens(this.entries[to]?.name ?? prefix, prefix)) to++;
-    this.entries.splice(from, to - from);
-    return to - from;
-  }
-
-  /** `name` taken out; answers whether it stood. */
-  take(name: Uint8Array): boolean {
-    const [found, at] = this.#search(name);
-    if (found) this.entries.splice(at, 1);
-    return found;
-  }
-
-  write(out: Bytes): void {
-    out.count(this.entries.length);
-    let prev: Uint8Array = new Uint8Array();
-    for (const slot of this.entries) {
-      let shared = 0;
-      while (
-        shared < prev.length &&
-        shared < slot.name.length &&
-        prev[shared] === slot.name[shared]
-      )
-        shared++;
-      out.u32(shared);
-      out.bytes(slot.name.subarray(shared));
-      out.value(slot.value);
-      prev = slot.name;
-    }
-  }
-
-  encode(): Uint8Array {
-    const out = new Bytes();
-    this.write(out);
-    return out.finish();
-  }
-
-  clone(): Slots {
-    return new Slots(
-      this.number,
-      this.entries.map((slot) => ({ name: slot.name, value: slot.value })),
-    );
-  }
-
-  static read(this: void, reader: Reader, number: Inc): Slots {
-    const n = reader.count();
-    const entries: Slot[] = [];
-    let prev: Uint8Array | undefined;
-    for (let at = 0; at < n; at++) {
-      const shared = reader.u32();
-      const rest = reader.bytes();
-      const before = prev ?? new Uint8Array();
-      if (shared > before.length) reader.refuse("a name sharing no more than the one before");
-      const name = new Uint8Array(shared + rest.length);
-      name.set(before.subarray(0, shared));
-      name.set(rest, shared);
-      if (prev !== undefined && order(name, prev) <= 0) reader.refuse("names in order");
-      entries.push({ name, value: reader.value() });
-      prev = name;
-    }
-    return new Slots(number, entries);
-  }
-
-  static decode(this: void, bytes: Uint8Array, number: Inc): Slots {
-    const reader = new Reader(bytes);
-    const slots = Slots.read(reader, number);
-    reader.finish();
-    return slots;
-  }
-}
-
-const names: Edge<Uint8Array, Uint8Array> = {
-  order,
-  write: (out, first) => out.bytes(first),
-  read: (reader) => reader.bytes(),
-};
-
-export type Shelf = Chunked<Uint8Array>;
-
-/** A keyed container's directory: its chunks in name order, the first holding every name below the
- * second's first. */
-export class Directory extends Directories<Uint8Array, Uint8Array> {
-  constructor(shelves: Shelf[] = []) {
-    super(names, shelves);
-  }
-
-  /** An empty container's: one chunk, numbered `number`. */
-  static empty(this: void, number: Inc): Directory {
-    return new Directory([{ number, first: new Uint8Array(), version: 0, entries: 0 }]);
-  }
-
-  /** The chunk after `number`, if it holds names `prefix` opens. */
-  after(number: Inc, prefix: Uint8Array): Inc | undefined {
-    const shelf = this.next(number);
-    return shelf !== undefined && opens(shelf.first, prefix) ? shelf.number : undefined;
-  }
-
-  clone(): Directory {
-    return new Directory(this.copied());
-  }
-
-  static read(this: void, reader: Reader): Directory {
-    return new Directory(Directories.shelved(reader, names));
-  }
-}
+import type { Diff, Nesting, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 
 const unkeyed = (what: string): never => {
   throw new EmbeddedInvariantError(`sequence: a keyed container's ${what}`);
-};
-
-const unbuilt = (): never => {
-  throw new EmbeddedInvariantError(
-    "sequence: a text, list or tree inside a keyed container: the chunk core keys none",
-  );
 };
 
 /** What a fold does at a keyed op's names: put each head where none stands, then its act. */
@@ -293,9 +60,14 @@ export interface Plan {
     | { readonly kind: "none" };
 }
 
-const keyless = new Set(["text", "rich", "list", "tree", "value"]);
+/** The kinds a map holds as containers of their own, its entry only their key's presence
+ * ({@link Nesting}). */
+const contained = new Set(["text", "rich", "list", "tree"]);
 
+/** A keyed container of `kind`: its ops' plans, its render and its diff. */
 export class Keyeds {
+  constructor(readonly kind: Kind) {}
+
   /** A path's name: `lp(key)` a step. */
   static name(this: void, path: readonly string[]): Uint8Array {
     const out = new Bytes();
@@ -314,9 +86,9 @@ export class Keyeds {
 
   /** The plan of `edit` at `path` in a container of `kind`: the heads of the declared maps above
    * it and of the map or set it reaches, and what it does there. */
-  static plan(this: void, kind: Kind, path: readonly string[], edit: Edit): Plan {
+  plan(path: readonly string[], edit: Edit): Plan {
     const heads: Uint8Array[] = [];
-    let at: Kind | undefined = kind;
+    let at: Kind | undefined = this.kind;
     for (let depth = 0; depth < path.length; depth++) {
       if (at?.kind !== "map") return unkeyed("path through a key that is not a declared map");
       if (depth > 0) heads.push(Keyeds.name(path.slice(0, depth)));
@@ -325,7 +97,15 @@ export class Keyeds {
     const here = Keyeds.name(path);
     const inner = path.length > 0;
     const kindAt = at?.kind;
-    if (kindAt !== undefined && keyless.has(kindAt)) return unbuilt();
+    if (kindAt === "value") return unkeyed("plain value declared under a map");
+    if (kindAt !== undefined && contained.has(kindAt)) {
+      if (edit.kind === "unset" && inner) return { heads, act: { kind: "strip", name: here } };
+      if (edit.kind === "reach" && inner) {
+        heads.push(here);
+        return { heads, act: { kind: "none" } };
+      }
+      return unkeyed("edit a nested container's key does not take");
+    }
     if (edit.kind === "assign" && (kindAt === undefined || kindAt === "cell"))
       return { heads, act: { kind: "put", name: here, value: edit.value } };
     if (edit.kind === "unset" && inner) return { heads, act: { kind: "strip", name: here } };
@@ -348,11 +128,14 @@ export class Keyeds {
   }
 
   /** A container of `kind`'s value, from its chunks in directory order: a key, a member or a map
-   * no entry reaches is absent, a root its kind's empty value, a cell's null. */
-  static render(this: void, kind: Kind, slots: readonly Slots[]): Value {
-    let root: Value = Schema.empty(kind) ?? null;
+   * no entry reaches is absent, a root its kind's empty value, a cell's null, and a nested
+   * container's key its kind's empty value while its entry stands, which the field's render
+   * replaces with the container's own (`fold.ts`). */
+  render(slots: readonly Slots[]): Value {
+    let root: Value = Schema.empty(this.kind) ?? null;
     for (const chunk of slots)
-      for (const slot of chunk.entries) root = Keyeds.#place(kind, root, slot.name, slot.value);
+      for (const slot of chunk.entries)
+        root = Keyeds.#place(this.kind, root, slot.name, slot.value);
     return root;
   }
 
@@ -383,8 +166,11 @@ export class Keyeds {
         fields[key] = Keyeds.#place(inner, fields[key] ?? Schema.empty(inner) ?? null, rest, value);
         return at;
       }
-      if (inner !== undefined && keyless.has(inner.kind)) return unbuilt();
       if (rest.length > 0) return unkeyed("name past a plain key");
+      if (inner !== undefined && contained.has(inner.kind)) {
+        fields[key] = Schema.empty(inner) ?? null;
+        return at;
+      }
       fields[key] = inner?.kind === "count" ? Keyeds.#counted(value) : value;
       return at;
     }
@@ -398,9 +184,9 @@ export class Keyeds {
   }
 
   /** The ops that take `view` to `written`, a container of `kind`, in key order ({@link Diff}). */
-  static diff(this: void, kind: Kind, view: Value, written: Value): Op[] {
+  diff(view: Value, written: Value): Op[] {
     const out: [string[], Edit][] = [];
-    Keyeds.changes(kind, [], view, written, out);
+    Keyeds.#changes(this.kind, [], view, written, out);
     return out.map(([path, edit]) => ({ kind: "keyed", path, edit, spans: [] }));
   }
 
@@ -409,8 +195,11 @@ export class Keyeds {
    * plain one assigned when its bytes changed and unset when dropped, a declared one diffed by its
    * kind and unset when dropped; a declared key the base lacks that its write changes nothing in
    * is reached ({@link Unwritten}). A list item's sets are a map's (`list.ts`). */
-  static changes(
-    this: void,
+  changes(path: string[], base: Value | undefined, written: Value, out: [string[], Edit][]): void {
+    Keyeds.#changes(this.kind, path, base, written, out);
+  }
+
+  static #changes(
     kind: Kind,
     path: string[],
     base: Value | undefined,
@@ -432,7 +221,7 @@ export class Keyeds {
         break;
       }
       case "cell":
-        if (base === undefined || !same(base, written))
+        if (base === undefined || !Slots.same(base, written))
           out.push([[...path], { kind: "assign", value: written }]);
         break;
       case "set": {
@@ -445,7 +234,7 @@ export class Keyeds {
           let [lo, hi] = [0, members.length];
           while (lo < hi) {
             const mid = (lo + hi) >>> 1;
-            const at = order((members[mid] ?? unkeyed("member"))[0], key);
+            const at = Slots.order((members[mid] ?? unkeyed("member"))[0], key);
             if (at === 0) return true;
             if (at < 0) lo = mid + 1;
             else hi = mid;
@@ -471,9 +260,9 @@ export class Keyeds {
           const inner = Schema.field(kind, key);
           path.push(key);
           if (inner !== undefined && value !== undefined)
-            Keyeds.changes(inner, path, old, value, out);
+            Keyeds.#changes(inner, path, old, value, out);
           else if (value !== undefined) {
-            if (old === undefined || !same(old, value))
+            if (old === undefined || !Slots.same(old, value))
               out.push([[...path], { kind: "assign", value }]);
           } else if (old !== undefined) out.push([[...path], { kind: "unset" }]);
           path.pop();
@@ -484,8 +273,9 @@ export class Keyeds {
       case "rich":
       case "list":
       case "tree":
+        break;
       case "value":
-        unbuilt();
+        unkeyed("plain value declared under a map");
     }
     if (base === undefined && out.length === before && path.length > 0)
       out.push([[...path], { kind: "reach" }]);
@@ -494,7 +284,9 @@ export class Keyeds {
   /** A set's members by index key, in key order, each once. */
   static #keyed(members: readonly Value[]): [Uint8Array, Value][] {
     const keyed = members.map((member): [Uint8Array, Value] => [Key.of(member), member]);
-    keyed.sort((a, b) => order(a[0], b[0]));
-    return keyed.filter((each, at) => at === 0 || order((keyed[at - 1] ?? each)[0], each[0]) !== 0);
+    keyed.sort((a, b) => Slots.order(a[0], b[0]));
+    return keyed.filter(
+      (each, at) => at === 0 || Slots.order((keyed[at - 1] ?? each)[0], each[0]) !== 0,
+    );
   }
 }

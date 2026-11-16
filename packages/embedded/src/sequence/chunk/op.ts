@@ -28,7 +28,7 @@ import { Writer as Bytes } from "../../lib/writer";
 import { Codec } from "../v2/codec";
 import { Spelling } from "./codec";
 import { type Item, ItemId, Items } from "./items";
-import { type Edit, Edits } from "./keyed";
+import { type Edit, Edits } from "./edits";
 import { type Entry, Router } from "./router";
 import { Scalars, type Span } from "./text";
 
@@ -166,7 +166,7 @@ const write = (out: Bytes, ops: readonly Op[]): void => {
         out.u32(9);
         out.count(op.path.length);
         for (const key of op.path) out.str(key);
-        Edits.write(out, op.edit);
+        Edits.encode(out, op.edit);
     }
   }
 };
@@ -211,7 +211,7 @@ const read = (reader: Reader): Op[] => {
       const n = reader.count();
       const path: string[] = [];
       for (let step = 0; step < n; step++) path.push(reader.str());
-      ops.push({ kind: "keyed", path, edit: Edits.read(reader), spans: [] });
+      ops.push({ kind: "keyed", path, edit: Edits.decode(reader), spans: [] });
     }
   }
   return ops;

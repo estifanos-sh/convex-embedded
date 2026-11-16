@@ -23,7 +23,6 @@ ignores:
   - packages/embedded/src/sequence/chunk/codec.ts # Chunk
   - packages/embedded/src/sequence/chunk/items.ts # Items, Node, Ids, Index
   - packages/embedded/src/sequence/chunk/key.ts # Element, Key, Runs
-  - packages/embedded/src/sequence/chunk/keyed.ts # Slots, Directory, Keyeds
   - packages/embedded/src/sequence/chunk/map.ts # KeyMaps
   - packages/embedded/src/sequence/chunk/op.ts # Answer
   - packages/embedded/src/sequence/chunk/text.ts # Seg, Text

@@ -16,10 +16,13 @@ import { Reader } from "../../src/lib/reader";
 import type { Bound, Chunks, Next } from "../../src/sequence/chunk/fold";
 import { Fold } from "../../src/sequence/chunk/fold";
 import type { Inc } from "../../src/sequence/chunk/key";
-import { Directory, Edits, Keyeds, Slots } from "../../src/sequence/chunk/keyed";
+import { type Edit, Edits } from "../../src/sequence/chunk/edits";
+import { Keyeds } from "../../src/sequence/chunk/keyed";
 import { KeyMaps } from "../../src/sequence/chunk/map";
 import { Row } from "../../src/sequence/chunk/op";
 import { Router } from "../../src/sequence/chunk/router";
+import { Directory } from "../../src/sequence/chunk/shelves";
+import { Slots } from "../../src/sequence/chunk/slots";
 import { Key } from "../../src/sequence/key";
 import type { Kind } from "../../src/sequence/schema";
 import { EmbeddedInvariantError } from "../../src/lib/error";
@@ -169,7 +172,7 @@ class Container {
   }
 
   render(): Value {
-    return Keyeds.render(this.kind, this.chunks);
+    return new Keyeds(this.kind).render(this.chunks);
   }
 
   digest(hash: { value: number }): [number, number] {
@@ -431,7 +434,7 @@ const run = (config: Config, seed: number, unordered: boolean): Run => {
       const lag = Math.min(random.below(config.stale + 1), heads.length - 1);
       const view = heads[heads.length - 1 - lag] ?? null;
       const [value, meant] = new Author(random, fresh).write(config.root, view);
-      const row = new Row(Keyeds.diff(container.kind, view, value));
+      const row = new Row(new Keyeds(container.kind).diff(view, value));
       if (!same(Row.decode(row.encode()).encode(), row.encode()))
         return {
           records,
@@ -530,23 +533,33 @@ const refuses = (run: () => void): boolean => {
 };
 
 /** What a hostile or long-lived container must still answer, the Rust harness's line: a count's
- * difference read at the bound of 2^53 - 1 and past it (the bytes `hostile` in Rust spells), an
- * unset of a key the core does not key refused as every other edit of it, and a count summed past
- * 2^53 exact, as the integer sum made a float once (docs/spec/fields/conflicts.yaml, Exact). */
+ * difference read at the bound of 2^53 - 1 and past it (the bytes `hostile` in Rust spells), a
+ * nested container's key reached and unset as a declared map's head while an assign of it is
+ * refused (docs/spec/fields/kinds.yaml, Nesting), and a count summed past 2^53 exact, as the
+ * integer sum made a float once (docs/spec/fields/conflicts.yaml, Exact). */
 const hostile = (): Record<string, unknown> => {
   const bound = 2 ** 53 - 1;
   const spelled = (difference: number): Uint8Array => {
     const out = new Bytes();
-    Edits.write(out, { kind: "count", difference });
+    Edits.encode(out, { kind: "count", difference });
     return out.finish();
   };
-  const read = (bytes: Uint8Array): boolean => !refuses(() => Edits.read(new Reader(bytes)));
+  const read = (bytes: Uint8Array): boolean => !refuses(() => Edits.decode(new Reader(bytes)));
   const past = "028080808080808020";
   const pastNegative = "02ffffffffffffff1f";
-  const keyless = new Container({ kind: "map", fields: [["t", { kind: "text" }]] }, SEARCHED);
-  const refused = refuses(() =>
-    keyless.fold([new Row([{ kind: "keyed", path: ["t"], edit: { kind: "unset" }, spans: [] }])]),
-  );
+  const nested = new Container({ kind: "map", fields: [["t", { kind: "text" }]] }, SEARCHED);
+  const edited = (edit: Edit): void =>
+    nested.fold([new Row([{ kind: "keyed", path: ["t"], edit, spans: [] }])]);
+  edited({ kind: "reach" });
+  const encoded = (value: Value): Uint8Array => {
+    const out = new Bytes();
+    out.value(value);
+    return out.finish();
+  };
+  const reached = same(encoded(nested.render()), encoded({ t: "" }));
+  edited({ kind: "unset" });
+  const unset = same(encoded(nested.render()), encoded({}));
+  const refused = refuses(() => edited({ kind: "assign", value: "x" }));
   const count = new Container({ kind: "count" }, SEARCHED);
   const steps = [bound, bound, 2, 1, 1, 1];
   for (const difference of steps)
@@ -563,7 +576,9 @@ const hostile = (): Record<string, unknown> => {
     pastNegativeBoundRead: read(unhex(pastNegative)),
     pastBoundBytes: [...unhex(past)],
     pastNegativeBoundBytes: [...unhex(pastNegative)],
-    keylessUnsetRefused: refused,
+    nestedReached: reached,
+    nestedUnset: unset,
+    nestedAssignRefused: refused,
     sumExact: held === Number(exact),
     sum: held,
   };
@@ -579,7 +594,9 @@ export class Keyed {
       line.negativeBoundRead === true &&
       line.pastBoundRead === false &&
       line.pastNegativeBoundRead === false &&
-      line.keylessUnsetRefused === true &&
+      line.nestedReached === true &&
+      line.nestedUnset === true &&
+      line.nestedAssignRefused === true &&
       line.sumExact === true
     );
   }

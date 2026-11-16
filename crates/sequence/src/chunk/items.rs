@@ -27,7 +27,7 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::codec::{Names, read_run, read_slot, run, slot};
 use super::directory::{Directory, Edge, Shelf as Chunk};
-use super::key::{Author, Inc, Key, Run};
+use super::key::{Author, Inc, Key, Minter, Run, Who};
 
 /// An item's id: its author and the counter its insert took.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -37,6 +37,20 @@ pub struct ItemId {
 }
 
 impl ItemId {
+    /// The id as a read gives it, an item's `_id`: `d` for a device's mint or `p` for the
+    /// deployment's, the writer's index, and the counter (docs/spec/fields/kinds.yaml, Opaque).
+    #[must_use]
+    pub fn text(&self) -> String {
+        let minter = match self.author.minter {
+            Minter::Device => 'd',
+            Minter::Deployment => 'p',
+        };
+        match self.author.who {
+            Who::Index(index) => format!("{minter}{index}.{}", self.counter),
+            Who::Own => format!("{minter}own.{}", self.counter),
+        }
+    }
+
     #[must_use]
     pub fn order(&self, other: &Self) -> Ordering {
         self.author

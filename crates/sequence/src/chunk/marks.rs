@@ -13,10 +13,347 @@
 //! by mark key bytes within a char; stretches sort by (start, entry). Two stretches of one mark key
 //! never overlap.
 
-use rustc_hash::FxHashMap;
-use value::{Reader, Refusal, Value, Writer as Bytes};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use value::{Object, Reader, Refusal, Value, Writer as Bytes};
 
 use crate::error::Error;
+
+use super::codec::Chunk;
+use super::op::Op;
+use super::text::{Span, Text};
+
+/// One mark of a rich text's value: chars `from` to `to` hold `value` under `key`
+/// (docs/spec/fields/kinds.yaml, Rich).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    pub from: usize,
+    pub key: String,
+    pub to: usize,
+    pub value: Value,
+}
+
+impl Shown {
+    /// The mark as a rich text's value holds it.
+    #[must_use]
+    pub fn value(&self) -> Value {
+        let mut out = Object::new();
+        out.insert("from", Value::Float64(position_f(self.from)));
+        out.insert("key", Value::String(self.key.clone()));
+        out.insert("to", Value::Float64(position_f(self.to)));
+        out.insert("value", self.value.clone());
+        Value::Object(out)
+    }
+}
+
+/// Where a text diff cut its view: the chars it kept before the window, the view's first char it
+/// kept after it, the written chars and the key span its insert minted.
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub prefix: usize,
+    pub kept: usize,
+    pub chars: usize,
+    pub inserted: Option<Span>,
+}
+
+/// One key's marks as disjoint stretches by `from`.
+type Stretches = Vec<(usize, usize, Value)>;
+
+fn position_f(n: usize) -> f64 {
+    f64::from(position(n))
+}
+
+#[cold]
+#[inline(never)]
+fn unshaped(what: &str) -> Error {
+    Error::invalid(what.to_owned())
+}
+
+fn unit(value: Option<&Value>) -> Result<usize, Error> {
+    let at = match value {
+        Some(Value::Float64(at)) => *at,
+        _ => -1.0,
+    };
+    if at.fract() == 0.0 && (0.0..4_294_967_296.0).contains(&at) {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a nonnegative integer below 2^32"
+        )]
+        return Ok(at as usize);
+    }
+    Err(unshaped(
+        "a mark's from and to are character offsets: nonnegative integers",
+    ))
+}
+
+fn equal(a: Option<&Value>, b: Option<&Value>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => spelled(a) == spelled(b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// What `stretches` hold at each position asked, asked in order.
+struct Cursor<'a> {
+    stretches: &'a [(usize, usize, Value)],
+    at: usize,
+}
+
+impl<'a> Cursor<'a> {
+    const fn new(stretches: &'a [(usize, usize, Value)]) -> Self {
+        Self { stretches, at: 0 }
+    }
+
+    fn at(&mut self, position: usize) -> Option<&'a Value> {
+        while self
+            .stretches
+            .get(self.at)
+            .is_some_and(|stretch| stretch.1 <= position)
+        {
+            self.at += 1;
+        }
+        self.stretches
+            .get(self.at)
+            .filter(|stretch| stretch.0 <= position)
+            .map(|stretch| &stretch.2)
+    }
+}
+
+/// A rich text's marks from its chunks in router order: each a maximal run of one key's one
+/// value, by `from`, then key.
+#[must_use]
+pub fn shown(chunks: &[&Chunk]) -> Vec<Shown> {
+    let mut keyed: BTreeMap<&str, Stretches> = BTreeMap::new();
+    let mut base = 0;
+    for chunk in chunks {
+        for stretch in &chunk.marks.stretches {
+            if stretch.len == 0 {
+                continue;
+            }
+            let start = base + stretch.start as usize;
+            keyed.entry(&stretch.key).or_default().push((
+                start,
+                start + stretch.len as usize,
+                stretch.value.clone(),
+            ));
+        }
+        base += chunk.text.chars();
+    }
+    let mut out = Vec::new();
+    for (key, mut held) in keyed {
+        held.sort_by_key(|stretch| stretch.0);
+        let mut last: Option<(usize, usize, Value)> = None;
+        for (from, to, value) in held {
+            if let Some(run) = last.as_mut()
+                && run.1 == from
+                && equal(Some(&run.2), Some(&value))
+            {
+                run.1 = to;
+                continue;
+            }
+            if let Some((from, to, value)) = last.take() {
+                out.push(Shown {
+                    from,
+                    key: key.to_owned(),
+                    to,
+                    value,
+                });
+            }
+            last = Some((from, to, value));
+        }
+        if let Some((from, to, value)) = last {
+            out.push(Shown {
+                from,
+                key: key.to_owned(),
+                to,
+                value,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.from.cmp(&b.from).then_with(|| a.key.cmp(&b.key)));
+    out
+}
+
+/// A rich text's written value: its text and its marks in their written order, each `to` held
+/// within the text; refused unless it is `{ text, marks }` with marks `{ from, to, key, value }`
+/// (docs/spec/fields/kinds.yaml, Rich).
+pub fn written(value: &Value) -> Result<(&str, Vec<Shown>), Error> {
+    let Some(Value::String(text)) = value.get("text") else {
+        return Err(unshaped("a rich text's value is { text, marks }"));
+    };
+    let chars = text.chars().count();
+    let marks = match value.get("marks") {
+        None => &[][..],
+        Some(Value::Array(marks)) => marks.as_slice(),
+        Some(_) => return Err(unshaped("a rich text's marks are an array")),
+    };
+    let mut out = Vec::with_capacity(marks.len());
+    for mark in marks {
+        let Some(Value::String(key)) = mark.get("key") else {
+            return Err(unshaped("a mark is { from, to, key, value }"));
+        };
+        let from = unit(mark.get("from"))?;
+        let to = unit(mark.get("to"))?.min(chars);
+        out.push(Shown {
+            from,
+            key: key.clone(),
+            to,
+            value: mark.get("value").cloned().unwrap_or(Value::Null),
+        });
+    }
+    Ok((text, out))
+}
+
+/// The marks a rich text's diff authors after its text's (docs/spec/fields/kinds.yaml, Diff):
+/// per key, in key order, each maximal run whose written mark differs from what renders after the
+/// text's ops (`held` on the chars `frame` kept, none on those it inserted), a mark of the
+/// written value, or none, over the keys of its chars (docs/spec/fields/conflicts.yaml, Marks).
+#[must_use]
+pub fn diff(view: &Text, held: &[Shown], frame: &Frame, written: &[Shown]) -> Vec<Op> {
+    let old = view.chars();
+    let mut after: BTreeMap<&str, Stretches> = BTreeMap::new();
+    let mut want: BTreeMap<&str, Vec<&Shown>> = BTreeMap::new();
+    for mark in held {
+        let stretches = after.entry(&mark.key).or_default();
+        if mark.from < frame.prefix {
+            stretches.push((mark.from, mark.to.min(frame.prefix), mark.value.clone()));
+        }
+        if mark.to > frame.kept {
+            stretches.push((
+                mark.from.max(frame.kept) + frame.chars - old,
+                mark.to + frame.chars - old,
+                mark.value.clone(),
+            ));
+        }
+    }
+    for mark in written {
+        want.entry(&mark.key).or_default().push(mark);
+    }
+    let keys: BTreeSet<&str> = after.keys().chain(want.keys()).copied().collect();
+    let mut ops = Vec::new();
+    for key in keys {
+        let has = after.remove(key).unwrap_or_default();
+        let wants = painted(want.get(key).map_or(&[][..], Vec::as_slice));
+        let mut cuts: Vec<usize> = vec![0, frame.chars];
+        for stretch in has.iter().chain(&wants) {
+            cuts.push(stretch.0);
+            cuts.push(stretch.1);
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        let (mut has_at, mut want_at) = (Cursor::new(&has), Cursor::new(&wants));
+        let mut run: Option<(usize, usize, Option<&Value>)> = None;
+        let mut flush = |run: &mut Option<(usize, usize, Option<&Value>)>| {
+            if let Some((from, to, value)) = run.take() {
+                ops.push(Op::Mark {
+                    key: key.to_owned(),
+                    value: value.cloned(),
+                    spans: keys_of(view, frame, from, to),
+                });
+            }
+        };
+        for pair in cuts.windows(2) {
+            let &[from, to] = pair else {
+                continue;
+            };
+            let value = want_at.at(from);
+            if equal(value, has_at.at(from)) {
+                flush(&mut run);
+            } else if let Some(open) = run
+                .as_mut()
+                .filter(|open| open.1 == from && equal(open.2, value))
+            {
+                open.1 = to;
+            } else {
+                flush(&mut run);
+                run = Some((from, to, value));
+            }
+        }
+        flush(&mut run);
+    }
+    ops
+}
+
+/// One key's written marks as disjoint stretches, a later one over an earlier where they overlap:
+/// a sweep over their ends, the latest mark open at each holding it.
+fn painted(marks: &[&Shown]) -> Stretches {
+    let mut ends: Vec<(usize, usize, bool)> = Vec::with_capacity(marks.len() * 2);
+    for (order, mark) in marks.iter().enumerate() {
+        if mark.from < mark.to {
+            ends.push((mark.from, order, true));
+            ends.push((mark.to, order, false));
+        }
+    }
+    ends.sort_by_key(|end| end.0);
+    let mut open: FxHashSet<usize> = FxHashSet::default();
+    let mut heap: BinaryHeap<usize> = BinaryHeap::new();
+    let mut out: Stretches = Vec::new();
+    let mut at = 0;
+    while let Some(&(position, _, _)) = ends.get(at) {
+        while let Some(&(here, order, opens)) = ends.get(at) {
+            if here != position {
+                break;
+            }
+            if opens {
+                open.insert(order);
+                heap.push(order);
+            } else {
+                open.remove(&order);
+            }
+            at += 1;
+        }
+        while heap.peek().is_some_and(|top| !open.contains(top)) {
+            heap.pop();
+        }
+        let (Some(&top), Some(&(next, _, _))) = (heap.peek(), ends.get(at)) else {
+            continue;
+        };
+        let value = marks
+            .get(top)
+            .map_or(Value::Null, |mark| mark.value.clone());
+        if let Some(last) = out.last_mut()
+            && last.1 == position
+            && equal(Some(&last.2), Some(&value))
+        {
+            last.1 = next;
+            continue;
+        }
+        out.push((position, next, value));
+    }
+    out
+}
+
+/// The keys of the written chars `from` to `to`: the view's where the text's diff kept them, the
+/// insert's where it inserted them.
+fn keys_of(view: &Text, frame: &Frame, from: usize, to: usize) -> Vec<Span> {
+    let old = view.chars();
+    let len = frame.inserted.as_ref().map_or(0, |span| span.len);
+    let end = frame.prefix + len;
+    let mut out = Vec::new();
+    if from < frame.prefix {
+        out.extend(view.spans(from, to.min(frame.prefix)));
+    }
+    if let Some(inserted) = &frame.inserted
+        && to > frame.prefix
+        && from < end
+    {
+        let lo = from.max(frame.prefix);
+        let hi = to.min(end);
+        out.push(Span {
+            run: super::key::Run::clone(&inserted.run),
+            off: inserted.off + super::text::count(lo - frame.prefix),
+            len: hi - lo,
+        });
+    }
+    if to > end {
+        let back = |at: usize| at + old - frame.chars;
+        out.extend(view.spans(back(from.max(end)), back(to)));
+    }
+    out
+}
 
 /// Chars `start` to `start + len` of a chunk hold `value` under mark `key`.
 #[derive(Clone, Debug, PartialEq)]

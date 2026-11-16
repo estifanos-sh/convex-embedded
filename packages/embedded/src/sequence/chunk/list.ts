@@ -21,7 +21,8 @@ import type { Bound, Next } from "./fold";
 import { Ids, Index, type Item, ItemId, type Placed, type Shelf } from "./items";
 import { Values as Plain } from "../values";
 import { type Author, Key } from "./key";
-import { type Edit, Keyeds } from "./keyed";
+import type { Edit } from "./edits";
+import { Keyeds } from "./keyed";
 import { type Counter, Mint } from "./mint";
 import type { Op } from "./op";
 import type { Router } from "./router";
@@ -226,7 +227,7 @@ export class List {
       throw new EmbeddedInvalidArgumentError("a list item matched by _id that is not an object");
     }
     const changes: [string[], Edit][] = [];
-    Keyeds.changes({ kind: "map", fields: [] }, [], item.value, now, changes);
+    new Keyeds({ kind: "map", fields: [] }).changes([], item.value, now, changes);
     for (const [path, edit] of changes) {
       const [key, ...past] = path;
       if (key === undefined || past.length > 0)

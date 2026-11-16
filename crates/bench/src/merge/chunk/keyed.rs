@@ -834,8 +834,9 @@ pub(super) fn cost(members: usize, writers: usize) -> Out<serde_json::Value> {
 }
 
 /// What a hostile or long-lived container must still answer, one line the ports print alike: a
-/// count's difference read at the bound of 2^53 - 1 and past it, an unset of a key the core does not
-/// key refused as every other edit of it, and a count summed past 2^53 exact, as the integer sum
+/// count's difference read at the bound of 2^53 - 1 and past it, a nested container's key reached
+/// and unset as a declared map's head while an assign of it is refused
+/// (docs/spec/fields/kinds.yaml, Nesting), and a count summed past 2^53 exact, as the integer sum
 /// made a float once (docs/spec/fields/conflicts.yaml, Exact).
 pub(super) fn hostile() -> Out<serde_json::Value> {
     let spelled = |difference: i64| {
@@ -849,14 +850,27 @@ pub(super) fn hostile() -> Out<serde_json::Value> {
         keyed::Edit::read(&mut reader).is_ok()
     };
     let bound = (1_i64 << 53) - 1;
-    let mut keyless = Container::new(Kind::Map(vec![("t".to_owned(), Kind::Text)]), SEARCHED);
-    let unset = Row {
+    let mut nested = Container::new(Kind::Map(vec![("t".to_owned(), Kind::Text)]), SEARCHED);
+    let row = |edit: keyed::Edit| Row {
         ops: vec![Op::Keyed {
             path: vec!["t".to_owned()],
-            edit: keyed::Edit::Unset,
+            edit,
         }],
     };
-    let refused = keyless.fold(&[&unset]).is_err();
+    let object = |text: Option<&str>| {
+        let mut out = value::Object::new();
+        if let Some(text) = text {
+            out.insert("t", Value::String(text.to_owned()));
+        }
+        Value::Object(out)
+    };
+    nested.fold(&[&row(keyed::Edit::Reach)])?;
+    let reached = nested.render()? == object(Some(""));
+    nested.fold(&[&row(keyed::Edit::Unset)])?;
+    let unset = nested.render()? == object(None);
+    let refused = nested
+        .fold(&[&row(keyed::Edit::Assign(Value::String("x".to_owned())))])
+        .is_err();
     let mut count = Container::new(Kind::Count, SEARCHED);
     let steps = [bound, bound, 2, 1, 1, 1];
     let rows: Vec<Row> = steps
@@ -889,7 +903,9 @@ pub(super) fn hostile() -> Out<serde_json::Value> {
         "pastNegativeBoundRead": read(-bound - 1),
         "pastBoundBytes": spelled(bound + 1),
         "pastNegativeBoundBytes": spelled(-bound - 1),
-        "keylessUnsetRefused": refused,
+        "nestedReached": reached,
+        "nestedUnset": unset,
+        "nestedAssignRefused": refused,
         "sumExact": held.to_bits() == want.to_bits(),
         "sum": held,
     }))

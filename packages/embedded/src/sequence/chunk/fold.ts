@@ -27,20 +27,32 @@ import {
   EmbeddedInvalidArgumentError,
   EmbeddedInvariantError,
 } from "../../lib/error";
+import { LIMITS } from "../../lib/limits";
+import { type Kind, Schema } from "../schema";
 import { Values } from "../values";
 import { Chunk } from "./codec";
 import { Ids, Index, type Item, type ItemId, Node } from "./items";
+import { type Identity, List, type Written as Listed } from "./list";
 import { type Author, Element, type Inc, Key, type Run, Runs } from "./key";
-import { Directory, Keyeds, Slots } from "./keyed";
+import { Keyeds } from "./keyed";
+import { Directory } from "./shelves";
+import { Slots } from "./slots";
 import { KeyMap, KeyMaps, type Moved } from "./map";
-import { Marks, type Stretch } from "./marks";
+import { type Frame, Marks, type Stretch } from "./marks";
 import { type Counter, Mint } from "./mint";
 import type { Op } from "./op";
 import type { Entry, Router } from "./router";
-import type { Kind } from "../schema";
 import { Scalars, Seg, type Span, Text } from "./text";
+import { Tree, type Written as Nested } from "./tree";
 import type { Cycle, Retracted } from "../../../../../docs/spec/fields/conflicts.yaml";
-import type { Nesting } from "../../../../../docs/spec/fields/kinds.yaml";
+import type {
+  Diff,
+  Nesting,
+  Omitted,
+  Opaque,
+  Unwritten,
+  Values as Valued,
+} from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Paged } from "../../../../../docs/spec/fields/log.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 
@@ -255,6 +267,12 @@ export class Fold {
   readonly #slots = new Map<Inc, Slots>();
   #filed: Inc[] = [];
   readonly #restocked = new Set<Inc>();
+  readonly #keyeds: Keyeds;
+  /** What {@link Fold.view} read that no op has: a later op takes it from here, never read twice,
+   * and the fold writes it again only once an op has. */
+  readonly #seen = new Map<Inc, Chunk>();
+  readonly #seenIds = new Map<Inc, Ids>();
+  readonly #seenSlots = new Map<Inc, Slots>();
 
   /** `index`: a list's id index, through which its ops find their items. `levels`: a tree's
    * levels ({@link Depth}). `directory` and `kind`: a keyed container's, through which its ops
@@ -268,21 +286,60 @@ export class Fold {
     readonly levels = 0,
     readonly directory: Directory = new Directory(),
     readonly kind: Kind = { kind: "cell" },
-  ) {}
+  ) {
+    this.#keyeds = new Keyeds(kind);
+  }
 
   /** A chunk of the container, read once a fold. */
   chunk(inc: Inc): Chunk {
     let held = this.#held.get(inc);
     if (held === undefined) {
       this.router.rank(inc);
-      held = this.reader.read(inc);
-      this.#reads += 1;
+      held = this.#seen.get(inc);
+      if (held === undefined) {
+        held = this.reader.read(inc);
+        this.#reads += 1;
+      } else this.#seen.delete(inc);
       this.#held.set(inc, held);
       this.#touched.push(inc);
     }
     const journal = this.#journal;
     if (journal !== undefined && !journal.chunks.has(inc)) journal.chunks.set(inc, held.clone());
     return held;
+  }
+
+  /** The container as the fold holds it now, before {@link Fold.finish}: its router, its chunks
+   * in router order, a tree's index chunks and a keyed container's chunks in directory order,
+   * each the fold's own copy where an op has reached it, a tree's record past {@link Depth} put
+   * back. Each chunk is read once a fold; a view's objects are the fold's and are not written
+   * through. */
+  view(): View {
+    const chunks = this.router.entries.map((entry) => {
+      const held = this.#held.get(entry.inc) ?? this.#seen.get(entry.inc);
+      if (held !== undefined) return held;
+      const read = this.reader.read(entry.inc);
+      this.#reads += 1;
+      this.#seen.set(entry.inc, read);
+      return read;
+    });
+    const indexed = this.content === "list" || this.content === "tree";
+    const ids = (indexed ? this.index.shelves : []).map((shelf) => {
+      const held = this.#ids.get(shelf.number) ?? this.#seenIds.get(shelf.number);
+      if (held !== undefined) return held;
+      const read = this.reader.ids?.(shelf.number) ?? unindexed();
+      this.#reads += 1;
+      this.#seenIds.set(shelf.number, read);
+      return read;
+    });
+    const slots = (this.content === "keyed" ? this.directory.shelves : []).map((shelf) => {
+      const held = this.#slots.get(shelf.number) ?? this.#seenSlots.get(shelf.number);
+      if (held !== undefined) return held;
+      const read = this.reader.slots?.(shelf.number) ?? unindexed();
+      this.#reads += 1;
+      this.#seenSlots.set(shelf.number, read);
+      return read;
+    });
+    return { router: this.router, chunks, ids, slots };
   }
 
   /** A span of a record by the writer of index `own`, in the keys of the standing incarnations. */
@@ -294,10 +351,13 @@ export class Fold {
     );
   }
 
-  /** One record by the writer of index `own`, in commit order. A tree's record folds all or
+  /** One record by the writer of index `own`, in commit order. One that writes an entry past
+   * {@link Fold.ENTRY} folds nothing and is answered as its refusal. A tree's record folds all or
    * nothing: one that leaves a node it placed past the tree's levels is put back whole and
    * answered as its refusal ({@link Depth}). */
   record(ops: readonly Op[], own: number): EmbeddedInadmissibleError | undefined {
+    const over = Fold.oversized(ops);
+    if (over !== undefined) return over;
     if (this.content !== "tree") {
       for (const op of ops) this.step(op, own);
       return undefined;
@@ -376,7 +436,7 @@ export class Fold {
   /** One keyed op in commit order. */
   #keyed(op: Op): void {
     if (op.kind !== "keyed") return unkinded(this.content);
-    const plan = Keyeds.plan(this.kind, op.path, op.edit);
+    const plan = this.#keyeds.plan(op.path, op.edit);
     const docs = new Set<Doc>();
     for (const name of plan.heads) {
       const [number, slots] = this.#file(name, docs);
@@ -429,8 +489,11 @@ export class Fold {
     docs.add(`s${number}`);
     let slots = this.#slots.get(number);
     if (slots === undefined) {
-      slots = this.reader.slots?.(number) ?? unindexed();
-      this.#reads += 1;
+      slots = this.#seenSlots.get(number);
+      if (slots === undefined) {
+        slots = this.reader.slots?.(number) ?? unindexed();
+        this.#reads += 1;
+      } else this.#seenSlots.delete(number);
       this.#slots.set(number, slots);
       this.#filed.push(number);
     }
@@ -498,8 +561,11 @@ export class Fold {
     docs.add(`i${number}`);
     let ids = this.#ids.get(number);
     if (ids === undefined) {
-      ids = this.reader.ids?.(number) ?? unindexed();
-      this.#reads += 1;
+      ids = this.#seenIds.get(number);
+      if (ids === undefined) {
+        ids = this.reader.ids?.(number) ?? unindexed();
+        this.#reads += 1;
+      } else this.#seenIds.delete(number);
       this.#ids.set(number, ids);
       this.#shelved.push(number);
     }
@@ -957,19 +1023,130 @@ export class Fold {
     }
   }
 
-  /** A field of `kind`'s value, from its containers as `views` holds them. */
+  /** A field of `kind`'s value, from its containers as `views` holds them: a nested container's
+   * key renders its value while its entry stands or its value is not its kind's empty one, and
+   * is absent otherwise ({@link Unwritten}, {@link Omitted}). */
   static render(this: void, kind: Kind, views: Views): Value {
-    const content = Fold.content(kind);
-    if (content !== "text") unbuilt(content);
-    let out = "";
-    for (const chunk of views.view([]).chunks) out += chunk.text.render();
+    let root = Fold.#value(kind, views.view([]));
+    for (const address of Fold.addresses(kind).slice(1)) {
+      const inner = Fold.#at(kind, address);
+      const value = Fold.#value(inner, views.view(address));
+      const shown = !Values.equal(value, Schema.empty(inner));
+      root = Fold.#lodged(root, address, 0, value, shown) ?? root;
+    }
+    return root;
+  }
+
+  /** The kind at a container's address. */
+  static #at(kind: Kind, address: Address): Kind {
+    let at: Kind | undefined = kind;
+    for (const key of address) at = at === undefined ? undefined : Schema.field(at, key);
+    if (at === undefined) throw new EmbeddedInvariantError("sequence: an address its kind lacks");
+    return at;
+  }
+
+  /** `at` with `value` at `path` from `depth`, where its entry stands or `shown`; the maps on the
+   * way rendered when `shown` and absent. */
+  static #lodged(
+    at: Value | undefined,
+    path: Address,
+    depth: number,
+    value: Value,
+    shown: boolean,
+  ): Value | undefined {
+    const key = path[depth] ?? "";
+    const fields = Values.object(at);
+    if (at !== undefined && fields === undefined)
+      throw new EmbeddedInvariantError("sequence: a nested container under a value not a map");
+    const held = fields?.[key];
+    if (depth + 1 === path.length)
+      return held !== undefined || shown ? { ...fields, [key]: value } : at;
+    const child = Fold.#lodged(held, path, depth + 1, value, shown);
+    return child === undefined || child === held ? at : { ...fields, [key]: child };
+  }
+
+  /** The value `written` holds at `path`, none where a key on the way is absent. */
+  static #reached(written: Value, path: Address): Value | undefined {
+    let at: Value | undefined = written;
+    for (const key of path) at = Values.get(at, key);
+    return at;
+  }
+
+  /** One container of `kind`'s value: a text's string, a rich text's `{ marks, text }`, a list's
+   * items and a tree's roots, each object item with its `_id` ({@link Opaque}) and each node with
+   * its `children`, and a keyed container's value. */
+  static #value(kind: Kind, view: View): Value {
+    switch (kind.kind) {
+      case "text": {
+        let out = "";
+        for (const chunk of view.chunks) out += chunk.text.render();
+        return out;
+      }
+      case "rich": {
+        let text = "";
+        for (const chunk of view.chunks) text += chunk.text.render();
+        const marks = Marks.shown(view.chunks).map(({ from, key, to, value }) => ({
+          from,
+          key,
+          to,
+          value,
+        }));
+        return { marks, text };
+      }
+      case "list": {
+        const identity = Fold.#identity(kind.item);
+        return List.render(view.chunks).map((item) =>
+          identity === "value" ? item.value : Fold.#shown(item, undefined),
+        );
+      }
+      case "tree": {
+        Fold.#identity(kind.item);
+        const roots: Value[] = [];
+        const children = new Map<string, Value[]>();
+        for (const node of Tree.render(view.chunks, view.ids)) {
+          const below: Value[] = [];
+          const under =
+            node.parent === undefined ? roots : (children.get(node.parent.name) ?? unnoded());
+          under.push(Fold.#shown(node.item, below));
+          children.set(node.item.id.name, below);
+        }
+        return roots;
+      }
+      case "map":
+      case "set":
+      case "count":
+      case "cell":
+        return new Keyeds(kind).render(view.slots);
+      case "value":
+        throw new EmbeddedInvariantError("sequence: a plain value is no container");
+    }
+  }
+
+  /** How a list's or tree's items of `item` are told apart: an object item by its `_id`, a plain
+   * value by value and occurrence ({@link Valued}). */
+  static #identity(item: Kind): Identity {
+    if (item.kind === "value") return "value";
+    if (item.kind === "map" && item.fields.length === 0) return "id";
+    throw new EmbeddedInvariantError(
+      "sequence: a kind nested in a list item or tree node: the chunk core keys none",
+    );
+  }
+
+  /** An object item as it renders: its keys, its `_id`, and a node's `children`. */
+  static #shown(item: Item, children: Value[] | undefined): Value {
+    const fields = Values.object(item.value);
+    if (fields === undefined)
+      throw new EmbeddedInvariantError("sequence: an object list's item that is not an object");
+    const out: Record<string, Value> = {};
+    for (const [key, value] of Object.entries(fields)) if (value !== undefined) out[key] = value;
+    out._id = item.id.text;
+    if (children !== undefined) out.children = children;
     return out;
   }
 
   /** The ops that take a field of `kind`, its containers as `views` holds them, to `written`,
    * minted under `author`'s `counter`, one entry a container they change; `levels` is a root
-   * tree's ({@link Depth}). A text's: the chars between the common prefix and suffix deleted, and
-   * `written`'s middle inserted between the two. */
+   * tree's ({@link Depth}). */
   static diff(
     this: void,
     kind: Kind,
@@ -977,30 +1154,165 @@ export class Fold {
     written: Value,
     author: Author,
     counter: Counter,
-    _levels: number,
+    levels: number,
   ): Edited[] {
-    const content = Fold.content(kind);
-    if (content !== "text") unbuilt(content);
-    if (typeof written !== "string")
-      throw new EmbeddedInvalidArgumentError("a text's value is a string");
-    const view = views.view([]);
-    const ops = Fold.#text(
-      new Text(view.chunks.flatMap((chunk) => chunk.text.segs)),
-      written,
-      author,
-      counter,
-      view.router,
-    );
-    return ops.length === 0 ? [] : [{ address: [], ops }];
+    const out: Edited[] = [];
+    for (const address of Fold.addresses(kind)) {
+      const inner = Fold.#at(kind, address);
+      const now =
+        address.length === 0
+          ? written
+          : (Fold.#reached(written, address) ?? Schema.empty(inner) ?? null);
+      const view = views.view(address);
+      const ops = Fold.#ops(inner, view, now, author, counter, levels - address.length);
+      const over = Fold.oversized(ops);
+      if (over !== undefined) throw over;
+      if (ops.length > 0) out.push({ address, ops });
+    }
+    return out;
   }
 
+  /** The bound one entry of a chunk holds on its own, a chunk being a document of at most half
+   * Convex's limit ({@link Paged}): an item's or a keyed entry's value past it is refused, never
+   * split. */
+  static readonly ENTRY = LIMITS.documentBytes / 2;
+
+  /** The refusal of `ops` when one writes an entry past {@link ENTRY}: `limitExceeded`. */
+  static oversized(this: void, ops: readonly Op[]): EmbeddedInadmissibleError | undefined {
+    for (const op of ops) {
+      const values: Value[] = [];
+      if (op.kind === "put" || op.kind === "nest")
+        for (const item of op.items) values.push(item.value);
+      if (op.kind === "set" && op.value !== undefined) values.push(op.value);
+      if (op.kind === "keyed" && "value" in op.edit) values.push(op.edit.value);
+      for (const value of values) {
+        const bytes = Values.encode(value).length;
+        if (bytes > Fold.ENTRY)
+          return new EmbeddedInadmissibleError("limitExceeded", {
+            message: `an entry of ${bytes} bytes, past the ${Fold.ENTRY} a chunk holds`,
+          });
+      }
+    }
+    return undefined;
+  }
+
+  /** One container's ops ({@link Diff}): a text's window deleted and inserted, a rich text's then
+   * its marks, a list's and a tree's by `_id` or value, a keyed container's by key. */
+  static #ops(
+    kind: Kind,
+    view: View,
+    written: Value,
+    author: Author,
+    counter: Counter,
+    levels: number,
+  ): Op[] {
+    switch (kind.kind) {
+      case "text": {
+        if (typeof written !== "string")
+          throw new EmbeddedInvalidArgumentError("a text's value is a string");
+        return Fold.#text(Fold.#joined(view), written, author, counter, view.router)[0];
+      }
+      case "rich": {
+        const [text, marks] = Marks.written(written);
+        const joined = Fold.#joined(view);
+        const [ops, frame] = Fold.#text(joined, text, author, counter, view.router);
+        return [...ops, ...Marks.diff(joined, Marks.shown(view.chunks), frame, marks)];
+      }
+      case "list": {
+        const identity = Fold.#identity(kind.item);
+        const held = List.render(view.chunks);
+        const items = Fold.#items(written, "a list's value is an array");
+        const ids = identity === "id" ? Fold.#named(held) : new Map<string, ItemId>();
+        const out = items.map((each): Listed =>
+          identity === "value" ? { id: undefined, value: each } : Fold.#listed(each, ids, false),
+        );
+        return List.diff(view.chunks, out, identity, author, counter, view.router);
+      }
+      case "tree": {
+        Fold.#identity(kind.item);
+        const standing = Tree.render(view.chunks, view.ids);
+        const ids = Fold.#named(standing.map((node) => node.item));
+        const out: Nested[] = [];
+        Fold.#nodes(Fold.#items(written, "a tree's value is an array"), undefined, ids, out);
+        return Tree.diff(standing, out, author, counter, view.router, levels);
+      }
+      case "map":
+      case "set":
+      case "count":
+      case "cell": {
+        const keyeds = new Keyeds(kind);
+        return keyeds.diff(keyeds.render(view.slots), written);
+      }
+      case "value":
+        throw new EmbeddedInvariantError("sequence: a plain value is no container");
+    }
+  }
+
+  static #joined(view: View): Text {
+    return new Text(view.chunks.flatMap((chunk) => chunk.text.segs));
+  }
+
+  static #items(written: Value, refusal: string): readonly Value[] {
+    if (!Array.isArray(written)) throw new EmbeddedInvalidArgumentError(refusal);
+    return written;
+  }
+
+  /** The ids of `items` by their `_id`. */
+  static #named(items: readonly Item[]): Map<string, ItemId> {
+    const out = new Map<string, ItemId>();
+    for (const item of items) out.set(item.id.text, item.id);
+    return out;
+  }
+
+  /** An object item of a write: the id its `_id` names among `ids`, none for a new one, and its
+   * value without its `_id` (and a node's `children`). */
+  static #listed(written: Value, ids: ReadonlyMap<string, ItemId>, node: boolean): Listed {
+    const fields = Values.object(written);
+    if (fields === undefined)
+      throw new EmbeddedInvalidArgumentError("an object list's item is an object");
+    const named = fields._id;
+    let id: ItemId | undefined;
+    if (typeof named === "string") {
+      id = ids.get(named);
+      if (id === undefined)
+        throw new EmbeddedInvalidArgumentError(`an _id the field does not hold: ${named}`);
+    } else if (named !== undefined)
+      throw new EmbeddedInvalidArgumentError("an _id is the string a read gave");
+    const value: Record<string, Value> = {};
+    for (const [key, held] of Object.entries(fields))
+      if (held !== undefined && key !== "_id" && !(node && key === "children")) value[key] = held;
+    return { id, value };
+  }
+
+  /** A tree's written nodes in pre-order, each under the place of its parent in `out`. */
+  static #nodes(
+    nodes: readonly Value[],
+    parent: number | undefined,
+    ids: ReadonlyMap<string, ItemId>,
+    out: Nested[],
+  ): void {
+    for (const node of nodes) {
+      const { id, value } = Fold.#listed(node, ids, true);
+      out.push({ id, value, parent });
+      const children = Values.get(node, "children") ?? [];
+      Fold.#nodes(
+        Fold.#items(children, "a tree node's children are an array"),
+        out.length - 1,
+        ids,
+        out,
+      );
+    }
+  }
+
+  /** A text's diff and its frame: the chars between the common prefix and suffix deleted, and
+   * `written`'s middle inserted between the two. */
   static #text(
     view: Text,
     written: string,
     author: Author,
     counter: Counter,
     router: Router,
-  ): Op[] {
+  ): [Op[], Frame] {
     const old = Array.from(view.render());
     const now = Array.from(written);
     let prefix = 0;
@@ -1015,6 +1327,7 @@ export class Fold {
     const spans = view.spans(prefix, old.length - suffix);
     if (spans.length > 0) ops.push({ kind: "delete", spans });
     const middle = now.slice(prefix, now.length - suffix).join("");
+    let inserted: Span | undefined;
     if (middle.length > 0) {
       const left = prefix > 0 ? view.at(prefix - 1) : undefined;
       const right = view.at(old.length - suffix);
@@ -1027,8 +1340,9 @@ export class Fold {
         counter,
         router,
       );
-      ops.push({ kind: "insert", spans: [{ run, off, len }], text: middle });
+      inserted = { run, off, len };
+      ops.push({ kind: "insert", spans: [inserted], text: middle });
     }
-    return ops;
+    return [ops, { prefix, kept: old.length - suffix, chars: now.length, inserted }];
   }
 }

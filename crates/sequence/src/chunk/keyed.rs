@@ -17,6 +17,10 @@
 //! reaches the declared maps above its key, and an add, a remove or a reach the set or map it
 //! names; an unset takes its name and every name under it.
 //!
+//! A text, rich text, list or tree a declared map holds is a container of its own
+//! (docs/spec/fields/kinds.yaml, Nesting): its key's entry holds a null while a write reached it,
+//! as a declared map's does, and its content folds and diffs in its own container.
+//!
 //! The diff is the object law a list item's set shares (`list.rs`): a plain key assigned when its
 //! bytes changed and unset when dropped, a declared key diffed by its kind
 //! (docs/spec/fields/kinds.yaml, Diff).
@@ -288,12 +292,6 @@ fn unkeyed(what: &str) -> Error {
     Error::mismatch(format!("a keyed container's {what}"))
 }
 
-#[cold]
-#[inline(never)]
-fn unbuilt() -> Error {
-    Error::mismatch("a text, list or tree inside a keyed container: the chunk core keys none")
-}
-
 /// A path's name: `lp(key)` a step.
 #[must_use]
 pub fn name(path: &[String]) -> Vec<u8> {
@@ -346,9 +344,15 @@ pub(super) fn plan(kind: &Kind, path: &[String], edit: &Edit) -> Result<Plan, Er
     }
     let here = name(path);
     let act = match (at, edit) {
-        (Some(Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_) | Kind::Value), _) => {
-            return Err(unbuilt());
-        }
+        (Some(Kind::Value), _) => return Err(unkeyed("plain value declared under a map")),
+        (Some(Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_)), edit) => match edit {
+            Edit::Unset if !path.is_empty() => Act::Strip(here),
+            Edit::Reach if !path.is_empty() => {
+                heads.push((here, HEAD));
+                Act::None
+            }
+            _ => return Err(unkeyed("edit a nested container's key does not take")),
+        },
         (None | Some(Kind::Cell), Edit::Assign(value)) => Act::Put(here, value.clone()),
         (_, Edit::Unset) if !path.is_empty() => Act::Strip(here),
         (Some(Kind::Count), Edit::Count(difference)) => Act::Sum(here, *difference),
@@ -373,7 +377,9 @@ pub(super) fn plan(kind: &Kind, path: &[String], edit: &Edit) -> Result<Plan, Er
 }
 
 /// A container of `kind`'s value, from its chunks in directory order: a key, a member or a map no
-/// entry reaches is absent, a root its kind's empty value, a cell's null.
+/// entry reaches is absent, a root its kind's empty value, a cell's null, and a nested container's
+/// key its kind's empty value while its entry stands, which the field's render replaces with the
+/// container's own (`fold.rs`).
 pub fn render(kind: &Kind, slots: &[&Slots]) -> Result<Value, Error> {
     let mut root = kind.empty().unwrap_or(Value::Null);
     for chunk in slots {
@@ -427,8 +433,11 @@ fn place(kind: &Kind, at: &mut Value, name: &[u8], value: &Value) -> Result<(), 
                     object.insert(key, value.clone());
                     Ok(())
                 }
-                Some(Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_) | Kind::Value) => {
-                    Err(unbuilt())
+                Some(inner @ (Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_)))
+                    if rest.is_empty() =>
+                {
+                    object.insert(key, inner.empty().unwrap_or(Value::Null));
+                    Ok(())
                 }
                 _ => Err(unkeyed("name past a plain key")),
             }
@@ -560,9 +569,8 @@ pub(super) fn changes(
                 path.pop();
             }
         }
-        Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_) | Kind::Value => {
-            return Err(unbuilt());
-        }
+        Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_) => {}
+        Kind::Value => return Err(unkeyed("plain value declared under a map")),
     }
     if base.is_none() && out.len() == before && !path.is_empty() {
         out.push((path.clone(), Edit::Reach));

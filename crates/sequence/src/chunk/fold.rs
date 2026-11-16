@@ -13,20 +13,22 @@
 //! assigns or unsets one key of the item, as a Convex patch does a field.
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use value::Value;
+use value::{Object, Value};
 
 use crate::error::Error;
 
 use super::codec::Chunk;
 use super::items::{Ids, Index, Item, ItemId, Items, Node, Placed, Shelf};
 use super::key::{El, Inc, Key, Run, resolve};
-use super::keyed::{Directory, Slots};
+use super::keyed::{Directory, Edit, Slots};
+use super::list::{self, Identity};
 use super::map::{Map, Maps, Moved};
-use super::marks::{Marks, Stretch};
+use super::marks::{self, Frame, Marks, Shown, Stretch};
 use super::mint::{Minted, mint};
 use super::op::Op;
 use super::router::{Entry, Router};
 use super::text::{Seg, Span, Text, count};
+use super::tree;
 use crate::schema::Kind;
 
 mod keyed;
@@ -83,7 +85,7 @@ fn unkeyed() -> Error {
 #[cold]
 #[inline(never)]
 fn unaddressed() -> Error {
-    Error::mismatch("a nested container of a field of one")
+    Error::mismatch("a container its views do not hold")
 }
 
 #[cold]
@@ -174,6 +176,47 @@ impl Views for View<'_> {
         } else {
             Err(unaddressed())
         }
+    }
+}
+
+/// A container as a fold holds it before its finish ([`Fold::view`]): what its [`View`] borrows.
+pub struct Seen<'a> {
+    pub router: &'a Router,
+    pub chunks: Vec<&'a Chunk>,
+    pub ids: Vec<&'a Ids>,
+    pub slots: Vec<&'a Slots>,
+}
+
+impl Seen<'_> {
+    #[must_use]
+    pub fn view(&self) -> View<'_> {
+        View {
+            router: self.router,
+            chunks: &self.chunks,
+            ids: &self.ids,
+            slots: &self.slots,
+        }
+    }
+}
+
+impl Views for Seen<'_> {
+    fn view(&self, address: &[String]) -> Result<View<'_>, Error> {
+        if address.is_empty() {
+            Ok(Seen::view(self))
+        } else {
+            Err(unaddressed())
+        }
+    }
+}
+
+/// A field's containers, each view beside its address: what a caller that holds every container
+/// reads a render or a diff through.
+impl Views for Vec<(Vec<String>, View<'_>)> {
+    fn view(&self, address: &[String]) -> Result<View<'_>, Error> {
+        self.iter()
+            .find(|(at, _)| at.as_slice() == address)
+            .map(|(_, view)| *view)
+            .ok_or_else(unaddressed)
     }
 }
 
@@ -290,6 +333,11 @@ pub struct Fold<'a> {
     slots: FxHashMap<Inc, Slots>,
     filed: Vec<Inc>,
     restocked: FxHashSet<Inc>,
+    /// What [`Fold::view`] read that no op has: a later op takes it from here, never read twice,
+    /// and the fold writes it again only once an op has.
+    seen: FxHashMap<Inc, Chunk>,
+    seen_ids: FxHashMap<Inc, Ids>,
+    seen_slots: FxHashMap<Inc, Slots>,
     #[cfg(feature = "bench")]
     acyclic: bool,
 }
@@ -326,6 +374,9 @@ impl<'a> Fold<'a> {
             slots: FxHashMap::default(),
             filed: Vec::new(),
             restocked: FxHashSet::default(),
+            seen: FxHashMap::default(),
+            seen_ids: FxHashMap::default(),
+            seen_slots: FxHashMap::default(),
             #[cfg(feature = "bench")]
             acyclic: true,
         }
@@ -368,6 +419,75 @@ impl<'a> Fold<'a> {
     }
 
     /// A chunk of the container, read once a fold.
+    /// The container as the fold holds it now, before [`Fold::finish`]: its router, its chunks in
+    /// router order, a tree's index chunks and a keyed container's chunks in directory order, each
+    /// the fold's own copy where an op has reached it, a tree's record past Depth put back
+    /// (docs/spec/runtime/limits/fields.yaml, Depth). Each chunk is read once a fold.
+    pub fn view(&mut self) -> Result<Seen<'_>, Error> {
+        for entry in self.router.entries() {
+            if !self.held.contains_key(&entry.inc) && !self.seen.contains_key(&entry.inc) {
+                self.reads += 1;
+                self.seen.insert(entry.inc, self.reader.read(entry.inc)?);
+            }
+        }
+        let indexed = matches!(self.content, Content::List | Content::Tree);
+        let shelves = if indexed { self.index.shelves() } else { &[] };
+        for shelf in shelves {
+            if !self.ids.contains_key(&shelf.number) && !self.seen_ids.contains_key(&shelf.number) {
+                self.reads += 1;
+                self.seen_ids
+                    .insert(shelf.number, self.reader.ids(shelf.number)?);
+            }
+        }
+        let filed = if self.content == Content::Keyed {
+            self.directory.shelves()
+        } else {
+            &[]
+        };
+        for shelf in filed {
+            if !self.slots.contains_key(&shelf.number)
+                && !self.seen_slots.contains_key(&shelf.number)
+            {
+                self.reads += 1;
+                self.seen_slots
+                    .insert(shelf.number, self.reader.slots(shelf.number)?);
+            }
+        }
+        let unseen = || Error::mismatch("a chunk the fold's view read");
+        Ok(Seen {
+            router: &self.router,
+            chunks: self
+                .router
+                .entries()
+                .iter()
+                .map(|entry| {
+                    self.held
+                        .get(&entry.inc)
+                        .or_else(|| self.seen.get(&entry.inc))
+                        .ok_or_else(unseen)
+                })
+                .collect::<Result<_, _>>()?,
+            ids: shelves
+                .iter()
+                .map(|shelf| {
+                    self.ids
+                        .get(&shelf.number)
+                        .or_else(|| self.seen_ids.get(&shelf.number))
+                        .ok_or_else(unseen)
+                })
+                .collect::<Result<_, _>>()?,
+            slots: filed
+                .iter()
+                .map(|shelf| {
+                    self.slots
+                        .get(&shelf.number)
+                        .or_else(|| self.seen_slots.get(&shelf.number))
+                        .ok_or_else(unseen)
+                })
+                .collect::<Result<_, _>>()?,
+        })
+    }
+
     pub fn chunk(&mut self, inc: Inc) -> Result<&mut Chunk, Error> {
         self.load(inc)?;
         self.held
@@ -378,8 +498,12 @@ impl<'a> Fold<'a> {
     fn load(&mut self, inc: Inc) -> Result<(), Error> {
         if !self.held.contains_key(&inc) {
             self.router.rank(inc)?;
-            let chunk = self.reader.read(inc)?;
-            self.reads += 1;
+            let chunk = if let Some(chunk) = self.seen.remove(&inc) {
+                chunk
+            } else {
+                self.reads += 1;
+                self.reader.read(inc)?
+            };
             self.held.insert(inc, chunk);
             self.touched.push(inc);
         }
@@ -410,10 +534,14 @@ impl<'a> Fold<'a> {
         self.maps.current(&span, u32::MAX, &mut self.translated)
     }
 
-    /// One record by the writer of index `own`, in commit order. A tree's record folds all or
+    /// One record by the writer of index `own`, in commit order. One that writes an entry past
+    /// [`ENTRY`] folds nothing and is answered as its refusal. A tree's record folds all or
     /// nothing: one that leaves a node it placed past the tree's levels is put back whole and
     /// answered as its refusal (docs/spec/runtime/limits/fields.yaml, Depth).
     pub fn record(&mut self, ops: &[Op], own: u32) -> Result<Option<Error>, Error> {
+        if let Some(over) = oversized(ops) {
+            return Ok(Some(over));
+        }
         if self.content != Content::Tree {
             for op in ops {
                 self.step(op, own)?;
@@ -548,8 +676,12 @@ impl<'a> Fold<'a> {
         let number = self.index.find(id)?;
         docs.insert(Doc::Ids(number));
         if !self.ids.contains_key(&number) {
-            let ids = self.reader.ids(number)?;
-            self.reads += 1;
+            let ids = if let Some(ids) = self.seen_ids.remove(&number) {
+                ids
+            } else {
+                self.reads += 1;
+                self.reader.ids(number)?
+            };
             self.ids.insert(number, ids);
             self.shelved.push(number);
         }
@@ -1053,23 +1185,172 @@ fn slice(marks: &Marks, lo: usize, hi: usize) -> Marks {
     Marks::new(out)
 }
 
-/// A field of `kind`'s value, from its containers as `views` holds them.
+/// A field of `kind`'s value, from its containers as `views` holds them: a nested container's key
+/// renders its value while its entry stands or its value is not its kind's empty one, and is
+/// absent otherwise (docs/spec/fields/kinds.yaml, Unwritten and Omitted).
 pub fn render(kind: &Kind, views: &dyn Views) -> Result<Value, Error> {
-    let content = Content::of(kind)?;
-    if content != Content::Text {
-        return Err(unbuilt(content));
+    let mut root = value_of(kind, &views.view(&[])?)?;
+    for address in addresses(kind).iter().skip(1) {
+        let inner = kind_at(kind, address)?;
+        let value = value_of(inner, &views.view(address)?)?;
+        let shown = inner.empty().as_ref() != Some(&value);
+        lodge(&mut root, address, value, shown)?;
     }
-    let mut out = String::new();
-    for chunk in views.view(&[])?.chunks {
-        out.push_str(&chunk.text.render());
+    Ok(root)
+}
+
+/// The kind at a container's address.
+fn kind_at<'a>(kind: &'a Kind, address: &[String]) -> Result<&'a Kind, Error> {
+    address
+        .iter()
+        .try_fold(kind, |at, key| at.field(key))
+        .ok_or_else(|| Error::mismatch("an address its kind lacks"))
+}
+
+/// `at` with `value` at `path`, where its entry stands or `shown`; the maps on the way rendered
+/// when `shown` and absent.
+fn lodge(at: &mut Value, path: &[String], value: Value, shown: bool) -> Result<(), Error> {
+    let Value::Object(fields) = at else {
+        return Err(Error::mismatch(
+            "a nested container under a value not a map",
+        ));
+    };
+    let Some((key, rest)) = path.split_first() else {
+        return Ok(());
+    };
+    if rest.is_empty() {
+        if fields.contains_key(key) || shown {
+            fields.insert(key.as_str(), value);
+        }
+        return Ok(());
     }
-    Ok(Value::String(out))
+    if !fields.contains_key(key) {
+        if !shown {
+            return Ok(());
+        }
+        fields.insert(key.as_str(), Value::Object(Object::new()));
+    }
+    let child = fields
+        .get_mut(key)
+        .ok_or_else(|| Error::mismatch("a key it placed"))?;
+    lodge(child, rest, value, shown)
+}
+
+/// The value `written` holds at `path`, none where a key on the way is absent.
+fn reached<'a>(written: &'a Value, path: &[String]) -> Option<&'a Value> {
+    path.iter().try_fold(written, |at, key| at.get(key))
+}
+
+/// One container of `kind`'s value: a text's string, a rich text's `{ marks, text }`, a list's
+/// items and a tree's roots, each object item with its `_id` (docs/spec/fields/kinds.yaml,
+/// Opaque) and each node with its `children`, and a keyed container's value.
+fn value_of(kind: &Kind, view: &View<'_>) -> Result<Value, Error> {
+    match kind {
+        Kind::Text => Ok(Value::String(joined(view).render())),
+        Kind::Rich => {
+            let mut out = Object::new();
+            let marks = marks::shown(view.chunks).iter().map(Shown::value).collect();
+            out.insert("marks", Value::Array(marks));
+            out.insert("text", Value::String(joined(view).render()));
+            Ok(Value::Object(out))
+        }
+        Kind::List(item) => {
+            let identity = identity(item)?;
+            list::render(view.chunks)
+                .into_iter()
+                .map(|item| match identity {
+                    Identity::Value => Ok(item.value.clone()),
+                    Identity::Id => shown(item, None),
+                })
+                .collect::<Result<Vec<_>, Error>>()
+                .map(Value::Array)
+        }
+        Kind::Tree(item) => {
+            identity(item)?;
+            let standing = tree::render(view.chunks, view.ids)?;
+            let mut below: FxHashMap<ItemId, Vec<usize>> = FxHashMap::default();
+            let mut roots = Vec::new();
+            for (at, node) in standing.iter().enumerate() {
+                match node.parent {
+                    Some(parent) => below.entry(parent).or_default().push(at),
+                    None => roots.push(at),
+                }
+            }
+            let mut built: Vec<Option<Value>> = vec![None; standing.len()];
+            for (at, node) in standing.iter().enumerate().rev() {
+                let children = below
+                    .get(&node.item.id)
+                    .map_or(&[][..], Vec::as_slice)
+                    .iter()
+                    .map(|child| {
+                        built
+                            .get_mut(*child)
+                            .and_then(Option::take)
+                            .ok_or_else(unread)
+                    })
+                    .collect::<Result<Vec<_>, Error>>()?;
+                let value = shown(node.item, Some(children))?;
+                if let Some(slot) = built.get_mut(at) {
+                    *slot = Some(value);
+                }
+            }
+            roots
+                .iter()
+                .map(|root| {
+                    built
+                        .get_mut(*root)
+                        .and_then(Option::take)
+                        .ok_or_else(unread)
+                })
+                .collect::<Result<Vec<_>, Error>>()
+                .map(Value::Array)
+        }
+        Kind::Map(_) | Kind::Set | Kind::Count | Kind::Cell => {
+            super::keyed::render(kind, view.slots)
+        }
+        Kind::Value => Err(uncontained()),
+    }
+}
+
+fn joined(view: &View<'_>) -> Text {
+    Text::new(
+        view.chunks
+            .iter()
+            .flat_map(|chunk| chunk.text.segs.iter().cloned())
+            .collect(),
+    )
+}
+
+/// How a list's or tree's items of `item` are told apart: an object item by its `_id`, a plain
+/// value by value and occurrence (docs/spec/fields/kinds.yaml, Values).
+fn identity(item: &Kind) -> Result<Identity, Error> {
+    match item {
+        Kind::Value => Ok(Identity::Value),
+        Kind::Map(fields) if fields.is_empty() => Ok(Identity::Id),
+        _ => Err(Error::mismatch(
+            "a kind nested in a list item or tree node: the chunk core keys none",
+        )),
+    }
+}
+
+/// An object item as it renders: its keys, its `_id`, and a node's `children`.
+fn shown(item: &Item, children: Option<Vec<Value>>) -> Result<Value, Error> {
+    let Value::Object(fields) = &item.value else {
+        return Err(Error::mismatch(
+            "an object list's item that is not an object",
+        ));
+    };
+    let mut out = fields.clone();
+    out.insert("_id", Value::String(item.id.text()));
+    if let Some(children) = children {
+        out.insert("children", Value::Array(children));
+    }
+    Ok(Value::Object(out))
 }
 
 /// The ops that take a field of `kind`, its containers as `views` holds them, to `written`,
 /// minted under `author`'s `counter`, one entry a container they change; `levels` is a root
-/// tree's (docs/spec/runtime/limits/fields.yaml, Depth). A text's: the chars between the common
-/// prefix and suffix deleted, and `written`'s middle inserted between the two.
+/// tree's (docs/spec/runtime/limits/fields.yaml, Depth).
 pub fn diff(
     kind: &Kind,
     views: &dyn Views,
@@ -1078,39 +1359,218 @@ pub fn diff(
     counter: &mut i64,
     levels: usize,
 ) -> Result<Vec<Edited>, Error> {
-    let _ = levels;
-    let content = Content::of(kind)?;
-    if content != Content::Text {
-        return Err(unbuilt(content));
+    let mut out = Vec::new();
+    for address in addresses(kind) {
+        let inner = kind_at(kind, &address)?;
+        let empty;
+        let now = if address.is_empty() {
+            written
+        } else if let Some(now) = reached(written, &address) {
+            now
+        } else {
+            empty = inner.empty().unwrap_or(Value::Null);
+            &empty
+        };
+        let view = views.view(&address)?;
+        let ops = ops_of(
+            inner,
+            &view,
+            now,
+            author,
+            counter,
+            levels.saturating_sub(address.len()),
+        )?;
+        if let Some(over) = oversized(&ops) {
+            return Err(over);
+        }
+        if !ops.is_empty() {
+            out.push(Edited { address, ops });
+        }
     }
-    let Value::String(written) = written else {
-        return Err(unstrung());
-    };
-    let view = views.view(&[])?;
-    let text = Text::new(
-        view.chunks
-            .iter()
-            .flat_map(|chunk| chunk.text.segs.iter().cloned())
-            .collect(),
-    );
-    let ops = text_diff(&text, written, author, counter, view.router)?;
-    Ok(if ops.is_empty() {
-        Vec::new()
-    } else {
-        vec![Edited {
-            address: Vec::new(),
-            ops,
-        }]
-    })
+    Ok(out)
 }
 
+/// The bound one entry of a chunk holds on its own, a chunk being a document of at most half
+/// Convex's limit (docs/spec/fields/log.yaml, Paged): an item's or a keyed entry's value past it
+/// is refused, never split.
+pub const ENTRY: usize = value::Limits::DOCUMENT_BYTES / 2;
+
+/// The refusal of `ops` when one writes an entry past [`ENTRY`]: `limitExceeded`.
+#[must_use]
+pub fn oversized(ops: &[Op]) -> Option<Error> {
+    for op in ops {
+        let values: Vec<&Value> = match op {
+            Op::Put { items, .. } | Op::Nest { items, .. } => {
+                items.iter().map(|item| &item.value).collect()
+            }
+            Op::Set {
+                value: Some(value), ..
+            }
+            | Op::Keyed {
+                edit: Edit::Assign(value) | Edit::Add(value) | Edit::Remove(value),
+                ..
+            } => vec![value],
+            _ => Vec::new(),
+        };
+        for value in values {
+            let mut measured = value::Writer::measure();
+            value.write(&mut measured);
+            let bytes = measured.size();
+            if bytes > ENTRY {
+                return Some(over_entry(bytes));
+            }
+        }
+    }
+    None
+}
+
+#[cold]
+#[inline(never)]
+fn over_entry(bytes: usize) -> Error {
+    Error::limit(format!(
+        "an entry of {bytes} bytes, past the {ENTRY} a chunk holds"
+    ))
+}
+
+/// One container's ops (docs/spec/fields/kinds.yaml, Diff): a text's window deleted and
+/// inserted, a rich text's then its marks, a list's and a tree's by `_id` or value, a keyed
+/// container's by key.
+fn ops_of(
+    kind: &Kind,
+    view: &View<'_>,
+    written: &Value,
+    author: super::key::Author,
+    counter: &mut i64,
+    levels: usize,
+) -> Result<Vec<Op>, Error> {
+    match kind {
+        Kind::Text => {
+            let Value::String(written) = written else {
+                return Err(unstrung());
+            };
+            Ok(text_diff(&joined(view), written, author, counter, view.router)?.0)
+        }
+        Kind::Rich => {
+            let (text, marks) = marks::written(written)?;
+            let joined = joined(view);
+            let (mut ops, frame) = text_diff(&joined, text, author, counter, view.router)?;
+            ops.extend(marks::diff(
+                &joined,
+                &marks::shown(view.chunks),
+                &frame,
+                &marks,
+            ));
+            Ok(ops)
+        }
+        Kind::List(item) => {
+            let identity = identity(item)?;
+            let held = list::render(view.chunks);
+            let items = items(written, "a list's value is an array")?;
+            let ids = match identity {
+                Identity::Id => named(held.iter().copied()),
+                Identity::Value => FxHashMap::default(),
+            };
+            let out = items
+                .iter()
+                .map(|each| match identity {
+                    Identity::Value => Ok(list::Written {
+                        id: None,
+                        value: each.clone(),
+                    }),
+                    Identity::Id => {
+                        listed(each, &ids, false).map(|(id, value)| list::Written { id, value })
+                    }
+                })
+                .collect::<Result<Vec<_>, Error>>()?;
+            list::diff(view.chunks, &out, identity, author, counter, view.router)
+        }
+        Kind::Tree(item) => {
+            identity(item)?;
+            let standing = tree::render(view.chunks, view.ids)?;
+            let ids = named(standing.iter().map(|node| node.item));
+            let mut out = Vec::new();
+            nodes(
+                items(written, "a tree's value is an array")?,
+                None,
+                &ids,
+                &mut out,
+            )?;
+            tree::diff(&standing, &out, author, counter, view.router, levels)
+        }
+        Kind::Map(_) | Kind::Set | Kind::Count | Kind::Cell => {
+            super::keyed::diff(kind, &super::keyed::render(kind, view.slots)?, written)
+        }
+        Kind::Value => Err(uncontained()),
+    }
+}
+
+fn items<'a>(written: &'a Value, refusal: &str) -> Result<&'a [Value], Error> {
+    match written {
+        Value::Array(items) => Ok(items),
+        _ => Err(Error::invalid(refusal.to_owned())),
+    }
+}
+
+/// The ids of `items` by their `_id`.
+fn named<'a>(items: impl Iterator<Item = &'a Item>) -> FxHashMap<String, ItemId> {
+    items.map(|item| (item.id.text(), item.id)).collect()
+}
+
+/// An object item of a write: the id its `_id` names among `ids`, none for a new one, and its
+/// value without its `_id` (and a node's `children`).
+fn listed(
+    written: &Value,
+    ids: &FxHashMap<String, ItemId>,
+    node: bool,
+) -> Result<(Option<ItemId>, Value), Error> {
+    let Value::Object(fields) = written else {
+        return Err(Error::invalid("an object list's item is an object"));
+    };
+    let id =
+        match fields.get("_id") {
+            None => None,
+            Some(Value::String(named)) => Some(*ids.get(named).ok_or_else(|| {
+                Error::invalid(format!("an _id the field does not hold: {named}"))
+            })?),
+            Some(_) => return Err(Error::invalid("an _id is the string a read gave")),
+        };
+    let mut value = fields.clone();
+    value.remove("_id");
+    if node {
+        value.remove("children");
+    }
+    Ok((id, Value::Object(value)))
+}
+
+/// A tree's written nodes in pre-order, each under the place of its parent in `out`.
+fn nodes(
+    written: &[Value],
+    parent: Option<usize>,
+    ids: &FxHashMap<String, ItemId>,
+    out: &mut Vec<tree::Written>,
+) -> Result<(), Error> {
+    for node in written {
+        let (id, value) = listed(node, ids, true)?;
+        out.push(tree::Written { id, value, parent });
+        let at = out.len() - 1;
+        match node.get("children") {
+            None => {}
+            Some(Value::Array(children)) => nodes(children, Some(at), ids, out)?,
+            Some(_) => return Err(Error::invalid("a tree node's children are an array")),
+        }
+    }
+    Ok(())
+}
+
+/// A text's diff and its frame: the chars between the common prefix and suffix deleted, and
+/// `written`'s middle inserted between the two.
 fn text_diff(
     view: &Text,
     written: &str,
     author: super::key::Author,
     counter: &mut i64,
     router: &Router,
-) -> Result<Vec<Op>, Error> {
+) -> Result<(Vec<Op>, Frame), Error> {
     let old: Vec<char> = view.render().chars().collect();
     let new: Vec<char> = written.chars().collect();
     let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
@@ -1131,6 +1591,7 @@ fn text_diff(
         .unwrap_or_default()
         .iter()
         .collect();
+    let mut inserted = None;
     if !middle.is_empty() {
         let left = prefix.checked_sub(1).and_then(|index| view.at(index));
         let right = view.at(old.len() - suffix);
@@ -1145,10 +1606,18 @@ fn text_diff(
             counter,
             router,
         )?;
+        let span = Span { run, off, len };
+        inserted = Some(span.clone());
         ops.push(Op::Insert {
-            spans: vec![Span { run, off, len }],
+            spans: vec![span],
             text: middle,
         });
     }
-    Ok(ops)
+    let frame = Frame {
+        prefix,
+        kept: old.len() - suffix,
+        chars: new.len(),
+        inserted,
+    };
+    Ok((ops, frame))
 }

@@ -30,6 +30,7 @@ import { Writer as Bytes } from "../../lib/writer";
 import { Spelling } from "./codec";
 import { Directory, type Edge, type Shelf as Chunked } from "./directory";
 import type { Author, Inc, Run } from "./key";
+import type { Opaque } from "../../../../../docs/spec/fields/kinds.yaml";
 
 const sign = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -47,6 +48,12 @@ export class ItemId {
   /** The id as a map's key. */
   get name(): string {
     return `${this.author.who}:${this.author.minter}:${this.counter}`;
+  }
+
+  /** The id as a read gives it, an item's `_id`: `d` for a device's mint or `p` for the
+   * deployment's, the writer's index, and the counter ({@link Opaque}). */
+  get text(): string {
+    return `${this.author.minter === "device" ? "d" : "p"}${this.author.who}.${this.counter}`;
   }
 
   /** The id with `own` read as the writer's index. */

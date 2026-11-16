@@ -1,0 +1,623 @@
+/**
+ * The TypeScript half of the kinds' parity through a field's render and diff
+ * (`crates/bench/src/merge/chunk/kinds.rs` is the Rust half, the same harness): a deployment
+ * holding one field of each kind as its containers (a root, and an object's nested text, rich text,
+ * list and tree each a container of its own, docs/spec/fields/kinds.yaml, Nesting), and writers
+ * that each round read the field's value, change it as an application would and write it whole:
+ * `Fold.diff` against the round's views, rows read back from their bytes, then every container
+ * folded in a shuffled commit order, the field rendered through each fold's view after every record
+ * (`Fold.view`), the last such render the one after its finish. A lone writer's every write must
+ * render back as it was written, its marks painted and its new items' `_id`s aside; with more
+ * writers the digest of every render, row and chunk must match the Rust core's, line for line.
+ */
+import type { Value } from "convex/values";
+
+import { EmbeddedInvariantError, errorMessage } from "../../src/lib/error";
+import { Writer as Bytes } from "../../src/lib/writer";
+import { Chunk } from "../../src/sequence/chunk/codec";
+import {
+  type Address,
+  type Bound,
+  type Chunks,
+  type Edited,
+  Fold,
+  type Next,
+  type View,
+  type Views,
+} from "../../src/sequence/chunk/fold";
+import { Ids, Index, ItemId } from "../../src/sequence/chunk/items";
+import { Author, type Inc } from "../../src/sequence/chunk/key";
+import { List } from "../../src/sequence/chunk/list";
+import { KeyMaps } from "../../src/sequence/chunk/map";
+import { type Op, Row } from "../../src/sequence/chunk/op";
+import { Router } from "../../src/sequence/chunk/router";
+import { Directory } from "../../src/sequence/chunk/shelves";
+import { Slots } from "../../src/sequence/chunk/slots";
+import { Scalars, Text } from "../../src/sequence/chunk/text";
+import { type Kind, Schema } from "../../src/sequence/schema";
+import { Values } from "../../src/sequence/values";
+import { Random } from "./chunk";
+import { DEPLOYMENT, fnv, hex } from "./chunklists";
+
+/** Small, so chunks re-key and split and keyed chunks split. */
+const BOUND: Bound = { bytes: 160, chars: 24, runs: Fold.RUNS };
+
+/** A tree's levels at a document's top key (docs/spec/runtime/limits/fields.yaml, Depth). */
+const LEVELS = 7;
+
+const ALPHABET = ["a", "b", "c", "é", "😀"] as const;
+
+const OBJECT: Kind = { kind: "map", fields: [] };
+
+type Name = "text" | "rich" | "list" | "values" | "tree" | "object";
+
+const kindOf = (name: Name): Kind => {
+  switch (name) {
+    case "text":
+      return { kind: "text" };
+    case "rich":
+      return { kind: "rich" };
+    case "list":
+      return { kind: "list", item: OBJECT };
+    case "values":
+      return { kind: "list", item: { kind: "value" } };
+    case "tree":
+      return { kind: "tree", item: OBJECT };
+    case "object":
+      return {
+        kind: "map",
+        fields: [
+          ["body", { kind: "rich" }],
+          ["items", { kind: "list", item: OBJECT }],
+          [
+            "meta",
+            {
+              kind: "map",
+              fields: [
+                ["note", { kind: "text" }],
+                ["votes", { kind: "count" }],
+              ],
+            },
+          ],
+          ["n", { kind: "count" }],
+          ["outline", { kind: "tree", item: OBJECT }],
+          ["tags", { kind: "set" }],
+          ["title", { kind: "text" }],
+        ],
+      };
+  }
+};
+
+interface Config {
+  readonly name: Name;
+  readonly writers: number;
+  readonly rounds: number;
+}
+
+const NAMES: readonly Name[] = ["text", "rich", "list", "values", "tree", "object"];
+
+const CONFIGS: readonly Config[] = NAMES.flatMap((name) => [
+  { name, writers: 1, rounds: 30 },
+  { name, writers: 4, rounds: 20 },
+  { name, writers: 16, rounds: 8 },
+]);
+
+const encoded = (value: Value): Uint8Array => {
+  const out = new Bytes();
+  out.value(value);
+  return out.finish();
+};
+
+const same = (a: Uint8Array, b: Uint8Array): boolean =>
+  a.length === b.length && a.every((byte, at) => byte === b[at]);
+
+const kindAt = (kind: Kind, address: Address): Kind => {
+  let at: Kind | undefined = kind;
+  for (const key of address) at = at === undefined ? undefined : Schema.field(at, key);
+  if (at === undefined) throw new EmbeddedInvariantError("kinds: an address its kind lacks");
+  return at;
+};
+
+const fields = (value: Value | undefined): Record<string, Value> => {
+  const out: Record<string, Value> = {};
+  for (const [key, held] of Object.entries(Values.object(value) ?? {}))
+    if (held !== undefined) out[key] = held;
+  return out;
+};
+
+const copy = (value: Value): Value => {
+  if (Array.isArray(value)) return value.map(copy);
+  const object = Values.object(value);
+  if (object === undefined) return value;
+  const out: Record<string, Value> = {};
+  for (const [key, held] of Object.entries(object)) if (held !== undefined) out[key] = copy(held);
+  return out;
+};
+
+class Store implements Chunks {
+  readonly chunks = new Map<Inc, Chunk>();
+  readonly shelves = new Map<Inc, Ids>();
+  readonly slotted = new Map<Inc, Slots>();
+
+  read(inc: Inc): Chunk {
+    const chunk = this.chunks.get(inc);
+    if (chunk === undefined) throw new EmbeddedInvariantError(`kinds: chunk ${inc}`);
+    return chunk.clone();
+  }
+
+  ids(number: Inc): Ids {
+    const ids = this.shelves.get(number);
+    if (ids === undefined) throw new EmbeddedInvariantError(`kinds: index chunk ${number}`);
+    return ids.clone();
+  }
+
+  slots(number: Inc): Slots {
+    const slots = this.slotted.get(number);
+    if (slots === undefined) throw new EmbeddedInvariantError(`kinds: keyed chunk ${number}`);
+    return slots.clone();
+  }
+}
+
+/** One container of the field on the deployment. */
+class Container {
+  router: Router;
+  index = new Index();
+  directory = Directory.empty(1);
+  readonly store = new Store();
+  readonly maps = new KeyMaps();
+  readonly next: Next = { inc: 1 };
+  version = 1;
+  refused = 0;
+
+  constructor(
+    readonly kind: Kind,
+    readonly levels: number,
+  ) {
+    const content = Fold.content(kind);
+    this.router = new Router(content === "keyed" ? [] : [{ inc: 1, version: 0, chars: 0 }]);
+    if (content === "text" || content === "marks")
+      this.store.chunks.set(1, new Chunk(1, new Text()));
+    else if (content === "list" || content === "tree") {
+      this.store.chunks.set(1, Chunk.list(1, new Text(), []));
+      const [index, ids] = List.index([], BOUND, this.next, 0, new ItemId(DEPLOYMENT, 0));
+      this.index = index;
+      for (const each of ids) this.store.shelves.set(each.number, each);
+    } else this.store.slotted.set(1, new Slots(1, []));
+  }
+
+  view(): View {
+    return {
+      router: this.router,
+      chunks: this.router.entries.flatMap((entry) => this.store.chunks.get(entry.inc) ?? []),
+      ids: this.index.shelves.flatMap((shelf) => this.store.shelves.get(shelf.number) ?? []),
+      slots: this.directory.shelves.flatMap((shelf) => this.store.slotted.get(shelf.number) ?? []),
+    };
+  }
+
+  /** Folds `records`, the field rendered through the fold's view after each, `shown` on it;
+   * answers the last such render. */
+  fold(
+    records: readonly (readonly [number, readonly Op[]])[],
+    shown: (view: View) => Uint8Array,
+  ): Uint8Array | undefined {
+    const keyed = Fold.content(this.kind) === "keyed";
+    const fold = new Fold(
+      Fold.content(this.kind),
+      keyed ? new Router([]) : this.router.clone(),
+      this.maps,
+      this.store,
+      this.index.clone(),
+      this.levels,
+      this.directory.clone(),
+      this.kind,
+    );
+    let last: Uint8Array | undefined;
+    for (const [own, ops] of records) {
+      if (fold.record(ops, own) !== undefined) this.refused += 1;
+      last = shown(fold.view());
+    }
+    const folded = fold.finish(BOUND, this.next, this.version);
+    for (const chunk of folded.chunks) this.store.chunks.set(chunk.inc, chunk);
+    for (const map of folded.maps) {
+      this.store.chunks.delete(map.inc);
+      this.maps.insert(map);
+    }
+    for (const ids of folded.ids) this.store.shelves.set(ids.number, ids);
+    for (const slots of folded.slots) this.store.slotted.set(slots.number, slots);
+    this.index = folded.index;
+    this.directory = folded.directory;
+    if (!keyed) this.router = folded.router;
+    this.version += 1;
+    return last;
+  }
+
+  /** The router's, the indexes' and every chunk's bytes, FNV-1a; answers the chunk bytes. */
+  digest(hash: { value: number }): number {
+    const view = this.view();
+    const out = new Bytes();
+    this.router.write(out);
+    hash.value = fnv(hash.value, out.finish());
+    let bytes = 0;
+    const parts = [
+      ...view.chunks.map((chunk) => chunk.encode()),
+      ...view.ids.map((ids) => ids.encode()),
+      ...view.slots.map((slots) => slots.encode()),
+    ];
+    for (const part of parts) {
+      bytes += part.length;
+      hash.value = fnv(hash.value, part);
+    }
+    return bytes;
+  }
+}
+
+/** The field: a container an address. */
+class Field implements Views {
+  readonly containers = new Map<string, Container>();
+
+  constructor(readonly kind: Kind) {
+    for (const address of Fold.addresses(kind))
+      this.containers.set(
+        address.join("\u0000"),
+        new Container(kindAt(kind, address), LEVELS - address.length),
+      );
+  }
+
+  view(address: Address): View {
+    const container = this.containers.get(address.join("\u0000"));
+    if (container === undefined) throw new EmbeddedInvariantError("kinds: a container it lacks");
+    return container.view();
+  }
+
+  render(): Value {
+    return Fold.render(this.kind, this);
+  }
+
+  /** The field rendered with the container at `key` read through `view`. */
+  through(key: string, view: View): Value {
+    return Fold.render(this.kind, {
+      view: (address) => (address.join("\u0000") === key ? view : this.view(address)),
+    });
+  }
+}
+
+/** A text with one run of chars deleted or inserted. */
+const edited = (random: Random, text: string): string => {
+  const chars = Array.from(text);
+  if (chars.length > 0 && random.next() < 0.3) {
+    const at = random.below(chars.length);
+    chars.splice(at, 1 + random.below(Math.min(4, chars.length - at)));
+  } else {
+    const at = random.below(chars.length + 1);
+    const n = 1 + random.below(3);
+    const added: string[] = [];
+    for (let k = 0; k < n; k++) added.push(ALPHABET[random.below(ALPHABET.length)] ?? "a");
+    chars.splice(at, 0, ...added);
+  }
+  return chars.join("");
+};
+
+/** A rich text edited, its marks held within it, one maybe dropped and one maybe added. */
+const enriched = (random: Random, value: Value | undefined): Value => {
+  const text = edited(random, Values.text(Values.get(value, "text")));
+  const chars = Scalars.count(text);
+  const marks: Value[] = [];
+  for (const mark of Values.items(Values.get(value, "marks"))) {
+    const from = Number(Values.get(mark, "from"));
+    const to = Math.min(Number(Values.get(mark, "to")), chars);
+    if (from < to)
+      marks.push({
+        from,
+        key: Values.get(mark, "key") ?? "",
+        to,
+        value: Values.get(mark, "value") ?? null,
+      });
+  }
+  if (marks.length > 0 && random.next() < 0.2) marks.splice(random.below(marks.length), 1);
+  if (random.next() < 0.4) {
+    const from = random.below(chars + 1);
+    const to = from + random.below(chars - from + 1);
+    const key = random.below(2) === 0 ? "b" : "i";
+    const mark = random.below(3);
+    if (from < to) marks.push({ from, key, to, value: mark });
+  }
+  return { marks, text };
+};
+
+/** A list of objects with one item put, dropped, moved or set. */
+const listed = (random: Random, value: Value | undefined, fresh: () => number): Value => {
+  const out = [...Values.items(value)];
+  const r = random.next();
+  if (out.length === 0 || r < 0.35)
+    out.splice(random.below(out.length + 1), 0, { a: 0, n: fresh() });
+  else if (r < 0.55) out.splice(random.below(out.length), 1);
+  else if (r < 0.8) {
+    const [moved] = out.splice(random.below(out.length), 1);
+    out.splice(random.below(out.length + 1), 0, moved ?? null);
+  } else {
+    const at = random.below(out.length);
+    out[at] = { ...fields(out[at]), a: random.below(5) };
+  }
+  return out;
+};
+
+/** A list of plain values, some held twice, with one put, dropped, moved or replaced. */
+const valued = (random: Random, value: Value | undefined): Value => {
+  const out = [...Values.items(value)];
+  const r = random.next();
+  if (out.length === 0 || r < 0.35) out.splice(random.below(out.length + 1), 0, random.below(6));
+  else if (r < 0.55) out.splice(random.below(out.length), 1);
+  else if (r < 0.8) {
+    const [moved] = out.splice(random.below(out.length), 1);
+    out.splice(random.below(out.length + 1), 0, moved ?? null);
+  } else out[random.below(out.length)] = random.below(6);
+  return out;
+};
+
+/** Every node's path in pre-order, each a step a level. */
+const paths = (nodes: readonly Value[], prefix: number[], out: number[][]): number[][] => {
+  nodes.forEach((node, at) => {
+    const path = [...prefix, at];
+    out.push(path);
+    paths(Values.items(Values.get(node, "children")), path, out);
+  });
+  return out;
+};
+
+const height = (node: Value): number =>
+  1 + Math.max(0, ...Values.items(Values.get(node, "children")).map(height));
+
+/** The sibling array a path's node holds its children in, the roots for none. */
+const siblings = (roots: Value[], path: readonly number[]): Value[] => {
+  let at = roots;
+  for (const step of path) {
+    const node = at[step];
+    const children = Values.get(node, "children");
+    if (!Array.isArray(children)) throw new EmbeddedInvariantError("kinds: a node's children");
+    at = children;
+  }
+  return at;
+};
+
+/** `node` put under a parent the tree's `levels` leave room for, at a random place. */
+const hung = (random: Random, roots: Value[], node: Value, levels: number): void => {
+  const room = paths(roots, [], []).filter((path) => path.length + height(node) <= levels);
+  const pick = random.below(room.length + 1);
+  const under = siblings(roots, pick === 0 ? [] : (room[pick - 1] ?? []));
+  under.splice(random.below(under.length + 1), 0, node);
+};
+
+/** A tree with one node put, dropped, moved or set. */
+const treed = (
+  random: Random,
+  value: Value | undefined,
+  levels: number,
+  fresh: () => number,
+): Value => {
+  const roots = Values.items(copy(value ?? [])).slice();
+  const all = paths(roots, [], []);
+  const r = random.next();
+  if (all.length === 0 || r < 0.35) {
+    hung(random, roots, { a: 0, children: [], n: fresh() }, levels);
+    return roots;
+  }
+  const path = all[random.below(all.length)] ?? [];
+  const under = siblings(roots, path.slice(0, -1));
+  const at = path[path.length - 1] ?? 0;
+  if (r < 0.55) under.splice(at, 1);
+  else if (r < 0.8) {
+    const [node] = under.splice(at, 1);
+    hung(random, roots, node ?? null, levels);
+  } else under[at] = { ...fields(under[at]), a: random.below(5) };
+  return roots;
+};
+
+/** An object with one of its keys changed, a nested container's key omitted or written again. */
+const changed = (random: Random, value: Value, fresh: () => number): Value => {
+  const out = fields(value);
+  const r = random.next();
+  if (r < 0.1) {
+    if (out.title === undefined) out.title = "";
+    else delete out.title;
+  } else if (r < 0.25) out.title = edited(random, Values.text(out.title));
+  else if (r < 0.4) out.body = enriched(random, out.body);
+  else if (r < 0.55) out.items = listed(random, out.items, fresh);
+  else if (r < 0.7) out.outline = treed(random, out.outline, LEVELS - 1, fresh);
+  else if (r < 0.8) out.n = (typeof out.n === "number" ? out.n : 0) + random.below(3) - 1;
+  else if (r < 0.9) {
+    const member = ["x", "y", "z"][random.below(3)] ?? "x";
+    const tags = Values.items(out.tags).filter((tag): tag is string => typeof tag === "string");
+    out.tags = tags.includes(member)
+      ? tags.filter((tag) => tag !== member)
+      : [...tags, member].sort(Values.compare);
+  } else if (out.meta === undefined) out.meta = { note: "", votes: 0 };
+  else if (random.next() < 0.3) delete out.meta;
+  else {
+    const meta = fields(out.meta);
+    out.meta = {
+      note: edited(random, Values.text(meta.note)),
+      votes: (typeof meta.votes === "number" ? meta.votes : 0) + 1,
+    };
+  }
+  return out;
+};
+
+const write = (name: Name, random: Random, value: Value, fresh: () => number): Value => {
+  switch (name) {
+    case "text":
+      return edited(random, Values.text(value));
+    case "rich":
+      return enriched(random, value);
+    case "list":
+      return listed(random, value, fresh);
+    case "values":
+      return valued(random, value);
+    case "tree":
+      return treed(random, value, LEVELS, fresh);
+    case "object":
+      return changed(random, value, fresh);
+  }
+};
+
+/** A rich text's marks painted per char, the latest over an earlier, as maximal runs by `from`,
+ * then key. */
+const painted = (value: Value): Value => {
+  const text = Values.text(Values.get(value, "text"));
+  const chars = Scalars.count(text);
+  const keyed = new Map<string, (Value | undefined)[]>();
+  for (const mark of Values.items(Values.get(value, "marks"))) {
+    const key = Values.text(Values.get(mark, "key"));
+    let held = keyed.get(key);
+    if (held === undefined) keyed.set(key, (held = Array.from({ length: chars }, () => undefined)));
+    const to = Math.min(Number(Values.get(mark, "to")), chars);
+    for (let at = Number(Values.get(mark, "from")); at < to; at++)
+      held[at] = Values.get(mark, "value") ?? null;
+  }
+  const marks: { from: number; key: string; to: number; value: Value }[] = [];
+  for (const [key, held] of keyed) {
+    let at = 0;
+    while (at < chars) {
+      const mark = held[at];
+      let end = at + 1;
+      while (end < chars && Values.equal(held[end], mark)) end += 1;
+      if (mark !== undefined) marks.push({ from: at, key, to: end, value: mark });
+      at = end;
+    }
+  }
+  marks.sort((a, b) => a.from - b.from || Scalars.compare(a.key, b.key));
+  return { marks, text };
+};
+
+/** A value as it must render back: its rich texts painted and every `_id` aside. */
+const shown = (kind: Kind, value: Value | undefined): Value | undefined => {
+  if (value === undefined) return undefined;
+  if (kind.kind === "rich") return painted(value);
+  if (kind.kind === "map") {
+    const out: Record<string, Value> = {};
+    for (const [key, held] of Object.entries(fields(value))) {
+      const inner = Schema.field(kind, key);
+      const each = inner === undefined ? held : shown(inner, held);
+      if (each !== undefined) out[key] = each;
+    }
+    return out;
+  }
+  if (kind.kind === "list" || kind.kind === "tree") {
+    const strip = (item: Value): Value => {
+      const object = Values.object(item);
+      if (object === undefined) return item;
+      const out: Record<string, Value> = {};
+      for (const [key, held] of Object.entries(object))
+        if (held !== undefined && key !== "_id")
+          out[key] = key === "children" ? Values.items(held).map(strip) : held;
+      return out;
+    };
+    return Values.items(value).map(strip);
+  }
+  return value;
+};
+
+const search = (config: Config, seeds: number): Record<string, unknown> => {
+  const kind = kindOf(config.name);
+  const hash = { value: 0x811c9dc5 };
+  let [failures, refused, edits, ops, rows, chunks, rendered] = [0, 0, 0, 0, 0, 0, 0];
+  let first: string | null = null;
+  for (let seed = 1; seed <= seeds; seed++) {
+    const random = new Random(seed * 7919 + config.writers);
+    const field = new Field(kind);
+    const counters = Array.from({ length: config.writers }, () => ({ next: 0 }));
+    let identity = 0;
+    const fresh = (): number => (identity += 1);
+    try {
+      for (let round = 0; round < config.rounds; round++) {
+        const head = field.render();
+        const records: [number, Edited[], Value][] = [];
+        for (let writer = 0; writer < config.writers; writer++) {
+          const written = write(config.name, random, copy(head), fresh);
+          const author = Author.device(writer + 1);
+          const counter = counters[writer] ?? { next: 0 };
+          const edited = Fold.diff(kind, field, written, author, counter, LEVELS);
+          edits += 1;
+          records.push([writer + 1, edited, written]);
+        }
+        const order = records.map((_, at) => at);
+        for (let at = order.length - 1; at > 0; at--) {
+          const swap = random.below(at + 1);
+          [order[at], order[swap]] = [order[swap] ?? 0, order[at] ?? 0];
+        }
+        for (const [key, container] of field.containers) {
+          const folded: [number, Op[]][] = [];
+          for (const at of order) {
+            const [own, edited] = records[at] ?? [0, []];
+            for (const each of edited) {
+              if (each.address.join("\u0000") !== key) continue;
+              const bytes = new Row(each.ops).encode();
+              hash.value = fnv(hash.value, bytes);
+              rows += bytes.length;
+              const again = Row.decode(bytes);
+              if (!same(again.encode(), bytes))
+                throw new EmbeddedInvariantError("a row read apart");
+              ops += again.ops.length;
+              folded.push([own, [...again.ops]]);
+            }
+          }
+          const last = container.fold(folded, (view) => {
+            const bytes = encoded(field.through(key, view));
+            hash.value = fnv(hash.value, bytes);
+            return bytes;
+          });
+          if (last !== undefined && !same(last, encoded(field.render())))
+            throw new EmbeddedInvariantError("a fold's view rendered apart from its finish");
+        }
+        const now = field.render();
+        const bytes = encoded(now);
+        rendered += bytes.length;
+        hash.value = fnv(hash.value, bytes);
+        if (config.writers === 1) {
+          const written = records[0]?.[2] ?? null;
+          const [want, got] = [shown(kind, written), shown(kind, now)];
+          if (want === undefined || got === undefined || !same(encoded(want), encoded(got))) {
+            failures += 1;
+            first ??= `seed ${seed} round ${round}: wrote ${JSON.stringify(want)}, rendered ${JSON.stringify(got)}`;
+            break;
+          }
+        }
+      }
+    } catch (error) {
+      failures += 1;
+      first ??= `seed ${seed}: ${errorMessage(error)}`;
+      continue;
+    }
+    for (const container of field.containers.values()) {
+      chunks += container.digest(hash);
+      refused += container.refused;
+    }
+  }
+  return {
+    kinds: config.name,
+    writers: config.writers,
+    rounds: config.rounds,
+    seeds,
+    edits,
+    ops,
+    refused,
+    rowBytes: rows,
+    renderBytes: rendered,
+    chunkBytes: chunks,
+    digest: hex(hash.value),
+    failures,
+    first,
+  };
+};
+
+export class Kinds {
+  /** Prints a line a config; false when a lone writer's write rendered apart or a run threw. */
+  static run(this: void, seeds: number): boolean {
+    let failed = 0;
+    for (const config of CONFIGS) {
+      const line = search(config, seeds);
+      failed += Number(line.failures);
+      process.stdout.write(`${JSON.stringify(line)}\n`);
+    }
+    return failed === 0;
+  }
+}

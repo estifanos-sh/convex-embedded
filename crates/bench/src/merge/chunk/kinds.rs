@@ -1,0 +1,995 @@
+//! The kinds' parity through a field's render and diff (`fold::render`, `fold::diff`;
+//! `packages/embedded/bench/walker/chunkkinds.ts` is the TypeScript half, the same harness): a
+//! deployment holding one field of each kind as its containers (a root, and an object's nested
+//! text, rich text, list and tree each a container of its own, docs/spec/fields/kinds.yaml,
+//! Nesting), and writers that each round read the field's value, change it as an application
+//! would and write it whole: `fold::diff` against the round's views, rows read back from their
+//! bytes, then every container folded in a shuffled commit order, the field rendered through each
+//! fold's view after every record (`Fold::view`), the last such render the one after its finish. A
+//! lone writer's every write must render back as it was written, its marks painted and its new
+//! items' `_id`s aside; with more writers the digest of every render, row and chunk must match the
+//! TypeScript core's, line for line.
+
+use std::collections::HashMap;
+
+use sequence::Kind;
+use sequence::chunk::codec::Chunk;
+use sequence::chunk::fold::{self, Bound, Chunks, Content, Edited, Fold, View};
+use sequence::chunk::items::{Ids, Index, ItemId, Items};
+use sequence::chunk::key::{Author, Inc, Who};
+use sequence::chunk::keyed::{Directory, Slots};
+use sequence::chunk::list;
+use sequence::chunk::map::Maps;
+use sequence::chunk::op::{Op, Row};
+use sequence::chunk::router::{Entry, Router};
+use sequence::chunk::text::Text;
+use serde_json::json;
+use value::{Object, Value};
+
+use super::world::{Out, Random, fault};
+
+/// Small, so chunks re-key and split and keyed chunks split.
+const BOUND: Bound = Bound {
+    bytes: 160,
+    chars: 24,
+    runs: Bound::RUNS,
+};
+
+/// A tree's levels at a document's top key (docs/spec/runtime/limits/fields.yaml, Depth).
+const LEVELS: usize = 7;
+
+const ALPHABET: [&str; 5] = ["a", "b", "c", "é", "😀"];
+
+const DEPLOYMENT: Author = Author::deployment(Who::Index(0));
+
+#[derive(Clone, Copy)]
+enum Name {
+    Text,
+    Rich,
+    List,
+    Values,
+    Tree,
+    Object,
+}
+
+impl Name {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Rich => "rich",
+            Self::List => "list",
+            Self::Values => "values",
+            Self::Tree => "tree",
+            Self::Object => "object",
+        }
+    }
+
+    fn kind(self) -> Kind {
+        let object = || Kind::Map(Vec::new());
+        match self {
+            Self::Text => Kind::Text,
+            Self::Rich => Kind::Rich,
+            Self::List => Kind::List(Box::new(object())),
+            Self::Values => Kind::List(Box::new(Kind::Value)),
+            Self::Tree => Kind::Tree(Box::new(object())),
+            Self::Object => Kind::Map(vec![
+                ("body".to_owned(), Kind::Rich),
+                ("items".to_owned(), Kind::List(Box::new(object()))),
+                (
+                    "meta".to_owned(),
+                    Kind::Map(vec![
+                        ("note".to_owned(), Kind::Text),
+                        ("votes".to_owned(), Kind::Count),
+                    ]),
+                ),
+                ("n".to_owned(), Kind::Count),
+                ("outline".to_owned(), Kind::Tree(Box::new(object()))),
+                ("tags".to_owned(), Kind::Set),
+                ("title".to_owned(), Kind::Text),
+            ]),
+        }
+    }
+}
+
+const NAMES: [Name; 6] = [
+    Name::Text,
+    Name::Rich,
+    Name::List,
+    Name::Values,
+    Name::Tree,
+    Name::Object,
+];
+
+const SHAPES: [(usize, usize); 3] = [(1, 30), (4, 20), (16, 8)];
+
+fn num(n: usize) -> Value {
+    Value::Float64(f64::from(u32::try_from(n).unwrap_or(u32::MAX)))
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a char offset the harness wrote, a small nonnegative integer"
+)]
+fn offset(value: Option<&Value>) -> usize {
+    match value {
+        Some(Value::Float64(at)) => *at as usize,
+        _ => 0,
+    }
+}
+
+fn object(fields: Vec<(&str, Value)>) -> Value {
+    let mut out = Object::new();
+    for (key, value) in fields {
+        out.insert(key, value);
+    }
+    Value::Object(out)
+}
+
+fn items(value: Option<&Value>) -> Vec<Value> {
+    match value {
+        Some(Value::Array(items)) => items.clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn text(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.clone(),
+        _ => String::new(),
+    }
+}
+
+fn fields(value: Option<&Value>) -> Object {
+    match value {
+        Some(Value::Object(fields)) => fields.clone(),
+        _ => Object::new(),
+    }
+}
+
+fn kind_at<'a>(kind: &'a Kind, address: &[String]) -> Out<&'a Kind> {
+    address
+        .iter()
+        .try_fold(kind, |at, key| at.field(key))
+        .ok_or_else(|| "kinds: an address its kind lacks".to_owned())
+}
+
+#[derive(Default)]
+struct Store {
+    chunks: HashMap<Inc, Chunk>,
+    ids: HashMap<Inc, Ids>,
+    slotted: HashMap<Inc, Slots>,
+}
+
+impl Chunks for Store {
+    fn read(&mut self, inc: Inc) -> Result<Chunk, sequence::Error> {
+        self.chunks
+            .get(&inc)
+            .cloned()
+            .ok_or_else(|| sequence::Error::missing(format!("kinds: chunk {inc}")))
+    }
+
+    fn ids(&mut self, number: Inc) -> Result<Ids, sequence::Error> {
+        self.ids
+            .get(&number)
+            .cloned()
+            .ok_or_else(|| sequence::Error::missing(format!("kinds: index chunk {number}")))
+    }
+
+    fn slots(&mut self, number: Inc) -> Result<Slots, sequence::Error> {
+        self.slotted
+            .get(&number)
+            .cloned()
+            .ok_or_else(|| sequence::Error::missing(format!("kinds: keyed chunk {number}")))
+    }
+}
+
+/// One container of the field on the deployment.
+struct Container {
+    kind: Kind,
+    content: Content,
+    levels: usize,
+    router: Router,
+    index: Index,
+    directory: Directory,
+    store: Store,
+    maps: Maps,
+    next: Inc,
+    version: u32,
+    refused: usize,
+}
+
+/// A container's chunks, index chunks and keyed chunks as its view reads them.
+struct Held<'a> {
+    router: &'a Router,
+    chunks: Vec<&'a Chunk>,
+    ids: Vec<&'a Ids>,
+    slots: Vec<&'a Slots>,
+}
+
+impl Container {
+    fn new(kind: Kind, levels: usize) -> Out<Self> {
+        let content = Content::of(&kind).map_err(fault)?;
+        let keyed = content == Content::Keyed;
+        let mut out = Self {
+            kind,
+            content,
+            levels,
+            router: if keyed {
+                Router::default()
+            } else {
+                Router::new(vec![Entry {
+                    inc: 1,
+                    version: 0,
+                    chars: 0,
+                }])
+            },
+            index: Index::default(),
+            directory: Directory::empty(1),
+            store: Store::default(),
+            maps: Maps::default(),
+            next: 1,
+            version: 1,
+            refused: 0,
+        };
+        match content {
+            Content::Text | Content::Marks => {
+                out.store.chunks.insert(1, Chunk::new(1, Text::default()));
+            }
+            Content::List | Content::Tree => {
+                out.store
+                    .chunks
+                    .insert(1, Chunk::list(1, Text::default(), Items::default()));
+                let (index, ids) = list::index(
+                    Vec::new(),
+                    &BOUND,
+                    &mut out.next,
+                    0,
+                    ItemId {
+                        author: DEPLOYMENT,
+                        counter: 0,
+                    },
+                );
+                out.index = index;
+                for each in ids {
+                    out.store.ids.insert(each.number, each);
+                }
+            }
+            Content::Keyed => {
+                out.store.slotted.insert(1, Slots::new(1, Vec::new()));
+            }
+        }
+        Ok(out)
+    }
+
+    fn held(&self) -> Held<'_> {
+        Held {
+            router: &self.router,
+            chunks: self
+                .router
+                .entries()
+                .iter()
+                .filter_map(|entry| self.store.chunks.get(&entry.inc))
+                .collect(),
+            ids: self
+                .index
+                .shelves()
+                .iter()
+                .filter_map(|shelf| self.store.ids.get(&shelf.number))
+                .collect(),
+            slots: self
+                .directory
+                .shelves()
+                .iter()
+                .filter_map(|shelf| self.store.slotted.get(&shelf.number))
+                .collect(),
+        }
+    }
+
+    /// Folds `records`, the field rendered through the fold's view after each, `shown` on it;
+    /// answers the last such render.
+    fn fold(
+        &mut self,
+        records: &[(u32, Vec<Op>)],
+        shown: &mut dyn FnMut(View<'_>) -> Out<Vec<u8>>,
+    ) -> Out<Option<Vec<u8>>> {
+        let keyed = self.content == Content::Keyed;
+        let router = if keyed {
+            Router::default()
+        } else {
+            self.router.clone()
+        };
+        let mut fold = Fold::new(self.content, router, &self.maps, &mut self.store)
+            .indexed(self.index.clone())
+            .levels(self.levels)
+            .keyed(self.directory.clone(), self.kind.clone());
+        let mut refused = 0;
+        let mut last = None;
+        for (own, ops) in records {
+            if fold.record(ops, *own).map_err(fault)?.is_some() {
+                refused += 1;
+            }
+            let seen = fold.view().map_err(fault)?;
+            last = Some(shown(seen.view())?);
+        }
+        let folded = fold
+            .finish(&BOUND, &mut self.next, self.version)
+            .map_err(fault)?;
+        self.refused += refused;
+        for chunk in folded.chunks {
+            self.store.chunks.insert(chunk.inc, chunk);
+        }
+        for map in folded.maps {
+            self.store.chunks.remove(&map.inc);
+            self.maps.insert(map);
+        }
+        for ids in folded.ids {
+            self.store.ids.insert(ids.number, ids);
+        }
+        for slots in folded.slots {
+            self.store.slotted.insert(slots.number, slots);
+        }
+        self.index = folded.index;
+        self.directory = folded.directory;
+        if !keyed {
+            self.router = folded.router;
+        }
+        self.version += 1;
+        Ok(last)
+    }
+
+    /// The router's, the indexes' and every chunk's bytes, FNV-1a; answers the chunk bytes.
+    fn digest(&self, hash: &mut u32) -> Out<usize> {
+        let mut out = value::Writer::new();
+        self.router.write(&mut out);
+        fnv(hash, &out.finish());
+        let held = self.held();
+        let mut parts = Vec::new();
+        for chunk in &held.chunks {
+            parts.push(chunk.encode().map_err(fault)?);
+        }
+        parts.extend(held.ids.iter().map(|ids| ids.encode()));
+        parts.extend(held.slots.iter().map(|slots| slots.encode()));
+        let mut bytes = 0;
+        for part in parts {
+            bytes += part.len();
+            fnv(hash, &part);
+        }
+        Ok(bytes)
+    }
+}
+
+fn fnv(hash: &mut u32, bytes: &[u8]) {
+    for byte in bytes {
+        *hash = (*hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193);
+    }
+}
+
+/// The field: a container an address, in `fold::addresses` order.
+struct Field {
+    kind: Kind,
+    containers: Vec<(Vec<String>, Container)>,
+}
+
+impl Field {
+    fn new(kind: Kind) -> Out<Self> {
+        let mut containers = Vec::new();
+        for address in fold::addresses(&kind) {
+            let inner = kind_at(&kind, &address)?.clone();
+            let levels = LEVELS.saturating_sub(address.len());
+            containers.push((address, Container::new(inner, levels)?));
+        }
+        Ok(Self { kind, containers })
+    }
+
+    fn render(&self) -> Out<Value> {
+        let held: Vec<(Vec<String>, Held<'_>)> = self
+            .containers
+            .iter()
+            .map(|(address, container)| (address.clone(), container.held()))
+            .collect();
+        let views = views(&held);
+        fold::render(&self.kind, &views).map_err(fault)
+    }
+
+    fn diff(&self, written: &Value, author: Author, counter: &mut i64) -> Out<Vec<Edited>> {
+        let held: Vec<(Vec<String>, Held<'_>)> = self
+            .containers
+            .iter()
+            .map(|(address, container)| (address.clone(), container.held()))
+            .collect();
+        let views = views(&held);
+        fold::diff(&self.kind, &views, written, author, counter, LEVELS).map_err(fault)
+    }
+}
+
+fn views<'a>(held: &'a [(Vec<String>, Held<'a>)]) -> Vec<(Vec<String>, View<'a>)> {
+    held.iter()
+        .map(|(address, each)| {
+            (
+                address.clone(),
+                View {
+                    router: each.router,
+                    chunks: &each.chunks,
+                    ids: &each.ids,
+                    slots: &each.slots,
+                },
+            )
+        })
+        .collect()
+}
+
+/// A text with one run of chars deleted or inserted.
+fn edited(random: &mut Random, text: &str) -> String {
+    let mut chars: Vec<String> = text.chars().map(String::from).collect();
+    if !chars.is_empty() && random.next() < 0.3 {
+        let at = random.below(chars.len());
+        let n = 1 + random.below(4.min(chars.len() - at));
+        chars.drain(at..at + n);
+    } else {
+        let at = random.below(chars.len() + 1);
+        let n = 1 + random.below(3);
+        let added: Vec<String> = (0..n)
+            .map(|_| {
+                ALPHABET
+                    .get(random.below(ALPHABET.len()))
+                    .copied()
+                    .unwrap_or("a")
+                    .to_owned()
+            })
+            .collect();
+        chars.splice(at..at, added);
+    }
+    chars.concat()
+}
+
+/// A rich text edited, its marks held within it, one maybe dropped and one maybe added.
+fn enriched(random: &mut Random, value: Option<&Value>) -> Value {
+    let text = edited(random, &text(value.and_then(|value| value.get("text"))));
+    let chars = text.chars().count();
+    let mut marks = Vec::new();
+    for mark in items(value.and_then(|value| value.get("marks"))) {
+        let from = offset(mark.get("from"));
+        let to = offset(mark.get("to")).min(chars);
+        if from < to {
+            marks.push(object(vec![
+                ("from", num(from)),
+                (
+                    "key",
+                    mark.get("key")
+                        .cloned()
+                        .unwrap_or_else(|| Value::String(String::new())),
+                ),
+                ("to", num(to)),
+                ("value", mark.get("value").cloned().unwrap_or(Value::Null)),
+            ]));
+        }
+    }
+    if !marks.is_empty() && random.next() < 0.2 {
+        marks.remove(random.below(marks.len()));
+    }
+    if random.next() < 0.4 {
+        let from = random.below(chars + 1);
+        let to = from + random.below(chars - from + 1);
+        let key = if random.below(2) == 0 { "b" } else { "i" };
+        let mark = random.below(3);
+        if from < to {
+            marks.push(object(vec![
+                ("from", num(from)),
+                ("key", Value::String(key.to_owned())),
+                ("to", num(to)),
+                ("value", num(mark)),
+            ]));
+        }
+    }
+    object(vec![
+        ("marks", Value::Array(marks)),
+        ("text", Value::String(text)),
+    ])
+}
+
+fn set_a(item: Option<&Value>, a: usize) -> Value {
+    let mut out = fields(item);
+    out.insert("a", num(a));
+    Value::Object(out)
+}
+
+/// A list of objects with one item put, dropped, moved or set.
+fn listed(random: &mut Random, value: Option<&Value>, fresh: &mut usize) -> Value {
+    let mut out = items(value);
+    let r = random.next();
+    if out.is_empty() || r < 0.35 {
+        let at = random.below(out.len() + 1);
+        *fresh += 1;
+        out.insert(at, object(vec![("a", num(0)), ("n", num(*fresh))]));
+    } else if r < 0.55 {
+        out.remove(random.below(out.len()));
+    } else if r < 0.8 {
+        let moved = out.remove(random.below(out.len()));
+        out.insert(random.below(out.len() + 1), moved);
+    } else {
+        let at = random.below(out.len());
+        let a = random.below(5);
+        if let Some(item) = out.get_mut(at) {
+            *item = set_a(Some(item), a);
+        }
+    }
+    Value::Array(out)
+}
+
+/// A list of plain values, some held twice, with one put, dropped, moved or replaced.
+fn valued(random: &mut Random, value: Option<&Value>) -> Value {
+    let mut out = items(value);
+    let r = random.next();
+    if out.is_empty() || r < 0.35 {
+        let at = random.below(out.len() + 1);
+        out.insert(at, num(random.below(6)));
+    } else if r < 0.55 {
+        out.remove(random.below(out.len()));
+    } else if r < 0.8 {
+        let moved = out.remove(random.below(out.len()));
+        out.insert(random.below(out.len() + 1), moved);
+    } else {
+        let at = random.below(out.len());
+        let now = num(random.below(6));
+        if let Some(item) = out.get_mut(at) {
+            *item = now;
+        }
+    }
+    Value::Array(out)
+}
+
+/// Every node's path in pre-order, each a step a level.
+fn paths(nodes: &[Value], prefix: &[usize], out: &mut Vec<Vec<usize>>) {
+    for (at, node) in nodes.iter().enumerate() {
+        let mut path = prefix.to_vec();
+        path.push(at);
+        out.push(path.clone());
+        paths(&items(node.get("children")), &path, out);
+    }
+}
+
+fn height(node: &Value) -> usize {
+    1 + items(node.get("children"))
+        .iter()
+        .map(height)
+        .max()
+        .unwrap_or(0)
+}
+
+/// The sibling array a path's node holds its children in, the roots for none.
+fn siblings<'a>(roots: &'a mut Vec<Value>, path: &[usize]) -> Out<&'a mut Vec<Value>> {
+    let mut at = roots;
+    for step in path {
+        let node = at.get_mut(*step).ok_or("kinds: a node's path")?;
+        let Some(Value::Array(children)) = node.get_mut("children") else {
+            return Err("kinds: a node's children".to_owned());
+        };
+        at = children;
+    }
+    Ok(at)
+}
+
+/// `node` put under a parent the tree's `levels` leave room for, at a random place.
+fn hung(random: &mut Random, roots: &mut Vec<Value>, node: Value, levels: usize) -> Out<()> {
+    let mut all = Vec::new();
+    paths(roots, &[], &mut all);
+    let tall = height(&node);
+    let room: Vec<Vec<usize>> = all
+        .into_iter()
+        .filter(|path| path.len() + tall <= levels)
+        .collect();
+    let pick = random.below(room.len() + 1);
+    let path = if pick == 0 {
+        Vec::new()
+    } else {
+        room.get(pick - 1).cloned().unwrap_or_default()
+    };
+    let under = siblings(roots, &path)?;
+    let at = random.below(under.len() + 1);
+    under.insert(at, node);
+    Ok(())
+}
+
+/// A tree with one node put, dropped, moved or set.
+fn treed(
+    random: &mut Random,
+    value: Option<&Value>,
+    levels: usize,
+    fresh: &mut usize,
+) -> Out<Value> {
+    let mut roots = items(value);
+    let mut all = Vec::new();
+    paths(&roots, &[], &mut all);
+    let r = random.next();
+    if all.is_empty() || r < 0.35 {
+        *fresh += 1;
+        let node = object(vec![
+            ("a", num(0)),
+            ("children", Value::Array(Vec::new())),
+            ("n", num(*fresh)),
+        ]);
+        hung(random, &mut roots, node, levels)?;
+        return Ok(Value::Array(roots));
+    }
+    let path = all
+        .get(random.below(all.len()))
+        .cloned()
+        .unwrap_or_default();
+    let (at, parent) = path.split_last().ok_or("kinds: a node's path")?;
+    let under = siblings(&mut roots, parent)?;
+    if r < 0.55 {
+        under.remove(*at);
+    } else if r < 0.8 {
+        let node = under.remove(*at);
+        hung(random, &mut roots, node, levels)?;
+    } else {
+        let a = random.below(5);
+        if let Some(node) = under.get_mut(*at) {
+            *node = set_a(Some(node), a);
+        }
+    }
+    Ok(Value::Array(roots))
+}
+
+/// An object with one of its keys changed, a nested container's key omitted or written again.
+fn changed(random: &mut Random, value: &Value, fresh: &mut usize) -> Out<Value> {
+    let mut out = fields(Some(value));
+    let r = random.next();
+    if r < 0.1 {
+        if out.contains_key("title") {
+            out.remove("title");
+        } else {
+            out.insert("title", Value::String(String::new()));
+        }
+    } else if r < 0.25 {
+        let title = edited(random, &text(out.get("title")));
+        out.insert("title", Value::String(title));
+    } else if r < 0.4 {
+        let body = enriched(random, out.get("body"));
+        out.insert("body", body);
+    } else if r < 0.55 {
+        let items = listed(random, out.get("items"), fresh);
+        out.insert("items", items);
+    } else if r < 0.7 {
+        let outline = treed(random, out.get("outline"), LEVELS - 1, fresh)?;
+        out.insert("outline", outline);
+    } else if r < 0.8 {
+        let n = match out.get("n") {
+            Some(Value::Float64(n)) => *n,
+            _ => 0.0,
+        };
+        let step = f64::from(u32::try_from(random.below(3)).unwrap_or(0)) - 1.0;
+        out.insert("n", Value::Float64(n + step));
+    } else if r < 0.9 {
+        let member = ["x", "y", "z"]
+            .get(random.below(3))
+            .copied()
+            .unwrap_or("x")
+            .to_owned();
+        let mut tags: Vec<String> = items(out.get("tags"))
+            .into_iter()
+            .filter_map(|tag| match tag {
+                Value::String(tag) => Some(tag),
+                _ => None,
+            })
+            .collect();
+        if tags.contains(&member) {
+            tags.retain(|tag| *tag != member);
+        } else {
+            tags.push(member);
+            tags.sort();
+        }
+        out.insert(
+            "tags",
+            Value::Array(tags.into_iter().map(Value::String).collect()),
+        );
+    } else if !out.contains_key("meta") {
+        out.insert(
+            "meta",
+            object(vec![
+                ("note", Value::String(String::new())),
+                ("votes", num(0)),
+            ]),
+        );
+    } else if random.next() < 0.3 {
+        out.remove("meta");
+    } else {
+        let meta = fields(out.get("meta"));
+        let note = edited(random, &text(meta.get("note")));
+        let votes = match meta.get("votes") {
+            Some(Value::Float64(votes)) => *votes,
+            _ => 0.0,
+        };
+        out.insert(
+            "meta",
+            object(vec![
+                ("note", Value::String(note)),
+                ("votes", Value::Float64(votes + 1.0)),
+            ]),
+        );
+    }
+    Ok(Value::Object(out))
+}
+
+fn write(name: Name, random: &mut Random, value: &Value, fresh: &mut usize) -> Out<Value> {
+    Ok(match name {
+        Name::Text => Value::String(edited(random, &text(Some(value)))),
+        Name::Rich => enriched(random, Some(value)),
+        Name::List => listed(random, Some(value), fresh),
+        Name::Values => valued(random, Some(value)),
+        Name::Tree => treed(random, Some(value), LEVELS, fresh)?,
+        Name::Object => changed(random, value, fresh)?,
+    })
+}
+
+/// A rich text's marks painted per char, the latest over an earlier, as maximal runs by `from`,
+/// then key.
+fn painted(value: &Value) -> Value {
+    let text = text(value.get("text"));
+    let chars = text.chars().count();
+    let mut keyed: Vec<(String, Vec<Option<Value>>)> = Vec::new();
+    for mark in items(value.get("marks")) {
+        let key = self::text(mark.get("key"));
+        let at = if let Some(at) = keyed.iter().position(|(held, _)| *held == key) {
+            at
+        } else {
+            keyed.push((key, vec![None; chars]));
+            keyed.len() - 1
+        };
+        let to = offset(mark.get("to")).min(chars);
+        if let Some((_, held)) = keyed.get_mut(at) {
+            for slot in held.iter_mut().take(to).skip(offset(mark.get("from"))) {
+                *slot = Some(mark.get("value").cloned().unwrap_or(Value::Null));
+            }
+        }
+    }
+    let mut marks: Vec<(usize, String, usize, Value)> = Vec::new();
+    for (key, held) in keyed {
+        let mut at = 0;
+        while at < chars {
+            let mark = held.get(at).cloned().flatten();
+            let mut end = at + 1;
+            while end < chars && held.get(end).cloned().flatten() == mark {
+                end += 1;
+            }
+            if let Some(mark) = mark {
+                marks.push((at, key.clone(), end, mark));
+            }
+            at = end;
+        }
+    }
+    marks.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let marks = marks
+        .into_iter()
+        .map(|(from, key, to, value)| {
+            object(vec![
+                ("from", num(from)),
+                ("key", Value::String(key)),
+                ("to", num(to)),
+                ("value", value),
+            ])
+        })
+        .collect();
+    object(vec![
+        ("marks", Value::Array(marks)),
+        ("text", Value::String(text)),
+    ])
+}
+
+fn strip(item: &Value) -> Value {
+    let Value::Object(fields) = item else {
+        return item.clone();
+    };
+    let mut out = Object::new();
+    for (key, held) in fields.iter() {
+        if key == "_id" {
+            continue;
+        }
+        let held = if key == "children" {
+            Value::Array(items(Some(held)).iter().map(strip).collect())
+        } else {
+            held.clone()
+        };
+        out.insert(key, held);
+    }
+    Value::Object(out)
+}
+
+/// A value as it must render back: its rich texts painted and every `_id` aside.
+fn shown(kind: &Kind, value: &Value) -> Value {
+    match kind {
+        Kind::Rich => painted(value),
+        Kind::Map(_) => {
+            let mut out = Object::new();
+            for (key, held) in fields(Some(value)).iter() {
+                let each = kind
+                    .field(key)
+                    .map_or_else(|| held.clone(), |inner| shown(inner, held));
+                out.insert(key, each);
+            }
+            Value::Object(out)
+        }
+        Kind::List(_) | Kind::Tree(_) => {
+            Value::Array(items(Some(value)).iter().map(strip).collect())
+        }
+        _ => value.clone(),
+    }
+}
+
+/// One seed's rounds: a lone writer's render apart from its write, when one is.
+fn rounds(
+    name: Name,
+    writers: usize,
+    count: usize,
+    field: &mut Field,
+    random: &mut Random,
+    tally: &mut Tally,
+) -> Out<Option<String>> {
+    let kind = name.kind();
+    let mut counters = vec![0_i64; writers];
+    let mut fresh = 0;
+    for round in 0..count {
+        let head = field.render()?;
+        let mut records: Vec<(u32, Vec<Edited>, Value)> = Vec::with_capacity(writers);
+        for (writer, counter) in counters.iter_mut().enumerate() {
+            let written = write(name, random, &head, &mut fresh)?;
+            let own = u32::try_from(writer + 1).unwrap_or(u32::MAX);
+            let edited = field.diff(&written, Author::device(Who::Index(own)), counter)?;
+            tally.edits += 1;
+            records.push((own, edited, written));
+        }
+        let mut order: Vec<usize> = (0..records.len()).collect();
+        for at in (1..order.len()).rev() {
+            let swap = random.below(at + 1);
+            order.swap(at, swap);
+        }
+        for at in 0..field.containers.len() {
+            let (before, rest) = field.containers.split_at_mut(at);
+            let Some(((address, container), after)) = rest.split_first_mut() else {
+                continue;
+            };
+            let mut folded = Vec::new();
+            for at in &order {
+                let Some((own, edited, _)) = records.get(*at) else {
+                    continue;
+                };
+                for each in edited.iter().filter(|each| each.address == *address) {
+                    let bytes = Row {
+                        ops: each.ops.clone(),
+                    }
+                    .encode();
+                    fnv(&mut tally.hash, &bytes);
+                    tally.rows += bytes.len();
+                    let again = Row::decode(&bytes).map_err(|error| error.to_string())?;
+                    if again.encode() != bytes {
+                        return Err("a row read apart".to_owned());
+                    }
+                    tally.ops += again.ops.len();
+                    folded.push((*own, again.ops));
+                }
+            }
+            let others: Vec<(Vec<String>, Held<'_>)> = before
+                .iter()
+                .chain(after.iter())
+                .map(|(address, container)| (address.clone(), container.held()))
+                .collect();
+            let hash = &mut tally.hash;
+            let last = container.fold(&folded, &mut |view| {
+                let mut all = views(&others);
+                all.push((address.clone(), view));
+                let bytes = fold::render(&kind, &all).map_err(fault)?.encode();
+                fnv(hash, &bytes);
+                Ok(bytes)
+            })?;
+            if let Some(last) = last
+                && last != field.render()?.encode()
+            {
+                return Err("a fold's view rendered apart from its finish".to_owned());
+            }
+        }
+        let now = field.render()?;
+        let bytes = now.encode();
+        tally.rendered += bytes.len();
+        fnv(&mut tally.hash, &bytes);
+        if writers == 1 {
+            let written = records
+                .first()
+                .map_or(Value::Null, |record| record.2.clone());
+            let (want, got) = (shown(&kind, &written), shown(&kind, &now));
+            if want.encode() != got.encode() {
+                return Ok(Some(format!(
+                    "round {round}: wrote {want:?}, rendered {got:?}"
+                )));
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[derive(Default)]
+struct Tally {
+    hash: u32,
+    edits: usize,
+    ops: usize,
+    rows: usize,
+    rendered: usize,
+}
+
+fn search(name: Name, writers: usize, count: usize, seeds: u32) -> serde_json::Value {
+    let mut tally = Tally {
+        hash: 0x811c_9dc5,
+        ..Tally::default()
+    };
+    let (mut failures, mut refused, mut chunks) = (0, 0, 0);
+    let mut first: Option<String> = None;
+    for seed in 1..=seeds {
+        let writers32 = u32::try_from(writers).unwrap_or(u32::MAX);
+        let mut random = Random::new(seed.wrapping_mul(7919).wrapping_add(writers32));
+        let mut field = match Field::new(name.kind()) {
+            Ok(field) => field,
+            Err(error) => {
+                failures += 1;
+                first.get_or_insert_with(|| format!("seed {seed}: {error}"));
+                continue;
+            }
+        };
+        match rounds(name, writers, count, &mut field, &mut random, &mut tally) {
+            Err(error) => {
+                failures += 1;
+                first.get_or_insert_with(|| format!("seed {seed}: {error}"));
+                continue;
+            }
+            Ok(Some(apart)) => {
+                failures += 1;
+                first.get_or_insert_with(|| format!("seed {seed} {apart}"));
+            }
+            Ok(None) => {}
+        }
+        for (_, container) in &field.containers {
+            match container.digest(&mut tally.hash) {
+                Ok(bytes) => chunks += bytes,
+                Err(error) => {
+                    failures += 1;
+                    first.get_or_insert(error);
+                }
+            }
+            refused += container.refused;
+        }
+    }
+    json!({
+        "kinds": name.label(),
+        "writers": writers,
+        "rounds": count,
+        "seeds": seeds,
+        "edits": tally.edits,
+        "ops": tally.ops,
+        "refused": refused,
+        "rowBytes": tally.rows,
+        "renderBytes": tally.rendered,
+        "chunkBytes": chunks,
+        "digest": format!("{:08x}", tally.hash),
+        "failures": failures,
+        "first": first,
+    })
+}
+
+/// Prints a line a config; red when a lone writer's write rendered apart or a run failed.
+pub(super) fn run(seeds: u32) -> Out<()> {
+    let mut failed = 0;
+    for name in NAMES {
+        for (writers, count) in SHAPES {
+            let line = search(name, writers, count, seeds);
+            failed += line
+                .get("failures")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1);
+            println!("{line}");
+        }
+    }
+    if failed == 0 {
+        Ok(())
+    } else {
+        Err(format!("chunk kinds: {failed} failing runs"))
+    }
+}

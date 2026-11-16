@@ -1338,8 +1338,9 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
  * three controls, the hostile span, a mark's documents a check, typing's and build2's containers'
  * documents a check and a fold, the lists search and its key control and build2's lists'
  * documents an op in Rust (their chunk bytes a report), the trees' and the keyed values' searches,
- * controls and documents an op, then the searches, their controls, the hostile span, the codec's
- * fixtures, the lists, trees and keyed searches in both ports, line for line. Answers each red gate and
+ * controls and documents an op, every kind's render and diff through its field's containers, then
+ * the searches, their controls, the hostile span, the codec's fixtures, the lists, trees, keyed
+ * and kinds searches in both ports, line for line. Answers each red gate and
  * each line the ports part on.
  */
 const chunkParity = async (runner: string, prefix: string): Promise<string[]> => {
@@ -1366,6 +1367,7 @@ const chunkParity = async (runner: string, prefix: string): Promise<string[]> =>
     ["keyed", "100", "unordered"],
     ["keyedcost"],
     ["keyedhostile"],
+    ["kinds", "100"],
   ]) {
     const ran = workspace.outcome(harness, ["merge", "chunk", ...args]);
     writeFileSync(at(prefix, `chunk-${args.join("-")}.jsonl`), ran.output);
@@ -1387,6 +1389,7 @@ const chunkParity = async (runner: string, prefix: string): Promise<string[]> =>
     ["keyed", "100"],
     ["keyed", "50", "unordered"],
     ["keyedhostile"],
+    ["kinds", "30"],
   ]) {
     const [rust, typescript] = await Promise.all([
       workspace.capture(harness, ["merge", "chunk", ...args], {}, false),
