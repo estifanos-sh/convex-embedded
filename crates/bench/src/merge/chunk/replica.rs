@@ -619,16 +619,22 @@ impl Contract {
         Ok(())
     }
 
-    fn deliver(device: &mut Device, folded: &Folded) -> Out<()> {
+    pub(super) fn deliver(device: &mut Device, folded: &Folded) -> Out<()> {
         let own = folded
             .records
             .iter()
             .find(|(_, writer, _, _)| *writer == device.writer)
             .map(|(own, _, _, _)| *own);
-        let records: Vec<(u32, &[Op])> = folded
+        let records: Vec<(u32, Option<i64>, &[Op])> = folded
             .records
             .iter()
-            .map(|(own, _, _, ops)| (*own, ops.as_slice()))
+            .map(|(own, writer, counter, ops)| {
+                (
+                    *own,
+                    (*writer == device.writer).then_some(*counter),
+                    ops.as_slice(),
+                )
+            })
             .collect();
         device
             .field

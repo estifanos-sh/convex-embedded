@@ -325,6 +325,16 @@ impl View {
     /// past it; one it holds is left as it stands, raised to `Head` when `state` is. Answers the
     /// cells placed.
     pub fn place(&mut self, seg: &Seg, state: State) -> Result<usize, StorageError> {
+        self.place_into(seg, state, &mut Vec::new())
+    }
+
+    /// Places `seg`, pushing each run of its cells as `(first handle, length)` onto `cells`.
+    pub fn place_into(
+        &mut self,
+        seg: &Seg,
+        state: State,
+        cells: &mut Vec<(Handle, u32)>,
+    ) -> Result<usize, StorageError> {
         let mut done = 0;
         let mut placed = 0;
         while done < seg.len {
@@ -346,6 +356,10 @@ impl View {
                         piece.state = State::Head;
                     })?;
                 }
+                cells.push((
+                    piece.first + item,
+                    u32::try_from(n).map_err(|_| lost("length"))?,
+                ));
                 done += n;
                 continue;
             }
@@ -363,6 +377,7 @@ impl View {
             };
             let len = u32::try_from(n).map_err(|_| lost("length"))?;
             let first = self.alloc(len);
+            cells.push((first, len));
             let at = self.at_items(items);
             self.tree.insert(
                 at,

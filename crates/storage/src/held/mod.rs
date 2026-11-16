@@ -6,6 +6,7 @@
 //! so a record refused or folded leaves the view by its own overlay alone. Nothing in the product
 //! reaches it yet.
 
+mod base;
 mod call;
 mod record;
 mod saved;
@@ -14,7 +15,7 @@ mod view;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::key::{resolve, El, Run, Who};
 use sequence::chunk::map::{Map, Maps};
@@ -42,6 +43,15 @@ pub struct Work {
     pub rekeyed: u64,
 }
 
+/// The cells one landing inserted, by handle runs, kept while a live client can still name a
+/// version before it (build5.md §9.2). `client` is the device's own call that committed it, none
+/// for another writer's.
+#[derive(Clone, Debug, Default)]
+pub struct Landing {
+    pub client: Option<u32>,
+    pub inserted: Vec<(Handle, u32)>,
+}
+
 pub struct Field {
     pub view: View,
     pub maps: Maps,
@@ -53,6 +63,16 @@ pub struct Field {
     pub offs: i64,
     pub records: BTreeMap<i64, Record>,
     pub work: Work,
+    /// The store's landing sequence: one a local commit, one an applied fold.
+    pub sequence: u64,
+    /// The landings above the floor, by sequence.
+    pub retained: BTreeMap<u64, Landing>,
+    /// The cells landings took out, kept in the view as gaps, each with every landing that
+    /// deleted it (sequence, own client): a base restores one only when it sees none of them, and
+    /// the floor collects one once it passes any.
+    pub dead: FxHashMap<Handle, Vec<(u64, Option<u32>)>>,
+    /// Each live client's acknowledged transition; the floor is their least, the head with none.
+    pub acks: BTreeMap<u32, u64>,
     #[cfg(feature = "bench")]
     pub controls: Controls,
 }
@@ -88,6 +108,10 @@ impl Field {
             offs: 1,
             records: BTreeMap::new(),
             work: Work::default(),
+            sequence: 0,
+            retained: BTreeMap::new(),
+            dead: FxHashMap::default(),
+            acks: BTreeMap::new(),
             #[cfg(feature = "bench")]
             controls: Controls::default(),
         };
@@ -104,16 +128,21 @@ impl Field {
         self.view.render()
     }
 
-    fn next(&mut self) -> i64 {
+    /// A record for a local commit of `client`'s call: the next counter, and the landing it takes.
+    fn commit(&mut self, client: u32) -> Record {
         self.counter += 1;
-        self.counter
+        self.sequence += 1;
+        let mut record = Record::new(self.counter);
+        record.client = client;
+        record.sequence = self.sequence;
+        record
     }
 
     /// Inserts `text` before the shown char at `at`: a record whose chars are local, anchored at
     /// the cell before them.
     pub fn insert(&mut self, at: u64, text: &str) -> Result<i64, StorageError> {
-        let counter = self.next();
-        let mut record = Record::new(counter);
+        let mut record = self.commit(0);
+        let counter = record.counter;
         self.put(&mut record, at, text)?;
         self.records.insert(counter, record);
         Ok(counter)
@@ -138,8 +167,8 @@ impl Field {
 
     /// Deletes the `len` shown chars from `at`: a record that hides each cell it names.
     pub fn delete(&mut self, at: u64, len: u64) -> Result<i64, StorageError> {
-        let counter = self.next();
-        let mut record = Record::new(counter);
+        let mut record = self.commit(0);
+        let counter = record.counter;
         self.strike(&mut record, at, len)?;
         self.records.insert(counter, record);
         Ok(counter)
@@ -181,7 +210,7 @@ impl Field {
     /// takes a cell out unless a local of its gap follows it, which keeps it as the gap's key.
     pub fn apply(
         &mut self,
-        records: &[(u32, &[Op])],
+        records: &[(u32, Option<i64>, &[Op])],
         made: Vec<Map>,
         router: Router,
         own: Option<u32>,
@@ -189,8 +218,16 @@ impl Field {
         if let (None, Some(index)) = (self.own, own) {
             self.resolve(index)?;
         }
+        self.sequence += 1;
         let mut read = FxHashSet::default();
-        for (own, ops) in records {
+        let mut landings: BTreeMap<u64, Landing> = BTreeMap::new();
+        for (own, counter, ops) in records {
+            let (sequence, client) = match counter.and_then(|counter| self.records.get(&counter)) {
+                Some(record) => (record.sequence, Some(record.client)),
+                None => (self.sequence, None),
+            };
+            let landing = landings.entry(sequence).or_default();
+            landing.client = client;
             for op in *ops {
                 match op {
                     Op::Insert { spans, text } => {
@@ -205,14 +242,18 @@ impl Field {
                                 let (part, after) = from.split_at(cut);
                                 from = after;
                                 let seg = Seg::new(piece.run, piece.off, part.to_owned());
-                                self.work.placed += self.view.place(&seg, State::Head)? as u64;
+                                self.work.placed += self.view.place_into(
+                                    &seg,
+                                    State::Head,
+                                    &mut landing.inserted,
+                                )? as u64;
                             }
                         }
                     }
                     Op::Delete { spans } => {
                         for span in spans {
                             for piece in self.current(span, *own, &mut read)? {
-                                self.unhead(&piece)?;
+                                self.unhead(&piece, sequence, client)?;
                             }
                         }
                     }
@@ -220,7 +261,55 @@ impl Field {
                 }
             }
         }
-        self.adopt(made, router)
+        for (sequence, landing) in landings {
+            let held = self.retained.entry(sequence).or_default();
+            held.client = landing.client;
+            held.inserted.extend(landing.inserted);
+        }
+        self.adopt(made, router)?;
+        self.collect()
+    }
+
+    /// The least transition a live client acknowledged, or the head with none.
+    #[must_use]
+    pub fn floor(&self) -> u64 {
+        self.acks.values().copied().min().unwrap_or(self.sequence)
+    }
+
+    /// `client` applied the transition at `sequence` (build5.md §9.2).
+    pub fn ack(&mut self, client: u32, sequence: u64) -> Result<(), StorageError> {
+        self.acks.insert(client, sequence);
+        self.collect()
+    }
+
+    /// `client`'s port closed: it names no version any more.
+    pub fn leave(&mut self, client: u32) -> Result<(), StorageError> {
+        self.acks.remove(&client);
+        self.collect()
+    }
+
+    /// Drops the landings at or below the floor, and the gaps every live client sees deleted
+    /// that no local needs.
+    fn collect(&mut self) -> Result<(), StorageError> {
+        let floor = self.floor();
+        self.retained = self.retained.split_off(&(floor + 1));
+        let passed: Vec<Handle> = self
+            .dead
+            .iter()
+            .filter(|(_, removals)| removals.iter().any(|(sequence, _)| *sequence <= floor))
+            .map(|(handle, _)| *handle)
+            .collect();
+        for handle in passed {
+            self.dead.remove(&handle);
+            let Ok((piece, _)) = self.view.piece(handle) else {
+                continue;
+            };
+            if piece.state == State::Gap && piece.hidden == 1 && !self.view.local_follows(handle)? {
+                self.view.remove(handle, 1)?;
+                self.work.removed += 1;
+            }
+        }
+        Ok(())
     }
 
     fn current(
@@ -241,8 +330,14 @@ impl Field {
         Ok(out)
     }
 
-    /// The head no longer holds the cells of `span`.
-    fn unhead(&mut self, span: &Span) -> Result<(), StorageError> {
+    /// The head no longer holds the cells of `span`: each stays as a gap, naming the landing at
+    /// `sequence`, until the floor passes a landing that deleted it.
+    fn unhead(
+        &mut self,
+        span: &Span,
+        sequence: u64,
+        client: Option<u32>,
+    ) -> Result<(), StorageError> {
         let mut off = span.off;
         let end = span.off + i64::try_from(span.len).map_err(|_| lost("length"))?;
         while off < end {
@@ -251,20 +346,20 @@ impl Field {
                 continue;
             };
             let n = (i64::from(keyed.rest) + 1).min(end - off);
-            let mut at = keyed.handle;
-            let stop = keyed.handle + u32::try_from(n).map_err(|_| lost("length"))?;
-            while at < stop {
-                let gap = self.view.local_follows(at)?;
-                if gap {
-                    self.view.change(at, 1, &mut |piece| {
-                        piece.state = State::Gap;
-                        piece.hidden += 1;
-                    })?;
-                    at += 1;
-                } else {
-                    self.view.remove(at, 1)?;
-                    self.work.removed += 1;
-                    at += 1;
+            let n32 = u32::try_from(n).map_err(|_| lost("length"))?;
+            if keyed.state == State::Gap {
+                for handle in keyed.handle..keyed.handle + n32 {
+                    if let Some(removals) = self.dead.get_mut(&handle) {
+                        removals.push((sequence, client));
+                    }
+                }
+            } else {
+                self.view.change(keyed.handle, n32 as usize, &mut |piece| {
+                    piece.state = State::Gap;
+                    piece.hidden += 1;
+                })?;
+                for handle in keyed.handle..keyed.handle + n32 {
+                    self.dead.insert(handle, vec![(sequence, client)]);
                 }
             }
             off += n;
@@ -318,6 +413,13 @@ impl Field {
         let Some(record) = self.records.remove(&counter) else {
             return Ok(());
         };
+        for delete in &record.deletes {
+            for handle in delete.handle..delete.handle + delete.len {
+                if let Some(removals) = self.dead.get_mut(&handle) {
+                    removals.push((record.sequence, Some(record.client)));
+                }
+            }
+        }
         self.unhide(&record)
     }
 
@@ -329,7 +431,11 @@ impl Field {
                     continue;
                 };
                 let (state, hidden) = (piece.state, piece.hidden);
-                if state == State::Gap && hidden <= 2 && !self.view.local_follows(handle)? {
+                if state == State::Gap
+                    && hidden <= 2
+                    && !self.dead.contains_key(&handle)
+                    && !self.view.local_follows(handle)?
+                {
                     self.view.remove(handle, 1)?;
                     self.work.removed += 1;
                     continue;

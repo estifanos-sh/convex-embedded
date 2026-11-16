@@ -52,6 +52,9 @@ pub enum Phase {
 #[derive(Clone, Debug)]
 pub struct Record {
     pub counter: i64,
+    /// The client whose call authored it, and the landing sequence its local commit took.
+    pub client: u32,
+    pub sequence: u64,
     pub inserts: Vec<Insert>,
     pub deletes: Vec<Delete>,
     pub phase: Phase,
@@ -64,6 +67,8 @@ impl Record {
     pub const fn new(counter: i64) -> Self {
         Self {
             counter,
+            client: 0,
+            sequence: 0,
             inserts: Vec::new(),
             deletes: Vec::new(),
             phase: Phase::Local,

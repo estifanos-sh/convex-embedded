@@ -31,6 +31,10 @@ pub struct Sweep {
 /// alone carries them.
 #[cfg(feature = "bench")]
 #[derive(Clone, Copy, Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each control an independent switch a gate turns on alone"
+)]
 pub struct Controls {
     /// `NEIGHBOR=visible`: mint between the visible keyed cells either side, passing ghosts.
     pub visible: bool,
@@ -38,6 +42,9 @@ pub struct Controls {
     pub root: bool,
     /// `ADOPT=0`: a re-key does not move the view's cells.
     pub unadopted: bool,
+    /// Own by writer (main's `⊔ own`): a base holds every call of this device, not the caller's
+    /// alone (build5.md §9.5).
+    pub writer: bool,
 }
 
 /// The largest field row a call carries: Convex's document bound.

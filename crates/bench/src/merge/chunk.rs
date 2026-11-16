@@ -35,6 +35,7 @@
 //! Each prints its report line last, the size beside its counted cause
 //! (`docs/engineering/size.yaml`: size is reported, never gated).
 
+mod base;
 mod codec;
 mod containers;
 mod held;

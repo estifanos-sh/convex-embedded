@@ -326,10 +326,10 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
             deployment.queue(me, counter, ops);
         }
         let folded = deployment.fold()?;
-        let records: Vec<(u32, &[Op])> = folded
+        let records: Vec<(u32, Option<i64>, &[Op])> = folded
             .records
             .iter()
-            .map(|(own, _, _, ops)| (*own, ops.as_slice()))
+            .map(|(own, _, counter, ops)| (*own, Some(*counter), ops.as_slice()))
             .collect();
         let own = folded.records.first().map(|(own, _, _, _)| *own);
         field
@@ -423,9 +423,16 @@ fn grown(red: &mut Vec<String>, what: &str, small: &Value, large: &Value, keys: 
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the gate's rows in the order they print, each beside its rule"
+)]
 pub(super) fn run(arguments: &[String]) -> Out<()> {
     match arguments {
         [] => {}
+        [command, rest @ ..] if command == "base" => {
+            return super::base::run(rest.first().map(String::as_str));
+        }
         [command, seeds, rest @ ..] if command == "contract" => {
             let seeds = seeds
                 .parse()
@@ -434,7 +441,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         }
         _ => {
             return Err(
-                "usage: bench merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip]]"
+                "usage: bench merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked]]"
                     .to_owned(),
             )
         }
