@@ -387,8 +387,7 @@ impl Contract {
                     .field
                     .records
                     .get(&counter)
-                    .map(|record| record.deletes.clone())
-                    .unwrap_or_default();
+                    .map_or_else(Vec::new, |record| record.deletes.clone());
                 for delete in deletes {
                     for k in 0..delete.len {
                         let gone = device.field.view.piece(delete.handle + k).is_err();
@@ -498,7 +497,7 @@ impl Contract {
     }
 
     /// The identity oracle over the run's end.
-    pub(super) fn judge(&self) -> Out<Failures> {
+    pub(super) fn judge(&self) -> Failures {
         let mut failures = Failures {
             honest: self.deployment.honest,
             ..Failures::default()
@@ -580,7 +579,7 @@ impl Contract {
                 }
             }
         }
-        Ok(failures)
+        failures
     }
 }
 
@@ -650,7 +649,7 @@ fn config(named: &Named, seeds: u32) -> Out<(serde_json::Value, usize)> {
         let mut contract = Contract::new(named.config, seed + 1, BOUND)?;
         let played = contract.play();
         let failures = match played {
-            Ok(()) => contract.judge()?,
+            Ok(()) => contract.judge(),
             Err(_) => Failures {
                 errors: 1,
                 ..Failures::default()
@@ -732,7 +731,7 @@ fn empty(root: bool) -> Out<(Failures, bool)> {
         .and_then(|()| contract.insert(1, 0, 1))
         .and_then(|()| contract.settle());
     let failures = match played {
-        Ok(()) => contract.judge()?,
+        Ok(()) => contract.judge(),
         Err(_) => Failures {
             errors: 1,
             ..Failures::default()

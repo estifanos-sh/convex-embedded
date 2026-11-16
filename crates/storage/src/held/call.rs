@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use sequence::chunk::key::{Author, El, Key, Run, Who};
+#[cfg(feature = "bench")]
+use sequence::chunk::key::El;
+use sequence::chunk::key::{Author, Key, Run, Who};
 use sequence::chunk::mint::mint;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::text::Span;
@@ -62,9 +64,6 @@ impl Field {
     /// of those records it holds, in view order; each record's row is then its deletes and its
     /// insert's spans in those keys.
     pub fn mint(&mut self, limit: usize) -> Result<Sweep, StorageError> {
-        if limit > 0 {
-            return Err(lost("built sweep"));
-        }
         let mut sweep = Sweep {
             base: self.offs,
             ..Sweep::default()
@@ -106,29 +105,48 @@ impl Field {
         Ok(sweep)
     }
 
-    fn neighbour(&self, mut index: u64, down: bool) -> Result<Option<(Run, i64)>, StorageError> {
-        loop {
-            let Some((piece, item, _)) = self.view.keyed_at(index) else {
-                return Ok(None);
-            };
-            #[cfg(feature = "bench")]
-            if self.controls.visible && piece.hidden > 0 {
-                if down {
-                    let Some(next) = index.checked_sub(1) else {
-                        return Ok(None);
-                    };
-                    index = next;
-                } else {
-                    index += 1;
-                }
-                continue;
-            }
-            let _ = down;
-            let Cell::Keyed { run, off } = &piece.cell else {
-                return Err(lost("keyed cell"));
-            };
-            return Ok(Some((Run::clone(run), off + i64::from(item))));
+    fn neighbour(&self, index: Option<u64>) -> Result<Option<(Run, i64)>, StorageError> {
+        let Some((piece, item, _)) = index.and_then(|index| self.view.keyed_at(index)) else {
+            return Ok(None);
+        };
+        let Cell::Keyed { run, off } = &piece.cell else {
+            return Err(lost("keyed cell"));
+        };
+        Ok(Some((Run::clone(run), off + i64::from(item))))
+    }
+
+    #[cfg(feature = "bench")]
+    fn visible(&self, gap: u64) -> (Option<u64>, Option<u64>) {
+        let hidden = |index: u64| {
+            self.view
+                .keyed_at(index)
+                .is_some_and(|(piece, _, _)| piece.hidden > 0)
+        };
+        let mut left = gap.checked_sub(1);
+        while let Some(index) = left.filter(|index| hidden(*index)) {
+            left = index.checked_sub(1);
         }
+        let mut right = gap;
+        while hidden(right) {
+            right += 1;
+        }
+        (left, Some(right))
+    }
+
+    #[cfg(feature = "bench")]
+    fn rooted(
+        &self,
+        mut made: sequence::chunk::mint::Minted,
+        alone: bool,
+    ) -> sequence::chunk::mint::Minted {
+        if self.controls.root && alone {
+            let mut run: Vec<El> = made.run.to_vec();
+            if let Some(first) = run.first_mut() {
+                *first = El::Inc(1);
+            }
+            made.run = run.into();
+        }
+        made
     }
 
     fn key_gap(
@@ -137,11 +155,15 @@ impl Field {
         cells: &[(u64, Handle)],
         sweep: &mut Sweep,
     ) -> Result<(), StorageError> {
-        let left = match gap.checked_sub(1) {
-            Some(index) => self.neighbour(index, true)?,
-            None => None,
+        let (below, above) = (gap.checked_sub(1), Some(gap));
+        #[cfg(feature = "bench")]
+        let (below, above) = if self.controls.visible {
+            self.visible(gap)
+        } else {
+            (below, above)
         };
-        let right = self.neighbour(gap, false)?;
+        let left = self.neighbour(below)?;
+        let right = self.neighbour(above)?;
         if let (Some(&(first, _)), Some(&(last, _))) = (cells.first(), cells.last()) {
             sweep.passed += last - first + 1 - cells.len() as u64;
         }
@@ -149,7 +171,7 @@ impl Field {
         let left_key = left.as_ref().map(|(run, off)| Key::char(run, *off));
         let right_key = right.as_ref().map(|(run, off)| Key::char(run, *off));
         let author = self.author();
-        let mut made = mint(
+        let made = mint(
             left_key.as_ref(),
             right_key.as_ref(),
             cells.len(),
@@ -159,14 +181,7 @@ impl Field {
         )
         .map_err(super::view::engine)?;
         #[cfg(feature = "bench")]
-        if self.controls.root && left.is_none() && right.is_none() {
-            let mut run: Vec<El> = made.run.to_vec();
-            if let Some(first) = run.first_mut() {
-                *first = El::Inc(1);
-            }
-            made.run = run.into();
-        }
-        let _ = &mut made;
+        let made = self.rooted(made, left.is_none() && right.is_none());
         for (k, (_, handle)) in cells.iter().enumerate() {
             let off = made.off + i64::try_from(k).map_err(|_| lost("length"))?;
             let run = Run::clone(&made.run);

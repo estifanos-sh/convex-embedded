@@ -195,16 +195,33 @@ fn pending(records: usize) -> Out<Value> {
         .values()
         .map(|record| field.encode(record).len())
         .sum();
+    let records_bytes = usize::try_from(HEAP.measure(|| field.records.clone()).0.live).unwrap_or(0);
+    let tree_bytes = field.view.tree.heap() - tree0;
+    let (minting, compared_minting) = (steps(&field), field.view.compared);
+    let (authored, compared_authored) = (minting - steps0, compared_minting - compared);
+    let mut sweeps = 0;
+    loop {
+        let sweep = field.mint(64).map_err(held)?;
+        if sweep.minted.is_empty() {
+            break;
+        }
+        sweeps += 1;
+        let count = field.size(ROW_BOUND).map_err(held)?;
+        field.send(count);
+    }
     Ok(json!({
+        "mintSteps/record": per(steps(&field) - minting, records),
+        "mintCompared/record": per(field.view.compared - compared_minting, records),
+        "sweeps": sweeps,
         "held": "pending",
         "records": records,
-        "compared/record": per(field.view.compared - compared, records),
-        "steps/record": per(steps(&field) - steps0, records),
+        "compared/record": per(compared_authored, records),
+        "steps/record": per(authored, records),
         "storedBytes/record": ratio(stored, records),
         "residentBytes/record": ratio(usize::try_from(usage.live).unwrap_or(0), records),
         "peakBytes/record": ratio(usize::try_from(usage.peak).unwrap_or(0), records),
-        "treeBytes/record": ratio(field.view.tree.heap() - tree0, records),
-        "recordsBytes/record": ratio(usize::try_from(HEAP.measure(|| field.records.clone()).0.live).unwrap_or(0), records),
+        "treeBytes/record": ratio(tree_bytes, records),
+        "recordsBytes/record": ratio(records_bytes, records),
         "pieceSize": size_of::<storage::held::Piece>(),
         "recordSize": size_of::<storage::held::Record>(),
         "insertSize": size_of::<storage::held::Insert>(),
@@ -405,7 +422,12 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         "pending",
         &p1,
         &p2,
-        &["compared/record", "steps/record"],
+        &[
+            "compared/record",
+            "steps/record",
+            "mintSteps/record",
+            "mintCompared/record",
+        ],
     );
     let (n1, n2) = (nest(100, false)?, nest(1000, false)?);
     println!("{n1}\n{n2}");
