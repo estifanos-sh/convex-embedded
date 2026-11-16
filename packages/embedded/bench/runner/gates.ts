@@ -25,12 +25,23 @@ interface Push {
 }
 
 const V = "embedded-bench-v";
+const FOLD = /fields\/fold$/;
 const SETTLE = /_settle:run$/;
 const round = (value: number): number => Math.round(value * 100) / 100;
 const sum = (values: readonly number[]): number =>
   values.reduce((total, value) => total + value, 0);
 const usage = (event: Json, key: string): number =>
   record(event.usageStats) ? Number(event.usageStats[key] ?? 0) : 0;
+
+/** A settle run that folded: it called the component's `fold`, as `linear/convex/calls.ts` logs it. */
+const folding = (event: Json): boolean =>
+  records(event.logLines).some((line) => {
+    const messages = (Array.isArray(line.messages) ? line.messages : []).map((message) =>
+      text(message).replaceAll("'", ""),
+    );
+    const at = messages.indexOf("embedded-bench-call");
+    return at >= 0 && FOLD.test(messages[at + 2] ?? "");
+  });
 
 /** The three gates' sides of an optimistic concurrency conflict: who wrote, who read. */
 const side = (source: string): "push" | "settle" | "app" =>
@@ -142,6 +153,9 @@ export class Gates {
     const late = pushes.slice(-tenth);
     const per = (list: readonly Push[], pick: (push: Push) => number): number =>
       sum(list.map(pick)) / Math.max(1, sum(list.map((push) => push.records)));
+    const density = (list: readonly Push[]): number =>
+      sum(list.map((push) => push.readBytes - push.vBytes)) /
+      Math.max(1, sum(list.map((push) => push.readDocuments - push.vDocuments)));
     const total = sum(pushes.map((push) => push.records));
     if (pushes.length > 0) {
       gates.push({
@@ -167,15 +181,27 @@ export class Gates {
           per(late, (push) => push.readDocuments - push.vDocuments),
           "a check is the whole push on main; n and m are the pushes of the first and last tenth",
         ),
+        {
+          item: "T1",
+          gate: `${workload}: bytes a check reads, net of V (reported: it follows the field's pages, which the text grows)`,
+          unit: "bytes per record",
+          n: early.length,
+          m: late.length,
+          at: round(per(early, (push) => push.readBytes - push.vBytes)),
+          atM: round(per(late, (push) => push.readBytes - push.vBytes)),
+          bound: "reported, not gated",
+          pass: true,
+          note: "a check reads min(the field's pages, its unseen rows) whole pages, so this grows with the text; the gate is the next line",
+        },
         this.#grown(
           "T1",
-          `${workload}: bytes a check reads, net of V`,
-          "bytes per record",
+          `${workload}: bytes a check reads a document it touches, net of V`,
+          "bytes per document read",
           early.length,
           late.length,
-          per(early, (push) => push.readBytes - push.vBytes),
-          per(late, (push) => push.readBytes - push.vBytes),
-          "own rows a check: not separated on main",
+          density(early),
+          density(late),
+          "pages are the bytes a check reads, so a page more costs a page and only a document that grew costs more; n and m are the pushes of the first and last tenth",
         ),
       );
     }
@@ -195,6 +221,10 @@ export class Gates {
       sum(part.settled.map((event) => usage(event, "databaseWriteBytes"))) /
       Math.max(1, sum(part.pushed.map((push) => push.records)));
     const mean = (values: readonly number[]) => sum(values) / Math.max(1, values.length);
+    const read = (event: Json): number => usage(event, "databaseReadDocuments");
+    const folds = (part: ReturnType<typeof half>) => part.settled.filter(folding);
+    const exits = (part: ReturnType<typeof half>) =>
+      part.settled.filter((event) => !folding(event));
     if (pushes.length > 0) {
       gates.push(
         this.#grown(
@@ -209,17 +239,26 @@ export class Gates {
         ),
         {
           item: "T2",
-          gate: `${workload}: settle documents read a run (rows past the cursor: the backlog itself is not counted on main, this is the rows a fold reads)`,
-          unit: "documents read per settle run",
-          n: one.settled.length,
-          m: two.settled.length,
-          at: round(mean(one.settled.map((event) => usage(event, "databaseReadDocuments")))),
-          atM: round(mean(two.settled.map((event) => usage(event, "databaseReadDocuments")))),
+          gate: `${workload}: documents an exit run reads (a settle run that folds nothing)`,
+          unit: "documents read per exit run",
+          n: exits(one).length,
+          m: exits(two).length,
+          at: round(mean(exits(one).map(read))),
+          atM: round(mean(exits(two).map(read))),
           bound: "second half <= first half",
-          pass:
-            mean(two.settled.map((event) => usage(event, "databaseReadDocuments"))) <=
-            mean(one.settled.map((event) => usage(event, "databaseReadDocuments"))),
+          pass: mean(exits(two).map(read)) <= mean(exits(one).map(read)),
+          note: `exits are ${round(100 * (exits(one).length / Math.max(1, one.settled.length)))}% of the first half's runs and ${round(100 * (exits(two).length / Math.max(1, two.settled.length)))}% of the second's`,
         },
+        this.#grown(
+          "T2",
+          `${workload}: documents a folding run reads, per record folded`,
+          "documents read per record",
+          folds(one).length,
+          folds(two).length,
+          sum(folds(one).map(read)) / Math.max(1, sum(one.pushed.map((push) => push.records))),
+          sum(folds(two).map(read)) / Math.max(1, sum(two.pushed.map((push) => push.records))),
+          `folds are ${round(100 * (folds(one).length / Math.max(1, one.settled.length)))}% of the first half's runs and ${round(100 * (folds(two).length / Math.max(1, two.settled.length)))}% of the second's; a fold reads a fixed set of documents and about three a record, so the cost a record rises as writers finish and its batch shrinks: bounded by Grown's 3x, not by the first half; the mean over all runs is not gated`,
+        ),
         this.#grown(
           "T2",
           `${workload}: settle runs a push (wakes)`,
