@@ -9,6 +9,9 @@
 //!         | 4 slot zig(counter)                -- a drop: the item, wherever it stands
 //!         | 5 slot zig(counter) spans          -- a move: the item to the one key it names
 //!         | 6 slot zig(counter) lp(key) opt(value) -- a set: one key of the item; none unsets it
+//!         | 7 parent spans (slot zig(counter) value)* -- a tree's put: nodes of one parent
+//!         | 8 slot zig(counter) parent spans  -- a tree's move: the node under its parent, to one key
+//! parent  = opt(slot zig(counter))            -- none: a root
 //! answer  = uv(records) (zig(counter) uv(ops) op*)* router
 //! ```
 //!
@@ -59,6 +62,19 @@ pub enum Op {
         key: String,
         value: Option<Value>,
     },
+    /// A tree's nodes at the keys `spans` name, one a node, each a child of `parent`, none for a
+    /// root.
+    Nest {
+        parent: Option<ItemId>,
+        spans: Vec<Span>,
+        items: Vec<Item>,
+    },
+    /// A tree's node under `parent`, none for a root, to the key `span` names, one long.
+    Hang {
+        id: ItemId,
+        parent: Option<ItemId>,
+        span: Span,
+    },
 }
 
 impl Op {
@@ -69,8 +85,9 @@ impl Op {
             Self::Insert { spans, .. }
             | Self::Delete { spans }
             | Self::Mark { spans, .. }
-            | Self::Put { spans, .. } => spans,
-            Self::Move { span, .. } => std::slice::from_ref(span),
+            | Self::Put { spans, .. }
+            | Self::Nest { spans, .. } => spans,
+            Self::Move { span, .. } | Self::Hang { span, .. } => std::slice::from_ref(span),
             Self::Drop { .. } | Self::Set { .. } => &[],
         }
     }
@@ -114,11 +131,29 @@ impl Op {
                 out.str(key);
                 opt_value(out, value.as_ref());
             }
+            Self::Nest {
+                parent,
+                spans,
+                items,
+            } => {
+                out.u32(7);
+                out.option(parent.as_ref(), &mut |out, parent| parent.write(out));
+                codec::spans(out, spans);
+                for item in items {
+                    item.write(out);
+                }
+            }
+            Self::Hang { id, parent, span } => {
+                out.u32(8);
+                id.write(out);
+                out.option(parent.as_ref(), &mut |out, parent| parent.write(out));
+                codec::spans(out, std::slice::from_ref(span));
+            }
         }
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        match reader.tag(7)? {
+        match reader.tag(9)? {
             0 => {
                 let spans = codec::read_spans(reader)?;
                 let at = reader.at();
@@ -141,14 +176,7 @@ impl Op {
                 })
             }
             3 => {
-                let at = reader.at();
-                let spans = codec::read_spans(reader)?;
-                let n = length(&spans)
-                    .ok_or_else(|| reader.refusal_at(at, "a put's spans within a length"))?;
-                let mut items = Vec::with_capacity(n.min(reader.rest().len()));
-                for _ in 0..n {
-                    items.push(Item::read(reader, Names::Own)?);
-                }
+                let (spans, items) = put(reader)?;
                 Ok(Self::Put { spans, items })
             }
             4 => Ok(Self::Drop {
@@ -156,19 +184,65 @@ impl Op {
             }),
             5 => {
                 let id = ItemId::read(reader, Names::Own)?;
-                let at = reader.at();
-                let mut spans = codec::read_spans(reader)?;
-                match (spans.pop(), spans.is_empty()) {
-                    (Some(span), true) if span.len == 1 => Ok(Self::Move { id, span }),
-                    _ => Err(reader.refusal_at(at, "a move's one key")),
-                }
+                Ok(Self::Move {
+                    id,
+                    span: one(reader)?,
+                })
             }
-            _ => Ok(Self::Set {
+            6 => Ok(Self::Set {
                 id: ItemId::read(reader, Names::Own)?,
                 key: reader.str()?,
                 value: read_opt_value(reader)?,
             }),
+            7 => {
+                let parent = parent(reader)?;
+                let (spans, items) = put(reader)?;
+                Ok(Self::Nest {
+                    parent,
+                    spans,
+                    items,
+                })
+            }
+            _ => {
+                let id = ItemId::read(reader, Names::Own)?;
+                let parent = parent(reader)?;
+                Ok(Self::Hang {
+                    id,
+                    parent,
+                    span: one(reader)?,
+                })
+            }
         }
+    }
+}
+
+/// A put's spans and its items, one a key.
+fn put(reader: &mut Reader<'_>) -> Result<(Vec<Span>, Vec<Item>), Refusal> {
+    let at = reader.at();
+    let spans = codec::read_spans(reader)?;
+    let n = length(&spans).ok_or_else(|| reader.refusal_at(at, "a put's spans within a length"))?;
+    let mut items = Vec::with_capacity(n.min(reader.rest().len()));
+    for _ in 0..n {
+        items.push(Item::read(reader, Names::Own)?);
+    }
+    Ok((spans, items))
+}
+
+/// A move's one key.
+fn one(reader: &mut Reader<'_>) -> Result<Span, Refusal> {
+    let at = reader.at();
+    let mut spans = codec::read_spans(reader)?;
+    match (spans.pop(), spans.is_empty()) {
+        (Some(span), true) if span.len == 1 => Ok(span),
+        _ => Err(reader.refusal_at(at, "a move's one key")),
+    }
+}
+
+fn parent(reader: &mut Reader<'_>) -> Result<Option<ItemId>, Refusal> {
+    if reader.bool()? {
+        Ok(Some(ItemId::read(reader, Names::Own)?))
+    } else {
+        Ok(None)
     }
 }
 

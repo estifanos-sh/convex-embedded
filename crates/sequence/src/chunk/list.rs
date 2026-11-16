@@ -77,7 +77,7 @@ pub fn render<'a>(chunks: &[&'a Chunk]) -> Vec<&'a Item> {
 }
 
 /// The indices of `seq` in one longest strictly increasing subsequence, the leftmost tails.
-fn increasing(seq: &[usize]) -> Vec<usize> {
+pub(super) fn increasing(seq: &[usize]) -> Vec<usize> {
     let mut tails: Vec<usize> = Vec::new();
     let mut back: Vec<Option<usize>> = Vec::with_capacity(seq.len());
     for (index, value) in seq.iter().enumerate() {
@@ -104,7 +104,7 @@ fn increasing(seq: &[usize]) -> Vec<usize> {
 
 #[cold]
 #[inline(never)]
-fn unheld(id: &ItemId) -> Error {
+pub(super) fn unheld(id: &ItemId) -> Error {
     Error::invalid(format!(
         "a write naming an _id its base does not hold, or twice ({})",
         id.counter
@@ -274,7 +274,7 @@ fn unobject() -> Error {
 
 /// A set of each key `now` changed on `item`, compared by bytes, in key order: assigned, or unset
 /// when `now` lacks it.
-fn assigned(item: &Item, now: &Value, ops: &mut Vec<Op>) -> Result<(), Error> {
+pub(super) fn assigned(item: &Item, now: &Value, ops: &mut Vec<Op>) -> Result<(), Error> {
     let (Value::Object(was), Value::Object(now)) = (&item.value, now) else {
         return if item.value.encode() == now.encode() {
             Ok(())
@@ -323,7 +323,7 @@ pub fn remint(
             }
         }
     }
-    let mut built = Built::default();
+    let mut entries = Vec::new();
     for chunk in chunks.iter_mut() {
         let items = chunk.items.as_mut().ok_or_else(itemless)?;
         let mut list = items.list.iter_mut();
@@ -335,31 +335,40 @@ pub fn remint(
                     counter: *counter,
                 };
                 *counter += 1;
-                built.place(
-                    Placed {
-                        id: item.id,
-                        run: Run::clone(&seg.run),
-                        off: seg.off + count(at),
-                    },
-                    bound,
-                    next,
-                    version,
-                );
+                entries.push(Placed {
+                    id: item.id,
+                    run: Run::clone(&seg.run),
+                    off: seg.off + count(at),
+                    node: None,
+                });
             }
         }
         if list.next().is_some() {
             return Err(unitemed());
         }
     }
-    built.close(
-        ItemId {
-            author,
-            counter: *counter,
-        },
-        next,
-        version,
-    );
-    Ok((Index::new(built.shelves), built.ids))
+    let empty = ItemId {
+        author,
+        counter: *counter,
+    };
+    Ok(index(entries, bound, next, version, empty))
+}
+
+/// An id index built from nothing in one pass from `entries` in id order, its chunks filled to
+/// `bound` and numbered from `next`; `empty` is the least id of its one chunk when there are none.
+pub fn index(
+    entries: Vec<Placed>,
+    bound: &Bound,
+    next: &mut Inc,
+    version: u32,
+    empty: ItemId,
+) -> (Index, Vec<Ids>) {
+    let mut built = Built::default();
+    for placed in entries {
+        built.place(placed, bound, next, version);
+    }
+    built.close(empty, next, version);
+    (Index::new(built.shelves), built.ids)
 }
 
 /// A reset's id index as it is built: the chunks closed so far and the entries of the one open.
@@ -376,7 +385,7 @@ impl Built {
     fn place(&mut self, placed: Placed, bound: &Bound, next: &mut Inc, version: u32) {
         let mut size = spelled(&placed, self.entries.last());
         let count = u64::try_from(self.entries.len() + 1).unwrap_or(u64::MAX);
-        if !self.entries.is_empty() && Bytes::width(count) + self.bytes + size > bound.bytes {
+        if !self.entries.is_empty() && 1 + Bytes::width(count) + self.bytes + size > bound.bytes {
             self.close(placed.id, next, version);
             size = spelled(&placed, None);
         }

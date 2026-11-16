@@ -56,10 +56,10 @@ impl Routing {
     }
 }
 
-#[derive(Default)]
-struct Store {
-    chunks: HashMap<Inc, Chunk>,
-    ids: HashMap<Inc, Ids>,
+#[derive(Clone, Default)]
+pub(super) struct Store {
+    pub(super) chunks: HashMap<Inc, Chunk>,
+    pub(super) ids: HashMap<Inc, Ids>,
 }
 
 impl Chunks for Store {
@@ -527,7 +527,11 @@ impl Oracle {
                     self.absent += 1;
                 }
             }
-            Op::Insert { .. } | Op::Delete { .. } | Op::Mark { .. } => {}
+            Op::Insert { .. }
+            | Op::Delete { .. }
+            | Op::Mark { .. }
+            | Op::Nest { .. }
+            | Op::Hang { .. } => {}
         }
     }
 
@@ -904,8 +908,12 @@ fn apply(
                 }
             }
         }
-        Op::Insert { .. } | Op::Delete { .. } | Op::Mark { .. } => {
-            return Err("a text op in a list".to_owned());
+        Op::Insert { .. }
+        | Op::Delete { .. }
+        | Op::Mark { .. }
+        | Op::Nest { .. }
+        | Op::Hang { .. } => {
+            return Err("a text or tree op in a list".to_owned());
         }
     }
     Ok(())

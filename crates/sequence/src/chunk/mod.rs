@@ -11,6 +11,7 @@
 //! - `marks`, `codec`: a chunk's mark section and its bytes.
 //! - `items`: a list's items, their ids and the id index.
 //! - `list`: a list's value, its diff and its ids minted again at a reset.
+//! - `tree`: a tree's value and its diff; `fold/nodes` its fold.
 //! - `op`: a record's ops and the answer that carries them.
 //! - `fold`: the kind-generic fold, view and diff.
 //! - `writers`: the field's writer dictionary, which keys name by index.
@@ -28,4 +29,5 @@ pub mod mint;
 pub mod op;
 pub mod router;
 pub mod text;
+pub mod tree;
 pub mod writers;

@@ -471,8 +471,13 @@ pub(super) fn translate(maps: &Maps, ops: &[Op], upto: u32, own: Option<u32>) ->
                 }
                 marks.push((key.clone(), value.clone(), pieces));
             }
-            Op::Put { .. } | Op::Drop { .. } | Op::Move { .. } | Op::Set { .. } => {
-                return Err("a list op in a text".to_owned());
+            Op::Put { .. }
+            | Op::Drop { .. }
+            | Op::Move { .. }
+            | Op::Set { .. }
+            | Op::Nest { .. }
+            | Op::Hang { .. } => {
+                return Err("a list or tree op in a text".to_owned());
             }
         }
     }

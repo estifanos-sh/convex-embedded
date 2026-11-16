@@ -33,7 +33,15 @@
 //!   that re-key their chunks): documents an op within 1.5x of the spike's and the last rounds'
 //!   within 1.5x of the first's;
 //! - `chunk held` counts lane 7's held field (`storage::held`): install, view and read at N and
-//!   10N, pending records held as anchors, and the offline nest (`chunk/held.rs`).
+//!   10N, pending records held as anchors, and the offline nest (`chunk/held.rs`);
+//! - `chunk trees <seeds> [cycles]` runs the trees search (`trees.rs`) over every config with the
+//!   identity oracle (each standing node once, its parent, key and value as the commit-order rule
+//!   says, the fold's flips the oracle's, every device's mirror the head) and prints one line
+//!   each; `cycles` folds without the cycle rule, which must fail. `bench/walker.ts chunk trees`
+//!   prints the same lines;
+//! - `chunk treecost` counts arch/writers/wtree.md's trees with real chunks and whole-tree writes
+//!   at 2,000 and 20,000 nodes and 10 and 100 writers: documents an op within 1.5x of the spike's
+//!   5.65 and within 1.5x at 10x nodes, nothing lost, duplicated or misplaced.
 //!
 //! Each prints its report line last, the size beside its counted cause
 //! (`docs/engineering/size.yaml`: size is reported, never gated).
@@ -46,6 +54,7 @@ mod hostile;
 mod lists;
 mod replica;
 mod search;
+mod trees;
 mod typing;
 mod world;
 
@@ -327,6 +336,80 @@ fn listed(seeds: &str, flag: Option<&String>) -> Result<(), String> {
     }
 }
 
+fn treed(seeds: &str, flag: Option<&String>) -> Result<(), String> {
+    let seeds: u32 = seeds.parse().map_err(|error| format!("{seeds}: {error}"))?;
+    let cyclic = match flag.map(String::as_str) {
+        None => false,
+        Some("cycles") => true,
+        Some(other) => return Err(format!("chunk trees: no control {other}")),
+    };
+    let mut failed = 0;
+    for config in &trees::CONFIGS {
+        let line = trees::search(config, seeds, cyclic)?;
+        failed += line
+            .get("failures")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(1);
+        println!("{line}");
+    }
+    match (cyclic, failed) {
+        (false, 0) | (true, 1..) => Ok(()),
+        (false, _) => Err(format!("chunk trees: {failed} failing runs")),
+        (true, 0) => Err("chunk trees: the cycles control found nothing".to_owned()),
+    }
+}
+
+/// arch/writers/wtree.md's index layout: documents an op, the most of its eight rows.
+const TREE_SPIKE: f64 = 5.65;
+
+/// Documents an op at 2,000 and 20,000 nodes by 10 and 100 writers: red when 10x the nodes reads
+/// past 1.5x the documents an op, or a row past 1.5x the spike's.
+fn treecost() -> Result<(), String> {
+    let mut red = Vec::new();
+    for writers in [10, 100] {
+        let mut docs = Vec::new();
+        for nodes in [2000, 20000] {
+            let line = trees::cost(nodes, writers)?;
+            let n = line
+                .get("docsAnOp")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(f64::INFINITY);
+            for fault in [
+                "duplicates",
+                "lost",
+                "extra",
+                "misparented",
+                "misplaced",
+                "wrong",
+            ] {
+                if line.get(fault).and_then(serde_json::Value::as_u64) != Some(0) {
+                    red.push(format!("{nodes} nodes, {writers} writers: {fault}"));
+                }
+            }
+            if n > TREE_SPIKE * 1.5 {
+                red.push(format!(
+                    "{nodes} nodes, {writers} writers: {n} documents an op, past {}",
+                    TREE_SPIKE * 1.5
+                ));
+            }
+            docs.push(n);
+            println!("{line}");
+        }
+        if let [small, large] = docs.as_slice() {
+            if *large > small * 1.5 {
+                red.push(format!(
+                    "{writers} writers: {small} documents an op at 2,000 nodes, {large} at 20,000"
+                ));
+            }
+        }
+    }
+    if red.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("chunk treecost: {}", red.join("; ")))
+    }
+}
+
 /// build2.md §5's lists row: documents an op at 2,000 items and 100 writers.
 const LIST_SPIKE: f64 = 3.85;
 
@@ -410,8 +493,10 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command, seeds, rest @ ..] if command == "lists" => listed(seeds, rest.first()),
         [command] if command == "listcost" => listcost(),
         [command, rest @ ..] if command == "held" => held::run(rest),
+        [command, seeds, rest @ ..] if command == "trees" => treed(seeds, rest.first()),
+        [command] if command == "treecost" => treecost(),
         _ => Err(
-            "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost"
+            "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost | chunk trees <seeds> [cycles] | chunk treecost"
                 .to_owned(),
         ),
     }

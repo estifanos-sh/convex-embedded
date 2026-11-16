@@ -1355,6 +1355,9 @@ const chunkParity = async (runner: string, prefix: string): Promise<string[]> =>
     ["lists", "500"],
     ["lists", "200", "key"],
     ["listcost"],
+    ["trees", "300"],
+    ["trees", "100", "cycles"],
+    ["treecost"],
   ]) {
     const ran = workspace.outcome(harness, ["merge", "chunk", ...args]);
     writeFileSync(at(prefix, `chunk-${args.join("-")}.jsonl`), ran.output);
@@ -1372,6 +1375,7 @@ const chunkParity = async (runner: string, prefix: string): Promise<string[]> =>
     ["codec"],
     ["lists", "100"],
     ["lists", "50", "key"],
+    ["trees", "100"],
   ]) {
     const [rust, typescript] = await Promise.all([
       workspace.capture(harness, ["merge", "chunk", ...args], {}, false),

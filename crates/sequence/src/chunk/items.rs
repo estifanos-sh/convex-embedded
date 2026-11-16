@@ -11,12 +11,15 @@
 //!
 //! ```text
 //! items     = (slot zig(counter) value)*        -- one a position, in key order
-//! ids       = uv(n) (slot zig(counter) uv(shared) uv(more) element* zig(offset))*
+//! ids       = bool(tree) uv(n) (slot zig(counter) uv(shared) uv(more) element* zig(offset) node?)*
+//! node      = opt(slot zig(counter)) uv(k) u32(children)*  -- a tree's: its parent, its heights
 //! directory = uv(n) (u32(chunk) slot zig(counter) u32(version) u32(entries))*
 //! ```
 //!
 //! A slot spells an author as a key's place does (`codec.rs`); a chunk or an index names no
-//! `Own`, a record's ops may. An entry's key is spelled against the entry before it.
+//! `Own`, a record's ops may. An entry's key is spelled against the entry before it. A tree's
+//! index chunk holds a node beside each entry (arch/writers/wtree.md): its parent and how many of
+//! its live children stand at each height, which its ancestor walks and Depth read.
 
 use std::cmp::Ordering;
 
@@ -108,12 +111,76 @@ impl Items {
     }
 }
 
-/// One entry of the id index: an item's id and the key it stood at when the entry was written.
+/// One entry of the id index: an item's id and the key it stood at when the entry was written,
+/// and a tree's node.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Placed {
     pub id: ItemId,
     pub run: Run,
     pub off: i64,
+    pub node: Option<Node>,
+}
+
+/// A tree node's place in its tree: its parent, none for a root, and how many of its live
+/// children stand at each height, a leaf's first.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Node {
+    pub parent: Option<ItemId>,
+    pub heights: Vec<u32>,
+}
+
+impl Node {
+    /// One for a leaf, else one more than its tallest live child.
+    #[must_use]
+    pub fn height(&self) -> usize {
+        self.heights
+            .iter()
+            .rposition(|n| *n > 0)
+            .map_or(1, |at| at + 2)
+    }
+
+    /// A live child's height counted again, from `was` to `now`, zero meaning none.
+    pub fn regrown(&mut self, was: usize, now: usize) {
+        if let Some(n) = was.checked_sub(1).and_then(|at| self.heights.get_mut(at)) {
+            *n = n.saturating_sub(1);
+        }
+        if let Some(at) = now.checked_sub(1) {
+            if self.heights.len() <= at {
+                self.heights.resize(at + 1, 0);
+            }
+            if let Some(n) = self.heights.get_mut(at) {
+                *n += 1;
+            }
+        }
+        while self.heights.last() == Some(&0) {
+            self.heights.pop();
+        }
+    }
+
+    fn write(&self, out: &mut Bytes) {
+        out.bool(self.parent.is_some());
+        if let Some(parent) = &self.parent {
+            parent.write(out);
+        }
+        out.count(self.heights.len());
+        for n in &self.heights {
+            out.u32(*n);
+        }
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let parent = if reader.bool()? {
+            Some(ItemId::read(reader, Names::Indexed)?)
+        } else {
+            None
+        };
+        let n = reader.count()?;
+        let mut heights = Vec::with_capacity(n);
+        for _ in 0..n {
+            heights.push(reader.u32()?);
+        }
+        Ok(Self { parent, heights })
+    }
 }
 
 impl Placed {
@@ -122,6 +189,9 @@ impl Placed {
         self.id.write(out);
         run(out, &self.run, prev.map(|prev| &*prev.run), 0);
         out.i64(self.off);
+        if let Some(node) = &self.node {
+            node.write(out);
+        }
     }
 
     #[must_use]
@@ -154,6 +224,12 @@ impl Ids {
             .and_then(|index| self.entries.get(index))
     }
 
+    pub fn get_mut(&mut self, id: &ItemId) -> Option<&mut Placed> {
+        self.search(id)
+            .ok()
+            .and_then(|index| self.entries.get_mut(index))
+    }
+
     /// Writes `id`'s entry, adding it where its id sorts.
     pub fn set(&mut self, placed: Placed) {
         match self.search(&placed.id) {
@@ -173,6 +249,11 @@ impl Ids {
     }
 
     pub fn write(&self, out: &mut Bytes) {
+        out.bool(
+            self.entries
+                .first()
+                .is_some_and(|entry| entry.node.is_some()),
+        );
         out.count(self.entries.len());
         let mut prev: Option<&Placed> = None;
         for entry in &self.entries {
@@ -189,6 +270,7 @@ impl Ids {
     }
 
     pub fn read(reader: &mut Reader<'_>, number: Inc) -> Result<Self, Refusal> {
+        let tree = reader.bool()?;
         let n = reader.count()?;
         let mut entries: Vec<Placed> = Vec::with_capacity(n);
         for _ in 0..n {
@@ -199,11 +281,13 @@ impl Ids {
                 &[],
                 Names::Indexed,
             )?;
-            entries.push(Placed {
-                id,
-                run,
-                off: reader.i64()?,
-            });
+            let off = reader.i64()?;
+            let node = if tree {
+                Some(Node::read(reader)?)
+            } else {
+                None
+            };
+            entries.push(Placed { id, run, off, node });
         }
         Ok(Self { number, entries })
     }
