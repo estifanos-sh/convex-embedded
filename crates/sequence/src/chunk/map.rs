@@ -182,21 +182,6 @@ impl Maps {
         self.maps.insert(map.inc, map);
     }
 
-    #[must_use]
-    pub fn get(&self, inc: Inc) -> Option<&Map> {
-        self.maps.get(&inc)
-    }
-
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.maps.len()
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.maps.is_empty()
-    }
-
     /// Every span of `span` in the keys of the incarnations that stand at version `upto`, naming
     /// in `read` each map it went through.
     pub fn current(

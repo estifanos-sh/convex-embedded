@@ -179,16 +179,6 @@ impl<'a> Key<'a> {
         }
     }
 
-    /// The key as elements of its own.
-    #[must_use]
-    pub fn whole(&self) -> Vec<El> {
-        let mut out = self.run.to_vec();
-        if let Some(off) = self.off {
-            out.push(El::Off(off));
-        }
-        out
-    }
-
     /// The two keys element by element past the first, a prefix before its extensions: their
     /// incarnations are equal, or the caller ranked them already.
     #[must_use]

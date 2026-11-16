@@ -37,10 +37,6 @@ export class Router {
     return this.#entries[0]?.inc;
   }
 
-  holds(inc: Inc): boolean {
-    return this.#ranks.has(inc);
-  }
-
   rank(inc: Inc): number {
     const rank = this.#ranks.get(inc);
     if (rank === undefined)

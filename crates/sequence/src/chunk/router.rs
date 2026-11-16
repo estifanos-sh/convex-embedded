@@ -68,11 +68,6 @@ impl Router {
         self.entries.first().map(|entry| entry.inc)
     }
 
-    #[must_use]
-    pub fn holds(&self, inc: Inc) -> bool {
-        self.ranks.contains_key(&inc)
-    }
-
     pub fn rank(&self, inc: Inc) -> Result<usize, Error> {
         self.ranks.get(&inc).copied().ok_or_else(|| unknown(inc))
     }

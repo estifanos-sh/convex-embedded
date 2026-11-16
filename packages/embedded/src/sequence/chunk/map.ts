@@ -121,14 +121,6 @@ export class KeyMaps {
     this.#maps.set(map.inc, map);
   }
 
-  get(inc: Inc): KeyMap | undefined {
-    return this.#maps.get(inc);
-  }
-
-  get size(): number {
-    return this.#maps.size;
-  }
-
   /** Every span of `span` in the keys of the incarnations that stand at version `upto`, naming in
    * `read` each map it went through. */
   current(span: Span, upto: number, read: Set<Inc>): Span[] {
