@@ -248,7 +248,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// The definition of `table`. A table of the deployment's own is refused as the deployment
-    /// refuses a replicated function's access to it (`assertReplicatedTable`); a name in no schema
+    /// refuses a replicated function's access to it (`ensureReplicatedTable`); a name in no schema
     /// is unknown.
     pub(crate) fn def(&self, table: &str) -> Result<Arc<TableDef>, Fault> {
         self.env.store.table(table).map_err(|_| {
