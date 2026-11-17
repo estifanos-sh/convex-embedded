@@ -10,7 +10,6 @@
 //!
 //! Architecture: `docs/content/architecture/crates/lsm.md`.
 
-#![feature(vec_push_within_capacity)]
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 

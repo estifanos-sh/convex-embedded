@@ -45,6 +45,10 @@ const VP = process.env.CONVEX_EMBEDDED_VP || join(ROOT, "node_modules/.bin/vp");
 // `cargo rustc` builds the library as this one crate type: beside an `rlib`, cargo would drop the
 // profile's LTO.
 const LIBRARY = ["--lib", "--verbose", "--crate-type"];
+// The native and mobile libraries carry no panic locations, as `.cargo/config.toml` has the browser
+// module's: a panic still ends its store as `EMBEDDED_INVARIANT`, and only its file:line is lost.
+// Joined after each target's own rustflags.
+const LOCATIONS = ["--config", `target.'cfg(all())'.rustflags=["-Zlocation-detail=none"]`];
 const MEMORY_SECTION = "convex-embedded.memory";
 const PAGE = 65536;
 // Every engine with OPFS sync access handles runs SIMD (Chrome 91, Firefox 89, Safari 16.4), and
@@ -265,6 +269,7 @@ const native = (heap: boolean): string => {
       "--profile",
       name,
       ...(heap ? ["--features", "heap"] : []),
+      ...LOCATIONS,
       "--locked",
     ],
     { CARGO_TARGET_DIR: target },
@@ -1153,7 +1158,16 @@ const ios = (env: Env = process.env): void => {
   for (const triple of chosen) {
     const log = cargo(
       `mobile-${triple}`,
-      ["rustc", ...MOBILE_CRATE, "staticlib", "--features", "abi-c", "--target", triple],
+      [
+        "rustc",
+        ...MOBILE_CRATE,
+        "staticlib",
+        "--features",
+        "abi-c",
+        "--target",
+        triple,
+        ...LOCATIONS,
+      ],
       {
         ...env,
         CARGO_TARGET_DIR: TARGET,
@@ -1274,6 +1288,7 @@ const android = (env: Env = process.env): void => {
         "cdylib",
         "--features",
         env.CONVEX_EMBEDDED_DIAGNOSTICS === "1" ? "abi-jni,diagnostics" : "abi-jni",
+        ...LOCATIONS,
         "--",
         "-C",
         "link-arg=-lc++abi",

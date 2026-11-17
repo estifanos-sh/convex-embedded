@@ -25,19 +25,14 @@ impl<T> Pages<T> {
     const PER: usize = PAGE_BYTES / std::mem::size_of::<T>();
 
     pub(crate) fn push(&mut self, item: T) {
-        let item = match self.pages.last_mut() {
-            Some(page) => match page.push_within_capacity(item) {
-                Ok(_) => {
-                    self.len += 1;
-                    return;
-                }
-                Err(item) => item,
-            },
-            None => item,
-        };
-        let mut page = Vec::with_capacity(Self::PER);
-        page.push(item);
-        self.pages.push(page);
+        match self.pages.last_mut() {
+            Some(page) if page.len() < page.capacity() => page.push(item),
+            _ => {
+                let mut page = Vec::with_capacity(Self::PER);
+                page.push(item);
+                self.pages.push(page);
+            }
+        }
         self.len += 1;
     }
 
