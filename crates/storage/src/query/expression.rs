@@ -31,6 +31,7 @@ impl fmt::Display for Refused {
 
 impl From<Refused> for StorageError {
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn from(refused: Refused) -> Self {
         if refused.exceeded {
@@ -42,6 +43,7 @@ impl From<Refused> for StorageError {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn refused(message: String) -> Refused {
     Refused {
@@ -51,6 +53,7 @@ fn refused(message: String) -> Refused {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn exceeded(message: String) -> Refused {
     Refused {

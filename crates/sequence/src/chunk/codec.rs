@@ -403,6 +403,7 @@ impl Chunk {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unlisted() -> crate::Error {
     crate::Error::mismatch("a list's op on a chunk that holds no items")

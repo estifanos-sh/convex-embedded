@@ -171,6 +171,7 @@ fn bytes(count: u64) -> String {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn refuse(metric: Metric, limit: u64) -> StorageError {
     StorageError::Exceeded(metric.text(limit))
@@ -178,6 +179,7 @@ fn refuse(metric: Metric, limit: u64) -> StorageError {
 
 /// convex-backend `udf/src/helpers.rs`: a call of `name` whose arguments measure `bytes`.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn too_large(name: &str, bytes: usize) -> StorageError {
     StorageError::Exceeded(arguments_text(name, bytes))
@@ -185,6 +187,7 @@ fn too_large(name: &str, bytes: usize) -> StorageError {
 
 /// docs/spec/runtime/limits/transactions.yaml, System
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn opens_past() -> StorageError {
     StorageError::Exceeded(format!(
@@ -195,6 +198,7 @@ fn opens_past() -> StorageError {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn arguments_text(name: &str, bytes: usize) -> String {
     format!(
@@ -368,6 +372,7 @@ fn slot<'a, V: Default>(
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn missing() -> StorageError {
     StorageError::Invariant("a meter entry made a moment ago is gone".to_owned())

@@ -256,6 +256,7 @@ impl Fold<'_> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unnoded() -> Error {
     Error::mismatch("a tree's index entry with no node")

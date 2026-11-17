@@ -112,6 +112,7 @@ impl Txn<'_> {
     /// after-image from the push and the field store's record `counter`, under its archive id. A
     /// store without that table (one no runtime set up) keeps the archive alone.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(super) fn rev_list_retained(
         &self,
@@ -388,6 +389,7 @@ impl Txn<'_> {
     /// A revision a page disclosed, as this replica holds it: under the id its own copy of the
     /// revision has, naming its row by the id this replica gives that row.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(super) fn rev_pulled(
         &self,
@@ -418,6 +420,7 @@ impl Txn<'_> {
     /// row the device inserted and the run did not make, and the deployment's own copy reaches the
     /// device through the pages that list it.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(super) fn rev_unmade(
         &self,
@@ -463,6 +466,7 @@ impl Txn<'_> {
     /// wrote is (docs/spec/sync/pages.yaml, Applied), so a page read before the commit never takes
     /// it back.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(super) fn rev_settle(
         &self,

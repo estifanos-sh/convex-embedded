@@ -688,6 +688,7 @@ impl Core {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn diagnosed() -> Failure {
     Failure::coded(

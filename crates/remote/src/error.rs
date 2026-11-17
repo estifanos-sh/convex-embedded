@@ -42,6 +42,7 @@ impl RemoteError {
     /// Every refusal the driver authors is built here, out of line, so a call site passes a
     /// pointer and a length rather than inlining the allocation and copy.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(crate) fn protocol(message: &str) -> Self {
         Self::Protocol(message.to_owned())
@@ -49,6 +50,7 @@ impl RemoteError {
 
     /// The deployment answered another wire contract, with no data of its refusal to carry.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(crate) const fn mismatch(message: String) -> Self {
         Self::DeploymentMismatch {
@@ -58,6 +60,7 @@ impl RemoteError {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(crate) const fn foreign(message: String) -> Self {
         Self::Foreign(message)

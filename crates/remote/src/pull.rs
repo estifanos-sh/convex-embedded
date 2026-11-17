@@ -598,6 +598,7 @@ impl PullFile {
 
 /// docs/spec/queries/watches.yaml, `StoreRefused`
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unheld(print: [u8; 8]) -> RemoteError {
     RemoteError::Storage(storage::StorageError::Desync {

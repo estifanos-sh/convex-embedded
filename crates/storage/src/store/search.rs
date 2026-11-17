@@ -56,12 +56,14 @@ impl Staged<'_> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unsatisfiable(what: &str, name: &str) -> StorageError {
     StorageError::Unsatisfiable(format!("{what} {name}"))
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn broken(what: &str, name: &str) -> StorageError {
     StorageError::Invariant(format!("{what} {name}"))

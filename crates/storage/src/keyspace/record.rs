@@ -178,6 +178,7 @@ impl Record {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn packed_corrupt() -> StorageError {
     StorageError::Decode {
@@ -191,6 +192,7 @@ fn packed_corrupt() -> StorageError {
 pub(crate) struct Values<'a>(value::Reader<'a>);
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unshared() -> StorageError {
     StorageError::Decode {
@@ -201,6 +203,7 @@ fn unshared() -> StorageError {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn corrupt(_: value::Refusal) -> StorageError {
     StorageError::Decode {

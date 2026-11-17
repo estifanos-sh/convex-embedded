@@ -274,6 +274,7 @@ fn copy(from: &mut dyn Read, part: &mut Part) -> Result<(), Error> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unwritten(path: &Path, error: &std::io::Error) -> Error {
     Error::Unwritten(format!("{}: {error}", path.display()))

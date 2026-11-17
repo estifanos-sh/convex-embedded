@@ -29,6 +29,7 @@ fn unwritten() -> RemotePageWriteResult {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn missing_envelope() -> StorageError {
     StorageError::IncompatibleStore("a queued push names no envelope".to_owned())

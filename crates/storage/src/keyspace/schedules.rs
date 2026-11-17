@@ -23,6 +23,7 @@ const EXPIRY_BATCH: usize = 100;
 pub const SCHEDULED_FUNCTIONS: &str = "_scheduled_functions";
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn undecodable(expected: &'static str, got: &str) -> StorageError {
     StorageError::Decode {

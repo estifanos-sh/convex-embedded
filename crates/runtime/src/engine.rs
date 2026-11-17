@@ -1075,6 +1075,7 @@ impl Engine {
     /// Convex's text for a returned `value` that is no Convex value, which the shim's
     /// `__script.invalid` words as Convex's `convexToJson` does; the encoder's own otherwise.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn invalid(&mut self, value: JSValue, unencodable: Unencodable) -> String {
         let ctx = self.ctx();
@@ -1223,6 +1224,7 @@ impl Engine {
 
     /// The pending exception's message and stack, which the context no longer holds after.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn exception(&self) -> String {
         // SAFETY: the context is live; the exception is owned by `describe`.
@@ -1232,6 +1234,7 @@ impl Engine {
 
     /// A thrown value's message and stack, as a load failure reports it; the value is freed.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn describe(&self, thrown: JSValue) -> String {
         let ctx = self.ctx();
@@ -1435,6 +1438,7 @@ unsafe fn function(
 /// How V8 prints a thrown object that is no `Error`: `#<Object>`, `#<Point>`, its constructor's
 /// name (`Object::NoSideEffectsToString`).
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn described(ctx: *mut JSContext, thrown: JSValue) -> String {
     // SAFETY: `thrown` is a live object; each property's reference is freed once read.

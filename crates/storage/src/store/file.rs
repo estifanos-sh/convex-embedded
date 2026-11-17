@@ -328,6 +328,7 @@ impl Txn<'_> {
 /// A page named a file by an id that is not the deployment's (the wire refuses one), so no
 /// mapping can file it and the row would read the file `null` rather than pending.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unmapped(storage_id: &str) -> StorageError {
     StorageError::Invariant(format!(

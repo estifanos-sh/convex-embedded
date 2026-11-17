@@ -140,6 +140,7 @@ pub(super) fn origin_key(parts: &[&[u8]]) -> Vec<u8> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(super) fn json_decode(got: &str) -> StorageError {
     StorageError::Decode {
@@ -175,6 +176,7 @@ pub(super) fn record_mutation(record: &OriginRecord) -> Result<&str, StorageErro
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unnamed_push() -> StorageError {
     StorageError::IncompatibleStore("a queued push's record names no mutation id".to_owned())

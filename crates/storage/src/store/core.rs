@@ -55,6 +55,7 @@ pub(super) fn lock_key(path: &str) -> String {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn nested() -> StorageError {
     StorageError::Invariant("a held write ran inside another transaction".to_owned())
@@ -326,6 +327,7 @@ impl EmbeddedStore {
 
     /// Ends the instance after a store job panicked, answering what broke.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub fn panicked(&self, panic: &(dyn std::any::Any + Send)) -> StorageError {
         self.driver.end();

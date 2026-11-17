@@ -35,12 +35,14 @@ impl Fields {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn refuse(what: &str, name: &str, expected: &str) -> RemoteError {
         RemoteError::Protocol(format!("{what}: {name}: expected {expected}"))
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(crate) fn invalid(&self, name: &str, expected: &str) -> RemoteError {
         Self::refuse(self.what, name, expected)

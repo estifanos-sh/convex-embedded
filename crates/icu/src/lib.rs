@@ -118,6 +118,7 @@ const ILLEGAL_ARGUMENT: Status = 1;
 const BUFFER_OVERFLOW: Status = 15;
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 const fn failed(status: Status) -> Error {
     Error::Icu(status)

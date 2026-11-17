@@ -11,12 +11,14 @@ use super::super::op::Op;
 use super::{Bound, Doc, Fold, Inc, unkinded};
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unfiled() -> Error {
     Error::mismatch("a keyed chunk the fold read")
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unsummed() -> Error {
     Error::mismatch("a count's entry that is not an integer sum within 64 bits")

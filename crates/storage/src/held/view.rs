@@ -174,6 +174,7 @@ pub struct View {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(super) fn lost(what: &str) -> StorageError {
     StorageError::Invariant(format!("the held view holds no {what}"))

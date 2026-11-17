@@ -119,6 +119,7 @@ impl Reader {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn fail(&self, failed: pack::Error, length: &mut i32) -> *const c_void {
         self.failed.borrow_mut().get_or_insert(failed);

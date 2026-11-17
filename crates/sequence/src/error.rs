@@ -44,18 +44,21 @@ pub enum Miss {
 
 impl Error {
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub fn invalid(what: impl Into<String>) -> Self {
         Self::Invalid(what.into())
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub fn limit(what: impl Into<String>) -> Self {
         Self::Limit(what.into())
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     #[must_use]
     pub const fn unreached(container: u32, miss: Miss) -> Self {
@@ -63,12 +66,14 @@ impl Error {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub fn missing(what: impl Into<String>) -> Self {
         Self::Missing(what.into())
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub fn mismatch(what: impl Into<String>) -> Self {
         Self::Mismatch(what.into())

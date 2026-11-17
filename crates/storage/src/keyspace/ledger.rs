@@ -28,6 +28,7 @@ struct Stored {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn status_corrupt(got: i64) -> StorageError {
     StorageError::Decode {

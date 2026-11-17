@@ -42,6 +42,7 @@ fn with(
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn storage(error: storage::StorageError) -> Failure {
     Failure::from(error)

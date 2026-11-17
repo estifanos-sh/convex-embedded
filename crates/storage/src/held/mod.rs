@@ -670,12 +670,14 @@ impl Field {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unmarked() -> StorageError {
     StorageError::Invariant("marks reach the held field with lane 2".to_owned())
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn itemized() -> StorageError {
     StorageError::Invariant("a held text field takes no item ops".to_owned())

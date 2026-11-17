@@ -58,6 +58,7 @@ fn narrow(len: usize) -> u32 {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 const fn short(at: usize) -> value::Refusal {
     value::Refusal {

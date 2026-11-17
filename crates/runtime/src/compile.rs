@@ -294,6 +294,7 @@ unsafe extern "C" fn compile(
 
 /// The pending exception's message.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 unsafe fn message(ctx: *mut JSContext) -> String {
     // SAFETY: the context is live; the exception and its text are freed here.

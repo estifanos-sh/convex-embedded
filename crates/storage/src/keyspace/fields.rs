@@ -40,6 +40,7 @@ pub(crate) struct Was {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn corrupt(what: &'static str, refusal: &value::Refusal) -> StorageError {
     StorageError::Decode {
@@ -56,6 +57,7 @@ fn landed_row(value: &[u8]) -> Result<(u64, Logged), StorageError> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn truncated() -> StorageError {
     StorageError::Decode {

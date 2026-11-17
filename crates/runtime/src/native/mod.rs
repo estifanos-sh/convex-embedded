@@ -38,6 +38,7 @@ pub(crate) enum Fault {
 impl Fault {
     /// A failure of the device itself under its lexicon code, which ends the run past every catch.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(crate) fn device(code: &'static str, message: String) -> Self {
         Self::Failed(Ending {
@@ -47,24 +48,28 @@ impl Fault {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(crate) fn kind(message: &str) -> Self {
         Self::Type(message.to_owned())
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(crate) fn range(message: &str) -> Self {
         Self::Range(message.to_owned())
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(crate) fn dom(name: &'static str, message: &str) -> Self {
         Self::Dom(name, message.to_owned())
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn throw(self, ctx: *mut JSContext) -> JSValue {
         let text = |message: String| {

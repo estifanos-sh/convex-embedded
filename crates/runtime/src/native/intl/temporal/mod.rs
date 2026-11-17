@@ -51,6 +51,7 @@ pub(crate) fn provider<'a>(ctx: *mut JSContext) -> Result<&'a Provider, Fault> {
 
 /// A `temporal_rs` error as V8's `ExtractRustResult` throws it.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(crate) fn fault(error: TemporalError) -> Fault {
     let kind = error.kind();

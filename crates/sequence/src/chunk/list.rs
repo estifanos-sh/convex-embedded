@@ -106,6 +106,7 @@ pub(super) fn increasing(seq: &[usize]) -> Vec<usize> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(super) fn unheld(id: &ItemId) -> Error {
     Error::invalid(format!(
@@ -294,6 +295,7 @@ pub fn diff(
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unobject() -> Error {
     Error::invalid("a list item matched by _id that is not an object")
@@ -446,12 +448,14 @@ fn spelled(placed: &Placed, prev: Option<&Placed>) -> usize {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn itemless() -> Error {
     Error::mismatch("a reset's ids for a chunk that holds no items")
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unitemed() -> Error {
     Error::mismatch("a chunk's items apart from its keys")

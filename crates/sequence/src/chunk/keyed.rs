@@ -287,6 +287,7 @@ impl Directory {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unkeyed(what: &str) -> Error {
     Error::mismatch(format!("a keyed container's {what}"))

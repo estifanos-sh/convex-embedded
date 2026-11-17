@@ -202,12 +202,14 @@ fn verified(bytes: &[u8], key: Option<&pack::Key>) -> Result<(), pack::Error> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn busy() -> Failure {
     Failure::coded("EMBEDDED_INVARIANT", "a pack is already being placed")
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unfetched(
     url: &str,

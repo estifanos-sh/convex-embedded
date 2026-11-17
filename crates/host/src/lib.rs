@@ -367,6 +367,7 @@ fn opened<'a>(input: &'a mut CoreInput<'_>) -> Option<&'a mut u32> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn exported(error: &std::io::Error) -> Failure {
     Failure::coded("EMBEDDED_STORAGE", format!("file export failed: {error}"))

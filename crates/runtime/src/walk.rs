@@ -296,6 +296,7 @@ impl Builder {
 
     /// Frees what a refused array had built above its base.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn unwind(&mut self, ctx: *mut JSContext, values: usize) {
         for value in self.values.drain(values..) {
@@ -640,6 +641,7 @@ impl Encoder {
 /// Rewrites the field count at `at` from `old` to `new`, which an `undefined` field left out
 /// lowered; the varint can only shrink.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn recount(out: &mut Vec<u8>, at: usize, old: u64, new: u64) {
     let mut spelled = Vec::with_capacity(10);

@@ -28,6 +28,7 @@ struct FsFile {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn failed(name: &str, error: &std::io::Error) -> Error {
     Error::Io {

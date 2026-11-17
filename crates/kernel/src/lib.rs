@@ -416,6 +416,7 @@ impl Core {
 
     /// What a call the store no longer takes is refused with: closed by its host, or ended.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(crate) const fn refused(&self) -> StorageError {
         if self.closed {
@@ -2110,6 +2111,7 @@ fn done(answer: Result<(), Failure>) -> CoreAnswer {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn failed(failure: &Failure) -> CoreAnswer {
     CoreAnswer::Failed {
@@ -2118,18 +2120,21 @@ fn failed(failure: &Failure) -> CoreAnswer {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn indeterminate() -> StorageError {
     StorageError::CommitIndeterminate(Box::new(StorageError::Ended))
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn installing() -> Failure {
     Failure::coded("EMBEDDED_INVARIANT", "a pack is already being installed")
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unseeded() -> StorageError {
     StorageError::Invariant("the host's entropy seed is all zero".to_owned())

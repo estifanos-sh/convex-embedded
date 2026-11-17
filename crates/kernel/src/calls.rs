@@ -461,6 +461,7 @@ impl Calls {
 /// A call made as a provider naming an identity this device has not accepted, with no deployment
 /// configured to accept it, is refused as any work that needs the deployment is.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(crate) fn offline() -> CoreAnswer {
     crate::failed(&binding::Failure::coded(

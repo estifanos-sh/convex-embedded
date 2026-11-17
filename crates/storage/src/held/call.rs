@@ -51,6 +51,7 @@ pub struct Controls {
 pub const ROW_BOUND: usize = 1 << 20;
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn oversized(bytes: usize, bound: usize) -> StorageError {
     StorageError::Inadmissible(

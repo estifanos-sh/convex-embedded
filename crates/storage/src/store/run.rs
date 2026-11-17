@@ -198,30 +198,35 @@ fn key(table: &str, id: &str) -> String {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn refused(message: String) -> StorageError {
     StorageError::Convex(message)
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn exceeded(message: String) -> StorageError {
     StorageError::Exceeded(message)
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(super) fn no_run() -> StorageError {
     StorageError::Invariant("no mutation run is open".to_owned())
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn open_run() -> StorageError {
     StorageError::Invariant("a mutation run is already open".to_owned())
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn not_object() -> StorageError {
     refused("expected a Convex object".to_owned())

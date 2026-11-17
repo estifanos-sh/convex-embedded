@@ -257,6 +257,7 @@ impl From<Vec<u8>> for Owned {
 pub(crate) struct Fields<'a>(&'a [u8]);
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn corrupt(what: &'static str) -> StorageError {
     StorageError::Decode {

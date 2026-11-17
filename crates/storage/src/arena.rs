@@ -242,6 +242,7 @@ impl Arenas {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn corrupt(at: u64) -> lsm::Error {
         lsm::Error::Corrupt {

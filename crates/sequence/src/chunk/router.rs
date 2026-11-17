@@ -119,6 +119,7 @@ impl Router {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unknown(inc: Inc) -> Error {
     Error::mismatch(format!("the router holds no incarnation {inc}"))

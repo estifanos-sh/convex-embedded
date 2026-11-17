@@ -768,6 +768,7 @@ impl Client {
 
     /// An id the host's wire cannot carry ends the driver with a typed failure.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn unaddressable(&mut self, outbox: &mut Outbox, watches: &mut Watches) {
         self.driver.panicked(RemoteExit {
@@ -813,6 +814,7 @@ fn answered(answer: Result<Answered, RemoteError>) -> CoreAnswer {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(crate) fn exited(exit: &RemoteExit) -> Failure {
     Failure::coded(exit.code, format!("remote driver exited: {}", exit.message))

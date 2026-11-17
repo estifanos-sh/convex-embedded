@@ -62,6 +62,7 @@ pub(crate) struct Registry {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn malformed() -> StorageError {
     StorageError::Invariant(

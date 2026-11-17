@@ -1838,6 +1838,7 @@ fn file_document(file: &storage::FileMetadata) -> Object {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unknown_table(table: &str) -> Fault {
     fault(

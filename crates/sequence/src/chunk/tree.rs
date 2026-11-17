@@ -44,6 +44,7 @@ pub struct Written {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unentered() -> Error {
     Error::mismatch("a tree's node with no index entry")

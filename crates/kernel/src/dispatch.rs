@@ -602,6 +602,7 @@ pub(crate) fn lens<'a>(
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn not_object() -> CoreAnswer {
     CoreAnswer::Failed {

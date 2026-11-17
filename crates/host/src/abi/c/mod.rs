@@ -902,6 +902,7 @@ unsafe fn borrowed_text<'a>(bytes: *const u8, len: usize) -> Result<&'a str, Bri
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn closed<T>() -> Result<T, binding::Failure> {
     Err(binding::Failure::coded(

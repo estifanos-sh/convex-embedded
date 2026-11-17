@@ -261,6 +261,7 @@ fn string(call: &Call<'_>, at: usize) -> Result<String, Fault> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn invalid(label: &str) -> Fault {
     Fault::Error(format!(
@@ -297,6 +298,7 @@ fn class(call: &mut Call<'_>) -> Result<JSClassID, Fault> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unregistered() -> Fault {
     Fault::Error("the engine could not register the TextDecoder class".to_owned())

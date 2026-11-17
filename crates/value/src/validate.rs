@@ -232,6 +232,7 @@ impl<'a> Check<'a> {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn refused(&self, what: &str, value: &Value) -> String {
         if self.silent > 0 {
@@ -241,6 +242,7 @@ impl<'a> Check<'a> {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn said(&self, words: impl FnOnce(&str) -> String) -> String {
         if self.silent > 0 {
@@ -475,6 +477,7 @@ fn received(value: &Value) -> &'static str {
 /// The refusal of an id minted for `found` where an id of `table` belongs, as Convex words it
 /// (convex-backend `ValidationError::TableNamesDoNotMatch`).
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn crossed(path: &str, table: &str, found: &str, text: &str) -> String {
     let context = if path.is_empty() {
@@ -491,6 +494,7 @@ fn crossed(path: &str, table: &str, found: &str, text: &str) -> String {
 
 /// The refusal of `text` where an id of `table` belongs.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn foreign(at: &str, table: &str, text: &str) -> String {
     format!(

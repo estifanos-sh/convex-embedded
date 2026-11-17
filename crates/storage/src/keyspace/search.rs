@@ -252,6 +252,7 @@ fn varint(value: u64) -> Vec<u8> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn corrupt() -> StorageError {
     StorageError::Decode {

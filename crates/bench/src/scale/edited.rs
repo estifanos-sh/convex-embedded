@@ -17,6 +17,7 @@ pub(super) fn apply(held: &[u8], edits: &[WatchEdit], puts: &[u8]) -> Result<Vec
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 const fn unlanded() -> Refusal {
     Refusal {

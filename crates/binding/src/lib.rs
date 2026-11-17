@@ -26,6 +26,7 @@ pub use value::{Encoded, Limits, Message, Parts, Reader, Refusal, Shape, Value, 
 impl Failure {
     /// A failure of the lexicon's `code`.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     #[must_use]
     pub fn coded(code: &str, message: impl Into<String>) -> Self {
@@ -41,6 +42,7 @@ impl Failure {
 
     /// A failure no code names: an application's own error, or a malformed message.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     #[must_use]
     pub fn plain(message: impl Into<String>) -> Self {
@@ -57,6 +59,7 @@ impl Failure {
     /// The failure as the text a bridge that carries no record hands its host, a JSON object of
     /// its code, refusal and message.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     #[must_use]
     pub fn bridge(&self) -> String {
@@ -98,6 +101,7 @@ fn text_json(text: &str, out: &mut String) {
 
 impl From<Refusal> for Failure {
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn from(refusal: Refusal) -> Self {
         Self::plain(refusal.to_string())
@@ -206,6 +210,7 @@ impl Reply {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     #[must_use]
     pub fn failed(failure: &Failure) -> Vec<u8> {
@@ -216,6 +221,7 @@ impl Reply {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     #[must_use]
     pub fn refused(refusal: Refusal) -> Vec<u8> {

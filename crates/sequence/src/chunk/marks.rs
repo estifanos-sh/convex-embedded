@@ -65,6 +65,7 @@ fn position_f(n: usize) -> f64 {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unshaped(what: &str) -> Error {
     Error::invalid(what.to_owned())

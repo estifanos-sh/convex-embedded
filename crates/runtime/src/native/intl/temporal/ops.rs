@@ -83,6 +83,7 @@ macro_rules! time_field {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unknown() -> Fault {
     Fault::kind("no such Temporal field")
@@ -184,12 +185,14 @@ fn relative_of(call: &mut Call<'_>, at: usize) -> Result<Option<RelativeTo>, Fau
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn mismatched() -> Fault {
     Fault::range("Mismatched calendars.")
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unsupported() -> Fault {
     Fault::kind("no such Temporal operation")

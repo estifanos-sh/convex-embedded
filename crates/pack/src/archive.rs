@@ -156,12 +156,14 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn malformed(path: &str) -> Error {
     Error::Malformed(format!("the package {path} is no zip archive this reads"))
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn compressed(dir: &str, file: &str) -> Error {
     Error::Malformed(format!(

@@ -81,6 +81,7 @@ fn class(call: &mut Call<'_>) -> Result<JSClassID, Fault> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unregistered() -> Fault {
     Fault::Error("the engine could not register the Temporal value class".to_owned())

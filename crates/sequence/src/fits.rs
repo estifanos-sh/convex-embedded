@@ -164,6 +164,7 @@ impl Fits {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn bytes() -> Error {
         Error::limit(format!(
@@ -173,6 +174,7 @@ impl Fits {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn placed() -> Error {
         Error::limit(format!(
@@ -182,6 +184,7 @@ impl Fits {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn fields() -> Error {
         Error::limit(format!(

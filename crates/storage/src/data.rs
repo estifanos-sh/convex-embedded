@@ -17,6 +17,7 @@ use crate::types::{ColValue, TableDef};
 pub(crate) type Fields = value::Object;
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(crate) fn refused(refusal: value::Refusal) -> StorageError {
     StorageError::Decode {
@@ -27,6 +28,7 @@ pub(crate) fn refused(refusal: value::Refusal) -> StorageError {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn decoded_time() -> StorageError {
     StorageError::Decode {
@@ -37,6 +39,7 @@ fn decoded_time() -> StorageError {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn not_object() -> StorageError {
     StorageError::Unsatisfiable("stored document data must be an object".to_owned())

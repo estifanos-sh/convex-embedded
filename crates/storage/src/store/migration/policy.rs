@@ -553,6 +553,7 @@ fn envelope_decode(record: &OriginRecord) -> Result<Push, StorageError> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn phase_invalid(bytes: &[u8]) -> StorageError {
     StorageError::IncompatibleStore(format!(

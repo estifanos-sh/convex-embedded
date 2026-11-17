@@ -263,12 +263,14 @@ impl Manifest {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn malformed() -> Error {
     Error::Malformed("the manifest".to_owned())
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unsigned() -> Error {
     Error::Unsigned
@@ -356,6 +358,7 @@ impl Verifier {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unverified(file: &str) -> Error {
     Error::Malformed(format!("the placed file {file}"))

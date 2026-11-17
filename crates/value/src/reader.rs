@@ -18,6 +18,7 @@ impl<'a> Reader<'a> {
 
     /// The refusal of what starts at byte `at`.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     #[must_use]
     pub fn refusal_at(&self, at: usize, expected: &'static str) -> Refusal {
@@ -29,6 +30,7 @@ impl<'a> Reader<'a> {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn fault<T>(&self, fault: Fault, expected: &'static str) -> Result<T, Refusal> {
         Err(Refusal {

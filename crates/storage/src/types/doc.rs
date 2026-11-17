@@ -1011,6 +1011,7 @@ const KEYWORDS: [&str; 30] = [
 ];
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unparsed(error: &str) -> StorageError {
     StorageError::InvalidArgument(format!(

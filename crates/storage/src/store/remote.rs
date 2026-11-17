@@ -1070,6 +1070,7 @@ impl Txn<'_> {
     /// Archive the row as the rejected push `mutation_id` left it, read from its queued
     /// after-image, without touching the row's current rev.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn archive_after_image(
         &self,
@@ -1095,6 +1096,7 @@ impl Txn<'_> {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(super) fn archive_row_image(
         &self,

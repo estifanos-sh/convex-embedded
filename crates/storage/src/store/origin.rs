@@ -434,6 +434,7 @@ fn changed(base: &Object, whole: Value) -> Result<(Object, Vec<String>), Storage
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unheld() -> StorageError {
     StorageError::IncompatibleStore("a queued push names what the queue does not hold".to_owned())

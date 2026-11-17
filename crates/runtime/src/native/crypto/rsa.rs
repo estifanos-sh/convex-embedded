@@ -117,12 +117,14 @@ pub(super) fn spki(call: &mut Call<'_>) -> Result<JSValue, Fault> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn parameters() -> Fault {
     failed("DataError", "invalid RSA parameters")
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn inconsistent() -> Fault {
     failed("DataError", "inconsistent RSA private key")

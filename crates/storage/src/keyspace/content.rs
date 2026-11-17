@@ -33,6 +33,7 @@ pub(crate) struct Content {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn invalid(what: &'static str) -> StorageError {
     StorageError::Decode {

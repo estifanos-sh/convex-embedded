@@ -55,18 +55,21 @@ impl Watermark {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn print_corrupt() -> StorageError {
     StorageError::IncompatibleStore("a held page's fingerprint is not 8 bytes".to_owned())
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn prints_unordered() -> StorageError {
     StorageError::Invariant("a held page's fingerprints are not in order".to_owned())
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn invalid_attempt() -> StorageError {
     StorageError::IncompatibleStore("invalid remote page attempt".to_owned())

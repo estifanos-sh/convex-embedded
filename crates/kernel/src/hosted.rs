@@ -1023,6 +1023,7 @@ fn swap(
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn undeployed() -> CoreAnswer {
     crate::failed(&Failure::coded(
@@ -1032,6 +1033,7 @@ fn undeployed() -> CoreAnswer {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unreachable() -> CoreAnswer {
     crate::failed(&Failure::coded(
@@ -1041,6 +1043,7 @@ fn unreachable() -> CoreAnswer {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unmapped() -> CoreAnswer {
     crate::failed(&Failure::coded(
@@ -1050,12 +1053,14 @@ fn unmapped() -> CoreAnswer {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(crate) fn indeterminate() -> CoreAnswer {
     crate::failed(&lost())
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(crate) fn lost() -> Failure {
     Failure::coded(

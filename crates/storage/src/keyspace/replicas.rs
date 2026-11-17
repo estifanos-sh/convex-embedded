@@ -34,6 +34,7 @@ impl ReplicaRecord {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn refused(what: &str) -> StorageError {
         StorageError::IncompatibleStore(format!(

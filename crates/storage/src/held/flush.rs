@@ -294,6 +294,7 @@ impl Field {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(super) fn unread(what: &'static str, refusal: &Refusal) -> StorageError {
     StorageError::Decode {

@@ -199,6 +199,7 @@ fn decoded<T>(
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unattached() -> String {
     "ConvexEmbeddedPackage did not run; rebuild the application so autolinking includes it."
@@ -206,12 +207,14 @@ fn unattached() -> String {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn panicked() -> String {
     "the Android platform panicked".to_owned()
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn failed(error: jni::errors::Error) -> String {
     match error {
@@ -887,6 +890,7 @@ pub(crate) fn java_bytes(env: &Env<'_>, value: &JByteArray<'_>) -> jni::errors::
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn absent() -> crate::abi::BridgeError {
     crate::abi::BridgeError::Protocol("the request is null".to_owned())

@@ -40,6 +40,7 @@ use key::{Key, Owned, Spelled};
 /// An engine failure as the store answers it: a failed durable sync is indeterminate, and an
 /// engine it ended answers every later call as ended.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(crate) fn engine(error: lsm::Error) -> StorageError {
     match error {

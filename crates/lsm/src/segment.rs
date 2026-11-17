@@ -548,6 +548,7 @@ struct Entry<'a> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn malformed(detail: &str) -> Error {
     Error::corrupt("segment block", detail.to_owned())

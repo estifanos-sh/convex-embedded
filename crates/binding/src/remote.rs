@@ -10,6 +10,7 @@ use crate::{
 
 impl From<RemoteError> for Failure {
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn from(error: RemoteError) -> Self {
         Self {

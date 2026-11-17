@@ -32,12 +32,14 @@ pub enum Error {
 
 impl Error {
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(crate) const fn limit(what: &'static str, bound: &'static str) -> Self {
         Self::Limit { what, bound }
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(crate) fn corrupt(what: &'static str, detail: impl Into<String>) -> Self {
         Self::Corrupt {

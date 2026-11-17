@@ -1,0 +1,6 @@
+id: cold-optimize-size
+valid:
+  - "#[cold]\n#[optimize(size)]\n#[inline(never)]\nfn refused() -> Error { Error::Refused }"
+  - "#[inline(never)]\nfn slow() -> u8 { 1 }"
+invalid:
+  - "#[cold]\n#[inline(never)]\nfn refused() -> Error { Error::Refused }"

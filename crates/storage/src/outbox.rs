@@ -69,6 +69,7 @@ fn checksum(bytes: &[u8]) -> u32 {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unreadable(detail: &str) -> StorageError {
     StorageError::Outbox(format!(
@@ -77,18 +78,21 @@ fn unreadable(detail: &str) -> StorageError {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn oversized() -> StorageError {
     StorageError::Outbox("a frame is past the 4 GiB a frame's length holds".to_owned())
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn io(error: lsm::Error) -> StorageError {
     StorageError::Engine(error)
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn indeterminate() -> StorageError {
     crate::keyspace::engine(lsm::Error::Indeterminate)
@@ -1694,6 +1698,7 @@ impl Outbox {
     /// Cuts what a failed write meant to lay from the current file's end to `to`
     /// (docs/spec/storage/outbox.md, Withdrawn): answers `error`, or an indeterminate outcome.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn withdraw(&mut self, to: u64, error: lsm::Error) -> StorageError {
         let zeros = to.min(self.held).saturating_sub(self.end);
@@ -2612,6 +2617,7 @@ pub struct Restored {
 
 impl Restored {
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     #[must_use]
     pub fn refusal(&self) -> StorageError {

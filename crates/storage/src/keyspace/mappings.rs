@@ -140,6 +140,7 @@ fn head_decode(mapping: IdMapping, bytes: &[u8]) -> Result<RowHead, StorageError
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unstated() -> StorageError {
     StorageError::Decode {
@@ -150,6 +151,7 @@ fn unstated() -> StorageError {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unmapped() -> StorageError {
     StorageError::Decode {

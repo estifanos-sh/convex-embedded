@@ -659,6 +659,7 @@ impl Uploads {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn lost(local_storage_id: &str) -> RemoteError {
     RemoteError::Protocol(format!("claimed upload {local_storage_id} lost its lease"))

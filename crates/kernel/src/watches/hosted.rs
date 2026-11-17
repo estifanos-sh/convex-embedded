@@ -2553,6 +2553,7 @@ fn answer_of(done: Done) -> binding::CoreAnswer {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn failed(error: StorageError) -> binding::CoreAnswer {
     binding::CoreAnswer::Failed {
@@ -2564,6 +2565,7 @@ fn failed(error: StorageError) -> binding::CoreAnswer {
 /// deployment typed it: an Embedded code, an application's `ConvexError`, or a replication
 /// failure.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn refused(path: &str, refusal: &QueryRefusal) -> binding::CoreAnswer {
     binding::CoreAnswer::Threw {

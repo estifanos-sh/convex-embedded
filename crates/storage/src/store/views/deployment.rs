@@ -84,6 +84,7 @@ impl Epoch {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn corrupt_epoch() -> StorageError {
     StorageError::IncompatibleStore("the deployment's epoch is corrupt".to_owned())

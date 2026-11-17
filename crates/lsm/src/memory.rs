@@ -116,6 +116,7 @@ impl Io for MemoryIo {
 
 impl MemoryFile {
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn missing(&self) -> Error {
         Error::Io {

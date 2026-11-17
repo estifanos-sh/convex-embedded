@@ -168,12 +168,14 @@ fn time(mono_ms: f64, wall_ms: f64) -> napi::Result<Time> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn closed() -> napi::Error {
     failed(StorageError::Closed)
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn failed(error: StorageError) -> napi::Error {
     napi::Error::from_reason(binding::Failure::from(error).bridge())

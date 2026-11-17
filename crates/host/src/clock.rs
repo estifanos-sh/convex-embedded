@@ -39,12 +39,14 @@ impl Clock {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn invalid() -> Failure {
     storage::StorageError::Clock.into()
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn entropy() -> Failure {
     Failure::coded(

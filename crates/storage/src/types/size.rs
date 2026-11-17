@@ -43,6 +43,7 @@ impl DocumentSize {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn overnested(nesting: usize) -> String {
         format!(
@@ -52,6 +53,7 @@ impl DocumentSize {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn refused(bytes: usize) -> String {
         format!(

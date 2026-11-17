@@ -294,6 +294,7 @@ fn small(value: f64, constrain: bool) -> Result<u8, Fault> {
 
 /// A `RangeError` V8 words itself, "Temporal error: <text>".
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(crate) fn range(text: &str) -> Fault {
     Fault::Range(format!("Temporal error: {text}"))

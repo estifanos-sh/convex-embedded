@@ -11,6 +11,7 @@ use crate::error::StorageError;
 use crate::keyspace::record::{Record, Values};
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn corrupt(what: &'static str) -> StorageError {
     StorageError::Decode {

@@ -1712,6 +1712,7 @@ impl Documents<'_, '_> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn missing(id: &str) -> StorageError {
     StorageError::Invariant(format!("an index entry names a missing document {id}"))
@@ -1941,6 +1942,7 @@ fn past(key: &Key, last: Option<&Column>) -> Vec<u8> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn decoded(what: &'static str) -> StorageError {
     StorageError::Decode {

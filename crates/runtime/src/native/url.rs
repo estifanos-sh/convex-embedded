@@ -226,6 +226,7 @@ fn multipart(call: &mut Call<'_>) -> Result<JSValue, Fault> {
 
 /// A `multer` error as Convex's `map_multer_error` reports it: a malformed form names itself.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn multipart_fault(error: &multer::Error) -> Fault {
     match error {
@@ -308,6 +309,7 @@ fn pairs_of(call: &Call<'_>, array: JSValue) -> Result<Vec<(String, String)>, Fa
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn invalid(url: &str) -> Fault {
     Fault::Type(format!("Invalid URL: '{url}'"))
@@ -315,6 +317,7 @@ fn invalid(url: &str) -> Fault {
 
 /// The error Convex's op argument decoder (`serde_v8`) answers for pairs that are not an array.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn not_array(value: JSValue) -> Fault {
     let kind = match value.tag() {

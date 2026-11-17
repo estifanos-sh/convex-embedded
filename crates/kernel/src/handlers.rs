@@ -56,6 +56,7 @@ pub(crate) use self::state::Pins;
 /// Convex's refusal of a call naming no function (`crates/udf/src/validation.rs`,
 /// `missing_or_internal_error`).
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(crate) fn missing(name: &str) -> Fault {
     fault(
@@ -301,6 +302,7 @@ impl Root {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unkeyed() -> Failure {
     definition("the application's pack key is not an Ed25519 public key in hexadecimal")
@@ -415,12 +417,14 @@ pub(crate) fn schema(root: &Root) -> Result<Option<storage::StoreSchema>, Failur
 
 #[cfg(unix)]
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(crate) fn refused(error: &pack::Error) -> Failure {
     Failure::coded(error.code(), error.to_string())
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn definition(message: &str) -> Failure {
     Failure::coded("EMBEDDED_DEFINITION", message)
@@ -499,6 +503,7 @@ fn exceeded(message: &str) -> Fault {
 
 /// A size as `humansize`'s `BINARY` writes it, as `Limit.result` in `lib/limit.ts` does.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn sized(size: usize) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];

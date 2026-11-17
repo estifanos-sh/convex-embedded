@@ -1250,6 +1250,7 @@ fn applied(store: &EmbeddedStore, mutation: &str, seq: i64) -> Result<(), Storag
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn io(error: &std::io::Error) -> StorageError {
     StorageError::Invariant(error.to_string())

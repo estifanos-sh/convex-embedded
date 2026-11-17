@@ -288,6 +288,7 @@ fn text(value: &Value) -> Result<&str, StorageError> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unstrung() -> StorageError {
     StorageError::InvalidArgument("a text's value is a string".to_owned())

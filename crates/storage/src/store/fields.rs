@@ -161,12 +161,14 @@ pub(super) struct Authored {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(super) fn pending(table: &str, row: &str, field: &str) -> StorageError {
     StorageError::Pending(format!("{table}.{field} of {row}"))
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn corrupt(what: &'static str) -> StorageError {
     StorageError::Decode {
@@ -179,12 +181,14 @@ fn corrupt(what: &'static str) -> StorageError {
 /// docs/spec/fields/merge.yaml, Unheld: the feed hands only rows the deployment showed, and a row
 /// flips only before it is shown, so the log refusing a row filed settled is no path a store holds.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn refused_settled() -> StorageError {
     StorageError::Invariant("the log refused a row the device holds settled".to_owned())
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn too_large() -> StorageError {
     StorageError::Inadmissible(
@@ -195,6 +199,7 @@ fn too_large() -> StorageError {
 
 /// docs/spec/fields/kinds.yaml, Commands
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn crowded() -> StorageError {
     StorageError::Inadmissible(
@@ -2566,6 +2571,7 @@ impl Txn<'_> {
 
     /// docs/spec/mutations/revisions.yaml, Denial
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn fields_flip_archive(
         &self,
@@ -3012,6 +3018,7 @@ impl Txn<'_> {
 
     /// docs/spec/fields/log.yaml, Deep
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn fields_deep(
         &self,

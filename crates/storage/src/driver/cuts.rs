@@ -72,6 +72,7 @@ impl Tape {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn failed() -> lsm::Error {
     lsm::Error::Io {

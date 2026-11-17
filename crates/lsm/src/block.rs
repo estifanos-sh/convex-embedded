@@ -8,6 +8,7 @@
 use crate::Error;
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn refused(detail: &str) -> Error {
     Error::corrupt("segment block", detail.to_owned())

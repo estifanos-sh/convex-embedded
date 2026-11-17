@@ -55,8 +55,9 @@ Serialization:
 Errors:
   rule: >-
     One concrete error type per crate and no `anyhow` in shipped code; error construction is
-    `#[cold]` and `#[inline(never)]`, keeping failure paths off the fast path, and formatting
-    (`format!`, `Debug`) never runs on a success path.
+    `#[cold]` and `#[inline(never)]`, keeping failure paths off the fast path, every `#[cold]`
+    function is `#[optimize(size)]`, so the opt-level 3 libraries compile failure paths for size,
+    and formatting (`format!`, `Debug`) never runs on a success path.
   from: [principles.Typed]
 
 Blocks:

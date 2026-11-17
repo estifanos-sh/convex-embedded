@@ -186,6 +186,7 @@ fn u32_at(bytes: &[u8], at: usize) -> u32 {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn malformed(detail: &str) -> Error {
     Error::corrupt("segment table", detail.to_owned())

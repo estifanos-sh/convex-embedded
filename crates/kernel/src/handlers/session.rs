@@ -88,6 +88,7 @@ pub(crate) mod op {
 
 /// A page the store answered that is not its rows.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(crate) fn page_fault(refusal: &value::Refusal) -> Fault {
     fault(
@@ -182,6 +183,7 @@ pub(crate) type Fault = Box<Failure>;
 
 /// A refusal in the lexicon's words: the code, then the message.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(crate) fn fault(code: &str, message: &str) -> Fault {
     Box::new(Failure::coded(code, message))
@@ -194,6 +196,7 @@ pub(crate) fn system(table: &str) -> bool {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(crate) fn invalid(message: &str) -> Fault {
     typed(StorageError::Convex(message.to_owned()))
@@ -202,18 +205,21 @@ pub(crate) fn invalid(message: &str) -> Fault {
 /// A file a held row names whose bytes the device has not installed (docs/spec/files/reads.yaml,
 /// Pending): online the run's watch loads until they land, never answering the deployment's copy.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn pending_file(storage_id: &str) -> Fault {
     typed(StorageError::Pending(format!("file {storage_id}")))
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(crate) fn unsupported(message: &str) -> Fault {
     fault("EMBEDDED_UNSUPPORTED", message)
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(crate) fn typed(error: StorageError) -> Fault {
     Box::new(error.into())
@@ -694,6 +700,7 @@ impl<'a, 'e> Session<'a, 'e> {
     /// (docs/spec/queries/watches.yaml, Named), and a mutation's commits nothing, whatever its
     /// handler does with the refusal (docs/spec/fields/disclosure.yaml, Withheld).
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn withhold(&mut self, table: &str, id: &str) -> Result<(), Fault> {
         self.state.tracker.unreturned = true;
@@ -706,6 +713,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// `written`, a row of `failed` a held page withholds refused as one.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn unwritten(&mut self, write: &RunWrite, failed: StorageError) -> Fault {
         let (RunWrite::Patch { table, id, .. }
@@ -1826,6 +1834,7 @@ fn write_chunks(
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unwritten(error: &std::io::Error) -> Fault {
     fault("EMBEDDED_STORAGE", &format!("file export failed: {error}"))

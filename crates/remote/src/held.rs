@@ -27,6 +27,7 @@ use crate::error::RemoteError;
 type Out<T> = Result<T, RemoteError>;
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn broken(what: &str) -> RemoteError {
     RemoteError::Protocol(format!("held: {what}"))

@@ -983,6 +983,7 @@ impl Session {
 /// build (docs/spec/sync/replication.yaml, Mismatch). Any other untyped failure is the deployment's
 /// own and is tried again.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unspoken(result: &FunctionResult) -> Option<RemoteError> {
     let FunctionResult::ErrorMessage(message) = result else {
@@ -1000,6 +1001,7 @@ fn unspoken(result: &FunctionResult) -> Option<RemoteError> {
 
 /// docs/spec/sync/replication.yaml, Answers
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(crate) fn contract_failure(
     function_name: &str,
@@ -1022,6 +1024,7 @@ pub(crate) fn contract_failure(
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(crate) fn failure_parts(
     result: &FunctionResult,
@@ -1052,6 +1055,7 @@ pub(crate) fn failure_parts(
 
 #[must_use]
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(crate) fn function_result_error(function_name: &str, result: &FunctionResult) -> RemoteError {
     match result {
@@ -1116,6 +1120,7 @@ fn convex_error_code(data: &Value) -> Option<&str> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn epoch_unread() -> RemoteError {
     RemoteError::protocol("embedded:pull identity epoch is neither an epoch nor null")

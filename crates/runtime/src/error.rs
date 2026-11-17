@@ -22,18 +22,21 @@ impl ScriptError {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(crate) fn pack(message: &str) -> Self {
         Self::Pack(message.to_owned())
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(crate) fn load(message: String) -> Self {
         Self::Load(message)
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(crate) fn engine(message: &str) -> Self {
         Self::Engine(message.to_owned())

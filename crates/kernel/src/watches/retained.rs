@@ -812,6 +812,7 @@ fn put(root: &mut Value, pointer: &str, value: Option<Value>) {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn invariant(message: &str) -> StorageError {
     StorageError::Invariant(message.to_owned())

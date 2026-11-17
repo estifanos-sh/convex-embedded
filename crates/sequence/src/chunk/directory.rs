@@ -124,6 +124,7 @@ impl<F: Edge> Directory<F> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unshelved() -> Error {
     Error::mismatch("a directory holds no chunk")

@@ -96,6 +96,7 @@ impl<'a> Writer<'a> {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn spill(at: usize) -> Refusal {
         Refusal {

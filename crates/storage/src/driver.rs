@@ -16,12 +16,14 @@ mod cuts;
 pub use cuts::{Cuts, cuts};
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn not_run() -> StorageError {
     StorageError::Invariant("keyspace work did not run".to_owned())
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unset() -> StorageError {
     StorageError::Invariant("a write reached a store its setup has not laid out".to_owned())
@@ -579,6 +581,7 @@ impl Driver {
     /// An engine error, ending the instance when the engine ended (a failed sync, not a
     /// withdrawn write) or found its bytes corrupt (docs/spec/storage/end.md, Corrupt).
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(crate) fn failed(&self, error: lsm::Error) -> StorageError {
         if matches!(
@@ -592,6 +595,7 @@ impl Driver {
 
     /// docs/spec/storage/end.md, Corrupt.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn found(&self, error: StorageError) -> StorageError {
         if matches!(error, StorageError::Engine(lsm::Error::Corrupt { .. })) {
@@ -968,6 +972,7 @@ impl Driver {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn outbox_failed(&self, error: StorageError) -> StorageError {
         if matches!(error, StorageError::CommitIndeterminate(_)) {
@@ -996,6 +1001,7 @@ impl Driver {
 
     /// docs/spec/storage/outbox.md, Order: the frames a failed commit wrote from `at` on.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn withdrawn(&self, wrote: bool, at: u64, error: lsm::Error) -> StorageError {
         if !wrote {

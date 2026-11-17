@@ -159,6 +159,7 @@ impl Performer for Kotlin {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn undelivered(error: &jni::errors::Error) -> Failure {
     Failure::coded(
@@ -874,6 +875,7 @@ fn throw(env: &mut Env<'_>, message: &str) {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn host_error(message: String) -> BridgeError {
     BridgeError::Encoded(Failure::coded("EMBEDDED_STORAGE", message))

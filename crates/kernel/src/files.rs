@@ -236,6 +236,7 @@ fn bytes(count: usize) -> u32 {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unheld() -> Failure {
     Failure::from(StorageError::Invariant(

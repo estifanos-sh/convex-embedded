@@ -45,30 +45,35 @@ pub enum Content {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unbuilt(content: Content) -> Error {
     Error::mismatch(format!("the chunk fold does not fold {content:?} yet"))
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unmarked() -> Error {
     Error::mismatch("a mark on a container that holds no marks")
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unkinded(content: Content) -> Error {
     Error::mismatch(format!("an op a {content:?} container does not hold"))
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unindexed() -> Error {
     Error::mismatch("a container with no id index")
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn too_deep(deepest: usize, levels: usize) -> Error {
     Error::limit(format!(
@@ -77,24 +82,28 @@ fn too_deep(deepest: usize, levels: usize) -> Error {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unkeyed() -> Error {
     Error::mismatch("an item's key that is not one key of the standing incarnations")
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unaddressed() -> Error {
     Error::mismatch("a container its views do not hold")
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn uncontained() -> Error {
     Error::mismatch("a plain value is no container")
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unstrung() -> Error {
     Error::invalid("a text's value is a string")
@@ -1091,6 +1100,7 @@ pub(super) fn shelve(
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unread() -> Error {
     Error::mismatch("a chunk the fold read")
@@ -1456,6 +1466,7 @@ pub fn oversized(ops: &[Op]) -> Option<Error> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn over_entry(bytes: usize) -> Error {
     Error::limit(format!(

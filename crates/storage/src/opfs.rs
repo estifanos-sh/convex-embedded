@@ -21,6 +21,7 @@ struct Handle(i32);
 const SAFE: u64 = (1 << 53) - 1;
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn failed(what: &str) -> lsm::Error {
     lsm::Error::Io {
@@ -186,6 +187,7 @@ impl pack::Place for Folder {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unread(file: &str) -> pack::Error {
     pack::Error::Malformed(format!("the placed file {file}"))

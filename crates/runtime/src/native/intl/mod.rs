@@ -86,6 +86,7 @@ fn index(call: &Call<'_>, at: usize) -> Result<u32, Fault> {
 /// What a call into ICU that failed throws: V8's error where ICU fails, and the end of the run
 /// where the device's pack failed to answer ICU's data.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn fault(error: Error) -> Fault {
     match error {

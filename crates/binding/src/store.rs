@@ -10,6 +10,7 @@ use crate::{
 
 impl From<StorageError> for Failure {
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn from(error: StorageError) -> Self {
         let convex = matches!(error, StorageError::Convex(_) | StorageError::Exceeded(_));
@@ -22,6 +23,7 @@ impl From<StorageError> for Failure {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn invalid(what: &str) -> Failure {
     StorageError::InvalidArgument(format!("invalid {what}")).into()

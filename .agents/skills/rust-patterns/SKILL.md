@@ -108,7 +108,9 @@ Each crate has one concrete error (`StorageError`, `RemoteError`, `sequence::Err
 Construction is `#[cold]` and `#[inline(never)]`, so failure paths stay out of the fast path and a
 call site passes a pointer and a length (**enforced**: the ast-grep rule `cold-error-constructor`
 requires both on every shipped function that returns an error type, or `Self` in an error's own
-impl; an async function and a trait's method are exempt). Formatting (`format!`, `Debug`) never runs
+impl; an async function and a trait's method are exempt). Every `#[cold]` function is also
+`#[optimize(size)]`, so the opt-level 3 native and mobile libraries compile failure paths for size
+(**enforced**: `cold-optimize-size`). Formatting (`format!`, `Debug`) never runs
 on a success path: `use_debug` and `format_push_string` are denied (**enforced**), and a refusal that
 repeats Convex's own Debug-formatted words waives `use_debug` at its function, with that reason
 (`show` in `crates/storage/src/query/expression.rs`).
@@ -119,12 +121,14 @@ impl RemoteError {
     /// Every refusal the driver authors is built here, out of line, so a call site passes a
     /// pointer and a length rather than inlining the allocation and copy.
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     pub(crate) fn protocol(message: &str) -> Self { Self::Protocol(message.to_owned()) }
 }
 
 // crates/storage/src/store/views/remote.rs: a refusal that names a fixed case
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn missing_envelope() -> StorageError {
     StorageError::IncompatibleStore("a queued push names no envelope".to_owned())

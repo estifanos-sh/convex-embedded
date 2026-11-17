@@ -22,6 +22,7 @@ const NEXT: u8 = 1;
 const ORDINALS: u8 = 2;
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unnumbered() -> StorageError {
     StorageError::Decode {

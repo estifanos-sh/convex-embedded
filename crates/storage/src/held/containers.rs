@@ -1332,6 +1332,7 @@ fn unresolved(op: &mut Op) {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn undeclared() -> StorageError {
     StorageError::Decode {

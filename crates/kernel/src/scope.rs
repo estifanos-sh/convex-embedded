@@ -215,6 +215,7 @@ fn newer(left: &str, right: &str) -> std::cmp::Ordering {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn foreign_owner() -> Failure {
     Failure::coded(
@@ -224,6 +225,7 @@ fn foreign_owner() -> Failure {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn superseded() -> Failure {
     Failure::coded(
@@ -233,6 +235,7 @@ fn superseded() -> Failure {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn conflicting() -> Failure {
     Failure::coded(

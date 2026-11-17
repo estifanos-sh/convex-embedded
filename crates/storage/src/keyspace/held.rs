@@ -112,6 +112,7 @@ impl Keys<'_> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unheld(what: &'static str) -> StorageError {
     StorageError::Decode {

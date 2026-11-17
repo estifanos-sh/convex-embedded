@@ -216,8 +216,9 @@ The skills show each in real code. In brief:
   `unreachable` and the rest of the family); no `anyhow` (`clippy.toml`); no output and no `Debug`
   on a success path (`print_stdout`, `print_stderr`, `dbg_macro`, `use_debug`); a shared pointer's
   clone names its type (`clone_on_ref_ptr`); every `unsafe` block says why it is sound
-  (`undocumented_unsafe_blocks`). Error construction is `#[cold]` and `#[inline(never)]` (enforced:
-  `cold-error-constructor`, which the hook also runs). The replication driver and the crates it
+  (`undocumented_unsafe_blocks`). Error construction is `#[cold]` and `#[inline(never)]`, and a cold
+  function is `#[optimize(size)]` (enforced: `cold-error-constructor` and `cold-optimize-size`,
+  which the hook also runs). The replication driver and the crates it
   stands on hold no `async`, executor, channel, lock or thread, a wait being a state its input
   ends (enforced: `no-core-async`, `crates/remote/clippy.toml`, `deny.toml` through
   `cargo deny check bans`). Review holds what no lint sees: borrow rather than clone, generic

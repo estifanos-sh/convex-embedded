@@ -31,6 +31,7 @@ mod header {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn missing(name: &str) -> io::Error {
         io::Error::new(

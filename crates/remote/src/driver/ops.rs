@@ -583,6 +583,7 @@ impl Operations {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn exhausted() -> RemoteError {
     storage::StorageError::Invariant("the core's host operation id space is exhausted".to_owned())
@@ -590,6 +591,7 @@ fn exhausted() -> RemoteError {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn wrong_kind() -> RemoteError {
     storage::StorageError::Invariant("a host completion has the wrong operation kind".to_owned())

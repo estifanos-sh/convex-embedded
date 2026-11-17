@@ -1,0 +1,31 @@
+id: cold-optimize-size
+language: rust
+severity: error
+message: A `#[cold]` function is also `#[optimize(size)]`.
+note: |
+  docs/engineering/size.yaml, Errors: a cold path is compiled for size, so the failure paths of the
+  opt-level 3 native and mobile libraries cost as few bytes as the browser module's, without
+  touching `[profile.release]`.
+files:
+  - crates/**/*.rs
+rule:
+  kind: function_item
+  follows:
+    kind: attribute_item
+    regex: ^#\[cold\]$
+    stopBy:
+      not:
+        any:
+          - kind: attribute_item
+          - kind: line_comment
+          - kind: block_comment
+  not:
+    follows:
+      kind: attribute_item
+      regex: ^#\[optimize\(size\)\]$
+      stopBy:
+        not:
+          any:
+            - kind: attribute_item
+            - kind: line_comment
+            - kind: block_comment

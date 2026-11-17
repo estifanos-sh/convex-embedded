@@ -309,18 +309,21 @@ impl Runner {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 pub(crate) fn closed() -> Failure {
     Failure::from(storage::StorageError::Closed)
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn panicked() -> Failure {
     Failure::coded("EMBEDDED_INVARIANT", "the store's host thread panicked")
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unexpected() -> Failure {
     Failure::coded("EMBEDDED_INVARIANT", "the core answered another call")

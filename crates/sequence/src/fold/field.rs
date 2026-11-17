@@ -279,6 +279,7 @@ impl Fold {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn beneath_floor() -> Error {
         Error::mismatch("a frontier or stamp below its snapshot's floor")
@@ -767,6 +768,7 @@ impl Fold {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn behind() -> Error {
         Error::mismatch("a counter at or below its writer's last")
@@ -1984,6 +1986,7 @@ impl Fold {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn deep() -> Error {
         Error::limit(format!(
@@ -2132,6 +2135,7 @@ impl Fold {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn shown(writer: &Writer, clock: u64) -> String {
         const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -2146,6 +2150,7 @@ impl Fold {
     }
 
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn of(error: Error, row: &Row) -> Error {
         match error {

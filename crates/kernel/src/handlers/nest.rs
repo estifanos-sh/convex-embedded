@@ -27,6 +27,7 @@ const DEPTH: usize = 8;
 
 /// convex-backend `isolate/src/environment/udf/async_syscall.rs`: a call past `DEPTH`.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn deep() -> Fault {
     typed(StorageError::Exceeded(

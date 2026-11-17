@@ -207,6 +207,7 @@ impl Maps {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn empty() -> Error {
     Error::mismatch("a re-key map with no entry")

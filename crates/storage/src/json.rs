@@ -18,6 +18,7 @@ use value::{Fault, Hex, Limits, Minted, Object, Reader, Refusal, Tag, Value};
 use crate::StorageError;
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn invalid(what: &str) -> StorageError {
     StorageError::Decode {

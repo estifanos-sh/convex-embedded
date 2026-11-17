@@ -42,6 +42,7 @@ fn integer(value: f64) -> Result<u64, Error> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn failed(what: &str) -> Error {
     Error::Io {
@@ -359,6 +360,7 @@ fn take(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn truncated() -> Error {
     Error::Corrupt {

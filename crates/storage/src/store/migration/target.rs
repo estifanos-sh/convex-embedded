@@ -182,6 +182,7 @@ impl Txn<'_> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn held(what: &str) -> StorageError {
     StorageError::Invariant(format!("a migration target's validator: {what}"))
@@ -190,6 +191,7 @@ fn held(what: &str) -> StorageError {
 /// The refusal of a candidate whose row `id` of `table` breaks the target as `detail` says, in
 /// the words that name the table, the row and the remedy.
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn rejected(table: &TableDef, id: &str, generation: i64, detail: &str) -> StorageError {
     let mut quoted = String::new();

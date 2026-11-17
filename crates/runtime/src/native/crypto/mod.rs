@@ -100,18 +100,21 @@ fn allowed(call: &mut Call<'_>) -> Result<(), Fault> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn refused() -> Fault {
     Fault::Error(RANDOMNESS.to_owned())
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn failed(name: &'static str, message: &str) -> Fault {
     Fault::dom(name, message)
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unavailable() -> Fault {
     Fault::Error("the system's entropy is unavailable".to_owned())

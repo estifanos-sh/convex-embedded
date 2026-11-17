@@ -38,6 +38,7 @@ impl BridgeError {
 
 impl From<Failure> for BridgeError {
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     fn from(failure: Failure) -> Self {
         Self::Encoded(failure)
@@ -64,6 +65,7 @@ fn admit(bridge: &str, wire: &str, storage: &str) -> Result<(), Failure> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn mismatched(part: &str) -> Failure {
     Failure::coded(

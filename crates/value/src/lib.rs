@@ -80,6 +80,7 @@ pub enum Fault {
 
 impl Refusal {
     #[cold]
+    #[optimize(size)]
     #[inline(never)]
     #[must_use]
     pub fn operation() -> Self {

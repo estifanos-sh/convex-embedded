@@ -24,12 +24,14 @@ pub(crate) struct Store {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn terminated() -> StorageError {
     StorageError::Invariant("store job did not run: the store ended".to_owned())
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn left() -> StorageError {
     StorageError::Closed
@@ -37,6 +39,7 @@ fn left() -> StorageError {
 
 #[cfg(feature = "bench")]
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn busy() -> StorageError {
     StorageError::Owner(std::io::ErrorKind::WouldBlock.into())
