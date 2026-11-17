@@ -293,7 +293,9 @@ open class ConvexClient(
      * Drops the signed-in user's stored rows, as a sign-out flow does before [logout]: call it once
      * [connectionStateFlow] shows no mutation in flight to leave nothing of the user on the device.
      * Writes not yet sent stay in the outbox and sync when the deployment is reachable; nothing is
-     * lost. Other users' rows are untouched, and subscriptions reread the emptied partition.
+     * lost. Other users' rows are untouched, and subscriptions reread the emptied partition. The
+     * TypeScript client's `reset()`, which erases the whole store and its outbox, has no counterpart
+     * here.
      *
      * Not in Convex's client. Opens the store if no call has yet; a failure is thrown as a
      * [ServerError] carrying its code, as a call's is.

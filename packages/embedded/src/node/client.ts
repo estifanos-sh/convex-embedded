@@ -13,7 +13,8 @@ const DEFAULT_PATH = "embedded.store";
  * Options for the Node and Bun native-storage clients: Convex's client options beside the store's.
  *
  * @remarks The store, its runtime and the application's functions run on a worker thread the
- * client owns. A Convex option the device cannot honour is not in the type, and one passed anyway is refused `EMBEDDED_UNSUPPORTED`.
+ * client owns. A Convex option the device cannot honour is not in the type, and one passed anyway
+ * is refused `EMBEDDED_UNSUPPORTED`.
  * @public
  */
 export interface ConvexEmbeddedClientOptions extends ConvexOptions {

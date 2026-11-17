@@ -176,7 +176,9 @@ public class ConvexClient {
   /// Drops the signed-in user's stored rows, as a sign-out flow does before ``logout()``: call it
   /// once ``watchConnectionState()`` shows no mutation in flight to leave nothing of the user on the
   /// device. Writes not yet sent stay in the outbox and sync when the deployment is reachable;
-  /// nothing is lost. Other users' rows are untouched, and watches reread the emptied partition.
+  /// nothing is lost. Other users' rows are untouched, and watches reread the emptied partition. The
+  /// TypeScript client's `reset()`, which erases the whole store and its outbox, has no counterpart
+  /// here.
   ///
   /// Not in convex-swift. Opens the store if no call has yet.
   public func clear() async throws {

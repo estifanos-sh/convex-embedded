@@ -266,8 +266,9 @@ export class EmbeddedClient implements QuerySource {
 
   /**
    * The token the provider last returned and its claims, as `ConvexClient.getAuth`; `undefined`
-   * until the core has fetched one for the provider set now, and after `clearAuth`. The claims are
-   * read from the token without verifying it, as Convex's are.
+   * until the core has fetched one for the provider set now, and after `clearAuth`, a provider that
+   * returned no token, or a token the deployment refused. The claims are read from the token without
+   * verifying it, as Convex's are.
    */
   getAuth(): { token: string; decoded: Record<string, unknown> } | undefined {
     const token = this.held;
@@ -609,7 +610,8 @@ export class EmbeddedClient implements QuerySource {
   /**
    * Convex's `prewarmQuery`: subscribes the query so a component that reads it next finds its
    * result. The subscription ends on the query's first answer, not after Convex's five seconds:
-   * no wait here ends on elapsed time (Principle 3), so `extendSubscriptionFor` is typed `never` and refused where passed anyway.
+   * no wait here ends on elapsed time (Principle 3), so `extendSubscriptionFor` is typed `never` and
+   * refused where passed anyway.
    */
   prewarmQuery<Query extends Ref<"query">>(
     queryOptions: QueryOptions<Query> & { extendSubscriptionFor?: never },
@@ -1041,6 +1043,7 @@ export class EmbeddedClient implements QuerySource {
               return token;
             },
             change: (authenticated) => {
+              if (!authenticated && this.installed?.source === source) this.held = undefined;
               if (this.reporting !== source) return;
               try {
                 change?.(authenticated);

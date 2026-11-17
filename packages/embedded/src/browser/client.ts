@@ -6,7 +6,8 @@ import { WorkerRunner } from "./proxy";
 /**
  * Browser client configuration: Convex's client options.
  *
- * @remarks A Convex option the device cannot honour is not in the type, and one passed anyway is refused `EMBEDDED_UNSUPPORTED`.
+ * @remarks A Convex option the device cannot honour is not in the type, and one passed anyway is
+ * refused `EMBEDDED_UNSUPPORTED`.
  * @public
  */
 export interface ConvexEmbeddedClientOptions extends ConvexOptions {
