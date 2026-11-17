@@ -8,7 +8,9 @@
 //! - records: `[FieldHeldRecords]…[counter]` → a pending record as its row holds it.
 
 use super::Keys;
-use super::fields::Place;
+use super::documents::read_id;
+use super::fields::{FieldPlace, Place};
+use super::names::Kind;
 use super::table::Table;
 use crate::error::StorageError;
 use crate::held::{Doc, Flush, Stored};
@@ -96,6 +98,26 @@ impl Keys<'_> {
             },
         )?;
         Ok(Some(stored))
+    }
+
+    /// Every held field `identity` keeps, by its place.
+    pub(crate) fn held_places(&self, identity: &str) -> Result<Vec<FieldPlace>, StorageError> {
+        let mut out = Vec::new();
+        let prefix = self.scoped(Table::FieldHeld, identity)?;
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                let table = self.named(Kind::Table, fields.ordinal()?)?;
+                let id = read_id(&mut fields, &table)?;
+                let field = self.named(Kind::Field, fields.ordinal()?)?;
+                out.push((table, id, field));
+                Ok(true)
+            },
+        )?;
+        Ok(out)
     }
 
     /// Takes the held field out of the store.

@@ -7,13 +7,15 @@
 //! handed it (docs/spec/fields/base.yaml, Device).
 
 use std::collections::BTreeMap;
+use std::sync::MutexGuard;
 
 use sequence::Kind;
 use value::Value;
 
 use super::Txn;
 use crate::error::StorageError;
-use crate::held::Field;
+use crate::held::{Field, Saved};
+use crate::keyspace::fields::Place;
 use crate::push::HeldRow;
 use crate::types::{
     CommitChanges, CommitOptions, CommitResult, CommitSource, DocWrite, FieldWrite, RowKey,
@@ -46,6 +48,8 @@ pub struct Holds {
     /// The least landing token a live client of the core acknowledged (build5.md §9.2), none with
     /// no client: a field keeps no landing below it, and takes it up as it is next touched.
     pub floor: Option<u64>,
+    /// Whether the fields the store keeps were read in: once, at the first touch after open.
+    loaded: bool,
 }
 
 impl Holds {
@@ -178,7 +182,7 @@ impl Txn<'_> {
     ) -> Result<Vec<HeldRow>, StorageError> {
         let mut rows = Vec::with_capacity(writes.len());
         let mut rendered = Vec::new();
-        let mut holds = self.store().held.lock();
+        let mut holds = self.holds()?;
         let mut before = BTreeMap::new();
         for write in writes {
             let FieldWrite { row, field, value } = write;
@@ -244,6 +248,7 @@ impl Txn<'_> {
         }
         self.held_landed(&mut holds, &before)?;
         holds.collect(&before.keys().collect::<Vec<_>>())?;
+        self.held_flush(&mut holds, before.keys())?;
         drop(holds);
         Self::fields_rendered(batch, &rendered)?;
         Ok(rows)
@@ -294,11 +299,12 @@ impl Txn<'_> {
         names: &[String],
         work: &mut dyn FnMut(&mut Holds) -> Result<(), StorageError>,
     ) -> Result<Vec<CommitResult>, StorageError> {
-        let mut holds = self.store().held.lock();
+        let mut holds = self.holds()?;
         let before = holds.states(names);
         work(&mut holds)?;
         self.held_landed(&mut holds, &before)?;
         holds.collect(&before.keys().collect::<Vec<_>>())?;
+        self.held_flush(&mut holds, names)?;
         let moved = holds.moved(&before);
         drop(holds);
         let mut committed = Vec::with_capacity(moved.len());
@@ -330,6 +336,76 @@ impl Txn<'_> {
 }
 
 impl Txn<'_> {
+    /// The held fields, read in from the store at the first touch after it opened: a reopen
+    /// reads each field's chunks and pending records as they were flushed, and folds nothing.
+    fn holds(&self) -> Result<MutexGuard<'_, Holds>, StorageError> {
+        let mut holds = self.store().held.lock();
+        if holds.loaded {
+            return Ok(holds);
+        }
+        let identity = self.identity_key.read();
+        let places = self.driver.keys(&mut |keys| keys.held_places(&identity))?;
+        for (table, row, name) in places {
+            let at = Place {
+                identity: &identity,
+                table: &table,
+                row: &row,
+                field: &name,
+            };
+            let Some(stored) = self.driver.keys(&mut |keys| keys.held_read(at))? else {
+                continue;
+            };
+            let field = Field::open(&Saved::decode(&stored)?)?;
+            let reference = super::reference(&table, &row, &name);
+            holds.fields.insert(reference.clone(), field);
+            holds.places.insert(reference, HeldPlace { table, row, name });
+        }
+        holds.loaded = true;
+        Ok(holds)
+    }
+
+    /// `work` over the held field `name` where it moves no view (a mint keys its records), in
+    /// one store transaction that writes what it moved.
+    pub(crate) fn held_minted<T>(
+        &self,
+        name: &String,
+        work: impl FnOnce(&mut Holds) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let mut holds = self.holds()?;
+        let out = work(&mut holds)?;
+        self.held_flush(&mut holds, [name])?;
+        Ok(out)
+    }
+
+    /// Writes each of the held fields `names` that moved since its last flush, in the transaction
+    /// that moved them: a change names every field it touches, so a flush costs what it touched.
+    fn held_flush<'n>(
+        &self,
+        holds: &mut Holds,
+        names: impl IntoIterator<Item = &'n String>,
+    ) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        let Holds { fields, places, .. } = holds;
+        for reference in names {
+            let (Some(field), Some(place)) = (fields.get_mut(reference), places.get(reference))
+            else {
+                continue;
+            };
+            if field.flushed() {
+                continue;
+            }
+            let flush = field.flush()?;
+            let at = Place {
+                identity: &identity,
+                table: &place.table,
+                row: &place.row,
+                field: &place.name,
+            };
+            self.driver.keys(&mut |keys| keys.held_write(at, &flush))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn held_floor(&self, floor: Option<u64>) {
         self.store().held.lock().floor = floor;
     }

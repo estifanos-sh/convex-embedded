@@ -1031,7 +1031,7 @@ impl PushLane {
                 if let Some(hosted) = hosted_id_of(store, &entry.table, &entry.row_id)? {
                     entry.row_id = hosted;
                 }
-                let ((ops, pair, fence), _) = fields.held(&[], |holds| {
+                let (ops, pair, fence) = fields.minted(&entry.held, |holds| {
                     held.minted(&mut holds.fields, &entry.held, entry.counter)
                         .map_err(|error| storage::StorageError::Invariant(error.to_string()))
                 })?;

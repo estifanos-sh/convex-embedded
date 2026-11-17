@@ -23,6 +23,7 @@ import { hostedError } from "../lib/error";
 import type { Refused } from "../component/sequenced/answers";
 import type { HeldAnswer, HeldCall, HeldField, Pushed } from "./batch";
 import { type Checked, Folds, type Place } from "./folds";
+import { Transport } from "./transport";
 import type { Installation } from "./installation";
 import type { Behind, Unlanded } from "../../../../docs/spec/fields/log.yaml";
 
@@ -208,7 +209,7 @@ export class Heads {
     ];
     for (const ops of again) {
       await head.field.need(ops, head.own);
-      head.field.apply(ops, head.own, head.field.judge(ops, head.own));
+      await head.field.apply(ops, head.own, await head.field.judge(ops, head.own));
     }
     holding.head = head;
     holding.pending.splice(0, holding.pending.length, ...kept);
@@ -227,19 +228,19 @@ export class Heads {
       const kind = this.installation.kinds.get(held.table)?.get(held.name);
       const edits = this.#edits.get(Heads.#key(held.field, held.counter));
       if (!Heads.holds(kind) || edits === undefined)
-        return await this.#refuse(record, touched, "EMBEDDED_INVARIANT");
+        return await this.#refuse(record, touched, "EMBEDDED_INVARIANT", "unheld");
       let holding = this.#fields.get(held.field);
       if (holding === undefined) {
         holding = await this.#open(held, kind, value);
         this.#fields.set(held.field, holding);
       }
       if (holding.head.restored(held.pair, holding.checked.entry))
-        return await this.#refuse(record, touched, "EMBEDDED_REJECTED");
-      const read = holding.head.render();
+        return await this.#refuse(record, touched, "EMBEDDED_REJECTED", "restored");
+      const read = await Heads.#render(holding);
       touched.push(holding);
       const refused = await holding.head.admit(edits);
-      if (refused !== undefined) return await this.#refuse(record, touched, refused);
-      const expected = holding.head.render();
+      if (refused !== undefined) return await this.#refuse(record, touched, refused, "admit");
+      const expected = await Heads.#render(holding);
       if (held.edit !== undefined)
         throw hostedError("EMBEDDED_INVARIANT", "a declared argument's edit apart from its row");
       holding.pair = held.pair;
@@ -258,7 +259,19 @@ export class Heads {
     return { kind: "ready", held: out };
   }
 
-  async #refuse(record: Pushed, touched: readonly Holding[], code: string): Promise<Preparing> {
+  static async #render(holding: Holding): Promise<Value> {
+    const value = await holding.head.render();
+    if (value === undefined) throw new ConvexError({ embeddedUnread: true });
+    return value;
+  }
+
+  async #refuse(
+    record: Pushed,
+    touched: readonly Holding[],
+    code: string,
+    cause: string,
+  ): Promise<Preparing> {
+    Transport.why("held", "refused", record.counter, code, cause);
     for (const holding of new Set(touched)) await this.#rebuild(holding, [...holding.pending]);
     return {
       kind: "refused",

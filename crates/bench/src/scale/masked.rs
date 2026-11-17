@@ -105,6 +105,8 @@ impl Deployment {
                 let new = frame["newVersion"].as_u64().unwrap_or(0);
                 self.query_set = new;
                 let mut updates = Vec::new();
+                let mut held = 0;
+                let modifications = frame["modifications"].as_array().map_or(0, Vec::len);
                 for change in frame["modifications"].as_array().into_iter().flatten() {
                     let query = change["queryId"].as_u64().unwrap_or(0);
                     if change["type"] == "Remove" {
@@ -135,8 +137,15 @@ impl Deployment {
                             self.opens.push(query);
                             self.open(query)
                         }
+                        Some(kind @ ("markers" | "status" | "chunks")) => {
+                            held += 1;
+                            Self::updated(query, Self::unheld(kind))
+                        }
                         kind => return Err(format!("the device asked a {kind:?} read")),
                     });
+                }
+                if held > 0 && held == modifications {
+                    return Ok(Some(self.held((base, new), &updates)));
                 }
                 Ok(Some(self.transition((base, new), &updates)))
             }
@@ -281,6 +290,25 @@ impl Deployment {
         self.version += 1;
         self.seen = self.version;
         text
+    }
+
+    /// A held read's answer while the device holds no field the deployment folded.
+    fn unheld(kind: &str) -> &'static str {
+        match kind {
+            "markers" => r#"{"markers":[]}"#,
+            "status" => r#"{"status":null}"#,
+            _ => r#"{"kind":"unstarted","row":{"digest":"0"}}"#,
+        }
+    }
+
+    /// The held reads' first answers, at the deployment time the device last saw: they move no
+    /// data, so the commits the gates time stay ahead of what the device reached.
+    fn held(&self, (from, to): (u64, u64), updates: &[String]) -> String {
+        let ts = super::driver::timestamp(self.seen);
+        format!(
+            r#"{{"type":"Transition","startVersion":{{"querySet":{from},"identity":0,"ts":"{ts}"}},"endVersion":{{"querySet":{to},"identity":0,"ts":"{ts}"}},"modifications":[{}]}}"#,
+            updates.join(","),
+        )
     }
 
     fn answer(&mut self, driven: &mut Driven) -> Result<(), String> {

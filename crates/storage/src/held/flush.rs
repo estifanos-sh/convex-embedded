@@ -209,6 +209,11 @@ impl Unsaved {
         }
     }
 
+    /// Whether nothing changed since the last flush or open.
+    pub(super) fn clean(&self) -> bool {
+        self.chunks.is_empty() && self.maps.is_empty() && self.records.is_empty()
+    }
+
     /// Everything stands as stored: what an open from the store leaves.
     pub(super) fn stored(&mut self) {
         self.chunks.clear();
@@ -245,6 +250,12 @@ impl Field {
             }
         }
         Ok(Chunk::new(inc, Text::new(segs)))
+    }
+
+    /// Whether its store holds it as it stands.
+    #[must_use]
+    pub fn flushed(&self) -> bool {
+        self.unsaved.clean()
     }
 
     /// What changed since the last flush, for its store to write; the field holds it as stored

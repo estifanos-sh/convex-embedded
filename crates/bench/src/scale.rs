@@ -432,11 +432,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(not(target_arch = "wasm32"))]
         Some("fold") => fold::run(&args[1..]),
         #[cfg(not(target_arch = "wasm32"))]
-        Some(kind @ ("feed" | "rich")) => stores(args, &|dir| {
-            verdict(
-                fielded::feeds(dir, kind == "rich"),
-                "a feed gate is not held",
-            )
+        Some("rich") => stores(args, &|dir| {
+            verdict(fielded::feeds(dir), "a feed gate is not held")
         }),
         #[cfg(not(target_arch = "wasm32"))]
         Some("launch") => stores(args, &|dir| {

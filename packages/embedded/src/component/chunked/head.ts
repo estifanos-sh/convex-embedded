@@ -10,7 +10,7 @@
 import type { Value } from "convex/values";
 
 import type { Edited } from "../../sequence/chunk/fold";
-import { Author, OWN, Runs } from "../../sequence/chunk/key";
+import { Author, Runs } from "../../sequence/chunk/key";
 import type { Kind } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import type { Asked } from "./check";
@@ -117,17 +117,17 @@ export class Head {
    * device minted (C11), or at a key `S` holds (build5.md §4.3), refuses it `EMBEDDED_INVARIANT`;
    * one its fold refuses (a tree past its depth) refuses it with that refusal's code. */
   async admit(edits: readonly Edited[]): Promise<string | undefined> {
-    const own = Author.device(OWN);
+    const own = Author.device(this.own);
     for (const edited of edits)
       for (const op of edited.ops) {
         if (op.kind !== "insert" && op.kind !== "put" && op.kind !== "nest") continue;
         for (const span of op.spans) {
           const author = Runs.author(span.run);
-          if (author === undefined || author.order(own) !== 0) return "EMBEDDED_INVARIANT";
+          if (author?.resolved([this.own]).order(own) !== 0) return "EMBEDDED_INVARIANT";
         }
         if (op.kind !== "insert")
           for (const item of op.items)
-            if (item.id.author.order(own) !== 0) return "EMBEDDED_INVARIANT";
+            if (item.id.author.resolved([this.own]).order(own) !== 0) return "EMBEDDED_INVARIANT";
       }
     const field = this.field;
     await field.need(edits, this.own);

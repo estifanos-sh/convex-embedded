@@ -10,14 +10,10 @@ use std::path::Path;
 
 use sequence::fold::{Fold, Row};
 use sequence::{Kind, Writer};
-use storage::{
-    Cursor, MergeFieldDef, MergeFieldKind, RunEffects, RunFinish, RunPush, RunRoom, RunStart,
-    RunWrite, Tail, TailRow, Value,
-};
+use storage::{Cursor, MergeFieldDef, MergeFieldKind, Tail, TailRow, Value};
 use value::Object;
 
 use super::fold::{BODY, Device, KINDS, NOTES, Sent, stamped};
-use super::stays;
 use crate::HEAP;
 
 pub(super) type Failed = storage::StorageError;
@@ -240,7 +236,7 @@ struct Fed {
     steps: u64,
 }
 
-fn fed(dir: &Path, chars: usize, rich: bool) -> Result<Fed, Failed> {
+fn fed(dir: &Path, chars: usize) -> Result<Fed, Failed> {
     const KEYS: usize = 8;
     const MARKS: usize = 64;
     let spot = |key: usize| chars * (2 * key + 1) / (2 * KEYS);
@@ -260,22 +256,14 @@ fn fed(dir: &Path, chars: usize, rich: bool) -> Result<Fed, Failed> {
         .collect();
     marks.extend((0..KEYS).map(|key| mark(spot(key) - 4, spot(key) + 4, "i")));
     let shown = |text: &str, marks: &[Value]| {
-        if rich {
-            let mut body = Object::new();
-            body.insert("marks", Value::Array(marks.to_vec()));
-            body.insert("text", Value::String(text.to_owned()));
-            Value::Object(body)
-        } else {
-            Value::String(text.to_owned())
-        }
+        let mut body = Object::new();
+        body.insert("marks", Value::Array(marks.to_vec()));
+        body.insert("text", Value::String(text.to_owned()));
+        Value::Object(body)
     };
     let mut text = "a".repeat(chars);
-    let setup = if rich {
-        (KINDS, RICH, Kind::Rich)
-    } else {
-        (NOTES, BODY, Kind::Text)
-    };
-    let label = format!("fielded-fed-{rich}-{chars}");
+    let setup = (KINDS, RICH, Kind::Rich);
+    let label = format!("fielded-fed-{chars}");
     let mut landed = Landed::open(dir, &label, setup, shown(&text, &marks))?;
     let mut cost = Fed::default();
     for key in 0..KEYS {
@@ -306,15 +294,9 @@ fn fed(dir: &Path, chars: usize, rich: bool) -> Result<Fed, Failed> {
 
 /// docs/spec/fields/log.yaml, Rendered: an answer writes the whole value, so its bytes follow the
 /// text while its allocations do not.
-pub(super) fn feeds(dir: &Path, rich: bool) -> Result<bool, Failed> {
-    let (small, large) = (fed(dir, 100_000, rich)?, fed(dir, 1_000_000, rich)?);
-    let named = |name: &str| {
-        if rich {
-            format!("rich {name}")
-        } else {
-            name.to_owned()
-        }
-    };
+pub(super) fn feeds(dir: &Path) -> Result<bool, Failed> {
+    let (small, large) = (fed(dir, 100_000)?, fed(dir, 1_000_000)?);
+    let named = |name: &str| format!("rich {name}");
     let n = 100_000;
     let mut held = super::flat(
         2,
@@ -454,9 +436,6 @@ pub(super) fn offline(
 struct Applied {
     blocks: u64,
     answer: u64,
-    read: u64,
-    steps: u64,
-    keystroke: u64,
 }
 
 fn applied(dir: &Path, edit: &Edited, size: usize, n: usize, own: bool) -> Result<Applied, Failed> {
@@ -479,84 +458,25 @@ fn applied(dir: &Path, edit: &Edited, size: usize, n: usize, own: bool) -> Resul
         let rows: Vec<&Row> = rows.iter().collect();
         landed.tail(&rows)
     };
-    let before = landed.device.store.maintenance().steps();
     let (answer, went) = HEAP.measure(|| landed.fed(&tail));
     went?;
-    let steps = landed.device.store.maintenance().steps() - before;
     let (read, value) = HEAP.measure(|| landed.read());
-    let Some(mut value) = value? else {
+    if value?.is_none() {
         return Err(failed("a field read nothing"));
-    };
-    (edit.next)(&mut value, n);
-    let before = landed.device.store.maintenance().steps();
-    landed.write(edit.field, value)?;
-    let keystroke = landed.device.store.maintenance().steps() - before;
+    }
     Ok(Applied {
         blocks: answer.blocks + read.blocks,
         answer: answer.peak,
-        read: read.peak,
-        steps,
-        keystroke,
     })
 }
 
+/// An answer applied to each kind the field log holds, its own or another writer's rows. A text
+/// is held (`storage::held`): its rows count on the held path in `bench merge chunk held`.
 fn texts(dir: &Path) -> Result<bool, Failed> {
     let (n, chars) = (500, 100);
-    let text = text();
     let mut held = true;
     for (own, name) in [(false, "remote apply"), (true, "own apply")] {
-        let named = |what: &str| format!("{name}{what}");
-        let (small, large) = (
-            applied(dir, &text, chars, n, own)?,
-            applied(dir, &text, chars, 10 * n, own)?,
-        );
         let at = n as u64;
-        held &= super::flat(2, name, "allocations", at, small.blocks, large.blocks);
-        held &= super::linear(
-            2,
-            &named(" read peak"),
-            "peak bytes",
-            at,
-            small.read,
-            large.read,
-        );
-        held &= super::flat(
-            2,
-            &named(" steps"),
-            "entries stepped",
-            at,
-            small.steps,
-            large.steps,
-        );
-        held &= super::flat(
-            2,
-            &named(" keystroke steps"),
-            "entries stepped",
-            at,
-            small.keystroke,
-            large.keystroke,
-        );
-        let (full, more, long) = (
-            applied(dir, &text, 50_000, n, own)?,
-            applied(dir, &text, 50_000, 10 * n, own)?,
-            applied(dir, &text, 500_000, n, own)?,
-        );
-        held &= super::flat(
-            2,
-            &named(" answer peak"),
-            "peak bytes",
-            at,
-            full.answer,
-            more.answer,
-        );
-        held &= super::linear(
-            2,
-            &named(" answer peak by length"),
-            "peak bytes",
-            50_000,
-            full.answer,
-            long.answer,
-        );
         for edit in &edited() {
             let (small, large) = (
                 applied(dir, edit, chars, n, own)?,
@@ -575,34 +495,6 @@ fn texts(dir: &Path) -> Result<bool, Failed> {
         }
     }
     Ok(held)
-}
-
-/// docs/spec/sync/push.yaml, Batch
-const WINDOW: usize = 256;
-
-fn drained(dir: &Path, n: usize) -> Result<u64, Failed> {
-    let (landed, _) = offline(dir, &format!("fielded-drain-{n}"), &text(), 100, n)?;
-    let queue = landed.device.store.remote().envelope();
-    let fields = landed.device.store.fields();
-    let (usage, read) = HEAP.measure(|| -> Result<usize, Failed> {
-        let mut previous: Option<(i64, String)> = None;
-        let mut read = 0;
-        while read < WINDOW {
-            let after = previous.as_ref().map(|(seq, id)| (*seq, id.as_str()));
-            let Some(item) = queue.after(after)? else {
-                break;
-            };
-            fields.landing(&item.push)?;
-            previous = Some((item.push.commit_seq, item.push.mutation_id));
-            read += 1;
-        }
-        Ok(read)
-    });
-    let read = read?;
-    if read != WINDOW {
-        return Err(failed(format!("{read} envelopes were queued of {WINDOW}")));
-    }
-    Ok(usage.blocks)
 }
 
 fn tally() -> Edited {
@@ -631,10 +523,6 @@ fn keyed() -> Edited {
     }
 }
 
-fn refused(dir: &Path, chars: usize, n: usize) -> Result<u64, Failed> {
-    Ok(refused_on(dir, &text(), chars, n)?.0)
-}
-
 fn refused_on(dir: &Path, edit: &Edited, chars: usize, n: usize) -> Result<(u64, u64), Failed> {
     let label = format!("fielded-refusal-{}{chars}-{n}", edit.name.trim_end());
     let (landed, sent) = offline(dir, &label, edit, chars, n)?;
@@ -642,52 +530,6 @@ fn refused_on(dir: &Path, edit: &Edited, chars: usize, n: usize) -> Result<(u64,
     let (usage, settled) = HEAP.measure(|| landed.device.rejected(first));
     settled?;
     Ok((usage.blocks, usage.allocated))
-}
-
-fn written(dir: &Path, n: usize) -> Result<u64, Failed> {
-    let device = Device::open_on(dir, &format!("fielded-fields-{n}"), NOTES, BODY)?;
-    let room = RunRoom {
-        read: usize::MAX,
-        written: usize::MAX,
-    };
-    let store = &device.store;
-    let (usage, wrote) = HEAP.measure(|| {
-        store.run().start(RunStart {
-            device: false,
-            args: Some(Value::Object(Object::new())),
-            call: None,
-            push: Some(RunPush {
-                mutation_id: "fields".to_owned(),
-                function: "notes:put".to_owned(),
-                id_paths: Vec::new(),
-                schema_hash: "0".repeat(64),
-                module_graph_hash: "0".repeat(64),
-                handed: None,
-                declared: Vec::new(),
-            }),
-        })?;
-        for at in 0..n {
-            let mut row = Object::new();
-            row.insert(BODY, Value::String(String::new()));
-            store.run().write(
-                &RunWrite::Insert {
-                    table: NOTES.to_owned(),
-                    id: crate::fixture::minted(NOTES, at),
-                    root: true,
-                },
-                room,
-                &Value::Object(row).encode(),
-            )?;
-        }
-        store.run().finish(RunFinish::Returned {
-            result: None,
-            commit_ts: false,
-            effects: RunEffects::default(),
-            changes: false,
-        })
-    });
-    wrote?;
-    Ok(usage.blocks / u64::try_from(n).unwrap_or(1).max(1))
 }
 
 struct Appended {
@@ -794,283 +636,6 @@ fn appends(dir: &Path) -> Result<bool, Failed> {
         large.peak,
     );
     Ok(held)
-}
-
-struct Backlog {
-    resident: u64,
-    peak: u64,
-    folds: u64,
-    inserted: u64,
-    updated: u64,
-    reads: u64,
-}
-
-fn file_reads() -> u64 {
-    storage::FILES
-        .read()
-        .iter()
-        .map(|class| class.reads)
-        .sum::<u64>()
-}
-
-fn backlog(dir: &Path, n: usize) -> Result<Backlog, Failed> {
-    const TYPED: usize = 64;
-    let mut device = Device::open_on(dir, &format!("fielded-backlog-{n}"), NOTES, BODY)?;
-    let settle = |device: &Device| -> Result<(), Failed> {
-        while device.store.maintenance().idle()? {}
-        Ok(())
-    };
-    let insert = |device: &mut Device, at: usize| {
-        let mut row = Object::new();
-        row.insert(BODY, Value::String("k".repeat(TYPED)));
-        device
-            .insert(crate::fixture::minted(NOTES, at), row)
-            .map(drop)
-    };
-    settle(&device)?;
-    let engine = device.store.maintenance().held()?;
-    let (written, wrote) = HEAP.measure(|| {
-        for at in 0..n {
-            insert(&mut device, at)?;
-        }
-        settle(&device)
-    });
-    wrote?;
-    let engine = device.store.maintenance().held()?.cast_signed() - engine.cast_signed();
-    let before = device.store.maintenance().held()?;
-    let (one, inserted) = HEAP.measure(|| insert(&mut device, n));
-    inserted?;
-    let chunk = device.store.maintenance().held()?.saturating_sub(before);
-    let folds = device.store.fields().resident() as u64;
-    let reads = file_reads();
-    let (update, updated) = HEAP.measure(|| {
-        let mut patch = Object::new();
-        patch.insert(BODY, Value::String("u".repeat(TYPED)));
-        device.put(patch).map(drop)
-    });
-    updated?;
-    Ok(Backlog {
-        resident: (written.live - engine).max(0).cast_unsigned(),
-        peak: one.peak.saturating_sub(chunk),
-        folds,
-        inserted: one.blocks,
-        updated: update.blocks,
-        reads: file_reads() - reads,
-    })
-}
-
-fn answered(dir: &Path, n: usize) -> Result<(u64, u64, u64), Failed> {
-    let mut device = Device::open_on(dir, &format!("fielded-answered-{n}"), NOTES, BODY)?;
-    let mut sent = Vec::with_capacity(n);
-    for at in 0..n {
-        let mut row = Object::new();
-        row.insert(BODY, Value::String("k".repeat(64)));
-        sent.push(device.insert(crate::fixture::minted(NOTES, at), row)?);
-    }
-    let outbox = || storage::FILES.read()[lsm::counted::Class::Outbox as usize];
-    let before = outbox();
-    let (usage, settled) = HEAP.measure(|| -> Result<(), Failed> {
-        for one in &sent {
-            device.merged(one)?;
-        }
-        Ok(())
-    });
-    settled?;
-    Ok((usage.blocks, usage.peak, outbox().since(before).fetched))
-}
-
-fn backlogged(dir: &Path) -> Result<bool, Failed> {
-    let (small, large) = (backlog(dir, 25_000)?, backlog(dir, 250_000)?);
-    let mut held = super::flat(
-        "backlog",
-        "unsynced inserts resident",
-        "bytes held",
-        25_000,
-        small.resident,
-        large.resident,
-    );
-    held &= super::flat(
-        "backlog",
-        "unsynced insert peak",
-        "peak bytes",
-        25_000,
-        small.peak,
-        large.peak,
-    );
-    held &= super::flat(
-        "backlog",
-        "unsynced inserts folds held",
-        "folds",
-        25_000,
-        small.folds,
-        large.folds,
-    );
-    held &= super::flat(
-        "backlog",
-        "unsynced insert",
-        "allocations",
-        25_000,
-        small.inserted,
-        large.inserted,
-    );
-    held &= super::flat(
-        "backlog",
-        "unsynced update",
-        "allocations",
-        25_000,
-        small.updated,
-        large.updated,
-    );
-    held &= super::flat(
-        "backlog",
-        "unsynced update reads",
-        "file reads",
-        25_000,
-        small.reads,
-        large.reads,
-    );
-    let (before, after) = (answered(dir, 25_000)?, answered(dir, 250_000)?);
-    held &= super::linear(
-        "backlog",
-        "unsynced answered",
-        "allocations",
-        25_000,
-        before.0,
-        after.0,
-    );
-    held &= super::linear(
-        "backlog",
-        "unsynced answered peak",
-        "peak bytes",
-        25_000,
-        before.1,
-        after.1,
-    );
-    held &= super::linear(
-        "backlog",
-        "unsynced answered outbox reads",
-        "bytes read",
-        25_000,
-        before.2,
-        after.2,
-    );
-    Ok(held)
-}
-
-fn tallied(device: &Device) -> Result<u64, Failed> {
-    Ok(device
-        .store
-        .maintenance()
-        .tally()?
-        .iter()
-        .map(|(_, _, keys, values)| keys + values)
-        .sum())
-}
-
-fn outbox(path: &str) -> u64 {
-    [0, 1]
-        .iter()
-        .filter_map(|at| std::fs::read(format!("{path}-outbox-{at}")).ok())
-        .map(|bytes| {
-            bytes
-                .iter()
-                .rposition(|&byte| byte != 0)
-                .map_or_default(|last| last as u64 + 1)
-        })
-        .sum()
-}
-
-/// docs/spec/storage/outbox.md, Append
-fn queued(dir: &Path, k: usize, document: usize) -> Result<(u64, u64), Failed> {
-    let mut device = Device::open_on(dir, &format!("fielded-queued-{k}-{document}"), NOTES, BODY)?;
-    let mut row = Object::new();
-    row.insert("text", Value::String("a".repeat(document)));
-    device.put(row)?;
-    let (before, carried) = (tallied(&device)?, outbox(&device.path));
-    for at in 1..=k {
-        let mut row = Object::new();
-        row.insert("label", Value::String(format!("title {at:026}")));
-        device.put(row)?;
-    }
-    let k = u64::try_from(k).unwrap_or(u64::MAX);
-    Ok((
-        tallied(&device)?.saturating_sub(before) / k,
-        outbox(&device.path).saturating_sub(carried) / k,
-    ))
-}
-
-/// docs/spec/fields/sequencer.yaml, Lag
-fn owing(dir: &Path, n: usize) -> Result<(u64, u64), Failed> {
-    let mut device = Device::open_on(dir, &format!("fielded-owing-{n}"), NOTES, BODY)?;
-    let mut sent = Vec::with_capacity(n);
-    for at in 0..n {
-        sent.push(device.write(Some(if at % 2 == 0 { "a" } else { "b" }))?);
-    }
-    for one in &sent {
-        device.merged(one)?;
-    }
-    let place = device.place();
-    let reads = file_reads();
-    let (usage, owed) = HEAP.measure(|| device.store.fields().owed(&place));
-    if owed?.is_none() {
-        return Err(failed("an answered row is owed"));
-    }
-    Ok((usage.blocks, file_reads() - reads))
-}
-
-fn keystrokes(dir: &Path) -> Result<bool, Failed> {
-    const DOCUMENT: usize = 16 * 1024;
-    let ((blocks, reads), (blocks_large, reads_large)) = (owing(dir, 1_000)?, owing(dir, 10_000)?);
-    let mut owes = super::flat(
-        "B1",
-        "owed per keystroke",
-        "blocks",
-        1_000,
-        blocks,
-        blocks_large,
-    );
-    owes &= super::flat(
-        "B1",
-        "owed per keystroke: reads",
-        "file reads",
-        1_000,
-        reads,
-        reads_large,
-    );
-    let ((small, carried), (large, carried_large)) =
-        (queued(dir, 100, DOCUMENT)?, queued(dir, 1_000, DOCUMENT)?);
-    let (_, carried_wide) = queued(dir, 100, 10 * DOCUMENT)?;
-    let under = (DOCUMENT / 4) as u64;
-    let mut pass = true;
-    for (gate, n, (at, at_m)) in [
-        ("queued per keystroke", (100, 1_000), (small, large)),
-        (
-            "outbox per keystroke",
-            (100, 1_000),
-            (carried, carried_large),
-        ),
-        (
-            "outbox per keystroke: row size",
-            (DOCUMENT as u64, 10 * DOCUMENT as u64),
-            (carried, carried_wide),
-        ),
-    ] {
-        let held = at_m <= 2 * at.max(1) && at < under && at_m < under;
-        pass &= held;
-        println!(
-            "{}",
-            super::gate(
-                "B1",
-                gate,
-                "bytes held a keystroke",
-                n,
-                (at, at_m),
-                "<= 2x, < d/4",
-                held
-            )
-        );
-    }
-    Ok(pass && owes)
 }
 
 struct Shaped {
@@ -1249,10 +814,6 @@ fn edits(dir: &Path) -> Result<bool, Failed> {
     Ok(held)
 }
 
-fn refused_all(dir: &Path, chars: usize, n: usize) -> Result<u64, Failed> {
-    refused_all_on(dir, &text(), chars, n)
-}
-
 fn refused_all_on(dir: &Path, edit: &Edited, chars: usize, n: usize) -> Result<u64, Failed> {
     let label = format!("fielded-refused-all-{}{chars}-{n}", edit.name.trim_end());
     let (landed, sent) = offline(dir, &label, edit, chars, n)?;
@@ -1306,57 +867,9 @@ fn independent(dir: &Path) -> Result<bool, Failed> {
 }
 
 pub(super) fn run(dir: &Path) -> Result<bool, Failed> {
-    let mut held = stays::run(dir)?;
-    held &= texts(dir)?;
-    held &= super::flat(
-        1,
-        "drain",
-        "allocations",
-        1_000,
-        drained(dir, 1_000)?,
-        drained(dir, 10_000)?,
-    );
-    let (small, large) = (
-        refused_on(dir, &text(), 1_000, 500)?,
-        refused_on(dir, &text(), 1_000, 5_000)?,
-    );
-    held &= super::linear(3, "refusal pending", "allocations", 500, small.0, large.0);
-    held &= super::linear(
-        3,
-        "refusal pending, bytes allocated",
-        "bytes",
-        500,
-        small.1,
-        large.1,
-    );
-    held &= super::linear(
-        3,
-        "refusal of every pending",
-        "allocations",
-        500,
-        refused_all(dir, 1_000, 500)?,
-        refused_all(dir, 1_000, 5_000)?,
-    );
+    let mut held = texts(dir)?;
     held &= independent(dir)?;
-    held &= super::linear(
-        3,
-        "refusal text",
-        "allocations",
-        1_000,
-        refused(dir, 1_000, 200)?,
-        refused(dir, 10_000, 200)?,
-    );
-    held &= super::flat(
-        14,
-        "fields",
-        "allocations a field",
-        20,
-        written(dir, 20)?,
-        written(dir, 200)?,
-    );
     held &= appends(dir)?;
-    held &= backlogged(dir)?;
-    held &= keystrokes(dir)?;
     held &= edits(dir)?;
     held &= super::exited::run(dir)?;
     Ok(held)

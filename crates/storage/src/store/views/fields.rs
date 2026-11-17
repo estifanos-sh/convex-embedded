@@ -302,6 +302,22 @@ impl Fields<'_> {
         Ok((out, committed))
     }
 
+    /// `work` over the held field `name` where it moves no view: a mint keys the records a call
+    /// carries, and its store keeps them as minted, sent again byte for byte after a reopen.
+    pub fn minted<T>(
+        &self,
+        name: &String,
+        work: impl FnOnce(&mut crate::store::Holds) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let mut work = Some(work);
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                let work = work.take().ok_or_else(unran)?;
+                txn.held_minted(name, work)
+            })
+        })
+    }
+
     /// build5.md §9.2: the least landing token a live client of the core acknowledged, none with
     /// no client, below which the held fields keep no landing.
     pub fn floor(&self, floor: Option<u64>) -> Result<(), StorageError> {
