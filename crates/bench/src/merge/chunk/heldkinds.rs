@@ -92,7 +92,10 @@ impl Hosted {
                 Content::Text | Content::Marks => fold,
             };
             for edited in ops {
-                if let Some(refused) = fold.record(&edited.ops, OWN).map_err(|e| e.to_string())? {
+                if let Some(refused) = fold
+                    .record(&edited.ops, &[OWN])
+                    .map_err(|e| e.to_string())?
+                {
                     return Err(format!("an honest record refused: {refused}"));
                 }
             }

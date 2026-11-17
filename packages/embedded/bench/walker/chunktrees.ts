@@ -176,7 +176,7 @@ class Field {
     const flipped: boolean[] = [];
     for (const [own, ops] of records) {
       this.ops += ops.length;
-      flipped.push(fold.record(ops, own) !== undefined);
+      flipped.push(fold.record(ops, [own]) !== undefined);
     }
     const folded = fold.finish(
       bound ?? { bytes: NONE, chars: NONE, runs: NONE },
@@ -318,11 +318,11 @@ interface Held {
 const touched = (op: Op, own: number): ItemId[] => {
   switch (op.kind) {
     case "nest":
-      return op.items.map((item) => item.id.resolved(own));
+      return op.items.map((item) => item.id.resolved([own]));
     case "hang":
     case "drop":
     case "set":
-      return [op.id.resolved(own)];
+      return [op.id.resolved([own])];
     default:
       return [];
   }
@@ -417,19 +417,19 @@ class Oracle {
   apply(op: Op, own: number, placed: ItemId[]): void {
     switch (op.kind) {
       case "nest": {
-        const parent = op.parent?.resolved(own);
+        const parent = op.parent?.resolved([own]);
         if (parent !== undefined && this.level(parent.name) === undefined) {
           this.absent += 1;
           return;
         }
         let next = 0;
         for (const span of op.spans) {
-          const run = Runs.resolve(span.run, own);
+          const run = Runs.resolve(span.run, [own]);
           for (let at = 0; at < span.len; at++) {
             const item = op.items[next];
             if (item === undefined) break;
             next += 1;
-            const id = item.id.resolved(own);
+            const id = item.id.resolved([own]);
             this.place(id, { parent, run, off: span.off + at, value: item.value });
             placed.push(id);
           }
@@ -437,8 +437,8 @@ class Oracle {
         return;
       }
       case "hang": {
-        const id = op.id.resolved(own);
-        const parent = op.parent?.resolved(own);
+        const id = op.id.resolved([own]);
+        const parent = op.parent?.resolved([own]);
         const held = this.level(id.name) === undefined ? undefined : this.nodes.get(id.name);
         const span = op.spans[0];
         if (held === undefined || span === undefined) {
@@ -454,7 +454,7 @@ class Oracle {
         }
         this.place(id, {
           parent,
-          run: Runs.resolve(span.run, own),
+          run: Runs.resolve(span.run, [own]),
           off: span.off,
           value: held.value,
         });
@@ -462,13 +462,13 @@ class Oracle {
         return;
       }
       case "drop": {
-        const id = op.id.resolved(own);
+        const id = op.id.resolved([own]);
         if (this.level(id.name) === undefined) this.absent += 1;
         else this.remove(id);
         return;
       }
       case "set": {
-        const id = op.id.resolved(own);
+        const id = op.id.resolved([own]);
         const held = this.nodes.get(id.name);
         if (this.level(id.name) === undefined || held === undefined) {
           this.absent += 1;
@@ -547,8 +547,8 @@ class World {
     const expected: boolean[] = [];
     rows.forEach((rec, at) => {
       const own = owns[at] ?? 0;
-      const bytes = new Row(rec.ops).encode();
-      if (!sameBytes(new Row(Row.decode(bytes).ops).encode(), bytes))
+      const bytes = new Row(rec.ops).encode(Row.OWN);
+      if (!sameBytes(new Row(Row.decode(bytes, Row.OWN).ops).encode(Row.OWN), bytes))
         throw new EmbeddedInvariantError("a row read back apart");
       this.rowsHash = fnv(this.rowsHash, bytes);
       for (const op of rec.ops) {

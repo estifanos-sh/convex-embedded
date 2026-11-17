@@ -116,7 +116,7 @@ interface Rec {
 const byKey = (fold: Fold, op: Op, seen: Span | undefined, own: number, fresh: Counter): void => {
   if (seen === undefined) return;
   const router = fold.router;
-  for (const piece of fold.current(seen, own)) {
+  for (const piece of fold.current(seen, [own])) {
     const first = piece.run[0];
     if (first?.kind !== "inc" || !router.holds(first.inc)) continue;
     const chunk = fold.chunk(first.inc);
@@ -129,7 +129,7 @@ const byKey = (fold: Fold, op: Op, seen: Span | undefined, own: number, fresh: C
       if (item === undefined) continue;
       const [span] = op.spans;
       if (span === undefined) continue;
-      for (const to of fold.current(span, own)) {
+      for (const to of fold.current(span, [own])) {
         const into = to.run[0];
         if (into?.kind !== "inc") continue;
         const id = new ItemId(Author.deployment(own), fresh.next++);
@@ -189,7 +189,7 @@ class Field {
       rec.ops.forEach((op, at) => {
         this.ops += 1;
         const routed = op.kind === "drop" || op.kind === "move" || op.kind === "set";
-        if (this.routing === "none" || !routed) fold.step(op, own);
+        if (this.routing === "none" || !routed) fold.step(op, [own]);
         else byKey(fold, op, rec.seen[at], own, fresh);
       });
     const folded = fold.finish(this.bound, this.next, this.version);
@@ -322,30 +322,30 @@ class Oracle {
       case "put": {
         let next = 0;
         for (const span of op.spans) {
-          const run = Runs.resolve(span.run, own);
+          const run = Runs.resolve(span.run, [own]);
           for (let at = 0; at < span.len; at++) {
             const item = op.items[next++];
             if (item === undefined) break;
-            this.alive.set(item.id.resolved(own).name, [run, span.off + at, item.value]);
+            this.alive.set(item.id.resolved([own]).name, [run, span.off + at, item.value]);
           }
         }
         return;
       }
       case "drop":
-        if (!this.alive.delete(op.id.resolved(own).name)) this.absent += 1;
+        if (!this.alive.delete(op.id.resolved([own]).name)) this.absent += 1;
         return;
       case "move": {
-        const entry = this.alive.get(op.id.resolved(own).name);
+        const entry = this.alive.get(op.id.resolved([own]).name);
         const [span] = op.spans;
         if (entry === undefined) this.absent += 1;
         else if (span !== undefined) {
-          entry[0] = Runs.resolve(span.run, own);
+          entry[0] = Runs.resolve(span.run, [own]);
           entry[1] = span.off;
         }
         return;
       }
       case "set":
-        if (!this.alive.has(op.id.resolved(own).name)) this.absent += 1;
+        if (!this.alive.has(op.id.resolved([own]).name)) this.absent += 1;
         return;
       default:
     }
@@ -354,7 +354,7 @@ class Oracle {
   /** A record's sets, per key, on the items still live. */
   intend(intent: readonly Intent[], own: number): void {
     for (const [id, key, value] of intent) {
-      const entry = this.alive.get(id.resolved(own).name);
+      const entry = this.alive.get(id.resolved([own]).name);
       const object = entry === undefined ? undefined : objectOf(entry[2]);
       if (entry !== undefined && object !== undefined) entry[2] = { ...object, [key]: value };
     }
@@ -444,8 +444,8 @@ const apply = (
   op: Op,
 ): void => {
   const named = (span: Span): Span =>
-    own === undefined ? span : { run: Runs.resolve(span.run, own), off: span.off, len: span.len };
-  const idOf = (id: ItemId): ItemId => (own === undefined ? id : id.resolved(own));
+    own === undefined ? span : { run: Runs.resolve(span.run, [own]), off: span.off, len: span.len };
+  const idOf = (id: ItemId): ItemId => (own === undefined ? id : id.resolved([own]));
   const read = new Set<Inc>();
   const find = (id: ItemId): Span | undefined =>
     List.keyed([view]).find(([, item]) => item.id.name === id.name)?.[0];
@@ -542,8 +542,8 @@ class World {
     const owns = rows.map((rec) => this.writers.admit(rec.writer));
     rows.forEach((rec, at) => {
       const own = owns[at] ?? 0;
-      const bytes = new Row(rec.ops).encode();
-      if (!sameBytes(new Row(Row.decode(bytes).ops).encode(), bytes))
+      const bytes = new Row(rec.ops).encode(Row.OWN);
+      if (!sameBytes(new Row(Row.decode(bytes, Row.OWN).ops).encode(Row.OWN), bytes))
         throw new EmbeddedInvariantError("a row read back apart");
       this.rowsHash = fnv(this.rowsHash, bytes);
       for (const op of rec.ops) {

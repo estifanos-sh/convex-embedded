@@ -384,7 +384,7 @@ pub fn remint(
         author,
         counter: *counter,
     };
-    Ok(index(entries, bound, next, version, empty))
+    index(entries, bound, next, version, empty)
 }
 
 /// An id index built from nothing in one pass from `entries` in id order, its chunks filled to
@@ -395,13 +395,13 @@ pub fn index(
     next: &mut Inc,
     version: u32,
     empty: ItemId,
-) -> (Index, Vec<Ids>) {
+) -> Result<(Index, Vec<Ids>), Error> {
     let mut built = Built::default();
     for placed in entries {
-        built.place(placed, bound, next, version);
+        built.place(placed, bound, next, version)?;
     }
     built.close(empty, next, version);
-    (Index::new(built.shelves), built.ids)
+    Ok((Index::new(built.shelves), built.ids))
 }
 
 /// A reset's id index as it is built: the chunks closed so far and the entries of the one open.
@@ -415,15 +415,23 @@ struct Built {
 
 impl Built {
     /// `placed` after every entry before it, in a new chunk when the open one would pass `bound`.
-    fn place(&mut self, placed: Placed, bound: &Bound, next: &mut Inc, version: u32) {
-        let mut size = spelled(&placed, self.entries.last());
+    /// Its bytes count the tree flag and the empty kept section, a byte each, beside the entries.
+    fn place(
+        &mut self,
+        placed: Placed,
+        bound: &Bound,
+        next: &mut Inc,
+        version: u32,
+    ) -> Result<(), Error> {
+        let mut size = spelled(&placed, self.entries.last())?;
         let count = u64::try_from(self.entries.len() + 1).unwrap_or(u64::MAX);
-        if !self.entries.is_empty() && 1 + Bytes::width(count) + self.bytes + size > bound.bytes {
+        if !self.entries.is_empty() && 2 + Bytes::width(count) + self.bytes + size > bound.bytes {
             self.close(placed.id, next, version);
-            size = spelled(&placed, None);
+            size = spelled(&placed, None)?;
         }
         self.bytes += size;
         self.entries.push(placed);
+        Ok(())
     }
 
     /// The open chunk closed; `empty` is its least id when it holds none.
@@ -441,10 +449,10 @@ impl Built {
     }
 }
 
-fn spelled(placed: &Placed, prev: Option<&Placed>) -> usize {
+fn spelled(placed: &Placed, prev: Option<&Placed>) -> Result<usize, Error> {
     let mut out = Bytes::measure();
-    placed.write(&mut out, prev);
-    out.size()
+    placed.write(&mut out, prev)?;
+    Ok(out.size())
 }
 
 #[cold]

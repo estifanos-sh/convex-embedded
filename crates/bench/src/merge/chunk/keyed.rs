@@ -206,7 +206,7 @@ impl Container {
         for row in rows {
             for op in &row.ops {
                 self.ops += 1;
-                fold.step(op, 0).map_err(fault)?;
+                fold.step(op, &[0]).map_err(fault)?;
             }
         }
         let folded = fold
@@ -236,9 +236,9 @@ impl Container {
 
     /// The directory's and every chunk's bytes, FNV-1a, for the ports to compare: the chunk bytes
     /// and the directory's.
-    fn digest(&self, hash: &mut u32) -> (usize, usize) {
+    fn digest(&self, hash: &mut u32) -> Out<(usize, usize)> {
         let mut out = value::Writer::new();
-        self.directory.write(&mut out);
+        self.directory.write(&mut out).map_err(fault)?;
         let mut all = out.finish();
         let directory = all.len();
         let mut chunks = 0;
@@ -250,7 +250,7 @@ impl Container {
         for byte in all {
             *hash = (*hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
         }
-        (chunks, directory)
+        Ok((chunks, directory))
     }
 
     /// Every chunk and the directory read back from their bytes to the same bytes.
@@ -264,7 +264,7 @@ impl Container {
             }
         }
         let mut out = value::Writer::new();
-        self.directory.write(&mut out);
+        self.directory.write(&mut out).map_err(fault)?;
         let bytes = out.finish();
         let mut reader = value::Reader::new(&bytes);
         let directory =
@@ -603,7 +603,8 @@ fn run(config: &Config, seed: u32, unordered: bool) -> Out<(Run, Option<String>)
             let (value, intent) = author.write(config.root, &view);
             let ops = keyed::diff(&container.kind, &view, &value).map_err(fault)?;
             let row = Row { ops };
-            let again = Row::decode(&row.encode()).map_err(|error| error.to_string())?;
+            let again = Row::decode(&row.encode(Row::OWN).map_err(fault)?, Row::OWN)
+                .map_err(|error| error.to_string())?;
             if again != row {
                 return Ok((
                     Run {
@@ -682,7 +683,11 @@ pub(super) fn search(config: &Config, seeds: u32, unordered: bool) -> serde_json
         ops += run.container.ops;
         documents += run.container.documents;
         splits += run.container.splits;
-        let (chunks, directory) = run.container.digest(&mut hash);
+        let Ok((chunks, directory)) = run.container.digest(&mut hash) else {
+            failures += 1;
+            first.get_or_insert_with(|| format!("seed {seed}: a chunk the codec refused"));
+            continue;
+        };
         chunk_bytes += chunks;
         directory_bytes += directory;
     }
@@ -779,7 +784,7 @@ pub(super) fn cost(members: usize, writers: usize) -> Out<serde_json::Value> {
             object.insert("a", a);
             let ops = keyed::diff(&container.kind, &view, &Value::Object(object)).map_err(fault)?;
             let row = Row { ops };
-            row_bytes += row.encode().len();
+            row_bytes += row.encode(Row::OWN).map_err(fault)?.len();
             written.push((row, intent));
         }
         let mut order: Vec<usize> = (0..written.len()).collect();
@@ -816,7 +821,7 @@ pub(super) fn cost(members: usize, writers: usize) -> Out<serde_json::Value> {
         container.documents - seeded_documents,
     );
     let mut hash = 0x811c_9dc5_u32;
-    let (chunk_bytes, directory_bytes) = container.digest(&mut hash);
+    let (chunk_bytes, directory_bytes) = container.digest(&mut hash)?;
     Ok(json!({
         "keyedcost": members,
         "writers": writers,

@@ -26,7 +26,7 @@ export class Addressed {
     for (const edited of edits) {
       out.count(edited.address.length);
       for (const key of edited.address) out.str(key);
-      out.bytes(new Row(edited.ops).encode());
+      out.bytes(new Row(edited.ops).encode(Row.OWN));
     }
   }
 
@@ -44,7 +44,7 @@ export class Addressed {
       const keys = reader.count();
       const address: string[] = [];
       for (let key = 0; key < keys; key++) address.push(reader.str());
-      edits.push({ address, ops: Row.decode(reader.bytes()).ops });
+      edits.push({ address, ops: Row.decode(reader.bytes(), Row.OWN).ops });
     }
     return edits;
   }

@@ -207,8 +207,8 @@ fn line(seed: u32) -> Out<serde_json::Value> {
             spans: inserted,
         },
     ];
-    let row = Row { ops: ops.clone() }.encode();
-    if Row::decode(&row)
+    let row = Row { ops: ops.clone() }.encode(Row::OWN).map_err(fault)?;
+    if Row::decode(&row, Row::OWN)
         .map_err(|refusal| format!("seed {seed}: {refusal}"))?
         .ops
         != ops
@@ -239,10 +239,12 @@ fn line(seed: u32) -> Out<serde_json::Value> {
             },
         ],
     }
-    .encode();
+    .encode()
+    .map_err(fault)?;
     if Answer::decode(&answer)
         .map_err(|refusal| format!("seed {seed}: {refusal}"))?
         .encode()
+        .map_err(fault)?
         != answer
     {
         return Err(format!("seed {seed}: an answer read back apart"));

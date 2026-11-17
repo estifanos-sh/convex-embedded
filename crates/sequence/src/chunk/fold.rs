@@ -18,8 +18,8 @@ use value::{Object, Value};
 use crate::error::Error;
 
 use super::codec::Chunk;
-use super::items::{Ids, Index, Item, ItemId, Items, Node, Placed, Shelf};
-use super::key::{El, Inc, Key, Run, resolve};
+use super::items::{Ids, Index, Item, ItemId, Items, Kept, Node, Placed, Shelf, Then};
+use super::key::{El, Inc, Key, Run, author, resolve};
 use super::keyed::{Directory, Edit, Slots};
 use super::list::{self, Identity};
 use super::map::{Map, Maps, Moved};
@@ -305,6 +305,10 @@ pub struct Folded {
     /// A keyed container's directory after it, and the chunks it wrote.
     pub directory: Directory,
     pub slots: Vec<Slots>,
+    /// The chars and items its ahead ops kept for an insert or a put not folded yet, and those
+    /// its inserts and puts met (docs/spec/sync/peers.yaml, Ahead).
+    pub kept: usize,
+    pub met: usize,
 }
 
 /// What a record of a tree touched, as it stood before, so a record past Depth is put back whole.
@@ -352,6 +356,10 @@ pub struct Fold<'a> {
     /// What the ops read since [`Fold::traced`] last took it, when the fold was made
     /// [`Fold::tracing`].
     trace: Option<FxHashSet<Doc>>,
+    kept: usize,
+    met: usize,
+    /// A tree's nodes a put placed under the parent an ahead move named, for its record's Depth.
+    arrived: Vec<ItemId>,
     #[cfg(feature = "bench")]
     acyclic: bool,
 }
@@ -392,6 +400,9 @@ impl<'a> Fold<'a> {
             seen_ids: FxHashMap::default(),
             seen_slots: FxHashMap::default(),
             trace: None,
+            kept: 0,
+            met: 0,
+            arrived: Vec::new(),
             #[cfg(feature = "bench")]
             acyclic: true,
         }
@@ -562,35 +573,35 @@ impl<'a> Fold<'a> {
             .ok_or_else(|| Error::mismatch("a chunk the fold read"))
     }
 
-    /// A span of a record by the writer of index `own`, in the keys of the standing
+    /// A span of a record by a call whose table `names` gives each place its index, in the keys of the standing
     /// incarnations.
-    pub fn current(&mut self, span: &Span, own: u32) -> Result<Vec<Span>, Error> {
+    pub fn current(&mut self, span: &Span, names: &[u32]) -> Result<Vec<Span>, Error> {
         let span = Span {
-            run: resolve(&span.run, own),
+            run: resolve(&span.run, names)?,
             off: span.off,
             len: span.len,
         };
         self.maps.current(&span, u32::MAX, &mut self.translated)
     }
 
-    /// One record by the writer of index `own`, in commit order. One that writes an entry past
+    /// One record by a call whose table `names` gives each place its index, in commit order. One that writes an entry past
     /// [`ENTRY`] folds nothing and is answered as its refusal. A tree's record folds all or
     /// nothing: one that leaves a node it placed past the tree's levels is put back whole and
     /// answered as its refusal (docs/spec/runtime/limits/fields.yaml, Depth).
-    pub fn record(&mut self, ops: &[Op], own: u32) -> Result<Option<Error>, Error> {
+    pub fn record(&mut self, ops: &[Op], names: &[u32]) -> Result<Option<Error>, Error> {
         if let Some(over) = oversized(ops) {
             return Ok(Some(over));
         }
         if self.content != Content::Tree {
             for op in ops {
-                self.step(op, own)?;
+                self.step(op, names)?;
             }
             return Ok(None);
         }
         self.journal = Some(Journal::default());
         let mut placed = Vec::new();
         for op in ops {
-            self.node(op, own, &mut placed)?;
+            self.node(op, names, &mut placed)?;
         }
         let deepest = self.deepest(&placed)?;
         let journal = self.journal.take().unwrap_or_default();
@@ -605,11 +616,11 @@ impl<'a> Fold<'a> {
         Ok(Some(too_deep(deepest, self.levels)))
     }
 
-    /// One op of a record by the writer of index `own`, in commit order; a tree's folds by its
+    /// One op of a record by a call whose table `names` gives each place its index, in commit order; a tree's folds by its
     /// record.
-    pub fn step(&mut self, op: &Op, own: u32) -> Result<(), Error> {
+    pub fn step(&mut self, op: &Op, names: &[u32]) -> Result<(), Error> {
         if self.content == Content::List {
-            return self.list(op, own);
+            return self.list(op, names);
         }
         if self.content == Content::Keyed {
             return self.entry_op(op);
@@ -628,7 +639,7 @@ impl<'a> Fold<'a> {
                     let (head, tail) = rest.split_at(cut);
                     rest = tail;
                     let mut from = head;
-                    for piece in self.current(span, own)? {
+                    for piece in self.current(span, names)? {
                         let cut = super::text::byte(from, piece.len);
                         let (part, after) = from.split_at(cut);
                         from = after;
@@ -636,7 +647,9 @@ impl<'a> Fold<'a> {
                         let chunk = self.held.get_mut(&inc_of(&piece.run)?);
                         let seg = Seg::new(piece.run, piece.off, part.to_owned());
                         if let Some(chunk) = chunk {
+                            let ahead = chunk.ahead.chars();
                             chunk.place(&self.router, seg)?;
+                            self.met += ahead - chunk.ahead.chars();
                         }
                     }
                 }
@@ -644,7 +657,7 @@ impl<'a> Fold<'a> {
             }
             Op::Delete { spans } => {
                 for span in spans {
-                    for piece in self.current(span, own)? {
+                    for piece in self.current(span, names)? {
                         self.held(&piece.run)?;
                         if let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) {
                             self.walked += chunk.strike(&self.router, &piece)?;
@@ -658,12 +671,35 @@ impl<'a> Fold<'a> {
                     return Err(unmarked());
                 }
                 for span in spans {
-                    for piece in self.current(span, own)? {
+                    for piece in self.current(span, names)? {
                         self.held(&piece.run)?;
                         if let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) {
                             self.walked +=
                                 chunk.paint(&self.router, &piece, key, value.as_ref())?;
                         }
+                    }
+                }
+                Ok(())
+            }
+            Op::Ahead(inner) => {
+                let Op::Delete { spans } = &**inner else {
+                    return Err(unkinded(self.content));
+                };
+                for span in spans {
+                    let writer = author(&resolve(&span.run, names)?);
+                    for piece in self.current(span, names)? {
+                        self.held(&piece.run)?;
+                        let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) else {
+                            continue;
+                        };
+                        // A piece the maps gave a re-key's own run was held at that re-key.
+                        if writer.is_none() || author(&piece.run) != writer {
+                            self.walked += chunk.strike(&self.router, &piece)?;
+                            continue;
+                        }
+                        let (walked, kept) = chunk.defer(&self.router, &piece)?;
+                        self.walked += walked;
+                        self.kept += kept;
                     }
                 }
                 Ok(())
@@ -678,16 +714,63 @@ impl<'a> Fold<'a> {
         }
     }
 
-    /// A span of a record by the writer of index `own` in the standing keys, each map it went
+    /// What an ahead drop or move keeps of an item the container does not hold, in the index
+    /// chunk its id routes to: a drop kept already stands over a move, a later move replaces one.
+    pub(super) fn keep(
+        &mut self,
+        id: &ItemId,
+        then: Then,
+        docs: &mut FxHashSet<Doc>,
+    ) -> Result<(), Error> {
+        let ids = self.entry(id, docs)?;
+        let had = ids.awaits(id).map(|kept| kept.then == Then::Drop);
+        if had == Some(true) {
+            return Ok(());
+        }
+        ids.keep(Kept { id: *id, then });
+        self.kept += usize::from(had.is_none());
+        Ok(())
+    }
+
+    /// An ahead move of an item the container does not hold, kept at the key `span` names now,
+    /// under `parent` for a tree's.
+    #[expect(
+        clippy::option_option,
+        reason = "as `Then::Move` keeps it: none for a list's item, `Some(None)` a tree's root"
+    )]
+    pub(super) fn keep_move(
+        &mut self,
+        id: &ItemId,
+        span: &Span,
+        parent: Option<Option<ItemId>>,
+        names: &[u32],
+        docs: &mut FxHashSet<Doc>,
+    ) -> Result<(), Error> {
+        let mut to = self.translate(span, names, docs)?;
+        let (Some(to), true) = (to.pop(), to.is_empty()) else {
+            return Err(unkeyed());
+        };
+        self.keep(
+            id,
+            Then::Move {
+                run: to.run,
+                off: to.off,
+                parent,
+            },
+            docs,
+        )
+    }
+
+    /// A span of a record by a call whose table `names` gives each place its index in the standing keys, each map it went
     /// through named in `docs`.
     fn translate(
         &mut self,
         span: &Span,
-        own: u32,
+        names: &[u32],
         docs: &mut FxHashSet<Doc>,
     ) -> Result<Vec<Span>, Error> {
         let span = Span {
-            run: resolve(&span.run, own),
+            run: resolve(&span.run, names)?,
             off: span.off,
             len: span.len,
         };
@@ -747,7 +830,7 @@ impl<'a> Fold<'a> {
             off: placed.off,
             len: 1,
         };
-        let mut pieces = self.translate(&span, 0, docs)?;
+        let mut pieces = self.translate(&span, &[], docs)?;
         let (Some(key), true) = (pieces.pop(), pieces.is_empty()) else {
             return Err(unkeyed());
         };
@@ -771,10 +854,10 @@ impl<'a> Fold<'a> {
         &mut self,
         id: &ItemId,
         span: &Span,
-        own: u32,
+        names: &[u32],
         docs: &mut FxHashSet<Doc>,
     ) -> Result<bool, Error> {
-        let mut to = self.translate(span, own, docs)?;
+        let mut to = self.translate(span, names, docs)?;
         let (Some(to), true) = (to.pop(), to.is_empty()) else {
             return Err(unkeyed());
         };
@@ -810,66 +893,208 @@ impl<'a> Fold<'a> {
     }
 
     /// Items at the keys `spans` name, one an item, each entry holding `node`: the ids placed,
-    /// none where an item stands already.
+    /// none where an item stands already. An item an ahead drop named is not placed, and one an
+    /// ahead move named is placed where [`Self::arrive`] finds; either way what was kept is met
+    /// (docs/spec/sync/peers.yaml, Ahead).
     fn put(
         &mut self,
         spans: &[Span],
         items: &[Item],
-        own: u32,
+        names: &[u32],
         node: Option<&Node>,
         docs: &mut FxHashSet<Doc>,
     ) -> Result<Vec<ItemId>, Error> {
         let mut out = Vec::new();
         let mut items = items.iter();
         for span in spans {
-            for piece in self.translate(span, own, docs)? {
-                let mut placed = Vec::with_capacity(piece.len);
-                let mut ids = Vec::with_capacity(piece.len);
-                for _ in 0..piece.len {
+            for piece in self.translate(span, names, docs)? {
+                let mut batch: Vec<Item> = Vec::with_capacity(piece.len);
+                let mut start = 0;
+                for at in 0..piece.len {
                     let item = items
                         .next()
                         .ok_or_else(|| Error::mismatch("a put's items as many as its keys"))?;
-                    ids.push(item.id.resolved(own));
-                    placed.push(Item {
-                        id: item.id.resolved(own),
+                    let item = Item {
+                        id: item.id.resolved(names)?,
                         value: item.value.clone(),
-                    });
+                    };
+                    let Some(kept) = self.shelf(&item.id, docs)?.awaits(&item.id).cloned() else {
+                        batch.push(item);
+                        continue;
+                    };
+                    let run = std::mem::take(&mut batch);
+                    self.seat(
+                        &piece.run,
+                        piece.off + count(start),
+                        run,
+                        node,
+                        docs,
+                        &mut out,
+                    )?;
+                    start = at + 1;
+                    self.entry(&kept.id, docs)?.met(&kept.id);
+                    self.met += 1;
+                    if let Then::Move { run, off, parent } = kept.then {
+                        let home = (&piece.run, piece.off + count(at));
+                        self.arrive(item, (run, off), parent, home, node, docs, &mut out)?;
+                    }
                 }
-                let inc = inc_of(&piece.run)?;
-                docs.insert(Doc::Chunk(inc));
-                self.load(inc)?;
-                let keys = Seg {
-                    run: Run::clone(&piece.run),
-                    off: piece.off,
-                    len: piece.len,
-                    text: String::new(),
-                };
-                let chunk = self.held.get_mut(&inc).ok_or_else(unread)?;
-                if !chunk.put(&self.router, keys, placed)? {
-                    continue;
-                }
-                for (at, id) in ids.into_iter().enumerate() {
-                    out.push(id);
-                    self.entry(&id, docs)?.set(Placed {
-                        id,
-                        run: Run::clone(&piece.run),
-                        off: piece.off + count(at),
-                        node: node.cloned(),
-                    });
-                }
+                self.seat(
+                    &piece.run,
+                    piece.off + count(start),
+                    batch,
+                    node,
+                    docs,
+                    &mut out,
+                )?;
             }
         }
         Ok(out)
     }
 
-    fn list(&mut self, op: &Op, own: u32) -> Result<(), Error> {
+    /// `items` at consecutive keys of `run` from `off`, in the parts [`Text::cut`] makes, their
+    /// entries holding `node`; none where an item stands already. Answers whether it placed any.
+    fn seat(
+        &mut self,
+        run: &Run,
+        off: i64,
+        items: Vec<Item>,
+        node: Option<&Node>,
+        docs: &mut FxHashSet<Doc>,
+        out: &mut Vec<ItemId>,
+    ) -> Result<bool, Error> {
+        if items.is_empty() {
+            return Ok(false);
+        }
+        let inc = inc_of(run)?;
+        docs.insert(Doc::Chunk(inc));
+        self.load(inc)?;
+        let mut rest = Some(Seg {
+            run: Run::clone(run),
+            off,
+            len: items.len(),
+            text: String::new(),
+        });
+        let mut items = items.into_iter();
+        let mut any = false;
+        while let Some(keys) = rest.take() {
+            let chunk = self.held.get_mut(&inc).ok_or_else(unread)?;
+            let cut = chunk.text.cut(&self.router, &keys)?;
+            let keys = if cut < keys.len {
+                rest = Some(keys.part(cut, keys.len));
+                keys.part(0, cut)
+            } else {
+                keys
+            };
+            let group: Vec<Item> = items.by_ref().take(keys.len).collect();
+            #[expect(
+                clippy::needless_collect,
+                reason = "the ids outlive the items `put` takes"
+            )]
+            let ids: Vec<ItemId> = group.iter().map(|item| item.id).collect();
+            let from = keys.off;
+            if !chunk.put(&self.router, keys, group)? {
+                continue;
+            }
+            any = true;
+            for (at, id) in ids.into_iter().enumerate() {
+                out.push(id);
+                self.entry(&id, docs)?.set(Placed {
+                    id,
+                    run: Run::clone(run),
+                    off: from + count(at),
+                    node: node.cloned(),
+                });
+            }
+        }
+        Ok(any)
+    }
+
+    /// An item whose put folds after an ahead move of it: at the key the move named, translated
+    /// through the re-keys since, under the parent it named, where no item stands there and that
+    /// parent stands; else at `home`, the key its put names.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one item, its two places and the fold's reads"
+    )]
+    #[expect(
+        clippy::option_option,
+        reason = "as `Then::Move` keeps it: none for a list's item, `Some(None)` a tree's root"
+    )]
+    fn arrive(
+        &mut self,
+        item: Item,
+        to: (Run, i64),
+        parent: Option<Option<ItemId>>,
+        home: (&Run, i64),
+        node: Option<&Node>,
+        docs: &mut FxHashSet<Doc>,
+        out: &mut Vec<ItemId>,
+    ) -> Result<(), Error> {
+        let span = Span {
+            run: to.0,
+            off: to.1,
+            len: 1,
+        };
+        let mut pieces = self.translate(&span, &[], docs)?;
+        let (Some(key), true) = (pieces.pop(), pieces.is_empty()) else {
+            return Err(unkeyed());
+        };
+        let stands = match parent {
+            Some(Some(parent)) => self.standing(Some(&parent), docs)?,
+            _ => true,
+        };
+        let into = inc_of(&key.run)?;
+        docs.insert(Doc::Chunk(into));
+        self.load(into)?;
+        let free = self
+            .held
+            .get(&into)
+            .ok_or_else(unread)?
+            .text
+            .held(&self.router, &key)?
+            .pieces
+            .is_empty();
+        if !(stands && free) {
+            self.seat(home.0, home.1, vec![item], node, docs, out)?;
+            return Ok(());
+        }
+        let hung = match (parent, node) {
+            (Some(parent), Some(_)) => Some(Node {
+                parent,
+                heights: Vec::new(),
+            }),
+            _ => node.cloned(),
+        };
+        let id = item.id;
+        let mut placed = Vec::new();
+        if self.seat(
+            &key.run,
+            key.off,
+            vec![item],
+            hung.as_ref(),
+            docs,
+            &mut placed,
+        )? {
+            match hung {
+                Some(hung) => {
+                    self.regrow(hung.parent, 0, 1, docs)?;
+                    self.arrived.push(id);
+                }
+                None => out.extend(placed),
+            }
+        }
+        Ok(())
+    }
+
+    fn list(&mut self, op: &Op, names: &[u32]) -> Result<(), Error> {
         let mut docs = FxHashSet::default();
         match op {
             Op::Put { spans, items } => {
-                self.put(spans, items, own, None, &mut docs)?;
+                self.put(spans, items, names, None, &mut docs)?;
             }
             Op::Drop { id } => {
-                let id = id.resolved(own);
+                let id = id.resolved(names)?;
                 if let Some(key) = self.locate(&id, &mut docs)? {
                     let chunk = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
                     chunk.take(&self.router, &key)?;
@@ -877,11 +1102,32 @@ impl<'a> Fold<'a> {
                 }
             }
             Op::Move { id, span } => {
-                self.moved(&id.resolved(own), span, own, &mut docs)?;
+                self.moved(&id.resolved(names)?, span, names, &mut docs)?;
             }
             Op::Set { id, key, value } => {
-                self.assign(&id.resolved(own), key, value.as_ref(), &mut docs)?;
+                self.assign(&id.resolved(names)?, key, value.as_ref(), &mut docs)?;
             }
+            Op::Ahead(inner) => match &**inner {
+                Op::Drop { id } => {
+                    let id = id.resolved(names)?;
+                    if let Some(key) = self.locate(&id, &mut docs)? {
+                        let chunk = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
+                        chunk.take(&self.router, &key)?;
+                        self.entry(&id, &mut docs)?.remove(&id);
+                    } else {
+                        self.keep(&id, Then::Drop, &mut docs)?;
+                    }
+                }
+                Op::Move { id, span } => {
+                    let id = id.resolved(names)?;
+                    if self.locate(&id, &mut docs)?.is_some() {
+                        self.moved(&id, span, names, &mut docs)?;
+                    } else {
+                        self.keep_move(&id, span, None, names, &mut docs)?;
+                    }
+                }
+                _ => return Err(unkinded(self.content)),
+            },
             Op::Insert { .. }
             | Op::Delete { .. }
             | Op::Mark { .. }
@@ -974,7 +1220,7 @@ impl<'a> Fold<'a> {
             if !over && runs <= bound.runs {
                 by_levels += 1;
             }
-            let (made, map) = rekey(&chunk, parts, next, version)?;
+            let (made, map) = rekey(&chunk, parts, next, version, &self.router)?;
             let entries: Vec<Entry> = made
                 .iter()
                 .map(|made| Entry {
@@ -1013,6 +1259,8 @@ impl<'a> Fold<'a> {
             climbed: self.climbed,
             directory: self.directory,
             slots,
+            kept: self.kept,
+            met: self.met,
         })
     }
 }
@@ -1071,9 +1319,25 @@ pub(super) fn shelve(
         let Some(mut ids) = held.remove(&number) else {
             continue;
         };
-        if ids.entries.len() >= 2 && ids.encode().len() > bound.bytes {
-            let half = ids.entries.split_off(ids.entries.len() / 2);
-            let first = half.first().map(|placed| placed.id).ok_or_else(unread)?;
+        if ids.entries.len() + ids.kept.len() >= 2 && ids.encode()?.len() > bound.bytes {
+            // The middle of its entries and its kept ops together: a writer's kept ops lie past
+            // its last put, so the entries' middle alone would leave every one in the upper half.
+            let mut all: Vec<ItemId> = ids
+                .entries
+                .iter()
+                .map(|placed| placed.id)
+                .chain(ids.kept.iter().map(|kept| kept.id))
+                .collect();
+            all.sort_by(ItemId::order);
+            let first = all.get(all.len() / 2).copied().ok_or_else(unread)?;
+            let cut = ids
+                .entries
+                .partition_point(|placed| placed.id.order(&first) == std::cmp::Ordering::Less);
+            let half = ids.entries.split_off(cut);
+            let cut = ids
+                .kept
+                .partition_point(|kept| kept.id.order(&first) == std::cmp::Ordering::Less);
+            let late = ids.kept.split_off(cut);
             *next += 1;
             index.seat(
                 number,
@@ -1087,7 +1351,9 @@ pub(super) fn shelve(
             splits += 1;
             queue.push(number);
             queue.push(*next);
-            held.insert(*next, Ids::new(*next, half));
+            let mut made = Ids::new(*next, half);
+            made.kept = late;
+            held.insert(*next, made);
             held.insert(number, ids);
             continue;
         }
@@ -1115,12 +1381,15 @@ fn inc_of(run: &[El]) -> Result<Inc, Error> {
 
 /// A chunk written again as `parts` runs of new incarnations, offsets 0 to n - 1 each, and the map
 /// of its old keys. Its marks are positional, so a one-part re-key keeps them as they are and a
-/// two-part one cuts them where the text is cut.
+/// two-part one cuts them where the text is cut. Its ahead spans go through the map as any stale
+/// key does, each piece kept in the part the map names, so the insert that comes later meets them
+/// at the key it is translated to (docs/spec/sync/peers.yaml, Ahead).
 fn rekey(
     chunk: &Chunk,
     parts: usize,
     next: &mut Inc,
     version: u32,
+    router: &Router,
 ) -> Result<(Vec<Chunk>, Map), Error> {
     let total = chunk.text.chars();
     let cut = if parts == 2 { total / 2 } else { total };
@@ -1193,16 +1462,45 @@ fn rekey(
             text: Text::new(segs),
             marks: slice(&chunk.marks, lo, hi),
             items,
+            ahead: Text::default(),
         });
     }
-    Ok((
-        made,
-        Map {
-            inc: chunk.inc,
-            at: version,
-            entries,
-        },
-    ))
+    let map = Map {
+        inc: chunk.inc,
+        at: version,
+        entries,
+    };
+    file(&chunk.ahead, &map, &mut made, router)?;
+    Ok((made, map))
+}
+
+/// Each ahead piece of a re-keyed chunk kept in the part the re-key's map names, so the insert
+/// that comes later meets it at the key it is translated to.
+fn file(ahead: &Text, map: &Map, made: &mut [Chunk], router: &Router) -> Result<(), Error> {
+    for seg in &ahead.segs {
+        let span = Span {
+            run: Run::clone(&seg.run),
+            off: seg.off,
+            len: seg.len,
+        };
+        for piece in map.moved(&span)? {
+            let inc = inc_of(&piece.run)?;
+            let to = made
+                .iter_mut()
+                .find(|made| made.inc == inc)
+                .ok_or_else(|| Error::mismatch("a re-key's part"))?;
+            to.keep(
+                router,
+                Seg {
+                    run: piece.run,
+                    off: piece.off,
+                    len: piece.len,
+                    text: String::new(),
+                },
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn slice(marks: &Marks, lo: usize, hi: usize) -> Marks {

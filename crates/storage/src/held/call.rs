@@ -261,7 +261,8 @@ impl Field {
             let row = Row {
                 ops: record.row.clone(),
             }
-            .encode()
+            .encode(Row::OWN)
+            .map_err(crate::fields::engine)?
             .len();
             if bytes + row > bound {
                 if taken == 0 {

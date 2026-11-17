@@ -224,7 +224,7 @@ impl List {
                 self.ops += 1;
                 let routed = matches!(op, Op::Drop { .. } | Op::Move { .. } | Op::Set { .. });
                 if self.routing == Routing::Id || !routed {
-                    fold.step(op, *own).map_err(fault)?;
+                    fold.step(op, &[*own]).map_err(fault)?;
                     continue;
                 }
                 by_key(&mut fold, op, seen.as_ref(), *own, fresh)?;
@@ -305,7 +305,7 @@ impl List {
     pub(super) fn digest(&self, hash: &mut u32) -> Out<(usize, usize)> {
         let mut out = value::Writer::new();
         self.router.write(&mut out);
-        self.index.write(&mut out);
+        self.index.write(&mut out).map_err(fault)?;
         let mut all = out.finish();
         let (mut chunks, mut index) = (0, 0);
         for chunk in self.chunks() {
@@ -315,7 +315,7 @@ impl List {
         }
         for shelf in self.index.shelves() {
             if let Some(ids) = self.store.ids.get(&shelf.number) {
-                let encoded = ids.encode();
+                let encoded = ids.encode().map_err(fault)?;
                 index += encoded.len();
                 all.extend(encoded);
             }
@@ -340,17 +340,18 @@ impl List {
         }
         for shelf in self.index.shelves() {
             if let Some(ids) = self.store.ids.get(&shelf.number) {
-                let bytes = ids.encode();
+                let bytes = ids.encode().map_err(fault)?;
                 let again = Ids::decode(&bytes, shelf.number)
                     .map_err(|error| format!("index chunk {}: {error}", shelf.number))?
-                    .encode();
+                    .encode()
+                    .map_err(fault)?;
                 if again != bytes {
                     return Err(format!("index chunk {} read back apart", shelf.number));
                 }
             }
         }
         let mut out = value::Writer::new();
-        self.index.write(&mut out);
+        self.index.write(&mut out).map_err(fault)?;
         let bytes = out.finish();
         let mut reader = value::Reader::new(&bytes);
         let index = Index::read(&mut reader).map_err(|error| format!("directory: {error}"))?;
@@ -361,11 +362,11 @@ impl List {
         Ok(())
     }
 
-    fn router_bytes(&self) -> usize {
+    fn router_bytes(&self) -> Out<usize> {
         let mut out = value::Writer::new();
         self.router.write(&mut out);
-        self.index.write(&mut out);
-        out.finish().len()
+        self.index.write(&mut out).map_err(fault)?;
+        Ok(out.finish().len())
     }
 }
 
@@ -375,7 +376,7 @@ fn by_key(fold: &mut Fold<'_>, op: &Op, seen: Option<&Span>, own: u32, fresh: &m
         return Ok(());
     };
     let router = fold.router().clone();
-    for piece in fold.current(seen, own).map_err(fault)? {
+    for piece in fold.current(seen, &[own]).map_err(fault)? {
         let Some(El::Inc(inc)) = piece.run.first() else {
             continue;
         };
@@ -398,7 +399,7 @@ fn by_key(fold: &mut Fold<'_>, op: &Op, seen: Option<&Span>, own: u32, fresh: &m
                 let Some(item) = chunk.take(&router, &piece).map_err(fault)? else {
                     continue;
                 };
-                for to in fold.current(span, own).map_err(fault)? {
+                for to in fold.current(span, &[own]).map_err(fault)? {
                     let Some(El::Inc(into)) = to.run.first() else {
                         continue;
                     };
@@ -492,38 +493,46 @@ impl Oracle {
         }
     }
 
-    fn apply(&mut self, op: &Op, own: u32) {
+    fn apply(&mut self, op: &Op, own: u32) -> Out<()> {
         match op {
             Op::Put { spans, items } => {
                 let mut items = items.iter();
                 for span in spans {
-                    let run = resolve(&span.run, own);
+                    let run = resolve(&span.run, &[own]).map_err(fault)?;
                     for at in 0..span.len {
                         let Some(item) = items.next() else {
                             break;
                         };
                         let off = span.off + i64::try_from(at).unwrap_or(0);
                         self.alive.insert(
-                            item.id.resolved(own),
+                            item.id.resolved(&[own]).map_err(fault)?,
                             (Run::clone(&run), off, item.value.clone()),
                         );
                     }
                 }
             }
             Op::Drop { id } => {
-                if self.alive.remove(&id.resolved(own)).is_none() {
+                if self
+                    .alive
+                    .remove(&id.resolved(&[own]).map_err(fault)?)
+                    .is_none()
+                {
                     self.absent += 1;
                 }
             }
-            Op::Move { id, span } => match self.alive.get_mut(&id.resolved(own)) {
+            Op::Move { id, span } => match self.alive.get_mut(&id.resolved(&[own]).map_err(fault)?)
+            {
                 Some(entry) => {
-                    entry.0 = resolve(&span.run, own);
+                    entry.0 = resolve(&span.run, &[own]).map_err(fault)?;
                     entry.1 = span.off;
                 }
                 None => self.absent += 1,
             },
             Op::Set { id, .. } => {
-                if !self.alive.contains_key(&id.resolved(own)) {
+                if !self
+                    .alive
+                    .contains_key(&id.resolved(&[own]).map_err(fault)?)
+                {
                     self.absent += 1;
                 }
             }
@@ -532,17 +541,22 @@ impl Oracle {
             | Op::Mark { .. }
             | Op::Nest { .. }
             | Op::Hang { .. }
-            | Op::Keyed { .. } => {}
+            | Op::Keyed { .. }
+            | Op::Ahead(_) => {}
         }
+        Ok(())
     }
 
     /// A record's sets, per key, on the items still live.
-    fn intend(&mut self, intent: &[Intent], own: u32) {
+    fn intend(&mut self, intent: &[Intent], own: u32) -> Out<()> {
         for (id, key, value) in intent {
-            if let Some((_, _, Value::Object(object))) = self.alive.get_mut(&id.resolved(own)) {
+            if let Some((_, _, Value::Object(object))) =
+                self.alive.get_mut(&id.resolved(&[own]).map_err(fault)?)
+            {
                 object.insert(*key, value.clone());
             }
         }
+        Ok(())
     }
 
     fn check(&self, list: &List) -> Out<Faults> {
@@ -692,10 +706,12 @@ impl World {
             let bytes = Row {
                 ops: rec.ops.clone(),
             }
-            .encode();
-            if Row::decode(&bytes)
+            .encode(Row::OWN)
+            .map_err(fault)?;
+            if Row::decode(&bytes, Row::OWN)
                 .map_err(|error| error.to_string())?
-                .encode()
+                .encode(Row::OWN)
+                .map_err(fault)?
                 != bytes
             {
                 return Err("a row read back apart".to_owned());
@@ -704,7 +720,7 @@ impl World {
                 self.rows_hash = (self.rows_hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
             }
             for op in &rec.ops {
-                self.oracle.apply(op, *own);
+                self.oracle.apply(op, *own)?;
                 let kind = match op {
                     Op::Put { .. } => 0,
                     Op::Drop { .. } => 1,
@@ -715,7 +731,7 @@ impl World {
                     *count += 1;
                 }
             }
-            self.oracle.intend(&rec.intent, *own);
+            self.oracle.intend(&rec.intent, *own)?;
         }
         let records: Vec<(u32, &Rec)> = owns.iter().copied().zip(&rows).collect();
         self.list.fold(&records, &mut self.fresh)?;
@@ -826,6 +842,14 @@ fn seen(view: &Chunk, ops: &[Op]) -> Vec<Option<Span>> {
         .collect()
 }
 
+/// The key `id` stands at in a device's view.
+fn find(view: &Chunk, id: ItemId) -> Option<Span> {
+    list::keyed(&[view])
+        .into_iter()
+        .find(|(_, item)| item.id == id)
+        .map(|(key, _)| key)
+}
+
 /// A record's op applied to a device's view in `router`'s keys, its keys translated through the
 /// maps made before `upto`, its writer `own` once it has an index.
 fn apply(
@@ -836,32 +860,41 @@ fn apply(
     own: Option<u32>,
     op: &Op,
 ) -> Out<()> {
-    let named = |span: &Span| Span {
-        run: own.map_or_else(|| Run::clone(&span.run), |own| resolve(&span.run, own)),
-        off: span.off,
-        len: span.len,
+    let named = |span: &Span| -> Out<Span> {
+        Ok(Span {
+            run: match own {
+                Some(own) => resolve(&span.run, &[own]).map_err(fault)?,
+                None => Run::clone(&span.run),
+            },
+            off: span.off,
+            len: span.len,
+        })
     };
-    let id_of = |id: &ItemId| own.map_or(*id, |own| id.resolved(own));
+    let id_of = |id: &ItemId| -> Out<ItemId> {
+        match own {
+            Some(own) => id.resolved(&[own]).map_err(fault),
+            None => Ok(*id),
+        }
+    };
     let mut read = FxHashSet::default();
-    let find = |view: &Chunk, id: ItemId| {
-        list::keyed(&[view])
-            .into_iter()
-            .find(|(_, item)| item.id == id)
-            .map(|(key, _)| key)
-    };
     match op {
         Op::Put { spans, items } => {
             let mut items = items.iter();
             for span in spans {
-                for piece in maps.current(&named(span), upto, &mut read).map_err(fault)? {
+                for piece in maps
+                    .current(&named(span)?, upto, &mut read)
+                    .map_err(fault)?
+                {
                     let placed: Vec<Item> = items
                         .by_ref()
                         .take(piece.len)
-                        .map(|item| Item {
-                            id: id_of(&item.id),
-                            value: item.value.clone(),
+                        .map(|item| {
+                            Ok(Item {
+                                id: id_of(&item.id)?,
+                                value: item.value.clone(),
+                            })
                         })
-                        .collect();
+                        .collect::<Out<_>>()?;
                     let keys = Seg {
                         run: piece.run,
                         off: piece.off,
@@ -873,13 +906,15 @@ fn apply(
             }
         }
         Op::Drop { id } => {
-            if let Some(key) = find(view, id_of(id)) {
+            if let Some(key) = find(view, id_of(id)?) {
                 view.take(router, &key).map_err(fault)?;
             }
         }
         Op::Move { id, span } => {
-            if let Some(key) = find(view, id_of(id)) {
-                let to = maps.current(&named(span), upto, &mut read).map_err(fault)?;
+            if let Some(key) = find(view, id_of(id)?) {
+                let to = maps
+                    .current(&named(span)?, upto, &mut read)
+                    .map_err(fault)?;
                 let [to] = to.as_slice() else {
                     return Err("a move's key, translated, is not one key".to_owned());
                 };
@@ -897,7 +932,7 @@ fn apply(
             }
         }
         Op::Set { id, key, value } => {
-            if let Some(at) = find(view, id_of(id))
+            if let Some(at) = find(view, id_of(id)?)
                 && let Some(Value::Object(object)) = view
                     .item(router, &at)
                     .map_err(fault)?
@@ -917,6 +952,7 @@ fn apply(
         | Op::Keyed { .. } => {
             return Err("a text, tree or keyed op in a list".to_owned());
         }
+        Op::Ahead(op) => return apply(view, router, maps, upto, own, op),
     }
     Ok(())
 }
@@ -1551,7 +1587,10 @@ pub(super) fn cost(items0: usize, writers: usize) -> Out<serde_json::Value> {
                     continue;
                 }
                 rows += 1;
-                row_bytes += Row { ops: ops.clone() }.encode().len();
+                row_bytes += Row { ops: ops.clone() }
+                    .encode(Row::OWN)
+                    .map_err(fault)?
+                    .len();
                 let id = world.next_rec;
                 world.next_rec += 1;
                 world.rows.push(Rec {
@@ -1605,7 +1644,7 @@ pub(super) fn cost(items0: usize, writers: usize) -> Out<serde_json::Value> {
         "rekeys": list.rekeys,
         "indexSplits": list.splits,
         "rowBytesARow": ratio(row_bytes, rows),
-        "routerAndDirectoryBytes": list.router_bytes(),
+        "routerAndDirectoryBytes": list.router_bytes()?,
         "chunkBytesAnItem": ratio(chunk_bytes, held),
         "indexBytesAnItem": ratio(index_bytes, held),
         "liveItems": held,

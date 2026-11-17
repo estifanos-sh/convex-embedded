@@ -4,16 +4,17 @@
 //! oracle is the text's own: a delete that names nothing leaves a char that should be gone, and
 //! every device converges.
 //!
-//! A writer the field never indexed is named in the session by a number past every index, and on
-//! the return its record names it as the call's own writer (`Who::Named(0)`) or, for another
-//! unindexed member, by the index the fold admits for it.
+//! A writer the field never indexed is named in the session by a number past every index. On the
+//! return its record names it as the call's own writer (`Who::Named(0)`), and another unindexed
+//! member by its place in the call's name table (docs/spec/fields/ids.yaml, Named). A delete of
+//! another member's session text is flagged ahead (docs/spec/sync/peers.yaml, Ahead); `control`
+//! sends it unflagged.
 
 mod items;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
-use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::Bound;
 use sequence::chunk::key::{Author, El, Key, Minter, Run, Who, levels};
@@ -21,6 +22,7 @@ use sequence::chunk::mint::mint;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::Router;
 use sequence::chunk::text::{Seg, Span};
+use sequence::{WRITER, Writer};
 use serde_json::json;
 
 use super::world::{
@@ -69,6 +71,8 @@ struct Config {
     bytes: usize,
     /// Members that never return.
     absent: usize,
+    /// Deletes of another member's session text go unflagged.
+    control: bool,
 }
 
 fn joined(spans: &mut Vec<Span>, char: Span) {
@@ -105,7 +109,7 @@ fn rename(run: &Run, map: &mut dyn FnMut(u32) -> Who) -> Run {
         .collect()
 }
 
-fn renamed(ops: &[Op], map: &mut dyn FnMut(u32) -> Who) -> Vec<Op> {
+fn renamed(op: &Op, map: &mut dyn FnMut(u32) -> Who) -> Op {
     let mut spans = |spans: &[Span]| -> Vec<Span> {
         spans
             .iter()
@@ -116,16 +120,15 @@ fn renamed(ops: &[Op], map: &mut dyn FnMut(u32) -> Who) -> Vec<Op> {
             })
             .collect()
     };
-    ops.iter()
-        .map(|op| match op {
-            Op::Insert { spans: at, text } => Op::Insert {
-                spans: spans(at),
-                text: text.clone(),
-            },
-            Op::Delete { spans: at } => Op::Delete { spans: spans(at) },
-            other => other.clone(),
-        })
-        .collect()
+    match op {
+        Op::Insert { spans: at, text } => Op::Insert {
+            spans: spans(at),
+            text: text.clone(),
+        },
+        Op::Delete { spans: at } => Op::Delete { spans: spans(at) },
+        Op::Ahead(inner) => Op::Ahead(Box::new(renamed(inner, map))),
+        other => other.clone(),
+    }
 }
 
 fn keystroke(d: &mut Dev, world: &mut World, caret: &mut usize, deletes: f64) -> Out<()> {
@@ -303,30 +306,43 @@ fn session(config: &Config) -> Out<serde_json::Value> {
             };
             let rec = if roll > 1.0 - config.deletes && member.caret > 0 {
                 let from = member.caret - burst.min(member.caret);
-                let (mut spans, mut del) = (Vec::new(), Vec::new());
+                let (mut plain, mut flagged, mut del) = (Vec::new(), Vec::new(), Vec::new());
                 for at in from..member.caret {
                     let Some(span) = snapshot.text.at(at) else {
                         continue;
                     };
                     let char = char_id(rendered.get(at).copied().ok_or("rendered")?);
                     del.push(char);
-                    if let Some(by) = owner
+                    let other = owner
                         .get(&char)
                         .filter(|by| sent.get(**by).is_some_and(|other| other.author != index))
-                    {
-                        deps.push(*by);
+                        .copied();
+                    if let Some(by) = other {
+                        deps.push(by);
                         struck += 1;
                     }
-                    joined(&mut spans, span);
+                    if other.is_some() && !config.control {
+                        joined(&mut flagged, span);
+                    } else {
+                        joined(&mut plain, span);
+                    }
                 }
                 if del.is_empty() {
                     continue;
                 }
                 member.caret = from;
+                let mut ops = Vec::new();
+                if !plain.is_empty() {
+                    ops.push(Op::Delete { spans: plain });
+                }
+                if !flagged.is_empty() {
+                    ops.push(Op::Ahead(Box::new(Op::Delete { spans: flagged })));
+                }
                 Rec {
                     id,
                     writer: member.writer,
-                    ops: vec![Op::Delete { spans }],
+                    names: Vec::new(),
+                    ops,
                     ins: Vec::new(),
                     del,
                     mark: None,
@@ -356,6 +372,7 @@ fn session(config: &Config) -> Out<serde_json::Value> {
                 Rec {
                     id,
                     writer: member.writer,
+                    names: Vec::new(),
                     ops: vec![Op::Insert {
                         spans: vec![Span {
                             run: made.run,
@@ -409,6 +426,10 @@ fn session(config: &Config) -> Out<serde_json::Value> {
                 continue;
             };
             for op in &entry.rec.ops {
+                let op = match op {
+                    Op::Ahead(inner) => &**inner,
+                    other => other,
+                };
                 match op {
                     Op::Delete { spans } => {
                         for span in spans {
@@ -442,7 +463,7 @@ fn session(config: &Config) -> Out<serde_json::Value> {
         .map(|seg| levels(&seg.run))
         .max()
         .unwrap_or(0);
-    let session_keys = key_bytes(&view.text.segs);
+    let session_keys = key_bytes(&view.text.segs)?;
     let session_live = view.text.chars().max(1);
 
     // Meanwhile the deployment moved: writers that never joined typed online.
@@ -465,10 +486,10 @@ fn session(config: &Config) -> Out<serde_json::Value> {
     }
     let rekeys_before = world.field.rekeys;
 
-    // The return: each author pushes its own rows, its own writer as the call's place 0.
+    // The return: each author pushes its own rows, its own writer as the call's place 0 and the
+    // other unindexed members its rows name after it, in its call's name table.
     let (order, gone, waits) = arrival(config, &members, &sent, &mut random)?;
-    let mut admitted_by_name = 0usize;
-    let (mut rows_naming, mut naming, mut row_bytes) = (0usize, 0usize, 0usize);
+    let (mut rows_naming, mut naming, mut row_bytes, mut table_bytes) = (0usize, 0, 0, 0);
     let mut folds = 0usize;
     let mut batch = 0usize;
     for slot in &order {
@@ -477,18 +498,36 @@ fn session(config: &Config) -> Out<serde_json::Value> {
         };
         let own = entry.rec.writer;
         let mut rec = entry.rec.clone();
-        let before = world.writers.given();
-        rec.ops = renamed(&entry.rec.ops, &mut |index| match interned.get(&index) {
-            Some(named) if *named == own => Who::OWN,
-            Some(named) => Who::Index(world.writers.admit(*named)),
-            None => Who::Index(index),
-        });
-        admitted_by_name += (world.writers.given() - before) as usize;
+        rec.names = entry
+            .named
+            .iter()
+            .filter_map(|index| interned.get(index).copied())
+            .collect();
+        let places: Vec<Writer> = std::iter::once(own)
+            .chain(rec.names.iter().copied())
+            .collect();
+        rec.ops = entry
+            .rec
+            .ops
+            .iter()
+            .map(|op| {
+                renamed(op, &mut |index| match interned
+                    .get(&index)
+                    .and_then(|named| places.iter().position(|place| place == named))
+                {
+                    Some(place) => Who::Named(u32::try_from(place).unwrap_or(u32::MAX)),
+                    None => Who::Index(index),
+                })
+            })
+            .collect();
+        let table = u32::try_from(places.len()).unwrap_or(u32::MAX);
         row_bytes += Row {
             ops: rec.ops.clone(),
         }
-        .encode()
+        .encode(table)
+        .map_err(fault)?
         .len();
+        table_bytes += 1 + rec.names.len() * WRITER;
         if !entry.named.is_empty() {
             rows_naming += 1;
             naming += entry.named.len();
@@ -536,7 +575,7 @@ fn session(config: &Config) -> Out<serde_json::Value> {
     let mut deepest = 0usize;
     for entry in world.field.router.entries() {
         if let Some(chunk) = world.field.store.chunks.get(&entry.inc) {
-            keys += key_bytes(&chunk.text.segs);
+            keys += key_bytes(&chunk.text.segs)?;
             deepest = chunk
                 .text
                 .segs
@@ -582,7 +621,10 @@ fn session(config: &Config) -> Out<serde_json::Value> {
         "return: rows naming another unindexed writer": rows_naming,
         "return: names/record": ratio(naming, records),
         "return: row bytes/record": ratio(row_bytes, records),
-        "return: writers admitted by a name": admitted_by_name,
+        "return: name table bytes/record": ratio(table_bytes, records),
+        "return: records flagged ahead": sent.iter().filter(|entry| entry.rec.ops.iter().any(|op| matches!(op, Op::Ahead(_)))).count(),
+        "ahead: chars kept": world.field.kept,
+        "ahead: chars met by their insert": world.field.met,
         "oracle: converged": checked.converged,
         "oracle: lost": checked.lost,
         "oracle: extra (a delete that named nothing)": checked.extra,
@@ -615,11 +657,16 @@ fn line(config: &Config) -> bool {
     }
 }
 
-/// `session text <seeds> [search <seeds>]`: S1's four shapes under each arrival, then the search's
-/// shapes (spike-ahead.md): small chunks and bursts, so re-keys fall between a delete and
-/// its insert, and three members that never return. `session items <seeds>`: lists and trees.
-/// Each prints one line a run, then a tally of the runs that failed the oracle.
+/// `session text <seeds> [search <seeds>] [control]`: S1's four shapes under each arrival, then
+/// the search's shapes (spike-ahead.md): small chunks and bursts, so re-keys fall between a delete
+/// and its insert, and three members that never return. `session items <seeds> [control]`: lists
+/// and trees. `control` sends what Ahead flags unflagged. Each prints one line a run, then a tally
+/// of the runs that failed the oracle.
 pub(super) fn run(arguments: &[String]) -> Out<()> {
+    let control = arguments.last().is_some_and(|flag| flag == "control");
+    let arguments = arguments
+        .get(..arguments.len() - usize::from(control))
+        .unwrap_or_default();
     match arguments {
         [kind, seeds, rest @ ..] if kind == "text" => {
             let seeds: u32 = seeds.parse().map_err(|_| "seeds")?;
@@ -627,18 +674,21 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
                 [flag, searched] if flag == "search" => searched.parse().map_err(|_| "seeds")?,
                 _ => 0,
             };
-            text(seeds, search);
+            text(seeds, search, control);
             Ok(())
         }
         [kind, seeds] if kind == "items" => {
-            items::run(seeds.parse().map_err(|_| "seeds")?);
+            items::run(seeds.parse().map_err(|_| "seeds")?, control);
             Ok(())
         }
-        _ => Err("session text <seeds> [search <seeds>] | session items <seeds>".to_owned()),
+        _ => Err(
+            "session text <seeds> [search <seeds>] [control] | session items <seeds> [control]"
+                .to_owned(),
+        ),
     }
 }
 
-fn text(seeds: u32, search: u32) {
+fn text(seeds: u32, search: u32, control: bool) {
     let mut tally: HashMap<String, (usize, usize)> = HashMap::new();
     let mut count = |name: String, failed: bool| {
         let entry = tally.entry(name).or_default();
@@ -666,6 +716,7 @@ fn text(seeds: u32, search: u32) {
                     burst: 1,
                     bytes: 4096,
                     absent: 0,
+                    control,
                 });
                 count(format!("S1 shapes, {arrival:?}"), failed);
             }
@@ -700,6 +751,7 @@ fn text(seeds: u32, search: u32) {
                         burst,
                         bytes,
                         absent,
+                        control,
                     });
                     count(format!("search, {arrival:?}"), failed);
                 }

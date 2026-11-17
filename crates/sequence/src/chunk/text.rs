@@ -150,6 +150,23 @@ impl Text {
         Ok(lo)
     }
 
+    /// How many of an insert's chars sort before the first segment held that sorts inside it, all
+    /// of them when none does. A row hanging under one of its chars may fold before it, as a
+    /// session's return allows (docs/spec/sync/peers.yaml, Ahead), and the insert placed whole in
+    /// front of that row would leave the segments out of key order; it is placed in the parts
+    /// this cuts.
+    pub fn cut(&self, router: &Router, ins: &Seg) -> Result<usize, Error> {
+        if ins.len < 2 {
+            return Ok(ins.len);
+        }
+        let at = self.upper(router, &ins.key())?;
+        let Some(next) = self.segs.get(at) else {
+            return Ok(ins.len);
+        };
+        let cut = ins.below(router, &next.key())?;
+        Ok(if cut == 0 { ins.len } else { cut })
+    }
+
     /// Places an insert at its key, joining a segment of its run it continues; a key held already
     /// is left as it is. Answers the char at which its chars now stand, or none when it held them.
     pub fn place(&mut self, router: &Router, ins: Seg) -> Result<Option<usize>, Error> {
@@ -202,8 +219,14 @@ impl Text {
     /// dropped, where the chars stood before it dropped them.
     pub fn strike(&mut self, router: &Router, span: &Span) -> Result<Held, Error> {
         let held = self.held(router, span)?;
+        self.remove(&held);
+        Ok(held)
+    }
+
+    /// Drops the chars [`Self::held`] found.
+    pub fn remove(&mut self, held: &Held) {
         let (Some(first), Some(last)) = (held.pieces.first(), held.pieces.last()) else {
-            return Ok(held);
+            return;
         };
         let (lo, hi) = (first.index, last.index);
         let mut kept = Vec::with_capacity(hi - lo + 2);
@@ -227,7 +250,28 @@ impl Text {
             }
         }
         self.segs.splice(lo..=hi, kept);
-        Ok(held)
+    }
+
+    /// The offsets of `span` that no piece of `held`, its chars this text holds, names.
+    #[must_use]
+    pub fn gaps(&self, span: &Span, held: &Held) -> Vec<(i64, i64)> {
+        let end = span.off.saturating_add(count(span.len));
+        let mut gaps = Vec::new();
+        let mut from = span.off;
+        for piece in &held.pieces {
+            let Some(seg) = self.segs.get(piece.index) else {
+                continue;
+            };
+            let at = seg.off + count(piece.from);
+            if from < at {
+                gaps.push((from, at));
+            }
+            from = at + count(piece.len);
+        }
+        if from < end {
+            gaps.push((from, end));
+        }
+        gaps
     }
 
     /// The chars of a span it holds. It walks the segments from the span's first key to its end,

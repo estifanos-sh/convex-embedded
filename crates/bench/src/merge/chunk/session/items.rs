@@ -35,6 +35,8 @@ enum Arrival {
 
 struct Config {
     tree: bool,
+    /// Drops and moves of another member's session item go unflagged.
+    control: bool,
     members: usize,
     rounds: usize,
     away: usize,
@@ -66,10 +68,12 @@ struct Field {
     rekeys: usize,
     splits: usize,
     refused: usize,
+    kept: usize,
+    met: usize,
 }
 
 impl Field {
-    fn new(seeds: usize, per: usize, bound: Bound, tree: bool) -> Self {
+    fn new(seeds: usize, per: usize, bound: Bound, tree: bool) -> Out<Self> {
         let id = |at: usize| ItemId {
             author: DEPLOYMENT,
             counter: i64::try_from(at).unwrap_or(i64::MAX),
@@ -104,7 +108,7 @@ impl Field {
             chunks.push(Chunk::list(inc, keys, Items { list: items }));
         }
         let mut next = u32::try_from(chunks.len()).unwrap_or(u32::MAX);
-        let (index, ids) = list::index(entries, &bound, &mut next, 0, id(seeds));
+        let (index, ids) = list::index(entries, &bound, &mut next, 0, id(seeds)).map_err(fault)?;
         let router = Router::new(
             chunks
                 .iter()
@@ -122,7 +126,7 @@ impl Field {
         for each in ids {
             store.ids.insert(each.number, each);
         }
-        Self {
+        Ok(Self {
             router,
             store,
             maps: Maps::default(),
@@ -134,7 +138,9 @@ impl Field {
             rekeys: 0,
             splits: 0,
             refused: 0,
-        }
+            kept: 0,
+            met: 0,
+        })
     }
 
     fn fold(&mut self, records: &[(u32, &[Op])]) -> Out<()> {
@@ -147,7 +153,7 @@ impl Field {
             .indexed(self.index.clone())
             .levels(64);
         for (own, ops) in records {
-            if fold.record(ops, *own).map_err(fault)?.is_some() {
+            if fold.record(ops, &[*own]).map_err(fault)?.is_some() {
                 self.refused += 1;
             }
         }
@@ -156,6 +162,8 @@ impl Field {
             .map_err(fault)?;
         self.rekeys += folded.maps.len();
         self.splits += folded.splits;
+        self.kept += folded.kept;
+        self.met += folded.met;
         for chunk in folded.chunks {
             self.store.chunks.insert(chunk.inc, chunk);
         }
@@ -323,7 +331,7 @@ fn session(config: &Config) -> Out<serde_json::Value> {
         runs: Bound::RUNS,
     };
     let seeds = 200;
-    let mut field = Field::new(seeds, 32, bound, config.tree);
+    let mut field = Field::new(seeds, 32, bound, config.tree)?;
     let mut random = Random::new(config.seed.wrapping_mul(7919).wrapping_add(13));
     let seed_id = |at: usize| ItemId {
         author: DEPLOYMENT,
@@ -487,6 +495,11 @@ fn session(config: &Config) -> Out<serde_json::Value> {
                     .get(&id)
                     .is_some_and(|slot| slot.owner.is_some_and(|owner| owner != member))
             });
+            let op = if other && !config.control {
+                Op::Ahead(Box::new(op))
+            } else {
+                op
+            };
             round.push(sent.len());
             sent.push(Sent {
                 ops: vec![op],
@@ -505,6 +518,10 @@ fn session(config: &Config) -> Out<serde_json::Value> {
                 queue.push(slot);
             }
             for op in &entry.ops {
+                let op = match op {
+                    Op::Ahead(inner) => &**inner,
+                    other => other,
+                };
                 state.commit(&mut view, &router, op, entry.author)?;
             }
         }
@@ -517,7 +534,7 @@ fn session(config: &Config) -> Out<serde_json::Value> {
         .map(|seg| levels(&seg.run))
         .max()
         .unwrap_or(0);
-    let session_keys = key_bytes(&view.text.segs);
+    let session_keys = key_bytes(&view.text.segs)?;
 
     // Meanwhile a writer that never joined puts items online, so the fork's incarnations re-key.
     let online = who(config.members);
@@ -608,9 +625,14 @@ fn session(config: &Config) -> Out<serde_json::Value> {
             row_bytes += Row {
                 ops: entry.ops.clone(),
             }
-            .encode()
+            .encode(Row::OWN)
+            .map_err(fault)?
             .len();
             for op in &entry.ops {
+                let op = match op {
+                    Op::Ahead(inner) => &**inner,
+                    other => other,
+                };
                 match op {
                     Op::Move { id, span } => {
                         last_move.insert(*id, (span.clone(), None));
@@ -731,7 +753,7 @@ fn session(config: &Config) -> Out<serde_json::Value> {
         .chunks()
         .iter()
         .map(|chunk| key_bytes(&chunk.text.segs))
-        .sum();
+        .sum::<Out<usize>>()?;
     let items: usize = held.values().sum();
     let records = order.len().max(1);
     let failed = extra > 0 || misplaced > 0 || dup > 0 || lost > 0;
@@ -757,6 +779,8 @@ fn session(config: &Config) -> Out<serde_json::Value> {
         "deployment: deepest": deepest,
         "deployment: keyBytes/item": ratio(keys, items.max(1)),
         "return: row bytes/record": ratio(row_bytes, records),
+        "ahead: items kept": field.kept,
+        "ahead: items met by their put": field.met,
         "oracle: expected live": live,
         "oracle: lost": lost,
         "oracle: lost, a node put under another member's node that came later": lost_deep,
@@ -768,7 +792,7 @@ fn session(config: &Config) -> Out<serde_json::Value> {
 }
 
 /// Lists then trees, each shape under each arrival; one line a run, then the failed runs a tally.
-pub(super) fn run(seeds: u32) {
+pub(super) fn run(seeds: u32, control: bool) {
     let mut tally: HashMap<String, (usize, usize)> = HashMap::new();
     for tree in [false, true] {
         let mut shapes = vec![
@@ -787,6 +811,7 @@ pub(super) fn run(seeds: u32) {
                 for seed in 1..=seeds {
                     let config = Config {
                         tree,
+                        control,
                         members,
                         rounds,
                         away: 400,

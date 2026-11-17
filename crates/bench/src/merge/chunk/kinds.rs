@@ -249,7 +249,8 @@ impl Container {
                         author: DEPLOYMENT,
                         counter: 0,
                     },
-                );
+                )
+                .map_err(fault)?;
                 out.index = index;
                 for each in ids {
                     out.store.ids.insert(each.number, each);
@@ -306,7 +307,7 @@ impl Container {
         let mut refused = 0;
         let mut last = None;
         for (own, ops) in records {
-            if fold.record(ops, *own).map_err(fault)?.is_some() {
+            if fold.record(ops, &[*own]).map_err(fault)?.is_some() {
                 refused += 1;
             }
             let seen = fold.view().map_err(fault)?;
@@ -348,7 +349,9 @@ impl Container {
         for chunk in &held.chunks {
             parts.push(chunk.encode().map_err(fault)?);
         }
-        parts.extend(held.ids.iter().map(|ids| ids.encode()));
+        for ids in &held.ids {
+            parts.push(ids.encode().map_err(fault)?);
+        }
         parts.extend(held.slots.iter().map(|slots| slots.encode()));
         let mut bytes = 0;
         for part in parts {
@@ -887,11 +890,12 @@ fn rounds(
                     let bytes = Row {
                         ops: each.ops.clone(),
                     }
-                    .encode();
+                    .encode(Row::OWN)
+                    .map_err(fault)?;
                     fnv(&mut tally.hash, &bytes);
                     tally.rows += bytes.len();
-                    let again = Row::decode(&bytes).map_err(|error| error.to_string())?;
-                    if again.encode() != bytes {
+                    let again = Row::decode(&bytes, Row::OWN).map_err(|error| error.to_string())?;
+                    if again.encode(Row::OWN).map_err(fault)? != bytes {
                         return Err("a row read apart".to_owned());
                     }
                     tally.ops += again.ops.len();

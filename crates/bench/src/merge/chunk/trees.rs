@@ -80,7 +80,7 @@ impl Tree {
     /// `n` nodes in key chunks of `per`: node 0 a root, each later one a root with odds 0.1 and
     /// otherwise a child of a random earlier node above the last level, ids the deployment's.
     #[expect(clippy::too_many_lines, reason = "one seeded tree")]
-    fn new(n: usize, per: usize, bound: Bound, levels: usize, random: &mut Random) -> Self {
+    fn new(n: usize, per: usize, bound: Bound, levels: usize, random: &mut Random) -> Out<Self> {
         let mut parents: Vec<Option<usize>> = Vec::with_capacity(n);
         let mut level: Vec<usize> = Vec::with_capacity(n);
         for at in 0..n {
@@ -149,7 +149,7 @@ impl Tree {
             author: DEPLOYMENT,
             counter: 0,
         };
-        let (index, ids) = list::index(entries, &bound, &mut next, 0, empty);
+        let (index, ids) = list::index(entries, &bound, &mut next, 0, empty).map_err(fault)?;
         let router = Router::new(
             chunks
                 .iter()
@@ -167,7 +167,7 @@ impl Tree {
         for each in ids {
             store.ids.insert(each.number, each);
         }
-        Self {
+        Ok(Self {
             router,
             store,
             maps: Maps::default(),
@@ -184,7 +184,7 @@ impl Tree {
             ops: 0,
             cycles: 0,
             climbed: 0,
-        }
+        })
     }
 
     /// One fold over records in commit order, each by its writer of index `own`: whether each
@@ -204,7 +204,7 @@ impl Tree {
         let mut flipped = Vec::with_capacity(records.len());
         for (own, ops) in records {
             self.ops += ops.len();
-            flipped.push(fold.record(ops, *own).map_err(fault)?.is_some());
+            flipped.push(fold.record(ops, &[*own]).map_err(fault)?.is_some());
         }
         let bound = bound.unwrap_or(Bound {
             bytes: NONE,
@@ -268,10 +268,11 @@ impl Tree {
             }
         }
         for ids in self.shelves() {
-            let bytes = ids.encode();
+            let bytes = ids.encode().map_err(fault)?;
             if Ids::decode(&bytes, ids.number)
                 .map_err(|error| format!("index chunk {}: {error}", ids.number))?
                 .encode()
+                .map_err(fault)?
                 != bytes
             {
                 return Err(format!("index chunk {} read back apart", ids.number));
@@ -291,7 +292,7 @@ impl Tree {
         self.router.write(&mut router);
         eat(&router.finish());
         let mut directory = value::Writer::new();
-        self.index.write(&mut directory);
+        self.index.write(&mut directory).map_err(fault)?;
         eat(&directory.finish());
         let (mut chunk_bytes, mut index_bytes) = (0, 0);
         for chunk in self.chunks() {
@@ -300,7 +301,7 @@ impl Tree {
             eat(&bytes);
         }
         for ids in self.shelves() {
-            let bytes = ids.encode();
+            let bytes = ids.encode().map_err(fault)?;
             index_bytes += bytes.len();
             eat(&bytes);
         }
@@ -435,16 +436,17 @@ impl Oracle {
     }
 
     /// One record in commit order: whether it was undone for a node past `levels`.
-    fn record(&mut self, ops: &[Op], own: u32, levels: usize) -> bool {
-        let before: Vec<(ItemId, Option<Held>)> = ops
-            .iter()
-            .flat_map(|op| touched(op, own))
-            .map(|id| (id, self.nodes.get(&id).cloned()))
-            .collect();
+    fn record(&mut self, ops: &[Op], own: u32, levels: usize) -> Out<bool> {
+        let mut before: Vec<(ItemId, Option<Held>)> = Vec::new();
+        for op in ops {
+            for id in touched(op, own)? {
+                before.push((id, self.nodes.get(&id).cloned()));
+            }
+        }
         let (absent, cycles) = (self.absent, self.cycles);
         let mut placed = Vec::new();
         for op in ops {
-            self.apply(op, own, &mut placed);
+            self.apply(op, own, &mut placed)?;
         }
         let deepest = placed
             .iter()
@@ -452,7 +454,7 @@ impl Oracle {
             .max()
             .unwrap_or(0);
         if deepest <= levels {
-            return false;
+            return Ok(false);
         }
         for (id, held) in before.into_iter().rev() {
             match held {
@@ -462,30 +464,33 @@ impl Oracle {
         }
         (self.absent, self.cycles) = (absent, cycles);
         self.flips += 1;
-        true
+        Ok(true)
     }
 
-    fn apply(&mut self, op: &Op, own: u32, placed: &mut Vec<ItemId>) {
+    fn apply(&mut self, op: &Op, own: u32, placed: &mut Vec<ItemId>) -> Out<()> {
         match op {
             Op::Nest {
                 parent,
                 spans,
                 items,
             } => {
-                let parent = parent.map(|parent| parent.resolved(own));
+                let parent = parent
+                    .map(|parent| parent.resolved(&[own]))
+                    .transpose()
+                    .map_err(fault)?;
                 if parent.is_some_and(|parent| self.level(&parent).is_none()) {
                     self.absent += 1;
-                    return;
+                    return Ok(());
                 }
                 let mut next = 0;
                 for span in spans {
-                    let run = resolve(&span.run, own);
+                    let run = resolve(&span.run, &[own]).map_err(fault)?;
                     for at in 0..span.len {
                         let Some(item) = items.get(next) else {
                             break;
                         };
                         next += 1;
-                        let id = item.id.resolved(own);
+                        let id = item.id.resolved(&[own]).map_err(fault)?;
                         self.place(
                             id,
                             Held {
@@ -500,31 +505,34 @@ impl Oracle {
                 }
             }
             Op::Hang { id, parent, span } => {
-                let id = id.resolved(own);
-                let parent = parent.map(|parent| parent.resolved(own));
+                let id = id.resolved(&[own]).map_err(fault)?;
+                let parent = parent
+                    .map(|parent| parent.resolved(&[own]))
+                    .transpose()
+                    .map_err(fault)?;
                 let Some(value) = self
                     .level(&id)
                     .and_then(|_| self.nodes.get(&id))
                     .map(|held| held.value.clone())
                 else {
                     self.absent += 1;
-                    return;
+                    return Ok(());
                 };
                 if let Some(to) = &parent {
                     if self.level(to).is_none() {
                         self.absent += 1;
-                        return;
+                        return Ok(());
                     }
                     if self.under(to, &id) {
                         self.cycles += 1;
-                        return;
+                        return Ok(());
                     }
                 }
                 self.place(
                     id,
                     Held {
                         parent,
-                        run: resolve(&span.run, own),
+                        run: resolve(&span.run, &[own]).map_err(fault)?,
                         off: span.off,
                         value,
                     },
@@ -532,18 +540,18 @@ impl Oracle {
                 placed.push(id);
             }
             Op::Drop { id } => {
-                let id = id.resolved(own);
+                let id = id.resolved(&[own]).map_err(fault)?;
                 if self.level(&id).is_none() {
                     self.absent += 1;
-                    return;
+                    return Ok(());
                 }
                 self.remove(&id);
             }
             Op::Set { id, key, value } => {
-                let id = id.resolved(own);
+                let id = id.resolved(&[own]).map_err(fault)?;
                 if self.level(&id).is_none() {
                     self.absent += 1;
-                    return;
+                    return Ok(());
                 }
                 if let Some(Value::Object(object)) =
                     self.nodes.get_mut(&id).map(|held| &mut held.value)
@@ -556,6 +564,7 @@ impl Oracle {
             }
             _ => {}
         }
+        Ok(())
     }
 
     fn check(&self, tree: &Tree) -> Out<Faults> {
@@ -604,11 +613,16 @@ impl Oracle {
 }
 
 /// The ids an op may change: its nodes, its node and nothing else.
-fn touched(op: &Op, own: u32) -> Vec<ItemId> {
+fn touched(op: &Op, own: u32) -> Out<Vec<ItemId>> {
     match op {
-        Op::Nest { items, .. } => items.iter().map(|item| item.id.resolved(own)).collect(),
-        Op::Hang { id, .. } | Op::Drop { id } | Op::Set { id, .. } => vec![id.resolved(own)],
-        _ => Vec::new(),
+        Op::Nest { items, .. } => items
+            .iter()
+            .map(|item| item.id.resolved(&[own]).map_err(fault))
+            .collect(),
+        Op::Hang { id, .. } | Op::Drop { id } | Op::Set { id, .. } => {
+            Ok(vec![id.resolved(&[own]).map_err(fault)?])
+        }
+        _ => Ok(Vec::new()),
     }
 }
 
@@ -672,10 +686,12 @@ impl World {
             let bytes = Row {
                 ops: rec.ops.clone(),
             }
-            .encode();
-            if Row::decode(&bytes)
+            .encode(Row::OWN)
+            .map_err(fault)?;
+            if Row::decode(&bytes, Row::OWN)
                 .map_err(|error| error.to_string())?
-                .encode()
+                .encode(Row::OWN)
+                .map_err(fault)?
                 != bytes
             {
                 return Err("a row read back apart".to_owned());
@@ -694,7 +710,7 @@ impl World {
                     *count += 1;
                 }
             }
-            expected.push(self.oracle.record(&rec.ops, *own, self.tree.levels));
+            expected.push(self.oracle.record(&rec.ops, *own, self.tree.levels)?);
         }
         let records: Vec<(u32, &[Op])> = owns
             .iter()
@@ -1116,7 +1132,7 @@ fn fuzz(seed: u32, o: &Config, cyclic: bool) -> Out<Ran> {
         runs: o.runs,
     };
     let mut random = Random::new(seed);
-    let mut tree = Tree::new(o.seed, NONE, bound, o.levels, &mut random);
+    let mut tree = Tree::new(o.seed, NONE, bound, o.levels, &mut random)?;
     tree.cyclic = cyclic;
     let mut world = World::new(tree, random, o.refuse)?;
     let mut devices: Vec<Dev> = (0..o.devices)
@@ -1281,7 +1297,7 @@ pub(super) fn cost(nodes: usize, writers: usize) -> Out<serde_json::Value> {
         runs: Bound::RUNS,
     };
     let mut random = Random::new(11);
-    let tree = Tree::new(nodes, 100, bound, 7, &mut random);
+    let tree = Tree::new(nodes, 100, bound, 7, &mut random)?;
     let mut world = World::new(tree, random, 0.0)?;
     world.quiet = true;
     let mut devices: Vec<Dev> = (0..writers)

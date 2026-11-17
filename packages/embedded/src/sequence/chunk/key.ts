@@ -6,6 +6,9 @@
  * (fix 4); an escape's old incarnation is compared as a number.
  * `crates/sequence/src/chunk/key.rs` is the same.
  */
+import { EmbeddedInvariantError } from "../../lib/error";
+import type { Named as Table } from "../../../../../docs/spec/fields/ids.yaml";
+
 /** A chunk's incarnation, a counter of its field. 0 is never minted: it names the floor a run
  * descends through where no position is left under a char. */
 export type Inc = number;
@@ -17,10 +20,9 @@ export type Minter = "device" | "deployment";
 /** A writer as a key names it: its index in the field's dictionary (`writers.ts`), or a name,
  * place `named` of the name table of the call that carries the key, a writer the field had not
  * indexed when the call's author minted it (arch/p2p-h/design.md §2). Place 0 is the call's own
- * writer ({@link OWN}), the push's, so a call's table spells nothing more until a session names
- * other writers. A name sorts after every index, the index a fold gives being past every index a
- * head the writer minted against holds, and names sort by place, the order the fold admits them
- * in. */
+ * writer ({@link OWN}), the push's; the places past it are the other writers its rows name, which
+ * a session's rows do ({@link Table}). A name sorts after every index, the index a fold gives
+ * being past every index a head the writer minted against holds, and names sort by place. */
 export type Who = number | Named;
 
 export interface Named {
@@ -67,9 +69,15 @@ export class Author {
     return named(this.who) === 0;
   }
 
-  /** The author with the call's own writer read as its index `own`. */
-  resolved(own: number): Author {
-    return this.own ? new Author(own, this.minter) : this;
+  /** The author with a name read as the index `names` gives its place: the index the fold gave
+   * each place of the call's table. A name past the table is refused. */
+  resolved(names: readonly number[]): Author {
+    const place = named(this.who);
+    if (place === undefined) return this;
+    const index = names[place];
+    if (index === undefined)
+      throw new EmbeddedInvariantError(`sequence: a name at place ${place}, past its call's table`);
+    return new Author(index, this.minter);
   }
 }
 
@@ -184,12 +192,14 @@ export class Runs {
     return 1 + Math.floor(run.length / 2);
   }
 
-  /** `run` with the call's own writer read as its index `own`; the run itself when it names none. */
-  static resolve(this: void, run: Run, own: number): Run {
-    if (!run.some((element) => element.kind === "at" && element.author.own)) return run;
+  /** `run` with each name read as the index `names` gives its place ({@link Author.resolved});
+   * the run itself when it names none. */
+  static resolve(this: void, run: Run, names: readonly number[]): Run {
+    if (!run.some((element) => element.kind === "at" && named(element.author.who) !== undefined))
+      return run;
     return run.map((element) =>
       element.kind === "at"
-        ? { kind: "at", position: element.position, author: element.author.resolved(own) }
+        ? { kind: "at", position: element.position, author: element.author.resolved(names) }
         : element,
     );
   }

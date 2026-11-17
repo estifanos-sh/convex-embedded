@@ -250,8 +250,9 @@ impl Edge for Vec<u8> {
         self.as_slice().cmp(name)
     }
 
-    fn write(&self, out: &mut Bytes) {
+    fn write(&self, out: &mut Bytes) -> Result<(), Error> {
         out.bytes(self);
+        Ok(())
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {

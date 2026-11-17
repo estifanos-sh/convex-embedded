@@ -85,13 +85,16 @@ impl Writing {
 }
 
 /// A container's router, id index and directory as its store holds them.
-#[must_use]
-pub fn shape(router: &Router, index: &Index, directory: &Directory) -> Vec<u8> {
+pub fn shape(
+    router: &Router,
+    index: &Index,
+    directory: &Directory,
+) -> Result<Vec<u8>, StorageError> {
     let mut out = Bytes::new();
     router.write(&mut out);
-    index.write(&mut out);
-    directory.write(&mut out);
-    out.finish()
+    index.write(&mut out).map_err(crate::fields::engine)?;
+    directory.write(&mut out).map_err(crate::fields::engine)?;
+    Ok(out.finish())
 }
 
 /// [`shape`]'s bytes read back.
@@ -108,11 +111,10 @@ pub fn unshape(bytes: &[u8]) -> Result<(Router, Index, Directory), StorageError>
 }
 
 /// A map's bytes.
-#[must_use]
-pub fn mapped(map: &Map) -> Vec<u8> {
+pub fn mapped(map: &Map) -> Result<Vec<u8>, StorageError> {
     let mut out = Bytes::new();
-    map.write(&mut out);
-    out.finish()
+    map.write(&mut out).map_err(crate::fields::engine)?;
+    Ok(out.finish())
 }
 
 /// [`mapped`]'s bytes read back.
@@ -258,7 +260,7 @@ impl Field {
                     &self.view.router,
                     &Index::default(),
                     &Directory::default(),
-                )),
+                )?),
             )],
             ..Flush::default()
         };
@@ -276,14 +278,14 @@ impl Field {
             flush.docs.push((0, Doc::Chunk, inc, bytes));
         }
         for map in std::mem::take(&mut self.unsaved.maps) {
-            flush.docs.push((0, Doc::Map, map.inc, Some(mapped(&map))));
+            flush.docs.push((0, Doc::Map, map.inc, Some(mapped(&map)?)));
         }
         for counter in std::mem::take(&mut self.unsaved.records) {
             let bytes = match self.records.get(&counter) {
                 Some(record) => {
                     let kept = self.kept(record)?;
                     self.unsaved.named(&kept);
-                    Some(kept.encode())
+                    Some(kept.encode()?)
                 }
                 None => None,
             };

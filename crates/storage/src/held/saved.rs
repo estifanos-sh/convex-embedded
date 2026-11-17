@@ -5,7 +5,7 @@
 //! view held.
 
 use rustc_hash::FxHashSet;
-use sequence::chunk::codec::{self, Chunk};
+use sequence::chunk::codec::{self, Chunk, Names};
 use sequence::chunk::key::{Run, resolve};
 use sequence::chunk::map::Maps;
 use sequence::chunk::op::{Op, Row};
@@ -123,7 +123,7 @@ impl Field {
     /// The bytes of a pending record's row (`kept = zig(counter) uv(inserts) (anchor lp(text))*
     /// uv(deletes) target* opt(lp(row)) uv(gone) u32*`).
     pub fn encode(&self, record: &Record) -> Result<Vec<u8>, StorageError> {
-        Ok(self.kept(record)?.encode())
+        self.kept(record)?.encode()
     }
 
     /// The field as its store would hold it now.
@@ -158,7 +158,7 @@ impl Field {
     fn current_of(&self, span: &Span) -> Result<Vec<Span>, StorageError> {
         let span = match self.own {
             Some(own) => Span {
-                run: resolve(&span.run, own),
+                run: resolve(&span.run, &[own]).map_err(crate::fields::engine)?,
                 off: span.off,
                 len: span.len,
             },
@@ -347,8 +347,7 @@ impl Field {
 }
 
 impl Kept {
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
         let mut out = Bytes::new();
         out.i64(self.counter);
         out.count(self.inserts.len());
@@ -357,7 +356,7 @@ impl Kept {
                 Anchor::Start => out.u32(0),
                 Anchor::Key(run, off) => {
                     out.u32(1);
-                    key(&mut out, run, *off, 1);
+                    key(&mut out, run, *off, 1)?;
                 }
                 Anchor::Local(record, index) => {
                     out.u32(2);
@@ -372,7 +371,7 @@ impl Kept {
             match target {
                 Target::Key(run, off, len) => {
                     out.u32(0);
-                    key(&mut out, run, *off, *len);
+                    key(&mut out, run, *off, *len)?;
                 }
                 Target::Local(record, index, len) => {
                     out.u32(1);
@@ -386,14 +385,18 @@ impl Kept {
             None => out.bool(false),
             Some(ops) => {
                 out.bool(true);
-                out.bytes(&Row { ops: ops.clone() }.encode());
+                out.bytes(
+                    &Row { ops: ops.clone() }
+                        .encode(Row::OWN)
+                        .map_err(crate::fields::engine)?,
+                );
             }
         }
         out.count(self.gone.len());
         for index in &self.gone {
             out.u32(*index);
         }
-        out.finish()
+        Ok(out.finish())
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
@@ -430,7 +433,7 @@ impl Kept {
             });
         }
         let row = if reader.bool()? {
-            Some(Row::decode(reader.slice()?)?.ops)
+            Some(Row::decode(reader.slice()?, Row::OWN)?.ops)
         } else {
             None
         };
@@ -465,12 +468,12 @@ impl Kept {
 
 fn read_key(reader: &mut Reader<'_>) -> Result<Span, Refusal> {
     let at = reader.at();
-    codec::read_spans(reader)?
+    codec::read_spans(reader, Names::Named(Row::OWN))?
         .pop()
         .ok_or_else(|| reader.refusal_at(at, "a kept key"))
 }
 
-fn key(out: &mut Bytes, run: &Run, off: i64, len: u64) {
+fn key(out: &mut Bytes, run: &Run, off: i64, len: u64) -> Result<(), StorageError> {
     codec::spans(
         out,
         &[Span {
@@ -478,5 +481,7 @@ fn key(out: &mut Bytes, run: &Run, off: i64, len: u64) {
             off,
             len: usize::try_from(len).unwrap_or(usize::MAX),
         }],
-    );
+        Names::Named(Row::OWN),
+    )
+    .map_err(crate::fields::engine)
 }

@@ -133,7 +133,7 @@ impl Map {
 
     /// The map's bytes: the incarnation replaced, its version, then each entry as a chunk spells
     /// a segment, with the incarnation it went to and its first new offset.
-    pub fn write(&self, out: &mut Bytes) {
+    pub fn write(&self, out: &mut Bytes) -> Result<(), Error> {
         out.u32(self.inc);
         out.u32(self.at);
         let segs: Vec<Seg> = self
@@ -146,11 +146,12 @@ impl Map {
                 text: String::new(),
             })
             .collect();
-        super::codec::segments(out, &segs);
+        super::codec::segments(out, &segs)?;
         for entry in &self.entries {
             out.u32(entry.inc);
             out.i64(entry.to);
         }
+        Ok(())
     }
 
     pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {

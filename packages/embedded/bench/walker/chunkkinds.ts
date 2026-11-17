@@ -213,7 +213,7 @@ class Container {
     );
     let last: Uint8Array | undefined;
     for (const [own, ops] of records) {
-      if (fold.record(ops, own) !== undefined) this.refused += 1;
+      if (fold.record(ops, [own]) !== undefined) this.refused += 1;
       last = shown(fold.view());
     }
     const folded = fold.finish(BOUND, this.next, this.version);
@@ -572,11 +572,11 @@ const search = (config: Config, seeds: number): Record<string, unknown> => {
             const [own, edited] = records[at] ?? [0, []];
             for (const each of edited) {
               if (each.address.join("\u0000") !== key) continue;
-              const bytes = new Row(each.ops).encode();
+              const bytes = new Row(each.ops).encode(Row.OWN);
               hash.value = fnv(hash.value, bytes);
               rows += bytes.length;
-              const again = Row.decode(bytes);
-              if (!same(again.encode(), bytes))
+              const again = Row.decode(bytes, Row.OWN);
+              if (!same(again.encode(Row.OWN), bytes))
                 throw new EmbeddedInvariantError("a row read apart");
               ops += again.ops.length;
               folded.push([own, [...again.ops]]);

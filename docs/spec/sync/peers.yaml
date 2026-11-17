@@ -126,11 +126,15 @@ Held:
 
 Ahead:
   rule: >-
-    A delete of a cell that came from another member's session row marks its span ahead: the
-    deployment's fold strikes what is there and keeps what the span names that is not there, an insert
-    folding into a chunk skips a character an ahead span names and consumes it, and a re-key
-    translates it as any stale key, so the return is independent of arrival order with nothing
-    waiting on its author.
+    A delete, drop or move of what another member's session row placed is marked ahead: the
+    deployment's fold applies it to what is there and keeps what it names that is not there, a
+    span in its text chunk and a drop or a move in its id index chunk, the move at the key it named
+    and under the parent it named. An insert folding into a chunk skips a character an ahead span
+    names and consumes it, placing the rest in the parts the chunk's text cuts; a put of an item a
+    kept drop names places nothing, and one a kept move names places it at that key, translated,
+    where no item stands and its parent does, else at its own; a re-key translates what is kept as
+    any stale key. The return is independent of arrival order with nothing waiting on its author,
+    and what an op ahead names that was already gone stays kept, never met.
   from: [Placed, fields/ids.Named, principles.Deterministic, principles.NoLoss]
 
 Disclosed:

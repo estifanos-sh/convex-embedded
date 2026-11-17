@@ -12,9 +12,14 @@
 //!         | 7 parent spans (slot zig(counter) value)* -- a tree's put: nodes of one parent
 //!         | 8 slot zig(counter) parent spans  -- a tree's move: the node under its parent, to one key
 //!         | 9 change                          -- a keyed value's (`keyed.rs`)
+//!         | 10 op                             -- a delete, drop or move ahead of what it names
 //! parent  = opt(slot zig(counter))            -- none: a root
 //! answer  = uv(records) (zig(counter) uv(ops) op*)* router
 //! ```
+//!
+//! A row and an answer are spelled against the name table of the call that carries them
+//! (docs/spec/fields/ids.yaml, Named): a place below its length is a name, an index past it
+//! (`codec.rs`), so the table's length is what reads them.
 //!
 //! One span codec serves the three (spikes-review F12). An answer carries each record's logged ops
 //! (spikes-review F3, F6) and the router entries its rows name, so a device whose head is older
@@ -83,6 +88,10 @@ pub enum Op {
         path: Vec<String>,
         edit: Edit,
     },
+    /// A delete, a drop or a move of what another member's session row placed, which may fold
+    /// before that row: what it names and the field does not hold is kept for it
+    /// (docs/spec/sync/peers.yaml, Ahead).
+    Ahead(Box<Op>),
 }
 
 impl Op {
@@ -97,65 +106,77 @@ impl Op {
             | Self::Nest { spans, .. } => spans,
             Self::Move { span, .. } | Self::Hang { span, .. } => std::slice::from_ref(span),
             Self::Drop { .. } | Self::Set { .. } | Self::Keyed { .. } => &[],
+            Self::Ahead(op) => op.spans(),
         }
     }
 
-    fn write(&self, out: &mut Bytes) {
+    fn write(&self, out: &mut Bytes, names: Names) -> Result<(), crate::Error> {
+        let parent = |out: &mut Bytes, parent: Option<&ItemId>| -> Result<(), crate::Error> {
+            out.bool(parent.is_some());
+            match parent {
+                Some(parent) => parent.write(out, names),
+                None => Ok(()),
+            }
+        };
         match self {
             Self::Insert { spans, text } => {
                 out.u32(0);
-                codec::spans(out, spans);
+                codec::spans(out, spans, names)?;
                 out.str(text);
             }
             Self::Delete { spans } => {
                 out.u32(1);
-                codec::spans(out, spans);
+                codec::spans(out, spans, names)?;
             }
             Self::Mark { key, value, spans } => {
                 out.u32(2);
                 out.str(key);
                 opt_value(out, value.as_ref());
-                codec::spans(out, spans);
+                codec::spans(out, spans, names)?;
             }
             Self::Put { spans, items } => {
                 out.u32(3);
-                codec::spans(out, spans);
+                codec::spans(out, spans, names)?;
                 for item in items {
-                    item.write(out);
+                    item.write(out, names)?;
                 }
             }
             Self::Drop { id } => {
                 out.u32(4);
-                id.write(out);
+                id.write(out, names)?;
             }
             Self::Move { id, span } => {
                 out.u32(5);
-                id.write(out);
-                codec::spans(out, std::slice::from_ref(span));
+                id.write(out, names)?;
+                codec::spans(out, std::slice::from_ref(span), names)?;
             }
             Self::Set { id, key, value } => {
                 out.u32(6);
-                id.write(out);
+                id.write(out, names)?;
                 out.str(key);
                 opt_value(out, value.as_ref());
             }
             Self::Nest {
-                parent,
+                parent: under,
                 spans,
                 items,
             } => {
                 out.u32(7);
-                out.option(parent.as_ref(), &mut |out, parent| parent.write(out));
-                codec::spans(out, spans);
+                parent(out, under.as_ref())?;
+                codec::spans(out, spans, names)?;
                 for item in items {
-                    item.write(out);
+                    item.write(out, names)?;
                 }
             }
-            Self::Hang { id, parent, span } => {
+            Self::Hang {
+                id,
+                parent: under,
+                span,
+            } => {
                 out.u32(8);
-                id.write(out);
-                out.option(parent.as_ref(), &mut |out, parent| parent.write(out));
-                codec::spans(out, std::slice::from_ref(span));
+                id.write(out, names)?;
+                parent(out, under.as_ref())?;
+                codec::spans(out, std::slice::from_ref(span), names)?;
             }
             Self::Keyed { path, edit } => {
                 out.u32(9);
@@ -165,13 +186,18 @@ impl Op {
                 }
                 edit.write(out);
             }
+            Self::Ahead(op) => {
+                out.u32(10);
+                op.write(out, names)?;
+            }
         }
+        Ok(())
     }
 
-    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        match reader.tag(10)? {
+    fn read(reader: &mut Reader<'_>, names: Names) -> Result<Self, Refusal> {
+        match reader.tag(11)? {
             0 => {
-                let spans = codec::read_spans(reader)?;
+                let spans = codec::read_spans(reader, names)?;
                 let at = reader.at();
                 let text = reader.str()?;
                 if Some(text.chars().count()) != length(&spans) {
@@ -180,7 +206,7 @@ impl Op {
                 Ok(Self::Insert { spans, text })
             }
             1 => Ok(Self::Delete {
-                spans: codec::read_spans(reader)?,
+                spans: codec::read_spans(reader, names)?,
             }),
             2 => {
                 let key = reader.str()?;
@@ -188,31 +214,31 @@ impl Op {
                 Ok(Self::Mark {
                     key,
                     value,
-                    spans: codec::read_spans(reader)?,
+                    spans: codec::read_spans(reader, names)?,
                 })
             }
             3 => {
-                let (spans, items) = put(reader)?;
+                let (spans, items) = put(reader, names)?;
                 Ok(Self::Put { spans, items })
             }
             4 => Ok(Self::Drop {
-                id: ItemId::read(reader, Names::Named)?,
+                id: ItemId::read(reader, names)?,
             }),
             5 => {
-                let id = ItemId::read(reader, Names::Named)?;
+                let id = ItemId::read(reader, names)?;
                 Ok(Self::Move {
                     id,
-                    span: one(reader)?,
+                    span: one(reader, names)?,
                 })
             }
             6 => Ok(Self::Set {
-                id: ItemId::read(reader, Names::Named)?,
+                id: ItemId::read(reader, names)?,
                 key: reader.str()?,
                 value: read_opt_value(reader)?,
             }),
             7 => {
-                let parent = parent(reader)?;
-                let (spans, items) = put(reader)?;
+                let parent = parent(reader, names)?;
+                let (spans, items) = put(reader, names)?;
                 Ok(Self::Nest {
                     parent,
                     spans,
@@ -220,13 +246,23 @@ impl Op {
                 })
             }
             8 => {
-                let id = ItemId::read(reader, Names::Named)?;
-                let parent = parent(reader)?;
+                let id = ItemId::read(reader, names)?;
+                let parent = parent(reader, names)?;
                 Ok(Self::Hang {
                     id,
                     parent,
-                    span: one(reader)?,
+                    span: one(reader, names)?,
                 })
+            }
+            10 => {
+                let at = reader.at();
+                match Self::read(reader, names)? {
+                    op @ (Self::Delete { .. }
+                    | Self::Drop { .. }
+                    | Self::Move { .. }
+                    | Self::Hang { .. }) => Ok(Self::Ahead(Box::new(op))),
+                    _ => Err(reader.refusal_at(at, "a delete, a drop or a move ahead")),
+                }
             }
             _ => {
                 let n = reader.count()?;
@@ -244,70 +280,75 @@ impl Op {
 }
 
 /// A put's spans and its items, one a key.
-fn put(reader: &mut Reader<'_>) -> Result<(Vec<Span>, Vec<Item>), Refusal> {
+fn put(reader: &mut Reader<'_>, names: Names) -> Result<(Vec<Span>, Vec<Item>), Refusal> {
     let at = reader.at();
-    let spans = codec::read_spans(reader)?;
+    let spans = codec::read_spans(reader, names)?;
     let n = length(&spans).ok_or_else(|| reader.refusal_at(at, "a put's spans within a length"))?;
     let mut items = Vec::with_capacity(n.min(reader.rest().len()));
     for _ in 0..n {
-        items.push(Item::read(reader, Names::Named)?);
+        items.push(Item::read(reader, names)?);
     }
     Ok((spans, items))
 }
 
 /// A move's one key.
-fn one(reader: &mut Reader<'_>) -> Result<Span, Refusal> {
+fn one(reader: &mut Reader<'_>, names: Names) -> Result<Span, Refusal> {
     let at = reader.at();
-    let mut spans = codec::read_spans(reader)?;
+    let mut spans = codec::read_spans(reader, names)?;
     match (spans.pop(), spans.is_empty()) {
         (Some(span), true) if span.len == 1 => Ok(span),
         _ => Err(reader.refusal_at(at, "a move's one key")),
     }
 }
 
-fn parent(reader: &mut Reader<'_>) -> Result<Option<ItemId>, Refusal> {
+fn parent(reader: &mut Reader<'_>, names: Names) -> Result<Option<ItemId>, Refusal> {
     if reader.bool()? {
-        Ok(Some(ItemId::read(reader, Names::Named)?))
+        Ok(Some(ItemId::read(reader, names)?))
     } else {
         Ok(None)
     }
 }
 
-fn ops(out: &mut Bytes, ops: &[Op]) {
+fn ops(out: &mut Bytes, ops: &[Op], names: Names) -> Result<(), crate::Error> {
     out.count(ops.len());
     for op in ops {
-        op.write(out);
+        op.write(out, names)?;
     }
+    Ok(())
 }
 
-fn read_ops(reader: &mut Reader<'_>) -> Result<Vec<Op>, Refusal> {
+fn read_ops(reader: &mut Reader<'_>, names: Names) -> Result<Vec<Op>, Refusal> {
     let n = reader.count()?;
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
-        out.push(Op::read(reader)?);
+        out.push(Op::read(reader, names)?);
     }
     Ok(out)
 }
 
-/// One record's ops as a row spells them. Its writer is the push's, so the row names it by its
-/// place in the call's table, [`super::key::Who::OWN`], until the field gives it an index, and
-/// every other writer by index.
+/// One record's ops as a row spells them, against the name table of the call that carries it: its
+/// writer, the push's, by place 0 ([`super::key::Who::OWN`]) until the field gives it an index,
+/// another writer the field had not indexed by its place, and every other writer by index.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
     pub ops: Vec<Op>,
 }
 
 impl Row {
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    /// The places of a call's table that holds its own writer alone, as every device's push does
+    /// until a session's rows name other writers.
+    pub const OWN: u32 = 1;
+
+    /// Its bytes against a table of `places` names; a name past them is refused.
+    pub fn encode(&self, places: u32) -> Result<Vec<u8>, crate::Error> {
         let mut out = Bytes::new();
-        ops(&mut out, &self.ops);
-        out.finish()
+        ops(&mut out, &self.ops, Names::Named(places))?;
+        Ok(out.finish())
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+    pub fn decode(bytes: &[u8], places: u32) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
-        let ops = read_ops(&mut reader)?;
+        let ops = read_ops(&mut reader, Names::Named(places))?;
         reader.finish()?;
         Ok(Self { ops })
     }
@@ -328,16 +369,16 @@ pub struct Answer {
 }
 
 impl Answer {
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    /// Its bytes, each record's ops against its push's table of its own writer alone.
+    pub fn encode(&self) -> Result<Vec<u8>, crate::Error> {
         let mut out = Bytes::new();
         out.count(self.logged.len());
         for logged in &self.logged {
             out.i64(logged.counter);
-            ops(&mut out, &logged.ops);
+            ops(&mut out, &logged.ops, Names::Named(Row::OWN))?;
         }
         Router::new(self.router.clone()).write(&mut out);
-        out.finish()
+        Ok(out.finish())
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
@@ -348,7 +389,7 @@ impl Answer {
             let counter = reader.i64()?;
             logged.push(Logged {
                 counter,
-                ops: read_ops(&mut reader)?,
+                ops: read_ops(&mut reader, Names::Named(Row::OWN))?,
             });
         }
         let router = Router::read(&mut reader)?.entries().to_vec();

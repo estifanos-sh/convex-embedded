@@ -88,7 +88,7 @@ export class Part {
 
   /** One record's ops on this container, or the fold's refusal, the record put back. */
   record(ops: readonly Op[], own: number): Error | undefined {
-    return this.#fold.record(ops, own);
+    return this.#fold.record(ops, [own]);
   }
 
   /** The last record put back, as its fold's journal holds it. */

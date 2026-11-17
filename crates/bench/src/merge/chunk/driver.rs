@@ -345,41 +345,42 @@ impl Deployment {
 
     /// C11 and §4.3: an insert's author must be the pusher's device, and its key one no head
     /// ever held.
-    fn admits(&self, ops: &[Op], own: u32) -> bool {
+    fn admits(&self, ops: &[Op], own: u32) -> Out<bool> {
         for op in ops {
             let Op::Insert { spans, .. } = op else {
                 continue;
             };
             for span in spans {
-                let run = sequence::chunk::key::resolve(&span.run, own);
+                let run = sequence::chunk::key::resolve(&span.run, &[own]).map_err(fault)?;
                 if author(&run) != Some(Author::device(Who::Index(own))) {
-                    return false;
+                    return Ok(false);
                 }
                 let off = span.off;
                 if (0..span.len).any(|k| {
                     self.ever
                         .contains(&(Run::clone(&run), off + i64::try_from(k).unwrap_or(0)))
                 }) {
-                    return false;
+                    return Ok(false);
                 }
             }
         }
-        true
+        Ok(true)
     }
 
-    fn remember(&mut self, ops: &[Op], own: u32) {
+    fn remember(&mut self, ops: &[Op], own: u32) -> Out<()> {
         for op in ops {
             let Op::Insert { spans, .. } = op else {
                 continue;
             };
             for span in spans {
-                let run = sequence::chunk::key::resolve(&span.run, own);
+                let run = sequence::chunk::key::resolve(&span.run, &[own]).map_err(fault)?;
                 for k in 0..span.len {
                     self.ever
                         .insert((Run::clone(&run), span.off + i64::try_from(k).unwrap_or(0)));
                 }
             }
         }
+        Ok(())
     }
 
     fn handle(argument: &[u32], handler: Handler, next_id: &mut u32) -> Vec<u32> {
@@ -570,12 +571,12 @@ impl Deployment {
                 Verdict::Refused(Code::Rejected)
             } else if self.random.next() < config.refuse {
                 Verdict::Refused(Code::Rejected)
-            } else if !self.admits(ops, own) {
+            } else if !self.admits(ops, own)? {
                 self.honest += 1;
                 Verdict::Refused(Code::Invariant)
             } else {
                 self.put(&mut view, ops, own)?;
-                self.remember(ops, own);
+                self.remember(ops, own)?;
                 let (argument, written) = if config.handler == Handler::Write {
                     (Vec::new(), Vec::new())
                 } else {
@@ -605,7 +606,7 @@ impl Deployment {
                         self.correct(&view.text, &text, who, &mut counter_now, config.anchor)?;
                     self.deployed.insert(call.writer, counter_now);
                     self.put(&mut view, &correction, own)?;
-                    self.remember(&correction, own);
+                    self.remember(&correction, own)?;
                     self.handled
                         .replaced
                         .insert((call.writer, *counter), (argument, written));
@@ -669,7 +670,7 @@ impl Deployment {
         )?;
         self.hosted_counter = counter;
         self.put(&mut view, &ops, own)?;
-        self.remember(&ops, own);
+        self.remember(&ops, own)?;
         self.handled.hosted_deleted.insert(removed);
         self.handled.hosted_inserted.insert(fresh);
         self.ts += 1;
@@ -758,7 +759,7 @@ impl Deployment {
             &mut field.store,
         );
         for (own, op) in &steps {
-            fold.step(op, *own).map_err(fault)?;
+            fold.step(op, &[*own]).map_err(fault)?;
         }
         let folded = fold
             .finish(&field.bound, &mut field.next, version)

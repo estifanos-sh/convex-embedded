@@ -6,6 +6,7 @@
  */
 import { Key, type Run, Runs } from "./key";
 import type { Router } from "./router";
+import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
 
 /** `len` chars of a run from `off`, named and not held: a delete's or a mark's target, an
  * insert's place. */
@@ -134,6 +135,18 @@ export class Text {
     return lo;
   }
 
+  /** How many of an insert's chars sort before the first segment held that sorts inside it, all
+   * of them when none does. A row hanging under one of its chars may fold before it, as a
+   * session's return allows ({@link Ahead}), and the insert placed whole in front of that row
+   * would leave the segments out of key order; it is placed in the parts this cuts. */
+  cut(router: Router, ins: Seg): number {
+    if (ins.len < 2) return ins.len;
+    const next = this.segs[this.upper(router, ins.key)];
+    if (next === undefined) return ins.len;
+    const cut = ins.below(router, next.key);
+    return cut === 0 ? ins.len : cut;
+  }
+
   /** Places an insert at its key, joining a segment of its run it continues; a key held already
    * is left as it is. Answers the char at which its chars now stand, or none when it held them. */
   place(router: Router, ins: Seg): number | undefined {
@@ -180,9 +193,15 @@ export class Text {
    * dropped, where the chars stood before it dropped them. */
   strike(router: Router, span: Span): Held {
     const held = this.held(router, span);
+    this.remove(held);
+    return held;
+  }
+
+  /** Drops the chars {@link Text.held} found. */
+  remove(held: Held): void {
     const first = held.pieces[0];
     const last = held.pieces[held.pieces.length - 1];
-    if (first === undefined || last === undefined) return held;
+    if (first === undefined || last === undefined) return;
     const kept: Seg[] = [];
     let next = 0;
     for (let index = first.index; index <= last.index; index++) {
@@ -198,7 +217,22 @@ export class Text {
       if (piece.from + piece.len < seg.len) kept.push(seg.part(piece.from + piece.len, seg.len));
     }
     this.segs.splice(first.index, last.index - first.index + 1, ...kept);
-    return held;
+  }
+
+  /** The offsets of `span` that no piece of `held`, its chars this text holds, names. */
+  gaps(span: Span, held: Held): (readonly [number, number])[] {
+    const end = span.off + span.len;
+    const gaps: (readonly [number, number])[] = [];
+    let from = span.off;
+    for (const piece of held.pieces) {
+      const seg = this.segs[piece.index];
+      if (seg === undefined) continue;
+      const at = seg.off + piece.from;
+      if (from < at) gaps.push([from, at]);
+      from = at + piece.len;
+    }
+    if (from < end) gaps.push([from, end]);
+    return gaps;
   }
 
   /** The chars of a span it holds. It walks the segments from the span's first key to its end, so

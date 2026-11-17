@@ -38,9 +38,11 @@ fn row(world: &mut World, op: &Op) -> serde_json::Value {
     let before = world.field.walked;
     let hostile = writer(99);
     let mut writers = std::mem::take(&mut world.writers);
-    let folded = world
-        .field
-        .fold(&[(hostile, std::slice::from_ref(op))], &[], &mut writers);
+    let folded = world.field.fold(
+        &[(std::slice::from_ref(&hostile), std::slice::from_ref(op))],
+        &[],
+        &mut writers,
+    );
     world.writers = writers;
     if let Err(error) = folded {
         return json!({ "chars": chars, "segments": segments, "error": error });

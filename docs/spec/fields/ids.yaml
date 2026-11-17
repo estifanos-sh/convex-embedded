@@ -54,7 +54,8 @@ Named:
     the name table of what carries the key (place 0 the call's own writer, so no second form for
     one's own), which lists once each writer its rows name that the dictionary has not indexed; a view
     keeps a name as a name, ordered by its table, and the deployment's fold admits a row's names
-    before the row's writer, so a store keys against writers it never indexed.
+    before the row's writer, so a store keys against writers it never indexed. A name past its
+    table is refused, written or read.
   from: [Owner, Writer]
 
 Expected:

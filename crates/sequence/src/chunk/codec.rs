@@ -1,8 +1,9 @@
 //! The chunk codec (keys.md, wmarkspike.md, build3.md §9):
 //!
 //! ```text
-//! chunk    = segments | marks | text
+//! chunk    = segments | ahead | marks | text
 //!          | segments | items                     -- a list's (`items.rs`)
+//! ahead    = segments                            -- keys kept ahead of their insert; 0: none, 1 B
 //! segments = uv(n) segment*
 //! segment  = uv(shared) uv(more) element* zig(offset) uv(length)
 //! marks    = uv(entries) [entry* uv(stretches) stretch*]   -- 0: no marks, 1 B
@@ -29,7 +30,7 @@ use super::marks::Marks;
 use super::router::Router;
 use super::text::{Seg, Span, Text};
 
-fn element(out: &mut Bytes, element: &El) {
+fn element(out: &mut Bytes, element: &El, names: Names) -> Result<(), crate::Error> {
     match element {
         El::Inc(inc) => out.u32(*inc),
         El::Off(off) => out.i64(*off),
@@ -39,30 +40,37 @@ fn element(out: &mut Bytes, element: &El) {
         }
         El::At(position, author) => {
             out.u32(position.saturating_add(1));
-            slot(out, author);
+            slot(out, author, names)?;
         }
     }
+    Ok(())
 }
 
-/// An author as a place spells it: `writer << 1 | deployment`, its writer the place of a name and
-/// an index past the one place a call's table holds.
-pub(super) fn slot(out: &mut Bytes, author: &Author) {
+/// An author as a place spells it: `writer << 1 | deployment`, its writer the place of a name
+/// below the table `names` holds and an index past it. A name the table does not hold is refused,
+/// for its place would read back as an index.
+pub(super) fn slot(out: &mut Bytes, author: &Author, names: Names) -> Result<(), crate::Error> {
     let writer = match author.who {
-        Who::Named(place) => place,
-        Who::Index(index) => index.saturating_add(PLACES),
+        Who::Named(place) if place < names.names() => place,
+        Who::Named(place) => return Err(unspelled(place)),
+        Who::Index(index) => index.saturating_add(names.past()),
     };
     let deployed = u32::from(author.minter == Minter::Deployment);
     out.u32(writer << 1 | deployed);
+    Ok(())
 }
 
 pub(super) fn read_slot(reader: &mut Reader<'_>, names: Names) -> Result<Author, Refusal> {
     let at = reader.at();
     let slot = reader.u32()?;
     let writer = slot >> 1;
-    let who = match writer.checked_sub(PLACES) {
-        Some(index) => Who::Index(index),
-        None if names == Names::Named => Who::Named(writer),
-        None => return Err(reader.refusal_at(at, "a writer the field's dictionary indexes")),
+    let who = if writer < names.names() {
+        Who::Named(writer)
+    } else {
+        match writer.checked_sub(names.past()) {
+            Some(index) => Who::Index(index),
+            None => return Err(reader.refusal_at(at, "a writer the field's dictionary indexes")),
+        }
     };
     let minter = if slot & 1 == 1 {
         Minter::Deployment
@@ -72,14 +80,40 @@ pub(super) fn read_slot(reader: &mut Reader<'_>, names: Names) -> Result<Author,
     Ok(Author { who, minter })
 }
 
-/// The places a call's name table holds: its own writer's, the one name a device mints.
-const PLACES: u32 = 1;
-
-/// Whether a run may name a writer by name: a record's may, a chunk's or a map's may not.
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum Names {
-    Named,
+/// How a run names its writers: a record's by name below its call's table of `n` places and by
+/// index past them (`Named(n)`, docs/spec/fields/ids.yaml, Named); a chunk's, an index's or a
+/// map's by index alone, past one place, as a call of one place spells an index.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Names {
+    Named(u32),
     Indexed,
+}
+
+impl Names {
+    /// The places a name may take.
+    const fn names(self) -> u32 {
+        match self {
+            Self::Named(places) => places,
+            Self::Indexed => 0,
+        }
+    }
+
+    /// What an index is spelled past.
+    const fn past(self) -> u32 {
+        match self {
+            Self::Named(places) => places,
+            Self::Indexed => 1,
+        }
+    }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unspelled(place: u32) -> crate::Error {
+    crate::Error::mismatch(format!(
+        "a name at place {place}, past the table its bytes name"
+    ))
 }
 
 fn read_element(reader: &mut Reader<'_>, index: usize, names: Names) -> Result<El, Refusal> {
@@ -96,16 +130,22 @@ fn read_element(reader: &mut Reader<'_>, index: usize, names: Names) -> Result<E
 }
 
 /// A run against the one before it, from element `from`.
-pub(super) fn run(out: &mut Bytes, run: &[El], prev: Option<&[El]>, from: usize) -> bool {
+pub(super) fn run(
+    out: &mut Bytes,
+    run: &[El],
+    prev: Option<&[El]>,
+    from: usize,
+    names: Names,
+) -> Result<bool, crate::Error> {
     let tail = run.get(from..).unwrap_or_default();
     let before = prev.and_then(|prev| prev.get(from..)).unwrap_or_default();
     let shared = tail.iter().zip(before).take_while(|(a, b)| a == b).count();
     out.count(shared);
     out.count(tail.len() - shared);
     for each in tail.iter().skip(shared) {
-        element(out, each);
+        element(out, each, names)?;
     }
-    prev.is_some() && shared == before.len() && shared == tail.len()
+    Ok(prev.is_some() && shared == before.len() && shared == tail.len())
 }
 
 pub(super) fn read_run(
@@ -140,11 +180,17 @@ pub(super) fn read_run(
 }
 
 /// A chunk's or a map's segments, its incarnation not spelled.
-pub fn segments(out: &mut Bytes, segs: &[Seg]) {
+pub fn segments(out: &mut Bytes, segs: &[Seg]) -> Result<(), crate::Error> {
     out.count(segs.len());
     let mut prev: Option<&Seg> = None;
     for seg in segs {
-        let same = run(out, &seg.run, prev.map(|prev| &*prev.run), 1);
+        let same = run(
+            out,
+            &seg.run,
+            prev.map(|prev| &*prev.run),
+            1,
+            Names::Indexed,
+        )?;
         match prev.filter(|_| same) {
             Some(prev) => out.i64(seg.off - prev.end()),
             None => out.i64(seg.off),
@@ -152,6 +198,7 @@ pub fn segments(out: &mut Bytes, segs: &[Seg]) {
         out.count(seg.len);
         prev = Some(seg);
     }
+    Ok(())
 }
 
 /// Segments [`segments`] wrote, their text empty.
@@ -179,27 +226,23 @@ pub fn read_segments(reader: &mut Reader<'_>, inc: Inc) -> Result<Vec<Seg>, Refu
     Ok(segs)
 }
 
-pub fn spans(out: &mut Bytes, spans: &[Span]) {
+pub fn spans(out: &mut Bytes, spans: &[Span], names: Names) -> Result<(), crate::Error> {
     out.count(spans.len());
     let mut prev: Option<&Span> = None;
     for span in spans {
-        run(out, &span.run, prev.map(|prev| &*prev.run), 0);
+        run(out, &span.run, prev.map(|prev| &*prev.run), 0, names)?;
         out.i64(span.off);
         out.count(span.len);
         prev = Some(span);
     }
+    Ok(())
 }
 
-pub fn read_spans(reader: &mut Reader<'_>) -> Result<Vec<Span>, Refusal> {
+pub fn read_spans(reader: &mut Reader<'_>, names: Names) -> Result<Vec<Span>, Refusal> {
     let n = reader.count()?;
     let mut spans: Vec<Span> = Vec::with_capacity(n);
     for _ in 0..n {
-        let (run, _) = read_run(
-            reader,
-            spans.last().map(|prev| &prev.run),
-            &[],
-            Names::Named,
-        )?;
+        let (run, _) = read_run(reader, spans.last().map(|prev| &prev.run), &[], names)?;
         spans.push(Span {
             run,
             off: reader.i64()?,
@@ -219,6 +262,10 @@ pub struct Chunk {
     pub text: Text,
     pub marks: Marks,
     pub items: Option<Items>,
+    /// The chars a delete named ahead of the insert that holds them, in key order, of the chunk's
+    /// own incarnation, none a char it holds and none sorting inside another
+    /// (docs/spec/sync/peers.yaml, Ahead); their segments hold no text.
+    pub ahead: Text,
 }
 
 impl Chunk {
@@ -229,6 +276,7 @@ impl Chunk {
             text,
             marks: Marks::default(),
             items: None,
+            ahead: Text::default(),
         }
     }
 
@@ -240,6 +288,7 @@ impl Chunk {
             text: keys,
             marks: Marks::default(),
             items: Some(items),
+            ahead: Text::default(),
         }
     }
 
@@ -291,15 +340,51 @@ impl Chunk {
         Ok(at.and_then(|at| list.get_mut(at)))
     }
 
-    /// Places an insert's chars, unmarked (docs/spec/fields/conflicts.yaml, Marks). Answers
-    /// whether it placed them.
+    /// Places an insert's chars, unmarked (docs/spec/fields/conflicts.yaml, Marks): a char an
+    /// ahead span names is not placed and leaves the span, and the rest is placed in the parts
+    /// [`Text::cut`] makes. Answers whether it placed any.
     pub fn place(&mut self, router: &Router, ins: Seg) -> Result<bool, crate::Error> {
-        let n = ins.len;
-        let Some(at) = self.text.place(router, ins)? else {
-            return Ok(false);
+        if self.ahead.segs.is_empty() {
+            return self.fitted(router, ins);
+        }
+        let span = Span {
+            run: Rc::clone(&ins.run),
+            off: ins.off,
+            len: ins.len,
         };
-        self.marks.open(at, n);
-        Ok(true)
+        let held = self.ahead.held(router, &span)?;
+        if held.pieces.is_empty() {
+            return self.fitted(router, ins);
+        }
+        let gaps = self.ahead.gaps(&span, &held);
+        self.ahead.remove(&held);
+        let mut placed = false;
+        for (lo, hi) in gaps {
+            let from = usize::try_from(lo - ins.off).unwrap_or(0);
+            let to = usize::try_from(hi - ins.off).unwrap_or(0);
+            placed |= self.fitted(router, ins.part(from, to))?;
+        }
+        Ok(placed)
+    }
+
+    fn fitted(&mut self, router: &Router, ins: Seg) -> Result<bool, crate::Error> {
+        let mut placed = false;
+        let mut rest = Some(ins);
+        while let Some(ins) = rest.take() {
+            let cut = self.text.cut(router, &ins)?;
+            let part = if cut < ins.len {
+                rest = Some(ins.part(cut, ins.len));
+                ins.part(0, cut)
+            } else {
+                ins
+            };
+            let n = part.len;
+            if let Some(at) = self.text.place(router, part)? {
+                self.marks.open(at, n);
+                placed = true;
+            }
+        }
+        Ok(placed)
     }
 
     /// Drops the chars of a span it holds, and their marks with them. Answers the segments its
@@ -310,6 +395,61 @@ impl Chunk {
             self.marks.close(piece.at, piece.len);
         }
         Ok(held.walked)
+    }
+
+    /// A delete that may fold before the insert of what it names (docs/spec/sync/peers.yaml,
+    /// Ahead): drops what it holds of `span`, and keeps the rest ahead for that insert. Answers
+    /// the segments its walk read and the chars it kept that it did not keep already.
+    pub fn defer(&mut self, router: &Router, span: &Span) -> Result<(usize, usize), crate::Error> {
+        let held = self.text.held(router, span)?;
+        let gaps = self.text.gaps(span, &held);
+        self.text.remove(&held);
+        for piece in held.pieces.iter().rev() {
+            self.marks.close(piece.at, piece.len);
+        }
+        let mut kept = 0;
+        for (lo, hi) in gaps {
+            let len = usize::try_from(hi - lo).unwrap_or(0);
+            let gap = Span {
+                run: Rc::clone(&span.run),
+                off: lo,
+                len,
+            };
+            let had: usize = self
+                .ahead
+                .strike(router, &gap)?
+                .pieces
+                .iter()
+                .map(|piece| piece.len)
+                .sum();
+            kept += len.saturating_sub(had);
+            self.keep(
+                router,
+                Seg {
+                    run: gap.run,
+                    off: lo,
+                    len,
+                    text: String::new(),
+                },
+            )?;
+        }
+        Ok((held.walked, kept))
+    }
+
+    /// Keeps `seg`'s keys ahead, in the parts [`Text::cut`] makes against what it keeps already.
+    pub fn keep(&mut self, router: &Router, seg: Seg) -> Result<(), crate::Error> {
+        let mut rest = Some(seg);
+        while let Some(seg) = rest.take() {
+            let cut = self.ahead.cut(router, &seg)?;
+            let part = if cut < seg.len {
+                rest = Some(seg.part(cut, seg.len));
+                seg.part(0, cut)
+            } else {
+                seg
+            };
+            self.ahead.place(router, part)?;
+        }
+        Ok(())
     }
 
     /// The chars of a span it holds take `value` under mark `key`, or lose the key when there is
@@ -333,11 +473,11 @@ impl Chunk {
 
     /// Its bytes; a mark section that names a char it does not hold is refused.
     pub fn write(&self, out: &mut Bytes) -> Result<(), crate::Error> {
-        segments(out, &self.text.segs);
+        segments(out, &self.text.segs)?;
         if let Some(items) = &self.items {
-            items.write(out);
-            return Ok(());
+            return items.write(out);
         }
+        segments(out, &self.ahead.segs)?;
         self.marks.write(out, self.text.chars())?;
         out.str(&self.text.render());
         Ok(())
@@ -354,6 +494,7 @@ impl Chunk {
     pub fn read(reader: &mut Reader<'_>, inc: Inc) -> Result<Self, Refusal> {
         let mut segs = read_segments(reader, inc)?;
         let chars: usize = segs.iter().map(|seg| seg.len).sum();
+        let ahead = Text::new(read_segments(reader, inc)?);
         let marks = Marks::read(reader, chars)?;
         let at = reader.at();
         let text = reader.text()?;
@@ -375,6 +516,7 @@ impl Chunk {
             text: Text::new(segs),
             marks,
             items: None,
+            ahead,
         })
     }
 

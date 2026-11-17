@@ -325,7 +325,7 @@ class Built {
   place(placed: Placed): void {
     let size = Built.#spelled(placed, this.#entries[this.#entries.length - 1]);
     const count = Bytes.width(this.#entries.length + 1);
-    if (this.#entries.length > 0 && 1 + count + this.#bytes + size > this.bound.bytes) {
+    if (this.#entries.length > 0 && 2 + count + this.#bytes + size > this.bound.bytes) {
       this.close(placed.id);
       size = Built.#spelled(placed, undefined);
     }

@@ -139,7 +139,7 @@ impl Docs {
 
     /// An empty container of `content` as the deployment starts it: one incarnation, a list's or
     /// a tree's holding no item beside its one index chunk, and a keyed one's one chunk.
-    fn empty(content: Content) -> Self {
+    fn empty(content: Content) -> Result<Self, StorageError> {
         let mut docs = Self {
             router: Router::new(vec![Entry {
                 inc: 1,
@@ -161,7 +161,8 @@ impl Docs {
                     author: Author::deployment(Who::Index(0)),
                     counter: 0,
                 };
-                let (index, ids) = list::index(Vec::new(), &UNBOUNDED, &mut next, 0, empty);
+                let (index, ids) = list::index(Vec::new(), &UNBOUNDED, &mut next, 0, empty)
+                    .map_err(crate::fields::engine)?;
                 docs.index = index;
                 for ids in ids {
                     docs.ids.insert(ids.number, ids);
@@ -169,7 +170,7 @@ impl Docs {
             }
             Content::Text | Content::Marks => {}
         }
-        docs
+        Ok(docs)
     }
 }
 
@@ -309,7 +310,7 @@ impl Containers {
         for address in &addresses {
             let inner = kind_at(&kind, address)?;
             let content = Content::of(&inner).map_err(crate::fields::engine)?;
-            head.push(Docs::empty(content));
+            head.push(Docs::empty(content)?);
             contents.push(content);
             kinds.push(inner);
         }
@@ -463,7 +464,7 @@ impl Containers {
                 Content::Text | Content::Marks => fold,
             };
             for (counter, ops) in &edits {
-                if let Some(refused) = fold.record(ops, own).map_err(crate::fields::engine)? {
+                if let Some(refused) = fold.record(ops, &[own]).map_err(crate::fields::engine)? {
                     refusal.get_or_insert_with(|| crate::fields::engine(refused));
                 }
                 traced.extend(fold.traced().into_iter().map(|doc| (*counter, at, doc)));
@@ -1178,7 +1179,7 @@ impl Containers {
                 ordinal(at)?,
                 Doc::Container,
                 0,
-                Some(shape(&docs.router, &docs.index, &docs.directory)),
+                Some(shape(&docs.router, &docs.index, &docs.directory)?),
             ));
         }
         for (at, doc, number) in std::mem::take(&mut self.unsaved_docs) {
@@ -1190,7 +1191,12 @@ impl Containers {
                     .map(Chunk::encode)
                     .transpose()
                     .map_err(crate::fields::engine)?,
-                Doc::Ids => docs.ids.get(&number).map(Ids::encode),
+                Doc::Ids => docs
+                    .ids
+                    .get(&number)
+                    .map(Ids::encode)
+                    .transpose()
+                    .map_err(crate::fields::engine)?,
                 Doc::Slots => docs.slots.get(&number).map(Slots::encode),
                 Doc::Map | Doc::Container => None,
             };
@@ -1199,12 +1205,16 @@ impl Containers {
         for (at, map) in std::mem::take(&mut self.unsaved_maps) {
             flush
                 .docs
-                .push((ordinal(at)?, Doc::Map, map.inc, Some(mapped(&map))));
+                .push((ordinal(at)?, Doc::Map, map.inc, Some(mapped(&map)?)));
         }
         for counter in std::mem::take(&mut self.unsaved_records) {
-            flush
-                .records
-                .push((counter, self.records.get(&counter).map(Pending::encode)));
+            flush.records.push((
+                counter,
+                self.records
+                    .get(&counter)
+                    .map(Pending::encode)
+                    .transpose()?,
+            ));
         }
         Ok(flush)
     }
@@ -1328,6 +1338,7 @@ fn unresolved(op: &mut Op) {
             span(at);
         }
         Op::Keyed { .. } => {}
+        Op::Ahead(inner) => unresolved(inner),
     }
 }
 
@@ -1348,8 +1359,7 @@ fn ordinal(at: usize) -> Result<u32, StorageError> {
 
 impl Pending {
     /// Its bytes in its store: `zig(counter) uv(edits) (uv(address) str* lp(row))*`.
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
         let mut out = Bytes::new();
         out.i64(self.counter);
         out.count(self.edits.len());
@@ -1362,10 +1372,11 @@ impl Pending {
                 &Row {
                     ops: edited.ops.clone(),
                 }
-                .encode(),
+                .encode(Row::OWN)
+                .map_err(crate::fields::engine)?,
             );
         }
-        out.finish()
+        Ok(out.finish())
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
@@ -1379,7 +1390,7 @@ impl Pending {
             for _ in 0..keys {
                 address.push(reader.str()?);
             }
-            let ops = Row::decode(reader.slice()?)?.ops;
+            let ops = Row::decode(reader.slice()?, Row::OWN)?.ops;
             edits.push(Edited { address, ops });
         }
         reader.finish()?;

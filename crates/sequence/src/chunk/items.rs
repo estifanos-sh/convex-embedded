@@ -12,7 +12,10 @@
 //! ```text
 //! items     = (slot zig(counter) value)*        -- one a position, in key order
 //! ids       = bool(tree) uv(n) (slot zig(counter) uv(shared) uv(more) element* zig(offset) node?)*
+//!             uv(kept) (slot zig(counter) then)*
 //! node      = opt(slot zig(counter)) uv(k) u32(children)*  -- a tree's: its parent, its heights
+//! then      = 0 | 1 run zig(offset) | 2 run zig(offset) opt(slot zig(counter))  -- a kept drop,
+//!             a list's kept move, a tree's with its parent
 //! directory = uv(n) (u32(chunk) slot zig(counter) u32(version) u32(entries))*
 //! ```
 //!
@@ -28,6 +31,7 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 use super::codec::{Names, read_run, read_slot, run, slot};
 use super::directory::{Directory, Edge, Shelf as Chunk};
 use super::key::{Author, Inc, Key, Minter, Run, Who};
+use crate::error::Error;
 
 /// An item's id: its author and the counter its insert took.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -58,18 +62,18 @@ impl ItemId {
             .then(self.counter.cmp(&other.counter))
     }
 
-    /// The id with the call's own writer read as its index `own`.
-    #[must_use]
-    pub const fn resolved(self, own: u32) -> Self {
-        Self {
-            author: self.author.resolved(own),
+    /// The id with a name read as the index `names` gives its place ([`Author::resolved`]).
+    pub fn resolved(self, names: &[u32]) -> Result<Self, Error> {
+        Ok(Self {
+            author: self.author.resolved(names)?,
             counter: self.counter,
-        }
+        })
     }
 
-    pub fn write(&self, out: &mut Bytes) {
-        slot(out, &self.author);
+    pub fn write(&self, out: &mut Bytes, names: Names) -> Result<(), Error> {
+        slot(out, &self.author, names)?;
         out.i64(self.counter);
+        Ok(())
     }
 
     pub(super) fn read(reader: &mut Reader<'_>, names: Names) -> Result<Self, Refusal> {
@@ -87,9 +91,10 @@ pub struct Item {
 }
 
 impl Item {
-    pub fn write(&self, out: &mut Bytes) {
-        self.id.write(out);
+    pub fn write(&self, out: &mut Bytes, names: Names) -> Result<(), Error> {
+        self.id.write(out, names)?;
         self.value.write(out);
+        Ok(())
     }
 
     pub(super) fn read(reader: &mut Reader<'_>, names: Names) -> Result<Self, Refusal> {
@@ -107,10 +112,11 @@ pub struct Items {
 }
 
 impl Items {
-    pub fn write(&self, out: &mut Bytes) {
+    pub fn write(&self, out: &mut Bytes) -> Result<(), Error> {
         for item in &self.list {
-            item.write(out);
+            item.write(out, Names::Indexed)?;
         }
+        Ok(())
     }
 
     /// The items of a chunk whose segments hold `n` keys.
@@ -169,15 +175,16 @@ impl Node {
         }
     }
 
-    fn write(&self, out: &mut Bytes) {
+    fn write(&self, out: &mut Bytes) -> Result<(), Error> {
         out.bool(self.parent.is_some());
         if let Some(parent) = &self.parent {
-            parent.write(out);
+            parent.write(out, Names::Indexed)?;
         }
         out.count(self.heights.len());
         for n in &self.heights {
             out.u32(*n);
         }
+        Ok(())
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -197,13 +204,20 @@ impl Node {
 
 impl Placed {
     /// The entry spelled against the one before it in its index chunk.
-    pub fn write(&self, out: &mut Bytes, prev: Option<&Self>) {
-        self.id.write(out);
-        run(out, &self.run, prev.map(|prev| &*prev.run), 0);
+    pub fn write(&self, out: &mut Bytes, prev: Option<&Self>) -> Result<(), Error> {
+        self.id.write(out, Names::Indexed)?;
+        run(
+            out,
+            &self.run,
+            prev.map(|prev| &*prev.run),
+            0,
+            Names::Indexed,
+        )?;
         out.i64(self.off);
         if let Some(node) = &self.node {
-            node.write(out);
+            node.write(out)?;
         }
+        Ok(())
     }
 
     #[must_use]
@@ -212,17 +226,68 @@ impl Placed {
     }
 }
 
-/// An index chunk: its entries in id order.
+/// What a drop or a move left for an item whose put has not folded (docs/spec/sync/peers.yaml,
+/// Ahead): no place, or the key the move named, a tree's with the parent it named.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Then {
+    Drop,
+    Move {
+        run: Run,
+        off: i64,
+        parent: Option<Option<ItemId>>,
+    },
+}
+
+/// A drop or a move kept for its item's put, in the index chunk the item's id routes to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Kept {
+    pub id: ItemId,
+    pub then: Then,
+}
+
+/// An index chunk: its entries in id order, and what it keeps for items not put yet, in id order.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Ids {
     pub number: Inc,
     pub entries: Vec<Placed>,
+    pub kept: Vec<Kept>,
 }
 
 impl Ids {
     #[must_use]
     pub const fn new(number: Inc, entries: Vec<Placed>) -> Self {
-        Self { number, entries }
+        Self {
+            number,
+            entries,
+            kept: Vec::new(),
+        }
+    }
+
+    fn sought(&self, id: &ItemId) -> Result<usize, usize> {
+        self.kept.binary_search_by(|kept| kept.id.order(id))
+    }
+
+    /// What it keeps for `id`'s put.
+    #[must_use]
+    pub fn awaits(&self, id: &ItemId) -> Option<&Kept> {
+        self.sought(id).ok().and_then(|index| self.kept.get(index))
+    }
+
+    /// Keeps `kept` for its item's put, over what it kept of it.
+    pub fn keep(&mut self, kept: Kept) {
+        match self.sought(&kept.id) {
+            Ok(index) => {
+                if let Some(each) = self.kept.get_mut(index) {
+                    *each = kept;
+                }
+            }
+            Err(index) => self.kept.insert(index, kept),
+        }
+    }
+
+    /// What it kept for `id`'s put, taken out.
+    pub fn met(&mut self, id: &ItemId) -> Option<Kept> {
+        self.sought(id).ok().map(|index| self.kept.remove(index))
     }
 
     fn search(&self, id: &ItemId) -> Result<usize, usize> {
@@ -260,7 +325,7 @@ impl Ids {
         }
     }
 
-    pub fn write(&self, out: &mut Bytes) {
+    pub fn write(&self, out: &mut Bytes) -> Result<(), Error> {
         out.bool(
             self.entries
                 .first()
@@ -269,16 +334,38 @@ impl Ids {
         out.count(self.entries.len());
         let mut prev: Option<&Placed> = None;
         for entry in &self.entries {
-            entry.write(out, prev);
+            entry.write(out, prev)?;
             prev = Some(entry);
         }
+        out.count(self.kept.len());
+        for kept in &self.kept {
+            kept.id.write(out, Names::Indexed)?;
+            match &kept.then {
+                Then::Drop => out.u32(0),
+                Then::Move {
+                    run: to,
+                    off,
+                    parent,
+                } => {
+                    out.u32(if parent.is_some() { 2 } else { 1 });
+                    run(out, to, None, 0, Names::Indexed)?;
+                    out.i64(*off);
+                    if let Some(parent) = parent {
+                        out.bool(parent.is_some());
+                        if let Some(parent) = parent {
+                            parent.write(out, Names::Indexed)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
         let mut out = Bytes::new();
-        self.write(&mut out);
-        out.finish()
+        self.write(&mut out)?;
+        Ok(out.finish())
     }
 
     pub fn read(reader: &mut Reader<'_>, number: Inc) -> Result<Self, Refusal> {
@@ -301,7 +388,34 @@ impl Ids {
             };
             entries.push(Placed { id, run, off, node });
         }
-        Ok(Self { number, entries })
+        let n = reader.count()?;
+        let mut kept: Vec<Kept> = Vec::with_capacity(n.min(reader.rest().len()));
+        for _ in 0..n {
+            let id = ItemId::read(reader, Names::Indexed)?;
+            let then = match reader.tag(3)? {
+                0 => Then::Drop,
+                tag => {
+                    let (run, _) = read_run(reader, None, &[], Names::Indexed)?;
+                    let off = reader.i64()?;
+                    let parent = if tag == 2 {
+                        Some(if reader.bool()? {
+                            Some(ItemId::read(reader, Names::Indexed)?)
+                        } else {
+                            None
+                        })
+                    } else {
+                        None
+                    };
+                    Then::Move { run, off, parent }
+                }
+            };
+            kept.push(Kept { id, then });
+        }
+        Ok(Self {
+            number,
+            entries,
+            kept,
+        })
     }
 
     pub fn decode(bytes: &[u8], number: Inc) -> Result<Self, Refusal> {
@@ -319,8 +433,8 @@ impl Edge for ItemId {
         Self::order(self, name)
     }
 
-    fn write(&self, out: &mut Bytes) {
-        Self::write(self, out);
+    fn write(&self, out: &mut Bytes) -> Result<(), Error> {
+        Self::write(self, out, Names::Indexed)
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {

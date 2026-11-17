@@ -17,7 +17,7 @@ use sequence::chunk::op::{Op, Row};
 use serde_json::json;
 use value::Value;
 
-use super::world::{Control, DICTIONARY_ENTRY, Dev, Out, Random, World, key_bytes, ratio};
+use super::world::{Control, DICTIONARY_ENTRY, Dev, Out, Random, World, fault, key_bytes, ratio};
 
 pub(super) struct Typists {
     pub(super) writers: usize,
@@ -110,7 +110,8 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
                 let bytes = Row {
                     ops: rec.ops.clone(),
                 }
-                .encode()
+                .encode(Row::OWN)
+                .map_err(fault)?
                 .len();
                 row += bytes;
                 let mut read = FxHashSet::default();
@@ -190,7 +191,7 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
             .stretches
             .len();
         chunk_bytes += encoded.len();
-        keys += key_bytes(&chunk.text.segs);
+        keys += key_bytes(&chunk.text.segs)?;
         for seg in &chunk.text.segs {
             segments += 1;
             deepest = deepest.max(levels(&seg.run));

@@ -38,7 +38,7 @@ fn head_bytes(node: &Node) -> Out<(usize, usize, usize)> {
         if let Some(chunk) = node.content.store.chunks.get(&entry.inc) {
             bytes.0 += chunk.encode().map_err(fault)?.len();
             bytes.1 = chunk.text.segs.len();
-            bytes.2 = key_bytes(&chunk.text.segs);
+            bytes.2 = key_bytes(&chunk.text.segs)?;
             break;
         }
     }
@@ -214,9 +214,9 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
                 continue;
             };
             if let Some(ops) = rows.get(id) {
-                let ops: Vec<(Writer, &[Op])> = ops
+                let ops: Vec<(&[Writer], &[Op])> = ops
                     .iter()
-                    .map(|(writer, ops)| (*writer, ops.as_slice()))
+                    .map(|(writer, ops)| (std::slice::from_ref(writer), ops.as_slice()))
                     .collect();
                 node.content.fold(&ops, &[], &mut dictionary)?;
             }

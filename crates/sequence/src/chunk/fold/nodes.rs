@@ -10,18 +10,18 @@ use rustc_hash::FxHashSet;
 
 use crate::error::Error;
 
-use super::super::items::{Item, ItemId, Node};
+use super::super::items::{Item, ItemId, Node, Then};
 use super::super::op::Op;
 use super::super::text::Span;
 use super::{Doc, Fold, inc_of, unkinded, unread};
 
 impl Fold<'_> {
-    /// One op of a tree's record by the writer of index `own`; `placed` gathers the nodes it put
+    /// One op of a tree's record by a call whose table `names` gives each place its index; `placed` gathers the nodes it put
     /// or moved.
     pub(super) fn node(
         &mut self,
         op: &Op,
-        own: u32,
+        names: &[u32],
         placed: &mut Vec<ItemId>,
     ) -> Result<(), Error> {
         let mut docs = FxHashSet::default();
@@ -31,21 +31,43 @@ impl Fold<'_> {
                 spans,
                 items,
             } => {
-                let parent = parent.map(|parent| parent.resolved(own));
+                let parent = parent.map(|parent| parent.resolved(names)).transpose()?;
                 if self.standing(parent.as_ref(), &mut docs)? {
-                    self.nest(parent, spans, items, own, placed, &mut docs)?;
+                    self.nest(parent, spans, items, names, placed, &mut docs)?;
                 }
             }
             Op::Hang { id, parent, span } => {
-                let id = id.resolved(own);
-                let parent = parent.map(|parent| parent.resolved(own));
-                if self.hang(&id, parent, span, own, &mut docs)? {
+                let id = id.resolved(names)?;
+                let parent = parent.map(|parent| parent.resolved(names)).transpose()?;
+                if self.hang(&id, parent, span, names, &mut docs)? {
                     placed.push(id);
                 }
             }
-            Op::Drop { id } => self.prune(&id.resolved(own), &mut docs)?,
+            Op::Drop { id } => self.prune(&id.resolved(names)?, &mut docs)?,
+            Op::Ahead(inner) => match &**inner {
+                Op::Drop { id } => {
+                    let id = id.resolved(names)?;
+                    if self.shelf(&id, &mut docs)?.get(&id).is_some() {
+                        self.prune(&id, &mut docs)?;
+                    } else {
+                        self.keep(&id, Then::Drop, &mut docs)?;
+                    }
+                }
+                Op::Hang { id, parent, span } => {
+                    let id = id.resolved(names)?;
+                    let parent = parent.map(|parent| parent.resolved(names)).transpose()?;
+                    if self.shelf(&id, &mut docs)?.get(&id).is_some() {
+                        if self.hang(&id, parent, span, names, &mut docs)? {
+                            placed.push(id);
+                        }
+                    } else {
+                        self.keep_move(&id, span, Some(parent), names, &mut docs)?;
+                    }
+                }
+                _ => return Err(unkinded(self.content)),
+            },
             Op::Set { id, key, value } => {
-                let id = id.resolved(own);
+                let id = id.resolved(names)?;
                 if self.climb(&id, None, &mut docs)?.is_some() {
                     self.assign(&id, key, value.as_ref(), &mut docs)?;
                 }
@@ -75,7 +97,7 @@ impl Fold<'_> {
     }
 
     /// Whether `parent` stands, a root always.
-    fn standing(
+    pub(super) fn standing(
         &mut self,
         parent: Option<&ItemId>,
         docs: &mut FxHashSet<Doc>,
@@ -132,7 +154,7 @@ impl Fold<'_> {
         parent: Option<ItemId>,
         spans: &[Span],
         items: &[Item],
-        own: u32,
+        names: &[u32],
         placed: &mut Vec<ItemId>,
         docs: &mut FxHashSet<Doc>,
     ) -> Result<(), Error> {
@@ -140,10 +162,11 @@ impl Fold<'_> {
             parent,
             heights: Vec::new(),
         };
-        for id in self.put(spans, items, own, Some(&node), docs)? {
+        for id in self.put(spans, items, names, Some(&node), docs)? {
             self.regrow(parent, 0, 1, docs)?;
             placed.push(id);
         }
+        placed.append(&mut self.arrived);
         Ok(())
     }
 
@@ -154,7 +177,7 @@ impl Fold<'_> {
         id: &ItemId,
         parent: Option<ItemId>,
         span: &Span,
-        own: u32,
+        names: &[u32],
         docs: &mut FxHashSet<Doc>,
     ) -> Result<bool, Error> {
         if self.climb(id, None, docs)?.is_none() {
@@ -170,7 +193,7 @@ impl Fold<'_> {
             }
         }
         let node = self.placed(id, docs)?;
-        if !self.moved(id, span, own, docs)? {
+        if !self.moved(id, span, names, docs)? {
             return Ok(false);
         }
         if let Some(moved) = self
@@ -204,7 +227,7 @@ impl Fold<'_> {
 
     /// A child's height counted again at `parent`, from `was` to `now` (zero: none), and up its
     /// ancestors while a height changes.
-    fn regrow(
+    pub(super) fn regrow(
         &mut self,
         parent: Option<ItemId>,
         was: usize,

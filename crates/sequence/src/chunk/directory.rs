@@ -19,7 +19,7 @@ pub trait Edge: Sized {
 
     fn order(&self, name: &Self::Name) -> Ordering;
 
-    fn write(&self, out: &mut Bytes);
+    fn write(&self, out: &mut Bytes) -> Result<(), Error>;
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal>;
 }
@@ -98,14 +98,15 @@ impl<F: Edge> Directory<F> {
         Ok(())
     }
 
-    pub fn write(&self, out: &mut Bytes) {
+    pub fn write(&self, out: &mut Bytes) -> Result<(), Error> {
         out.count(self.shelves.len());
         for shelf in &self.shelves {
             out.u32(shelf.number);
-            shelf.first.write(out);
+            shelf.first.write(out)?;
             out.u32(shelf.version);
             out.u32(shelf.entries);
         }
+        Ok(())
     }
 
     pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {

@@ -13,7 +13,10 @@
  * ```text
  * items     = (slot zig(counter) value)*        -- one a position, in key order
  * ids       = bool(tree) uv(n) (slot zig(counter) uv(shared) uv(more) element* zig(offset) node?)*
+ *             uv(kept) (slot zig(counter) then)*
  * node      = opt(slot zig(counter)) uv(k) u32(children)*  -- a tree's: its parent, its heights
+ * then      = 0 | 1 run zig(offset) | 2 run zig(offset) opt(slot zig(counter))  -- a kept drop,
+ *             a list's kept move, a tree's with its parent
  * directory = uv(n) (u32(chunk) slot zig(counter) u32(version) u32(entries))*
  * ```
  *
@@ -27,10 +30,11 @@ import type { Value } from "convex/values";
 
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
-import { Spelling } from "./codec";
+import { INDEXED, type Names, Spelling } from "./codec";
 import { Directory, type Edge, type Shelf as Chunked } from "./directory";
 import { Author, type Inc, type Run } from "./key";
 import type { Opaque } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
 
 const sign = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -71,20 +75,20 @@ export class ItemId {
     return new ItemId(author, Number(counter));
   }
 
-  /** The id with the call's own writer read as its index `own`. */
-  resolved(own: number): ItemId {
-    return this.author.own ? new ItemId(this.author.resolved(own), this.counter) : this;
+  /** The id with a name read as the index `names` gives its place ({@link Author.resolved}). */
+  resolved(names: readonly number[]): ItemId {
+    return typeof this.author.who === "number"
+      ? this
+      : new ItemId(this.author.resolved(names), this.counter);
   }
 
-  write(out: Bytes): void {
-    Spelling.slot(out, this.author);
+  write(out: Bytes, names: Names): void {
+    Spelling.slot(out, this.author, names);
     out.i64(this.counter);
   }
 
-  /** `named`: whether it may name a writer by name, as a record's may and a chunk's or an
-   * index's may not. */
-  static read(this: void, reader: Reader, named: boolean): ItemId {
-    const author = Spelling.readSlot(reader, named);
+  static read(this: void, reader: Reader, names: Names): ItemId {
+    const author = Spelling.readSlot(reader, names);
     return new ItemId(author, reader.i64());
   }
 }
@@ -95,13 +99,13 @@ export interface Item {
 }
 
 export class Items {
-  static write(this: void, out: Bytes, item: Item): void {
-    item.id.write(out);
+  static write(this: void, out: Bytes, item: Item, names: Names): void {
+    item.id.write(out, names);
     out.value(item.value);
   }
 
-  static read(this: void, reader: Reader, named: boolean): Item {
-    const id = ItemId.read(reader, named);
+  static read(this: void, reader: Reader, names: Names): Item {
+    const id = ItemId.read(reader, names);
     return { id, value: reader.value() };
   }
 }
@@ -138,13 +142,13 @@ export class Node {
 
   write(out: Bytes): void {
     out.bool(this.parent !== undefined);
-    this.parent?.write(out);
+    this.parent?.write(out, INDEXED);
     out.count(this.heights.length);
     for (const n of this.heights) out.u32(n);
   }
 
   static read(this: void, reader: Reader): Node {
-    const parent = reader.bool() ? ItemId.read(reader, false) : undefined;
+    const parent = reader.bool() ? ItemId.read(reader, INDEXED) : undefined;
     const n = reader.count();
     const heights: number[] = [];
     for (let at = 0; at < n; at++) heights.push(reader.u32());
@@ -161,12 +165,63 @@ export interface Placed {
   readonly node: Node | undefined;
 }
 
-/** An index chunk: its entries in id order. */
+/** What a drop or a move left for an item whose put has not folded ({@link Ahead}): no place, or
+ * the key the move named, a tree's with the parent it named, `null` for a root. */
+export type Then =
+  | { readonly kind: "drop" }
+  | {
+      readonly kind: "move";
+      readonly run: Run;
+      readonly off: number;
+      readonly parent: ItemId | null | undefined;
+    };
+
+/** A drop or a move kept for its item's put, in the index chunk the item's id routes to. */
+export interface Kept {
+  readonly id: ItemId;
+  readonly after: Then;
+}
+
+/** An index chunk: its entries in id order, and what it keeps for items not put yet, in id
+ * order. */
 export class Ids {
   constructor(
     readonly number: Inc,
     public entries: Placed[],
+    public kept: Kept[] = [],
   ) {}
+
+  #sought(id: ItemId): readonly [boolean, number] {
+    let [lo, hi] = [0, this.kept.length];
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const kept = this.kept[mid];
+      if (kept === undefined) break;
+      const order = kept.id.order(id);
+      if (order === 0) return [true, mid];
+      if (order < 0) lo = mid + 1;
+      else hi = mid;
+    }
+    return [false, lo];
+  }
+
+  /** What it keeps for `id`'s put. */
+  awaits(id: ItemId): Kept | undefined {
+    const [found, at] = this.#sought(id);
+    return found ? this.kept[at] : undefined;
+  }
+
+  /** Keeps `kept` for its item's put, over what it kept of it. */
+  keep(kept: Kept): void {
+    const [found, at] = this.#sought(kept.id);
+    this.kept.splice(at, found ? 1 : 0, kept);
+  }
+
+  /** What it kept for `id`'s put, taken out. */
+  met(id: ItemId): Kept | undefined {
+    const [found, at] = this.#sought(id);
+    return found ? this.kept.splice(at, 1)[0] : undefined;
+  }
 
   #search(id: ItemId): readonly [boolean, number] {
     let [lo, hi] = [0, this.entries.length];
@@ -206,12 +261,27 @@ export class Ids {
       Ids.place(out, entry, prev);
       prev = entry;
     }
+    out.count(this.kept.length);
+    for (const kept of this.kept) {
+      kept.id.write(out, INDEXED);
+      const then = kept.after;
+      if (then.kind === "drop") {
+        out.u32(0);
+        continue;
+      }
+      out.u32(then.parent === undefined ? 1 : 2);
+      Spelling.run(out, then.run, undefined, 0, INDEXED);
+      out.i64(then.off);
+      if (then.parent === undefined) continue;
+      out.bool(then.parent !== null);
+      then.parent?.write(out, INDEXED);
+    }
   }
 
   /** One entry spelled against the one before it in its index chunk. */
   static place(this: void, out: Bytes, entry: Placed, prev: Placed | undefined): void {
-    entry.id.write(out);
-    Spelling.run(out, entry.run, prev?.run, 0);
+    entry.id.write(out, INDEXED);
+    Spelling.run(out, entry.run, prev?.run, 0, INDEXED);
     out.i64(entry.off);
     entry.node?.write(out);
   }
@@ -228,6 +298,7 @@ export class Ids {
       this.entries.map((entry) =>
         entry.node === undefined ? entry : { ...entry, node: entry.node.clone() },
       ),
+      [...this.kept],
     );
   }
 
@@ -236,12 +307,26 @@ export class Ids {
     const n = reader.count();
     const entries: Placed[] = [];
     for (let at = 0; at < n; at++) {
-      const id = ItemId.read(reader, false);
-      const [run] = Spelling.readRun(reader, entries[entries.length - 1]?.run, [], false);
+      const id = ItemId.read(reader, INDEXED);
+      const [run] = Spelling.readRun(reader, entries[entries.length - 1]?.run, [], INDEXED);
       const off = reader.i64();
       entries.push({ id, run, off, node: tree ? Node.read(reader) : undefined });
     }
-    return new Ids(number, entries);
+    const held = reader.count();
+    const kept: Kept[] = [];
+    for (let at = 0; at < held; at++) {
+      const id = ItemId.read(reader, INDEXED);
+      const tag = reader.tag(3);
+      if (tag === 0) {
+        kept.push({ id, after: { kind: "drop" } });
+        continue;
+      }
+      const [run] = Spelling.readRun(reader, undefined, [], INDEXED);
+      const off = reader.i64();
+      const parent = tag === 2 ? (reader.bool() ? ItemId.read(reader, INDEXED) : null) : undefined;
+      kept.push({ id, after: { kind: "move", run, off, parent } });
+    }
+    return new Ids(number, entries, kept);
   }
 
   static decode(this: void, bytes: Uint8Array, number: Inc): Ids {
@@ -254,8 +339,8 @@ export class Ids {
 
 const names: Edge<ItemId, ItemId> = {
   order: (first, id) => first.order(id),
-  write: (out, first) => first.write(out),
-  read: (reader) => ItemId.read(reader, false),
+  write: (out, first) => first.write(out, INDEXED),
+  read: (reader) => ItemId.read(reader, INDEXED),
 };
 
 export type Shelf = Chunked<ItemId>;

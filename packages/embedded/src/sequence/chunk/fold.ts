@@ -31,7 +31,7 @@ import { LIMITS } from "../../lib/limits";
 import { type Kind, Schema } from "../schema";
 import { Values } from "../values";
 import { Chunk } from "./codec";
-import { Ids, Index, type Item, type ItemId, Node } from "./items";
+import { Ids, Index, type Item, type ItemId, type Kept, Node, type Then } from "./items";
 import { type Identity, List, type Written as Listed } from "./list";
 import { type Author, Element, type Inc, Key, type Run, Runs } from "./key";
 import { Keyeds } from "./keyed";
@@ -54,6 +54,7 @@ import type {
   Values as Valued,
 } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Paged } from "../../../../../docs/spec/fields/log.yaml";
+import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 
 export type Content = "text" | "marks" | "list" | "tree" | "keyed";
@@ -163,6 +164,10 @@ export interface Folded {
   /** A keyed container's directory after it, and the chunks it wrote. */
   readonly directory: Directory;
   readonly slots: readonly Slots[];
+  /** The chars and items its ahead ops kept for an insert or a put not folded yet, and those its
+   * inserts and puts met ({@link Ahead}). */
+  readonly kept: number;
+  readonly met: number;
 }
 
 /** What a record of a list, tree or keyed container touched, as it stood before, and what the
@@ -205,8 +210,16 @@ const slice = (marks: Marks, lo: number, hi: number): Marks => {
 
 /** A chunk written again as `parts` runs of new incarnations, offsets 0 to n - 1 each, and the map
  * of its old keys. Its marks are positional, so a two-part re-key cuts them where the text is
- * cut. */
-const rekey = (chunk: Chunk, parts: number, next: Next, version: number): [Chunk[], KeyMap] => {
+ * cut. Its ahead spans go through the map as any stale key does, each piece kept in the part the
+ * map names, so the insert that comes later meets them at the key it is translated to
+ * ({@link Ahead}). */
+const rekey = (
+  chunk: Chunk,
+  parts: number,
+  next: Next,
+  version: number,
+  router: Router,
+): [Chunk[], KeyMap] => {
   const total = chunk.text.chars;
   const cut = parts === 2 ? Math.floor(total / 2) : total;
   const incs: Inc[] = [];
@@ -249,7 +262,29 @@ const rekey = (chunk: Chunk, parts: number, next: Next, version: number): [Chunk
       throw new EmbeddedInvariantError("sequence: a re-keyed chunk's items as many as its keys");
     return new Chunk(inc, new Text(segs), slice(chunk.marks, lo, hi), items?.slice(lo, hi));
   });
-  return [made, new KeyMap(chunk.inc, version, entries)];
+  const map = new KeyMap(chunk.inc, version, entries);
+  for (const seg of chunk.ahead.segs)
+    for (const piece of map.moved({ run: seg.run, off: seg.off, len: seg.len })) {
+      const inc = incOf(piece.run);
+      const to = made.find((each) => each.inc === inc) ?? unpart();
+      to.keep(router, new Seg(piece.run, piece.off, piece.len, ""));
+    }
+  return [made, map];
+};
+
+/** How many of `sorted`, in id order, sort before `id`. */
+const below = (sorted: readonly { readonly id: ItemId }[], id: ItemId): number => {
+  let [lo, hi] = [0, sorted.length];
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if ((sorted[mid]?.id.order(id) ?? 0) < 0) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+};
+
+const unpart = (): never => {
+  throw new EmbeddedInvariantError("sequence: a re-key's part");
 };
 
 export class Fold {
@@ -283,6 +318,10 @@ export class Fold {
   readonly #seen = new Map<Inc, Chunk>();
   readonly #seenIds = new Map<Inc, Ids>();
   readonly #seenSlots = new Map<Inc, Slots>();
+  #kept = 0;
+  #met = 0;
+  /** A tree's nodes a put placed under the parent an ahead move named, for its record's Depth. */
+  #arrived: ItemId[] = [];
 
   /** `index`: a list's id index, through which its ops find their items. `levels`: a tree's
    * levels ({@link Depth}). `directory` and `kind`: a keyed container's, through which its ops
@@ -380,25 +419,26 @@ export class Fold {
     return { router: this.router, chunks, ids, slots };
   }
 
-  /** A span of a record by the writer of index `own`, in the keys of the standing incarnations. */
-  current(span: Span, own: number): Span[] {
+  /** A span of a record by a call whose table `names` gives each place its index, in the keys of
+   * the standing incarnations. */
+  current(span: Span, names: readonly number[]): Span[] {
     return this.maps.current(
-      { run: Runs.resolve(span.run, own), off: span.off, len: span.len },
+      { run: Runs.resolve(span.run, names), off: span.off, len: span.len },
       Number.MAX_SAFE_INTEGER,
       this.#translated,
     );
   }
 
-  /** One record by the writer of index `own`, in commit order. One that writes an entry past
+  /** One record by a call whose table `names` gives each place its index, in commit order. One that writes an entry past
    * {@link Fold.ENTRY} folds nothing and is answered as its refusal. A tree's record folds all or
    * nothing: one that leaves a node it placed past the tree's levels is put back whole and
    * answered as its refusal ({@link Depth}). */
-  record(ops: readonly Op[], own: number): EmbeddedInadmissibleError | undefined {
+  record(ops: readonly Op[], names: readonly number[]): EmbeddedInadmissibleError | undefined {
     const over = Fold.oversized(ops);
     if (over !== undefined) return over;
     this.#last = undefined;
     if (this.content === "text" || this.content === "marks") {
-      for (const op of ops) this.step(op, own);
+      for (const op of ops) this.step(op, names);
       return undefined;
     }
     const journal: Journal = {
@@ -416,13 +456,13 @@ export class Fold {
     try {
       if (this.content === "tree") {
         const placed: ItemId[] = [];
-        for (const op of ops) this.#node(op, own, placed);
+        for (const op of ops) this.#node(op, names, placed);
         const deepest = this.#deepest(placed);
         if (deepest > this.levels) {
           this.#revert(journal, false);
           return tooDeep(deepest, this.levels);
         }
-      } else for (const op of ops) this.step(op, own);
+      } else for (const op of ops) this.step(op, names);
     } catch (error) {
       this.#revert(journal, true);
       throw error;
@@ -460,8 +500,11 @@ export class Fold {
       held.marks = was.marks;
       held.items = was.items;
     }
-    for (const [number, was] of journal.ids)
-      (this.#ids.get(number) ?? unread()).entries = was.entries;
+    for (const [number, was] of journal.ids) {
+      const ids = this.#ids.get(number) ?? unread();
+      ids.entries = was.entries;
+      ids.kept = was.kept;
+    }
     for (const [number, was] of journal.slots)
       (this.#slots.get(number) ?? unread()).entries = was.entries;
     for (const number of journal.changed) this.#changed.delete(number);
@@ -496,11 +539,11 @@ export class Fold {
     this.#journal?.restocked.push(number);
   }
 
-  /** One op of a record by the writer of index `own`, in commit order; a tree's folds by its
-   * record. */
-  step(op: Op, own: number): void {
+  /** One op of a record by a call whose table `names` gives each place its index, in commit order;
+   * a tree's folds by its record. */
+  step(op: Op, names: readonly number[]): void {
     if (this.content === "list") {
-      this.#list(op, own);
+      this.#list(op, names);
       return;
     }
     if (this.content === "keyed") {
@@ -517,25 +560,28 @@ export class Fold {
           const cut = Scalars.unit(rest, span.len);
           let from = rest.slice(0, cut);
           rest = rest.slice(cut);
-          for (const piece of this.current(span, own)) {
+          for (const piece of this.current(span, names)) {
             const at = Scalars.unit(from, piece.len);
             const part = from.slice(0, at);
             from = from.slice(at);
-            this.chunk(incOf(piece.run)).place(this.router, Seg.of(piece.run, piece.off, part));
+            const chunk = this.chunk(incOf(piece.run));
+            const ahead = chunk.ahead.chars;
+            chunk.place(this.router, Seg.of(piece.run, piece.off, part));
+            this.#met += ahead - chunk.ahead.chars;
           }
         }
         return;
       }
       case "delete":
         for (const span of op.spans)
-          for (const piece of this.current(span, own))
+          for (const piece of this.current(span, names))
             this.#walked += this.chunk(incOf(piece.run)).strike(this.router, piece);
         return;
       case "mark":
         if (this.content !== "marks")
           throw new EmbeddedInvariantError("sequence: a mark on a container that holds no marks");
         for (const span of op.spans)
-          for (const piece of this.current(span, own))
+          for (const piece of this.current(span, names))
             this.#walked += this.chunk(incOf(piece.run)).paint(
               this.router,
               piece,
@@ -543,6 +589,25 @@ export class Fold {
               op.value,
             );
         return;
+      case "ahead": {
+        if (op.op.kind !== "delete") return unkinded(this.content);
+        for (const span of op.op.spans) {
+          const named = Runs.author(Runs.resolve(span.run, names));
+          for (const piece of this.current(span, names)) {
+            const chunk = this.chunk(incOf(piece.run));
+            const author = Runs.author(piece.run);
+            // A piece the maps gave a re-key's own run was held at that re-key.
+            if (named === undefined || author === undefined || author.order(named) !== 0) {
+              this.#walked += chunk.strike(this.router, piece);
+              continue;
+            }
+            const [walked, kept] = chunk.defer(this.router, piece);
+            this.#walked += walked;
+            this.#kept += kept;
+          }
+        }
+        return;
+      }
       case "put":
       case "drop":
       case "move":
@@ -654,12 +719,37 @@ export class Fold {
     return [out, splits];
   }
 
-  /** A span of a record by the writer of index `own` in the standing keys, each map it went
-   * through named in `docs`. */
-  #translate(span: Span, own: number, docs: Set<Doc>): Span[] {
+  /** What an ahead drop or move keeps of an item the container does not hold, in the index chunk
+   * its id routes to: a drop kept already stands over a move, a later move replaces one. */
+  #keep(id: ItemId, then: Then, docs: Set<Doc>): void {
+    const ids = this.#entry(id, docs);
+    const had = ids.awaits(id);
+    if (had?.after.kind === "drop") return;
+    ids.keep({ id, after: then });
+    if (had === undefined) this.#kept += 1;
+  }
+
+  /** An ahead move of an item the container does not hold, kept at the key `span` names now,
+   * under `parent` for a tree's, `null` for a root. */
+  #keepMove(
+    id: ItemId,
+    span: Span,
+    parent: ItemId | null | undefined,
+    names: readonly number[],
+    docs: Set<Doc>,
+  ): void {
+    const pieces = this.#translate(span, names, docs);
+    const to = pieces[0];
+    if (to === undefined || pieces.length !== 1) return unkeyed();
+    this.#keep(id, { kind: "move", run: to.run, off: to.off, parent }, docs);
+  }
+
+  /** A span of a record by a call whose table `names` gives each place its index in the standing
+   * keys, each map it went through named in `docs`. */
+  #translate(span: Span, names: readonly number[], docs: Set<Doc>): Span[] {
     const read = new Set<Inc>();
     const pieces = this.maps.current(
-      { run: Runs.resolve(span.run, own), off: span.off, len: span.len },
+      { run: Runs.resolve(span.run, names), off: span.off, len: span.len },
       Number.MAX_SAFE_INTEGER,
       read,
     );
@@ -704,7 +794,7 @@ export class Fold {
   #locate(id: ItemId, docs: Set<Doc>): Span | undefined {
     const placed = this.#shelf(id, docs).get(id);
     if (placed === undefined) return undefined;
-    const pieces = this.#translate({ run: placed.run, off: placed.off, len: 1 }, 0, docs);
+    const pieces = this.#translate({ run: placed.run, off: placed.off, len: 1 }, [], docs);
     const key = pieces[0];
     if (key === undefined || pieces.length !== 1) return unkeyed();
     if (!Runs.equal(key.run, placed.run) || key.off !== placed.off)
@@ -717,8 +807,8 @@ export class Fold {
 
   /** A list's move: the item to the one key `span` names, when the list holds it and no item
    * stands there; its entry keeps its node. Answers whether it moved. */
-  #moved(id: ItemId, span: Span, own: number, docs: Set<Doc>): boolean {
-    const pieces = this.#translate(span, own, docs);
+  #moved(id: ItemId, span: Span, names: readonly number[], docs: Set<Doc>): boolean {
+    const pieces = this.#translate(span, names, docs);
     const to = pieces[0];
     if (to === undefined || pieces.length !== 1) return unkeyed();
     const key = this.#locate(id, docs);
@@ -736,50 +826,123 @@ export class Fold {
   }
 
   /** Items at the keys `spans` name, one an item, each entry holding a copy of `node`: the ids
-   * placed, none where an item stands already. */
+   * placed, none where an item stands already. An item an ahead drop named is not placed, and one
+   * an ahead move named is placed where {@link Fold.#arrive} finds; either way what was kept is
+   * met ({@link Ahead}). */
   #put(
     spans: readonly Span[],
     items: readonly Item[],
-    own: number,
+    names: readonly number[],
     node: Node | undefined,
     docs: Set<Doc>,
   ): ItemId[] {
     const out: ItemId[] = [];
     let next = 0;
     for (const span of spans)
-      for (const piece of this.#translate(span, own, docs)) {
-        const placed: Item[] = [];
+      for (const piece of this.#translate(span, names, docs)) {
+        let batch: Item[] = [];
+        let start = 0;
         for (let at = 0; at < piece.len; at++) {
-          const item = items[next++];
-          if (item === undefined)
+          const given = items[next++];
+          if (given === undefined)
             throw new EmbeddedInvariantError("sequence: a put's items as many as its keys");
-          placed.push({ id: item.id.resolved(own), value: item.value });
+          const item = { id: given.id.resolved(names), value: given.value };
+          const kept: Kept | undefined = this.#shelf(item.id, docs).awaits(item.id);
+          if (kept === undefined) {
+            batch.push(item);
+            continue;
+          }
+          this.#seat(piece.run, piece.off + start, batch, node, docs, out);
+          batch = [];
+          start = at + 1;
+          this.#entry(kept.id, docs).met(kept.id);
+          this.#met += 1;
+          if (kept.after.kind === "move")
+            this.#arrive(item, kept.after, [piece.run, piece.off + at], node, docs, out);
         }
-        const inc = incOf(piece.run);
-        docs.add(`c${inc}`);
-        const chunk = this.chunk(inc);
-        if (!chunk.put(this.router, new Seg(piece.run, piece.off, piece.len, ""), placed)) continue;
-        placed.forEach((item, at) => {
-          out.push(item.id);
-          this.#entry(item.id, docs).set({
-            id: item.id,
-            run: piece.run,
-            off: piece.off + at,
-            node: node?.clone(),
-          });
-        });
+        this.#seat(piece.run, piece.off + start, batch, node, docs, out);
       }
     return out;
   }
 
-  #list(op: Op, own: number): void {
+  /** `items` at consecutive keys of `run` from `off`, in the parts {@link Text.cut} makes, each
+   * entry holding a copy of `node`; none where an item stands already. Answers whether it placed
+   * any. */
+  #seat(
+    run: Run,
+    off: number,
+    items: readonly Item[],
+    node: Node | undefined,
+    docs: Set<Doc>,
+    out: ItemId[],
+  ): boolean {
+    if (items.length === 0) return false;
+    const inc = incOf(run);
+    docs.add(`c${inc}`);
+    const chunk = this.chunk(inc);
+    let rest: Seg | undefined = new Seg(run, off, items.length, "");
+    let taken = 0;
+    let any = false;
+    while (rest !== undefined) {
+      const whole: Seg = rest;
+      const cut = chunk.text.cut(this.router, whole);
+      rest = cut < whole.len ? whole.part(cut, whole.len) : undefined;
+      const keys = cut < whole.len ? whole.part(0, cut) : whole;
+      const group = items.slice(taken, taken + keys.len);
+      taken += keys.len;
+      const from = keys.off;
+      if (!chunk.put(this.router, keys, group)) continue;
+      any = true;
+      group.forEach((item, at) => {
+        out.push(item.id);
+        this.#entry(item.id, docs).set({ id: item.id, run, off: from + at, node: node?.clone() });
+      });
+    }
+    return any;
+  }
+
+  /** An item whose put folds after an ahead move of it: at the key the move named, translated
+   * through the re-keys since, under the parent it named, where no item stands there and that
+   * parent stands; else at `home`, the key its put names. */
+  #arrive(
+    item: Item,
+    then: Extract<Then, { kind: "move" }>,
+    home: readonly [Run, number],
+    node: Node | undefined,
+    docs: Set<Doc>,
+    out: ItemId[],
+  ): void {
+    const pieces = this.#translate({ run: then.run, off: then.off, len: 1 }, [], docs);
+    const key = pieces[0];
+    if (key === undefined || pieces.length !== 1) return unkeyed();
+    const parent = then.parent ?? undefined;
+    const stands = parent === undefined || this.#standing(parent, docs);
+    const into = incOf(key.run);
+    docs.add(`c${into}`);
+    const free = this.chunk(into).text.held(this.router, key).pieces.length === 0;
+    if (!(stands && free)) {
+      this.#seat(home[0], home[1], [item], node, docs, out);
+      return;
+    }
+    const hung = then.parent !== undefined && node !== undefined ? new Node(parent) : node;
+    const placed: ItemId[] = [];
+    if (!this.#seat(key.run, key.off, [item], hung, docs, placed)) return;
+    if (hung === undefined) {
+      out.push(...placed);
+      return;
+    }
+    this.#regrow(hung.parent, 0, 1, docs);
+    this.#arrived.push(item.id);
+  }
+
+  #list(op: Op, names: readonly number[]): void {
     const docs = new Set<Doc>();
     switch (op.kind) {
       case "put":
-        this.#put(op.spans, op.items, own, undefined, docs);
+        this.#put(op.spans, op.items, names, undefined, docs);
         break;
       case "drop": {
-        const id = op.id.resolved(own);
+        const id = op.id.resolved(names);
         const key = this.#locate(id, docs);
         if (key !== undefined) {
           (this.#held.get(incOf(key.run)) ?? unread()).take(this.router, key);
@@ -790,12 +953,32 @@ export class Fold {
       case "move": {
         const [span, ...rest] = op.spans;
         if (span === undefined || rest.length > 0) return unkeyed();
-        this.#moved(op.id.resolved(own), span, own, docs);
+        this.#moved(op.id.resolved(names), span, names, docs);
         break;
       }
       case "set":
-        this.#assigned(op.id.resolved(own), op.key, op.value, docs);
+        this.#assigned(op.id.resolved(names), op.key, op.value, docs);
         break;
+      case "ahead": {
+        const inner = op.op;
+        if (inner.kind === "drop") {
+          const id = inner.id.resolved(names);
+          const key = this.#locate(id, docs);
+          if (key === undefined) this.#keep(id, { kind: "drop" }, docs);
+          else {
+            (this.#held.get(incOf(key.run)) ?? unread()).take(this.router, key);
+            this.#entry(id, docs).remove(id);
+          }
+        } else if (inner.kind === "move") {
+          const [span, ...rest] = inner.spans;
+          if (span === undefined || rest.length > 0) return unkeyed();
+          const id = inner.id.resolved(names);
+          if (this.#locate(id, docs) === undefined)
+            this.#keepMove(id, span, undefined, names, docs);
+          else this.#moved(id, span, names, docs);
+        } else unkinded(this.content);
+        break;
+      }
       default:
         unkinded(this.content);
     }
@@ -818,27 +1001,44 @@ export class Fold {
       this.#parts[doc[0] === "i" ? 0 : doc[0] === "c" || doc[0] === "s" ? 1 : 2] += 1;
   }
 
-  /** One op of a tree's record by the writer of index `own`; `placed` gathers the nodes it put or
-   * moved. */
-  #node(op: Op, own: number, placed: ItemId[]): void {
+  /** One op of a tree's record by a call whose table `names` gives each place its index;
+   * `placed` gathers the nodes it put or moved. */
+  #node(op: Op, names: readonly number[], placed: ItemId[]): void {
     const docs = new Set<Doc>();
     switch (op.kind) {
       case "nest": {
-        const parent = op.parent?.resolved(own);
-        if (this.#standing(parent, docs)) this.#nest(parent, op.spans, op.items, own, placed, docs);
+        const parent = op.parent?.resolved(names);
+        if (this.#standing(parent, docs))
+          this.#nest(parent, op.spans, op.items, names, placed, docs);
         break;
       }
       case "hang": {
-        const id = op.id.resolved(own);
+        const id = op.id.resolved(names);
         const span = op.spans[0] ?? unkeyed();
-        if (this.#hang(id, op.parent?.resolved(own), span, own, docs)) placed.push(id);
+        if (this.#hang(id, op.parent?.resolved(names), span, names, docs)) placed.push(id);
         break;
       }
       case "drop":
-        this.#prune(op.id.resolved(own), docs);
+        this.#prune(op.id.resolved(names), docs);
         break;
+      case "ahead": {
+        const inner = op.op;
+        if (inner.kind === "drop") {
+          const id = inner.id.resolved(names);
+          if (this.#shelf(id, docs).get(id) === undefined) this.#keep(id, { kind: "drop" }, docs);
+          else this.#prune(id, docs);
+        } else if (inner.kind === "hang") {
+          const id = inner.id.resolved(names);
+          const parent = inner.parent?.resolved(names);
+          const span = inner.spans[0] ?? unkeyed();
+          if (this.#shelf(id, docs).get(id) === undefined)
+            this.#keepMove(id, span, parent ?? null, names, docs);
+          else if (this.#hang(id, parent, span, names, docs)) placed.push(id);
+        } else unkinded(this.content);
+        break;
+      }
       case "set": {
-        const id = op.id.resolved(own);
+        const id = op.id.resolved(names);
         if (this.#climb(id, undefined, docs) !== undefined)
           this.#assigned(id, op.key, op.value, docs);
         break;
@@ -896,19 +1096,27 @@ export class Fold {
     parent: ItemId | undefined,
     spans: readonly Span[],
     items: readonly Item[],
-    own: number,
+    names: readonly number[],
     placed: ItemId[],
     docs: Set<Doc>,
   ): void {
-    for (const id of this.#put(spans, items, own, new Node(parent), docs)) {
+    for (const id of this.#put(spans, items, names, new Node(parent), docs)) {
       this.#regrow(parent, 0, 1, docs);
       placed.push(id);
     }
+    placed.push(...this.#arrived);
+    this.#arrived = [];
   }
 
   /** A move of `id` under `parent` to the key `span` names: no work when the node or its new
    * parent does not stand, or the parent stands under the node. Answers whether it moved. */
-  #hang(id: ItemId, parent: ItemId | undefined, span: Span, own: number, docs: Set<Doc>): boolean {
+  #hang(
+    id: ItemId,
+    parent: ItemId | undefined,
+    span: Span,
+    names: readonly number[],
+    docs: Set<Doc>,
+  ): boolean {
     if (this.#climb(id, undefined, docs) === undefined) return false;
     if (parent !== undefined) {
       const walk = this.#climb(parent, id, docs);
@@ -919,7 +1127,7 @@ export class Fold {
       }
     }
     const node = this.#placed(id, docs);
-    if (!this.#moved(id, span, own, docs)) return false;
+    if (!this.#moved(id, span, names, docs)) return false;
     const moved = this.#entry(id, docs).get(id)?.node;
     if (moved !== undefined) moved.parent = parent;
     const height = node.height;
@@ -997,7 +1205,7 @@ export class Fold {
         continue;
       }
       if (!over && runs <= bound.runs) byLevels += 1;
-      const [made, map] = rekey(chunk, parts, next, version);
+      const [made, map] = rekey(chunk, parts, next, version, this.router);
       const entries: Entry[] = made.map((each) => ({
         inc: each.inc,
         version,
@@ -1033,6 +1241,8 @@ export class Fold {
       climbed: this.#climbed,
       directory: this.directory,
       slots,
+      kept: this.#kept,
+      met: this.#met,
     };
   }
 
@@ -1078,14 +1288,19 @@ export class Fold {
       const ids = held.get(number);
       if (ids === undefined) continue;
       held.delete(number);
-      if (ids.entries.length >= 2 && ids.encode().length > bound.bytes) {
-        const half = ids.entries.splice(Math.floor(ids.entries.length / 2));
-        const first = half[0] ?? unread();
+      if (ids.entries.length + ids.kept.length >= 2 && ids.encode().length > bound.bytes) {
+        // The middle of its entries and its kept ops together: a writer's kept ops lie past its
+        // last put, so the entries' middle alone would leave every one in the upper half.
+        const all = [...ids.entries.map((placed) => placed.id), ...ids.kept.map((kept) => kept.id)];
+        all.sort((a, b) => a.order(b));
+        const first = all[Math.floor(all.length / 2)] ?? unread();
+        const half = ids.entries.splice(below(ids.entries, first));
+        const late = ids.kept.splice(below(ids.kept, first));
         next.inc += 1;
-        index.seat(number, { number: next.inc, first: first.id, version, entries: 0 });
+        index.seat(number, { number: next.inc, first, version, entries: 0 });
         splits += 1;
         queue.push(number, next.inc);
-        held.set(next.inc, new Ids(next.inc, half));
+        held.set(next.inc, new Ids(next.inc, half, late));
         held.set(number, ids);
         continue;
       }

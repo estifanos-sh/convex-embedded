@@ -157,7 +157,7 @@ class Container {
     for (const row of rows)
       for (const op of row.ops) {
         this.ops += 1;
-        fold.step(op, 0);
+        fold.step(op, [0]);
       }
     const folded = fold.finish(this.bound, this.next, this.version);
     this.documents += folded.documents;
@@ -435,7 +435,7 @@ const run = (config: Config, seed: number, unordered: boolean): Run => {
       const view = heads[heads.length - 1 - lag] ?? null;
       const [value, meant] = new Author(random, fresh).write(config.root, view);
       const row = new Row(new Keyeds(container.kind).diff(view, value));
-      if (!same(Row.decode(row.encode()).encode(), row.encode()))
+      if (!same(Row.decode(row.encode(Row.OWN), Row.OWN).encode(Row.OWN), row.encode(Row.OWN)))
         return {
           records,
           increments: expected.increments,

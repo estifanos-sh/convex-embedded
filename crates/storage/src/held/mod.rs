@@ -275,7 +275,8 @@ impl Field {
                     | Op::Set { .. }
                     | Op::Nest { .. }
                     | Op::Hang { .. }
-                    | Op::Keyed { .. } => {
+                    | Op::Keyed { .. }
+                    | Op::Ahead(_) => {
                         return Err(itemized());
                     }
                 }
@@ -433,7 +434,7 @@ impl Field {
         read: &mut FxHashSet<u32>,
     ) -> Result<Vec<Span>, StorageError> {
         let span = Span {
-            run: resolve(&span.run, own),
+            run: resolve(&span.run, &[own]).map_err(crate::fields::engine)?,
             off: span.off,
             len: span.len,
         };
@@ -509,7 +510,7 @@ impl Field {
             })
             .collect();
         for (handle, len, run, off) in pieces {
-            let run = resolve(&run, own);
+            let run = resolve(&run, &[own]).map_err(crate::fields::engine)?;
             self.unsaved.changed(inc_of(&run)?);
             self.view.rekey(handle, len as usize, &run, off)?;
         }
@@ -519,6 +520,10 @@ impl Field {
             }
             self.unsaved.record(record.counter);
             for op in &mut record.row {
+                let op = match op {
+                    Op::Ahead(inner) => &mut **inner,
+                    op => op,
+                };
                 let spans = match op {
                     Op::Insert { spans, .. }
                     | Op::Delete { spans }
@@ -526,10 +531,10 @@ impl Field {
                     | Op::Put { spans, .. }
                     | Op::Nest { spans, .. } => spans.as_mut_slice(),
                     Op::Move { span, .. } | Op::Hang { span, .. } => std::slice::from_mut(span),
-                    Op::Drop { .. } | Op::Set { .. } | Op::Keyed { .. } => &mut [],
+                    Op::Drop { .. } | Op::Set { .. } | Op::Keyed { .. } | Op::Ahead(_) => &mut [],
                 };
                 for span in spans {
-                    span.run = resolve(&span.run, own);
+                    span.run = resolve(&span.run, &[own]).map_err(crate::fields::engine)?;
                 }
             }
         }

@@ -1161,9 +1161,12 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             to: 0,
         }],
     };
-    flush
-        .docs
-        .push((0, crate::held::Doc::Map, 1, Some(crate::held::mapped(&map))));
+    flush.docs.push((
+        0,
+        crate::held::Doc::Map,
+        1,
+        Some(crate::held::mapped(&map)?),
+    ));
     flush.docs.push((
         1,
         crate::held::Doc::Container,
@@ -1172,13 +1175,17 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             &sequence::chunk::router::Router::default(),
             &sequence::chunk::items::Index::default(),
             &sequence::chunk::keyed::Directory::empty(1),
-        )),
+        )?),
     ));
     flush.docs.push((
         1,
         crate::held::Doc::Ids,
         1,
-        Some(sequence::chunk::items::Ids::new(1, Vec::new()).encode()),
+        Some(
+            sequence::chunk::items::Ids::new(1, Vec::new())
+                .encode()
+                .map_err(crate::fields::engine)?,
+        ),
     ));
     flush.docs.push((
         1,
@@ -1208,7 +1215,7 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
                 }],
                 sent: false,
             }
-            .encode(),
+            .encode()?,
         ),
     ));
     keys.held_write(

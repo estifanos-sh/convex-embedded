@@ -91,16 +91,22 @@ impl Deployment {
 
     /// The check: a record whose insert names a key the head ever held, or a run not its
     /// pusher's, is refused; an honest record never is.
-    pub(super) fn check(&mut self, pusher: Writer, ops: &[Op]) -> bool {
+    pub(super) fn check(&mut self, pusher: Writer, ops: &[Op]) -> Out<bool> {
         let own = self.writers.get(&pusher);
-        let bytes = Row { ops: ops.to_vec() }.encode().len();
+        let bytes = Row { ops: ops.to_vec() }
+            .encode(Row::OWN)
+            .map_err(fault)?
+            .len();
         self.largest_row = self.largest_row.max(bytes);
         for op in ops {
             let Op::Insert { spans, .. } = op else {
                 continue;
             };
             for span in spans {
-                let run = own.map_or_else(|| Run::clone(&span.run), |own| resolve(&span.run, own));
+                let run = match own {
+                    Some(own) => resolve(&span.run, &[own]).map_err(fault)?,
+                    None => Run::clone(&span.run),
+                };
                 let mine = author(&run).is_some_and(|author| match (author.who, own) {
                     (Who::Named(_), _) => author == Author::device(Who::OWN),
                     (Who::Index(index), Some(own)) => {
@@ -114,11 +120,11 @@ impl Deployment {
                 });
                 if !mine || held {
                     self.honest += 1;
-                    return false;
+                    return Ok(false);
                 }
             }
         }
-        true
+        Ok(true)
     }
 
     pub(super) fn queue(&mut self, pusher: Writer, counter: i64, ops: Vec<Op>) {
@@ -146,7 +152,7 @@ impl Deployment {
             }
             return Ok(true);
         }
-        let stands = !refuse && self.check(pusher, &ops);
+        let stands = !refuse && self.check(pusher, &ops)?;
         self.receipts
             .insert((pusher, counter), stands.then(|| ops.clone()));
         if stands {
@@ -165,7 +171,10 @@ impl Deployment {
             let insert = matches!(op, Op::Insert { .. });
             for span in op.spans() {
                 let span = sequence::chunk::text::Span {
-                    run: own.map_or_else(|| Run::clone(&span.run), |own| resolve(&span.run, own)),
+                    run: match own {
+                        Some(own) => resolve(&span.run, &[own]).map_err(fault)?,
+                        None => Run::clone(&span.run),
+                    },
                     off: span.off,
                     len: span.len,
                 };
@@ -212,7 +221,7 @@ impl Deployment {
         );
         for ((_, _, ops), own) in rows.iter().zip(&owns) {
             for op in ops {
-                fold.step(op, *own).map_err(fault)?;
+                fold.step(op, &[*own]).map_err(fault)?;
             }
         }
         let folded = fold
@@ -605,7 +614,10 @@ impl Contract {
         self.counts.calls += 1;
         for (counter, ops) in rows {
             self.counts.records += 1;
-            self.counts.row_bytes += Row { ops: ops.clone() }.encode().len();
+            self.counts.row_bytes += Row { ops: ops.clone() }
+                .encode(Row::OWN)
+                .map_err(fault)?
+                .len();
             let refused = self.random.next() < refuse;
             if !self
                 .deployment

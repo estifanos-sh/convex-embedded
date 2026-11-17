@@ -7,6 +7,8 @@
 use std::cmp::Ordering;
 use std::rc::Rc;
 
+use crate::error::Error;
+
 /// A chunk's incarnation, a counter of its field. 0 is never minted: it names the floor a run
 /// descends through where no position is left under a char.
 pub type Inc = u32;
@@ -23,10 +25,10 @@ pub enum Minter {
 /// A writer as a key names it: its index in the field's dictionary ([`super::writers`]), or
 /// `Named(k)`, place `k` of the name table of the call that carries the key, a writer the field
 /// had not indexed when the call's author minted it (arch/p2p-h/design.md §2). Place 0 is the
-/// call's own writer ([`Who::OWN`]), the push's, so a call's table spells nothing more until a
-/// session names other writers. A name sorts after every index, the index a fold gives being past
-/// every index a head the writer minted against holds, and names sort by place, the order the
-/// fold admits them in.
+/// call's own writer ([`Who::OWN`]), the push's; the places past it are the other writers its rows
+/// name, which a session's rows do (docs/spec/fields/ids.yaml, Named). A name sorts after every
+/// index, the index a fold gives being past every index a head the writer minted against holds,
+/// and names sort by place.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Who {
     Index(u32),
@@ -83,15 +85,21 @@ impl Author {
             .then(self.minter.cmp(&other.minter))
     }
 
-    /// The author with the call's own writer read as its index `own`.
-    #[must_use]
-    pub const fn resolved(self, own: u32) -> Self {
+    /// The author with a name read as the index `names` gives its place: the index the fold
+    /// gave each place of the call's table. A name past the table is refused.
+    pub fn resolved(self, names: &[u32]) -> Result<Self, Error> {
         match self.who {
-            Who::Named(0) => Self {
-                who: Who::Index(own),
-                minter: self.minter,
-            },
-            Who::Index(_) | Who::Named(_) => self,
+            Who::Index(_) => Ok(self),
+            Who::Named(place) => {
+                let index = usize::try_from(place)
+                    .ok()
+                    .and_then(|place| names.get(place))
+                    .ok_or_else(|| unnamed(place))?;
+                Ok(Self {
+                    who: Who::Index(*index),
+                    minter: self.minter,
+                })
+            }
         }
     }
 }
@@ -224,19 +232,44 @@ pub fn within(key: &Key<'_>, run: &[El]) -> bool {
     key.len() > run.len() && key.run.get(..run.len()).is_some_and(|head| head == run)
 }
 
-/// `run` with the call's own writer read as its index `own`; the run itself when it names none.
-#[must_use]
-pub fn resolve(run: &Run, own: u32) -> Run {
+/// `run` with each name read as the index `names` gives its place ([`Author::resolved`]); the run
+/// itself when it names none.
+pub fn resolve(run: &Run, names: &[u32]) -> Result<Run, Error> {
     if !run
         .iter()
-        .any(|element| matches!(element, El::At(_, author) if author.who == Who::OWN))
+        .any(|element| matches!(element, El::At(_, author) if matches!(author.who, Who::Named(_))))
     {
-        return Run::clone(run);
+        return Ok(Run::clone(run));
     }
     run.iter()
         .map(|element| match element {
-            El::At(position, author) => El::At(*position, author.resolved(own)),
-            other => other.clone(),
+            El::At(position, author) => Ok(El::At(*position, author.resolved(names)?)),
+            other => Ok(other.clone()),
         })
         .collect()
+}
+
+/// The places past the last one `run` names: what a call's table must hold to spell it.
+#[must_use]
+pub fn places(run: &[El]) -> u32 {
+    run.iter()
+        .filter_map(|element| match element {
+            El::At(
+                _,
+                Author {
+                    who: Who::Named(place),
+                    ..
+                },
+            ) => Some(place.saturating_add(1)),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unnamed(place: u32) -> Error {
+    Error::mismatch(format!("a name at place {place}, past its call's table"))
 }

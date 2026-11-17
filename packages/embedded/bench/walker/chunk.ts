@@ -161,11 +161,11 @@ class Container {
       const own = owns[index] ?? 0;
       for (const op of ops) {
         if (op.kind !== "mark" || this.control === "none" || this.control === "append")
-          fold.step(op, own);
+          fold.step(op, [own]);
         else if (this.control === "untranslated") {
           const router = fold.router.clone();
           for (const span of op.spans) {
-            const held = { run: Runs.resolve(span.run, own), off: span.off, len: span.len };
+            const held = { run: Runs.resolve(span.run, [own]), off: span.off, len: span.len };
             const first = held.run[0];
             if (first?.kind === "inc" && router.holds(first.inc))
               fold.chunk(first.inc).paint(router, held, op.key, op.value);
@@ -176,7 +176,7 @@ class Container {
         } else late.push([op, own]);
       }
     });
-    for (const [op, own] of late.reverse()) fold.step(op, own);
+    for (const [op, own] of late.reverse()) fold.step(op, [own]);
     const folded = fold.finish(this.bound, this.next, this.version);
     this.walked += folded.walked;
     this.translated += folded.translated;
@@ -261,7 +261,7 @@ const translate = (
 ): Translated => {
   const read = new Set<Inc>();
   const held = (span: Span): Span =>
-    own === undefined ? span : { run: Runs.resolve(span.run, own), off: span.off, len: span.len };
+    own === undefined ? span : { run: Runs.resolve(span.run, [own]), off: span.off, len: span.len };
   const dels: Span[] = [];
   const ins: Seg[] = [];
   const marks: Mark[] = [];
@@ -1061,8 +1061,8 @@ const codecLine = (seed: number): Record<string, unknown> => {
       spans: inserted,
     },
   ];
-  const row = new Row(ops).encode();
-  if (!same(new Row(Row.decode(row).ops).encode(), row))
+  const row = new Row(ops).encode(Row.OWN);
+  if (!same(new Row(Row.decode(row, Row.OWN).ops).encode(Row.OWN), row))
     throw new EmbeddedInvariantError(`seed ${seed}: a row read back apart`);
   const entries: Entry[] = [
     { inc: 1, version: seed, chars: text.chars },

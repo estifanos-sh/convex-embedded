@@ -350,7 +350,7 @@ export class Field {
       for (const op of edited.ops)
         for (const span of op.spans) {
           await this.#map(incOf(span.run));
-          for (const piece of part.fold.current(span, own)) wanted.set(incOf(piece.run), "chunk");
+          for (const piece of part.fold.current(span, [own])) wanted.set(incOf(piece.run), "chunk");
         }
       await part.container.load(wanted);
     }
@@ -422,7 +422,7 @@ export class Field {
       for (const op of edited.ops)
         for (const span of op.spans) {
           await this.#map(incOf(span.run));
-          for (const piece of part.fold.current(span, own))
+          for (const piece of part.fold.current(span, [own]))
             if (!part.container.router.holds(incOf(piece.run))) return false;
         }
     }
@@ -593,7 +593,7 @@ export class Field {
         const places = op.kind === "insert" || op.kind === "put" || op.kind === "nest";
         if (places || (op.kind === "delete" && this.text))
           for (const span of op.spans)
-            for (const piece of fold.current(span, own)) {
+            for (const piece of fold.current(span, [own])) {
               const text = fold.chunk(incOf(piece.run)).text;
               if (places) held ||= this.#holds(text, fold.router, piece);
               else bytes -= this.#covered(text, piece);
@@ -621,6 +621,7 @@ export class Field {
       case "drop":
       case "move":
       case "hang":
+      case "ahead":
         return 0;
     }
   }
@@ -870,7 +871,7 @@ export class Field {
 
   /** A text's ops applied to `S` one by one. */
   step(op: Op, own: number): void {
-    this.#root.fold.step(op, own);
+    this.#root.fold.step(op, [own]);
   }
 
   /** Ops minted on a state that resolved the writer of index `own`, spelled as its row logs
@@ -912,6 +913,10 @@ export class Field {
           return { ...op, id: id(op.id), spans: spans(op.spans) };
         case "hang":
           return { ...op, id: id(op.id), parent: parent(op.parent), spans: spans(op.spans) };
+        case "ahead": {
+          const inner = spelled(op.op);
+          return { kind: "ahead", op: inner, spans: inner.spans };
+        }
       }
     };
     return edits.map((edited) => ({ address: edited.address, ops: edited.ops.map(spelled) }));

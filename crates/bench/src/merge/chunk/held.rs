@@ -84,7 +84,7 @@ fn typed(chars: usize, random: &mut Random) -> Out<Container> {
         }
         let refs: Vec<_> = records
             .iter()
-            .map(|(writer, ops)| (*writer, ops.as_slice()))
+            .map(|(writer, ops)| (std::slice::from_ref(writer), ops.as_slice()))
             .collect();
         field.fold(&refs, &[], &mut writers)?;
     }
@@ -337,7 +337,7 @@ fn reopen(records: usize) -> Out<Value> {
             field.mint(64).map_err(held)?;
             let count = field.size(ROW_BOUND).map_err(held)?;
             for (counter, ops) in field.send(count) {
-                if !deployment.check(me, &ops) {
+                if !deployment.check(me, &ops)? {
                     return Err(format!("reopen {records}: an honest record refused"));
                 }
                 deployment.queue(me, counter, ops);
@@ -395,7 +395,12 @@ fn reopen(records: usize) -> Out<Value> {
         && cells(&opened) == cells(&field)
         && pending(&opened) == pending(&field)
         && (opened.offs, opened.counter, opened.own) == (field.offs, field.counter, field.own);
-    let stored: usize = saved.records.iter().map(|kept| kept.encode().len()).sum();
+    let stored = saved
+        .records
+        .iter()
+        .map(|kept| kept.encode().map(|bytes| bytes.len()))
+        .sum::<Result<usize, _>>()
+        .map_err(held)?;
     store.close().map_err(held)?;
     std::fs::remove_dir_all(&dir).ok();
     Ok(json!({
@@ -444,8 +449,8 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
                 Row {
                     ops: record.row.clone(),
                 }
-                .encode()
-                .len()
+                .encode(Row::OWN)
+                .map_or_default(|bytes| bytes.len())
             } else {
                 field.encode(record).map_or_default(|bytes| bytes.len())
             }
@@ -464,13 +469,16 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
         }
         calls += 1;
         for (counter, ops) in rows {
-            sent += Row { ops: ops.clone() }.encode().len();
+            sent += Row { ops: ops.clone() }
+                .encode(Row::OWN)
+                .map_err(fault)?
+                .len();
             for op in &ops {
                 for span in op.spans() {
                     deepest = deepest.max(levels(&span.run));
                 }
             }
-            if !deployment.check(me, &ops) {
+            if !deployment.check(me, &ops)? {
                 return Err(format!("nest {writes}: an honest record refused"));
             }
             deployment.queue(me, counter, ops);
@@ -540,7 +548,10 @@ fn drain(writes: usize, count: bool) -> Out<Value> {
         calls += 1;
         let mut call = 0;
         for (_, ops) in &rows {
-            let bytes = Row { ops: ops.clone() }.encode().len();
+            let bytes = Row { ops: ops.clone() }
+                .encode(Row::OWN)
+                .map_err(fault)?
+                .len();
             call += bytes;
             for op in ops {
                 for span in op.spans() {

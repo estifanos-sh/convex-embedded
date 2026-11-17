@@ -2,8 +2,9 @@
  * The chunk codec (keys.md, wmarkspike.md, build3.md §9):
  *
  * ```text
- * chunk    = segments | marks | text
+ * chunk    = segments | ahead | marks | text
  *          | segments | items                     -- a list's (`items.ts`)
+ * ahead    = segments                            -- keys kept ahead of their insert; 0: none, 1 B
  * segments = uv(n) segment*
  * segment  = uv(shared) uv(more) element* zig(offset) uv(length)
  * marks    = uv(entries) [entry* uv(stretches) stretch*]   -- 0: no marks, 1 B
@@ -14,8 +15,8 @@
  * incarnation is the chunk's and is not spelled. A place is `uv(0) uv(inc)` for an escape or
  * `uv(position + 1) uv(writer << 1 | deployment)`, its writer the place of a name (`key.ts`, Who)
  * below the call's table's length and the index in the field's dictionary past it
- * (`writers.ts`). A call's table holds one place, its own writer, so a record spells `0` for it
- * and an index plus one, as a chunk does, which names no writer by name. Its offset is the
+ * (`writers.ts`, {@link Table}). A chunk, an index or a map names no writer by name and spells an
+ * index plus one, as a call whose table holds its own writer alone does. Its offset is the
  * gap from the segment before when the run is the same. A span is spelled by the same element
  * codec, its incarnation included and its offset whole, so spans stand in any offset order
  * (spikes-review F12). `crates/sequence/src/chunk/codec.rs` is the same.
@@ -30,12 +31,27 @@ import { Author, type El, Element, type Inc, type Run, Runs, type Who } from "./
 import { Marks } from "./marks";
 import type { Router } from "./router";
 import { Scalars, Seg, type Span, Text } from "./text";
+import type { Named as Table } from "../../../../../docs/spec/fields/ids.yaml";
+import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
 
-/** The places a call's name table holds: its own writer's, the one name a device mints. */
-const PLACES = 1;
+/** How a run names its writers: a record's by name below its call's table of `names` places and
+ * by index past them ({@link Table}); a chunk's, an index's or a map's by index alone, past one
+ * place, as a call of one place spells an index. */
+export interface Names {
+  readonly names: number;
+  readonly past: number;
+}
+
+/** A chunk's, an index's or a map's: no name. */
+export const INDEXED: Names = { names: 0, past: 1 };
 
 export class Spelling {
-  static #element(out: Bytes, element: El): void {
+  /** A record's, against a call's table of `places` names. */
+  static table(this: void, places: number): Names {
+    return { names: places, past: places };
+  }
+
+  static #element(out: Bytes, element: El, names: Names): void {
     switch (element.kind) {
       case "inc":
         out.u32(element.inc);
@@ -49,37 +65,49 @@ export class Spelling {
         return;
       case "at":
         out.u32(element.position + 1);
-        Spelling.slot(out, element.author);
+        Spelling.slot(out, element.author, names);
     }
   }
 
   /** An author as a place spells it: `writer << 1 | deployment`, its writer the place of a name
-   * and an index past the one place a call's table holds. */
-  static slot(this: void, out: Bytes, author: Author): void {
-    const writer = typeof author.who === "number" ? author.who + PLACES : author.who.named;
+   * below the table `names` holds and an index past it. A name the table does not hold is
+   * refused, for its place would read back as an index. */
+  static slot(this: void, out: Bytes, author: Author, names: Names): void {
+    const who = author.who;
+    if (typeof who !== "number" && who.named >= names.names)
+      throw new EmbeddedInvariantError(
+        `sequence: a name at place ${who.named}, past the table its bytes name`,
+      );
+    const writer = typeof who === "number" ? who + names.past : who.named;
     out.u32(writer * 2 + (author.minter === "deployment" ? 1 : 0));
   }
 
-  /** `named`: whether it may name a writer by name, as a record's may and a chunk's or a map's
-   * may not. */
-  static readSlot(this: void, reader: Reader, named: boolean): Author {
+  static readSlot(this: void, reader: Reader, names: Names): Author {
     const slot = reader.u32();
     const writer = Math.floor(slot / 2);
-    if (writer < PLACES && !named) reader.refuse("a writer the field's dictionary indexes");
-    const who: Who = writer < PLACES ? { named: writer } : writer - PLACES;
+    if (writer >= names.names && writer < names.past)
+      reader.refuse("a writer the field's dictionary indexes");
+    const who: Who = writer < names.names ? { named: writer } : writer - names.past;
     return new Author(who, slot % 2 === 1 ? "deployment" : "device");
   }
 
-  static #readElement(reader: Reader, index: number, named: boolean): El {
+  static #readElement(reader: Reader, index: number, names: Names): El {
     if (index === 0) return Element.inc(reader.u32());
     if (index % 2 === 1) return Element.off(reader.i64());
     const place = reader.u32();
     if (place === 0) return { kind: "escape", inc: reader.u32() };
-    return { kind: "at", position: place - 1, author: Spelling.readSlot(reader, named) };
+    return { kind: "at", position: place - 1, author: Spelling.readSlot(reader, names) };
   }
 
   /** A run against the one before it, from element `from`. */
-  static run(this: void, out: Bytes, run: Run, prev: Run | undefined, from: number): boolean {
+  static run(
+    this: void,
+    out: Bytes,
+    run: Run,
+    prev: Run | undefined,
+    from: number,
+    names: Names,
+  ): boolean {
     const tail = run.slice(from);
     const before = prev === undefined ? [] : prev.slice(from);
     let shared = 0;
@@ -91,7 +119,7 @@ export class Spelling {
     }
     out.count(shared);
     out.count(tail.length - shared);
-    for (const element of tail.slice(shared)) Spelling.#element(out, element);
+    for (const element of tail.slice(shared)) Spelling.#element(out, element, names);
     return prev !== undefined && shared === before.length && shared === tail.length;
   }
 
@@ -100,7 +128,7 @@ export class Spelling {
     reader: Reader,
     prev: Run | undefined,
     head: readonly El[],
-    named: boolean,
+    names: Names,
   ): [Run, boolean] {
     // An element count, not bytes: a run sharing its whole prefix spells none of it.
     const shared = reader.u32();
@@ -110,7 +138,7 @@ export class Spelling {
     if (shared > before.length) reader.refuse("a run sharing what the one before it holds");
     if (prev !== undefined && more === 0 && shared === before.length) return [prev, true];
     const run: El[] = [...head, ...before.slice(0, shared)];
-    for (let at = 0; at < more; at++) run.push(Spelling.#readElement(reader, run.length, named));
+    for (let at = 0; at < more; at++) run.push(Spelling.#readElement(reader, run.length, names));
     return [run, false];
   }
 
@@ -119,7 +147,7 @@ export class Spelling {
     out.count(segs.length);
     let prev: Seg | undefined;
     for (const seg of segs) {
-      const same = Spelling.run(out, seg.run, prev?.run, 1);
+      const same = Spelling.run(out, seg.run, prev?.run, 1, INDEXED);
       out.i64(same && prev !== undefined ? seg.off - prev.end : seg.off);
       out.count(seg.len);
       prev = seg;
@@ -133,7 +161,7 @@ export class Spelling {
     const segs: Seg[] = [];
     for (let at = 0; at < n; at++) {
       const prev = segs[segs.length - 1];
-      const [run, same] = Spelling.readRun(reader, prev?.run, head, false);
+      const [run, same] = Spelling.readRun(reader, prev?.run, head, INDEXED);
       const raw = reader.i64();
       const off = same && prev !== undefined ? prev.end + raw : raw;
       // A length, not a count of items after it: a map's segments carry no text.
@@ -142,22 +170,22 @@ export class Spelling {
     return segs;
   }
 
-  static spans(this: void, out: Bytes, spans: readonly Span[]): void {
+  static spans(this: void, out: Bytes, spans: readonly Span[], names: Names): void {
     out.count(spans.length);
     let prev: Span | undefined;
     for (const span of spans) {
-      Spelling.run(out, span.run, prev?.run, 0);
+      Spelling.run(out, span.run, prev?.run, 0, names);
       out.i64(span.off);
       out.count(span.len);
       prev = span;
     }
   }
 
-  static readSpans(this: void, reader: Reader): Span[] {
+  static readSpans(this: void, reader: Reader, names: Names): Span[] {
     const n = reader.count();
     const spans: Span[] = [];
     for (let at = 0; at < n; at++) {
-      const [run] = Spelling.readRun(reader, spans[spans.length - 1]?.run, [], true);
+      const [run] = Spelling.readRun(reader, spans[spans.length - 1]?.run, [], names);
       const off = reader.i64();
       // A length, not a count of items after it: a final delete's span names chars the message
       // does not carry.
@@ -174,11 +202,15 @@ const unlisted = (): never => {
 /** One chunk: an incarnation's live text and its marks, or a list's keys and their items, its
  * segments then holding no text. */
 export class Chunk {
+  /** `ahead`: the chars a delete named ahead of the insert that holds them, in key order, of the
+   * chunk's own incarnation, none a char it holds and none sorting inside another ({@link Ahead});
+   * their segments hold no text. */
   constructor(
     readonly inc: Inc,
     public text: Text,
     public marks: Marks = new Marks([]),
     public items?: Item[],
+    public ahead: Text = new Text(),
   ) {}
 
   /** A list chunk: `keys`' segments, one key a position of `items`. */
@@ -216,13 +248,37 @@ export class Chunk {
     return piece === undefined ? undefined : list[piece.at];
   }
 
-  /** Places an insert's chars, unmarked. Answers whether it placed them. */
+  /** Places an insert's chars, unmarked: a char an ahead span names is not placed and leaves the
+   * span, and the rest is placed in the parts {@link Text.cut} makes. Answers whether it placed
+   * any. */
   place(router: Router, ins: Seg): boolean {
-    const n = ins.len;
-    const at = this.text.place(router, ins);
-    if (at === undefined) return false;
-    this.marks = this.marks.open(at, n);
-    return true;
+    if (this.ahead.segs.length === 0) return this.#fitted(router, ins);
+    const span = { run: ins.run, off: ins.off, len: ins.len };
+    const held = this.ahead.held(router, span);
+    if (held.pieces.length === 0) return this.#fitted(router, ins);
+    const gaps = this.ahead.gaps(span, held);
+    this.ahead.remove(held);
+    let placed = false;
+    for (const [lo, hi] of gaps)
+      placed = this.#fitted(router, ins.part(lo - ins.off, hi - ins.off)) || placed;
+    return placed;
+  }
+
+  #fitted(router: Router, ins: Seg): boolean {
+    let placed = false;
+    let rest: Seg | undefined = ins;
+    while (rest !== undefined) {
+      const whole: Seg = rest;
+      const cut = this.text.cut(router, whole);
+      rest = cut < whole.len ? whole.part(cut, whole.len) : undefined;
+      const part = cut < whole.len ? whole.part(0, cut) : whole;
+      const n = part.len;
+      const at = this.text.place(router, part);
+      if (at === undefined) continue;
+      this.marks = this.marks.open(at, n);
+      placed = true;
+    }
+    return placed;
   }
 
   /** Drops the chars of a span it holds, and their marks with them. Answers the segments its walk
@@ -234,6 +290,41 @@ export class Chunk {
       if (piece !== undefined) this.marks = this.marks.close(piece.at, piece.len);
     }
     return held.walked;
+  }
+
+  /** A delete that may fold before the insert of what it names ({@link Ahead}): drops what it
+   * holds of `span`, and keeps the rest ahead for that insert. Answers the segments its walk read
+   * and the chars it kept that it did not keep already. */
+  defer(router: Router, span: Span): readonly [number, number] {
+    const held = this.text.held(router, span);
+    const gaps = this.text.gaps(span, held);
+    this.text.remove(held);
+    for (let at = held.pieces.length - 1; at >= 0; at--) {
+      const piece = held.pieces[at];
+      if (piece !== undefined) this.marks = this.marks.close(piece.at, piece.len);
+    }
+    let kept = 0;
+    for (const [lo, hi] of gaps) {
+      const len = hi - lo;
+      const gap = { run: span.run, off: lo, len };
+      let had = 0;
+      for (const piece of this.ahead.strike(router, gap).pieces) had += piece.len;
+      kept += Math.max(len - had, 0);
+      this.keep(router, new Seg(span.run, lo, len, ""));
+    }
+    return [held.walked, kept];
+  }
+
+  /** Keeps `seg`'s keys ahead, in the parts {@link Text.cut} makes against what it keeps
+   * already. */
+  keep(router: Router, seg: Seg): void {
+    let rest: Seg | undefined = seg;
+    while (rest !== undefined) {
+      const whole: Seg = rest;
+      const cut = this.ahead.cut(router, whole);
+      rest = cut < whole.len ? whole.part(cut, whole.len) : undefined;
+      this.ahead.place(router, cut < whole.len ? whole.part(0, cut) : whole);
+    }
   }
 
   /** The chars of a span it holds take `value` under mark `key`, or lose the key when there is
@@ -252,9 +343,10 @@ export class Chunk {
   write(out: Bytes): void {
     Spelling.segments(out, this.text.segs);
     if (this.items !== undefined) {
-      for (const item of this.items) Items.write(out, item);
+      for (const item of this.items) Items.write(out, item, INDEXED);
       return;
     }
+    Spelling.segments(out, this.ahead.segs);
     this.marks.write(out, this.text.chars);
     out.str(this.text.render());
   }
@@ -271,6 +363,7 @@ export class Chunk {
     const segs = Spelling.readSegments(reader, inc);
     let chars = 0;
     for (const seg of segs) chars += seg.len;
+    const ahead = new Text(Spelling.readSegments(reader, inc));
     const marks = Marks.read(reader, chars);
     let rest = reader.str();
     for (const seg of segs) {
@@ -280,7 +373,7 @@ export class Chunk {
       rest = rest.slice(cut);
     }
     if (rest.length > 0) reader.refuse("a text as long as its segments");
-    return new Chunk(inc, new Text(segs), marks);
+    return new Chunk(inc, new Text(segs), marks, undefined, ahead);
   }
 
   static decode(this: void, bytes: Uint8Array, inc: Inc): Chunk {
@@ -296,7 +389,7 @@ export class Chunk {
     let n = 0;
     for (const seg of segs) n += seg.len;
     const items: Item[] = [];
-    for (let at = 0; at < n; at++) items.push(Items.read(reader, false));
+    for (let at = 0; at < n; at++) items.push(Items.read(reader, INDEXED));
     return Chunk.list(inc, new Text(segs), items);
   }
 
@@ -320,6 +413,7 @@ export class Chunk {
       this.text.clone(),
       this.marks,
       this.items?.map((item) => ({ id: item.id, value: item.value })),
+      this.ahead.clone(),
     );
   }
 }
