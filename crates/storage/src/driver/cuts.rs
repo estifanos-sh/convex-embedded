@@ -363,6 +363,10 @@ impl Play {
         for id in &live {
             self.mark(Mark::Settling(id.clone()));
         }
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "a commit that fails ends the driver, which the next step reads"
+        )]
         self.commit(vec![Frame::Settled(live)]).ok();
     }
 
@@ -375,6 +379,10 @@ impl Play {
                 return;
             };
             self.mark(Mark::Settling(id.clone()));
+            #[expect(
+                clippy::unused_result_ok,
+                reason = "a commit that fails ends the driver, which the next step reads"
+            )]
             self.commit(vec![Frame::Settled(vec![id])]).ok();
         }
     }

@@ -477,25 +477,23 @@ impl<'a, 'e> Session<'a, 'e> {
             | op::INSERT
             | op::PATCH
             | op::REPLACE
-            | op::DELETE => {
-                if let Some(table) = text(argument, "table") {
-                    fields.insert("table", Value::String(prefix(table)));
-                }
+            | op::DELETE
+                if let Some(table) = text(argument, "table") =>
+            {
+                fields.insert("table", Value::String(prefix(table)));
             }
-            op::STREAM | op::PAGE => {
-                if let Some(Value::Object(query)) = argument.get("query") {
-                    let mut query = query.clone();
-                    if let Some(Value::Object(source)) = query.get("source") {
-                        let mut source = source.clone();
-                        for field in ["tableName", "indexName"] {
-                            if let Some(name) = source.get(field).and_then(Value::as_str) {
-                                source.insert(field, Value::String(prefix(name)));
-                            }
+            op::STREAM | op::PAGE if let Some(Value::Object(query)) = argument.get("query") => {
+                let mut query = query.clone();
+                if let Some(Value::Object(source)) = query.get("source") {
+                    let mut source = source.clone();
+                    for field in ["tableName", "indexName"] {
+                        if let Some(name) = source.get(field).and_then(Value::as_str) {
+                            source.insert(field, Value::String(prefix(name)));
                         }
-                        query.insert("source", Value::Object(source));
                     }
-                    fields.insert("query", Value::Object(query));
+                    query.insert("source", Value::Object(source));
                 }
+                fields.insert("query", Value::Object(query));
             }
             _ => {}
         }
@@ -1788,6 +1786,11 @@ fn exported(
         let partial = path.with_extension("partial");
         let whole = write_chunks(store, &body, &partial);
         if !matches!(whole, Ok(true)) {
+            #[expect(
+                clippy::unused_result_ok,
+                reason = "the call returns its own failure; a partial file is never read as whole, \
+                    and the next write of the path replaces it"
+            )]
             std::fs::remove_file(&partial).ok();
             return whole.map(|_| Value::Null);
         }
@@ -1798,6 +1801,7 @@ fn exported(
         if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'.' | b'_' | b'~') {
             url.push(char::from(byte));
         } else {
+            #[expect(clippy::unused_result_ok, reason = "writing to a String never fails")]
             write!(url, "%{byte:02X}").ok();
         }
     }

@@ -428,6 +428,11 @@ impl Engine {
     }
 
     /// Lets go of each replaced segment no pinned version still reads.
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a file left behind is one no manifest names, which the next open's collection \
+            deletes"
+    )]
     fn sweep(&self, state: &mut State) {
         let io = self.io.as_ref();
         let cache = &self.cache;
@@ -464,6 +469,11 @@ impl Engine {
     /// between a publish and its deletes, or during a fold or merge, left behind. A pool of
     /// files holds a fixed number, so each would otherwise hold a slot for good. A delete that
     /// fails leaves its file for the next open.
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a file left behind is one no manifest names, which the next open's collection \
+            deletes"
+    )]
     fn collect(io: &dyn Io, name: &str, manifest: &Manifest) {
         let Ok(held) = io.names() else {
             return;
@@ -1013,6 +1023,11 @@ impl Engine {
 
     /// Drops every merge under way: their outputs are named by no manifest, and later plans start
     /// over.
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a file left behind is one no manifest names, which the next open's collection \
+            deletes"
+    )]
     fn abandon(&self, work: &mut Work, state: &mut State) {
         state.merges.clear();
         Self::recall(state);
@@ -1103,6 +1118,11 @@ impl Engine {
 
     /// The merge of `mem`, when it folds one, and `members` into segment `id`: its deletions go
     /// when the run reaches the oldest segment, and are kept in its table otherwise.
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a file left behind is one no manifest names, which the next open's collection \
+            deletes"
+    )]
     fn job(
         &self,
         mem: Option<Mem>,
@@ -1156,6 +1176,11 @@ impl Engine {
     /// Writes up to `budget` bytes of the newest merge's output, resuming past the last key it
     /// wrote; when its run is exhausted, finishes and publishes it. Answers the bytes written and
     /// whether it finished. A merge that fails is dropped from those under way.
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a file left behind is one no manifest names, which the next open's collection \
+            deletes"
+    )]
     fn slice(&self, work: &mut Work, budget: usize) -> Result<(usize, bool), Error> {
         let mut job = work.jobs.remove(0);
         let id = job.builder.id();
@@ -1465,6 +1490,11 @@ impl Engine {
     /// naming both and `segments`, so later commits land in the next log while the frozen one is
     /// folded. Answers the frozen log it displaced: a fold that just finished freezes the next in
     /// the same publish that names its segment.
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a file left behind is one no manifest names, which the next open's collection \
+            deletes"
+    )]
     fn freeze(&self, state: &mut State, segments: Vec<u64>) -> Result<Option<Frozen>, Error> {
         let io = self.io.as_ref();
         state.log.order()?;
@@ -1535,6 +1565,11 @@ impl Engine {
     /// publishes it in the place of the frozen log and the segments it took in, and deletes that
     /// log. Answers the work done and where the fold stands. A failed fold deletes its segment and
     /// starts over at the next step.
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a file left behind is one no manifest names, which the next open's collection \
+            deletes"
+    )]
     fn fold_step(&self, work: &mut Work, budget: usize) -> Result<(usize, Progress), Error> {
         let planned = {
             let mut state = self.state()?;
@@ -1665,6 +1700,11 @@ impl Engine {
     /// Publishes a whole fold's segment in the place of the frozen log and the segments it took
     /// in, and answers that log, which the caller deletes. A live log that already calls for a
     /// fold is frozen in the same publish, saving its sync.
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a file left behind is one no manifest names, which the next open's collection \
+            deletes"
+    )]
     fn fold_publish(&self, state: &mut State, segment: Segment) -> Result<Option<Frozen>, Error> {
         let taken = state.frozen.as_ref().map_or_default(|frozen| frozen.taken);
         let first = if state

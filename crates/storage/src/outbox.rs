@@ -606,6 +606,11 @@ impl Header {
             let mut head = [0; HEADER];
             let whole = file.read(at, &mut head).is_ok_and(|read| read == HEADER);
             if !whole || head != bytes {
+                #[expect(
+                    clippy::unused_result_ok,
+                    reason = "a header copy not mended is read past: the other copy holds the \
+                        header"
+                )]
                 file.write(at, &bytes).ok();
             }
         }

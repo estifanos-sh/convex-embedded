@@ -12,6 +12,13 @@
     clippy::print_stderr,
     reason = "a harness: its output is its report"
 )]
+#![cfg_attr(
+    not(target_arch = "wasm32"),
+    expect(
+        clippy::unused_result_ok,
+        reason = "a harness: its scratch directories and report writes are best effort"
+    )
+)]
 
 mod derive;
 #[cfg(not(target_arch = "wasm32"))]

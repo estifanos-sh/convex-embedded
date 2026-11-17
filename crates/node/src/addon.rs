@@ -158,6 +158,7 @@ impl Store {
 impl Drop for Store {
     fn drop(&mut self) {
         if let Some(mut core) = self.core.take() {
+            #[expect(clippy::unused_result_ok, reason = "a drop has no caller to answer")]
             core.close(self.now).ok();
         }
     }

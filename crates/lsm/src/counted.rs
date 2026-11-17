@@ -319,10 +319,12 @@ impl Directory {
         )
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn opened(&self) {
         self.opens.fetch_add(1, Ordering::Relaxed);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn synced(&self) {
         self.syncs.fetch_add(1, Ordering::Relaxed);
     }

@@ -89,6 +89,11 @@ impl Host {
     ) {
         let selector_key = selector_key.unwrap_or_default();
         let identity_key = identity_key.unwrap_or_else(|| selector_key.clone());
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "a thread that cannot start drops its settle unsent, which answers the caller \
+                closed"
+        )]
         std::thread::Builder::new()
             .name("convex-embedded-host".to_owned())
             .spawn(move || {
@@ -157,6 +162,11 @@ impl Host {
     pub fn call(self, request: &[u8], answer: Answer) {
         match binding::route(request) {
             Some(Mode::Store | Mode::Read | Mode::Core) => {
+                #[expect(
+                    clippy::unused_result_ok,
+                    reason = "a closed store's inbox drops the event, whose settle, dropped \
+                        unsent, answers it closed"
+                )]
                 self.send(Event::Call {
                     request: request.to_vec(),
                     answer,
@@ -216,6 +226,10 @@ impl Host {
             text,
             taken: Once::new(
                 Box::new(move |taken| {
+                    #[expect(
+                        clippy::unused_result_ok,
+                        reason = "a receiver gone is a caller that stopped waiting for this answer"
+                    )]
                     sent.send(taken).ok();
                 }),
                 || false,
@@ -234,6 +248,10 @@ impl Host {
             out: std::mem::take(out),
             answer: Once::new(
                 Box::new(move |answer| {
+                    #[expect(
+                        clippy::unused_result_ok,
+                        reason = "a receiver gone is a caller that stopped waiting for this answer"
+                    )]
                     sent.send(answer).ok();
                 }),
                 || Err(closed()),
@@ -265,6 +283,10 @@ impl Host {
         self.send(Event::Call {
             request: binding::store_transfer_append(op, piece),
             answer: Answer::new(Box::new(move |reply| {
+                #[expect(
+                    clippy::unused_result_ok,
+                    reason = "a receiver gone is a caller that stopped waiting for this answer"
+                )]
                 sent.send(reply).ok();
             })),
         })?;
@@ -290,6 +312,11 @@ impl Host {
             Ok(whole)
         });
         if !matches!(kept, Ok(true)) {
+            #[expect(
+                clippy::unused_result_ok,
+                reason = "the call returns its own failure; a partial file is never read as whole, \
+                    and the next write of the path replaces it"
+            )]
             std::fs::remove_file(&partial).ok();
             return kept;
         }
@@ -300,6 +327,11 @@ impl Host {
     /// Asks the core's thread to close the store: its last act answers `stopped`, after the store
     /// has released its files and the performer has been dropped.
     pub fn close(self, stopped: Settled<()>) {
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "a closed store's inbox drops the event, whose settle, dropped unsent, \
+                answers it closed"
+        )]
         self.send(Event::Close(stopped)).ok();
     }
 }
@@ -307,6 +339,11 @@ impl Host {
 /// Deletes the store at `path` on a thread of its own, since removing a store's files blocks;
 /// `deleted` settles from it.
 pub fn delete(path: String, deleted: Settled<()>) {
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a thread that cannot start drops its settle unsent, which answers the caller \
+            closed"
+    )]
     std::thread::Builder::new()
         .name("convex-embedded-delete".to_owned())
         .spawn(move || {
@@ -322,6 +359,11 @@ static PLACING: Mutex<()> = Mutex::new(());
 /// Places the application's pack `origin` holds in the directory `dir` on a thread of its own,
 /// since copying a section blocks; `placed` settles from it.
 pub fn place(origin: Box<dyn pack::Origin + Send>, dir: String, placed: Settled<kernel::Placed>) {
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a thread that cannot start drops its settle unsent, which answers the caller \
+            closed"
+    )]
     std::thread::Builder::new()
         .name("convex-embedded-place".to_owned())
         .spawn(move || {
@@ -337,6 +379,11 @@ pub fn place(origin: Box<dyn pack::Origin + Send>, dir: String, placed: Settled<
 /// (`kernel::mapped`), on a thread of its own, since reading a package's directory blocks;
 /// `placed` settles from it.
 pub fn map(root: String, placed: Settled<kernel::Placed>) {
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a thread that cannot start drops its settle unsent, which answers the caller \
+            closed"
+    )]
     std::thread::Builder::new()
         .name("convex-embedded-map".to_owned())
         .spawn(move || placed.send(kernel::mapped(&root)))

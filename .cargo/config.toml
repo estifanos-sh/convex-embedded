@@ -1,3 +1,13 @@
+[build]
+# A warning fails the build, check and clippy alike: one place for what `-D warnings` said per
+# command.
+warnings = "deny"
+
+[registry]
+# A crate version is resolved only once it is a day old, as pnpm's `minimumReleaseAge` holds npm
+# packages.
+global-min-publish-age = "1 day"
+
 [target.wasm32-unknown-unknown]
 rustflags = ["--cfg", 'getrandom_backend="wasm_js"', "-Zlocation-detail=none"]
 

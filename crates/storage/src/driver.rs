@@ -689,6 +689,10 @@ impl Driver {
     /// Ends the setup's transaction: committed, the store is laid out; else it stands unset.
     fn set_up(&self, committed: bool) {
         let to = if committed { LAID } else { UNSET };
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "only a setup underway moves; any other state stays as it is"
+        )]
         self.setup
             .compare_exchange(SETTING, to, Ordering::AcqRel, Ordering::Acquire)
             .ok();
@@ -733,6 +737,10 @@ impl Driver {
         open.creation_time = 0.0;
         open.commit_seq = 0;
         if setup {
+            #[expect(
+                clippy::unused_result_ok,
+                reason = "only an unset store starts its setup; any other state stays as it is"
+            )]
             self.setup
                 .compare_exchange(UNSET, SETTING, Ordering::AcqRel, Ordering::Acquire)
                 .ok();
@@ -851,6 +859,11 @@ impl Driver {
                 Ok(kept)
             });
         if kept.is_err() && self.outbox.lock().unkeep() {
+            #[expect(
+                clippy::unused_result_ok,
+                reason = "the keep's own failure is returned; the index before it still waits, and \
+                    the next outbox write writes it"
+            )]
             self.outbox_write(&[], false, &mut Unplaced).ok();
         }
         kept

@@ -35,6 +35,7 @@ fn hex(bytes: &[u8]) -> String {
     digest
         .iter()
         .fold(String::with_capacity(64), |mut out, byte| {
+            #[expect(clippy::unused_result_ok, reason = "writing to a String never fails")]
             write!(out, "{byte:02x}").ok();
             out
         })

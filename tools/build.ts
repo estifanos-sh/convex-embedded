@@ -593,9 +593,6 @@ const clippyWasm = async (): Promise<void> => {
       "--config",
       `target.wasm32-wasip1.rustflags=[${WASM_FEATURES.map((feature) => `"-Ctarget-feature=${feature}"`).join(", ")}]`,
       "--locked",
-      "--",
-      "-D",
-      "warnings",
     ],
     { env: wasiEnv(await wasiSdk()) },
   );

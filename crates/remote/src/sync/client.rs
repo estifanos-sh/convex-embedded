@@ -664,10 +664,10 @@ impl SyncClient {
     pub fn pop_next_message(&mut self) -> Option<ClientMessage> {
         let message = self.outgoing.pop_front()?;
         match &message {
-            ClientMessage::Action { request_id, .. } => {
-                if let Some(action) = self.actions.get_mut(request_id) {
-                    action.sent = true;
-                }
+            ClientMessage::Action { request_id, .. }
+                if let Some(action) = self.actions.get_mut(request_id) =>
+            {
+                action.sent = true;
             }
             ClientMessage::Mutation { request_id, .. } => {
                 self.handed.insert(*request_id);

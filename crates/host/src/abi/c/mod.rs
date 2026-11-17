@@ -171,6 +171,11 @@ pub unsafe extern "C" fn cem_open_path(
         )
         .failure()));
     };
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a panic drops the settle unsent, which answers the caller closed; nothing else \
+            crosses the C ABI"
+    )]
     catch_unwind(AssertUnwindSafe(move || {
         let parsed = (|| {
             // SAFETY: this exported function's contract requires each non-null input to be a
@@ -207,6 +212,11 @@ pub unsafe extern "C" fn cem_delete_path(
     settle: CemSettle,
 ) {
     let deleted = Settled { context, settle }.once();
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a panic drops the settle unsent, which answers the caller closed; nothing else \
+            crosses the C ABI"
+    )]
     catch_unwind(AssertUnwindSafe(move || {
         // SAFETY: this exported function's contract requires `path` to be a valid,
         // NUL-terminated C string for the duration of this call.
@@ -296,6 +306,11 @@ pub unsafe extern "C" fn cem_place(
     settle: CemPlaced,
 ) {
     let placed = Placing { context, settle }.once();
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a panic drops the settle unsent, which answers the caller closed; nothing else \
+            crosses the C ABI"
+    )]
     catch_unwind(AssertUnwindSafe(move || {
         let parsed = (|| {
             // SAFETY: this exported function's contract requires each to be a valid,
@@ -348,6 +363,11 @@ pub unsafe extern "C" fn cem_place(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_map(root: *const c_char, context: *mut c_void, settle: CemPlaced) {
     let placed = Placing { context, settle }.once();
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a panic drops the settle unsent, which answers the caller closed; nothing else \
+            crosses the C ABI"
+    )]
     catch_unwind(AssertUnwindSafe(move || {
         // SAFETY: this exported function's contract requires a valid, NUL-terminated C string
         // for the duration of this call.
@@ -405,6 +425,11 @@ unsafe fn built(origin: String, assets: *mut c_void) -> Box<dyn pack::Origin + S
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_close(handle: u64, context: *mut c_void, settle: CemSettle) {
     let stopped = Settled { context, settle }.once();
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a panic drops the settle unsent, which answers the caller closed; nothing else \
+            crosses the C ABI"
+    )]
     catch_unwind(AssertUnwindSafe(move || Host::find(handle).close(stopped))).ok();
 }
 
@@ -432,6 +457,11 @@ pub unsafe extern "C" fn cem_call(
     // call).
     let settled = Settled { context, settle };
     let answer = Answer::new(Box::new(move |reply| settled.send(reply.join())));
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a panic drops the settle unsent, which answers the caller closed; nothing else \
+            crosses the C ABI"
+    )]
     catch_unwind(AssertUnwindSafe(move || match request {
         Ok(bytes) => Host::find(handle).call(bytes, answer),
         Err(error) => answer.send(binding::Reply::failed(&error.failure())),
@@ -467,6 +497,10 @@ pub unsafe extern "C" fn cem_give(
 /// a platform's reachability callback may outlive it by one call.
 #[unsafe(no_mangle)]
 pub extern "C" fn cem_network(handle: u64, online: bool) {
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a closed store ignores reachability, and a panic is the store's own to report"
+    )]
     catch_unwind(AssertUnwindSafe(|| {
         Host::find(handle)
             .give(vec![binding::CoreInput::Network { online }])

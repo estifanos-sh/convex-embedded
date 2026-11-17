@@ -93,6 +93,11 @@ impl Part {
 impl Drop for Part {
     fn drop(&mut self) {
         if self.out.take().is_some() {
+            #[expect(
+                clippy::unused_result_ok,
+                reason = "an unfinished part left behind is never read as whole, and the next \
+                    install replaces it"
+            )]
             std::fs::remove_file(&self.path).ok();
         }
     }
@@ -217,6 +222,11 @@ impl Install {
         for entry in entries.flatten() {
             let keep = entry.file_name().to_str().is_some_and(kept);
             if !keep && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                #[expect(
+                    clippy::unused_result_ok,
+                    reason = "a stale file left behind is never read: only the manifest's entries \
+                        are"
+                )]
                 std::fs::remove_file(entry.path()).ok();
             }
         }

@@ -153,7 +153,7 @@ names. `vp <name>` is a Vite+ built-in; `vp run <name>` a `package.json` script 
 | Deploy the demo backend (integration only) | `vp exec convex dev --once` from the root; never a long-lived `convex dev` in a lane                                                                                                                                                                                                                                                            |
 | Dependency updates                         | `pnpm update -r --latest`, `cargo update`, the nightly in `rust-toolchain.toml`; then the checks; then read the key tools' release notes from the old version to the new and record adoptable features in arch/tools.md beside the lane workspaces                                                                                              |
 | Convex bundle report (deployment side)     | `vp exec bundle-analyzer summary` (or `insights`, `modules <path>`) from the root, after `vp run build:ts` in `packages/embedded`                                                                                                                                                                                                               |
-| Unused crates                              | `cargo machete`                                                                                                                                                                                                                                                                                                                                 |
+| Unused crates                              | `cargo machete` for dev-dependencies; the rest is the `cargo::unused_dependencies` lint every build runs                                                                                                                                                                                                                                        |
 
 - Every dependency version is a range in the pnpm catalog (`pnpm-workspace.yaml`) or
   `[workspace.dependencies]` (root `Cargo.toml`): a `package.json` names `catalog:` and a crate
@@ -211,8 +211,9 @@ The skills show each in real code. In brief:
 - **Hosts** (enforced: oxlint `no-restricted-properties`): code React Native reaches avoids what
   Hermes and React Native lack. Bench subjects and rival engines never reach shipped code
   (enforced: oxlint `no-restricted-imports`; the `engines` task, a `cargo tree` of the shipped crates).
-- **Rust** (enforced by clippy `-D warnings`: pedantic, perf, the memory and nursery waste lints,
-  waivers with a `reason`): return errors, never panic (`unwrap_used`, `expect_used`, `panic`,
+- **Rust** (enforced by clippy, each warning failing through `build.warnings` in
+  `.cargo/config.toml`: pedantic, perf, the memory and nursery waste lints, waivers with a
+  `reason`): return errors, never panic (`unwrap_used`, `expect_used`, `panic`,
   `unreachable` and the rest of the family); no `anyhow` (`clippy.toml`); no output and no `Debug`
   on a success path (`print_stdout`, `print_stderr`, `dbg_macro`, `use_debug`); a shared pointer's
   clone names its type (`clone_on_ref_ptr`); every `unsafe` block says why it is sound

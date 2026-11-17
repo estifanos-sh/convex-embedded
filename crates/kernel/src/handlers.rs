@@ -792,6 +792,10 @@ impl Handlers {
     }
 
     /// Runs a query or a mutation to its end.
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "the run failed with its own error, which the call is answered with"
+    )]
     fn sync(&mut self, cx: &mut Context<'_>, call: &Call<'_>) -> Ran {
         let name = canonical(call.name).to_owned();
         let Some(function) = self.registry.get(&name) else {
@@ -1091,6 +1095,10 @@ impl Handlers {
     }
 
     /// Commits a mutation's run, or ends it: its rows, its schedules, and the push it queued.
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "the run failed with its own error, which the call is answered with"
+    )]
     fn finish_mutation(
         &mut self,
         cx: &mut Context<'_>,

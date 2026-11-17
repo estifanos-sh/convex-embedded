@@ -11,9 +11,9 @@ decides what LLVM can make small, so these rules are about shape as much as styl
 text is `docs/engineering/shape.yaml` and `docs/engineering/size.yaml`; this page shows them in our
 code.
 
-**Enforced** means `cargo clippy --workspace --all-targets --locked -- -D warnings` (the workspace
-lints in the root `Cargo.toml`, `clippy.toml`), `vp run shape` (the `.ast-grep/rules` Rust rules) or
-`cargo fmt --check` fails on it. The per-edit hook runs rustfmt and the ast-grep rules on the file
+**Enforced** means `cargo clippy --workspace --all-targets --locked` (the workspace lints in the root
+`Cargo.toml`, `clippy.toml`; a warning fails through `build.warnings` in `.cargo/config.toml`),
+`vp run shape` (the `.ast-grep/rules` Rust rules) or `cargo fmt --check` fails on it. The per-edit hook runs rustfmt and the ast-grep rules on the file
 you save, so those are reported as you write; clippy needs the crate graph and runs only in the
 checks. A harness (`crates/bench`) waives a lint it needs at its crate or module root with
 `#![expect(lint, reason = "...")]`; shipped code waives one only at the item, with its reason.
@@ -192,7 +192,8 @@ first-class cost.
   through it: `cargo build` beside the `rlib` crate type silently drops LTO.
 - A crate earns its bytes: the host already provides sockets, HTTP, TLS, timers and randomness.
   Merge engines the race compares are optional dependencies of `crates/bench` alone, behind its `rivals` feature (**enforced**:
-  the `engines` task). `cargo machete` finds unused crates.
+  the `engines` task). An unused dependency or build dependency fails the build (`cargo::unused_dependencies`,
+  **enforced**); `cargo machete` finds an unused dev-dependency, which the lint does not see.
 - Speed is never bought with size without a measurement (brotli bytes beside the bench).
 - Every `unsafe` block carries a `// SAFETY:` comment saying why it is sound, and no such comment
   stands over safe code (**enforced**: `undocumented_unsafe_blocks`, `unnecessary_safety_comment`,

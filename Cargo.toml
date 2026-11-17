@@ -30,11 +30,21 @@ publish = false
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
 unreachable_pub = "warn"
+# An early drop is written `drop(x)`, so it reads as one.
+let_underscore_drop = "deny"
+
+# Every dependency a crate declares, build and dev dependencies among them, is used.
+[workspace.lints.cargo]
+unused_dependencies = "deny"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 perf = { level = "deny", priority = -1 }
 let_underscore_must_use = "deny"
+# A discarded `Result` says why its failure is invisible (`#[expect(.., reason)]`), or takes a typed
+# path: `.ok();` would otherwise sidestep `let_underscore_must_use`.
+unused_result_ok = "deny"
+single_option_map = "deny"
 # Every waiver says why, and one that stops applying fails the build.
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"

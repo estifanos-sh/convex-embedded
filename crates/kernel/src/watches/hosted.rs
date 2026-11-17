@@ -702,6 +702,10 @@ impl Watches {
             return false;
         };
         let view = &mut entry.view;
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "a store job that fails ends the store, whose next job reports it"
+        )]
         store
             .job(&mut |store| {
                 whole = retained(store, view, &key).unwrap_or(false)
@@ -783,6 +787,10 @@ impl Watches {
             return;
         }
         let store = Arc::clone(&self.store);
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "a store job that fails ends the store, whose next job reports it"
+        )]
         store.job(&mut |_| self.settle(lens)).ok();
     }
 

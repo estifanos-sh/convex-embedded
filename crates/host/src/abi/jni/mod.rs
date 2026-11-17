@@ -154,6 +154,11 @@ impl Performer for Kotlin {
     /// The failed reply is the last the application is handed: one it cannot take leaves nothing
     /// to answer it with.
     fn failed(&mut self, failure: &Failure) {
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "the failed reply is the last the application is handed: one it cannot take \
+                leaves nothing to answer it with"
+        )]
         self.deliver(&Reply::failed(failure)).ok();
     }
 }
@@ -187,6 +192,11 @@ fn settle_into<T: Send + 'static>(
                 Ok(handle) => (handle, None),
                 Err(failure) => (0, Some(failure.bridge())),
             };
+            #[expect(
+                clippy::unused_result_ok,
+                reason = "the settle call is the only way back to the JVM: one it cannot take \
+                    leaves its exception pending there"
+            )]
             vm.attach_current_thread(|env| -> jni::errors::Result<()> {
                 let error = error.map(|message| env.new_string(message)).transpose()?;
                 let none = JObject::null();
@@ -309,6 +319,11 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_post<'local>(
         Host::find(store(handle)).call(
             bytes,
             Answer::new(Box::new(move |reply| {
+                #[expect(
+                    clippy::unused_result_ok,
+                    reason = "the settle call is the only way back to the JVM: one it cannot take \
+                        leaves its exception pending there"
+                )]
                 vm.attach_current_thread(|env| -> jni::errors::Result<()> {
                     let buffer = direct_with(env, reply.len(), &mut |out| reply.write_to(out))?;
                     env.call_method(
@@ -389,6 +404,10 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_network<'local>(
     online: jboolean,
 ) {
     bridge(&mut env, "network", &mut |_| {
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "a closed store ignores reachability, and a panic is the store's own to report"
+        )]
         Host::find(store(handle))
             .give(vec![CoreInput::Network { online }])
             .ok();
@@ -867,6 +886,10 @@ fn throw(env: &mut Env<'_>, message: &str) {
     if env.exception_check() {
         return;
     }
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a throw that fails leaves the JVM's own pending exception, which the caller sees"
+    )]
     env.throw_new(
         JNIString::new("java/lang/IllegalStateException"),
         JNIString::new(message),

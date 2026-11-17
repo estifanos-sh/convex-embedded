@@ -102,6 +102,10 @@ impl Urls {
     /// Removes every file written behind a local file URL.
     pub(crate) fn sweep(&self) {
         if let Some(directory) = &self.cache {
+            #[expect(
+                clippy::unused_result_ok,
+                reason = "a file left behind is unreachable: every URL that named it is spent"
+            )]
             std::fs::remove_dir_all(directory).ok();
         }
     }
@@ -222,6 +226,11 @@ impl Core {
     }
 
     fn discard(&mut self, stage: u64) {
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "a stage the store cannot discard is the store's failure, which its next job \
+                reports"
+        )]
         self.stored(&mut |store| {
             store.stage().discard(stage);
             Ok(())

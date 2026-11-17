@@ -91,6 +91,7 @@ fn text_json(text: &str, out: &mut String) {
             '\\' => out.push_str("\\\\"),
             c if c < ' ' => {
                 use std::fmt::Write;
+                #[expect(clippy::unused_result_ok, reason = "writing to a String never fails")]
                 write!(out, "\\u{:04x}", u32::from(c)).ok();
             }
             c => out.push(c),

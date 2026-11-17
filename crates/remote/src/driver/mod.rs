@@ -668,6 +668,11 @@ impl RemoteDriver {
                     {
                         // An ended driver has no turn to fail: a store that cannot keep the
                         // receipt has ended too.
+                        #[expect(
+                            clippy::unused_result_ok,
+                            reason = "an ended driver has no turn to fail: a store that cannot \
+                                keep the receipt has ended too"
+                        )]
                         self.session
                             .store
                             .settle(&posted, result, false, now.now_ms())

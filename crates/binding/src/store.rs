@@ -84,8 +84,8 @@ fn scalars(key: Vec<storage::ColValue>) -> Vec<Scalar> {
     key.into_iter().map(Into::into).collect()
 }
 
-fn bounds(bounds: Option<Vec<Bound>>) -> Option<Vec<storage::Bound>> {
-    bounds.map(|bounds| bounds.into_iter().map(Into::into).collect())
+fn bounds(bounds: Vec<Bound>) -> Vec<storage::Bound> {
+    bounds.into_iter().map(Into::into).collect()
 }
 
 impl TryFrom<ReadSpec> for storage::ReadSpec {
@@ -95,7 +95,7 @@ impl TryFrom<ReadSpec> for storage::ReadSpec {
         Ok(Self {
             table: spec.table,
             index: spec.index,
-            bounds: bounds(spec.bounds),
+            bounds: spec.bounds.map(bounds),
             order: match spec.order {
                 crate::Order::Asc => storage::Order::Asc,
                 crate::Order::Desc => storage::Order::Desc,

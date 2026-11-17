@@ -1282,7 +1282,7 @@ impl Session<'_, '_> {
             )
             .encode()
         };
-        let _ = fields;
+        drop(fields);
         Ok(page_answer(
             rows,
             answer.is_done(exhausted),

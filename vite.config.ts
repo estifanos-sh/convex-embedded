@@ -236,8 +236,8 @@ export default defineConfig({
         dependsOn: ["sources"],
         cache: { env: ["CONVEX_EMBEDDED_SOURCES"] },
         command: [
-          "cargo clippy --workspace --all-targets --locked -- -D warnings",
-          "cargo clippy --workspace --all-targets --locked --all-features -- -D warnings",
+          "cargo clippy --workspace --all-targets --locked",
+          "cargo clippy --workspace --all-targets --locked --all-features",
           "node tools/build.ts clippy",
         ],
       },
