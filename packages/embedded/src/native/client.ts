@@ -1,5 +1,4 @@
-import type { BaseConvexClientOptions } from "convex/browser";
-
+import type { ConvexOptions } from "../client/client";
 import type { OpenTelemetry } from "../client/otel";
 import { embeddedSchema, pack } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
@@ -17,10 +16,10 @@ const DEFAULT_PATH = "embedded.store";
  * Convex's client options.
  *
  * @remarks `path` selects the on-device database. A Convex option the device cannot honour is
- * refused `EMBEDDED_UNSUPPORTED`.
+ * not in the type, and one passed anyway is refused `EMBEDDED_UNSUPPORTED`.
  * @public
  */
-export interface ConvexEmbeddedClientOptions extends BaseConvexClientOptions {
+export interface ConvexEmbeddedClientOptions extends ConvexOptions {
   /** The application's `@opentelemetry/api` module; every diagnostic span is mirrored into it. */
   otel?: OpenTelemetry;
   /**

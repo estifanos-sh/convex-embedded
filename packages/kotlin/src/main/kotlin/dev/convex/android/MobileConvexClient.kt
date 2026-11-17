@@ -204,6 +204,19 @@ class MobileConvexClient(
         }
     }
 
+    /**
+     * Drops the stored rows of the signed-in user, or of the signed-out partition when no one is
+     * signed in: their tables, field copies and ids. Writes not yet sent stay in the outbox and
+     * sync when the deployment is reachable; nothing is lost. Other users' partitions are untouched.
+     */
+    override suspend fun clear() {
+        try {
+            hosted { device -> device.clear() }
+        } catch (error: StoreFailure) {
+            throw internal(error.failure)
+        }
+    }
+
     /** Returns once every write committed before it is durable on the device, surviving a power cut. */
     override suspend fun flush() {
         try {

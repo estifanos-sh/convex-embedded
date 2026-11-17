@@ -1,8 +1,7 @@
-import type { BaseConvexClientOptions } from "convex/browser";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { EmbeddedClient } from "../client/client";
+import { EmbeddedClient, type ConvexOptions } from "../client/client";
 import type { OpenTelemetry } from "../client/otel";
 import { Application } from "./application";
 import type { ThreadData } from "./host";
@@ -14,10 +13,10 @@ const DEFAULT_PATH = "embedded.store";
  * Options for the Node and Bun native-storage clients: Convex's client options beside the store's.
  *
  * @remarks The store, its runtime and the application's functions run on a worker thread the
- * client owns. A Convex option the device cannot honour is refused `EMBEDDED_UNSUPPORTED`.
+ * client owns. A Convex option the device cannot honour is not in the type, and one passed anyway is refused `EMBEDDED_UNSUPPORTED`.
  * @public
  */
-export interface ConvexEmbeddedClientOptions extends BaseConvexClientOptions {
+export interface ConvexEmbeddedClientOptions extends ConvexOptions {
   /**
    * The application's generated module, `convex/_embedded/contract.ts` as the build emits it: a
    * `file:` URL, or a path resolved from the working directory. The store's worker thread loads

@@ -12,6 +12,10 @@ Journal:
   rule: Watches answer no `journal` and restore none; the pin carries what a journal would.
   from: [Pin]
 
+Experimental:
+  rule: "`usePaginatedQuery_experimental` is refused `EMBEDDED_UNSUPPORTED`."
+  from: [principles.Typed]
+
 Pending:
   rule: >-
     A page refused `EMBEDDED_PENDING` offline (queries/watches.yaml, Unreturned) makes
@@ -19,10 +23,6 @@ Pending:
     page holding a withheld member the store lacks takes the list down offline until the
     deployment's copy lands.
   from: [Paginated, queries/watches.Unreturned, principles.Convex]
-
-Experimental:
-  rule: "`usePaginatedQuery_experimental` is refused `EMBEDDED_UNSUPPORTED`."
-  from: [principles.Typed]
 
 Pin:
   rule: >-

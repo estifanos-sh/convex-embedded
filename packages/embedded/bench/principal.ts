@@ -9,7 +9,12 @@ import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Partition, Principal, Unpushed } from "../../../docs/spec/sync/auth/partitions.yaml";
+import type {
+  Clear,
+  Partition,
+  Principal,
+  Unpushed,
+} from "../../../docs/spec/sync/auth/partitions.yaml";
 import type { Paused } from "../../../docs/spec/sync/auth/switch.yaml";
 
 const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
@@ -186,6 +191,9 @@ class Wire {
  *    session, which then signs out and ends, lands once the next session of the same user signs
  *    in, its replay's `getAuthUserId` the user.
  *
+ * 5. `clear`: a write offline, then `clear()`: the user's rows held go (0 held), the writes in
+ *    flight stay as many, and back online the owed write lands once, under the user ({@link Clear}).
+ *
  * Counted: row bodies, identity reads and push calls in each phase; each identity read and push
  * call is one `getSession` on the deployment, and the device's own runs make none.
  */
@@ -292,6 +300,26 @@ export class PrincipalCheck {
     await bounded(`${stage}: idle`, device.idle());
     const bind = wire.take();
 
+    stage = "clear";
+    device.network.cut();
+    await bounded(stage, device.mutation(add, { run, n: scale + 2 }));
+    const heldBefore = (await device.query(mine, { run })) as Owned;
+    const owedBefore = device.inflight();
+    await bounded(`${stage}: clear`, device.clear());
+    const heldAfter = (await device.query(mine, { run })) as Owned;
+    const owedAfter = device.inflight();
+    device.network.raise();
+    await bounded(`${stage}: idle`, device.idle());
+    const landing = ((await as(second).query(mine, { run })) as Owned) ?? [];
+    const cleared = landing.filter((row) => row.n === scale + 2);
+    if (heldAfter?.length !== 0)
+      failures.push(`clear: the store holds ${heldAfter?.length} rows after clear, not 0`);
+    if (owedAfter !== owedBefore)
+      failures.push(`clear: ${owedBefore} writes in flight before clear, ${owedAfter} after`);
+    if (cleared.length !== 1 || cleared[0]?.owner !== first.user)
+      failures.push(`clear: the deployment holds ${JSON.stringify(cleared)} for the owed write`);
+    wire.take();
+
     stage = "left";
     device.network.cut();
     await bounded(stage, device.mutation(add, { run, n: scale + 1 }));
@@ -332,6 +360,13 @@ export class PrincipalCheck {
     clearTimeout(guard);
     for (const failure of failures) console.error(`principal: ${failure}`);
     const phases = { read, signedOut, again, bind, left, next };
+    const clearing = {
+      heldBefore: heldBefore?.length,
+      heldAfter: heldAfter?.length,
+      owedBefore,
+      owedAfter,
+      landed: cleared.length,
+    };
     const row: Row = {
       browser: "node",
       scale,
@@ -355,6 +390,7 @@ export class PrincipalCheck {
       offline: Array.isArray(offline) ? offline.length : offline,
       whoami: { deployed, local, revoked },
       phases,
+      clearing,
       check: { pass: failures.length === 0, failures },
     };
     console.log(`principal: ${JSON.stringify(report)}`);

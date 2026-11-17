@@ -309,11 +309,11 @@ export class Replica implements ReplicaPort {
   }
 
   /**
-   * Clears the store as the devtools panel does: the partition's rows go, and the store takes a
-   * fresh replica, keeping the one it left for the deployment to retire.
+   * Clears the signed-in user's partition as the client's `clear()` does: its rows go, and the
+   * store takes a fresh replica, keeping the one it left for the deployment to retire.
    */
   clear(): Promise<void> {
-    return this.client()[handle].store.clear();
+    return this.client().clear();
   }
 
   /**
@@ -417,6 +417,11 @@ export class Replica implements ReplicaPort {
   /** The client's connection state, for a workload that reports where it stalled. */
   state(): unknown {
     return this.client()[handle].connection.get();
+  }
+
+  /** The writes the device committed and the deployment has not settled. */
+  inflight(): number {
+    return this.client()[handle].connection.get().session.inflightMutations;
   }
 
   stall(): Promise<string | undefined> {

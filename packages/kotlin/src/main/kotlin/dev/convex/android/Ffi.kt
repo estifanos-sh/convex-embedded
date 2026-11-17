@@ -147,6 +147,9 @@ interface MobileConvexClientInterface {
     /** Returns once every write committed before it is durable on the device; does nothing by default. */
     suspend fun flush() {}
 
+    /** Drops the signed-in user's stored rows; writes not yet sent stay and sync. Does nothing by default. */
+    suspend fun clear() {}
+
     /** Closes the client's store and ends its replication; does nothing by default. */
     suspend fun close() {}
 }

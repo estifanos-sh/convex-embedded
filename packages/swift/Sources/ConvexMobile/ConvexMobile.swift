@@ -173,6 +173,16 @@ public class ConvexClient {
     try await ffiClient.flush()
   }
 
+  /// Drops the signed-in user's stored rows, as a sign-out flow does before ``logout()``: call it
+  /// once ``watchConnectionState()`` shows no mutation in flight to leave nothing of the user on the
+  /// device. Writes not yet sent stay in the outbox and sync when the deployment is reachable;
+  /// nothing is lost. Other users' rows are untouched, and watches reread the emptied partition.
+  ///
+  /// Not in convex-swift. Opens the store if no call has yet.
+  public func clear() async throws {
+    try await ffiClient.clear()
+  }
+
   /// Closes the device's store once every write is durable, and ends its replication.
   ///
   /// Not in convex-swift. The store settles every call in flight as it closes (a hosted call a

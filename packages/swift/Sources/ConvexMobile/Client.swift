@@ -135,6 +135,9 @@ public protocol MobileConvexClientProtocol: AnyObject {
   /// Returns once every write committed before it is durable on the device.
   func flush() async throws
 
+  /// Drops the signed-in user's stored rows; writes not yet sent stay and sync.
+  func clear() async throws
+
   /// Closes the client's store and ends its replication.
   func close() async throws
 }
@@ -142,6 +145,9 @@ public protocol MobileConvexClientProtocol: AnyObject {
 extension MobileConvexClientProtocol {
   /// Does nothing: a client with no store of its own has nothing to make durable.
   public func flush() async throws {}
+
+  /// Does nothing: a client with no store of its own has nothing to clear.
+  public func clear() async throws {}
 
   /// Does nothing: a client with no store of its own has nothing to close.
   public func close() async throws {}

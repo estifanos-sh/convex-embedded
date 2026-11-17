@@ -344,6 +344,10 @@ final class Device: CorePerformer, @unchecked Sendable {
     _ = try await ask { .flush(call: $0) }
   }
 
+  func clear() async throws {
+    _ = try await ask { .reset(call: $0) }
+  }
+
   /// The core or this host failed: everything waiting on the core is refused with `error`, typed,
   /// and a write `EMBEDDED_COMMIT_INDETERMINATE` (docs/spec/storage/end.md, Unknown).
   func fail(_ error: Error) {

@@ -23,6 +23,8 @@ import type { AuthSource } from "../storage/types";
 import type { StopOnUpdate } from "./watch";
 import type { Transition } from "../lib/transition";
 import { Queries, type QuerySource } from "./queries";
+import { Claims } from "./claims";
+import { Update, type Unsubscribe } from "./update";
 import type { QueryWatch } from "./query-watch";
 import { Lines } from "./lines";
 import { Logger, type ConvexLogger } from "./logger";
@@ -64,6 +66,7 @@ import type { Protocol } from "../../../../docs/spec/sync/status.yaml";
 import type { Waits } from "../../../../docs/spec/storage/opfs.md";
 import type { Inflight } from "../../../../docs/spec/sync/status.yaml";
 import type { Manifest } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Clear } from "../../../../docs/spec/sync/auth/partitions.yaml";
 
 /**
  * One traced unit of client or runtime work.
@@ -106,7 +109,7 @@ export interface EmbeddedRunner extends Runner {
 /** @internal */
 export interface EmbeddedClientOptions {
   /** Convex's client options, as the application passed them to its host's client. */
-  convex?: BaseConvexClientOptions;
+  convex?: ConvexOptions;
   /** The application's `@opentelemetry/api` module; every span is mirrored into its tracer. */
   otel?: OpenTelemetry;
   hosted?: ConvexEmbeddedRemoteOptions;
@@ -135,7 +138,7 @@ type QueryReference = Ref<"query">;
  * worker thread, the native host), and its tokens are read by the core, which waits on events
  * and keeps no clock for a token (Principle 3).
  */
-const REFUSED: Partial<Record<keyof BaseConvexClientOptions, string>> = {
+const REFUSED = {
   webSocketConstructor:
     "the replication socket is opened where the store runs, which a socket made here cannot reach",
   onServerDisconnectError: "the replication session reports its socket's end in its status",
@@ -144,7 +147,13 @@ const REFUSED: Partial<Record<keyof BaseConvexClientOptions, string>> = {
     "the core fetches a token when the deployment asks for one, never on a clock",
   expectAuth: "calls wait for the identity the core admits, not for a first token",
   initialAuthTokenReuse: "the core fetches a token for every connection it authenticates",
-};
+} as const satisfies Partial<Record<keyof BaseConvexClientOptions, string>>;
+
+/**
+ * Convex's client options the device's client takes: those a device cannot honour are not in the
+ * type, and a caller that passes one anyway is refused at construction.
+ */
+export type ConvexOptions = Omit<BaseConvexClientOptions, keyof typeof REFUSED>;
 
 /**
  * The platform-neutral Convex Embedded client, a drop-in for Convex's `ConvexReactClient`:
@@ -195,6 +204,8 @@ export class EmbeddedClient implements QuerySource {
   /** Convex's view of the connection, written whenever one of its facts moves. */
   private readonly convex = new Signal<ConnectionState>(convexState(IDLE_SESSION), true);
   private readonly protocolState = new Signal<ProtocolState>("current", true);
+  /** The token the provider set now last returned, as `getAuth` reads it. */
+  private held: string | undefined;
   private readonly queries = new Queries(this);
   private readonly unsaved: UnsavedWarning;
   private readonly log: ConvexLogger;
@@ -251,6 +262,16 @@ export class EmbeddedClient implements QuerySource {
   clearAuth(): void {
     this.ensureNotClosed();
     this.install(undefined, undefined);
+  }
+
+  /**
+   * The token the provider last returned and its claims, as `ConvexClient.getAuth`; `undefined`
+   * until the core has fetched one for the provider set now, and after `clearAuth`. The claims are
+   * read from the token without verifying it, as Convex's are.
+   */
+  getAuth(): { token: string; decoded: Record<string, unknown> } | undefined {
+    const token = this.held;
+    return token === undefined ? undefined : { token, decoded: Claims.decode(token) ?? {} };
   }
 
   /**
@@ -312,7 +333,7 @@ export class EmbeddedClient implements QuerySource {
         this.ready(async (runner) => runner.rows.write(table, id, fields)),
       remove: (table: string, id: string) =>
         this.ready(async (runner) => runner.rows.delete(table, id)),
-      clear: () => this.ready(async (runner) => runner.rows.clear()),
+      clear: () => this.clear(),
     },
   };
 
@@ -566,12 +587,32 @@ export class EmbeddedClient implements QuerySource {
   }
 
   /**
+   * Convex's `ConvexClient.onUpdate`: calls `callback` with the query's result each time one
+   * lands, the one already landed included, as {@link EmbeddedClient.watchQuery} reads it, and
+   * `onError` (else an unhandled rejection) with the error it throws. A query still loading is not
+   * called. Opens the client if it was not opened.
+   *
+   * @returns Convex's `Unsubscribe`: a function that stops the calls, with `unsubscribe` the same
+   * and `getCurrentValue()` the latest result, `undefined` while it loads, throwing the query's
+   * error.
+   * @throws {@link EmbeddedError} `EMBEDDED_CLOSED` after `close()`.
+   */
+  onUpdate<Query extends Ref<"query">>(
+    query: Query,
+    args: FunctionArgs<Query>,
+    callback: (result: FunctionReturnType<Query>) => unknown,
+    onError?: (error: Error) => unknown,
+  ): Unsubscribe<FunctionReturnType<Query>> {
+    return new Update(this.watchQuery(query, args), () => this.current(), callback, onError).handle;
+  }
+
+  /**
    * Convex's `prewarmQuery`: subscribes the query so a component that reads it next finds its
    * result. The subscription ends on the query's first answer, not after Convex's five seconds:
-   * no wait here ends on elapsed time (Principle 3), so `extendSubscriptionFor` is refused.
+   * no wait here ends on elapsed time (Principle 3), so `extendSubscriptionFor` is typed `never` and refused where passed anyway.
    */
   prewarmQuery<Query extends Ref<"query">>(
-    queryOptions: QueryOptions<Query> & { extendSubscriptionFor?: number },
+    queryOptions: QueryOptions<Query> & { extendSubscriptionFor?: never },
   ): void {
     if (queryOptions.extendSubscriptionFor !== undefined) {
       throw new EmbeddedUnsupportedError(
@@ -701,6 +742,22 @@ export class EmbeddedClient implements QuerySource {
         throw error;
       },
     );
+  }
+
+  /**
+   * Drops the signed-in user's stored rows, as {@link Clear} states: every table, field copy and id
+   * the user's partition holds, and a new replica for it. Writes not yet sent stay in the outbox
+   * and sync, so nothing is lost; other users' partitions are untouched. Call it once
+   * `connectionState().inflightMutations` is 0 to leave nothing of the user on the device. Unlike
+   * {@link EmbeddedClient.reset}, which erases the whole store and its outbox, it loses no write.
+   * Watches reread the emptied partition.
+   *
+   * @returns Resolves once the partition is empty.
+   * @throws {@link EmbeddedError} `EMBEDDED_CLOSED` after `close()`.
+   */
+  async clear(): Promise<void> {
+    const runner = await this.runner();
+    await runner.rows.clear();
   }
 
   /**
@@ -978,7 +1035,11 @@ export class EmbeddedClient implements QuerySource {
       fetchToken === undefined
         ? undefined
         : {
-            token: async (forceRefreshToken) => (await fetchToken({ forceRefreshToken })) ?? null,
+            token: async (forceRefreshToken) => {
+              const token = (await fetchToken({ forceRefreshToken })) ?? null;
+              if (this.installed?.source === source) this.held = token ?? undefined;
+              return token;
+            },
             change: (authenticated) => {
               if (this.reporting !== source) return;
               try {
@@ -990,6 +1051,7 @@ export class EmbeddedClient implements QuerySource {
           };
     this.installed = { source };
     this.reporting = undefined;
+    this.held = undefined;
     const { runner } = this.settings;
     if (runner !== undefined) {
       this.installing = this.hand(runner, source);

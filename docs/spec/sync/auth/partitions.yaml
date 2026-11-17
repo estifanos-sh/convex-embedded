@@ -46,6 +46,15 @@ Unpushed:
   from: [Partition, principles.NoLoss]
   checked: [online]
 
+Clear:
+  rule: >-
+    `clear()` empties the partition the store stands in, the signed-in user's once admitted, as a
+    reset does (Partition): its rows, field copies and id mappings go, it takes a new replica, and
+    its unsent writes stay in the outbox and land under their own principal (Unpushed). It is not
+    the client's `reset()`, which erases the whole store and its outbox.
+  from: [Partition, Unpushed, principles.NoLoss]
+  checked: [principal]
+
 Answered:
   rule: >-
     The core answers a call or watch only while the store stands in its identity's partition; until

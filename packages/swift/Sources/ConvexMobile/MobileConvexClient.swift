@@ -88,6 +88,18 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     }
   }
 
+  /// Drops the stored rows of the signed-in user, or of the signed-out partition when no one is
+  /// signed in: their tables, field copies and ids. Writes not yet sent stay in the outbox and sync
+  /// when the deployment is reachable; nothing is lost. Other users' partitions are untouched.
+  public func clear() async throws {
+    let device = try await opening.device()
+    do {
+      try await device.clear()
+    } catch {
+      throw Self.failure(error)
+    }
+  }
+
   /// Closes the store once every write is durable and ends replication; the store settles every
   /// call in flight as it closes, and a later call fails `EMBEDDED_CLOSED`.
   public func close() async throws {

@@ -404,6 +404,10 @@ internal class Device private constructor(
     ask { CoreInput.Flush(it) }
   }
 
+  suspend fun clear() {
+    ask { CoreInput.Reset(it) }
+  }
+
   /**
    * Closes the store once every write is durable and releases everything the host holds. The core
    * settles the calls in flight before its close completes; whatever is still waiting after it is

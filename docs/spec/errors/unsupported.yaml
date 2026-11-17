@@ -6,13 +6,13 @@ Socket:
     Options for a socket or token clock the device lacks are refused (`webSocketConstructor`,
     `onServerDisconnectError`, `reportDebugInfoToConvex`, `authRefreshTokenLeewaySeconds`,
     `expectAuth`, `initialAuthTokenReuse`): the socket opens where the store runs, and the core
-    fetches a token when asked.
+    fetches a token when asked. The client's option types omit them; one passed anyway is refused.
   from: [principles.Typed]
 
 Prewarm:
   rule: >-
-    `prewarmQuery`'s `extendSubscriptionFor` is refused: a prewarmed query is held until its first
-    answer, never for a time.
+    `prewarmQuery`'s `extendSubscriptionFor` is typed `never`, and refused where passed anyway: a
+    prewarmed query is held until its first answer, never for a time.
   from: [principles.Events]
 
 Opfs:

@@ -27,6 +27,9 @@ Convex's members, and a few of its own:
 | `url`, `logger`                                       | the deployment's URL (`EMBEDDED_OFFLINE` with none) and the client's logger, as Convex's                                             |
 | `trace.subscribe(listener)`                           | every diagnostic span the client and its runtime produce                                                                             |
 | `flush()`                                             | resolves once every write committed before it survives a power cut                                                                   |
+| `onUpdate(query, args, callback, onError?)`           | `ConvexClient`'s: calls back with each result, returns its `Unsubscribe`                                                             |
+| `getAuth()`                                           | `ConvexClient`'s: the token the provider last returned and its claims                                                                |
+| `clear()`                                             | drops the signed-in user's stored rows; unsent writes stay and sync (below)                                                          |
 | `reset()`                                             | deletes the whole local store and opens it again empty (below)                                                                       |
 | `close()`, `[Symbol.asyncDispose]()`                  | lets accepted mutations commit, then closes; idempotent                                                                              |
 
@@ -108,10 +111,15 @@ Omit the URL (`undefined`) for a device-only client: hosted calls and `client.ur
 Of Convex's options, `logger`, `verbose`, `unsavedChangesWarning` and
 `skipConvexDeploymentUrlCheck` work as in Convex. `webSocketConstructor`,
 `onServerDisconnectError`, `reportDebugInfoToConvex`, `authRefreshTokenLeewaySeconds`,
-`expectAuth` and `initialAuthTokenReuse` are refused `EMBEDDED_UNSUPPORTED`: the replication
-socket is opened where the store runs, and the core fetches a token when the deployment asks for
-one. `prewarmQuery`'s `extendSubscriptionFor` and `usePaginatedQuery_experimental` are refused the
-same way.
+`expectAuth` and `initialAuthTokenReuse` are not in the options' type, and one passed anyway is
+refused `EMBEDDED_UNSUPPORTED`: the replication socket is opened where the store runs, and the core
+fetches a token when the deployment asks for one. `prewarmQuery`'s `extendSubscriptionFor` is typed
+`never` and refused where passed anyway. `usePaginatedQuery_experimental` is refused the same way; use
+`usePaginatedQuery`.
+
+The client also carries `ConvexClient`'s methods from `convex/browser` (`onUpdate`, `getAuth`),
+so code written against it runs unchanged. `clear()` drops the signed-in user's stored rows and
+keeps the writes not yet sent, which sync; `reset()` erases the whole store and its outbox.
 
 ## Further reading
 

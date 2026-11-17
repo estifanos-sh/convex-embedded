@@ -1,6 +1,4 @@
-import type { BaseConvexClientOptions } from "convex/browser";
-
-import { EmbeddedClient } from "../client/client";
+import { EmbeddedClient, type ConvexOptions } from "../client/client";
 import type { Functions } from "../client/described";
 import type { BundleIdentity } from "../worker/identity";
 import { WorkerRunner } from "./proxy";
@@ -8,10 +6,10 @@ import { WorkerRunner } from "./proxy";
 /**
  * Browser client configuration: Convex's client options.
  *
- * @remarks A Convex option the device cannot honour is refused `EMBEDDED_UNSUPPORTED`.
+ * @remarks A Convex option the device cannot honour is not in the type, and one passed anyway is refused `EMBEDDED_UNSUPPORTED`.
  * @public
  */
-export interface ConvexEmbeddedClientOptions extends BaseConvexClientOptions {
+export interface ConvexEmbeddedClientOptions extends ConvexOptions {
   /** @internal */
   readonly __convexEmbeddedClientOptionsBrand?: never;
 }
