@@ -934,7 +934,7 @@ fn moved(ground: &Ground, n: u32) -> Result<Counted, String> {
     let signed = |store: &EmbeddedStore| {
         store
             .identity()
-            .write("user-a", Some(&Value::String("a".to_owned())))
+            .write("user-a", Some(&Value::String("a".to_owned())), None)
     };
     let path = ground.dir.join(format!("moved-{n}"));
     let mut leader = Leader::prepared(ground.pack, &path, false, &signed)?;

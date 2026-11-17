@@ -77,6 +77,7 @@ import { DiscloseCheck } from "./disclose";
 import { DraftsCheck } from "./drafts";
 import { EndedCheck } from "./ended";
 import { IdleCheck } from "./idle";
+import { PrincipalCheck } from "./principal";
 import { SigninCheck } from "./signin";
 import { RefsCheck } from "./refs";
 import { SpreadCheck } from "./spread";
@@ -511,6 +512,7 @@ const SPECS: Record<string, Spec> = {
   disclose: { devices: 1, notes: 0, into: one },
   unlanded: { devices: 1, notes: 0, into: one },
   logs: { devices: 1, notes: 0, into: one },
+  principal: { devices: 1, notes: 0, into: one },
   signin: { devices: 1, notes: 0, into: one },
   refs: { devices: 1, notes: 0, into: one },
   owners: { devices: 1, notes: 0, into: one },
@@ -860,6 +862,8 @@ if (workload === "search") {
     { url, scale, operations, out, stores, settleMs, guardMs },
     browser === undefined || built === undefined ? undefined : { name: browser, built },
   ).run();
+} else if (workload === "principal") {
+  await new PrincipalCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "signin") {
   await new SigninCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "owners") {

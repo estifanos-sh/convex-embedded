@@ -1490,7 +1490,7 @@ pub(super) fn uncarried(dir: &Path, held: usize) -> Result<u64, StorageError> {
     let fenced = outboxes(&path)?;
     let seq = put(&store, "mine", held)?;
     applied(&store, "mine", seq)?;
-    store.identity().write("identity", None)?;
+    store.identity().write("identity", None, None)?;
     store.wal().fence_write()?;
     let copy = fresh(dir, &format!("scale-uncarried-{held}-cut"));
     image(&path, &copy)?;

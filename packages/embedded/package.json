@@ -255,6 +255,7 @@
   },
   "devDependencies": {
     "@automerge/automerge": "catalog:",
+    "@convex-dev/auth": "catalog:",
     "@convex-dev/react-query": "catalog:",
     "@rspack/core": "catalog:",
     "@tanstack/react-query": "catalog:",

@@ -140,6 +140,7 @@ const CHECKS = [
   "unlanded",
   "logs",
   "signin",
+  "principal",
   "refs",
   "owners",
   "spread",

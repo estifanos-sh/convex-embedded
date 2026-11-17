@@ -14,6 +14,7 @@ import type { Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Carried, Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 import type { Written } from "../../../../docs/spec/fields/log.yaml";
+import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
 
 /**
@@ -149,11 +150,15 @@ export const batchAnswerValidator = v.object({
 });
 export type BatchAnswer = Infer<typeof batchAnswerValidator>;
 
-/** What a device's record of a replicated mutation carries to the mutation's transport. */
+/**
+ * What a device's record of a replicated mutation carries to the mutation's transport, the key of
+ * its pusher's principal among it, which the push call resolved once ({@link Principal}).
+ */
 export const replayValidator = v.object({
   deployment: v.string(),
   replicaId: v.string(),
   replicaRoot: v.string(),
+  identity: v.optional(v.string()),
   contractId: v.string(),
   epoch: epochValidator,
   acked: v.number(),

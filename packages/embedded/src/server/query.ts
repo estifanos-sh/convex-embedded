@@ -35,6 +35,7 @@ import { Lineages } from "./lineage";
 import { boundaryValidator, readValidator } from "../component/pages";
 import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
+import { GET_SESSION } from "./session";
 import type { Installation } from "./installation";
 import { Transport } from "./transport";
 import { Meter } from "../component/meter";
@@ -43,6 +44,7 @@ import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { REPLICA_TABLE } from "../component/revision";
 import type { Internal } from "../../../../docs/spec/runtime/meta.yaml";
+import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Reduced, Stand, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/reset.md";
@@ -706,8 +708,9 @@ export function unplaced(
 }
 
 /**
- * A replicated function's `runQuery`: a component read projected to the replicated shape, or an
- * app query the manifest places as replicated, run through `call`.
+ * A replicated function's `runQuery`: a component read projected to the replicated shape, Convex
+ * Auth's `getSession` run as itself ({@link Principal}), or an app query the manifest places as
+ * replicated, run through `call`.
  */
 export function replicatedRunQuery<DataModel extends GenericDataModel>(
   { tableNames, manifest }: Installation,
@@ -746,6 +749,8 @@ export function replicatedRunQuery<DataModel extends GenericDataModel>(
         await call(reference, bound, options),
       );
     }
+    if (referencePath(reference) === referencePath(GET_SESSION))
+      return await call(reference, args, options);
     assertReplicated(manifest, reference, "query");
     return await nested(reference, args, options);
   });

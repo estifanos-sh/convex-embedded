@@ -29,7 +29,6 @@ ignores:
   - packages/embedded/src/sequence/v2/view.ts # 1 hit
   - packages/embedded/src/server/answer.ts # 1 hit
   - packages/embedded/src/server/batch.ts # 1 hit
-  - packages/embedded/src/server/identities.ts # 1 hit
   - packages/embedded/src/server/kinds.ts # 1 hit
   - packages/embedded/src/server/numbers.ts # 1 hit
   - packages/embedded/src/server/runs.ts # 1 hit

@@ -34,7 +34,6 @@ import { type HostedIds, validateJson } from "../client/validate";
 import { encodeValidator } from "../schema/meta";
 import { fieldValue } from "../schema/field";
 import { Writer } from "../sequence/id";
-import { Identities } from "./identities";
 import {
   Envelopes,
   type Forwarded,
@@ -299,7 +298,7 @@ export class Mutation {
     const { pushed } = replay;
     const runtime = currentRuntime({ contractId: replay.contractId });
     const writer = Writer.replica(replay.replicaId).bytes.slice().buffer;
-    const identity = await Identities.of(ctx);
+    const { identity } = replay;
     const carried =
       pushed.files.length === 0
         ? []

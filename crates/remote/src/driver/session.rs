@@ -31,11 +31,14 @@ use crate::{
 const AUTH_CONFIRMATION_ATTEMPTS: u32 = 2;
 
 /// What `embedded:pull identity` answered: the wire contract it accepted, the partition key it names
-/// (the unauthenticated one when it names none), and the user identity it holds, if any.
+/// (the unauthenticated one when it names none), the user identity it holds, if any, and the user
+/// that identity's Convex Auth session belongs to, when it is one
+/// (docs/spec/sync/auth/partitions.yaml, Principal).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcceptedIdentity {
     pub identity: Option<Value>,
     pub identity_key: String,
+    pub user: Option<String>,
     pub contract_id: String,
 }
 
@@ -78,9 +81,19 @@ pub(crate) fn parse_identity_response(
             Some(identity.clone())
         }
     };
+    let user = match answer.get("userId") {
+        None => None,
+        Some(Value::String(user)) if identity.is_some() => Some(user.clone()),
+        Some(_) => {
+            return Err(RemoteError::protocol(
+                "embedded:pull identity names a session's user that is not text, or no identity",
+            ));
+        }
+    };
     Ok(AcceptedIdentity {
         identity,
         identity_key,
+        user,
         contract_id,
     })
 }
@@ -971,9 +984,12 @@ impl Session {
         self.store.refused()?;
         let key = accepted.identity_key.clone();
         let identity = accepted.identity.clone();
+        let user = accepted.user.clone();
         self.store.write(move |store| {
             store.deployment().write(&deployment)?;
-            Ok(store.identity().write(&key, identity.as_ref())?)
+            Ok(store
+                .identity()
+                .write(&key, identity.as_ref(), user.as_deref())?)
         })
     }
 }

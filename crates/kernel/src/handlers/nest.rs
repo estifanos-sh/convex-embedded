@@ -20,6 +20,12 @@ use super::state::{EffectsMark, Frame, Staged};
 /// The component function that pages a row's revisions.
 const LIST: &str = "_component/embedded/rev:list";
 
+/// Convex Auth 2.0's `getSession` at the core component's one mount, `auth`, as `getAuthUserId`
+/// names it (`@convex-dev/auth` `server/userId.ts`, `lib/coreComponent.ts`), and the name the
+/// meter counts its call under, a component query's.
+const SESSION: &str = "_reference/childComponent/auth/public/getSession";
+const SESSION_NAME: &str = "_component/auth/public:getSession";
+
 /// convex-backend `common/src/knobs.rs`, `MAX_REACTOR_CALL_DEPTH`: the depth from which a function
 /// calls no other, the deployment's run of a replicated function being one call deep
 /// (docs/spec/mutations/nested.yaml, Depth).
@@ -41,6 +47,20 @@ fn describe(kind: Kind) -> &'static str {
         Kind::Query => "query",
         Kind::Mutation => "mutation",
         Kind::Action => "action",
+    }
+}
+
+/// The registered name of the function a nested call names, by its path or the embedded
+/// component's reference.
+fn named(argument: &Value) -> Result<String, Fault> {
+    if let Some(named) = text(argument, "name") {
+        Ok(canonical(named).to_owned())
+    } else if let Some(name) = text(argument, "reference").and_then(component) {
+        Ok(name)
+    } else {
+        Err(unsupported(
+            "Unsupported component function reference: a nested call names a function by its path or the embedded component's.",
+        ))
     }
 }
 
@@ -93,15 +113,10 @@ impl Session<'_, '_> {
 
     pub(super) fn nest(&mut self, argument: &Value) -> Result<Value, Fault> {
         let call = self.count(argument)?;
-        let name = if let Some(named) = text(argument, "name") {
-            canonical(named).to_owned()
-        } else if let Some(name) = text(argument, "reference").and_then(component) {
-            name
-        } else {
-            return Err(unsupported(
-                "Unsupported component function reference: a nested call names a function by its path or the embedded component's.",
-            ));
-        };
+        if text(argument, "reference") == Some(SESSION) {
+            return self.session(argument);
+        }
+        let name = named(argument)?;
         let kind = match text(argument, "kind") {
             Some("mutation") => Kind::Mutation,
             _ => Kind::Query,
@@ -191,6 +206,35 @@ impl Session<'_, '_> {
         out.insert("name", Value::String(name));
         out.insert("args", args);
         Ok(Value::Object(out))
+    }
+
+    /// docs/spec/sync/auth/partitions.yaml, Principal: the run's own session is answered from the
+    /// user its partition holds, which every session keyed into that partition belongs to; the
+    /// device knows no other session, so it answers none.
+    fn session(&mut self, argument: &Value) -> Result<Value, Fault> {
+        let empty = Value::Object(Object::new());
+        let args = argument.get("args").unwrap_or(&empty);
+        self.metered(SESSION_NAME, false, args)?;
+        let asked = args.get("sessionId").and_then(Value::as_str);
+        let own = self
+            .state
+            .identity
+            .as_ref()
+            .and_then(|identity| identity.get("subject"))
+            .and_then(Value::as_str);
+        let user = self.env.store.identity().user().map_err(typed)?;
+        match (asked, user) {
+            (Some(asked), Some(user)) if own == Some(asked) => {
+                let mut session = Object::with_capacity(1);
+                session.insert("userId", Value::String(user));
+                let mut out = Object::with_capacity(1);
+                out.insert("answered", Value::Object(session));
+                Ok(Value::Object(out))
+            }
+            _ => Err(unsupported(
+                "A device answers Convex Auth's getSession for the session it is signed in with alone.",
+            )),
+        }
     }
 
     /// A page of a row's revisions binds its cursors to the row as every replica names it, since a

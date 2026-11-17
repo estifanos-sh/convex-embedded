@@ -1543,7 +1543,7 @@ fn fresh(
         *table = Arc::new(def);
     }
     super::driver::prepare(&store, &schema)
-        .and_then(|()| store.identity().write("unauthenticated", None))
+        .and_then(|()| store.identity().write("unauthenticated", None, None))
         .map_err(|error| error.to_string())?;
     Ok((store, entropy))
 }
@@ -1755,7 +1755,7 @@ fn moved(dir: &Path) -> Result<(Ended, &'static str), String> {
     )]));
     reader
         .identity()
-        .write("user|signed", Some(&identity))
+        .write("user|signed", Some(&identity), None)
         .map_err(|error| error.to_string())?;
     played.call(3, pull());
     played.drain()?;
@@ -2553,7 +2553,7 @@ fn replaced(
     let failed = |error: storage::StorageError| error.to_string();
     reader
         .identity()
-        .write("unauthenticated", None)
+        .write("unauthenticated", None, None)
         .map_err(failed)?;
     let queued = reader.remote().pending().queued().map_err(failed)?.count;
     Ok((next.pushed, u64::try_from(queued).unwrap_or(u64::MAX)))
@@ -2863,7 +2863,7 @@ fn away(deployment: &Deployment, hosted: Option<&str>) -> Result<Away, String> {
     };
     store
         .identity()
-        .write("unauthenticated", None)
+        .write("unauthenticated", None, None)
         .map_err(failed)?;
     let queued = store.remote().pending().queued().map_err(failed)?.count;
     Ok(Away {
@@ -2881,7 +2881,7 @@ fn partitioned(
 ) -> Result<(Deployment, Arc<EmbeddedStore>, value::Entropy), String> {
     let (store, mut entropy) = super::driver::store(dir, name)?;
     super::driver::prepare(&store, &schema())
-        .and_then(|()| store.identity().write("unauthenticated", None))
+        .and_then(|()| store.identity().write("unauthenticated", None, None))
         .map_err(|error| error.to_string())?;
     let mut deployment =
         super::driver::entered(Arc::clone(&store), value::Entropy::new(entropy.read()), 1)?;

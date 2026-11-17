@@ -3,11 +3,34 @@
 
 Partition:
   rule: >-
-    A device keeps a partition per authenticated user and one signed out, each its own replica, rows,
-    id mappings and field copies; a reset empties it but for its unsent writes, which its outbox
-    replays (storage/outbox.md, Frozen).
-  from: [principles.Authorization, principles.NoLoss]
-  checked: [paged]
+    A device keeps a partition per principal (Principal) and one signed out, each its own replica,
+    rows, id mappings and field copies; a reset empties it but for its unsent writes, which its
+    outbox replays (storage/outbox.md, Frozen).
+  from: [Principal, principles.Authorization, principles.NoLoss]
+  checked: [paged, principal]
+
+Principal:
+  rule: >-
+    An identity's partition, capabilities and uploads are keyed on its principal: where its token is
+    one the deployment's own Convex Auth core minted, its issuer that core's path under the
+    deployment, the user its session belongs to, as the core's `getSession` answers it at each pull
+    and push; otherwise its `tokenIdentifier`, which Convex defines as stable per identity. A
+    session `getSession` answers gone has no principal: the deployment answers that identity as
+    signed out, and its pushes are answered `unbound` (mutations/admission.yaml, Partitioned). The
+    identity read names the user beside the identity, and the device answers its own session's
+    `getSession` with it, so `getAuthUserId` runs on the device unchanged; it answers no other
+    session. Between a revocation and the identity read that reports it (a token read again, a
+    reconnect), the device answers the user it holds; offline, until then.
+  from: [principles.Convex, principles.Authorization, principles.Cost]
+  checked: [principal]
+  source:
+    - name: Convex Auth 2.0.0
+      what: >-
+        the access token's claims are `{ sub: sessionId, aud }`, its issuer
+        `${CONVEX_CLOUD_URL}/components/auth`, so a `tokenIdentifier` names a session; and
+        `getAuthUserId` answers the user by one `getSession` component query, `null` once the
+        session is gone
+      url: https://github.com/get-convex/convex-auth/blob/v2.0.0/packages/core/src/server/userId.ts
 
 Reopen:
   rule: >-
@@ -17,7 +40,9 @@ Reopen:
   from: [Partition, principles.Authorization]
 
 Unpushed:
-  rule: The left partition's unpushed writes stay there and land once, under their own identity.
+  rule: >-
+    The left partition's unpushed writes stay there and land once, under their own principal: a
+    later session of the same user lands them.
   from: [Partition, principles.NoLoss]
   checked: [online]
 

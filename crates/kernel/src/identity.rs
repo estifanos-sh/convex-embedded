@@ -410,7 +410,7 @@ impl Identity {
         let mut written = Err(StorageError::Ended);
         stage
             .store
-            .job(&mut |store| written = store.identity().write(&self.signed_out, None))?;
+            .job(&mut |store| written = store.identity().write(&self.signed_out, None, None))?;
         written?;
         self.sync(true, stage)?;
         for provider in signing {

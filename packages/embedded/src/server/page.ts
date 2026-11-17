@@ -26,7 +26,7 @@ import {
 import { runtimeRequestValidator } from "./batch";
 import { Bounds } from "./bounds";
 import { Budget } from "./budget";
-import { Identities } from "./identities";
+import { Principal } from "./principal";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Reread } from "../../../../docs/spec/fields/log.yaml";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
@@ -840,7 +840,7 @@ export class Page {
         : (row.merged ?? []).map((field) => Lineage.ref(row.table, row.rowId, field)),
     );
     const upTo = fields.length === 0 ? 0n : ctx.meta.getSnapshotTs();
-    const identity = fields.length === 0 ? undefined : await Identities.of(ctx);
+    const identity = fields.length === 0 ? undefined : (await Principal.open(ctx))?.key;
     const caps = await Promise.all(
       fields.map(async (field) => await bounds.cap(identity, field, upTo)),
     );

@@ -9,6 +9,14 @@ import schema from "../schema.js";
 export { schema };
 
 const entries = {
+  accounts: {
+    createUser: { kind: "mutation", placement: "remote", visibility: "internal" },
+    isAuthenticated: { kind: "query", placement: "remote", visibility: "public" },
+    refreshSession: { kind: "mutation", placement: "remote", visibility: "public" },
+    signInWithUsernamePassword: { kind: "mutation", placement: "remote", visibility: "public" },
+    signOut: { kind: "mutation", placement: "remote", visibility: "public" },
+    signUpWithUsernamePassword: { kind: "mutation", placement: "remote", visibility: "public" },
+  },
   actions: {
     echo: { kind: "action", placement: "remote", visibility: "public" },
     linger: { kind: "action", placement: "remote", visibility: "public" },
@@ -299,6 +307,12 @@ const entries = {
     whole: { kind: "query", placement: "replicated", visibility: "public" },
     write: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
+  owned: {
+    add: { kind: "mutation", placement: "replicated", visibility: "public" },
+    mine: { kind: "query", placement: "replicated", visibility: "public" },
+    seed: { kind: "mutation", placement: "replicated", visibility: "public" },
+    whoami: { kind: "query", placement: "replicated", visibility: "public" },
+  },
   papers: {
     arrange: { kind: "mutation", placement: "replicated", visibility: "public" },
     bold: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -530,9 +544,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);
 
-export const moduleGraphHash = "1baacc33e4568caaf5f0a4ea2d679288f84499a7506d86c89eedbb0038983165";
+export const moduleGraphHash = "5f3fec31c286a89ceb936bc75cacbd4c7df7518ee3332add769fdb748e2ae359";
 
-export const schemaHash = "026505a027790a4404aecf60fc0804a08bc45e3fef5db99b1209e0a9e9acf472";
+export const schemaHash = "8604de18a265972f21ad533a014eb482c48773064d1740d151ee45457eba0e84";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

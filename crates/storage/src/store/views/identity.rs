@@ -14,6 +14,18 @@ impl Identity<'_> {
     }
 
     pub fn read(&self) -> Result<(String, Option<value::Value>), StorageError> {
+        let (identity_key, state) = self.state()?;
+        Ok((identity_key, state.and_then(|state| state.identity)))
+    }
+
+    /// The user the active partition's Convex Auth session belongs to, as the deployment last
+    /// answered it: what the device answers its own session's `getSession` with
+    /// (docs/spec/sync/auth/partitions.yaml, Principal).
+    pub fn user(&self) -> Result<Option<String>, StorageError> {
+        Ok(self.state()?.1.and_then(|state| state.user))
+    }
+
+    fn state(&self) -> Result<(String, Option<IdentityState>), StorageError> {
         self.store.read(|txn| {
             let identity_key = txn.identity_key.read();
             if txn.store().layout()? != Layout::Bootstrapped {
@@ -29,16 +41,15 @@ impl Identity<'_> {
                     })
                 })
                 .transpose()?;
-            let identity = match state {
-                Some(state) if *state.identity_key == *identity_key => state.identity,
-                Some(_) => {
-                    return Err(StorageError::IncompatibleStore(
-                        "the cached identity key does not match the active partition".to_owned(),
-                    ));
+            match state {
+                Some(state) if *state.identity_key == *identity_key => {
+                    Ok((identity_key.as_ref().to_owned(), Some(state)))
                 }
-                None => None,
-            };
-            Ok((identity_key.as_ref().to_owned(), identity))
+                Some(_) => Err(StorageError::IncompatibleStore(
+                    "the cached identity key does not match the active partition".to_owned(),
+                )),
+                None => Ok((identity_key.as_ref().to_owned(), None)),
+            }
         })
     }
 
@@ -46,11 +57,13 @@ impl Identity<'_> {
         &self,
         identity_key: &str,
         identity: Option<&value::Value>,
+        user: Option<&str>,
     ) -> Result<(), StorageError> {
         self.store.read(|txn| {
             let state = IdentityState {
                 identity_key: identity_key.to_owned(),
                 identity: identity.cloned(),
+                user: user.map(str::to_owned),
             }
             .encode();
             let bootstrapped = txn.store().layout()? == Layout::Bootstrapped;

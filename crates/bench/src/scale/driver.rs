@@ -1896,7 +1896,7 @@ fn resent(dir: &Path, moves: bool) -> Result<(usize, usize, usize), String> {
     let (store, entropy) = store(dir, &format!("resent-{moves}"))?;
     (|| {
         prepare(&store, &schema())?;
-        store.identity().write("unauthenticated", None)?;
+        store.identity().write("unauthenticated", None, None)?;
         queue(&store, "pushed", None)
     })()
     .map_err(|error| error.to_string())?;
@@ -2013,7 +2013,7 @@ fn ordered(dir: &Path) -> Result<(usize, bool), String> {
     let (store, entropy) = store(dir, "ordered")?;
     (|| {
         prepare(&store, &schema())?;
-        store.identity().write("unauthenticated", None)
+        store.identity().write("unauthenticated", None, None)
     })()
     .map_err(|error| error.to_string())?;
     let (mut driver, _, _) = linked(store, entropy)?;
@@ -2076,7 +2076,7 @@ fn unadopted(dir: &Path) -> Result<(bool, bool, bool), String> {
     let (store, entropy) = store(dir, "unadopted")?;
     (|| {
         prepare(&store, &schema())?;
-        store.identity().write("unauthenticated", None)
+        store.identity().write("unauthenticated", None, None)
     })()
     .map_err(|error| error.to_string())?;
     let mut entropy = entropy;
@@ -2164,7 +2164,7 @@ pub(super) fn entries(
     if let Some(partition) = partition {
         store
             .identity()
-            .write(partition, None)
+            .write(partition, None, None)
             .map_err(|error| error.to_string())?;
     }
     entered(store, entropy, n)

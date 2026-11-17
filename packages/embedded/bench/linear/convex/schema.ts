@@ -356,4 +356,12 @@ export default defineEmbeddedSchema({
   ]),
   /** The `reap` check's scheduler hold (`scheduler.ts`): its waits begun, its release. */
   gates: defineTable({ kind: v.string() }).index("by_kind", ["kind"]),
+  /** Convex Auth's users (`accounts.ts`), which the `principal` check signs in as. */
+  users: defineTable({}),
+  /** The `principal` check's rows (`bench/principal.ts`): each its owner's, by Convex Auth's user. */
+  owned: replicatedTable({ owner: v.string(), run: v.string(), n: v.number() }).index("by_owner", [
+    "owner",
+    "run",
+    "n",
+  ]),
 });

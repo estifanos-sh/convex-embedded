@@ -219,8 +219,11 @@ impl EmbeddedStore {
                         "the cached identity state is corrupt: {error}"
                     ))
                 })?;
-                self.identity()
-                    .write(&state.identity_key, state.identity.as_ref())?;
+                self.identity().write(
+                    &state.identity_key,
+                    state.identity.as_ref(),
+                    state.user.as_deref(),
+                )?;
             }
         }
         Ok(())

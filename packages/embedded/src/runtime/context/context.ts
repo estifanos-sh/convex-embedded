@@ -9,6 +9,7 @@ import { ActionStorage, Storage, StorageWriter } from "./storage";
 import { Turn } from "./turn";
 import { decodeValue } from "./values";
 import type { Random, Serial } from "../../../../../docs/spec/mutations/nested.yaml";
+import type { Principal } from "../../../../../docs/spec/sync/auth/partitions.yaml";
 
 type Visibility = "public" | "internal";
 
@@ -155,7 +156,8 @@ export class Context {
 
   /**
    * A nested query or mutation, run inside the caller's: the port checks the call and answers
-   * the function's name and checked arguments, the handler runs with a `ctx` of its own kind,
+   * the function's name and checked arguments, or the answer of a component function the device
+   * answers itself ({@link Principal}), the handler runs with a `ctx` of its own kind,
    * and the port checks its result, or rolls back its writes when it throws ({@link Random}),
    * each call of a run begun once the one before it settled ({@link Serial}).
    */
@@ -215,6 +217,7 @@ export class Context {
         : { transactionLimits: options.transactionLimits }),
     });
     const fields = typeof started === "object" && started !== null ? started : {};
+    if ("answered" in fields) return Reflect.get(fields, "answered");
     const name: unknown = Reflect.get(fields, "name");
     const checked: unknown = Reflect.get(fields, "args");
     if (typeof name !== "string") throw new TypeError("The port answered no function name.");

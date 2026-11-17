@@ -587,7 +587,7 @@ fn held(db: &str, schema: &storage::StoreSchema) -> Result<Held, String> {
     let key = store.identity().key();
     store
         .identity()
-        .write(&User::A.partition(), None)
+        .write(&User::A.partition(), None, None)
         .map_err(failed)?;
     let count = |rows: std::ops::RangeInclusive<u32>| {
         let mut count = 0;

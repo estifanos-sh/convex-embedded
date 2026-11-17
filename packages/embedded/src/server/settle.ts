@@ -27,10 +27,10 @@ import { hashValue } from "../lib/hash";
 import type { Usage } from "../lib/limit";
 import { fieldValue } from "../schema/field";
 import { bounded } from "./capture";
-import { Identities } from "./identities";
 import { Installation } from "./installation";
 import { Serialized } from "./serialized";
 import { Lineages } from "./lineage";
+import { Principal } from "./principal";
 import type { ModuleOptions } from "./module";
 import { Transport } from "./transport";
 import type {
@@ -404,7 +404,7 @@ export class Settle {
   ): Promise<{ field: string; cap: string; upTo: bigint }[]> {
     const lineages = new Lineages(ctx, installation);
     const declared = fields.filter(({ table, field }) => installation.kinds.get(table)?.has(field));
-    const identity = await Identities.of(ctx);
+    const identity = (await Principal.open(ctx))?.key;
     const writes = [];
     for (const { table, rowId, field, digest, cap, upTo } of declared) {
       const kind = installation.kinds.get(table)?.get(field);

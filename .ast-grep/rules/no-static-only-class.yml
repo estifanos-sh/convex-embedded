@@ -51,7 +51,6 @@ ignores:
   - packages/embedded/src/sequence/values.ts # Values
   - packages/embedded/src/server/answer.ts # Answer
   - packages/embedded/src/server/batch.ts # Envelopes
-  - packages/embedded/src/server/identities.ts # Identities
   - packages/embedded/src/server/inserts.ts # Inserts
   - packages/embedded/src/server/kinds.ts # Kinds
   - packages/embedded/src/server/numbers.ts # Numbers

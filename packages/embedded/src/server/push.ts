@@ -41,11 +41,11 @@ import {
   runtimeRequestValidator,
 } from "./batch";
 import { Bases, type Prepared, type RecordField } from "./bases";
-import { Identities } from "./identities";
 import { Lineages } from "./lineage";
 import type { Installation } from "./installation";
 import { assertReplicated, type Placements, unplaced } from "./query";
 import { Marks } from "./marks";
+import { Principal } from "./principal";
 import { Runs } from "./runs";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
@@ -190,15 +190,15 @@ export class Push {
     const meter = new Meter(ctx);
     const marks = new Marks();
     const calling = marks.now();
-    const identity = await Identities.of(ctx);
+    const opened: Opened = { count: 0 };
+    const guarded = Meter.guard(ctx, opened);
+    const identity = (await Principal.open(guarded))?.key;
     const key = identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
     if (request.partition === undefined ? request.acked < 0 : request.partition !== key)
       return {
         answers: request.records.map(() => Push.#unbound()),
         room: await Push.#room(meter, {}, undefined, {}, 0, { bytes: 0, largest: 0 }),
       };
-    const opened: Opened = { count: 0 };
-    const guarded = Meter.guard(ctx, opened);
     const lineages = new Lineages(guarded, this.installation);
     const answers: RecordAnswer[] = [];
     /** The counter the replica is settled through, once a record of this call was reclaimed. */
@@ -567,6 +567,7 @@ export class Push {
             deployment,
             replicaId,
             replicaRoot,
+            ...(identity === undefined ? {} : { identity }),
             contractId: runtime.contractId,
             epoch,
             acked,
@@ -638,6 +639,7 @@ export class Push {
                   deployment,
                   replicaId,
                   replicaRoot,
+                  ...(identity === undefined ? {} : { identity }),
                   contractId: runtime.contractId,
                   epoch,
                   acked,
@@ -881,7 +883,7 @@ export class Push {
     if (request.localStorageId.length === 0) {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An upload's localStorageId is empty.");
     }
-    const identity = await Identities.of(ctx);
+    const identity = (await Principal.open(ctx))?.key;
     const key = {
       ...(identity === undefined ? {} : { identity }),
       replicaId: request.replicaId,

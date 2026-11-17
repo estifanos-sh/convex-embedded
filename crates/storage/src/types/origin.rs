@@ -5,12 +5,14 @@ use super::{OriginKind, RowHead};
 use crate::error::StorageError;
 use crate::keyspace::record::{Record, Values};
 
-/// The identity a store partition is bound to: its key and the Convex user identity it was
-/// authenticated with, held as the deployment sent it.
+/// The identity a store partition is bound to: its key, the Convex user identity it was
+/// authenticated with, held as the deployment sent it, and the user its Convex Auth session
+/// belongs to, when it is one (docs/spec/sync/auth/partitions.yaml, Principal).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct IdentityState {
     pub identity_key: String,
     pub identity: Option<value::Value>,
+    pub user: Option<String>,
 }
 
 impl IdentityState {
@@ -19,6 +21,7 @@ impl IdentityState {
         Record::default()
             .text(&self.identity_key)
             .opt_value(self.identity.as_ref())
+            .opt_text(self.user.as_deref())
             .into_bytes()
     }
 
@@ -27,6 +30,7 @@ impl IdentityState {
         let state = Self {
             identity_key: values.text()?,
             identity: values.opt_value()?,
+            user: values.opt_text()?,
         };
         values.end()?;
         Ok(state)

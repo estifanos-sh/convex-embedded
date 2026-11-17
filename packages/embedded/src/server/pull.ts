@@ -13,7 +13,6 @@ import {
   selectWireContractId,
 } from "../contract/wire";
 import { runtimeRequestValidator } from "./batch";
-import { Identities } from "./identities";
 import type { Installation } from "./installation";
 import {
   Page,
@@ -23,10 +22,12 @@ import {
   rowsAnsweredValidator,
   rowsRequestValidator,
 } from "./page";
+import { Principal } from "./principal";
 import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Echo, Watch } from "../../../../docs/spec/sync/pages.yaml";
 import type { Owed, Wedged } from "../../../../docs/spec/fields/log.yaml";
+import type { Principal as PrincipalRule } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type {
   Epoch,
   Refused,
@@ -55,13 +56,15 @@ const pullRequestValidator = v.union(
 );
 
 /**
- * What `embedded:pull` answers; an identity read answers `resetting` ({@link ResetIdentity}) and
- * the state's epoch ({@link Epoch}).
+ * What `embedded:pull` answers; an identity read answers `resetting` ({@link ResetIdentity}), the
+ * state's epoch ({@link Epoch}), and the user the identity's Convex Auth session belongs to
+ * ({@link PrincipalRule}).
  */
 const pullReturnsValidator = v.union(
   v.object({
     identity: v.any(),
     identityKey: v.string().optional(),
+    userId: v.string().optional(),
     contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
     /**
      * The component's state is another contract's, or being reset to this one, or holds no secret
@@ -120,7 +123,7 @@ export class Pull {
           received: args.contractIds,
         });
       }
-      const identity = await ctx.auth.getUserIdentity();
+      const principal = await Principal.open(ctx);
       // A device answers `ctx.meta.getDeploymentMetadata()` with what its deployment answers here.
       const { name, region, class: deploymentClass } = await ctx.meta.getDeploymentMetadata();
       const standing = await ctx.runQuery(component.contracts.read, {});
@@ -134,8 +137,9 @@ export class Pull {
         (await ctx.runQuery(component.receipts.through, { writer: args.answered.writer })) <
           args.answered.through;
       return {
-        identity,
-        ...(identity ? { identityKey: Identities.key(identity.tokenIdentifier) } : {}),
+        identity: principal?.identity ?? null,
+        ...(principal === undefined ? {} : { identityKey: principal.key }),
+        ...(principal?.user === undefined ? {} : { userId: principal.user }),
         contractId,
         ...(standing === "current" ? {} : { resetting: standing === "stalled" ? "stalled" : true }),
         epoch,
