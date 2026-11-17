@@ -6,6 +6,7 @@ import {
 import { e } from "@estifanos-sh/convex-embedded/values";
 import { type GenericId, type Infer, v } from "convex/values";
 
+import { internal } from "./_generated/api";
 import { replicated } from "./_embedded/documents";
 import { read as readTime } from "./time";
 
@@ -172,6 +173,13 @@ export const write = replicated.mutation({
   },
 });
 
+/** A document by id, for the replicated functions that check one before they write it. */
+export const held = replicated.internalQuery({
+  args: { id: v.id("documents") },
+  returns: v.union(documentValidator, v.null()),
+  handler: async (ctx, args) => await ctx.db.get(args.id),
+});
+
 /**
  * The title as the editor shows it, written whole: the engine writes what changed, and merges it
  * with every concurrent edit.
@@ -180,7 +188,7 @@ export const editTitle = replicated.mutation({
   args: { id: v.id("documents"), title: e.text() },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const document = await ctx.db.get(args.id);
+    const document = await ctx.runQuery(internal.documents.held, { id: args.id });
     requireCanEdit(document);
     await ctx.db.patch(args.id, { title: args.title });
     return null;

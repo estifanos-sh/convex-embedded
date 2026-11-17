@@ -22,7 +22,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
   manifest: {
     kinds: {
       adopt: "mutation",
-      append: "mutation",
+      append: "internal mutation",
       archive: "query",
       bound: "mutation",
       derive: "mutation",
@@ -43,10 +43,10 @@ export const { replicated, revisions } = new Module<typeof schema>({
       row: "query",
       seed: "mutation",
       slots: "query",
-      spoil: "mutation",
+      spoil: "internal mutation",
       spread: "mutation",
       staff: "mutation",
-      write: "mutation",
+      write: "internal mutation",
     },
   },
 });

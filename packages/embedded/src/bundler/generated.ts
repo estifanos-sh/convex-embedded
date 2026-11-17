@@ -317,10 +317,16 @@ export const analysis =
         named.add(`${module}:${name}`);
     const placed: Record<string, Record<string, Placed>> = {};
     for (const [module, registrations] of Object.entries(this.graph.manifest))
-      for (const [name, { kind, placement }] of Object.entries(registrations))
+      for (const [name, { kind, placement, visibility }] of Object.entries(registrations))
         if (named.has(`${module}:${name}`))
           (placed[module] ??= {})[name] =
-            placement === "remote" ? `remote ${kind}` : kind === "action" ? "remote action" : kind;
+            placement === "remote"
+              ? `remote ${kind}`
+              : kind === "action"
+                ? "remote action"
+                : visibility === "internal"
+                  ? `internal ${kind}`
+                  : kind;
     return placed;
   }
 

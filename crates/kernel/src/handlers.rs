@@ -701,15 +701,15 @@ impl Handlers {
             ));
         }
         if function.internal && !call.options.internal {
-            return Err(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &if local {
-                    "Internal local functions are only callable from other local functions."
-                        .to_owned()
-                } else {
-                    format!("{name} is internal and cannot be called from the public client.")
-                },
-            ));
+            // docs/spec/runtime/meta.yaml, Internal
+            return Err(if local {
+                fault(
+                    "EMBEDDED_INVALID_ARGUMENT",
+                    "Internal local functions are only callable from other local functions.",
+                )
+            } else {
+                missing(name)
+            });
         }
         Ok(())
     }

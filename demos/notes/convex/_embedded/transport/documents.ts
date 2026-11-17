@@ -10,6 +10,7 @@ const $transports = Transport.of($app, "documents", [
   "blocks",
   "del",
   "editTitle",
+  "held",
   "list",
   "outline",
   "read",
@@ -17,6 +18,7 @@ const $transports = Transport.of($app, "documents", [
   "write",
 ]);
 
-export const { block, blocks, del, editTitle, list, outline, read, search, write } = $transports;
+export const { block, blocks, del, editTitle, held, list, outline, read, search, write } =
+  $transports;
 
 export const embeddedRun = Runs.of($app, "documents");

@@ -56,13 +56,14 @@ reference such as `api.notes[name]` names every function of `notes`). `convex/em
 exports the `push` and `pull` endpoints, over the whole manifest. The generated
 `convex/_embedded/local.ts` exports `local`.
 
-| Builder                                          | Runs                                                                        |
-| ------------------------------------------------ | --------------------------------------------------------------------------- |
-| `replicated.query`, `replicated.mutation`        | on the device, and on the deployment, which runs each device mutation again |
-| `replicated.internalMutation`                    | on the deployment, called by other functions or the scheduler               |
-| `local.query`, `local.mutation`, `local.action`  | on the device only                                                          |
-| `local.internalMutation`, `local.internalAction` | on the device only, as internal functions                                   |
-| Convex's `query`, `mutation`, `action`           | on the deployment only                                                      |
+| Builder                                          | Runs                                                                                                         |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `replicated.query`, `replicated.mutation`        | on the device, and on the deployment, which runs each device mutation again                                  |
+| `replicated.internalQuery`                       | on the device and the deployment, called by replicated functions and the deployment's own, never by a client |
+| `replicated.internalMutation`                    | on the deployment, called by other functions or the scheduler                                                |
+| `local.query`, `local.mutation`, `local.action`  | on the device only                                                                                           |
+| `local.internalMutation`, `local.internalAction` | on the device only, as internal functions                                                                    |
+| Convex's `query`, `mutation`, `action`           | on the deployment only                                                                                       |
 
 ## Replicated mutations
 

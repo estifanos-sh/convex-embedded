@@ -21,7 +21,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
   analysis,
   manifest: {
     borns: {
-      born: "mutation",
+      born: "internal mutation",
       clear: "mutation",
       insert: "mutation",
       insertUnset: "mutation",
@@ -32,7 +32,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       spend: "mutation",
       unset: "mutation",
       unsetRequired: "mutation",
-      write: "mutation",
+      write: "internal mutation",
     },
   },
 });

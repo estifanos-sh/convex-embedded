@@ -42,6 +42,7 @@ import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { REPLICA_TABLE } from "../component/revision";
+import type { Internal } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Reduced, Stand, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Query as PageLimits } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/reset.md";
@@ -70,7 +71,9 @@ export type FunctionManifest = Record<
 export type Placements = Readonly<
   Record<
     string,
-    Readonly<Record<string, Pick<FunctionManifest[string][string], "kind" | "placement">>>
+    Readonly<
+      Record<string, Pick<FunctionManifest[string][string], "kind" | "placement" | "visibility">>
+    >
   >
 >;
 type QueryTransport = Infer<typeof transportValidator>;
@@ -657,8 +660,9 @@ export function assertReplicated(
 
 /**
  * Why the manifest does not place `target` as a replicated function of `kind`, or nothing when it
- * does. A name the manifest omits is refused when it arrived as a reference from a handler; as the
- * wire's own target, a device's record or page naming a function this deployment was not deployed
+ * does. As the wire's own target, an internal function is refused as one the deployment lacks, as
+ * Convex refuses a client's call of one ({@link Internal}). A name the manifest omits is refused
+ * when it arrived as a reference from a handler; as the wire's own target, a device's record or page naming a function this deployment was not deployed
  * with, it is refused with Convex's text for a call of a function a deployment lacks, so the record
  * settles refused and its page is refused, typed.
  */
@@ -685,6 +689,11 @@ export function unplaced(
       message: `Embedded replicated functions cannot call app function ${name} without trusted placement metadata.`,
     };
   }
+  if (typeof target === "string" && declared.visibility === "internal")
+    return {
+      code: "EMBEDDED_INVALID_ARGUMENT",
+      message: `Could not find public function for '${name}'.`,
+    };
   if (declared.kind !== kind || declared.placement !== "replicated")
     return {
       code: "EMBEDDED_UNSUPPORTED",

@@ -12,16 +12,18 @@ export { Runs } from "./runs";
 export { Transport } from "./transport";
 
 const PLACED = {
-  query: { kind: "query", placement: "replicated" },
-  mutation: { kind: "mutation", placement: "replicated" },
-  "remote query": { kind: "query", placement: "remote" },
-  "remote mutation": { kind: "mutation", placement: "remote" },
-  "remote action": { kind: "action", placement: "remote" },
+  query: { kind: "query", placement: "replicated", visibility: "public" },
+  mutation: { kind: "mutation", placement: "replicated", visibility: "public" },
+  "internal query": { kind: "query", placement: "replicated", visibility: "internal" },
+  "internal mutation": { kind: "mutation", placement: "replicated", visibility: "internal" },
+  "remote query": { kind: "query", placement: "remote", visibility: "public" },
+  "remote mutation": { kind: "mutation", placement: "remote", visibility: "public" },
+  "remote action": { kind: "action", placement: "remote", visibility: "public" },
 } as const;
 
 /**
  * How a module's builders name a function they can reach: a replicated query or mutation by its
- * kind, any other by `remote` and its kind.
+ * kind, `internal` before it for an internal one, any other by `remote` and its kind.
  */
 export type Placed = keyof typeof PLACED;
 

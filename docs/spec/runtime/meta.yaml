@@ -27,6 +27,16 @@ Stale:
     device that snapshot is the store's current state. A query refuses the option.
   from: [principles.Convex]
 
+Internal:
+  rule: >-
+    A function registered `internalQuery` or `internalMutation` is callable only from a function
+    of the application and from the deployment's own, never by a client: a call a client makes of
+    one, by its path or a reference to it, is refused `EMBEDDED_INVALID_ARGUMENT` with Convex's
+    text for a function it lacks (`Could not find public function for '<path>'.`), on the device
+    and through the deployment alike. A replicated function nests an internal replicated query as
+    it nests a public one, under the same snapshot and `Stale` rules.
+  from: [principles.Convex]
+
 Load:
   rule: >-
     On the deployment both forward to Convex's, and a nested call starts only while its transaction

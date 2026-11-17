@@ -1,5 +1,6 @@
 import {
   internalMutationGeneric,
+  internalQueryGeneric,
   mutationGeneric,
   queryGeneric,
   type ArgsArrayForOptionalValidator,
@@ -22,6 +23,7 @@ import {
 } from "convex/server";
 import type { GenericId, GenericValidator, PropertyValidators } from "convex/values";
 
+import type { Internal } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Installation } from "./installation";
 import type { MutationDefinition } from "./mutation";
 import type { QueryDefinition } from "./query";
@@ -169,6 +171,14 @@ export class Replicated<DataModel extends GenericDataModel> {
    */
   readonly query: Builder<EmbeddedQueryCtx<DataModel>, "query", "public"> = (definition) =>
     this.registrar.query(queryGeneric, this.installation, definition);
+  /**
+   * An internal replicated query: a replicated function's `ctx.runQuery(internal.x.y, args)` runs
+   * it, on the device against the rows it holds and on the deployment, and so do the deployment's
+   * own functions. A client never calls it, as with Convex's `internalQuery`: {@link Internal}.
+   */
+  readonly internalQuery: Builder<EmbeddedQueryCtx<DataModel>, "query", "internal"> = (
+    definition,
+  ) => this.registrar.query(internalQueryGeneric, this.installation, definition);
   /**
    * A mutation that commits on the device, online or offline, and that the deployment runs again
    * on what it holds; that run is the truth. The device's run sees the clock and random draws the
