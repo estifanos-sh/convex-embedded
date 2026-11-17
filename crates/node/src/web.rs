@@ -84,7 +84,7 @@ pub unsafe extern "C" fn dial(request: *mut u8, len: usize) -> *mut u8 {
     let mut out = Reply::ok(
         16 + dialed
             .as_ref()
-            .map_or(0, |(url, header)| url.len() + header.len()),
+            .map_or_default(|(url, header)| url.len() + header.len()),
     );
     out.bool(dialed.is_some());
     if let Some((url, header)) = &dialed {

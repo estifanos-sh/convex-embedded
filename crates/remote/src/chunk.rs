@@ -71,7 +71,10 @@ impl TransitionChunkDecoder {
         total_parts: u32,
         transition_id: &str,
     ) -> RemoteResult<Option<ServerMessage>> {
-        let next_part = self.pending.as_ref().map_or(0, |pending| pending.parts);
+        let next_part = self
+            .pending
+            .as_ref()
+            .map_or_default(|pending| pending.parts);
         let continues = self.pending.as_ref().is_none_or(|pending| {
             pending.total_parts == total_parts && pending.transition_id == transition_id
         });

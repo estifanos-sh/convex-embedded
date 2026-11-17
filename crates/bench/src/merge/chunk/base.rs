@@ -240,7 +240,7 @@ impl World {
         for at in 0..self
             .devices
             .get(index)
-            .map_or(0, |device| device.clients.len())
+            .map_or_default(|device| device.clients.len())
         {
             if self.random.next() >= 0.5 {
                 continue;

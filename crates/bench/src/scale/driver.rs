@@ -1616,11 +1616,11 @@ impl Deployment {
                 let request = &frame["args"][0]["request"];
                 if request["kind"] == "open" {
                     self.opened
-                        .push(request["fields"].as_array().map_or(0, Vec::len));
+                        .push(request["fields"].as_array().map_or_default(Vec::len));
                 }
                 self.pushes.push(frame["requestId"].as_u64().unwrap_or(0));
                 self.carried
-                    .push(request["records"].as_array().map_or(0, Vec::len));
+                    .push(request["records"].as_array().map_or_default(Vec::len));
             }
             Some("Mutation") => {
                 let request = &frame["args"][0]["request"];

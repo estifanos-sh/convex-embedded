@@ -1507,7 +1507,7 @@ fn rehold(dir: &Path, n: usize) -> Result<(usize, usize), String> {
     let waiting = deployment
         .pending
         .as_ref()
-        .map_or(0, |pending| pending.scope);
+        .map_or_default(|pending| pending.scope);
     Ok((waiting, deployment.asked - asked))
 }
 

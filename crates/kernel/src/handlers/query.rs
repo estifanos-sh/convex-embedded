@@ -1258,7 +1258,7 @@ impl Session<'_, '_> {
             .start
             .as_ref()
             .and_then(Cursor::key)
-            .map_or(0, |key| match key.first() {
+            .map_or_default(|key| match key.first() {
                 Some(ColValue::Real(skipped)) => *skipped as usize,
                 _ => 0,
             });

@@ -240,7 +240,7 @@ impl Played {
     /// the list, and the watch of each held page listing it answers the change. The frame, once
     /// a held page lists it.
     pub(super) fn edit(&mut self, at: usize) -> Option<CoreInput<'static>> {
-        let newest = self.docs.first().map_or(0, |doc| doc.updated) + 1;
+        let newest = self.docs.first().map_or_default(|doc| doc.updated) + 1;
         let mut doc = self.docs.remove(at);
         doc.updated = newest;
         self.docs.insert(0, doc);
@@ -391,7 +391,7 @@ impl Played {
                 .and_then(|cursor| cursor["k"].as_array()?.last()?[0].as_str())
         });
         let at = |row: &str| rows.iter().position(|id| *id == row);
-        let from = after.and_then(at).map_or(0, |at| at + 1);
+        let from = after.and_then(at).map_or_default(|at| at + 1);
         let items = usize::try_from(args["paginationOpts"]["numItems"].as_u64().unwrap_or(32))
             .unwrap_or(32);
         let to = match open.get("end") {

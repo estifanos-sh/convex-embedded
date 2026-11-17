@@ -75,7 +75,7 @@ impl Runs {
     pub(crate) fn at(&self, index: u32) -> Option<u64> {
         let run = self.ends.partition_point(|&end| end <= index);
         let &(start, _) = self.runs.get(run)?;
-        let before = run.checked_sub(1).map_or(0, |run| self.ends[run]);
+        let before = run.checked_sub(1).map_or_default(|run| self.ends[run]);
         Some(start + u64::from(index - before) * STRIDE)
     }
 }

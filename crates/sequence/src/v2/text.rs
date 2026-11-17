@@ -510,7 +510,9 @@ impl Text {
             (0, 0)
         } else {
             let first = if low > 0 {
-                self.view.locate(low - 1)?.map_or(0, |(index, _, _)| index)
+                self.view
+                    .locate(low - 1)?
+                    .map_or_default(|(index, _, _)| index)
             } else {
                 0
             };
@@ -1407,7 +1409,7 @@ impl Text {
             + self.overrides.heap()
             + self.marks.heap()
             + self.stretches.heap()
-            + self.rich.as_ref().map_or(0, Marks::heap)
+            + self.rich.as_ref().map_or_default(Marks::heap)
     }
 }
 

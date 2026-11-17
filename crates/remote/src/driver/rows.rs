@@ -1429,7 +1429,7 @@ impl RowsLane {
             }
         }
         let next = following.and_then(|following| following.strip_prefix(position));
-        let zeros = next.map_or(0, |rest| {
+        let zeros = next.map_or_default(|rest| {
             rest.as_bytes()
                 .chunks(SEGMENT)
                 .take_while(|segment| *segment == FIRST.as_bytes())

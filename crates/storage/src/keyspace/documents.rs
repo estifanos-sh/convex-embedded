@@ -656,7 +656,7 @@ impl Doc {
             self.bytes
                 .get(at..)
                 .and_then(<[u8]>::first_chunk)
-                .map_or(0, |word| u32::from_le_bytes(*word) as usize)
+                .map_or_default(|word| u32::from_le_bytes(*word) as usize)
         };
         self.bytes
             .get(word(slot)..word(slot + 4))

@@ -509,9 +509,8 @@ impl Played {
             return usize::try_from(number).unwrap_or(0);
         }
         let bytes = super::driver::unbase64(number["$integer"].as_str().unwrap_or(""));
-        <[u8; 8]>::try_from(bytes.as_slice()).map_or(0, |bytes| {
-            usize::try_from(i64::from_le_bytes(bytes)).unwrap_or(0)
-        })
+        <[u8; 8]>::try_from(bytes.as_slice())
+            .map_or_default(|bytes| usize::try_from(i64::from_le_bytes(bytes)).unwrap_or(0))
     }
 
     fn rotated(query: u64) -> String {
@@ -559,7 +558,7 @@ impl Played {
         let request = &frame["args"][0]["request"];
         let id = frame["requestId"].as_u64().unwrap_or(0);
         if request["kind"] == "open" {
-            self.seeds += request["fields"].as_array().map_or(0, Vec::len);
+            self.seeds += request["fields"].as_array().map_or_default(Vec::len);
             if self.sealing {
                 self.sealed.push(frame.to_string());
                 return Ok(());
@@ -3737,7 +3736,7 @@ fn copied(
         Some(Value::Object(row)) => row.get("body").cloned(),
         _ => None,
     };
-    let unstated = played.calls.as_ref().map_or(0, |calls| calls.unstated);
+    let unstated = played.calls.as_ref().map_or_default(|calls| calls.unstated);
     let moved = played.calls.as_ref().and_then(|calls| calls.moved);
     let current = reader
         .fields()
@@ -3812,7 +3811,7 @@ fn answered(dir: &Path, n: usize, then: Then) -> Result<(Compared, Counted), Str
         _ => None,
     };
     let entries = played.entries();
-    let unstated = played.calls.as_ref().map_or(0, |calls| calls.unstated);
+    let unstated = played.calls.as_ref().map_or_default(|calls| calls.unstated);
     Ok((
         (shown, played.rendered(), unstated, played.ended),
         (
@@ -3998,7 +3997,7 @@ fn ahead(dir: &Path, busy: bool) -> Result<Compared, String> {
     played.scoped(11, pull())?;
     played.scoped(13, pull())?;
     played.tails()?;
-    let unstated = played.calls.as_ref().map_or(0, |calls| calls.unstated);
+    let unstated = played.calls.as_ref().map_or_default(|calls| calls.unstated);
     Ok((shown(&reader)?, played.rendered(), unstated, played.ended))
 }
 
@@ -4039,7 +4038,7 @@ fn retired(dir: &Path) -> Result<[usize; 6], String> {
     played.scoped(11, pull())?;
     played.scoped(13, pull())?;
     played.tails()?;
-    let writers = played.calls.as_ref().map_or(0, |calls| {
+    let writers = played.calls.as_ref().map_or_default(|calls| {
         calls
             .replicas
             .iter()
@@ -4210,7 +4209,7 @@ fn copied_gate(dir: &Path) -> Result<bool, String> {
             let ((shown, log, unstated, ended), moved, spent) =
                 copied(dir, (index, case), awake, early)?;
             let fresh = case.late.is_some_and(|(_, copy)| copy.is_none());
-            let receipt = case.stamped.iter().max().map_or(0, |at| {
+            let receipt = case.stamped.iter().max().map_or_default(|at| {
                 let named = moved.unwrap_or(0);
                 usize::from(named <= u64::try_from(*at).unwrap_or(0))
             });
@@ -4394,7 +4393,7 @@ fn overlap(dir: &Path, n: usize) -> Result<(usize, usize), String> {
                 (&follow.table, &follow.row, &follow.field) == (&place.0, &place.1, &place.2)
             })
             .and_then(|follow| follow.cursor)
-            .map_or(0, |cursor| cursor.ts))
+            .map_or_default(|cursor| cursor.ts))
     };
     let before = cursor(&reader)?;
     let mut carried = 0;
@@ -4440,7 +4439,7 @@ fn reran(dir: &Path, n: usize) -> Result<(usize, usize, usize), String> {
                 (&follow.table, &follow.row, &follow.field) == (&place.0, &place.1, &place.2)
             })
             .and_then(|follow| follow.cursor)
-            .map_or(0, |cursor| cursor.ts))
+            .map_or_default(|cursor| cursor.ts))
     };
     let before = cursor(&reader)?;
     let reads = played.reads;

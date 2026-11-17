@@ -94,7 +94,7 @@ impl Tails {
 
     #[cfg(feature = "bench")]
     pub(crate) fn named(&self, page: &str) -> usize {
-        self.named.get(page).map_or(0, BTreeSet::len)
+        self.named.get(page).map_or_default(BTreeSet::len)
     }
 
     #[cfg(feature = "bench")]

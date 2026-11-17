@@ -215,7 +215,7 @@ pub(super) fn disarm() -> Marks {
         })
         .collect();
     marks.sort_by_key(|(at, hop, _, _)| (*at, *hop));
-    let begin = marks.first().map_or(0, |(at, _, _, _)| *at);
+    let begin = marks.first().map_or_default(|(at, _, _, _)| *at);
     for (at, _, _, _) in &mut marks {
         *at -= begin;
     }

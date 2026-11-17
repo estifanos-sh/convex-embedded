@@ -349,7 +349,7 @@ impl Pack {
             self.clocks.get(at).copied().unwrap_or(0),
         ));
         out.u32(run.len);
-        let end = before.map_or(0, |(_, _, len, depth, _)| u64::from(depth) + u64::from(len));
+        let end = before.map_or_default(|(_, _, len, depth, _)| u64::from(depth) + u64::from(len));
         out.i64(delta(u64::from(run.depth), end));
         if flags & PARENT == NAMED_ID
             && let Some(parent) = &run.parent
@@ -357,7 +357,7 @@ impl Pack {
             self.id(out, parent);
         }
         let seq = run.placed.seq;
-        out.i64(delta(seq, before.map_or(0, |(.., seq)| seq)));
+        out.i64(delta(seq, before.map_or_default(|(.., seq)| seq)));
         out.u32(run.placed.op);
         if let Some(deleted) = run.deleted {
             out.i64(delta(deleted.seq, seq));
@@ -453,7 +453,7 @@ impl Pack {
         };
         let clock = Self::sum(reader, self.clocks[writer])?;
         let len = reader.u32()?;
-        let end = before.map_or(0, |(_, _, len, depth, _)| u64::from(depth) + u64::from(len));
+        let end = before.map_or_default(|(_, _, len, depth, _)| u64::from(depth) + u64::from(len));
         let at = reader.at();
         let depth =
             u32::try_from(Self::sum(reader, end)?).map_err(|_| reader.refusal_at(at, "a depth"))?;
@@ -474,7 +474,7 @@ impl Pack {
             NAMED_ID => Some(self.read_id(reader)?),
             _ => return Err(reader.refusal_at(at, "a parent's form")),
         };
-        let seq = Self::sum(reader, before.map_or(0, |(.., seq)| seq))?;
+        let seq = Self::sum(reader, before.map_or_default(|(.., seq)| seq))?;
         let mut run = Run::new(first, len, parent, depth, Tag::new(seq, reader.u32()?));
         run.stride = flags & STRIDE != 0;
         if flags & DELETED != 0 {

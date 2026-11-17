@@ -636,7 +636,7 @@ impl<'d, 'm> Held<'d, 'm> {
     /// Whether the document meets every bound of `matcher` on its index fields.
     fn meets(&mut self, matcher: &'m Matcher) -> bool {
         matcher.bounds.iter().enumerate().all(|(at, bound)| {
-            let path = matcher.fields.get(at).map_or("", String::as_str);
+            let path = matcher.fields.get(at).map_or_default(String::as_str);
             self.column(path).is_none_or(|held| bound.holds(held))
         })
     }

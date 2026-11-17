@@ -104,7 +104,7 @@ pub(super) struct Stretches {
 
 impl std::fmt::Debug for Stretches {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let count = self.tree.as_ref().map_or(0, Tree::units);
+        let count = self.tree.as_ref().map_or_default(Tree::units);
         write!(out, "Stretches({count})")
     }
 }
@@ -113,12 +113,12 @@ impl Stretches {
     /// Steps descents onto the stretches have taken so far.
     #[cfg(feature = "bench")]
     pub(super) fn steps(&self) -> u64 {
-        self.tree.as_ref().map_or(0, Tree::steps)
+        self.tree.as_ref().map_or_default(Tree::steps)
     }
 
     #[cfg(feature = "bench")]
     pub(super) fn heap(&self) -> usize {
-        self.tree.as_ref().map_or(0, Tree::heap)
+        self.tree.as_ref().map_or_default(Tree::heap)
     }
 
     /// Mark visible ranks `at..at + removed` replaced by `inserted` scalars: one stretch with

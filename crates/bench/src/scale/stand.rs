@@ -1510,7 +1510,7 @@ fn loads(
         }
         let Some(next) = continued(&answer)? else {
             let before = driven.core.watch_runs();
-            let since = driven.published.as_ref().map_or(0, Vec::len);
+            let since = driven.published.as_ref().map_or_default(Vec::len);
             driven.call(
                 CallKind::Mutation,
                 "watch:bump",
@@ -2985,7 +2985,7 @@ impl Titled {
             changes.join(","),
             vec!["null"; rows.len()].join(","),
             spliced.join(","),
-            self.skipped.map_or(0, |at| at + 1)
+            self.skipped.map_or_default(|at| at + 1)
         )
     }
 

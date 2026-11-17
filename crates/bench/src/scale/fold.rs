@@ -682,7 +682,7 @@ fn flipped(dir: &Path, n: usize) -> Result<(u64, u64, u64), Failed> {
     if !matches!(body.as_deref(), None | Some("")) {
         return Err(invariant(format!(
             "after every row was refused the body holds {} bytes",
-            body.map_or(0, |body| body.len())
+            body.map_or_default(|body| body.len())
         )));
     }
     let device = device.reopen()?;
@@ -1168,7 +1168,7 @@ fn offline(dir: &Path, k: usize) -> Result<(u64, u64), Failed> {
     if body.as_ref().map(String::len) != Some(k) {
         return Err(invariant(format!(
             "{k} records landed {} bytes",
-            body.map_or(0, |body| body.len())
+            body.map_or_default(|body| body.len())
         )));
     }
     let count = u64::try_from(k).unwrap_or(u64::MAX).max(1);
@@ -1984,13 +1984,13 @@ fn deep(dir: &Path, how: Deep) -> Result<bool, Failed> {
          (want {}) in {renders} renders, {} revisions ({code:?}, {nodes:?} levels kept, then {code_after:?}, \
          {nodes_after:?}), last {} levels, reopened {} levels (want {}), want {kept_after} revisions \
          after, the queued row moved to the fresh writer {renamed:?}: {pass}",
-        written.as_ref().map_or(0, levels),
-        between.as_ref().map_or(0, levels),
-        refused.as_ref().map_or(0, levels),
+        written.as_ref().map_or_default(levels),
+        between.as_ref().map_or_default(levels),
+        refused.as_ref().map_or_default(levels),
         levels(&want),
         revisions,
-        after.as_ref().map_or(0, levels),
-        reopened.as_ref().map_or(0, levels),
+        after.as_ref().map_or_default(levels),
+        reopened.as_ref().map_or_default(levels),
         levels(last),
     );
     Ok(pass)
@@ -2049,12 +2049,12 @@ fn deep_pushed(dir: &Path) -> Result<bool, Failed> {
         "deep pushed: answered {}, shown {} levels, {refused} revisions, fed {}, settled {} \
          levels (want {}), {revisions} revisions, reopened {}: {pass}",
         answered.map_or_else(|error| error.to_string(), |()| "ok".to_owned()),
-        shown.as_ref().map_or(0, levels),
+        shown.as_ref().map_or_default(levels),
         fed.map_or_else(|error| error.to_string(), |_| "ok".to_owned()),
-        settled.as_ref().map_or(0, levels),
+        settled.as_ref().map_or_default(levels),
         levels(&want),
         match &reopened {
-            Ok(value) => format!("{} levels", value.as_ref().map_or(0, levels)),
+            Ok(value) => format!("{} levels", value.as_ref().map_or_default(levels)),
             Err(error) => error.to_string(),
         },
     );
@@ -2164,7 +2164,7 @@ fn deep_shared(dir: &Path) -> Result<bool, Failed> {
         "deep shared: refused {refused} revisions, archived {archived}, fed {}, kept {kept} \
          (want 1), settled {} levels (want {}): {pass}",
         fed.map_or_else(|error| error.to_string(), |_| "ok".to_owned()),
-        settled.as_ref().map_or(0, levels),
+        settled.as_ref().map_or_default(levels),
         levels(&want),
     );
     Ok(pass)

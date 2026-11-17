@@ -931,11 +931,11 @@ fn fates(ops: &[Taped], seed: u64) -> Vec<u8> {
     let last_order = ops
         .iter()
         .rposition(|op| matches!(op, Taped::Sync { .. }))
-        .map_or(0, |sync| {
+        .map_or_default(|sync| {
             ops[..sync]
                 .iter()
                 .rposition(|op| matches!(op, Taped::Order))
-                .map_or(0, |order| order + 1)
+                .map_or_default(|order| order + 1)
         });
     let mut durable = vec![false; ops.len()];
     durable[..last_order].fill(true);
@@ -1356,7 +1356,7 @@ fn cut_once(
         .iter()
         .take_while(|(fenced, _)| *fenced <= at)
         .last()
-        .map_or(0, |&(_, state)| state);
+        .map_or_default(|&(_, state)| state);
     let (image, recycled) = cut_image(ops, seed, torn)?;
     tally.recycled += u64::from(recycled);
     let io: Arc<dyn Io> = Arc::new(image);

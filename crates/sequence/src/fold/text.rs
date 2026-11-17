@@ -337,7 +337,7 @@ impl Text {
             let mut last: Option<(u64, Writer, u64, u32)> = None;
             for _ in 0..count {
                 let stamp = last
-                    .map_or(0, |(stamp, ..)| stamp)
+                    .map_or_default(|(stamp, ..)| stamp)
                     .checked_add(reader.u64()?)
                     .ok_or_else(|| reader.refusal_at(reader.at(), "a mark's stamp"))?;
                 let writer = ids.read_writer(reader)?;

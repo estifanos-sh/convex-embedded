@@ -1,0 +1,14 @@
+id: map-or-default
+language: rust
+severity: error
+message: '`map_or(0, f)` and `map_or("", f)` are `map_or_default(f)`.'
+note: |
+  The standard name (1.98) for mapping a value or answering its type's default: the same code, and
+  one spelling of the idiom across the crates.
+files:
+  - crates/**/*.rs
+rule:
+  any:
+    - pattern: $X.map_or(0, $F)
+    - pattern: $X.map_or("", $F)
+fix: $X.map_or_default($F)

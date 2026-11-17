@@ -1260,7 +1260,7 @@ fn newer(path: &str) -> Result<(String, Vec<u8>), StorageError> {
         bytes
             .get(12..20)
             .and_then(|epoch| <[u8; 8]>::try_from(epoch).ok())
-            .map_or(0, u64::from_be_bytes)
+            .map_or_default(u64::from_be_bytes)
     };
     let mut files = Vec::new();
     for at in 0..2 {
@@ -1279,7 +1279,7 @@ fn epoch(path: &str) -> Result<u64, StorageError> {
     Ok(bytes
         .get(12..20)
         .and_then(|epoch| <[u8; 8]>::try_from(epoch).ok())
-        .map_or(0, u64::from_be_bytes))
+        .map_or_default(u64::from_be_bytes))
 }
 
 /// docs/spec/storage/outbox.md, Stale: the held calls an open, and an open emptied first, queue
@@ -1325,7 +1325,7 @@ pub(super) fn stale(dir: &Path, held: usize, damage: Damage) -> Result<(u64, u64
             let region = bytes
                 .get(20..28)
                 .and_then(|region| <[u8; 8]>::try_from(region).ok())
-                .map_or(0, u64::from_be_bytes);
+                .map_or_default(u64::from_be_bytes);
             vec![usize::try_from(storage::FRAMES as u64 + region + 8).unwrap_or(usize::MAX)]
         }
     };
@@ -2476,7 +2476,7 @@ fn damage(
                 bytes
                     .get(at..at + 8)
                     .and_then(|word| <[u8; 8]>::try_from(word).ok())
-                    .map_or(0, u64::from_le_bytes)
+                    .map_or_default(u64::from_le_bytes)
             };
             let mut frames = Vec::new();
             let mut at = SLOT;

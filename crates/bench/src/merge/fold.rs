@@ -203,7 +203,7 @@ fn edit(random: &mut Random, view: &Value, field: &str, tree: usize) -> Option<E
                 .get("body")
                 .and_then(|body| body.get("text"))
                 .and_then(Value::as_str)
-                .map_or(0, |text| text.chars().count());
+                .map_or_default(|text| text.chars().count());
             if roll < 50 || len == 0 {
                 Change::Insert {
                     rank: random.rank(len + 1),
@@ -230,7 +230,7 @@ fn edit(random: &mut Random, view: &Value, field: &str, tree: usize) -> Option<E
             let len = view
                 .get("ids")
                 .and_then(Value::as_array)
-                .map_or(0, <[_]>::len);
+                .map_or_default(<[_]>::len);
             Change::Place {
                 parent: None,
                 rank: random.rank(len + 1),
@@ -423,7 +423,7 @@ fn rewritten(random: &mut Random, view: &Value, tree: usize) -> Value {
     for _ in 0..=random.below(3) {
         match random.below(8) {
             0 => {
-                let held = out.get("body").map_or("", |body| {
+                let held = out.get("body").map_or_default(|body| {
                     body.get("text").and_then(Value::as_str).unwrap_or_default()
                 });
                 let scalars: Vec<char> = held.chars().collect();
@@ -4910,7 +4910,7 @@ fn crowded() -> bool {
     let written = object(&[("tags", Value::Array(tags))]);
     let mut fold = Fold::new(schema(), Fold::TOP);
     let edits = fold.write(None, (&writer, 1), (&writer, 1), &written);
-    let compiled = edits.as_ref().map_or(0, Vec::len);
+    let compiled = edits.as_ref().map_or_default(Vec::len);
     let agreed = compiled > 256;
     println!("{}", json!({ "crowded": compiled, "agreed": agreed }));
     agreed
@@ -6350,7 +6350,7 @@ fn snapshot_edits(
     let shown = view
         .get("text")
         .and_then(Value::as_str)
-        .map_or(0, |text| text.chars().count());
+        .map_or_default(|text| text.chars().count());
     let held = ids(Some(view));
     let edit = |path: Vec<Step>, change| Edit {
         path: if form == "keyed" {
@@ -6407,7 +6407,7 @@ fn snapshot_edits(
             }
         }
         "live" | "items" => {
-            let plain = view.as_array().map_or(0, <[_]>::len);
+            let plain = view.as_array().map_or_default(<[_]>::len);
             if form != "live" && plain >= 100 {
                 let at = random.index(plain);
                 let values = view.as_array().unwrap_or_default();
@@ -6797,7 +6797,7 @@ fn seat(between: &[Placed], anchor: Option<&Id>, side: Side, id: &Id) -> usize {
         last = Some(at);
     }
     match side {
-        Side::Right => last.map_or(0, |last| last + 1),
+        Side::Right => last.map_or_default(|last| last + 1),
         Side::Left => between.len(),
     }
 }
@@ -7094,7 +7094,7 @@ fn replay(path: &str) -> Result<Vec<String>, Fail> {
     }
     lines.push(format!(
         "end events={}",
-        json["events"].as_array().map_or(0, Vec::len)
+        json["events"].as_array().map_or_default(Vec::len)
     ));
     Ok(lines)
 }

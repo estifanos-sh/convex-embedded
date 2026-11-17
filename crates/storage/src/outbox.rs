@@ -2022,7 +2022,7 @@ impl Outbox {
         let header = Header {
             epoch: self.epoch + 1,
             region,
-            sum: writer.sum.as_ref().map_or(0, lsm::Running::finish),
+            sum: writer.sum.as_ref().map_or_default(lsm::Running::finish),
         };
         zero(file, writer.end(), RESERVE as u64).map_err(io)?;
         header.write(file).map_err(io)?;
@@ -2727,7 +2727,7 @@ impl<'a> Staged<'a> {
         for (index, &at) in starts.iter().enumerate() {
             let end = starts.get(index + 1).copied().unwrap_or(bytes.len());
             let splice = next.next_if(|(place, _)| *place < end);
-            let long = splice.map_or(0, |(_, args)| args.len());
+            let long = splice.map_or_default(|(_, args)| args.len());
             let frame = &mut bytes[at..end];
             let length = frame.len() - FRAME + long;
             let mut sum = lsm::Running::new();

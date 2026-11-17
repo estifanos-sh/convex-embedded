@@ -321,9 +321,9 @@ impl Answers {
     }
 
     fn unnamed(&self, named: Option<u64>) -> u64 {
-        self.unfenced.map_or(0, |(_, wire)| {
+        self.unfenced.map_or_default(|(_, wire)| {
             wire.saturating_add(1)
-                .saturating_sub(named.map_or(0, |named| named.saturating_add(1)))
+                .saturating_sub(named.map_or_default(|named| named.saturating_add(1)))
         })
     }
 }
@@ -374,7 +374,7 @@ impl PushLane {
                     "sent={} answered={} answers={}",
                     call.sent.len(),
                     call.result.is_some(),
-                    call.answers.as_ref().map_or(0, VecDeque::len)
+                    call.answers.as_ref().map_or_default(VecDeque::len)
                 )
             },
         );
@@ -454,7 +454,7 @@ impl PushLane {
 
     /// The records the call on the wire carries.
     pub(crate) fn inflight(&self) -> usize {
-        self.call.as_ref().map_or(0, |call| call.sent.len())
+        self.call.as_ref().map_or_default(|call| call.sent.len())
     }
 
     /// docs/spec/sync/pages.yaml, Echo

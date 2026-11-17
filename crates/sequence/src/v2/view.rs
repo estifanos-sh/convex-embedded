@@ -94,7 +94,7 @@ impl<'a> Data<'a> {
 
     fn len(&self) -> usize {
         self.head.len()
-            + self.value.map_or(0, |value| {
+            + self.value.map_or_default(|value| {
                 let mut measured = value::Writer::measure();
                 value.write(&mut measured);
                 measured.size()
@@ -127,7 +127,7 @@ impl Leaf {
         data: Option<Data<'_>>,
     ) -> Result<Self, value::Refusal> {
         let size = head.len() + len + tail.len();
-        let data_len = data.as_ref().map_or(0, Data::len);
+        let data_len = data.as_ref().map_or_default(Data::len);
         let mut buf: Arc<[u8]> = std::iter::repeat_n(0, size + data_len).collect();
         if let Some(mut out) = Arc::get_mut(&mut buf) {
             out.split_off_mut(..head.len())
@@ -353,7 +353,7 @@ impl Row {
     fn stored(&self, nth: usize) -> Stored {
         Stored {
             key: self.key.clone(),
-            bytes: self.pages.get(nth).map_or(0, |page| page.1),
+            bytes: self.pages.get(nth).map_or_default(|page| page.1),
             group: self.pages.len(),
         }
     }
@@ -694,7 +694,7 @@ impl View {
 
     #[must_use]
     pub fn leaves(&self) -> u64 {
-        self.top.as_ref().map_or(0, |top| top.leaves)
+        self.top.as_ref().map_or_default(|top| top.leaves)
     }
 
     /// The heap the view holds beside its own size and the bytes its leaves carry: each leaf
@@ -725,7 +725,7 @@ impl View {
         let mut stack: Vec<(&Slot, bool)> = self.top.iter().map(|top| (top, false)).collect();
         while let Some((slot, read)) = stack.pop() {
             if let Held::Leaf(leaf) = &slot.held {
-                let data = leaf.data().map_or(0, |data| data.len() as u64);
+                let data = leaf.data().map_or_default(|data| data.len() as u64);
                 if read {
                     bytes.1 += data;
                 } else {
@@ -742,7 +742,7 @@ impl View {
 
     #[must_use]
     pub fn weight(&self) -> u64 {
-        self.top.as_ref().map_or(0, |top| top.weight)
+        self.top.as_ref().map_or_default(|top| top.weight)
     }
 
     /// The top page's level, one less than the tree's height.
@@ -752,7 +752,7 @@ impl View {
         self.top
             .as_ref()
             .and_then(Slot::level)
-            .map_or(0, |level| level + 1)
+            .map_or_default(|level| level + 1)
     }
 
     /// A leaf's level: its key's, or for a directory, which nothing hashes into a root, its key's
@@ -762,7 +762,7 @@ impl View {
         if tree != Tree::Directory {
             return Digest::level(leaf.key());
         }
-        let bytes = leaf.key().len() + leaf.data().map_or(0, <[u8]>::len);
+        let bytes = leaf.key().len() + leaf.data().map_or_default(<[u8]>::len);
         Digest::sized(leaf.key(), u64::try_from(bytes).unwrap_or(u64::MAX), BUDGET)
     }
 
@@ -1037,7 +1037,7 @@ impl View {
         }
         let mut took = Vec::new();
         for &first in groups.iter().rev() {
-            let from = edits.get(first).map_or(0, |edit| edit.0);
+            let from = edits.get(first).map_or_default(|edit| edit.0);
             let to = edits[first..].iter().fold(from, |to, edit| to.max(edit.1));
             let mut left = to - from;
             let mut held = Vec::with_capacity(usize::try_from(left).unwrap_or_default());
@@ -1404,7 +1404,7 @@ impl View {
     }
 
     fn page(level: u8, slots: Vec<Slot>) -> Slot {
-        let lvl = slots.last().map_or(0, |slot| slot.lvl);
+        let lvl = slots.last().map_or_default(|slot| slot.lvl);
         let weight = slots.iter().map(|slot| slot.weight).sum();
         let leaves = slots.iter().map(|slot| slot.leaves).sum();
         let anchor = slots.first().map_or_else(Span::default, Slot::first);
@@ -1441,7 +1441,7 @@ impl View {
         leaf.bytes()
             .get(1 + 2 * ID..9 + 2 * ID)
             .and_then(|len| <[u8; 8]>::try_from(len).ok())
-            .map_or(0, u64::from_be_bytes)
+            .map_or_default(u64::from_be_bytes)
     }
 
     /// A mark view's leaves meeting `low..high` that `keep` keeps, each with its index and where
@@ -2839,7 +2839,7 @@ impl<'a> Parts<'a> {
     /// (`KEY_AT`, as `Leaf::new`) is not kept again beside them.
     fn size(&self, prefix: &[u8], hash: &[u8]) -> (usize, Option<usize>) {
         let key = prefix.len() + self.suffix.len();
-        let rest = self.bytes.len() + hash.len() + self.data.map_or(0, <[u8]>::len);
+        let rest = self.bytes.len() + hash.len() + self.data.map_or_default(<[u8]>::len);
         if self.head & KEYED != 0 {
             return (1 + key + rest, None);
         }
@@ -2989,7 +2989,7 @@ impl Visit {
             bytes += 1
                 + key
                 + parts.bytes.len()
-                + parts.data.map_or(0, <[u8]>::len)
+                + parts.data.map_or_default(<[u8]>::len)
                 + if parts.head & VALUED != 0 {
                     size_of::<value::Digest>()
                 } else {

@@ -100,7 +100,7 @@ impl Filter {
         self.pages
             .get(at / PAGE)
             .and_then(Option::as_deref)
-            .map_or(0, |page| page[at % PAGE])
+            .map_or_default(|page| page[at % PAGE])
     }
 
     fn set(&mut self, at: usize, mask: u64) {

@@ -1075,7 +1075,7 @@ impl Order {
                         key: key.clone(),
                         summary,
                         lazy,
-                        bytes: stored.map_or(0, |stored| stored.bytes),
+                        bytes: stored.map_or_default(|stored| stored.bytes),
                         anchor: own.filter(|own| *own != at),
                     });
                 }

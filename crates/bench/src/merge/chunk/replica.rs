@@ -431,9 +431,10 @@ impl Contract {
     fn edit(&mut self, index: usize) -> Out<()> {
         let multi = self.config.multi;
         let roll = self.random.next();
-        let shown = self.devices.get(index).map_or(0, |device| {
-            usize::try_from(device.field.view.total().shown).unwrap_or(0)
-        });
+        let shown = self
+            .devices
+            .get(index)
+            .map_or_default(|device| usize::try_from(device.field.view.total().shown).unwrap_or(0));
         if roll < self.config.deletes && shown > 0 {
             let at = self.random.below(shown);
             let len = (if multi { 1 + self.random.below(3) } else { 1 }).min(shown - at);
@@ -994,9 +995,10 @@ fn empty(root: bool) -> Out<(Failures, bool)> {
         contract.settle()?;
     }
     let retired = !contract.deployment.field.router.holds(1);
-    let shown = contract.devices.first().map_or(0, |device| {
-        usize::try_from(device.field.view.total().shown).unwrap_or(0)
-    });
+    let shown = contract
+        .devices
+        .first()
+        .map_or_default(|device| usize::try_from(device.field.view.total().shown).unwrap_or(0));
     contract.delete(0, 0, shown)?;
     contract.settle()?;
     let played = contract

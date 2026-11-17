@@ -95,7 +95,7 @@ impl<T: Track> Held<T> {
                 .named
                 .below(&id)
                 .filter(|(at, _)| *at == id)
-                .map_or(0, |(_, count)| count);
+                .map_or_default(|(_, count)| count);
             match count.checked_add_signed(by) {
                 Some(0) | None => self.named.remove(&id, &id),
                 Some(count) => self.named.insert(id, count),

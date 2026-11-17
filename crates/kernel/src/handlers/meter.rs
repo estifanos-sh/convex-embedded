@@ -236,7 +236,7 @@ pub(crate) fn carried(checkpoint: &Checkpoint, depth: usize) -> usize {
         + checkpoint
             .revision
             .as_ref()
-            .map_or(0, |revision| field("revision", revision.size()))
+            .map_or_default(|revision| field("revision", revision.size()))
 }
 
 /// `server/batch.ts`, `filedValidator`, as a call `depth` calls deep carries it, its
@@ -993,7 +993,7 @@ impl Meter {
             meter
                 .replay
                 .as_ref()
-                .map_or(0, |replay| replay.frames.len())
+                .map_or_default(|replay| replay.frames.len())
         };
         let read = |meter: &mut Self| -> Result<u64, StorageError> {
             let before = meter.predicted[Metric::DocumentsRead.at()];
@@ -1118,7 +1118,7 @@ impl Meter {
             let added = cost
                 .iter()
                 .find(|(held, _)| *held == metric)
-                .map_or(0, |(_, added)| *added);
+                .map_or_default(|(_, added)| *added);
             if added > self.left(metric) {
                 let limit = self.limits[metric.at()];
                 return Err(refuse(

@@ -129,7 +129,7 @@ impl Counts {
 
     pub fn fail_after(&self, operations: Option<u64>) {
         self.failing.store(
-            operations.map_or(0, |operations| operations.saturating_add(1)),
+            operations.map_or_default(|operations| operations.saturating_add(1)),
             Ordering::Relaxed,
         );
     }

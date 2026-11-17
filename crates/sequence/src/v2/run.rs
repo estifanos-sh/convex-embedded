@@ -61,7 +61,7 @@ impl Extra {
 
     #[must_use]
     pub fn pin(&self) -> u64 {
-        self.branch.as_ref().map_or(0, |branch| branch.pin)
+        self.branch.as_ref().map_or_default(|branch| branch.pin)
     }
 
     #[must_use]
@@ -294,7 +294,7 @@ impl Run {
     #[must_use]
     pub fn removed(&self) -> u64 {
         let last = if self.slope > 0 { self.len - 1 } else { 0 };
-        self.deleted_at(last).map_or(0, |tag| tag.seq)
+        self.deleted_at(last).map_or_default(|tag| tag.seq)
     }
 
     /// The offsets `from..to` of the items taken out after `base`.

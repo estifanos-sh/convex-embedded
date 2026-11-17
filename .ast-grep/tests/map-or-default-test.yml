@@ -1,0 +1,7 @@
+id: map-or-default
+valid:
+  - "fn len(v: Option<&[u8]>) -> usize { v.map_or_default(<[u8]>::len) }"
+  - "fn at(v: Option<u64>) -> u64 { v.map_or(1, |n| n + 1) }"
+invalid:
+  - "fn len(v: Option<&[u8]>) -> usize { v.map_or(0, <[u8]>::len) }"
+  - 'fn name(v: Option<&String>) -> &str { v.map_or("", String::as_str) }'

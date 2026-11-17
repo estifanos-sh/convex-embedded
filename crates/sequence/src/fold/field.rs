@@ -1119,7 +1119,7 @@ impl Fold {
         let mut jobs = BTreeSet::from([first]);
         let mut walked = first;
         loop {
-            self.work.walked += self.held.get(&(walked.1, walked.2)).map_or(0, |held| {
+            self.work.walked += self.held.get(&(walked.1, walked.2)).map_or_default(|held| {
                 1 + held.ops.iter().filter(|op| op.run().is_some()).count() as u64
             });
             self.dependents((walked.1, walked.2), &mut |key| {

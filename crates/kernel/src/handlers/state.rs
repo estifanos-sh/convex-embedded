@@ -254,7 +254,9 @@ impl Buffer {
     /// Each row's bytes, in order.
     pub(crate) fn rows(&self) -> impl Iterator<Item = &[u8]> {
         self.ends.iter().enumerate().map(|(place, &end)| {
-            let start = place.checked_sub(1).map_or(0, |before| self.ends[before]);
+            let start = place
+                .checked_sub(1)
+                .map_or_default(|before| self.ends[before]);
             self.bytes.get(start..end).unwrap_or_default()
         })
     }
@@ -282,7 +284,11 @@ impl Buffer {
     /// The last row's bytes.
     pub(crate) fn last(&self) -> Option<&[u8]> {
         let end = *self.ends.last()?;
-        let start = self.ends.len().checked_sub(2).map_or(0, |at| self.ends[at]);
+        let start = self
+            .ends
+            .len()
+            .checked_sub(2)
+            .map_or_default(|at| self.ends[at]);
         self.bytes.get(start..end)
     }
 
@@ -307,7 +313,7 @@ impl Buffer {
             return;
         }
         self.bytes
-            .truncate(rows.checked_sub(1).map_or(0, |at| self.ends[at]));
+            .truncate(rows.checked_sub(1).map_or_default(|at| self.ends[at]));
         self.ends.truncate(rows);
         self.unbuilt.truncate(rows * self.width);
     }

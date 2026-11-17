@@ -47,7 +47,7 @@ impl Seen {
 
 /// The bytes the files under `dir` hold.
 pub(super) fn size(dir: &Path) -> u64 {
-    std::fs::read_dir(dir).map_or(0, |entries| {
+    std::fs::read_dir(dir).map_or_default(|entries| {
         entries
             .flatten()
             .map(|entry| match entry.metadata() {

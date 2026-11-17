@@ -119,7 +119,7 @@ impl Deployment {
         let start = options["cursor"]
             .as_str()
             .and_then(Self::unsealed)
-            .map_or(0, |last| last + 1);
+            .map_or_default(|last| last + 1);
         let last = u64::from(self.count) - 1;
         let end = match &open["end"] {
             serde_json::Value::Null if open.get("end").is_some() => last,

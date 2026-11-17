@@ -2355,7 +2355,7 @@ fn ended_at(ended: &str, read: &Paged, run: Option<cursor::Position>) -> Option<
         return None;
     };
     let Some(key) = body.get("k") else {
-        let start = read.key.split_once('\0').map_or("", |(_, start)| start);
+        let start = read.key.split_once('\0').map_or_default(|(_, start)| start);
         let position = match run {
             Some(run) => Some(run),
             None if start.is_empty() => None,

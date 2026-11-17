@@ -235,7 +235,7 @@ fn landed(dir: &Path, n: usize) -> Result<Landed, StorageError> {
             let was = before
                 .iter()
                 .find(|(held, _)| *held == label)
-                .map_or(0, |(_, bytes)| *bytes);
+                .map_or_default(|(_, bytes)| *bytes);
             (label, bytes.saturating_sub(was) / rows)
         })
         .filter(|(_, bytes)| *bytes > 0)

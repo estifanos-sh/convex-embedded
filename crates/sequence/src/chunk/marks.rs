@@ -330,7 +330,7 @@ fn painted(marks: &[&Shown]) -> Stretches {
 /// insert's where it inserted them.
 fn keys_of(view: &Text, frame: &Frame, from: usize, to: usize) -> Vec<Span> {
     let old = view.chars();
-    let len = frame.inserted.as_ref().map_or(0, |span| span.len);
+    let len = frame.inserted.as_ref().map_or_default(|span| span.len);
     let end = frame.prefix + len;
     let mut out = Vec::new();
     if from < frame.prefix {

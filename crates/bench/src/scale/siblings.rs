@@ -248,7 +248,7 @@ fn dangling(pack: &str, dir: &Path, runs: u32) -> Result<[u64; 2], String> {
                 "nests:list",
                 &args(&[("run", Value::String(run))]),
             )?
-            .map_or(0, |rows| rows.as_array().map_or(0, <[Value]>::len));
+            .map_or_default(|rows| rows.as_array().map_or_default(<[Value]>::len));
         if !failed || kept > 0 {
             println!("siblings: dangling run {n} failed {failed}, kept {kept} rows");
             differs += 1;

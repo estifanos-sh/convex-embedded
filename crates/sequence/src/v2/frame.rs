@@ -282,7 +282,7 @@ impl Frame {
     pub fn depth(&self, position: u64, spot: &Spot) -> u32 {
         let shift = self
             .by_branch(position)
-            .map_or(0, |index| self.all()[index].shift);
+            .map_or_default(|index| self.all()[index].shift);
         shifted(spot.run.depth, shift) + spot.offset
     }
 
@@ -531,6 +531,6 @@ impl Walk<'_> {
 
     fn depth(&self, at: i64, shift: i64) -> i64 {
         let first = self.unders.partition_point(|under| under.0 < at);
-        self.unders.get(first).map_or(0, |under| under.1) + shift
+        self.unders.get(first).map_or_default(|under| under.1) + shift
     }
 }

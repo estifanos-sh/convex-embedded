@@ -838,7 +838,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     fn function_metadata(&self) -> Value {
-        let name = self.state.top().map_or("", |frame| frame.name.as_str());
+        let name = self.state.top().map_or_default(|frame| frame.name.as_str());
         let mut out = Object::new();
         out.insert("name", Value::String(canonical(name).to_owned()));
         out.insert("componentPath", Value::String(String::new()));
@@ -1064,7 +1064,7 @@ impl<'a, 'e> Session<'a, 'e> {
                     .filter_map(|item| item.as_str().map(str::to_owned))
                     .collect()
             });
-        let root = fields.first().map_or("", String::as_str);
+        let root = fields.first().map_or_default(String::as_str);
         let builds = self
             .env
             .store

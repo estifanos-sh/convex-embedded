@@ -129,7 +129,7 @@ impl Meta {
     pub(crate) fn filed(&self, writer: &Writer) -> u64 {
         self.passed
             .filter(|(passed, _)| passed == writer)
-            .map_or(0, |(_, counter)| counter)
+            .map_or_default(|(_, counter)| counter)
     }
 
     /// docs/spec/sync/reclaim.yaml, Filed, Spent: the feed passed `writer`'s row at `counter`.

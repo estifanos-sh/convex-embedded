@@ -223,7 +223,7 @@ fn scan(
     let signed = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
     let total = frame.total();
     let my_left = left.map(|spot| frame.branch(spot.total));
-    let start = my_left.map_or(0, |at| at + 1);
+    let start = my_left.map_or_default(|at| at + 1);
     let mine = my_left.map_or(-1, signed);
     let mut dest = start;
     let mut at = start;

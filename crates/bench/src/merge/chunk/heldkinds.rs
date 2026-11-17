@@ -322,12 +322,12 @@ fn row(name: &str, writes: usize) -> Out<Value> {
             + flush
                 .docs
                 .iter()
-                .map(|(_, _, _, bytes)| bytes.as_ref().map_or(0, Vec::len))
+                .map(|(_, _, _, bytes)| bytes.as_ref().map_or_default(Vec::len))
                 .sum::<usize>()
             + flush
                 .records
                 .iter()
-                .map(|(_, bytes)| bytes.as_ref().map_or(0, Vec::len))
+                .map(|(_, bytes)| bytes.as_ref().map_or_default(Vec::len))
                 .sum::<usize>();
         store.held().write(at, &flush).map_err(held)
     };

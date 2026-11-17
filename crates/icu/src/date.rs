@@ -195,9 +195,10 @@ impl Dates {
         self.reader.with(|| {
             let mut answer = Bytes::default();
             let zone = Zone::of(name);
-            answer
-                .writer()
-                .text(zone.as_ref().map_or(b"", |zone| zone.resolved.as_bytes()));
+            answer.writer().text(
+                zone.as_ref()
+                    .map_or_default(|zone| zone.resolved.as_bytes()),
+            );
             answer
         })
     }

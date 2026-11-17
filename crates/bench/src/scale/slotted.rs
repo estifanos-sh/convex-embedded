@@ -198,7 +198,7 @@ fn slotted(
         deleting(&mut driven, "n", at)?;
     }
     let before = driven.core.store_operations();
-    let published = driven.published.as_ref().map_or(0, Vec::len);
+    let published = driven.published.as_ref().map_or_default(Vec::len);
     let (usage, taken) = HEAP.measure(|| {
         driven.drive(vec![CoreInput::Watch {
             watch: 2,
@@ -224,7 +224,7 @@ fn slotted(
     let page = shown
         .get("page")
         .and_then(Value::as_array)
-        .map_or(0, <[Value]>::len);
+        .map_or_default(<[Value]>::len);
     let slots = shown.get("notes");
     let cleared = (0..notes)
         .filter(|at| slots.and_then(|slots| slots.get(&format!("n{at}"))) == Some(&Value::Null))

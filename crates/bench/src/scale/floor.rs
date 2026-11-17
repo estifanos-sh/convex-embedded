@@ -145,7 +145,7 @@ fn label(operation: &str) -> usize {
     OPERATIONS
         .iter()
         .position(|named| *named == operation)
-        .map_or(0, |at| at + 1)
+        .map_or_default(|at| at + 1)
 }
 
 /// Every sample of each operation, by its label.

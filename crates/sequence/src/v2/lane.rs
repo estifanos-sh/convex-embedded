@@ -50,7 +50,7 @@ impl Lane<'_> {
                     first: run.first,
                     under,
                     placed: run.placed,
-                    pin: run.extra.as_ref().map_or(0, |extra| extra.pin()),
+                    pin: run.extra.as_ref().map_or_default(|extra| extra.pin()),
                 });
             }
             for (writer, seq) in run.authored() {
@@ -116,7 +116,10 @@ impl Lane<'_> {
         }
         let under = run.under();
         let len = u64::from(run.len);
-        let at = placement.cursor.as_ref().map_or(0, |spot| spot.total + 1);
+        let at = placement
+            .cursor
+            .as_ref()
+            .map_or_default(|spot| spot.total + 1);
         let own = Own {
             writer: placing.writer,
             seq: tag.seq,

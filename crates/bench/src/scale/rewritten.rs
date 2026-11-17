@@ -206,7 +206,7 @@ fn rewritten(pack: &str, dir: &Path, rows: u32, holders: u32) -> Result<Took, St
     )?;
     deployment.answer(&mut driven)?;
     let before = driven.core.store_operations();
-    let published = driven.published.as_ref().map_or(0, Vec::len);
+    let published = driven.published.as_ref().map_or_default(Vec::len);
     let (usage, taken) = HEAP.measure(|| deployment.rewrite(&mut driven, rows - 1));
     taken?;
     let operations = driven.core.store_operations() - before;

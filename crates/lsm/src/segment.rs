@@ -229,7 +229,7 @@ impl Builder {
             self.filter.insert(filter::hash(key));
             self.count += 1;
         }
-        self.work += (key.len() + value.map_or(0, <[u8]>::len) + 9) as u64;
+        self.work += (key.len() + value.map_or_default(<[u8]>::len) + 9) as u64;
         self.values += u64::from(value.is_some());
         let before = self.block.len();
         if before == 0 {
@@ -750,7 +750,7 @@ impl Keyed {
     pub(crate) fn key(&self, at: usize) -> &[u8] {
         let start = at
             .checked_sub(1)
-            .map_or(0, |before| self.slots[before].key as usize);
+            .map_or_default(|before| self.slots[before].key as usize);
         &self.keys[start..self.slots[at].key as usize]
     }
 
@@ -809,7 +809,7 @@ impl Block {
 
     /// The work of its entries within `[lower, upper)`: each key, value and nine bytes.
     fn within(&self, lower: &[u8], upper: &[u8]) -> Result<u64, Error> {
-        let mut at = self.run(lower)?.map_or(0, |run| self.restart(run));
+        let mut at = self.run(lower)?.map_or_default(|run| self.restart(run));
         let (mut key, mut bytes) = (Vec::new(), 0);
         while at < self.end {
             let (entry, next) = self.entry(at)?;
@@ -818,7 +818,7 @@ impl Block {
                 break;
             }
             if key.as_slice() >= lower {
-                bytes += (key.len() + entry.value.map_or(0, |value| value.len()) + 9) as u64;
+                bytes += (key.len() + entry.value.map_or_default(|value| value.len()) + 9) as u64;
             }
             at = next;
         }
@@ -900,7 +900,7 @@ impl Entries<'_> {
                 Bound::Included(bound) | Bound::Excluded(bound) => block.run(bound)?,
                 Bound::Unbounded => None,
             };
-            Place::At(run.map_or(0, |run| block.restart(run)))
+            Place::At(run.map_or_default(|run| block.restart(run)))
         };
         self.block = Some(block);
         Ok(())
@@ -1287,7 +1287,7 @@ impl Segment {
         };
         let mut work = None;
         block.find(key, &mut |value| {
-            work = Some((key.len() + value.map_or(0, <[u8]>::len) + 9) as u64);
+            work = Some((key.len() + value.map_or_default(<[u8]>::len) + 9) as u64);
         })?;
         Ok(work)
     }

@@ -399,7 +399,7 @@ impl Stub {
             op::COUNT => {
                 let table = string(argument, "table").unwrap_or_default();
                 #[expect(clippy::cast_precision_loss, reason = "a row count is small")]
-                Value::Float64(self.tables.get(table).map_or(0, Vec::len) as f64)
+                Value::Float64(self.tables.get(table).map_or_default(Vec::len) as f64)
             }
             op::NORMALIZE => {
                 let id = string(argument, "id").unwrap_or_default();

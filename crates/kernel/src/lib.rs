@@ -700,7 +700,7 @@ impl Core {
     #[cfg(feature = "bench")]
     #[must_use]
     pub fn sleeping_visits(&self) -> u64 {
-        self.handlers.as_ref().map_or(0, Handlers::visits)
+        self.handlers.as_ref().map_or_default(Handlers::visits)
     }
 
     /// The lookups and scans the store was asked so far, which the scale gates count.

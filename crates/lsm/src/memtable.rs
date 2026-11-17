@@ -157,7 +157,7 @@ impl Memtable {
 
     fn load(&self, address: u32, at: usize) -> u32 {
         self.word(address, at)
-            .map_or(0, |word| word.load(Ordering::Relaxed))
+            .map_or_default(|word| word.load(Ordering::Relaxed))
     }
 
     /// Takes `words` fresh words of the arena; answers their address.
@@ -315,7 +315,7 @@ impl Memtable {
     fn against(record: &[AtomicU32], key: &[u8]) -> Order {
         let shape = record
             .get(NODE_SHAPE)
-            .map_or(0, |word| word.load(Ordering::Relaxed));
+            .map_or_default(|word| word.load(Ordering::Relaxed));
         let len = usize::try_from(shape >> 8).unwrap_or(0);
         let height = usize::try_from(shape & 0xff).unwrap_or(0);
         let words = record
@@ -324,7 +324,7 @@ impl Memtable {
         let half = |at: usize| {
             words
                 .get(at)
-                .map_or(0, |word| u64::from(word.load(Ordering::Relaxed)))
+                .map_or_default(|word| u64::from(word.load(Ordering::Relaxed)))
         };
         let (whole, rest) = key.as_chunks::<8>();
         let pieces = whole
@@ -413,7 +413,7 @@ impl Memtable {
         let mut cursor = self.writer();
         let mut preds = cursor.finger;
         let after = self.seek(key, &mut preds);
-        let written = value.map_or(0, <[u8]>::len) as u64;
+        let written = value.map_or_default(<[u8]>::len) as u64;
         if after != NIL && self.compare(after, key) == Order::Equal {
             let older = self.load(after, NODE_CHAIN);
             self.work.fetch_add(written, Ordering::Relaxed);

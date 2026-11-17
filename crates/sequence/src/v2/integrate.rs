@@ -143,7 +143,7 @@ impl Integrate<'_> {
         let base = self.base;
         let total = self.frame.total();
         let mine = left.map(|spot| self.frame.branch(spot.total));
-        let start = mine.map_or(0, |at| at + 1);
+        let start = mine.map_or_default(|at| at + 1);
         // The item right after the origin is the least stop any search answers: when the record
         // knows it, by its seq or as its writer's own, none needs to run.
         let first = match self.frame.seek(self.order, start)? {
@@ -240,7 +240,7 @@ impl Integrate<'_> {
         };
         Ok(Placement {
             rank,
-            depth: canon.as_ref().map_or(0, |spot| spot.depth() + 1),
+            depth: canon.as_ref().map_or_default(|spot| spot.depth() + 1),
             pred: pred.map(|spot| spot.id()),
             cursor: canon,
             #[cfg(feature = "bench")]

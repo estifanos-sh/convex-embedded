@@ -42,7 +42,7 @@ impl Template {
     fn holds(&self, names: &[&str]) -> bool {
         self.ends.len() == names.len()
             && names.iter().enumerate().all(|(at, name)| {
-                let start = at.checked_sub(1).map_or(0, |before| self.ends[before]);
+                let start = at.checked_sub(1).map_or_default(|before| self.ends[before]);
                 self.names.get(start..self.ends[at]) == Some(name.as_bytes())
             })
     }

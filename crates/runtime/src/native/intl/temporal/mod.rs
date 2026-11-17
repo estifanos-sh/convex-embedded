@@ -436,12 +436,12 @@ pub(crate) fn parse(call: &mut Call<'_>) -> Result<JSValue, Fault> {
                 Some(inner) => std::str::from_utf8(inner).ok().and_then(calendar_of),
                 None => calendar_of(text),
             };
-            let id = found.map_or("", |calendar| calendar.identifier());
+            let id = found.map_or_default(|calendar| calendar.identifier());
             return Ok(call.string(id));
         }
         "CalendarName" => {
             let id = calendar_of(&text.to_ascii_lowercase())
-                .map_or("", |calendar| calendar.identifier());
+                .map_or_default(|calendar| calendar.identifier());
             return Ok(call.string(id));
         }
         _ => return Err(Fault::kind("no such Temporal kind")),

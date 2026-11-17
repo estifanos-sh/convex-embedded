@@ -428,9 +428,10 @@ impl Oracle {
     }
 
     fn height(&self, id: &ItemId) -> usize {
-        1 + self.children.get(&Some(*id)).map_or(0, |kids| {
-            kids.iter().map(|kid| self.height(kid)).max().unwrap_or(0)
-        })
+        1 + self
+            .children
+            .get(&Some(*id))
+            .map_or_default(|kids| kids.iter().map(|kid| self.height(kid)).max().unwrap_or(0))
     }
 
     /// One record in commit order: whether it was undone for a node past `levels`.
@@ -896,7 +897,7 @@ impl Dev {
                         .flatten()
                 };
                 drawn.detach(node, parent);
-                let room = drawn.siblings(to).map_or(0, |kids| kids.len());
+                let room = drawn.siblings(to).map_or_default(|kids| kids.len());
                 let at = world.random.below(room + 1);
                 drawn.attach(node, to, at);
             } else if roll < 0.62 && n > 0 {
@@ -914,7 +915,7 @@ impl Dev {
                 world.next_identity += 1;
                 drawn.nodes.push((None, valued(identity), Vec::new()));
                 let node = drawn.nodes.len() - 1;
-                let room = drawn.siblings(to).map_or(0, |kids| kids.len());
+                let room = drawn.siblings(to).map_or_default(|kids| kids.len());
                 let at = world.random.below(room + 1);
                 drawn.attach(node, to, at);
             }
@@ -1301,7 +1302,7 @@ pub(super) fn cost(nodes: usize, writers: usize) -> Out<serde_json::Value> {
                         .map(|(at, _, _)| *at)
                         .filter(|to| !drawn.within(*to, node));
                     drawn.detach(node, parent);
-                    let room = drawn.siblings(to).map_or(0, |kids| kids.len());
+                    let room = drawn.siblings(to).map_or_default(|kids| kids.len());
                     let at = world.random.below(room + 1);
                     drawn.attach(node, to, at);
                 }
@@ -1313,7 +1314,7 @@ pub(super) fn cost(nodes: usize, writers: usize) -> Out<serde_json::Value> {
                 world.next_identity += 1;
                 drawn.nodes.push((None, valued(identity), Vec::new()));
                 let node = drawn.nodes.len() - 1;
-                let room = drawn.siblings(to).map_or(0, |kids| kids.len());
+                let room = drawn.siblings(to).map_or_default(|kids| kids.len());
                 let at = world.random.below(room + 1);
                 drawn.attach(node, to, at);
             } else if roll < 0.95 {

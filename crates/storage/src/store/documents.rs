@@ -163,7 +163,7 @@ pub(super) fn doc_scan(
             .indexes
             .iter()
             .find(|held| held.name == runtime.layout.indexes[at].name)
-            .map_or(0, |held| held.keys().len()),
+            .map_or_default(|held| held.keys().len()),
     };
     if bounds.len() > keyed {
         return Err(StorageError::Unsatisfiable(

@@ -637,7 +637,7 @@ fn overlapping(n: u64) -> Result<Text, String> {
 fn stepped(text: &Text) -> u64 {
     text.rich
         .as_ref()
-        .map_or(0, |rich| rich.view.steps() + rich.starts.steps())
+        .map_or_default(|rich| rich.view.steps() + rich.starts.steps())
 }
 
 /// The `n` overlapping stretches assigned one by one, summed.

@@ -712,7 +712,7 @@ fn appended(
         };
         next(&mut value, at);
         let sent = landed.write(field, value)?;
-        Ok(sent.row.map_or(0, |row| row.encode().len() as u64))
+        Ok(sent.row.map_or_default(|row| row.encode().len() as u64))
     };
     for at in 1..n {
         append(at)?;
@@ -974,7 +974,7 @@ fn outbox(path: &str) -> u64 {
             bytes
                 .iter()
                 .rposition(|&byte| byte != 0)
-                .map_or(0, |last| last as u64 + 1)
+                .map_or_default(|last| last as u64 + 1)
         })
         .sum()
 }

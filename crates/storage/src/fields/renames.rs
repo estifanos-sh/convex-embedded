@@ -29,7 +29,7 @@ impl Renames {
     }
 
     pub(crate) fn counted(&self) -> u64 {
-        self.counters.last().map_or(0, |(_, new)| *new)
+        self.counters.last().map_or_default(|(_, new)| *new)
     }
 
     /// The clocks `old..old + len` mint from `new` instead. Ranges are added in ascending order.

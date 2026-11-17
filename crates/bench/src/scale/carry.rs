@@ -1140,7 +1140,7 @@ struct Cost {
 }
 
 fn disk(path: &Path) -> u64 {
-    std::fs::read_dir(path).map_or(0, |entries| {
+    std::fs::read_dir(path).map_or_default(|entries| {
         entries
             .flatten()
             .filter_map(|entry| entry.metadata().ok())

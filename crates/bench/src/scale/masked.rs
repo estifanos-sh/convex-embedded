@@ -633,7 +633,7 @@ fn behind(pack: &str, dir: &Path) -> Result<Vec<Check>, String> {
     pushed(&mut driven, &mut deployment)?;
     seeded(&mut driven, "elsewhere")?;
     pushed(&mut driven, &mut deployment)?;
-    let healing = driven.published.as_ref().map_or(0, Vec::len);
+    let healing = driven.published.as_ref().map_or_default(Vec::len);
     deployment.answering = Opens::Healed;
     deployment.turn(&mut driven, Some(first), true)?;
     let held = answered(&driven);

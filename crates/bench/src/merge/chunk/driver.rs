@@ -1101,9 +1101,7 @@ impl World {
             .devices
             .get(index)
             .and_then(|device| device.held.field(FIELD))
-            .map_or(0, |field| {
-                usize::try_from(field.view.total().shown).unwrap_or(0)
-            });
+            .map_or_default(|field| usize::try_from(field.view.total().shown).unwrap_or(0));
         if roll < self.config.deletes && shown > 0 {
             let at = self.random.below(shown);
             let len = (if multi { 1 + self.random.below(3) } else { 1 }).min(shown - at);

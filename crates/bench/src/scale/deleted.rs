@@ -557,7 +557,7 @@ fn reopen(pack: &str, dir: &Path, n: usize, online: bool) -> Result<Reopened, St
     }
     let mut device = Device::open(&db, &placed.root, &mut deployment, online)?;
     device.watch(1, "notes:list", &mut deployment)?;
-    let offline = device.shown.get(&1).map_or(0, Vec::len);
+    let offline = device.shown.get(&1).map_or_default(Vec::len);
     if !online {
         if device.connects > 0 {
             return Err(format!(

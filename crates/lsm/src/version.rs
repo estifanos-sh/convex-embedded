@@ -207,7 +207,10 @@ impl<'a> Iterator for Copies<'a> {
     type Item = Result<Item<'a>, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let held = self.current.as_ref().map_or(0, |copied| copied.slots.len());
+        let held = self
+            .current
+            .as_ref()
+            .map_or_default(|copied| copied.slots.len());
         if self.at == held {
             let mut run = self.spare.take().unwrap_or_default();
             if Arc::get_mut(&mut run).is_none() {

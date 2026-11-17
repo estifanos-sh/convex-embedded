@@ -1297,7 +1297,7 @@ fn sized(runtime: &TableRuntime, fields: &[Arc<str>], values: &Object) -> Vec<Ru
                 .iter()
                 .position(|held| *held.field == **field)
                 .and_then(|at| runtime.kinds.get(at))
-                .map_or(0, sequence::Kind::containers);
+                .map_or_default(sequence::Kind::containers);
             RunMerged {
                 field: Arc::clone(field),
                 json: sequence::Fits::json(value),

@@ -134,7 +134,7 @@ pub fn diff(
     }
     let mut arrays: Vec<Vec<usize>> = vec![Vec::new(); written.len() + 1];
     for (index, each) in written.iter().enumerate() {
-        if let Some(array) = arrays.get_mut(each.parent.map_or(0, |parent| parent + 1)) {
+        if let Some(array) = arrays.get_mut(each.parent.map_or_default(|parent| parent + 1)) {
             array.push(index);
         }
     }

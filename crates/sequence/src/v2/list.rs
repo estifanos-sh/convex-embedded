@@ -484,7 +484,7 @@ impl List {
             + self.siblings.heap()
             + self.history.heap()
             + self.holding.heap()
-            + self.runs.as_deref().map_or(0, Runs::heap)
+            + self.runs.as_deref().map_or_default(Runs::heap)
             + self.stale.heap()
             + self.unsaved.heap()
             + self.aliases.heap()
@@ -1381,9 +1381,9 @@ impl List {
             writer: Writer::revert(&key),
             clock: 0,
         };
-        let rank = cursor.as_ref().map_or(0, |spot| spot.visible + 1);
+        let rank = cursor.as_ref().map_or_default(|spot| spot.visible + 1);
         let canon = cursor.as_ref().map(Spot::id);
-        let depth = cursor.as_ref().map_or(0, |spot| spot.depth() + 1);
+        let depth = cursor.as_ref().map_or_default(|spot| spot.depth() + 1);
         let mut run = Run::new(revert, 1, canon, depth, tag);
         run.extra().item = Some(*item);
         self.sibling(back)?
@@ -1863,8 +1863,8 @@ impl List {
             }
             let rank = cursor
                 .as_ref()
-                .map_or(0, |spot| spot.visible + u64::from(spot.run.visible()));
-            let depth = cursor.as_ref().map_or(0, |spot| spot.depth() + 1);
+                .map_or_default(|spot| spot.visible + u64::from(spot.run.visible()));
+            let depth = cursor.as_ref().map_or_default(|spot| spot.depth() + 1);
             let mut run = Run::new(*key, len, cursor.as_ref().map(Spot::id), depth, tag);
             if let Some(owner) = owner.filter(|owner| *owner != key.writer) {
                 run.extra().branch().owner = Some(owner);
@@ -2441,9 +2441,8 @@ impl List {
     /// How many items list `parent` renders.
     #[must_use]
     pub fn count(&self, parent: Option<Id>) -> usize {
-        self.list(parent).map_or(0, |sibling| {
-            usize::try_from(sibling.view.leaves()).unwrap_or_default()
-        })
+        self.list(parent)
+            .map_or_default(|sibling| usize::try_from(sibling.view.leaves()).unwrap_or_default())
     }
 
     /// The items list `parent` renders, in order.

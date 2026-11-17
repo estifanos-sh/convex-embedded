@@ -547,7 +547,7 @@ impl Engine {
         let frozen = state
             .frozen
             .as_ref()
-            .map_or(0, |frozen| frozen.mem.memtable.bytes());
+            .map_or_default(|frozen| frozen.mem.memtable.bytes());
         let tables: usize = state
             .segments
             .iter()
@@ -569,7 +569,7 @@ impl Engine {
             .frozen
             .as_ref()
             .and_then(|frozen| frozen.log.as_ref())
-            .map_or(0, Log::size);
+            .map_or_default(Log::size);
         Ok([state.log.size(), frozen])
     }
 
@@ -677,7 +677,7 @@ impl Engine {
         let pay = if state.log.size() <= self.options.backlog || state.failed {
             None
         } else if let Some(frozen) = &state.frozen {
-            let frozen = frozen.log.as_ref().map_or(0, Log::size);
+            let frozen = frozen.log.as_ref().map_or_default(Log::size);
             let room = (REPLAYED * self.options.backlog).saturating_sub(frozen + before);
             Some(Self::share(self.due(&state), appended, room)).filter(|pay| *pay > 0)
         } else {
@@ -913,7 +913,10 @@ impl Engine {
 
     /// Bytes of the frozen log's fold left to write.
     fn folding(state: &State) -> u64 {
-        state.frozen.as_ref().map_or(0, |frozen| frozen.left.max(1))
+        state
+            .frozen
+            .as_ref()
+            .map_or_default(|frozen| frozen.left.max(1))
     }
 
     /// Bytes of the merges under way left to write, and of the merge the segments or a clear call
@@ -924,9 +927,8 @@ impl Engine {
         let due = Self::clear_due(state);
         let planned = match &state.clear {
             Clear::Called(Target::Spans(_, work)) if due => *work,
-            _ => Self::called(state).map_or(0, |end| {
-                free[..end].iter().map(|segment| segment.work).sum()
-            }),
+            _ => Self::called(state)
+                .map_or_default(|end| free[..end].iter().map(|segment| segment.work).sum()),
         };
         let cleared = match &state.clear {
             Clear::Folding(Target::Whole) | Clear::Called(Target::Whole) if !due => {
@@ -995,7 +997,7 @@ impl Engine {
     /// The newest segments a merge may take: newer than every merge under way, and past those
     /// the fold under way takes in.
     fn free(state: &State) -> &[Arc<Segment>] {
-        let start = state.frozen.as_ref().map_or(0, |frozen| frozen.taken);
+        let start = state.frozen.as_ref().map_or_default(|frozen| frozen.taken);
         let end = state
             .merges
             .first()
@@ -1117,7 +1119,7 @@ impl Engine {
                 ranges.extend(segment.ranges());
             }
         }
-        let keys = mem.as_ref().map_or(0, |mem| mem.memtable.len())
+        let keys = mem.as_ref().map_or_default(|mem| mem.memtable.len())
             + members.iter().map(|segment| segment.keys()).sum::<usize>();
         let builder = match Builder::open(
             self.io.as_ref(),
@@ -1134,7 +1136,7 @@ impl Engine {
         };
         let sources = members.len() + usize::from(mem.is_some());
         let readers = members.iter().map(|_| Reader::new(sources)).collect();
-        let total = mem.as_ref().map_or(0, |mem| mem.memtable.work())
+        let total = mem.as_ref().map_or_default(|mem| mem.memtable.work())
             + members.iter().map(|segment| segment.work).sum::<u64>();
         Ok(Job {
             mem,
@@ -1361,7 +1363,7 @@ impl Engine {
             let (key, value) = (entry.key(), entry.value());
             // An entry past the budget is left for the next slice, which resumes after the
             // last key written; a slice always writes one, so a large entry still advances.
-            let cost = key.len() + value.map_or(0, <[u8]>::len) + 9;
+            let cost = key.len() + value.map_or_default(<[u8]>::len) + 9;
             if slice.written > 0 && slice.written.saturating_add(cost) > slice.budget {
                 return Ok(false);
             }
@@ -1469,7 +1471,10 @@ impl Engine {
         let spare = state.spare.take();
         let generation = spare.as_ref().map_or_else(
             || {
-                let frozen = state.frozen.as_ref().map_or(0, |frozen| frozen.generation);
+                let frozen = state
+                    .frozen
+                    .as_ref()
+                    .map_or_default(|frozen| frozen.generation);
                 state.manifest.generation.max(frozen) + 1
             },
             |(generation, _)| *generation,
@@ -1661,7 +1666,7 @@ impl Engine {
     /// in, and answers that log, which the caller deletes. A live log that already calls for a
     /// fold is frozen in the same publish, saving its sync.
     fn fold_publish(&self, state: &mut State, segment: Segment) -> Result<Option<Frozen>, Error> {
-        let taken = state.frozen.as_ref().map_or(0, |frozen| frozen.taken);
+        let taken = state.frozen.as_ref().map_or_default(|frozen| frozen.taken);
         let first = if state
             .frozen
             .as_ref()

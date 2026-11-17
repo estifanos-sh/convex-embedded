@@ -175,14 +175,14 @@ fn u64_at(bytes: &[u8], at: usize) -> u64 {
     bytes
         .get(at..)
         .and_then(<[u8]>::first_chunk)
-        .map_or(0, |word| u64::from_le_bytes(*word))
+        .map_or_default(|word| u64::from_le_bytes(*word))
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> u32 {
     bytes
         .get(at..)
         .and_then(<[u8]>::first_chunk)
-        .map_or(0, |word| u32::from_le_bytes(*word))
+        .map_or_default(|word| u32::from_le_bytes(*word))
 }
 
 #[cold]
@@ -325,14 +325,16 @@ impl Index {
 
     /// Where block `number` starts in the file.
     pub(crate) fn at(&self, number: usize) -> u64 {
-        number.checked_sub(1).map_or(0, |before| self.end(before))
+        number
+            .checked_sub(1)
+            .map_or_default(|before| self.end(before))
     }
 
     /// The work the entries of the blocks before block `number` stand for.
     pub(crate) fn before(&self, number: usize) -> u64 {
         number
             .checked_sub(1)
-            .map_or(0, |last| u64_at(&self.bytes, self.works + last * 8))
+            .map_or_default(|last| u64_at(&self.bytes, self.works + last * 8))
     }
 
     /// The bytes block `number` takes in the file.
@@ -347,7 +349,7 @@ impl Index {
     /// Block `number`'s first key past the prefix.
     fn suffix(&self, number: usize) -> &[u8] {
         let end = |number: usize| u32_at(&self.bytes, self.keys + number * 4) as usize;
-        let start = number.checked_sub(1).map_or(0, end);
+        let start = number.checked_sub(1).map_or_default(end);
         &self.bytes[self.heap + start..self.heap + end(number)]
     }
 

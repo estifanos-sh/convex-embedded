@@ -2867,7 +2867,7 @@ impl Field {
                         Container::List(list) => size_of::<List>() + list.heap(),
                         Container::Map(map) => size_of::<Map>() + map.heap(),
                         Container::Set(set) => size_of::<Set>() + set.heap(),
-                        Container::Cell(value, _) => value.as_ref().map_or(0, Value::size),
+                        Container::Cell(value, _) => value.as_ref().map_or_default(Value::size),
                         Container::Count(..) => 0,
                     }
             })

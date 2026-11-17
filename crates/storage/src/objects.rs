@@ -69,7 +69,9 @@ impl Objects {
             .zip(&self.ids)
             .enumerate()
             .map(move |(place, (&end, &id))| {
-                let start = place.checked_sub(1).map_or(0, |before| self.ends[before]);
+                let start = place
+                    .checked_sub(1)
+                    .map_or_default(|before| self.ends[before]);
                 Document {
                     bytes: self.bytes.get(start..end).unwrap_or_default(),
                     id: id - start,

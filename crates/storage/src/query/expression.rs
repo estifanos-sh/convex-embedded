@@ -142,7 +142,7 @@ impl FieldPath {
     /// The top-level field the path starts at.
     #[must_use]
     pub fn root(&self) -> &str {
-        self.0.first().map_or("", String::as_str)
+        self.0.first().map_or_default(String::as_str)
     }
 
     /// The value at the path in `fields`, `None` where a step is missing or not an object.

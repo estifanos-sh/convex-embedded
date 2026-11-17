@@ -62,7 +62,7 @@ fn released(dir: &Path, n: usize) -> Result<(bool, usize), String> {
     let refused = deployment
         .pending
         .as_ref()
-        .map_or(0, |pending| pending.refused);
+        .map_or_default(|pending| pending.refused);
     Ok((!holds(&deployment)?, refused))
 }
 

@@ -196,7 +196,7 @@ fn pending(records: usize) -> Out<Value> {
     let stored: usize = field
         .records
         .values()
-        .map(|record| field.encode(record).map_or(0, |bytes| bytes.len()))
+        .map(|record| field.encode(record).map_or_default(|bytes| bytes.len()))
         .sum();
     let records_bytes = usize::try_from(HEAP.measure(|| field.records.clone()).0.live).unwrap_or(0);
     let tree_bytes = field.view.tree.heap() - tree0;
@@ -275,12 +275,12 @@ impl Written {
             + flush
                 .docs
                 .iter()
-                .map(|(_, _, _, bytes)| bytes.as_ref().map_or(0, Vec::len))
+                .map(|(_, _, _, bytes)| bytes.as_ref().map_or_default(Vec::len))
                 .sum::<usize>()
             + flush
                 .records
                 .iter()
-                .map(|(_, bytes)| bytes.as_ref().map_or(0, Vec::len))
+                .map(|(_, bytes)| bytes.as_ref().map_or_default(Vec::len))
                 .sum::<usize>();
         store.held().write(AT, &flush).map_err(held)
     }
@@ -447,7 +447,7 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
                 .encode()
                 .len()
             } else {
-                field.encode(record).map_or(0, |bytes| bytes.len())
+                field.encode(record).map_or_default(|bytes| bytes.len())
             }
         })
         .sum();

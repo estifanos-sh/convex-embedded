@@ -46,7 +46,7 @@ impl Frontier {
     pub fn get(&self, writer: &Writer) -> u64 {
         self.0
             .binary_search_by(|(held, _)| held.cmp(writer))
-            .map_or(0, |at| self.0[at].1)
+            .map_or_default(|at| self.0[at].1)
     }
 
     #[must_use]

@@ -121,14 +121,14 @@ type Marks = BTreeMap<String, Value>;
 
 fn rich(value: &Value, params: [u32; 4]) -> Value {
     let mut chars: Vec<char> = get(value, "text")
-        .map_or("", Values::text)
+        .map_or_default(Values::text)
         .chars()
         .collect();
     let mut marks: Vec<Marks> = vec![Marks::new(); chars.len()];
     for mark in get(value, "marks").map_or(&[][..], Values::items) {
         let from = usize_of(get(mark, "from").map_or(0.0, number));
         let to = usize_of(get(mark, "to").map_or(0.0, number)).min(chars.len());
-        let key = get(mark, "key").map_or("", Values::text).to_owned();
+        let key = get(mark, "key").map_or_default(Values::text).to_owned();
         let held = get(mark, "value").cloned().unwrap_or(Value::Null);
         for marked in marks.iter_mut().take(to).skip(from) {
             marked.insert(key.clone(), held.clone());
