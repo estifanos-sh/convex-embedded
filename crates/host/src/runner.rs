@@ -72,6 +72,10 @@ pub(crate) struct Wait {
 /// The token the inbox's waker wakes the poll with; the endpoint's sockets take the ones after it.
 const INBOX: mio::Token = mio::Token(0);
 
+/// The readiness a poll can report at once, one for each filter its sources hold: the inbox's
+/// waker, the endpoint's UDP socket, and its relay socket's read and write.
+const READINESS: usize = 4;
+
 impl Wait {
     pub(crate) fn open() -> Result<(Self, Arc<mio::Waker>), Failure> {
         let poll = mio::Poll::new().map_err(|error| unpolled(&error))?;
@@ -79,7 +83,7 @@ impl Wait {
         Ok((
             Self {
                 poll,
-                polled: mio::Events::with_capacity(64),
+                polled: mio::Events::with_capacity(READINESS),
             },
             Arc::new(waker),
         ))
@@ -121,8 +125,8 @@ impl Runner {
     /// Serves until the store has closed, answering the close it owes once the core, the
     /// performer and the inbox are dropped. A pass that panics fails the store and the next pass
     /// serves on, answering every call with the failure (docs/spec/storage/end.md, Panic). A wait
-    /// that fails fails the store and ends the thread, `None`: its inbox goes, so every event
-    /// queued or sent after answers closed.
+    /// that fails fails the store and ends the thread, answering a close it was serving with the
+    /// failure, else `None`: its inbox goes, so every event queued or sent after answers closed.
     pub(crate) fn serve(mut self) -> Option<Stopped> {
         let mut wake = Wake::default();
         loop {
@@ -131,6 +135,9 @@ impl Runner {
                 Ok(Flow::Closed(stopped)) => return Some(stopped),
                 Ok(Flow::Lost(failure)) => {
                     self.fail(failure);
+                    if let Some(stopped) = self.finish() {
+                        return Some(stopped);
+                    }
                     #[expect(
                         clippy::unused_result_ok,
                         reason = "the store already failed with the wait's failure, and nothing is left to answer how its close ended"

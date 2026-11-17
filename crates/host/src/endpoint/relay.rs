@@ -29,8 +29,13 @@ const PONG: u8 = 10;
 /// iroh-relay 1.4.1 `protos/handshake.rs`: the domain the challenge is signed under.
 const SIGNED: &str = "iroh-relay handshake v1 challenge signature";
 
-/// The largest WebSocket message a relay sends (iroh-relay 1.4.1 `client.rs`, 1 MiB).
-const LARGEST: usize = 1 << 20;
+/// The largest WebSocket message a stock client takes from a relay: a frame type and at most
+/// `MAX_PACKET_SIZE` bytes after it (iroh-relay 1.4.1 `protos/relay.rs`, 64 KiB).
+const LARGEST: usize = 1 + 64 * 1024;
+
+/// That message on the wire: a relay's frames are unmasked, so its header is at most two bytes
+/// and an eight-byte length.
+pub(crate) const MESSAGE: usize = 10 + LARGEST;
 
 #[derive(Debug, PartialEq, Eq)]
 enum State {
@@ -60,8 +65,10 @@ pub(crate) struct Relay {
     /// What TLS opened, waiting for whole messages.
     opened: BytesMut,
     /// Bytes for the relay's socket, written by its owner and drained by it.
-    pub(crate) out: Vec<u8>,
+    out: Vec<u8>,
     pub(crate) copied: u64,
+    /// The relay sent a frame past its handshake: it serves this socket, not only admits it.
+    served: bool,
 }
 
 impl Relay {
@@ -87,6 +94,7 @@ impl Relay {
             opened: BytesMut::new(),
             out: Vec::new(),
             copied: 0,
+            served: false,
         };
         let mut request = format!(
             "GET /relay HTTP/1.1\r\nHost: {}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {}\r\nSec-WebSocket-Protocol: iroh-relay-v2\r\n",
@@ -108,6 +116,10 @@ impl Relay {
         self.state == State::Ready
     }
 
+    pub(crate) const fn served(&self) -> bool {
+        self.served
+    }
+
     fn queue(&mut self, bytes: &[u8]) {
         if self.tls.is_some() {
             self.plain.extend_from_slice(bytes);
@@ -116,19 +128,34 @@ impl Relay {
         }
     }
 
-    /// Seals what the WebSocket queued into `out`.
+    /// Seals what the WebSocket queued into `out`, as few records as rustls cuts it into. What
+    /// rustls does not take before its handshake stays queued for the next seal.
     fn seal(&mut self) -> Result<(), Down> {
         let Some(tls) = self.tls.as_mut() else {
             return Ok(());
         };
-        if !self.plain.is_empty() {
-            tls.writer().write_all(&self.plain).map_err(|_| Down::Tls)?;
-            self.plain.clear();
+        let mut sealed = 0;
+        loop {
+            while tls.wants_write() {
+                tls.write_tls(&mut self.out).map_err(|_| Down::Tls)?;
+            }
+            let rest = &self.plain[sealed..];
+            if rest.is_empty() {
+                break;
+            }
+            match tls.writer().write(rest).map_err(|_| Down::Tls)? {
+                0 => break,
+                wrote => sealed += wrote,
+            }
         }
-        while tls.wants_write() {
-            tls.write_tls(&mut self.out).map_err(|_| Down::Tls)?;
-        }
+        self.plain.drain(..sealed);
         Ok(())
+    }
+
+    /// The bytes the relay's socket owes, everything queued since sealed.
+    pub(crate) fn sealed(&mut self) -> Result<&mut Vec<u8>, Down> {
+        self.seal()?;
+        Ok(&mut self.out)
     }
 
     /// One binary message, masked with the zero key: RFC 6455 requires a client to mask, and the
@@ -159,13 +186,12 @@ impl Relay {
         self.copied += body.len() as u64;
     }
 
-    /// A QUIC packet for `to` through the relay.
-    pub(crate) fn send(&mut self, to: &Key, contents: &[u8]) -> Result<(), Down> {
+    /// A QUIC packet for `to` through the relay, sealed with the rest of its turn's.
+    pub(crate) fn send(&mut self, to: &Key, contents: &[u8]) {
         let mut head = [0u8; 34];
         head[0] = TO_RELAY;
         head[1..33].copy_from_slice(&to.0);
         self.message(0x2, &head, contents);
-        self.seal()
     }
 
     /// Takes what the relay's socket gave: whole WebSocket messages are split off where they lie,
@@ -213,7 +239,11 @@ impl Relay {
         loop {
             if self.state == State::Upgrading {
                 let Some(end) = inbound.windows(4).position(|four| four == b"\r\n\r\n") else {
-                    return Ok(());
+                    return if inbound.len() > LARGEST {
+                        Err(Down::Upgrade)
+                    } else {
+                        Ok(())
+                    };
                 };
                 let head = std::str::from_utf8(&inbound[..end]).map_err(|_| Down::Upgrade)?;
                 if !head.starts_with("HTTP/1.1 101") {
@@ -297,6 +327,7 @@ impl Relay {
             }
             (DENIES, _) => return Err(Down::Denied),
             (FROM_RELAY | FROM_RELAY_BATCH, State::Ready) => {
+                self.served = true;
                 let header = if kind == FROM_RELAY_BATCH { 35 } else { 33 };
                 if frame.len() < header {
                     return Err(Down::Framing);
@@ -315,6 +346,7 @@ impl Relay {
                 });
             }
             (PING, State::Ready) => {
+                self.served = true;
                 let mut body = [0u8; 9];
                 body[0] = PONG;
                 body[1..].copy_from_slice(frame.get(..8).ok_or(Down::Framing)?);

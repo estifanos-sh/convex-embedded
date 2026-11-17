@@ -124,9 +124,22 @@ UDP socket and the relay's TCP socket on the loop's poll. Peers are dialed by an
 Each of iroh's clocks is an event here: the holepunch interval is a NAT traversal round started by a change to the
 address book (`learned`) or an address the peer advertises (n0's `ADD_ADDRESS`, QUIC's
 `CallMeMaybe`); the relay's ping tracker is its socket's close or
-error; address discovery's refresh is a network change (`network_changed`); QUIC's loss and idle
+error; address discovery's refresh is a network change (`network_changed`), and what it observes
+is advertised to every open link, a dialed one starting a round; QUIC's loss and idle
 deadline is the loop's one timer (`deadline`). The bench's `endpoint gate` counts it against stock
 iroh and `iroh-relay`, run locally.
+
+A socket's read buffer is sized by what its peer may send: the UDP socket's one datagram of the
+`max_udp_payload_size` the endpoint advertises free before each read, in one buffer that makes
+room for the most one turn has read and that `bytes` reclaims in place once a turn's datagrams
+are dropped; the relay's one largest relay message (a frame type and iroh-relay's 64 KiB
+`MAX_PACKET_SIZE`). A relay socket that reached the relay and closes is dialed again after
+Convex's reconnect backoff (`value::Clocks`, doubled for each socket in a row the relay closed
+before serving it a frame), which a network change ends; one whose interface a network change
+removed is let go and dialed again at once. A relayed peer's mapped address is released with the
+last connection holding it. A dial resumed with 0-RTT opens its stream before
+the handshake; if the peer rejects the 0-RTT, the stream is opened again, or the link ends `Lost`
+when bytes had already gone into it.
 
 ## Invariants
 
@@ -137,7 +150,8 @@ iroh and `iroh-relay`, run locally.
 - **Placing a pack is single-flight and verifies each file once** (`docs/spec/runtime/pack/manifest.yaml`, Verified).
 - **A panic ends the pass** it happened in, and the store answers `EMBEDDED_INVARIANT` from then on.
 - **A wait that fails ends the thread**: the store fails `EMBEDDED_INVARIANT` with the poll's
-  cause, and its inbox goes, so every later event answers closed.
+  cause, a close it was serving answers that failure, and its inbox goes, so every later event
+  answers closed.
 - **The performer table splits each turn in two**: the effects the platform performs
   (`BINDING_DECLARATION.performer`) to `perform`, the rest to `app`, each in the turn's order
   (`docs/spec/principles.yaml`, Events).

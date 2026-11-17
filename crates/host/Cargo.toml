@@ -29,6 +29,7 @@ endpoint = [
   "dep:noq-proto",
   "dep:ring",
   "dep:rustls",
+  "dep:value",
   "dep:webpki-roots",
 ]
 

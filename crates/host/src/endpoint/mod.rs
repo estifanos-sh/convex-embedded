@@ -31,7 +31,7 @@ use bytes::{Bytes, BytesMut};
 use noq_proto::{
     ClientConfig, Connection, ConnectionError, ConnectionHandle, DatagramEvent, Dir, EcnCodepoint,
     EndpointConfig, Event as Quic, FourTuple, PathEvent, PathId, PathStatus, ServerConfig,
-    StreamEvent, StreamId, TransportConfig, VarInt,
+    StreamEvent, StreamId, TransportConfig, TransportErrorCode, VarInt,
 };
 
 pub use net::{Net, Resolve};
@@ -127,7 +127,8 @@ pub enum Ended {
     Idle,
     /// The handshake was refused: the wrong key, the wrong protocol, or no certificate.
     Refused,
-    /// The connection failed otherwise.
+    /// The connection failed otherwise: a transport error past the handshake, or no version or
+    /// connection id left to speak.
     Lost,
 }
 
@@ -157,15 +158,21 @@ pub enum Event {
 }
 
 impl Ended {
+    /// A handshake refusal is QUIC's `CRYPTO_ERROR`, a TLS alert (RFC 9000 20.1), raised here or
+    /// sent by the peer; any other transport error is a loss.
     fn decode(reason: &ConnectionError) -> Self {
+        let refused = |code: TransportErrorCode| (0x100..0x200).contains(&u64::from(code));
         match reason {
             ConnectionError::TimedOut => Self::Idle,
+            ConnectionError::TransportError(error) if refused(error.code) => Self::Refused,
+            ConnectionError::ConnectionClosed(close) if refused(close.error_code) => Self::Refused,
             ConnectionError::ApplicationClosed(_)
             | ConnectionError::ConnectionClosed(_)
             | ConnectionError::Reset
             | ConnectionError::LocallyClosed => Self::Closed,
-            ConnectionError::TransportError(_) => Self::Refused,
-            _ => Self::Lost,
+            ConnectionError::TransportError(_)
+            | ConnectionError::VersionMismatch
+            | ConnectionError::CidsExhausted => Self::Lost,
         }
     }
 }
@@ -201,6 +208,9 @@ enum Role {
         dialed: bool,
         opened: bool,
         blocked: bool,
+        /// Bytes went into a stream opened before the handshake, which a rejected 0-RTT
+        /// discards.
+        early: bool,
         relay_path: Option<PathId>,
         /// Its `Ended` was given; the slot frees once the connection drains.
         gone: bool,
@@ -212,6 +222,15 @@ struct Slot {
     handle: ConnectionHandle,
     conn: Connection,
     role: Role,
+    /// The relay-mapped addresses its packets came from or went to, each holding its mapping.
+    relayed: Vec<u32>,
+}
+
+/// A relayed peer's key behind its mapped address, and how many connections hold the mapping: it
+/// is released with the last of them, or at once when a datagram from that key reached none.
+struct Mapping {
+    key: Key,
+    held: u32,
 }
 
 pub struct Endpoint {
@@ -224,7 +243,8 @@ pub struct Endpoint {
     relay: Option<Relay>,
     relay_addr: Option<SocketAddr>,
     mapped: BTreeMap<Key, u32>,
-    keys: Vec<Key>,
+    keys: Vec<Option<Mapping>>,
+    unmapped: Vec<u32>,
     /// Boxed, so a turn takes a connection out of its slot without moving it.
     slots: Vec<Option<Box<Slot>>>,
     free: Vec<u32>,
@@ -282,6 +302,25 @@ fn canonical(addr: SocketAddr) -> SocketAddr {
     SocketAddr::new(addr.ip().to_canonical(), addr.port())
 }
 
+/// A rejected 0-RTT discarded the stream a dialer opened before the handshake, and any bytes
+/// written to it: the stream opens again, or the link is lost when bytes went into it.
+fn rejected(
+    now: Instant,
+    conn: &mut Connection,
+    stream: &mut Option<StreamId>,
+    early: bool,
+) -> Option<Ended> {
+    if conn.accepted_0rtt() || !stream.is_some_and(|id| id.initiator() == noq_proto::Side::Client) {
+        return None;
+    }
+    if early {
+        conn.close(now, VarInt::from_u32(0), Bytes::new());
+        return Some(Ended::Lost);
+    }
+    *stream = None;
+    None
+}
+
 /// iroh 1.4.1's transport (`endpoint/quic.rs`), with its keep-alive off: QUIC's loss, idle and probe
 /// deadlines are the endpoint's only clocks.
 fn transport() -> TransportConfig {
@@ -336,6 +375,7 @@ impl Endpoint {
             relay_addr: None,
             mapped: BTreeMap::new(),
             keys: Vec::new(),
+            unmapped: Vec::new(),
             slots: Vec::new(),
             free: Vec::new(),
             by_handle: Vec::new(),
@@ -344,7 +384,7 @@ impl Endpoint {
             events: Vec::new(),
             received: VecDeque::new(),
             responses: Vec::new(),
-            scratch: Vec::with_capacity(64 * 1024),
+            scratch: Vec::new(),
             marked: Vec::new(),
             touched: Vec::new(),
             deadlines: BTreeSet::new(),
@@ -365,6 +405,20 @@ impl Endpoint {
         self.relay_url.as_ref().map(|(url, _)| url)
     }
 
+    /// The largest UDP payload a peer sends this endpoint: the `max_udp_payload_size` it
+    /// advertises, past which a peer's packets are not expected to be processed (RFC 9000
+    /// 18.2), and the size stock iroh reads a datagram into.
+    #[must_use]
+    pub fn largest_datagram(&self) -> usize {
+        usize::try_from(self.quic.config().get_max_udp_payload_size()).unwrap_or(usize::MAX)
+    }
+
+    /// Whether the relay has sent a frame past its handshake on its current socket.
+    #[must_use]
+    pub fn relay_served(&self) -> bool {
+        self.relay.as_ref().is_some_and(Relay::served)
+    }
+
     /// Whether the relay's handshake has completed on its current socket.
     #[must_use]
     pub fn relayed(&self) -> bool {
@@ -382,20 +436,52 @@ impl Endpoint {
         self.events.drain(..)
     }
 
-    fn mapped_peer(&mut self, key: &Key) -> SocketAddr {
-        let index = if let Some(index) = self.mapped.get(key) {
-            *index
-        } else {
-            let index = u32::try_from(self.keys.len()).unwrap_or(u32::MAX);
-            self.keys.push(*key);
-            self.mapped.insert(*key, index);
+    /// The index `key`'s relay-mapped address is named by, mapped now if it was not.
+    fn map(&mut self, key: &Key) -> u32 {
+        if let Some(index) = self.mapped.get(key) {
+            return *index;
+        }
+        let mapping = Some(Mapping { key: *key, held: 0 });
+        let index = if let Some(index) = self.unmapped.pop() {
+            self.keys[index as usize] = mapping;
             index
+        } else {
+            self.keys.push(mapping);
+            u32::try_from(self.keys.len() - 1).unwrap_or(u32::MAX)
         };
-        relay_mapped(index)
+        self.mapped.insert(*key, index);
+        index
+    }
+
+    /// The connection in slot `at` holds the mapping at `index`.
+    fn hold(&mut self, at: u32, index: u32) {
+        if let Some(Some(slot)) = self.slots.get_mut(at as usize)
+            && !slot.relayed.contains(&index)
+            && let Some(Some(mapping)) = self.keys.get_mut(index as usize)
+        {
+            slot.relayed.push(index);
+            mapping.held = mapping.held.saturating_add(1);
+        }
+    }
+
+    /// Releases the mapping at `index` once no connection holds it.
+    fn unmap(&mut self, index: u32) {
+        if let Some(entry) = self.keys.get_mut(index as usize)
+            && entry.as_ref().is_some_and(|mapping| mapping.held == 0)
+            && let Some(mapping) = entry.take()
+        {
+            self.mapped.remove(&mapping.key);
+            self.unmapped.push(index);
+        }
     }
 
     fn insert(&mut self, handle: ConnectionHandle, conn: Connection, role: Role) -> u32 {
-        let slot = Some(Box::new(Slot { handle, conn, role }));
+        let slot = Some(Box::new(Slot {
+            handle,
+            conn,
+            role,
+            relayed: Vec::new(),
+        }));
         let at = if let Some(at) = self.free.pop() {
             self.slots[at as usize] = slot;
             at
@@ -425,17 +511,25 @@ impl Endpoint {
     /// Dials `addr`: at its first direct address when the address book holds one, else through
     /// the relay. Every other address it holds is opened as a path once the link is up.
     pub fn dial(&mut self, now: Instant, addr: &Addr) -> Option<Link> {
-        let remote = match addr.direct.first() {
-            Some(direct) => mapped(*direct),
-            None if addr.relay && self.relay_url.is_some() => self.mapped_peer(&addr.key),
+        let (remote, index) = match addr.direct.first() {
+            Some(direct) => (mapped(*direct), None),
+            None if addr.relay && self.relay_url.is_some() => {
+                let index = self.map(&addr.key);
+                (relay_mapped(index), Some(index))
+            }
             None => return None,
         };
         let mut client = ClientConfig::new(Arc::clone(&self.tls.client) as Arc<_>);
         client.transport_config(Arc::clone(&self.transport));
-        let (handle, conn) = self
+        let connected = self
             .quic
-            .connect(now, client, remote, &tls::name(&addr.key))
-            .ok()?;
+            .connect(now, client, remote, &tls::name(&addr.key));
+        let Ok((handle, conn)) = connected else {
+            if let Some(index) = index {
+                self.unmap(index);
+            }
+            return None;
+        };
         let relay_path = addr.direct.is_empty().then_some(PathId::ZERO);
         let at = self.insert(
             handle,
@@ -446,10 +540,14 @@ impl Endpoint {
                 dialed: true,
                 opened: false,
                 blocked: false,
+                early: false,
                 relay_path,
                 gone: false,
             },
         );
+        if let Some(index) = index {
+            self.hold(at, index);
+        }
         if let Some(Some(slot)) = self.slots.get_mut(at as usize)
             && let Role::Peer { stream, .. } = &mut slot.role
         {
@@ -509,6 +607,8 @@ impl Endpoint {
         let Role::Peer {
             stream,
             blocked,
+            opened,
+            early,
             gone: false,
             ..
         } = &mut slot.role
@@ -520,6 +620,7 @@ impl Endpoint {
             return 0;
         };
         let written = slot.conn.send_stream(id).write(bytes).unwrap_or(0);
+        *early |= !*opened && written > 0;
         self.counts.copied_send += written as u64;
         if written < bytes.len() {
             *blocked = true;
@@ -551,13 +652,14 @@ impl Endpoint {
         self.handle(now, mapped(from), ecn, data);
     }
 
+    /// One datagram into QUIC: the slot of the connection it reached, if one did.
     fn handle(
         &mut self,
         now: Instant,
         from: SocketAddr,
         ecn: Option<EcnCodepoint>,
         data: BytesMut,
-    ) {
+    ) -> Option<u32> {
         self.scratch.clear();
         match self.quic.handle(
             now,
@@ -571,7 +673,7 @@ impl Endpoint {
                 match self.quic.accept(incoming, now, &mut self.scratch, None) {
                     Ok((handle, conn)) => {
                         let relay_path = relay_index(&from).map(|_| PathId::ZERO);
-                        self.insert(
+                        Some(self.insert(
                             handle,
                             conn,
                             Role::Peer {
@@ -580,33 +682,51 @@ impl Endpoint {
                                 dialed: false,
                                 opened: false,
                                 blocked: false,
+                                early: false,
                                 relay_path,
                                 gone: false,
                             },
-                        );
+                        ))
                     }
                     Err(refused) => {
                         if let Some(transmit) = refused.response {
-                            let bytes = self.scratch[..transmit.size].to_vec();
-                            self.responses.push((transmit.destination, bytes));
+                            self.respond(transmit.destination, transmit.size);
                         }
+                        None
                     }
                 }
             }
             Some(DatagramEvent::ConnectionEvent(handle, event)) => {
-                let Some(&at) = self.by_handle.get(handle.0) else {
-                    return;
-                };
+                let &at = self.by_handle.get(handle.0)?;
                 if let Some(Some(slot)) = self.slots.get_mut(at as usize) {
                     slot.conn.handle_event(event);
                 }
                 self.touch(at);
+                Some(at)
             }
             Some(DatagramEvent::Response(transmit)) => {
-                let bytes = self.scratch[..transmit.size].to_vec();
-                self.responses.push((transmit.destination, bytes));
+                self.respond(transmit.destination, transmit.size);
+                None
             }
-            None => {}
+            None => None,
+        }
+    }
+
+    /// A stateless answer of `size` bytes in the scratch buffer: through the relay at once to a
+    /// relayed peer, whose mapping may not outlive its datagram, else at the next drive.
+    fn respond(&mut self, to: SocketAddr, size: usize) {
+        let bytes = &self.scratch[..size];
+        let Some(index) = relay_index(&to) else {
+            self.responses.push((to, bytes.to_vec()));
+            return;
+        };
+        if let (Some(relay), Some(Some(mapping))) =
+            (self.relay.as_mut(), self.keys.get(index as usize))
+            && relay.ready()
+        {
+            relay.send(&mapping.key, bytes);
+            self.counts.datagrams_out += 1;
+            self.counts.relay_out += 1;
         }
     }
 
@@ -638,9 +758,10 @@ impl Endpoint {
         self.relay = None;
     }
 
-    /// The bytes the relay's socket owes, drained by its writer.
-    pub fn relay_out(&mut self) -> Option<&mut Vec<u8>> {
-        self.relay.as_mut().map(|relay| &mut relay.out)
+    /// The bytes the relay's socket owes, drained by its writer, or why the relay failed to seal
+    /// them.
+    pub fn relay_out(&mut self) -> Result<Option<&mut Vec<u8>>, Down> {
+        self.relay.as_mut().map(Relay::sealed).transpose()
     }
 
     /// Bytes read from the relay's socket.
@@ -660,7 +781,8 @@ impl Endpoint {
             else {
                 continue;
             };
-            let addr = self.mapped_peer(&from);
+            let index = self.map(&from);
+            let addr = relay_mapped(index);
             let ecn = EcnCodepoint::from_bits(ecn);
             let size = segment.map_or(contents.len(), usize::from).max(1);
             while !contents.is_empty() {
@@ -668,8 +790,11 @@ impl Endpoint {
                 self.counts.datagrams_in += 1;
                 self.counts.relay_in += 1;
                 self.counts.bytes_in += one.len() as u64;
-                self.handle(now, addr, ecn, one);
+                if let Some(at) = self.handle(now, addr, ecn, one) {
+                    self.hold(at, index);
+                }
             }
+            self.unmap(index);
         }
         self.received = received;
         fed
@@ -679,7 +804,8 @@ impl Endpoint {
     /// link advertises the new set and re-checks its paths, each dialed link starts a NAT
     /// traversal round, and the relay is asked again where it sees this endpoint from.
     pub fn network_changed(&mut self, now: Instant, local: Vec<SocketAddr>) {
-        let old = std::mem::replace(&mut self.local, local);
+        let mut old = std::mem::replace(&mut self.local, local);
+        old.extend(self.reflexive.take());
         for at in 0..self.slots.len() {
             let Some(Some(slot)) = self.slots.get_mut(at) else {
                 continue;
@@ -712,8 +838,45 @@ impl Endpoint {
             }
             self.touch(u32::try_from(at).unwrap_or(u32::MAX));
         }
-        self.reflexive = None;
         self.discover(now);
+    }
+
+    /// The relay observed this endpoint at `addr`: every open link advertises it in place of the
+    /// one observed before, and each dialed link starts a NAT traversal round.
+    fn reflected(&mut self, now: Instant, addr: SocketAddr) {
+        let old = self.reflexive.replace(addr);
+        if old == Some(addr) {
+            return;
+        }
+        for at in 0..self.slots.len() {
+            let Some(Some(slot)) = self.slots.get_mut(at) else {
+                continue;
+            };
+            let Role::Peer {
+                opened: true,
+                dialed,
+                ..
+            } = slot.role
+            else {
+                continue;
+            };
+            if let Some(old) = old.filter(|old| !self.local.contains(old)) {
+                #[expect(
+                    clippy::unused_result_ok,
+                    reason = "an address the peer never took has nothing to withdraw"
+                )]
+                slot.conn.remove_nat_traversal_address(mapped(old)).ok();
+            }
+            #[expect(
+                clippy::unused_result_ok,
+                reason = "a peer without NAT traversal, or at its limit of addresses, keeps the paths it has"
+            )]
+            slot.conn.add_nat_traversal_address(mapped(addr)).ok();
+            if dialed && slot.conn.initiate_nat_traversal_round(now).is_ok() {
+                self.counts.rounds += 1;
+            }
+            self.touch(u32::try_from(at).unwrap_or(u32::MAX));
+        }
     }
 
     /// Opens an address discovery connection to the relay's QUIC port, once at a time.
@@ -819,11 +982,11 @@ impl Endpoint {
     /// One event of a connection: how its link ended, when it did.
     fn react(&mut self, now: Instant, link: Link, slot: &mut Slot, event: Quic) -> Option<Ended> {
         let conn = &mut slot.conn;
-        let (peer, stream, dialed, opened, blocked, relay_path) = match &mut slot.role {
+        let (peer, stream, dialed, opened, blocked, early, relay_path) = match &mut slot.role {
             Role::Qad => {
                 match event {
                     Quic::Path(PathEvent::ObservedAddr { addr, .. }) => {
-                        self.reflexive = Some(canonical(addr));
+                        self.reflected(now, canonical(addr));
                         self.counts.reflexive += 1;
                         conn.close(
                             now,
@@ -842,9 +1005,10 @@ impl Endpoint {
                 dialed,
                 opened,
                 blocked,
+                early,
                 relay_path,
                 ..
-            } => (peer, stream, *dialed, opened, blocked, *relay_path),
+            } => (peer, stream, *dialed, opened, blocked, *early, *relay_path),
         };
         match event {
             Quic::Connected => {
@@ -861,6 +1025,9 @@ impl Endpoint {
                     conn.close(now, VarInt::from_u32(0), Bytes::new());
                     return Some(Ended::Refused);
                 };
+                if let Some(lost) = rejected(now, conn, stream, early) {
+                    return Some(lost);
+                }
                 *peer = Some(proven);
                 *opened = true;
                 self.opened(link, conn, stream, proven, dialed);
@@ -981,10 +1148,11 @@ impl Endpoint {
                 udp(canonical(transmit.destination), bytes);
                 continue;
             };
-            if let (Some(relay), Some(key)) = (self.relay.as_mut(), self.keys.get(index as usize))
+            if let (Some(relay), Some(Some(mapping))) =
+                (self.relay.as_mut(), self.keys.get(index as usize))
                 && relay.ready()
-                && relay.send(key, bytes).is_ok()
             {
+                relay.send(&mapping.key, bytes);
                 self.counts.relay_out += 1;
             }
         }
@@ -1017,6 +1185,12 @@ impl Endpoint {
         }
         if self.by_handle.get(slot.handle.0) == Some(&at) {
             self.by_handle[slot.handle.0] = u32::MAX;
+        }
+        for &index in &slot.relayed {
+            if let Some(Some(mapping)) = self.keys.get_mut(index as usize) {
+                mapping.held = mapping.held.saturating_sub(1);
+            }
+            self.unmap(index);
         }
         self.free.push(at);
         self.counts.released += 1;
