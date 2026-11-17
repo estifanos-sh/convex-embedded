@@ -39,10 +39,13 @@ catalog:
   # The Expo SDK fixes these to the versions `expo install --check` accepts; the browser demo
   # runs the same React.
   react-native: 0.88.1
+  "@react-native/metro-config": 0.88.1
   react: 19.3.0
   react-dom: 19.3.0
   "@types/react": ~19.3.0
   "@types/react-dom": ~19.3.0
+  # expo-router's router-server peers on ^58.0.17; Expo's own dependency resolves 58.0.14.
+  "@expo/metro-runtime": ~58.0.17
   expo-dev-client: ~58.0.20
   expo-haptics: ~58.0.8
   expo-splash-screen: ~58.0.14
@@ -96,6 +99,8 @@ overrides:
   # Peers left to resolve alone take the newest React; every package runs the Expo SDK's.
   react: "catalog:"
   react-dom: "catalog:"
+  "@expo/metro-runtime": "catalog:"
+  "@react-native/metro-config": "catalog:"
   # Turso's browser build (a bench subject) is linked against emnapi 1.8.1, which its common
   # package pins, but its wasm-runtime asks for ^1.5 and would resolve a newer emnapi whose async
   # worker pool its module cannot start.

@@ -1487,6 +1487,9 @@ impl<'a, 'e> Session<'a, 'e> {
 
     fn cancel(&mut self, argument: &Value) -> Result<Value, Fault> {
         let id = text(argument, "id").ok_or_else(|| invalid("cancel names a job"))?;
+        if self.state.mutation && self.state.job.as_deref() == Some(id) {
+            return Err(invalid("A mutation cannot cancel itself"));
+        }
         self.state.effects.cancels.push(
             id,
             JobCompletion {

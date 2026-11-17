@@ -37,7 +37,8 @@ Mapped:
 Cancel:
   rule: >-
     `ctx.scheduler.cancel` cancels the device's job, pending or settled; its record waits until the id
-    is mapped, and its replay cancels the deployment's job.
+    is mapped, and its replay cancels the deployment's job. A scheduled mutation that cancels its own
+    id throws Convex's `A mutation cannot cancel itself`, a plain `Error` a handler may catch.
   from: [Mapped, principles.Convex]
 
 Unreplicated:
