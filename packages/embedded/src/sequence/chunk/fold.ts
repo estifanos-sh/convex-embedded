@@ -31,7 +31,7 @@ import { LIMITS } from "../../lib/limits";
 import { type Kind, Schema } from "../schema";
 import { Values } from "../values";
 import { Chunk } from "./codec";
-import { Ids, Index, type Item, type ItemId, type Kept, Node, type Then } from "./items";
+import { type Hung, Ids, Index, type Item, type ItemId, type Kept, Node, type Then } from "./items";
 import { type Identity, List, type Written as Listed } from "./list";
 import { type Author, Element, type Inc, Key, type Run, Runs } from "./key";
 import { Keyeds } from "./keyed";
@@ -183,6 +183,8 @@ interface Journal {
   readonly shelved: number;
   readonly filed: number;
   readonly counts: readonly number[];
+  readonly kept: number;
+  readonly met: number;
 }
 
 /** An author's next incarnation, which a fold's re-keys advance. */
@@ -451,6 +453,8 @@ export class Fold {
       shelved: this.#shelved.length,
       filed: this.#filed.length,
       counts: this.#counts,
+      kept: this.#kept,
+      met: this.#met,
     };
     this.#journal = journal;
     try {
@@ -509,6 +513,8 @@ export class Fold {
       (this.#slots.get(number) ?? unread()).entries = was.entries;
     for (const number of journal.changed) this.#changed.delete(number);
     for (const number of journal.restocked) this.#restocked.delete(number);
+    this.#kept = journal.kept;
+    this.#met = journal.met;
     if (!whole) return;
     for (const inc of this.#touched.splice(journal.touched)) {
       this.#seen.set(inc, this.#held.get(inc) ?? unread());
@@ -730,14 +736,8 @@ export class Fold {
   }
 
   /** An ahead move of an item the container does not hold, kept at the key `span` names now,
-   * under `parent` for a tree's, `null` for a root. */
-  #keepMove(
-    id: ItemId,
-    span: Span,
-    parent: ItemId | null | undefined,
-    names: readonly number[],
-    docs: Set<Doc>,
-  ): void {
+   * under `parent` for a tree's. */
+  #keepMove(id: ItemId, span: Span, parent: Hung, names: readonly number[], docs: Set<Doc>): void {
     const pieces = this.#translate(span, names, docs);
     const to = pieces[0];
     if (to === undefined || pieces.length !== 1) return unkeyed();
@@ -915,8 +915,7 @@ export class Fold {
     const pieces = this.#translate({ run: then.run, off: then.off, len: 1 }, [], docs);
     const key = pieces[0];
     if (key === undefined || pieces.length !== 1) return unkeyed();
-    const parent = then.parent ?? undefined;
-    const stands = parent === undefined || this.#standing(parent, docs);
+    const stands = then.parent.kind !== "under" || this.#standing(then.parent.id, docs);
     const into = incOf(key.run);
     docs.add(`c${into}`);
     const free = this.chunk(into).text.held(this.router, key).pieces.length === 0;
@@ -924,7 +923,10 @@ export class Fold {
       this.#seat(home[0], home[1], [item], node, docs, out);
       return;
     }
-    const hung = then.parent !== undefined && node !== undefined ? new Node(parent) : node;
+    const hung =
+      then.parent.kind === "list" || node === undefined
+        ? node
+        : new Node(then.parent.kind === "under" ? then.parent.id : undefined);
     const placed: ItemId[] = [];
     if (!this.#seat(key.run, key.off, [item], hung, docs, placed)) return;
     if (hung === undefined) {
@@ -974,7 +976,7 @@ export class Fold {
           if (span === undefined || rest.length > 0) return unkeyed();
           const id = inner.id.resolved(names);
           if (this.#locate(id, docs) === undefined)
-            this.#keepMove(id, span, undefined, names, docs);
+            this.#keepMove(id, span, { kind: "list" }, names, docs);
           else this.#moved(id, span, names, docs);
         } else unkinded(this.content);
         break;
@@ -1032,7 +1034,13 @@ export class Fold {
           const parent = inner.parent?.resolved(names);
           const span = inner.spans[0] ?? unkeyed();
           if (this.#shelf(id, docs).get(id) === undefined)
-            this.#keepMove(id, span, parent ?? null, names, docs);
+            this.#keepMove(
+              id,
+              span,
+              parent === undefined ? { kind: "root" } : { kind: "under", id: parent },
+              names,
+              docs,
+            );
           else if (this.#hang(id, parent, span, names, docs)) placed.push(id);
         } else unkinded(this.content);
         break;

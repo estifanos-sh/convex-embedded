@@ -3,7 +3,7 @@
  * half, `crates/bench/src/merge/chunk/world.rs` the same harness): `search <seeds> [control]` runs
  * k4fix.md's adversarial search over every config and prints one line each, with a digest of every
  * seed's final chunks and router; `marks <seeds> [untranslated|positional|reverse]` the same with
- * wmarkspike.md's mark ops and mark oracle; `hostile` one row naming 1,000,000 offsets over 10
+ * wmarkspike.md's mark ops and mark oracle; `ahead` a session's return by hand (`chunkahead.ts`); `hostile` one row naming 1,000,000 offsets over 10
  * chars; `codec` prints seeded chunks, rows and answers in hex; `lists <seeds> [key]` the lists
  * search (`chunklists.ts`); `trees <seeds>` the trees search (`chunktrees.ts`); `keyed <seeds>
  * [unordered]` the keyed values' search and `keyedhostile` their bounds (`chunkkeyed.ts`);
@@ -26,6 +26,7 @@ import { Answer, type Op, Row } from "../../src/sequence/chunk/op";
 import { type Entry, Router } from "../../src/sequence/chunk/router";
 import { Writers } from "../../src/sequence/chunk/writers";
 import { Scalars, Seg, type Span, Text } from "../../src/sequence/chunk/text";
+import { Aheads } from "./chunkahead";
 import { Keyed } from "./chunkkeyed";
 import { Kinds } from "./chunkkinds";
 import { Lists } from "./chunklists";
@@ -1165,6 +1166,7 @@ export class ChunkParity {
       process.stdout.write(`${JSON.stringify(shortLine())}\n`);
       return true;
     }
+    if (command === "ahead") return Aheads.run();
     if (command === "lists") return Lists.run(Number(seeds), flag);
     if (command === "trees") return flag === undefined && Trees.run(Number(seeds));
     if (command === "keyed") return Keyed.run(Number(seeds), flag);

@@ -1,0 +1,365 @@
+//! A session's return folded by hand in each content (docs/spec/sync/peers.yaml, Ahead): ahead
+//! deletes, drops and moves that fold before the rows that place what they name, a re-key between,
+//! and the inserts and puts that meet them. Each line carries what the field rendered, its kept
+//! and met counts and a digest of its bytes; `bench/walker.ts chunk ahead` prints the same lines.
+
+use std::rc::Rc;
+
+use sequence::chunk::codec::Chunk;
+use sequence::chunk::fold::{Bound, Content, Fold};
+use sequence::chunk::items::{Index, Item, ItemId, Items, Node, Placed};
+use sequence::chunk::key::{Author, El, Inc, Minter, Run, Who};
+use sequence::chunk::list;
+use sequence::chunk::map::Maps;
+use sequence::chunk::op::Op;
+use sequence::chunk::router::{Entry, Router};
+use sequence::chunk::text::{Seg, Span, Text};
+use sequence::chunk::tree;
+use serde_json::json;
+use value::Value;
+
+use super::lists::Store;
+use super::world::{Out, fault};
+
+const OWN: u32 = 1000;
+const MEMBER: u32 = 2000;
+
+fn named(place: u32) -> Author {
+    Author {
+        who: Who::Named(place),
+        minter: Minter::Device,
+    }
+}
+
+fn under(off: i64, position: u32, place: u32) -> Run {
+    Rc::from([El::Inc(1), El::Off(off), El::At(position, named(place))].as_slice())
+}
+
+fn below(run: &Run, off: i64, position: u32, place: u32) -> Run {
+    let mut elements = run.to_vec();
+    elements.push(El::Off(off));
+    elements.push(El::At(position, named(place)));
+    Rc::from(elements)
+}
+
+fn span(run: Run, off: i64, len: usize) -> Span {
+    Span { run, off, len }
+}
+
+fn member(place: u32, counter: i64) -> ItemId {
+    ItemId {
+        author: named(place),
+        counter,
+    }
+}
+
+fn seeded(counter: i64) -> ItemId {
+    ItemId {
+        author: Author::deployment(Who::Index(0)),
+        counter,
+    }
+}
+
+fn item(id: ItemId) -> Item {
+    Item {
+        id,
+        value: Value::Float64(0.0),
+    }
+}
+
+fn label(id: ItemId) -> String {
+    match id.author.who {
+        Who::Index(0) => format!("S{}", id.counter),
+        _ => format!("M{}", id.counter),
+    }
+}
+
+struct Field {
+    content: Content,
+    router: Router,
+    store: Store,
+    maps: Maps,
+    index: Index,
+    next: Inc,
+    version: u32,
+    bound: Bound,
+    kept: usize,
+    met: usize,
+}
+
+impl Field {
+    fn new(content: Content, chars: usize) -> Out<Self> {
+        let bound = Bound {
+            bytes: usize::MAX,
+            chars,
+            runs: usize::MAX,
+        };
+        let run: Run = Rc::from([El::Inc(1)].as_slice());
+        let mut store = Store::default();
+        let mut next = 1;
+        let mut index = Index::default();
+        let chunk = if content == Content::Text {
+            Chunk::new(
+                1,
+                Text::new(vec![Seg {
+                    run,
+                    off: 0,
+                    len: 5,
+                    text: "abcde".to_owned(),
+                }]),
+            )
+        } else {
+            let keys = Text::new(vec![Seg {
+                run: Rc::clone(&run),
+                off: 0,
+                len: 4,
+                text: String::new(),
+            }]);
+            let entries = (0..4)
+                .map(|at| Placed {
+                    id: seeded(at),
+                    run: Rc::clone(&run),
+                    off: at,
+                    node: (content == Content::Tree).then_some(Node {
+                        parent: None,
+                        heights: Vec::new(),
+                    }),
+                })
+                .collect();
+            let (made, ids) =
+                list::index(entries, &bound, &mut next, 0, seeded(0)).map_err(fault)?;
+            index = made;
+            for each in ids {
+                store.ids.insert(each.number, each);
+            }
+            let items = (0..4).map(|at| item(seeded(at))).collect();
+            Chunk::list(1, keys, Items { list: items })
+        };
+        let router = Router::new(vec![Entry {
+            inc: 1,
+            version: 0,
+            chars: u32::try_from(chunk.text.chars()).unwrap_or(u32::MAX),
+        }]);
+        store.chunks.insert(1, chunk);
+        Ok(Self {
+            content,
+            router,
+            store,
+            maps: Maps::default(),
+            index,
+            next,
+            version: 1,
+            bound,
+            kept: 0,
+            met: 0,
+        })
+    }
+
+    fn fold(&mut self, records: &[(&[u32], Vec<Op>)]) -> Out<()> {
+        let mut fold = Fold::new(
+            self.content,
+            self.router.clone(),
+            &self.maps,
+            &mut self.store,
+        )
+        .indexed(self.index.clone())
+        .levels(8);
+        for (names, ops) in records {
+            if let Some(refused) = fold.record(ops, names).map_err(fault)? {
+                return Err(refused.to_string());
+            }
+        }
+        let folded = fold
+            .finish(&self.bound, &mut self.next, self.version)
+            .map_err(fault)?;
+        self.kept += folded.kept;
+        self.met += folded.met;
+        for chunk in folded.chunks {
+            self.store.chunks.insert(chunk.inc, chunk);
+        }
+        for map in folded.maps {
+            self.store.chunks.remove(&map.inc);
+            self.maps.insert(map);
+        }
+        for ids in folded.ids {
+            self.store.ids.insert(ids.number, ids);
+        }
+        self.index = folded.index;
+        self.router = folded.router;
+        self.version += 1;
+        Ok(())
+    }
+
+    fn chunks(&self) -> Vec<&Chunk> {
+        self.router
+            .entries()
+            .iter()
+            .filter_map(|entry| self.store.chunks.get(&entry.inc))
+            .collect()
+    }
+
+    fn view(&self) -> Out<Vec<String>> {
+        let chunks = self.chunks();
+        match self.content {
+            Content::Text => Ok(vec![
+                chunks.iter().map(|chunk| chunk.text.render()).collect(),
+            ]),
+            Content::Tree => {
+                let shelves: Vec<_> = self
+                    .index
+                    .shelves()
+                    .iter()
+                    .filter_map(|shelf| self.store.ids.get(&shelf.number))
+                    .collect();
+                Ok(tree::render(&chunks, &shelves)
+                    .map_err(fault)?
+                    .iter()
+                    .map(|node| {
+                        let parent = node.parent.map_or_else(String::new, label);
+                        format!("{}>{parent}", label(node.item.id))
+                    })
+                    .collect())
+            }
+            _ => Ok(list::render(&chunks)
+                .iter()
+                .map(|item| label(item.id))
+                .collect()),
+        }
+    }
+
+    fn hash(&self) -> Out<u32> {
+        let mut out = value::Writer::new();
+        self.router.write(&mut out);
+        self.index.write(&mut out).map_err(fault)?;
+        let mut all = out.finish();
+        for chunk in self.chunks() {
+            all.extend(chunk.encode().map_err(fault)?);
+        }
+        for shelf in self.index.shelves() {
+            if let Some(ids) = self.store.ids.get(&shelf.number) {
+                all.extend(ids.encode().map_err(fault)?);
+            }
+        }
+        Ok(all.iter().fold(0x811c_9dc5_u32, |hash, byte| {
+            (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
+        }))
+    }
+
+    fn line(&self, name: &str, expected: &[&str], kept: usize, met: usize) -> Out<bool> {
+        let view = self.view()?;
+        let right = view == expected && self.kept == kept && self.met == met;
+        println!(
+            "{}",
+            json!({
+                "ahead": name,
+                "view": view,
+                "kept": self.kept,
+                "met": self.met,
+                "digest": format!("{:08x}", self.hash()?),
+                "expected": right,
+            })
+        );
+        Ok(right)
+    }
+}
+
+fn text() -> Out<bool> {
+    let mut field = Field::new(Content::Text, 4)?;
+    let first = under(1, 7, 1);
+    let second = under(3, 7, 1);
+    field.fold(&[(
+        &[OWN, MEMBER],
+        vec![
+            Op::Ahead(Box::new(Op::Delete {
+                spans: vec![span(Rc::clone(&first), 1, 1)],
+            })),
+            Op::Insert {
+                spans: vec![span(below(&first, 1, 5, 0), 0, 1)],
+                text: "k".to_owned(),
+            },
+            Op::Insert {
+                spans: vec![span(below(&second, 1, 5, 0), 0, 1)],
+                text: "j".to_owned(),
+            },
+        ],
+    )])?;
+    field.fold(&[(
+        &[MEMBER],
+        vec![
+            Op::Insert {
+                spans: vec![span(under(1, 7, 0), 0, 3)],
+                text: "xyz".to_owned(),
+            },
+            Op::Insert {
+                spans: vec![span(under(3, 7, 0), 0, 3)],
+                text: "pqr".to_owned(),
+            },
+        ],
+    )])?;
+    field.fold(&[(
+        &[OWN, MEMBER],
+        vec![Op::Ahead(Box::new(Op::Delete {
+            spans: vec![span(first, 0, 1)],
+        }))],
+    )])?;
+    field.line("text", &["abkzcdpqjre"], 1, 1)
+}
+
+fn items(content: Content) -> Out<bool> {
+    let tree = content == Content::Tree;
+    let mut field = Field::new(content, 3)?;
+    let moved = under(2, 9, 0);
+    let mut ahead = vec![Op::Ahead(Box::new(Op::Drop { id: member(1, 0) }))];
+    ahead.push(Op::Ahead(Box::new(if tree {
+        Op::Hang {
+            id: member(1, 1),
+            parent: Some(seeded(1)),
+            span: span(moved, 0, 1),
+        }
+    } else {
+        Op::Move {
+            id: member(1, 1),
+            span: span(moved, 0, 1),
+        }
+    })));
+    if tree {
+        ahead.push(Op::Ahead(Box::new(Op::Hang {
+            id: member(1, 3),
+            parent: Some(seeded(99)),
+            span: span(under(3, 9, 0), 0, 1),
+        })));
+    }
+    field.fold(&[(&[OWN, MEMBER], ahead)])?;
+    let len = if tree { 4 } else { 3 };
+    let spans = vec![span(under(1, 7, 0), 0, len)];
+    let items = (0..i64::try_from(len).unwrap_or(0))
+        .map(|at| item(member(0, at)))
+        .collect();
+    let put = if tree {
+        Op::Nest {
+            parent: None,
+            spans,
+            items,
+        }
+    } else {
+        Op::Put { spans, items }
+    };
+    field.fold(&[(&[MEMBER], vec![put])])?;
+    if tree {
+        field.line(
+            "tree",
+            &["S0>", "S1>", "M1>S1", "M2>", "M3>", "S2>", "S3>"],
+            3,
+            3,
+        )
+    } else {
+        field.line("list", &["S0", "S1", "M2", "S2", "M1", "S3"], 2, 2)
+    }
+}
+
+pub(super) fn run() -> Out<bool> {
+    let text = text()?;
+    let list = items(Content::List)?;
+    let tree = items(Content::Tree)?;
+    Ok(text && list && tree)
+}

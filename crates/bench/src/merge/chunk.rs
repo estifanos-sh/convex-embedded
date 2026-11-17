@@ -11,6 +11,10 @@
 //! - `chunk hostile` folds one row naming 1,000,000 offsets over 10 chars in 10 segments, as a
 //!   delete and as a mark: the segments walked must not pass the segments held. `bench/walker.ts
 //!   chunk hostile` prints the same line;
+//! - `chunk ahead` folds a session's return by hand in a text, a list and a tree: ahead deletes,
+//!   drops and moves before the rows that place what they name, a re-key between, then those rows;
+//!   each line is the view, the kept and met counts and a digest, `bench/walker.ts chunk ahead`
+//!   prints the same lines (`chunk/ahead.rs`);
 //! - `chunk markcost` counts typists with a mark every 20 and every 2 keystrokes: a mark's
 //!   documents a check within 1.5x at 10x keystrokes and at 10x writers; its spans, row bytes and
 //!   the mark section's bytes are a report;
@@ -69,6 +73,7 @@
 //! Each prints its report line last, the size beside its counted cause
 //! (`docs/engineering/size.yaml`: size is reported, never gated).
 
+mod ahead;
 #[cfg(not(target_arch = "wasm32"))]
 mod base;
 mod codec;
@@ -606,6 +611,8 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
             searched(command, seeds, rest.first())
         }
         [command] if command == "hostile" => hostile(),
+        [command] if command == "ahead" => ahead::run()
+            .and_then(|right| right.then_some(()).ok_or_else(|| "chunk ahead: a view or a count differs".to_owned())),
         [command] if command == "markcost" => markcost(),
         [command] if command == "codec" => codec::run(),
         [command] if command == "typing" => typing(),
@@ -632,7 +639,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         #[cfg(not(target_arch = "wasm32"))]
         [command, rest @ ..] if command == "driver" => driver::run(rest),
         _ => Err(
-            "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost | chunk trees <seeds> [cycles] | chunk treecost | chunk keyed <seeds> [unordered] | chunk keyedcost | chunk keyedhostile | chunk kinds <seeds>"
+            "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk ahead | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost | chunk trees <seeds> [cycles] | chunk treecost | chunk keyed <seeds> [unordered] | chunk keyedcost | chunk keyedhostile | chunk kinds <seeds>"
                 .to_owned(),
         ),
     }

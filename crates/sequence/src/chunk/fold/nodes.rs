@@ -10,7 +10,7 @@ use rustc_hash::FxHashSet;
 
 use crate::error::Error;
 
-use super::super::items::{Item, ItemId, Node, Then};
+use super::super::items::{Hung, Item, ItemId, Node, Then};
 use super::super::op::Op;
 use super::super::text::Span;
 use super::{Doc, Fold, inc_of, unkinded, unread};
@@ -61,7 +61,13 @@ impl Fold<'_> {
                             placed.push(id);
                         }
                     } else {
-                        self.keep_move(&id, span, Some(parent), names, &mut docs)?;
+                        self.keep_move(
+                            &id,
+                            span,
+                            parent.map_or(Hung::Root, Hung::Under),
+                            names,
+                            &mut docs,
+                        )?;
                     }
                 }
                 _ => return Err(unkinded(self.content)),

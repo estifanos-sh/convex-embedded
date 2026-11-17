@@ -165,16 +165,17 @@ export interface Placed {
   readonly node: Node | undefined;
 }
 
+/** What a move named of a tree's parent: nothing for a list's item, a root, or a node. */
+export type Hung =
+  | { readonly kind: "list" }
+  | { readonly kind: "root" }
+  | { readonly kind: "under"; readonly id: ItemId };
+
 /** What a drop or a move left for an item whose put has not folded ({@link Ahead}): no place, or
- * the key the move named, a tree's with the parent it named, `null` for a root. */
+ * the key the move named, a tree's with the parent it named. */
 export type Then =
   | { readonly kind: "drop" }
-  | {
-      readonly kind: "move";
-      readonly run: Run;
-      readonly off: number;
-      readonly parent: ItemId | null | undefined;
-    };
+  | { readonly kind: "move"; readonly run: Run; readonly off: number; readonly parent: Hung };
 
 /** A drop or a move kept for its item's put, in the index chunk the item's id routes to. */
 export interface Kept {
@@ -269,12 +270,12 @@ export class Ids {
         out.u32(0);
         continue;
       }
-      out.u32(then.parent === undefined ? 1 : 2);
+      out.u32(then.parent.kind === "list" ? 1 : 2);
       Spelling.run(out, then.run, undefined, 0, INDEXED);
       out.i64(then.off);
-      if (then.parent === undefined) continue;
-      out.bool(then.parent !== null);
-      then.parent?.write(out, INDEXED);
+      if (then.parent.kind === "list") continue;
+      out.bool(then.parent.kind === "under");
+      if (then.parent.kind === "under") then.parent.id.write(out, INDEXED);
     }
   }
 
@@ -323,7 +324,12 @@ export class Ids {
       }
       const [run] = Spelling.readRun(reader, undefined, [], INDEXED);
       const off = reader.i64();
-      const parent = tag === 2 ? (reader.bool() ? ItemId.read(reader, INDEXED) : null) : undefined;
+      const parent: Hung =
+        tag !== 2
+          ? { kind: "list" }
+          : reader.bool()
+            ? { kind: "under", id: ItemId.read(reader, INDEXED) }
+            : { kind: "root" };
       kept.push({ id, after: { kind: "move", run, off, parent } });
     }
     return new Ids(number, entries, kept);

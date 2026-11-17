@@ -18,7 +18,7 @@ use value::{Object, Value};
 use crate::error::Error;
 
 use super::codec::Chunk;
-use super::items::{Ids, Index, Item, ItemId, Items, Kept, Node, Placed, Shelf, Then};
+use super::items::{Hung, Ids, Index, Item, ItemId, Items, Kept, Node, Placed, Shelf, Then};
 use super::key::{El, Inc, Key, Run, author, resolve};
 use super::keyed::{Directory, Edit, Slots};
 use super::list::{self, Identity};
@@ -317,6 +317,8 @@ struct Journal {
     chunks: FxHashMap<Inc, Chunk>,
     ids: FxHashMap<Inc, Ids>,
     changed: Vec<Inc>,
+    kept: usize,
+    met: usize,
 }
 
 pub struct Fold<'a> {
@@ -598,7 +600,11 @@ impl<'a> Fold<'a> {
             }
             return Ok(None);
         }
-        self.journal = Some(Journal::default());
+        self.journal = Some(Journal {
+            kept: self.kept,
+            met: self.met,
+            ..Journal::default()
+        });
         let mut placed = Vec::new();
         for op in ops {
             self.node(op, names, &mut placed)?;
@@ -610,6 +616,8 @@ impl<'a> Fold<'a> {
         }
         self.held.extend(journal.chunks);
         self.ids.extend(journal.ids);
+        self.kept = journal.kept;
+        self.met = journal.met;
         for number in journal.changed {
             self.changed.remove(&number);
         }
@@ -734,15 +742,11 @@ impl<'a> Fold<'a> {
 
     /// An ahead move of an item the container does not hold, kept at the key `span` names now,
     /// under `parent` for a tree's.
-    #[expect(
-        clippy::option_option,
-        reason = "as `Then::Move` keeps it: none for a list's item, `Some(None)` a tree's root"
-    )]
     pub(super) fn keep_move(
         &mut self,
         id: &ItemId,
         span: &Span,
-        parent: Option<Option<ItemId>>,
+        parent: Hung,
         names: &[u32],
         docs: &mut FxHashSet<Doc>,
     ) -> Result<(), Error> {
@@ -1017,15 +1021,11 @@ impl<'a> Fold<'a> {
         clippy::too_many_arguments,
         reason = "one item, its two places and the fold's reads"
     )]
-    #[expect(
-        clippy::option_option,
-        reason = "as `Then::Move` keeps it: none for a list's item, `Some(None)` a tree's root"
-    )]
     fn arrive(
         &mut self,
         item: Item,
         to: (Run, i64),
-        parent: Option<Option<ItemId>>,
+        parent: Hung,
         home: (&Run, i64),
         node: Option<&Node>,
         docs: &mut FxHashSet<Doc>,
@@ -1041,8 +1041,8 @@ impl<'a> Fold<'a> {
             return Err(unkeyed());
         };
         let stands = match parent {
-            Some(Some(parent)) => self.standing(Some(&parent), docs)?,
-            _ => true,
+            Hung::Under(parent) => self.standing(Some(&parent), docs)?,
+            Hung::List | Hung::Root => true,
         };
         let into = inc_of(&key.run)?;
         docs.insert(Doc::Chunk(into));
@@ -1060,11 +1060,15 @@ impl<'a> Fold<'a> {
             return Ok(());
         }
         let hung = match (parent, node) {
-            (Some(parent), Some(_)) => Some(Node {
-                parent,
+            (Hung::List, _) | (_, None) => node.cloned(),
+            (Hung::Root, Some(_)) => Some(Node {
+                parent: None,
                 heights: Vec::new(),
             }),
-            _ => node.cloned(),
+            (Hung::Under(parent), Some(_)) => Some(Node {
+                parent: Some(parent),
+                heights: Vec::new(),
+            }),
         };
         let id = item.id;
         let mut placed = Vec::new();
@@ -1123,7 +1127,7 @@ impl<'a> Fold<'a> {
                     if self.locate(&id, &mut docs)?.is_some() {
                         self.moved(&id, span, names, &mut docs)?;
                     } else {
-                        self.keep_move(&id, span, None, names, &mut docs)?;
+                        self.keep_move(&id, span, Hung::List, names, &mut docs)?;
                     }
                 }
                 _ => return Err(unkinded(self.content)),

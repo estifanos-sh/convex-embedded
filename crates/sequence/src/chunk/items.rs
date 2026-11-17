@@ -226,16 +226,20 @@ impl Placed {
     }
 }
 
+/// What a move named of a tree's parent: nothing for a list's item, a root, or a node.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Hung {
+    List,
+    Root,
+    Under(ItemId),
+}
+
 /// What a drop or a move left for an item whose put has not folded (docs/spec/sync/peers.yaml,
 /// Ahead): no place, or the key the move named, a tree's with the parent it named.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Then {
     Drop,
-    Move {
-        run: Run,
-        off: i64,
-        parent: Option<Option<ItemId>>,
-    },
+    Move { run: Run, off: i64, parent: Hung },
 }
 
 /// A drop or a move kept for its item's put, in the index chunk the item's id routes to.
@@ -347,12 +351,14 @@ impl Ids {
                     off,
                     parent,
                 } => {
-                    out.u32(if parent.is_some() { 2 } else { 1 });
+                    out.u32(if *parent == Hung::List { 1 } else { 2 });
                     run(out, to, None, 0, Names::Indexed)?;
                     out.i64(*off);
-                    if let Some(parent) = parent {
-                        out.bool(parent.is_some());
-                        if let Some(parent) = parent {
+                    match parent {
+                        Hung::List => {}
+                        Hung::Root => out.bool(false),
+                        Hung::Under(parent) => {
+                            out.bool(true);
                             parent.write(out, Names::Indexed)?;
                         }
                     }
@@ -397,14 +403,12 @@ impl Ids {
                 tag => {
                     let (run, _) = read_run(reader, None, &[], Names::Indexed)?;
                     let off = reader.i64()?;
-                    let parent = if tag == 2 {
-                        Some(if reader.bool()? {
-                            Some(ItemId::read(reader, Names::Indexed)?)
-                        } else {
-                            None
-                        })
+                    let parent = if tag != 2 {
+                        Hung::List
+                    } else if reader.bool()? {
+                        Hung::Under(ItemId::read(reader, Names::Indexed)?)
                     } else {
-                        None
+                        Hung::Root
                     };
                     Then::Move { run, off, parent }
                 }
