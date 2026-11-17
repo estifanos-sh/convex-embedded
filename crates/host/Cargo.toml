@@ -14,22 +14,41 @@ doctest = false
 
 [features]
 # The C ABI the iOS library and React Native's module call, and its header.
-abi-c = ["dep:cbindgen", "dep:thiserror", "dep:value"]
+abi-c = ["dep:cbindgen", "dep:thiserror", "dep:value", "endpoint"]
 # JNI, which the Android library and React Native Android's platform call, over the C ABI.
 abi-jni = ["abi-c", "dep:jni"]
 # What `packages/embedded/bench/native/diagnose.ts` reads out of a React Native Android build: the
 # process's memory and a hold on every socket's frames. Never in a shipped library.
 diagnostics = ["abi-jni"]
+# The iroh-compatible endpoint (`src/endpoint`): noq-proto under iroh's TLS, the relay's protocol
+# and the loop's UDP and relay sockets. Both ABIs and the Node addon enable it.
+endpoint = [
+  "dep:blake3",
+  "dep:bytes",
+  "dep:libc",
+  "dep:noq-proto",
+  "dep:ring",
+  "dep:rustls",
+  "dep:webpki-roots",
+]
 
 [dependencies]
 binding = { workspace = true }
+blake3 = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
 getrandom04 = { workspace = true }
 jni = { workspace = true, optional = true }
 kernel = { workspace = true }
+libc = { workspace = true, optional = true }
+mio = { workspace = true }
+noq-proto = { workspace = true, optional = true }
 pack = { workspace = true }
+ring = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
 storage = { workspace = true }
 thiserror = { workspace = true, optional = true }
 value = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
 
 [build-dependencies]
 cbindgen = { workspace = true, optional = true }

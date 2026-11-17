@@ -24,8 +24,8 @@ module starts, and the module's file calls are imports over those handles
 
 ## Where it sits
 
-- **Depends on:** `kernel`, `binding`, `storage`, `pack`; `napi` for the addon; `heap` with the
-  `heap` feature.
+- **Depends on:** `kernel`, `binding`, `storage`, `pack`; `napi` and `host` (its `endpoint`) for
+  the addon; `heap` with the `heap` feature.
 - **Used by:** no Rust crate. `packages/embedded/src/storage/artifact.ts` loads the addon;
   `packages/embedded/src/browser` loads the module.
 

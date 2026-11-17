@@ -24,8 +24,10 @@ kernel = { workspace = true }
 pack = { workspace = true }
 storage = { workspace = true }
 
-# Node and Bun load the addon through N-API; the browser calls the module's own exports.
+# Node and Bun load the addon through N-API; the browser calls the module's own exports. The
+# addon links the native host's endpoint, as both mobile ABIs do.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+host = { workspace = true, features = ["endpoint"] }
 napi = { workspace = true, features = ["napi6"] }
 napi-derive = { workspace = true }
 

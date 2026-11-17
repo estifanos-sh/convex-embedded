@@ -225,12 +225,14 @@ export default defineConfig({
       },
       rustfmt: { command: "cargo fmt --check" },
       // Diamond Types, Loro, Automerge and yrs are `crates/bench`'s `rivals` feature alone, which
-      // runs ours beside them (`bench/run.ts --race merge`); no shipped crate may depend on them.
+      // runs ours beside them (`bench/run.ts --race merge`), and stock iroh, iroh-relay and their
+      // tokio its `endpoint` feature alone (`bench endpoint gate`); no shipped crate may depend on
+      // them.
       engines: {
         dependsOn: ["sources"],
         cache: { env: ["CONVEX_EMBEDDED_SOURCES"] },
         command:
-          "! cargo tree --workspace --exclude bench --all-features -e normal,build --prefix none | grep -E '^(automerge|diamond-types|loro|yrs) '",
+          "! cargo tree --workspace --exclude bench --all-features -e normal,build --prefix none | grep -E '^(automerge|diamond-types|loro|yrs|tokio|iroh|iroh-relay) '",
       },
       clippy: {
         dependsOn: ["sources"],

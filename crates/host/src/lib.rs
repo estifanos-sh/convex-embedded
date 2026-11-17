@@ -24,6 +24,8 @@
 pub mod abi;
 mod answer;
 mod clock;
+#[cfg(feature = "endpoint")]
+pub mod endpoint;
 mod once;
 mod performer;
 mod runner;
@@ -31,7 +33,7 @@ mod runner;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use binding::{CoreInput, Failure, Mode, Reply};
 use kernel::Core;
@@ -42,7 +44,7 @@ pub use once::Once;
 pub use performer::{Performer, Turn};
 
 use crate::clock::Clock;
-use crate::runner::{Event, Runner, closed};
+use crate::runner::{Event, Runner, Wait, closed};
 
 /// What settles once, from whichever thread answers: dropped unsent, it settles closed.
 pub type Settled<T> = Once<Result<T, Failure>>;
@@ -52,10 +54,25 @@ pub type Settled<T> = Once<Result<T, Failure>>;
 /// the lookup is the price of freeing a closed store. Only an open and a close write it.
 static INBOXES: RwLock<BTreeMap<u64, Inbox>> = RwLock::new(BTreeMap::new());
 
-/// A store's inbox, and the number its next call or watch is given.
+/// A store's inbox, the waker of the poll its thread waits in, and the number its next call or
+/// watch is given.
 struct Inbox {
     events: Sender<Event>,
+    waker: Arc<mio::Waker>,
     numbered: AtomicU32,
+}
+
+impl Inbox {
+    /// Queues `event` and wakes the thread: the event back when the thread has let go of its end.
+    fn send(&self, event: Event) -> Result<(), Event> {
+        self.events.send(event).map_err(|refused| refused.0)?;
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "a wake fails only once the poll is gone, when the thread has ended and the event answers closed with its inbox"
+        )]
+        self.waker.wake().ok();
+        Ok(())
+    }
 }
 
 static NAMED: AtomicU64 = AtomicU64::new(1);
@@ -98,12 +115,13 @@ impl Host {
             .name("convex-embedded-host".to_owned())
             .spawn(move || {
                 let core = Clock::open().and_then(|(clock, entropy)| {
+                    let (poll, waker) = Wait::open()?;
                     Core::open(&path, &selector_key, &identity_key, entropy, clock.last)
-                        .map(|core| (core, clock))
+                        .map(|core| (core, clock, poll, waker))
                         .map_err(Failure::from)
                 });
                 match core {
-                    Ok((core, clock)) => {
+                    Ok((core, clock, wait, waker)) => {
                         let (inbox, events) = mpsc::channel();
                         let named = Named(NAMED.fetch_add(1, Ordering::Relaxed));
                         INBOXES
@@ -113,13 +131,16 @@ impl Host {
                                 named.0,
                                 Inbox {
                                     events: inbox,
+                                    waker,
                                     numbered: AtomicU32::new(1),
                                 },
                             );
                         opened.send(Ok(Self(named.0)));
-                        let (stopped, result) = Runner::new(core, events, clock, performer).serve();
+                        let stopped = Runner::new(core, events, wait, clock, performer).serve();
                         drop(named);
-                        stopped.send(result);
+                        if let Some((stopped, result)) = stopped {
+                            stopped.send(result);
+                        }
                     }
                     Err(failure) => opened.send(Err(failure)),
                 }
@@ -145,7 +166,7 @@ impl Host {
         let refused = {
             let inboxes = INBOXES.read().unwrap_or_else(PoisonError::into_inner);
             match inboxes.get(&self.0) {
-                Some(inbox) => inbox.events.send(event).err().map(|refused| refused.0),
+                Some(inbox) => inbox.send(event).err(),
                 None => Some(event),
             }
         };
@@ -194,7 +215,7 @@ impl Host {
                     given = *number;
                 }
             }
-            inbox.events.send(Event::Inputs(inputs)).err()
+            inbox.send(Event::Inputs(inputs)).err()
         };
         match refused {
             Some(refused) => {

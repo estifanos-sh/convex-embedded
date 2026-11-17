@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -44,6 +45,8 @@ struct Wake {
 enum Flow {
     Continue(Wake),
     Closed(Stopped),
+    /// The thread can no longer wait, so nothing can reach the store again.
+    Lost(Failure),
 }
 
 /// A close's answer, and what it answers once the thread let go of the store.
@@ -59,10 +62,35 @@ enum State {
     },
 }
 
+/// The one wait of the core's thread: a poll holding the inbox's waker, which the endpoint's
+/// sockets join (`crate::endpoint::Net`), with the earliest clock as its timeout.
+pub(crate) struct Wait {
+    poll: mio::Poll,
+    polled: mio::Events,
+}
+
+/// The token the inbox's waker wakes the poll with; the endpoint's sockets take the ones after it.
+const INBOX: mio::Token = mio::Token(0);
+
+impl Wait {
+    pub(crate) fn open() -> Result<(Self, Arc<mio::Waker>), Failure> {
+        let poll = mio::Poll::new().map_err(|error| unpolled(&error))?;
+        let waker = mio::Waker::new(poll.registry(), INBOX).map_err(|error| unpolled(&error))?;
+        Ok((
+            Self {
+                poll,
+                polled: mio::Events::with_capacity(64),
+            },
+            Arc::new(waker),
+        ))
+    }
+}
+
 pub(crate) struct Runner {
     core: Core,
     clock: Clock,
     events: Receiver<Event>,
+    wait: Wait,
     performer: Box<dyn Performer>,
     state: State,
     inputs: Vec<CoreInput<'static>>,
@@ -74,6 +102,7 @@ impl Runner {
     pub(crate) fn new(
         core: Core,
         events: Receiver<Event>,
+        wait: Wait,
         clock: Clock,
         performer: Box<dyn Performer>,
     ) -> Self {
@@ -81,6 +110,7 @@ impl Runner {
             core,
             clock,
             events,
+            wait,
             performer,
             state: State::Open,
             inputs: Vec::new(),
@@ -90,18 +120,29 @@ impl Runner {
 
     /// Serves until the store has closed, answering the close it owes once the core, the
     /// performer and the inbox are dropped. A pass that panics fails the store and the next pass
-    /// serves on, answering every call with the failure (docs/spec/storage/end.md, Panic).
-    pub(crate) fn serve(mut self) -> Stopped {
+    /// serves on, answering every call with the failure (docs/spec/storage/end.md, Panic). A wait
+    /// that fails fails the store and ends the thread, `None`: its inbox goes, so every event
+    /// queued or sent after answers closed.
+    pub(crate) fn serve(mut self) -> Option<Stopped> {
         let mut wake = Wake::default();
         loop {
             match catch_unwind(AssertUnwindSafe(|| self.iterate(wake))) {
                 Ok(Flow::Continue(next)) => wake = next,
-                Ok(Flow::Closed(stopped)) => return stopped,
+                Ok(Flow::Closed(stopped)) => return Some(stopped),
+                Ok(Flow::Lost(failure)) => {
+                    self.fail(failure);
+                    #[expect(
+                        clippy::unused_result_ok,
+                        reason = "the store already failed with the wait's failure, and nothing is left to answer how its close ended"
+                    )]
+                    catch_unwind(AssertUnwindSafe(|| self.core.close(self.clock.last))).ok();
+                    return None;
+                }
                 Err(_) => {
                     self.fail(panicked());
                     wake = Wake::default();
                     if let Some(stopped) = self.finish() {
-                        return stopped;
+                        return Some(stopped);
                     }
                 }
             }
@@ -115,7 +156,10 @@ impl Runner {
         let first = if wake.busy {
             self.events.try_recv().ok()
         } else {
-            self.wait(wake.at)
+            match self.wait(wake.at) {
+                Ok(event) => event,
+                Err(failure) => return Flow::Lost(failure),
+            }
         };
         if let Some(event) = first {
             self.receive(event);
@@ -127,23 +171,38 @@ impl Runner {
         self.finish().map_or(Flow::Continue(wake), Flow::Closed)
     }
 
-    /// Waits for the next event, or until the instant the core named, the one timer this thread
-    /// keeps for every clock of the core: `None` means the time came.
-    fn wait(&mut self, at: Option<f64>) -> Option<Event> {
-        let delay = match (at, self.clock.read()) {
-            (Some(at), Ok(now)) => {
-                Duration::try_from_secs_f64((at - now.mono_ms()).max(0.0) / 1_000.0).ok()
+    /// Waits in the poll for the next event, or until the instant the core named, the one timer
+    /// this thread keeps for every clock of the core: `None` means the time came. A wake that
+    /// finds the inbox empty waits again.
+    fn wait(&mut self, at: Option<f64>) -> Result<Option<Event>, Failure> {
+        loop {
+            if let Ok(event) = self.events.try_recv() {
+                return Ok(Some(event));
             }
-            (_, Err(failure)) => {
-                self.fail(failure);
-                None
+            let delay = match (at, self.clock.read()) {
+                (Some(at), Ok(now)) => {
+                    let delay =
+                        Duration::try_from_secs_f64((at - now.mono_ms()).max(0.0) / 1_000.0).ok();
+                    if delay == Some(Duration::ZERO) {
+                        return Ok(None);
+                    }
+                    delay
+                }
+                (_, Err(failure)) => {
+                    self.fail(failure);
+                    None
+                }
+                (None, Ok(_)) => None,
+            };
+            match self.wait.poll.poll(&mut self.wait.polled, delay) {
+                Ok(()) if self.wait.polled.is_empty() && delay.is_some() => {
+                    return Ok(self.events.try_recv().ok());
+                }
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(unpolled(&error)),
             }
-            (None, Ok(_)) => None,
-        };
-        let Some(delay) = delay else {
-            return self.events.recv().ok();
-        };
-        self.events.recv_timeout(delay).ok()
+        }
     }
 
     fn receive(&mut self, event: Event) {
@@ -313,6 +372,16 @@ impl Runner {
 #[inline(never)]
 pub(crate) fn closed() -> Failure {
     Failure::from(storage::StorageError::Closed)
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unpolled(cause: &std::io::Error) -> Failure {
+    Failure::coded(
+        "EMBEDDED_INVARIANT",
+        format!("the store's host thread could not wait: {cause}"),
+    )
 }
 
 #[cold]

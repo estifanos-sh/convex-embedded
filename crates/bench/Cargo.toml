@@ -25,6 +25,20 @@ device = [
   "dep:pack",
   "dep:runtime",
 ]
+# The vendored iroh endpoint against stock iroh and stock `iroh-relay`, run locally
+# (`src/endpoint.rs`); only this gate links them.
+endpoint = [
+  "dep:getrandom04",
+  "dep:host",
+  "host/endpoint",
+  "dep:iroh",
+  "dep:iroh-relay",
+  "dep:libc",
+  "dep:mio",
+  "dep:noq-proto",
+  "dep:rustls",
+  "dep:tokio",
+]
 # The engines the merge race runs ours beside; only that race links them.
 rivals = ["dep:automerge", "dep:diamond-types", "dep:jumprope", "dep:loro", "dep:yrs"]
 # QuickJS-ng's engine: the compatibility gate's runner and the bytecode contract derivation.
@@ -46,16 +60,23 @@ serde_json = { workspace = true }
 automerge = { workspace = true, optional = true }
 binding = { workspace = true, optional = true }
 diamond-types = { workspace = true, optional = true }
+getrandom04 = { workspace = true, optional = true }
 host = { workspace = true, optional = true }
+iroh = { workspace = true, optional = true }
+iroh-relay = { workspace = true, optional = true }
 jumprope = { workspace = true, optional = true }
 lz4_flex = { workspace = true }
 kernel = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
 loro = { workspace = true, optional = true }
+mio = { workspace = true, optional = true }
+noq-proto = { workspace = true, optional = true }
 pack = { workspace = true, optional = true }
 remote = { workspace = true, features = ["bench"] }
 runtime = { workspace = true, optional = true, features = ["bench"] }
+rustls = { workspace = true, optional = true }
 storage = { workspace = true, features = ["bench"] }
+tokio = { workspace = true, optional = true }
 yrs = { workspace = true, optional = true }
 
 [lints]

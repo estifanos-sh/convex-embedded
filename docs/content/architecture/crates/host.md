@@ -5,7 +5,8 @@ description: The native host loop every native platform drives the core through,
 
 `crates/host` is the loop every native platform runs its core on: iOS, Android and React Native
 through its ABIs, and the bench's device gates. It owns one serial thread per open store and one
-inbox (an `mpsc` channel) every event reaches that thread through. It is a host crate, not a core
+inbox (an `mpsc` channel, its sender waking the thread's one `mio` poll) every event reaches that
+thread through. It is a host crate, not a core
 one: it is where the thread, the channel and the one timer live, so that the core needs none.
 
 Each ABI is a module behind its own feature, a thin shim over `Host`: `abi::c` (`abi-c`) for Swift
@@ -35,10 +36,12 @@ loop.
 
 ## Where it sits
 
-- **Depends on:** `kernel`, `binding`, `storage`, `pack`; `value` with an ABI; `jni` with `abi-jni`.
+- **Depends on:** `kernel`, `binding`, `storage`, `pack`, `mio`; `value` with an ABI; `jni` with
+  `abi-jni`; `noq-proto`, `rustls` and `ring`, `blake3` and `webpki-roots` with `endpoint`.
 - **Used by:** `packages/swift` (only `Sources/ConvexMobile/Core.swift` calls the C ABI),
   `packages/kotlin` (through JNI), the React Native module in `packages/embedded` (`cpp/`, `ios/`,
-  `android/`), and `bench` under its `device` feature.
+  `android/`), the Node addon (`crates/node`, for the endpoint), and `bench` under its `device`
+  and `endpoint` features.
 
 ## Main types
 
@@ -97,7 +100,8 @@ rest already queued. It answers each call among them at once through `Core::call
 inputs among them to one `Core::run`, and passes the effects the turn released to the platform's
 `Performer`. The loop keeps two effects for itself: a socket frame taken (which releases the
 reader blocked handing it over) and its own close. A `Busy` core goes round again at once; an idle
-one waits on the inbox, or until the instant its earliest clock names, the thread's one timer.
+one waits in one `mio` poll, which the inbox's waker ends, or until the instant its earliest clock
+names, the thread's one timer. The endpoint's sockets register with that same poll.
 
 A frame's reader blocks in `Host::frame` until the core has taken that frame, so frames never pile
 up in memory faster than the driver consumes them; when nothing reads, the core lets them go.
@@ -105,6 +109,24 @@ up in memory faster than the driver consumes them; when nothing reads, the core 
 A store is named by the number its open answered, which is never reused. Once its thread has
 closed the store, its inbox is let go, so a completion that outlives the store (a socket reader, a
 late transfer) is refused as closed rather than reaching another store.
+
+## The endpoint
+
+`endpoint` (the feature both ABIs and the Node addon enable) is iroh 1.4.1's endpoint, vendored
+and timer-free, compatible with stock iroh networks: n0's relays or a self-hosted `iroh-relay`.
+`endpoint::Endpoint` is a step function over `noq-proto`, sans-I/O QUIC with multipath, n0's NAT
+traversal and address discovery, under iroh's TLS (raw Ed25519 public keys, `tls.rs`); a link is
+one connection and one bidirectional stream, a reliable ordered stream of bytes. `relay.rs` speaks
+the relay's protocol over a WebSocket (TLS through rustls for `https`), sans-I/O; `net.rs` holds the
+UDP socket and the relay's TCP socket on the loop's poll. Peers are dialed by an explicit address
+(key, direct addresses, the relay), never through pkarr or DNS.
+
+Each of iroh's clocks is an event here: the holepunch interval is a NAT traversal round started by a change to the
+address book (`learned`) or an address the peer advertises (n0's `ADD_ADDRESS`, QUIC's
+`CallMeMaybe`); the relay's ping tracker is its socket's close or
+error; address discovery's refresh is a network change (`network_changed`); QUIC's loss and idle
+deadline is the loop's one timer (`deadline`). The bench's `endpoint gate` counts it against stock
+iroh and `iroh-relay`, run locally.
 
 ## Invariants
 
@@ -114,6 +136,8 @@ late transfer) is refused as closed rather than reaching another store.
 - **Time and entropy enter here**, never in the core (`docs/engineering/shape.yaml`, Time, Entropy).
 - **Placing a pack is single-flight and verifies each file once** (`docs/spec/runtime/pack/manifest.yaml`, Verified).
 - **A panic ends the pass** it happened in, and the store answers `EMBEDDED_INVARIANT` from then on.
+- **A wait that fails ends the thread**: the store fails `EMBEDDED_INVARIANT` with the poll's
+  cause, and its inbox goes, so every later event answers closed.
 - **The performer table splits each turn in two**: the effects the platform performs
   (`BINDING_DECLARATION.performer`) to `perform`, the rest to `app`, each in the turn's order
   (`docs/spec/principles.yaml`, Events).

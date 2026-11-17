@@ -1,0 +1,1024 @@
+//! An iroh-wire-compatible endpoint with no IO, no clock and no thread (`iroh-vendor.md`): noq-proto,
+//! iroh 1.4.1's QUIC with multipath and n0's NAT traversal, under iroh's TLS and transport
+//! settings, with the relay as one more QUIC path behind a mapped address. The owner of its
+//! sockets ([`Net`]) feeds it datagrams, relay bytes and the time, performs the transmits it hands
+//! back, and waits for its one deadline: the earliest of its connections' loss, idle and probe
+//! timers.
+//!
+//! A link is one connection and one bidirectional stream, a reliable ordered stream of bytes; the
+//! dialer writes first, since a QUIC stream reaches its peer with its first bytes.
+//!
+//! What iroh runs on clocks runs here on events (`docs/spec/principles.yaml`, Events):
+//!
+//! - a NAT traversal round starts when an address is learned, ours (a network change, the
+//!   relay's observation of us) or the peer's (its `ADD_ADDRESS`, iroh's old `CallMeMaybe`),
+//!   never on iroh's 5 s retry or 60 s upgrade check;
+//! - address discovery against the relay runs once a network change, not every 20 to 26 s;
+//! - the relay is dead when its socket closes or errs, not when a ping of ours goes unanswered;
+//! - no keep-alive: an idle link ends at QUIC's idle deadline, and a peer's keep-alive keeps it.
+
+mod net;
+mod relay;
+mod tls;
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::time::Instant;
+
+use bytes::{Bytes, BytesMut};
+use noq_proto::{
+    ClientConfig, Connection, ConnectionError, ConnectionHandle, DatagramEvent, Dir, EcnCodepoint,
+    EndpointConfig, Event as Quic, FourTuple, PathEvent, PathId, PathStatus, ServerConfig,
+    StreamEvent, StreamId, TransportConfig, VarInt,
+};
+
+pub use net::{Net, Resolve};
+
+use relay::{Received, Relay};
+use tls::Tls;
+
+/// iroh 1.4.1 `socket.rs`, `MAX_MULTIPATH_PATHS` and `MAX_QNT_ADDRESSES`.
+const PATHS: u32 = 8;
+const CANDIDATES: u8 = 32;
+
+/// The relay's QUIC address discovery port (iroh-relay 1.4.1 `defaults.rs`).
+const QAD_PORT: u16 = 7842;
+
+/// iroh-relay 1.4.1 `quic.rs`, `QUIC_ADDR_DISC_CLOSE_CODE` and its reason.
+const QAD_CLOSE: u32 = 1;
+const QAD_REASON: &[u8] = b"finished";
+
+/// An endpoint's id: its Ed25519 public key.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct Key(pub [u8; 32]);
+
+/// A relay, as iroh names one: `https://host[:port]`, or `http://host:port` for a local one.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Url {
+    pub host: String,
+    pub port: u16,
+    pub secure: bool,
+}
+
+impl Url {
+    #[must_use]
+    pub fn decode(text: &str) -> Option<Self> {
+        let (secure, rest) = match text.split_once("://")? {
+            ("https" | "wss", rest) => (true, rest),
+            ("http" | "ws", rest) => (false, rest),
+            _ => return None,
+        };
+        let authority = rest.split('/').next()?;
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) if !host.ends_with(']') || host.starts_with('[') => {
+                (host, port.parse().ok()?)
+            }
+            _ => (authority, if secure { 443 } else { 80 }),
+        };
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        (!host.is_empty()).then(|| Self {
+            host: host.to_owned(),
+            port,
+            secure,
+        })
+    }
+
+    fn authority(&self) -> String {
+        if self.host.contains(':') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+}
+
+/// What an endpoint is opened with.
+pub struct Config {
+    /// The Ed25519 seed the endpoint's key is derived from.
+    pub secret: [u8; 32],
+    /// The one application protocol its links speak; a dial or accept of another is refused.
+    pub alpn: Vec<u8>,
+    /// The relay it is reachable through, and the bearer token that relay admits.
+    pub relay: Option<(Url, Option<String>)>,
+    /// The certificates a relay's is checked against, DER; `None` is the `WebPKI` roots.
+    pub roots: Option<Vec<Vec<u8>>>,
+}
+
+/// A link, while open: the slot it holds, freed by its `Closed`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct Link(pub u32);
+
+/// Where to reach a peer: its key, the addresses an address book holds for it, and whether its
+/// relay is ours.
+pub struct Addr {
+    pub key: Key,
+    pub direct: Vec<SocketAddr>,
+    pub relay: bool,
+}
+
+/// Why a link ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ended {
+    /// The peer or this end closed it.
+    Closed,
+    /// QUIC's idle deadline passed with nothing heard.
+    Idle,
+    /// The handshake was refused: the wrong key, the wrong protocol, or no certificate.
+    Refused,
+    /// The connection failed otherwise.
+    Lost,
+}
+
+/// Why the relay's connection is down.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Down {
+    Address,
+    Tls,
+    Upgrade,
+    Version,
+    Framing,
+    Denied,
+    Closed,
+    Socket,
+}
+
+/// What the endpoint's step left for its owner, in order.
+pub enum Event {
+    /// A link's handshake completed and its peer's key is proven.
+    Opened { link: Link, peer: Key, dialed: bool },
+    /// Bytes of a link's stream, in order, borrowed from the datagram they arrived in.
+    Received { link: Link, bytes: Bytes },
+    /// A link's stream takes bytes again after refusing some.
+    Writable { link: Link },
+    /// A link ended; its slot is free.
+    Ended { link: Link, ended: Ended },
+}
+
+impl Ended {
+    fn decode(reason: &ConnectionError) -> Self {
+        match reason {
+            ConnectionError::TimedOut => Self::Idle,
+            ConnectionError::ApplicationClosed(_)
+            | ConnectionError::ConnectionClosed(_)
+            | ConnectionError::Reset
+            | ConnectionError::LocallyClosed => Self::Closed,
+            ConnectionError::TransportError(_) => Self::Refused,
+            _ => Self::Lost,
+        }
+    }
+}
+
+/// What the endpoint counted: the wire, copies and the step's turns.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Counts {
+    pub opened: u64,
+    pub ended: u64,
+    /// Connections drained and dropped, a link's or address discovery's.
+    pub released: u64,
+    /// QUIC datagrams over either carrier; `relay_in` and `relay_out` count the relayed share.
+    pub datagrams_in: u64,
+    pub datagrams_out: u64,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+    pub relay_in: u64,
+    pub relay_out: u64,
+    /// Bytes copied into a stream's send buffer.
+    pub copied_send: u64,
+    /// Bytes copied into the relay's outgoing buffer.
+    pub copied_relay: u64,
+    pub turns: u64,
+    pub direct: u64,
+    pub rounds: u64,
+    pub reflexive: u64,
+}
+
+enum Role {
+    Peer {
+        peer: Option<Key>,
+        stream: Option<StreamId>,
+        dialed: bool,
+        opened: bool,
+        blocked: bool,
+        relay_path: Option<PathId>,
+        /// Its `Ended` was given; the slot frees once the connection drains.
+        gone: bool,
+    },
+    Qad,
+}
+
+struct Slot {
+    handle: ConnectionHandle,
+    conn: Connection,
+    role: Role,
+}
+
+pub struct Endpoint {
+    key: Key,
+    quic: noq_proto::Endpoint,
+    tls: Tls,
+    transport: Arc<TransportConfig>,
+    qad_transport: Arc<TransportConfig>,
+    relay_url: Option<(Url, Option<String>)>,
+    relay: Option<Relay>,
+    relay_addr: Option<SocketAddr>,
+    mapped: BTreeMap<Key, u32>,
+    keys: Vec<Key>,
+    /// Boxed, so a turn takes a connection out of its slot without moving it.
+    slots: Vec<Option<Box<Slot>>>,
+    free: Vec<u32>,
+    by_handle: Vec<u32>,
+    local: Vec<SocketAddr>,
+    reflexive: Option<SocketAddr>,
+    events: Vec<Event>,
+    received: VecDeque<Received>,
+    responses: Vec<(SocketAddr, Vec<u8>)>,
+    scratch: Vec<u8>,
+    marked: Vec<bool>,
+    touched: Vec<u32>,
+    deadlines: BTreeSet<(Instant, u32)>,
+    armed: Vec<Option<Instant>>,
+    nonce: u64,
+    pub counts: Counts,
+}
+
+/// `fd15:70a:510b:1::/64`, iroh's relay-mapped subnet (iroh 1.4.1 `mapped_addrs.rs`), port 12345:
+/// local names noq-proto addresses a relayed peer by, never on the wire.
+fn relay_mapped(index: u32) -> SocketAddr {
+    let [a, b, c, d] = index.to_be_bytes();
+    let segments = [
+        0xfd15,
+        0x070a,
+        0x510b,
+        0x0001,
+        0,
+        0,
+        u16::from_be_bytes([a, b]),
+        u16::from_be_bytes([c, d]),
+    ];
+    SocketAddr::new(IpAddr::V6(Ipv6Addr::from(segments)), 12_345)
+}
+
+fn relay_index(addr: &SocketAddr) -> Option<u32> {
+    let IpAddr::V6(ip) = addr.ip() else {
+        return None;
+    };
+    let s = ip.segments();
+    (s[..6] == [0xfd15, 0x070a, 0x510b, 0x0001, 0, 0])
+        .then(|| u32::from(s[6]) << 16 | u32::from(s[7]))
+}
+
+/// Addresses as a dual-stack socket reports them (IPv4 as `::ffff:a.b.c.d`), so a relay path and a
+/// direct one name a peer in one form.
+fn mapped(addr: SocketAddr) -> SocketAddr {
+    match addr {
+        SocketAddr::V4(v4) => SocketAddr::new(IpAddr::V6(v4.ip().to_ipv6_mapped()), v4.port()),
+        v6 @ SocketAddr::V6(_) => v6,
+    }
+}
+
+fn canonical(addr: SocketAddr) -> SocketAddr {
+    SocketAddr::new(addr.ip().to_canonical(), addr.port())
+}
+
+/// iroh 1.4.1's transport (`endpoint/quic.rs`), with its keep-alive off: QUIC's loss, idle and probe
+/// deadlines are the endpoint's only clocks.
+fn transport() -> TransportConfig {
+    let mut config = TransportConfig::default();
+    config.max_concurrent_multipath_paths(PATHS);
+    config.max_remote_nat_traversal_addresses(CANDIDATES);
+    config.server_handshake_migration(true);
+    config
+}
+
+/// The address discovery client's transport (iroh-relay 1.4.1 `quic.rs`), without its keep-alive:
+/// the connection lives until its first observation.
+fn qad_transport() -> TransportConfig {
+    let mut config = TransportConfig::default();
+    config.initial_rtt(std::time::Duration::from_millis(111));
+    config.receive_observed_address_reports(true);
+    config
+}
+
+impl Endpoint {
+    #[must_use]
+    pub fn new(config: Config) -> Option<Self> {
+        let signer = tls::Signer::new(&config.secret)?;
+        let key = signer.key();
+        let roots = match config.roots {
+            Some(certs) => {
+                let mut store = rustls::RootCertStore::empty();
+                for cert in certs {
+                    store
+                        .add(rustls::pki_types::CertificateDer::from(cert))
+                        .ok()?;
+                }
+                store
+            }
+            None => tls::roots(),
+        };
+        let tls = Tls::new(signer, &config.alpn, roots).ok()?;
+        let transport = Arc::new(transport());
+        let mut server = ServerConfig::with_crypto(Arc::clone(&tls.server) as Arc<_>);
+        server.transport_config(Arc::clone(&transport));
+        let mut endpoint = EndpointConfig::default();
+        // iroh 1.4.1 `socket.rs`: a stock peer drops packets whose fixed bit is clear.
+        endpoint.grease_quic_bit(false);
+        Some(Self {
+            key,
+            quic: noq_proto::Endpoint::new(Arc::new(endpoint), Some(Arc::new(server)), true),
+            tls,
+            transport,
+            qad_transport: Arc::new(qad_transport()),
+            relay_url: config.relay,
+            relay: None,
+            relay_addr: None,
+            mapped: BTreeMap::new(),
+            keys: Vec::new(),
+            slots: Vec::new(),
+            free: Vec::new(),
+            by_handle: Vec::new(),
+            local: Vec::new(),
+            reflexive: None,
+            events: Vec::new(),
+            received: VecDeque::new(),
+            responses: Vec::new(),
+            scratch: Vec::with_capacity(64 * 1024),
+            marked: Vec::new(),
+            touched: Vec::new(),
+            deadlines: BTreeSet::new(),
+            armed: Vec::new(),
+            nonce: 0,
+            counts: Counts::default(),
+        })
+    }
+
+    #[must_use]
+    pub const fn key(&self) -> Key {
+        self.key
+    }
+
+    /// The relay this endpoint is reachable through, as configured.
+    #[must_use]
+    pub fn relay(&self) -> Option<&Url> {
+        self.relay_url.as_ref().map(|(url, _)| url)
+    }
+
+    /// Whether the relay's handshake has completed on its current socket.
+    #[must_use]
+    pub fn relayed(&self) -> bool {
+        self.relay.as_ref().is_some_and(Relay::ready)
+    }
+
+    /// The public address the relay last observed this endpoint's socket at.
+    #[must_use]
+    pub const fn reflexive(&self) -> Option<SocketAddr> {
+        self.reflexive
+    }
+
+    /// The events the last inputs left, in order.
+    pub fn events(&mut self) -> std::vec::Drain<'_, Event> {
+        self.events.drain(..)
+    }
+
+    fn mapped_peer(&mut self, key: &Key) -> SocketAddr {
+        let index = if let Some(index) = self.mapped.get(key) {
+            *index
+        } else {
+            let index = u32::try_from(self.keys.len()).unwrap_or(u32::MAX);
+            self.keys.push(*key);
+            self.mapped.insert(*key, index);
+            index
+        };
+        relay_mapped(index)
+    }
+
+    fn insert(&mut self, handle: ConnectionHandle, conn: Connection, role: Role) -> u32 {
+        let slot = Some(Box::new(Slot { handle, conn, role }));
+        let at = if let Some(at) = self.free.pop() {
+            self.slots[at as usize] = slot;
+            at
+        } else {
+            self.slots.push(slot);
+            self.marked.push(false);
+            self.armed.push(None);
+            u32::try_from(self.slots.len() - 1).unwrap_or(u32::MAX)
+        };
+        if self.by_handle.len() <= handle.0 {
+            self.by_handle.resize(handle.0 + 1, u32::MAX);
+        }
+        self.by_handle[handle.0] = at;
+        self.touch(at);
+        at
+    }
+
+    fn touch(&mut self, at: u32) {
+        if let Some(marked) = self.marked.get_mut(at as usize)
+            && !*marked
+        {
+            *marked = true;
+            self.touched.push(at);
+        }
+    }
+
+    /// Dials `addr`: at its first direct address when the address book holds one, else through
+    /// the relay. Every other address it holds is opened as a path once the link is up.
+    pub fn dial(&mut self, now: Instant, addr: &Addr) -> Option<Link> {
+        let remote = match addr.direct.first() {
+            Some(direct) => mapped(*direct),
+            None if addr.relay && self.relay_url.is_some() => self.mapped_peer(&addr.key),
+            None => return None,
+        };
+        let mut client = ClientConfig::new(Arc::clone(&self.tls.client) as Arc<_>);
+        client.transport_config(Arc::clone(&self.transport));
+        let (handle, conn) = self
+            .quic
+            .connect(now, client, remote, &tls::name(&addr.key))
+            .ok()?;
+        let relay_path = addr.direct.is_empty().then_some(PathId::ZERO);
+        let at = self.insert(
+            handle,
+            conn,
+            Role::Peer {
+                peer: Some(addr.key),
+                stream: None,
+                dialed: true,
+                opened: false,
+                blocked: false,
+                relay_path,
+                gone: false,
+            },
+        );
+        if let Some(Some(slot)) = self.slots.get_mut(at as usize)
+            && let Role::Peer { stream, .. } = &mut slot.role
+        {
+            // Only a resumed session's remembered limits allow a stream before the handshake;
+            // otherwise `opened` opens it.
+            *stream = slot.conn.streams().open(Dir::Bi);
+        }
+        Some(Link(at))
+    }
+
+    /// The address book learned `direct` for `key`: each link dialed to it opens them as paths and
+    /// starts a NAT traversal round.
+    pub fn learned(&mut self, now: Instant, key: &Key, direct: &[SocketAddr]) {
+        for at in 0..self.slots.len() {
+            let Some(Some(slot)) = self.slots.get_mut(at) else {
+                continue;
+            };
+            let Role::Peer {
+                peer: Some(peer),
+                dialed: true,
+                opened: true,
+                ..
+            } = &slot.role
+            else {
+                continue;
+            };
+            if peer != key {
+                continue;
+            }
+            for addr in direct {
+                #[expect(
+                    clippy::unused_result_ok,
+                    reason = "a peer without multipath, or at its limit of paths, keeps the paths it has"
+                )]
+                slot.conn
+                    .open_path_ensure(
+                        FourTuple::new(mapped(*addr), None),
+                        PathStatus::Available,
+                        now,
+                    )
+                    .ok();
+            }
+            if slot.conn.initiate_nat_traversal_round(now).is_ok() {
+                self.counts.rounds += 1;
+            }
+            self.touch(u32::try_from(at).unwrap_or(u32::MAX));
+        }
+    }
+
+    /// Writes as much of `bytes` to `link`'s stream as its flow control takes, copied once into the
+    /// stream's send buffer; the rest waits for its `Writable`.
+    pub fn send(&mut self, link: Link, bytes: &[u8]) -> usize {
+        self.touch(link.0);
+        let Some(Some(slot)) = self.slots.get_mut(link.0 as usize) else {
+            return 0;
+        };
+        let Role::Peer {
+            stream,
+            blocked,
+            gone: false,
+            ..
+        } = &mut slot.role
+        else {
+            return 0;
+        };
+        let Some(id) = *stream else {
+            *blocked = true;
+            return 0;
+        };
+        let written = slot.conn.send_stream(id).write(bytes).unwrap_or(0);
+        self.counts.copied_send += written as u64;
+        if written < bytes.len() {
+            *blocked = true;
+        }
+        written
+    }
+
+    /// Closes `link`, whose `Ended` is the next event.
+    pub fn close(&mut self, now: Instant, link: Link) {
+        self.touch(link.0);
+        let Some(mut slot) = self.slots.get_mut(link.0 as usize).and_then(Option::take) else {
+            return;
+        };
+        slot.conn.close(now, VarInt::from_u32(0), Bytes::new());
+        self.gone(link, &mut slot, Ended::Closed);
+        self.slots[link.0 as usize] = Some(slot);
+    }
+
+    /// One UDP datagram from `from`.
+    pub fn datagram(
+        &mut self,
+        now: Instant,
+        from: SocketAddr,
+        ecn: Option<EcnCodepoint>,
+        data: BytesMut,
+    ) {
+        self.counts.datagrams_in += 1;
+        self.counts.bytes_in += data.len() as u64;
+        self.handle(now, mapped(from), ecn, data);
+    }
+
+    fn handle(
+        &mut self,
+        now: Instant,
+        from: SocketAddr,
+        ecn: Option<EcnCodepoint>,
+        data: BytesMut,
+    ) {
+        self.scratch.clear();
+        match self.quic.handle(
+            now,
+            FourTuple::new(from, None),
+            ecn,
+            data,
+            &mut self.scratch,
+        ) {
+            Some(DatagramEvent::NewConnection(incoming)) => {
+                self.scratch.clear();
+                match self.quic.accept(incoming, now, &mut self.scratch, None) {
+                    Ok((handle, conn)) => {
+                        let relay_path = relay_index(&from).map(|_| PathId::ZERO);
+                        self.insert(
+                            handle,
+                            conn,
+                            Role::Peer {
+                                peer: None,
+                                stream: None,
+                                dialed: false,
+                                opened: false,
+                                blocked: false,
+                                relay_path,
+                                gone: false,
+                            },
+                        );
+                    }
+                    Err(refused) => {
+                        if let Some(transmit) = refused.response {
+                            let bytes = self.scratch[..transmit.size].to_vec();
+                            self.responses.push((transmit.destination, bytes));
+                        }
+                    }
+                }
+            }
+            Some(DatagramEvent::ConnectionEvent(handle, event)) => {
+                let Some(&at) = self.by_handle.get(handle.0) else {
+                    return;
+                };
+                if let Some(Some(slot)) = self.slots.get_mut(at as usize) {
+                    slot.conn.handle_event(event);
+                }
+                self.touch(at);
+            }
+            Some(DatagramEvent::Response(transmit)) => {
+                let bytes = self.scratch[..transmit.size].to_vec();
+                self.responses.push((transmit.destination, bytes));
+            }
+            None => {}
+        }
+    }
+
+    /// The relay's socket connected: its protocol starts, and the relay is asked where it sees
+    /// this endpoint from, at `addr`'s QUIC port.
+    pub fn relay_opened(&mut self, now: Instant, addr: SocketAddr) -> Result<(), Down> {
+        let Some((url, token)) = self.relay_url.as_ref() else {
+            return Err(Down::Address);
+        };
+        self.nonce = self.nonce.wrapping_add(1);
+        let mut nonce = [0u8; 16];
+        nonce[..8].copy_from_slice(&self.key.0[..8]);
+        nonce[8..].copy_from_slice(&self.nonce.to_be_bytes());
+        self.relay = Some(Relay::new(
+            url,
+            token.as_deref(),
+            Arc::clone(&self.tls.signer),
+            &self.tls.relay,
+            nonce,
+        )?);
+        self.relay_addr = Some(addr);
+        self.discover(now);
+        Ok(())
+    }
+
+    /// The relay's socket closed or erred: what was queued for it is dropped, and every relayed
+    /// path waits for the next socket.
+    pub fn relay_closed(&mut self) {
+        self.relay = None;
+    }
+
+    /// The bytes the relay's socket owes, drained by its writer.
+    pub fn relay_out(&mut self) -> Option<&mut Vec<u8>> {
+        self.relay.as_mut().map(|relay| &mut relay.out)
+    }
+
+    /// Bytes read from the relay's socket.
+    pub fn relay_bytes(&mut self, now: Instant, inbound: &mut BytesMut) -> Result<(), Down> {
+        let Some(relay) = self.relay.as_mut() else {
+            return Ok(());
+        };
+        let mut received = std::mem::take(&mut self.received);
+        let fed = relay.feed(inbound, &mut received);
+        while let Some(item) = received.pop_front() {
+            let Received::Datagram {
+                from,
+                ecn,
+                segment,
+                mut contents,
+            } = item
+            else {
+                continue;
+            };
+            let addr = self.mapped_peer(&from);
+            let ecn = EcnCodepoint::from_bits(ecn);
+            let size = segment.map_or(contents.len(), usize::from).max(1);
+            while !contents.is_empty() {
+                let one = contents.split_to(contents.len().min(size));
+                self.counts.datagrams_in += 1;
+                self.counts.relay_in += 1;
+                self.counts.bytes_in += one.len() as u64;
+                self.handle(now, addr, ecn, one);
+            }
+        }
+        self.received = received;
+        fed
+    }
+
+    /// The network changed and `local` is where this endpoint's socket is reachable now: every
+    /// link advertises the new set and re-checks its paths, each dialed link starts a NAT
+    /// traversal round, and the relay is asked again where it sees this endpoint from.
+    pub fn network_changed(&mut self, now: Instant, local: Vec<SocketAddr>) {
+        let old = std::mem::replace(&mut self.local, local);
+        for at in 0..self.slots.len() {
+            let Some(Some(slot)) = self.slots.get_mut(at) else {
+                continue;
+            };
+            let Role::Peer {
+                opened: true,
+                dialed,
+                ..
+            } = slot.role
+            else {
+                continue;
+            };
+            for gone in old.iter().filter(|addr| !self.local.contains(addr)) {
+                #[expect(
+                    clippy::unused_result_ok,
+                    reason = "an address the peer never took has nothing to withdraw"
+                )]
+                slot.conn.remove_nat_traversal_address(mapped(*gone)).ok();
+            }
+            for added in self.local.iter().filter(|addr| !old.contains(addr)) {
+                #[expect(
+                    clippy::unused_result_ok,
+                    reason = "a peer without NAT traversal, or at its limit of addresses, keeps the paths it has"
+                )]
+                slot.conn.add_nat_traversal_address(mapped(*added)).ok();
+            }
+            slot.conn.handle_network_change(None, now);
+            if dialed && slot.conn.initiate_nat_traversal_round(now).is_ok() {
+                self.counts.rounds += 1;
+            }
+            self.touch(u32::try_from(at).unwrap_or(u32::MAX));
+        }
+        self.reflexive = None;
+        self.discover(now);
+    }
+
+    /// Opens an address discovery connection to the relay's QUIC port, once at a time.
+    fn discover(&mut self, now: Instant) {
+        let (Some((url, _)), Some(addr)) = (self.relay_url.as_ref(), self.relay_addr) else {
+            return;
+        };
+        if !url.secure
+            || self
+                .slots
+                .iter()
+                .flatten()
+                .any(|slot| matches!(slot.role, Role::Qad))
+        {
+            return;
+        }
+        let mut client = ClientConfig::new(Arc::clone(&self.tls.qad) as Arc<_>);
+        client.transport_config(Arc::clone(&self.qad_transport));
+        let target = mapped(SocketAddr::new(addr.ip(), QAD_PORT));
+        let host = url.host.clone();
+        if let Ok((handle, conn)) = self.quic.connect(now, client, target, &host) {
+            self.insert(handle, conn, Role::Qad);
+        }
+    }
+
+    /// The earliest instant a connection asks to be driven at.
+    #[must_use]
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadlines.first().map(|(due, _)| *due)
+    }
+
+    /// Drives every connection an input touched or whose deadline is due: its timers, events,
+    /// stream bytes and transmits. `udp` performs one datagram to a real address; the relay's
+    /// collect in [`Self::relay_out`].
+    pub fn drive(&mut self, now: Instant, udp: &mut dyn FnMut(SocketAddr, &[u8])) {
+        self.counts.turns += 1;
+        for (to, bytes) in self.responses.drain(..) {
+            udp(canonical(to), &bytes);
+        }
+        let mut visit = std::mem::take(&mut self.touched);
+        while let Some(&(due, at)) = self.deadlines.first() {
+            if due > now {
+                break;
+            }
+            self.deadlines.pop_first();
+            self.armed[at as usize] = None;
+            if !self.marked[at as usize] {
+                self.marked[at as usize] = true;
+                visit.push(at);
+            }
+        }
+        for &at in &visit {
+            self.marked[at as usize] = false;
+        }
+        for &at in &visit {
+            self.step(now, at, udp);
+        }
+        visit.clear();
+        self.touched = visit;
+        if let Some(relay) = self.relay.as_ref() {
+            self.counts.copied_relay = relay.copied;
+        }
+    }
+
+    fn step(&mut self, now: Instant, at: u32, udp: &mut dyn FnMut(SocketAddr, &[u8])) {
+        let Some(mut slot) = self.slots.get_mut(at as usize).and_then(Option::take) else {
+            return;
+        };
+        if slot.conn.poll_timeout().is_some_and(|due| due <= now) {
+            slot.conn.handle_timeout(now);
+        }
+        while let Some(event) = slot.conn.poll_endpoint_events() {
+            if let Some(event) = self.quic.handle_event(slot.handle, event) {
+                slot.conn.handle_event(event);
+            }
+        }
+        while let Some(event) = slot.conn.poll() {
+            if let Some(ended) = self.react(now, Link(at), &mut slot, event) {
+                self.gone(Link(at), &mut slot, ended);
+            }
+        }
+        self.read(Link(at), &mut slot);
+        self.transmit(now, &mut slot, udp);
+        let next = slot.conn.poll_timeout();
+        let armed = &mut self.armed[at as usize];
+        if *armed != next {
+            if let Some(old) = armed.take() {
+                self.deadlines.remove(&(old, at));
+            }
+            if let Some(new) = next {
+                self.deadlines.insert((new, at));
+            }
+            *armed = next;
+        }
+        if slot.conn.is_drained() {
+            self.gone(Link(at), &mut slot, Ended::Closed);
+            self.release(at, &slot);
+        } else {
+            self.slots[at as usize] = Some(slot);
+        }
+    }
+
+    /// One event of a connection: how its link ended, when it did.
+    fn react(&mut self, now: Instant, link: Link, slot: &mut Slot, event: Quic) -> Option<Ended> {
+        let conn = &mut slot.conn;
+        let (peer, stream, dialed, opened, blocked, relay_path) = match &mut slot.role {
+            Role::Qad => {
+                match event {
+                    Quic::Path(PathEvent::ObservedAddr { addr, .. }) => {
+                        self.reflexive = Some(canonical(addr));
+                        self.counts.reflexive += 1;
+                        conn.close(
+                            now,
+                            VarInt::from_u32(QAD_CLOSE),
+                            Bytes::from_static(QAD_REASON),
+                        );
+                    }
+                    Quic::ConnectionLost { .. } => return Some(Ended::Lost),
+                    _ => {}
+                }
+                return None;
+            }
+            Role::Peer {
+                peer,
+                stream,
+                dialed,
+                opened,
+                blocked,
+                relay_path,
+                ..
+            } => (peer, stream, *dialed, opened, blocked, *relay_path),
+        };
+        match event {
+            Quic::Connected => {
+                let proven = conn
+                    .crypto_session()
+                    .peer_identity()
+                    .and_then(|any| {
+                        any.downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
+                            .ok()
+                    })
+                    .and_then(|certs| certs.first().and_then(|cert| tls::certified(cert)));
+                let Some(proven) = proven.filter(|proven| peer.is_none_or(|peer| peer == *proven))
+                else {
+                    conn.close(now, VarInt::from_u32(0), Bytes::new());
+                    return Some(Ended::Refused);
+                };
+                *peer = Some(proven);
+                *opened = true;
+                self.opened(link, conn, stream, proven, dialed);
+            }
+            Quic::Stream(StreamEvent::Opened { dir: Dir::Bi }) if stream.is_none() => {
+                *stream = conn.streams().accept(Dir::Bi);
+                if std::mem::take(blocked) {
+                    self.events.push(Event::Writable { link });
+                }
+            }
+            Quic::Stream(StreamEvent::Available { dir: Dir::Bi })
+                if dialed && *opened && stream.is_none() =>
+            {
+                *stream = conn.streams().open(Dir::Bi);
+                if stream.is_some() && std::mem::take(blocked) {
+                    self.events.push(Event::Writable { link });
+                }
+            }
+            Quic::Stream(StreamEvent::Writable { .. }) => {
+                if std::mem::take(blocked) {
+                    self.events.push(Event::Writable { link });
+                }
+            }
+            Quic::NatTraversal(noq_proto::n0_nat_traversal::Event::AddressAdded(_))
+                if dialed && *opened =>
+            {
+                if conn.initiate_nat_traversal_round(now).is_ok() {
+                    self.counts.rounds += 1;
+                }
+            }
+            Quic::Path(PathEvent::Established { id, .. }) => {
+                let direct = conn
+                    .network_path(id)
+                    .is_ok_and(|path| relay_index(&path.remote()).is_none());
+                if direct && Some(id) != relay_path {
+                    self.counts.direct += 1;
+                    if let Some(relay) = relay_path {
+                        #[expect(
+                            clippy::unused_result_ok,
+                            reason = "a relay path already closed needs no demotion"
+                        )]
+                        conn.set_path_status(relay, PathStatus::Backup).ok();
+                    }
+                }
+            }
+            Quic::ConnectionLost { reason } => return Some(Ended::decode(&reason)),
+            _ => {}
+        }
+        None
+    }
+
+    /// A link's handshake proved `peer`: it advertises this endpoint's addresses for NAT
+    /// traversal; a dialer opens its stream now that the peer's limits allow one, an acceptor takes
+    /// the dialer's stream if it came first.
+    fn opened(
+        &mut self,
+        link: Link,
+        conn: &mut Connection,
+        stream: &mut Option<StreamId>,
+        peer: Key,
+        dialed: bool,
+    ) {
+        self.counts.opened += 1;
+        for addr in self.local.iter().chain(self.reflexive.as_ref()) {
+            #[expect(
+                clippy::unused_result_ok,
+                reason = "a peer without NAT traversal, or at its limit of addresses, keeps the paths it has"
+            )]
+            conn.add_nat_traversal_address(mapped(*addr)).ok();
+        }
+        if stream.is_none() {
+            *stream = if dialed {
+                conn.streams().open(Dir::Bi)
+            } else {
+                conn.streams().accept(Dir::Bi)
+            };
+        }
+        self.events.push(Event::Opened { link, peer, dialed });
+    }
+
+    /// The bytes an open link's stream holds, each chunk a slice of the datagram it came in.
+    fn read(&mut self, link: Link, slot: &mut Slot) {
+        let Role::Peer {
+            stream: Some(id),
+            opened: true,
+            ..
+        } = slot.role
+        else {
+            return;
+        };
+        let mut recv = slot.conn.recv_stream(id);
+        if let Ok(mut chunks) = recv.read(true) {
+            while let Ok(Some(chunk)) = chunks.next(usize::MAX) {
+                self.events.push(Event::Received {
+                    link,
+                    bytes: chunk.bytes,
+                });
+            }
+            chunks.finalize().should_transmit();
+        }
+    }
+
+    /// Performs what a connection owes the wire: a datagram to a real address through `udp`, one
+    /// to a relayed peer into the relay's buffer, behind its frame header.
+    fn transmit(&mut self, now: Instant, slot: &mut Slot, udp: &mut dyn FnMut(SocketAddr, &[u8])) {
+        loop {
+            self.scratch.clear();
+            let Some(transmit) = slot
+                .conn
+                .poll_transmit(now, NonZeroUsize::MIN, &mut self.scratch)
+            else {
+                return;
+            };
+            let bytes = &self.scratch[..transmit.size];
+            self.counts.datagrams_out += 1;
+            self.counts.bytes_out += bytes.len() as u64;
+            let Some(index) = relay_index(&transmit.destination) else {
+                udp(canonical(transmit.destination), bytes);
+                continue;
+            };
+            if let (Some(relay), Some(key)) = (self.relay.as_mut(), self.keys.get(index as usize))
+                && relay.ready()
+                && relay.send(key, bytes).is_ok()
+            {
+                self.counts.relay_out += 1;
+            }
+        }
+    }
+
+    /// Gives a link's `Ended` once: to a dialer always, to an acceptor once it was opened.
+    fn gone(&mut self, link: Link, slot: &mut Slot, ended: Ended) {
+        let Role::Peer {
+            dialed,
+            opened,
+            gone,
+            ..
+        } = &mut slot.role
+        else {
+            return;
+        };
+        if std::mem::replace(gone, true) {
+            return;
+        }
+        if *dialed || *opened {
+            *opened = false;
+            self.counts.ended += 1;
+            self.events.push(Event::Ended { link, ended });
+        }
+    }
+
+    fn release(&mut self, at: u32, slot: &Slot) {
+        if let Some(old) = self.armed[at as usize].take() {
+            self.deadlines.remove(&(old, at));
+        }
+        if self.by_handle.get(slot.handle.0) == Some(&at) {
+            self.by_handle[slot.handle.0] = u32::MAX;
+        }
+        self.free.push(at);
+        self.counts.released += 1;
+    }
+}

@@ -128,6 +128,9 @@ storage = { path = "crates/storage" }
 value = { path = "crates/value" }
 
 base64 = "0.23"
+# The endpoint's relay challenge (iroh-relay's `blake3::derive_key`).
+blake3 = { version = "1.8", default-features = false }
+bytes = "1.11"
 # The runtime's `atob` and `btoa`: the base64 release Convex's runtime decodes with, whose
 # forgiving padding and error texts `atob` shows.
 base64-13 = { version = "0.13", package = "base64" }
@@ -142,6 +145,8 @@ futures-util = "0.3"
 getrandom04 = { version = "0.4", package = "getrandom" }
 jni = { version = "0.22", default-features = false }
 libc = "0.2"
+# The native host loop's one wait: the inbox's waker and the endpoint's sockets in one poll.
+mio = { version = "1.2", features = ["os-poll", "net"] }
 # The store's segment blocks (`crates/lsm/src/block.rs`): the block format alone, in safe code.
 lz4_flex = { version = "0.14", default-features = false, features = [
   "std",
@@ -155,7 +160,12 @@ multer = "3.1.0"
 napi = "3"
 napi-build = "2"
 napi-derive = "3"
+# iroh 1.4.1's QUIC, pinned to the release iroh pins: its multipath, NAT traversal and address
+# discovery frames are the wire the endpoint keeps byte-identical.
+noq-proto = { version = "=1.4.0", default-features = false, features = ["rustls-ring"] }
+ring = { version = "0.17", default-features = false }
 rustc-hash = "2"
+rustls = { version = "0.23.46", default-features = false, features = ["std", "ring"] }
 serde = "1"
 # Objects keep their keys in the order they were written: a row's fields reach the application in
 # the order the deployment sent them, followed by `_id` and `_creationTime`.
@@ -168,6 +178,8 @@ thiserror = "2"
 timezone_provider = { version = "=0.2.6", default-features = false, features = ["zoneinfo64"] }
 url = "2.5.8"
 uuid = "1.26"
+# The roots a relay's certificate is checked against.
+webpki-roots = "1"
 zoneinfo64 = "=0.3.0"
 
 # The runtime's Web Crypto (`crates/runtime/src/native/crypto`): RustCrypto's algorithms, each
@@ -215,6 +227,12 @@ sec1 = { version = "0.8", default-features = false, features = ["der"] }
 sha1 = "0.11"
 spki = { version = "0.8", features = ["alloc"] }
 x25519-dalek = { version = "3", default-features = false, features = ["static_secrets"] }
+
+# Stock iroh and its relay, the endpoint gate's other side (`crates/bench`'s `endpoint` feature);
+# no shipped crate links them, or tokio (`deny.toml`, the `engines` task).
+iroh = { version = "=1.4.1", default-features = false, features = ["tls-ring"] }
+iroh-relay = { version = "=1.4.1", default-features = false, features = ["server", "test-utils"] }
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 
 # The engines `bench/run.ts --race merge` races, linked only by `crates/bench`'s `rivals` feature.
 automerge = "0.12"

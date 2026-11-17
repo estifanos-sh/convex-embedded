@@ -6,7 +6,9 @@
 //!   (`merge.rs`);
 //! - `memory`: what a device holds resident and peaks at (`memory.rs`);
 //! - `gate <pack> <icu>`: the compatibility gate's engine runner (`gate.rs`, the `runtime` feature);
-//! - `derive`: the contract derivations `tools/generate.ts` digests (`derive.rs`).
+//! - `derive`: the contract derivations `tools/generate.ts` digests (`derive.rs`);
+//! - `endpoint gate`: the vendored iroh endpoint against stock iroh and `iroh-relay`
+//!   (`endpoint.rs`, the `endpoint` feature).
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -21,6 +23,8 @@
 )]
 
 mod derive;
+#[cfg(all(feature = "endpoint", not(target_arch = "wasm32")))]
+mod endpoint;
 #[cfg(not(target_arch = "wasm32"))]
 mod fixture;
 #[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
@@ -57,6 +61,8 @@ fn main() -> ExitCode {
             PathBuf::from,
         )),
         Some((measure, rest)) if measure == "derive" => derive::run(rest),
+        #[cfg(all(feature = "endpoint", not(target_arch = "wasm32")))]
+        Some((measure, rest)) if measure == "endpoint" => endpoint::run(rest),
         #[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
         Some((measure, [pack, icu])) if measure == "gate" => {
             gate::serve(std::path::Path::new(pack), icu);
@@ -64,7 +70,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: bench scale | merge | memory [dir] | derive | gate <pack> <icu> | core <pack> [dir]"
+                "usage: bench scale | merge | memory [dir] | derive | gate <pack> <icu> | core <pack> [dir] | endpoint gate [rounds]"
             );
             ExitCode::FAILURE
         }

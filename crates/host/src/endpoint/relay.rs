@@ -1,0 +1,348 @@
+//! iroh-relay's client protocol, sans-IO (iroh-relay 1.4.1 `protos/{common,relay,handshake}.rs`,
+//! `http.rs`; MIT OR Apache-2.0), byte-compatible with a stock `iroh-relay` server: an HTTP/1.1
+//! upgrade to a WebSocket at `/relay` naming `iroh-relay-v2`, the challenge handshake, then one
+//! binary WebSocket message a relay frame, a QUIC varint frame type and its body. Over `https`
+//! the bytes pass through rustls first.
+//!
+//! No clock: the relay pings and this answers. A dead relay is its socket's close or error
+//! (`docs/spec/principles.yaml`, Events), never a ping of ours left unanswered.
+
+use std::collections::VecDeque;
+use std::io::{Read as _, Write as _};
+use std::sync::Arc;
+
+use bytes::{Buf as _, BytesMut};
+
+use super::tls::Signer;
+use super::{Down, Key, Url};
+
+const CHALLENGE: u8 = 0;
+const CLIENT_AUTH: u8 = 1;
+const CONFIRMS: u8 = 2;
+const DENIES: u8 = 3;
+const TO_RELAY: u8 = 4;
+const FROM_RELAY: u8 = 6;
+const FROM_RELAY_BATCH: u8 = 7;
+const PING: u8 = 9;
+const PONG: u8 = 10;
+
+/// iroh-relay 1.4.1 `protos/handshake.rs`: the domain the challenge is signed under.
+const SIGNED: &str = "iroh-relay handshake v1 challenge signature";
+
+/// The largest WebSocket message a relay sends (iroh-relay 1.4.1 `client.rs`, 1 MiB).
+const LARGEST: usize = 1 << 20;
+
+#[derive(Debug, PartialEq, Eq)]
+enum State {
+    Upgrading,
+    Challenged,
+    Ready,
+}
+
+/// What the relay's bytes carried.
+pub(crate) enum Received {
+    Datagram {
+        from: Key,
+        ecn: u8,
+        segment: Option<u16>,
+        contents: BytesMut,
+    },
+    Ready,
+}
+
+pub(crate) struct Relay {
+    state: State,
+    signer: Arc<Signer>,
+    tls: Option<rustls::ClientConnection>,
+    /// The WebSocket's bytes before TLS seals them; empty over plain HTTP, where `out` is written
+    /// directly.
+    plain: Vec<u8>,
+    /// What TLS opened, waiting for whole messages.
+    opened: BytesMut,
+    /// Bytes for the relay's socket, written by its owner and drained by it.
+    pub(crate) out: Vec<u8>,
+    pub(crate) copied: u64,
+}
+
+impl Relay {
+    pub(crate) fn new(
+        url: &Url,
+        token: Option<&str>,
+        signer: Arc<Signer>,
+        config: &Arc<rustls::ClientConfig>,
+        nonce: [u8; 16],
+    ) -> Result<Self, Down> {
+        let tls = if url.secure {
+            let name = rustls::pki_types::ServerName::try_from(url.host.clone())
+                .map_err(|_| Down::Address)?;
+            Some(rustls::ClientConnection::new(Arc::clone(config), name).map_err(|_| Down::Tls)?)
+        } else {
+            None
+        };
+        let mut relay = Self {
+            state: State::Upgrading,
+            signer,
+            tls,
+            plain: Vec::new(),
+            opened: BytesMut::new(),
+            out: Vec::new(),
+            copied: 0,
+        };
+        let mut request = format!(
+            "GET /relay HTTP/1.1\r\nHost: {}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {}\r\nSec-WebSocket-Protocol: iroh-relay-v2\r\n",
+            url.authority(),
+            base64(&nonce),
+        );
+        if let Some(token) = token {
+            request.push_str("Authorization: Bearer ");
+            request.push_str(token);
+            request.push_str("\r\n");
+        }
+        request.push_str("\r\n");
+        relay.queue(request.as_bytes());
+        relay.seal()?;
+        Ok(relay)
+    }
+
+    pub(crate) fn ready(&self) -> bool {
+        self.state == State::Ready
+    }
+
+    fn queue(&mut self, bytes: &[u8]) {
+        if self.tls.is_some() {
+            self.plain.extend_from_slice(bytes);
+        } else {
+            self.out.extend_from_slice(bytes);
+        }
+    }
+
+    /// Seals what the WebSocket queued into `out`.
+    fn seal(&mut self) -> Result<(), Down> {
+        let Some(tls) = self.tls.as_mut() else {
+            return Ok(());
+        };
+        if !self.plain.is_empty() {
+            tls.writer().write_all(&self.plain).map_err(|_| Down::Tls)?;
+            self.plain.clear();
+        }
+        while tls.wants_write() {
+            tls.write_tls(&mut self.out).map_err(|_| Down::Tls)?;
+        }
+        Ok(())
+    }
+
+    /// One binary message, masked with the zero key: RFC 6455 requires a client to mask, and the
+    /// zero key makes masking the identity, so the payload is written once and never masked byte by byte.
+    fn message(&mut self, opcode: u8, head: &[u8], body: &[u8]) {
+        let len = head.len() + body.len();
+        let mut frame = [0u8; 14];
+        frame[0] = 0x80 | opcode;
+        let used = match len {
+            0..=125 => {
+                frame[1] = 0x80 | len.to_be_bytes()[size_of::<usize>() - 1];
+                2
+            }
+            126..=65_535 => {
+                frame[1] = 0xfe;
+                frame[2..4].copy_from_slice(&len.to_be_bytes()[size_of::<usize>() - 2..]);
+                4
+            }
+            _ => {
+                frame[1] = 0xff;
+                frame[2..10].copy_from_slice(&(len as u64).to_be_bytes());
+                10
+            }
+        };
+        self.queue(&frame[..used + 4]);
+        self.queue(head);
+        self.queue(body);
+        self.copied += body.len() as u64;
+    }
+
+    /// A QUIC packet for `to` through the relay.
+    pub(crate) fn send(&mut self, to: &Key, contents: &[u8]) -> Result<(), Down> {
+        let mut head = [0u8; 34];
+        head[0] = TO_RELAY;
+        head[1..33].copy_from_slice(&to.0);
+        self.message(0x2, &head, contents);
+        self.seal()
+    }
+
+    /// Takes what the relay's socket gave: whole WebSocket messages are split off where they lie,
+    /// a partial one stays for the next read.
+    pub(crate) fn feed(
+        &mut self,
+        inbound: &mut BytesMut,
+        received: &mut VecDeque<Received>,
+    ) -> Result<(), Down> {
+        let result = match self.tls.as_mut() {
+            Some(tls) => {
+                let mut sealed = &inbound[..];
+                while !sealed.is_empty() {
+                    tls.read_tls(&mut sealed).map_err(|_| Down::Tls)?;
+                    let state = tls.process_new_packets().map_err(|_| Down::Tls)?;
+                    let plain = state.plaintext_bytes_to_read();
+                    if plain > 0 {
+                        let at = self.opened.len();
+                        self.opened.resize(at + plain, 0);
+                        tls.reader()
+                            .read_exact(&mut self.opened[at..])
+                            .map_err(|_| Down::Tls)?;
+                    }
+                    if state.peer_has_closed() {
+                        return Err(Down::Closed);
+                    }
+                }
+                inbound.clear();
+                let mut opened = std::mem::take(&mut self.opened);
+                let parsed = self.parse(&mut opened, received);
+                self.opened = opened;
+                parsed
+            }
+            None => self.parse(inbound, received),
+        };
+        self.seal()?;
+        result
+    }
+
+    fn parse(
+        &mut self,
+        inbound: &mut BytesMut,
+        received: &mut VecDeque<Received>,
+    ) -> Result<(), Down> {
+        loop {
+            if self.state == State::Upgrading {
+                let Some(end) = inbound.windows(4).position(|four| four == b"\r\n\r\n") else {
+                    return Ok(());
+                };
+                let head = std::str::from_utf8(&inbound[..end]).map_err(|_| Down::Upgrade)?;
+                if !head.starts_with("HTTP/1.1 101") {
+                    return Err(Down::Upgrade);
+                }
+                if !head
+                    .to_ascii_lowercase()
+                    .contains("sec-websocket-protocol: iroh-relay-v2")
+                {
+                    return Err(Down::Version);
+                }
+                inbound.advance(end + 4);
+                self.state = State::Challenged;
+                continue;
+            }
+            let [first, second, ..] = inbound[..] else {
+                return Ok(());
+            };
+            let opcode = first & 0x0f;
+            if second & 0x80 != 0 || first & 0x80 == 0 {
+                return Err(Down::Framing);
+            }
+            let (len, at) = match second & 0x7f {
+                126 => match inbound.get(2..4) {
+                    Some(&[high, low]) => (usize::from(u16::from_be_bytes([high, low])), 4),
+                    _ => return Ok(()),
+                },
+                127 => match inbound
+                    .get(2..10)
+                    .and_then(|eight| <[u8; 8]>::try_from(eight).ok())
+                {
+                    Some(eight) => (
+                        usize::try_from(u64::from_be_bytes(eight)).unwrap_or(usize::MAX),
+                        10,
+                    ),
+                    None => return Ok(()),
+                },
+                short => (usize::from(short), 2),
+            };
+            if len > LARGEST {
+                return Err(Down::Framing);
+            }
+            if inbound.len() < at + len {
+                return Ok(());
+            }
+            let mut message = inbound.split_to(at + len);
+            message.advance(at);
+            match opcode {
+                0x2 => self.frame(message, received)?,
+                0x8 => return Err(Down::Closed),
+                0x9 => self.message(0xa, &message, &[]),
+                _ => {}
+            }
+        }
+    }
+
+    fn frame(
+        &mut self,
+        mut frame: BytesMut,
+        received: &mut VecDeque<Received>,
+    ) -> Result<(), Down> {
+        let Some(&kind) = frame.first() else {
+            return Err(Down::Framing);
+        };
+        frame.advance(1);
+        match (kind, &self.state) {
+            (CHALLENGE, State::Challenged) => {
+                let challenge = frame.get(..16).ok_or(Down::Framing)?;
+                let signed = blake3::derive_key(SIGNED, challenge);
+                let signature = self.signer.sign(&signed);
+                let mut body = [0u8; 98];
+                body[0] = CLIENT_AUTH;
+                body[1..33].copy_from_slice(&self.signer.key().0);
+                body[33] = 64;
+                body[34..].copy_from_slice(&signature);
+                self.message(0x2, &body, &[]);
+            }
+            (CONFIRMS, State::Challenged) => {
+                self.state = State::Ready;
+                received.push_back(Received::Ready);
+            }
+            (DENIES, _) => return Err(Down::Denied),
+            (FROM_RELAY | FROM_RELAY_BATCH, State::Ready) => {
+                let header = if kind == FROM_RELAY_BATCH { 35 } else { 33 };
+                if frame.len() < header {
+                    return Err(Down::Framing);
+                }
+                let from = Key(frame[..32].try_into().map_err(|_| Down::Framing)?);
+                let ecn = frame[32];
+                let segment = (kind == FROM_RELAY_BATCH)
+                    .then(|| u16::from_be_bytes([frame[33], frame[34]]))
+                    .filter(|size| *size > 0);
+                frame.advance(header);
+                received.push_back(Received::Datagram {
+                    from,
+                    ecn,
+                    segment,
+                    contents: frame,
+                });
+            }
+            (PING, State::Ready) => {
+                let mut body = [0u8; 9];
+                body[0] = PONG;
+                body[1..].copy_from_slice(frame.get(..8).ok_or(Down::Framing)?);
+                self.message(0x2, &body, &[]);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// RFC 4648 base64 with padding, for the 16 bytes of `Sec-WebSocket-Key`.
+fn base64(bytes: &[u8; 16]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(24);
+    for three in bytes.chunks(3) {
+        let word = three.iter().enumerate().fold(0u32, |word, (at, byte)| {
+            word | u32::from(*byte) << (16 - 8 * at)
+        });
+        for at in 0..4 {
+            if at <= three.len() {
+                text.push(char::from(
+                    ALPHABET[((word >> (18 - 6 * at)) & 63) as usize],
+                ));
+            } else {
+                text.push('=');
+            }
+        }
+    }
+    text
+}

@@ -86,6 +86,18 @@ impl Heap {
             .store(self.live.load(Ordering::Relaxed), Ordering::Relaxed);
     }
 
+    /// Lowers this thread's peak to the bytes it holds live now, so the next `thread` reading's
+    /// peak is the high-water since this call.
+    pub fn thread_peak_reset(&self) {
+        THREAD.with(|tally| {
+            let now = tally.get();
+            tally.set(Tally {
+                peak: now.live,
+                ..now
+            });
+        });
+    }
+
     /// What `run` did to this thread's heap, and its result. Measurements nest: an enclosing one
     /// still sees the peak an inner one reached.
     pub fn measure<R>(&self, run: impl FnOnce() -> R) -> (Usage, R) {
