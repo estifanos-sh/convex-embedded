@@ -389,15 +389,18 @@ impl Held {
             .is_some_and(|holding| Self::agrees(self.digest_only(), holding))
     }
 
-    #[cfg(feature = "bench")]
-    const fn digest_only(&self) -> bool {
-        self.controls.digest
-    }
-
-    #[cfg(not(feature = "bench"))]
-    #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
-    const fn digest_only(&self) -> bool {
-        false
+    cfg_select! {
+        feature = "bench" => {
+            const fn digest_only(&self) -> bool {
+                self.controls.digest
+            }
+        }
+        _ => {
+            #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
+            const fn digest_only(&self) -> bool {
+                false
+            }
+        }
     }
 
     fn agrees(digest: bool, holding: &Holding) -> bool {
@@ -437,15 +440,18 @@ impl Held {
                 .sum::<usize>()
     }
 
-    #[cfg(feature = "bench")]
-    const fn unlined(&self) -> bool {
-        self.controls.unlined
-    }
-
-    #[cfg(not(feature = "bench"))]
-    #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
-    const fn unlined(&self) -> bool {
-        false
+    cfg_select! {
+        feature = "bench" => {
+            const fn unlined(&self) -> bool {
+                self.controls.unlined
+            }
+        }
+        _ => {
+            #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
+            const fn unlined(&self) -> bool {
+                false
+            }
+        }
     }
 
     /// The call to send now, if any: none while one is on the wire (Serial).
@@ -873,26 +879,32 @@ impl Held {
         Ok(settled)
     }
 
-    #[cfg(feature = "bench")]
-    const fn bound_off(&self) -> bool {
-        self.controls.unbound
+    cfg_select! {
+        feature = "bench" => {
+            const fn bound_off(&self) -> bool {
+                self.controls.unbound
+            }
+        }
+        _ => {
+            #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
+            const fn bound_off(&self) -> bool {
+                false
+            }
+        }
     }
 
-    #[cfg(not(feature = "bench"))]
-    #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
-    const fn bound_off(&self) -> bool {
-        false
-    }
-
-    #[cfg(feature = "bench")]
-    const fn by_version_on(&self) -> bool {
-        self.controls.by_version
-    }
-
-    #[cfg(not(feature = "bench"))]
-    #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
-    const fn by_version_on(&self) -> bool {
-        false
+    cfg_select! {
+        feature = "bench" => {
+            const fn by_version_on(&self) -> bool {
+                self.controls.by_version
+            }
+        }
+        _ => {
+            #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
+            const fn by_version_on(&self) -> bool {
+                false
+            }
+        }
     }
 
     /// The subscriptions this state holds open: a field's chunks until its first answer, then
@@ -948,10 +960,10 @@ impl Held {
         {
             return Ok(false);
         }
-        #[cfg(feature = "bench")]
-        let resend = self.controls.resend_rotated;
-        #[cfg(not(feature = "bench"))]
-        let resend = false;
+        let resend = cfg_select! {
+            feature = "bench" => self.controls.resend_rotated,
+            _ => false,
+        };
         for (name, holding) in &mut self.fields {
             if resend {
                 for counter in std::mem::take(&mut holding.pending).into_keys() {

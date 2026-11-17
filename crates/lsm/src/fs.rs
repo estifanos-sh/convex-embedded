@@ -114,12 +114,16 @@ impl Names {
 fn sync_dir(dir: &Path) -> Result<(), Error> {
     #[cfg(feature = "bench")]
     crate::counted::DIRECTORY.synced();
-    #[cfg(unix)]
-    fs::File::open(dir)
-        .and_then(|dir| barrier(&dir))
-        .map_err(|_| Error::Indeterminate)?;
-    #[cfg(not(unix))]
-    let _ = dir;
+    cfg_select! {
+        unix => {
+            fs::File::open(dir)
+                .and_then(|dir| barrier(&dir))
+                .map_err(|_| Error::Indeterminate)?;
+        }
+        _ => {
+            let _ = dir;
+        }
+    }
     Ok(())
 }
 
@@ -155,20 +159,19 @@ impl FsFile {
 /// device cache flush, it is `F_BARRIERFSYNC`: the file's writes go to the device ordered before
 /// every later one, and the next full sync of any file makes them durable. Elsewhere the sync a
 /// fence makes (`sync_data`, which keeps the file's length with its data).
-#[cfg(target_vendor = "apple")]
 fn barrier(file: &fs::File) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd;
-    // SAFETY: `fcntl` with `F_BARRIERFSYNC` reads only the descriptor, which `file` holds open
-    // for the call.
-    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } == -1 {
-        return Err(std::io::Error::last_os_error());
+    cfg_select! {
+        target_vendor = "apple" => {
+            use std::os::fd::AsRawFd;
+            // SAFETY: `fcntl` with `F_BARRIERFSYNC` reads only the descriptor, which `file` holds
+            // open for the call.
+            if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        _ => file.sync_data(),
     }
-    Ok(())
-}
-
-#[cfg(not(target_vendor = "apple"))]
-fn barrier(file: &fs::File) -> std::io::Result<()> {
-    file.sync_data()
 }
 
 impl File for FsFile {

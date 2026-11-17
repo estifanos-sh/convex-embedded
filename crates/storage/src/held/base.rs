@@ -35,16 +35,19 @@ impl Edit {
 }
 
 impl Field {
-    /// Own by writer under the bench's control, by call otherwise.
-    #[cfg(feature = "bench")]
-    const fn writer(&self) -> bool {
-        self.controls.writer
-    }
-
-    #[cfg(not(feature = "bench"))]
-    #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
-    const fn writer(&self) -> bool {
-        false
+    cfg_select! {
+        feature = "bench" => {
+            /// Own by writer under the bench's control, by call otherwise.
+            const fn writer(&self) -> bool {
+                self.controls.writer
+            }
+        }
+        _ => {
+            #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
+            const fn writer(&self) -> bool {
+                false
+            }
+        }
     }
 
     /// B's chars and cells in order.

@@ -58,16 +58,19 @@ const LAID: u8 = 2;
 // ("Overview of memory management", "Manage your app's memory", Android Developers). On each the
 // store is one library inside an application that owns the rest of the memory: a quarter of the
 // desktop cache and half its backlog.
-#[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
-const BACKLOG: u64 = 4 * 1024 * 1024;
-#[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
-const CACHE: usize = 8 * 1024 * 1024;
-// Desktop and Node: memory backed by swap or compression, in a process the OS does not end for
-// its footprint; a deeper cache and backlog buy fewer reads and one level less of rewriting.
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
-const BACKLOG: u64 = 8 * 1024 * 1024;
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
-const CACHE: usize = 32 * 1024 * 1024;
+cfg_select! {
+    any(target_arch = "wasm32", target_os = "ios", target_os = "android") => {
+        const BACKLOG: u64 = 4 * 1024 * 1024;
+        const CACHE: usize = 8 * 1024 * 1024;
+    }
+    // Desktop and Node: memory backed by swap or compression, in a process the OS does not end
+    // for its footprint; a deeper cache and backlog buy fewer reads and one level less of
+    // rewriting.
+    _ => {
+        const BACKLOG: u64 = 8 * 1024 * 1024;
+        const CACHE: usize = 32 * 1024 * 1024;
+    }
+}
 
 /// Files a store's pool holds, on every host: the browser worker opens as many OPFS sync access
 /// handles, enough for a store of ten levels, where `WebKit` refuses one past about 250.
@@ -145,27 +148,36 @@ impl Driver {
         Outbox::open(files.map(Self::counted))
     }
 
-    #[cfg(target_arch = "wasm32")]
-    fn outbox_files(path: &str, _proved: bool) -> Result<[Arc<dyn lsm::File>; 4], StorageError> {
-        let names = crate::outbox::names(path);
-        let mut files = Vec::with_capacity(names.len());
-        for name in &names {
-            files.push(crate::opfs::file(name)?);
+    cfg_select! {
+        target_arch = "wasm32" => {
+            fn outbox_files(
+                path: &str,
+                _proved: bool,
+            ) -> Result<[Arc<dyn lsm::File>; 4], StorageError> {
+                let names = crate::outbox::names(path);
+                let mut files = Vec::with_capacity(names.len());
+                for name in &names {
+                    files.push(crate::opfs::file(name)?);
+                }
+                Self::four(files)
+            }
         }
-        Self::four(files)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn outbox_files(path: &str, proved: bool) -> Result<[Arc<dyn lsm::File>; 4], StorageError> {
-        let files = lsm::FsIo::open(Self::dir(path)).map_err(engine)?;
-        let names = crate::outbox::names(Self::name(path));
-        let outbox = files
-            .files(&names.each_ref().map(String::as_str))
-            .map_err(engine)?;
-        if proved {
-            files.named();
+        _ => {
+            fn outbox_files(
+                path: &str,
+                proved: bool,
+            ) -> Result<[Arc<dyn lsm::File>; 4], StorageError> {
+                let files = lsm::FsIo::open(Self::dir(path)).map_err(engine)?;
+                let names = crate::outbox::names(Self::name(path));
+                let outbox = files
+                    .files(&names.each_ref().map(String::as_str))
+                    .map_err(engine)?;
+                if proved {
+                    files.named();
+                }
+                Self::four(outbox)
+            }
         }
-        Self::four(outbox)
     }
 
     fn four(files: Vec<Arc<dyn lsm::File>>) -> Result<[Arc<dyn lsm::File>; 4], StorageError> {
@@ -186,26 +198,24 @@ impl Driver {
     /// what a version that cannot read the store does before it opens one empty. The manifest goes
     /// first, as a delete's does, so a wipe cut short leaves a pool that opens empty, never one that
     /// opens on some of what it held.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn wipe(path: &str) -> Result<(), StorageError> {
         if path.starts_with(":memory:") {
             return Ok(());
         }
-        if let Ok(io) = Self::pool(path) {
-            lsm::Engine::delete(io.as_ref(), STORE).map_err(engine)?;
+        cfg_select! {
+            target_arch = "wasm32" => {
+                if let Ok(io) = crate::opfs::pool(path) {
+                    lsm::Engine::delete(io.as_ref(), STORE).map_err(engine)?;
+                }
+                crate::opfs::wipe(path)
+            }
+            _ => {
+                if let Ok(io) = Self::pool(path) {
+                    lsm::Engine::delete(io.as_ref(), STORE).map_err(engine)?;
+                }
+                Self::remove(Self::slots(path))
+            }
         }
-        Self::remove(Self::slots(path))
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn wipe(path: &str) -> Result<(), StorageError> {
-        if path.starts_with(":memory:") {
-            return Ok(());
-        }
-        if let Ok(io) = crate::opfs::pool(path) {
-            lsm::Engine::delete(io.as_ref(), STORE).map_err(engine)?;
-        }
-        crate::opfs::wipe(path)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -228,13 +238,9 @@ impl Driver {
         let io: Arc<dyn lsm::Io> = if path.starts_with(":memory:") {
             Arc::new(lsm::MemoryIo::new())
         } else {
-            #[cfg(target_arch = "wasm32")]
-            {
-                crate::opfs::pool(path)?
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                Self::pool(path)?
+            cfg_select! {
+                target_arch = "wasm32" => crate::opfs::pool(path)?,
+                _ => Self::pool(path)?,
             }
         };
         #[cfg(feature = "bench")]
@@ -242,15 +248,18 @@ impl Driver {
         Ok(io)
     }
 
-    /// An outbox file, its operations counted under the bench.
-    #[cfg(feature = "bench")]
-    fn counted(file: Arc<dyn lsm::File>) -> Arc<dyn lsm::File> {
-        lsm::counted::Counted::file(file, lsm::counted::Class::Outbox, &crate::FILES)
-    }
-
-    #[cfg(not(feature = "bench"))]
-    const fn counted(file: Arc<dyn lsm::File>) -> Arc<dyn lsm::File> {
-        file
+    cfg_select! {
+        feature = "bench" => {
+            /// An outbox file, its operations counted under the bench.
+            fn counted(file: Arc<dyn lsm::File>) -> Arc<dyn lsm::File> {
+                lsm::counted::Counted::file(file, lsm::counted::Class::Outbox, &crate::FILES)
+            }
+        }
+        _ => {
+            const fn counted(file: Arc<dyn lsm::File>) -> Arc<dyn lsm::File> {
+                file
+            }
+        }
     }
 
     /// The file pool at `path`, as the browser's: the path itself and `SLOTS - 1` files beside

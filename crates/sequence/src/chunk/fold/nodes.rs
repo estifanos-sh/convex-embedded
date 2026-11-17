@@ -237,18 +237,21 @@ impl Fold<'_> {
         Ok(())
     }
 
-    #[cfg(feature = "bench")]
-    const fn acyclic(&self) -> bool {
-        self.acyclic
-    }
-
-    #[cfg(not(feature = "bench"))]
-    #[expect(
-        clippy::unused_self,
-        reason = "the bench build's control reads the fold"
-    )]
-    const fn acyclic(&self) -> bool {
-        true
+    cfg_select! {
+        feature = "bench" => {
+            const fn acyclic(&self) -> bool {
+                self.acyclic
+            }
+        }
+        _ => {
+            #[expect(
+                clippy::unused_self,
+                reason = "the bench build's control reads the fold"
+            )]
+            const fn acyclic(&self) -> bool {
+                true
+            }
+        }
     }
 }
 

@@ -1346,15 +1346,15 @@ impl Drop for Bound {
 }
 
 fn runtime() -> *mut JSRuntime {
-    #[cfg(feature = "heap")]
-    {
-        // SAFETY: the functions are the counted allocator's, live for the program.
-        unsafe { sys::JS_NewRuntime2(&raw const crate::heap::FUNCTIONS, ptr::null_mut()) }
-    }
-    #[cfg(not(feature = "heap"))]
-    {
-        // SAFETY: no precondition.
-        unsafe { sys::JS_NewRuntime() }
+    cfg_select! {
+        feature = "heap" => {
+            // SAFETY: the functions are the counted allocator's, live for the program.
+            unsafe { sys::JS_NewRuntime2(&raw const crate::heap::FUNCTIONS, ptr::null_mut()) }
+        }
+        _ => {
+            // SAFETY: no precondition.
+            unsafe { sys::JS_NewRuntime() }
+        }
     }
 }
 

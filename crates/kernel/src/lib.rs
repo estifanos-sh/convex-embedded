@@ -1392,10 +1392,10 @@ impl Core {
 
     /// Whether a watch waits for the install underway to be routed.
     fn routing(&self) -> bool {
-        #[cfg(unix)]
-        let placing = self.served.is_some();
-        #[cfg(not(unix))]
-        let placing = false;
+        let placing = cfg_select! {
+            unix => self.served.is_some(),
+            _ => false,
+        };
         let installing = self.setup.as_ref().is_some_and(|setup| !setup.answered());
         self.handlers.is_none() && (placing || installing)
     }
@@ -1794,15 +1794,17 @@ impl Core {
         if files.is_empty() {
             return self.install(now, call, root);
         }
-        #[cfg(unix)]
-        self.pack(now, call, root, files);
-        #[cfg(not(unix))]
-        {
-            let worker = Failure::coded(
-                "EMBEDDED_INVARIANT",
-                "a browser's worker places its pack before it installs it",
-            );
-            self.outbox.settle(call, failed(&worker));
+        cfg_select! {
+            unix => {
+                self.pack(now, call, root, files);
+            }
+            _ => {
+                let worker = Failure::coded(
+                    "EMBEDDED_INVARIANT",
+                    "a browser's worker places its pack before it installs it",
+                );
+                self.outbox.settle(call, failed(&worker));
+            }
         }
     }
 

@@ -381,13 +381,17 @@ unsafe fn listed<'a>(files: *const CemFile, count: usize) -> Result<&'a [CemFile
 ///
 /// `assets` is null, or on Android an asset manager valid until the placing ends.
 unsafe fn built(origin: String, assets: *mut c_void) -> Box<dyn pack::Origin + Send> {
-    #[cfg(all(target_os = "android", feature = "abi-jni"))]
-    if !assets.is_null() {
-        // SAFETY: the caller's contract above.
-        return Box::new(unsafe { super::jni::Assets::new(assets.cast(), origin) });
+    cfg_select! {
+        all(target_os = "android", feature = "abi-jni") => {
+            if !assets.is_null() {
+                // SAFETY: the caller's contract above.
+                return Box::new(unsafe { super::jni::Assets::new(assets.cast(), origin) });
+            }
+        }
+        _ => {
+            let _ = assets;
+        }
     }
-    #[cfg(not(all(target_os = "android", feature = "abi-jni")))]
-    let _ = assets;
     Box::new(pack::Directory::new(origin))
 }
 

@@ -139,15 +139,15 @@ const FAILED: u8 = 1;
 /// four-byte numbers (`crates/node/src/web/memory.rs`), for a message handing over `pieces`. A
 /// native host takes a reply as it is, and Node's typed array keeps a buffer only once it holds
 /// nothing past its bytes, so there no room is kept.
-#[cfg(target_family = "wasm")]
 #[must_use]
 pub const fn room(pieces: usize) -> usize {
-    1 + 5 + 10 + 4 * (3 + 2 * (3 + pieces) + 2 * (1 + pieces))
-}
-#[cfg(not(target_family = "wasm"))]
-#[must_use]
-pub const fn room(_pieces: usize) -> usize {
-    0
+    cfg_select! {
+        target_family = "wasm" => 1 + 5 + 10 + 4 * (3 + 2 * (3 + pieces) + 2 * (1 + pieces)),
+        _ => {
+            let _ = pieces;
+            0
+        }
+    }
 }
 
 /// [`room`] for a message that wrote no parts.

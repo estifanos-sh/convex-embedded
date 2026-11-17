@@ -339,16 +339,19 @@ pub unsafe extern "C" fn cem_android_assets(out: *mut *mut c_void, error: *mut C
     })
 }
 
-#[cfg(target_os = "android")]
-fn assets(env: &Env<'_>, assets: &Global<JObject<'static>>) -> *mut c_void {
-    // SAFETY: `env` is this thread's environment and `assets` a live `AssetManager`, whose native
-    // manager lives as long as it does.
-    unsafe { super::assets::AAssetManager_fromJava(env.get_raw(), assets.as_raw()) }.cast()
-}
-
-#[cfg(not(target_os = "android"))]
-const fn assets(_env: &Env<'_>, _assets: &Global<JObject<'static>>) -> *mut c_void {
-    ptr::null_mut()
+cfg_select! {
+    target_os = "android" => {
+        fn assets(env: &Env<'_>, assets: &Global<JObject<'static>>) -> *mut c_void {
+            // SAFETY: `env` is this thread's environment and `assets` a live `AssetManager`, whose
+            // native manager lives as long as it does.
+            unsafe { super::assets::AAssetManager_fromJava(env.get_raw(), assets.as_raw()) }.cast()
+        }
+    }
+    _ => {
+        const fn assets(_env: &Env<'_>, _assets: &Global<JObject<'static>>) -> *mut c_void {
+            ptr::null_mut()
+        }
+    }
 }
 
 /// The store `handle` opened: the platform makes its files directory and follows the network.
