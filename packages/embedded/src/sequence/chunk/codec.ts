@@ -12,8 +12,10 @@
  *
  * A segment spells only the elements its run does not share with the run before it; a run's
  * incarnation is the chunk's and is not spelled. A place is `uv(0) uv(inc)` for an escape or
- * `uv(position + 1) uv(writer << 1 | deployment)`, its writer `0` for `own` and its index in the
- * field's dictionary plus one otherwise (`writers.ts`); a chunk holds no `own`. Its offset is the
+ * `uv(position + 1) uv(writer << 1 | deployment)`, its writer the place of a name (`key.ts`, Who)
+ * below the call's table's length and the index in the field's dictionary past it
+ * (`writers.ts`). A call's table holds one place, its own writer, so a record spells `0` for it
+ * and an index plus one, as a chunk does, which names no writer by name. Its offset is the
  * gap from the segment before when the run is the same. A span is spelled by the same element
  * codec, its incarnation included and its offset whole, so spans stand in any offset order
  * (spikes-review F12). `crates/sequence/src/chunk/codec.rs` is the same.
@@ -28,6 +30,9 @@ import { Author, type El, Element, type Inc, type Run, Runs, type Who } from "./
 import { Marks } from "./marks";
 import type { Router } from "./router";
 import { Scalars, Seg, type Span, Text } from "./text";
+
+/** The places a call's name table holds: its own writer's, the one name a device mints. */
+const PLACES = 1;
 
 export class Spelling {
   static #element(out: Bytes, element: El): void {
@@ -48,27 +53,29 @@ export class Spelling {
     }
   }
 
-  /** An author as a place spells it: `writer << 1 | deployment`, its writer `0` for `own`. */
+  /** An author as a place spells it: `writer << 1 | deployment`, its writer the place of a name
+   * and an index past the one place a call's table holds. */
   static slot(this: void, out: Bytes, author: Author): void {
-    const writer = author.who === "own" ? 0 : author.who + 1;
+    const writer = typeof author.who === "number" ? author.who + PLACES : author.who.named;
     out.u32(writer * 2 + (author.minter === "deployment" ? 1 : 0));
   }
 
-  static readSlot(this: void, reader: Reader, own: boolean): Author {
+  /** `named`: whether it may name a writer by name, as a record's may and a chunk's or a map's
+   * may not. */
+  static readSlot(this: void, reader: Reader, named: boolean): Author {
     const slot = reader.u32();
     const writer = Math.floor(slot / 2);
-    if (writer === 0 && !own) reader.refuse("a writer the field's dictionary indexes");
-    const who: Who = writer === 0 ? "own" : writer - 1;
+    if (writer < PLACES && !named) reader.refuse("a writer the field's dictionary indexes");
+    const who: Who = writer < PLACES ? { named: writer } : writer - PLACES;
     return new Author(who, slot % 2 === 1 ? "deployment" : "device");
   }
 
-  /** `own`: whether the run may name `own`, as a record's may and a chunk's or a map's may not. */
-  static #readElement(reader: Reader, index: number, own: boolean): El {
+  static #readElement(reader: Reader, index: number, named: boolean): El {
     if (index === 0) return Element.inc(reader.u32());
     if (index % 2 === 1) return Element.off(reader.i64());
     const place = reader.u32();
     if (place === 0) return { kind: "escape", inc: reader.u32() };
-    return { kind: "at", position: place - 1, author: Spelling.readSlot(reader, own) };
+    return { kind: "at", position: place - 1, author: Spelling.readSlot(reader, named) };
   }
 
   /** A run against the one before it, from element `from`. */
@@ -93,7 +100,7 @@ export class Spelling {
     reader: Reader,
     prev: Run | undefined,
     head: readonly El[],
-    own: boolean,
+    named: boolean,
   ): [Run, boolean] {
     // An element count, not bytes: a run sharing its whole prefix spells none of it.
     const shared = reader.u32();
@@ -103,7 +110,7 @@ export class Spelling {
     if (shared > before.length) reader.refuse("a run sharing what the one before it holds");
     if (prev !== undefined && more === 0 && shared === before.length) return [prev, true];
     const run: El[] = [...head, ...before.slice(0, shared)];
-    for (let at = 0; at < more; at++) run.push(Spelling.#readElement(reader, run.length, own));
+    for (let at = 0; at < more; at++) run.push(Spelling.#readElement(reader, run.length, named));
     return [run, false];
   }
 

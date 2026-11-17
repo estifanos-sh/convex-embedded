@@ -28,7 +28,7 @@ import {
 } from "../../sequence/chunk/fold";
 import { ItemId } from "../../sequence/chunk/items";
 import { Keyeds } from "../../sequence/chunk/keyed";
-import { Author, type El, type Inc, Key, type Run, Runs } from "../../sequence/chunk/key";
+import { Author, type El, type Inc, Key, OWN, type Run, Runs } from "../../sequence/chunk/key";
 import { KeyMap, KeyMaps } from "../../sequence/chunk/map";
 import { Marks, type Shown } from "../../sequence/chunk/marks";
 import type { Op } from "../../sequence/chunk/op";
@@ -874,10 +874,11 @@ export class Field {
   }
 
   /** Ops minted on a state that resolved the writer of index `own`, spelled as its row logs
-   * them: that writer's keys and ids as `own`, which the fold resolves to its index. */
+   * them: that writer's keys and ids by its name, {@link OWN}, which the fold resolves to its
+   * index. */
   static spell(this: void, edits: readonly Edited[], own: number): Edited[] {
     const author = (held: Author): Author =>
-      held.who === own ? new Author("own", held.minter) : held;
+      held.who === own ? new Author(OWN, held.minter) : held;
     const id = (held: ItemId): ItemId => new ItemId(author(held.author), held.counter);
     const parent = (held: ItemId | undefined): ItemId | undefined =>
       held === undefined ? undefined : id(held);

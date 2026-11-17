@@ -17,8 +17,8 @@
  * directory = uv(n) (u32(chunk) slot zig(counter) u32(version) u32(entries))*
  * ```
  *
- * A slot spells an author as a key's place does (`codec.ts`); a chunk or an index names no `own`,
- * a record's ops may. An entry's key is spelled against the entry before it. A tree's index chunk
+ * A slot spells an author as a key's place does (`codec.ts`); a chunk or an index names no writer
+ * by name, a record's ops may. An entry's key is spelled against the entry before it. A tree's index chunk
  * holds a node beside each entry (arch/writers/wtree.md): its parent and how many of its live
  * children stand at each height, which its ancestor walks and Depth read.
  * `crates/sequence/src/chunk/items.rs` is the same.
@@ -47,13 +47,19 @@ export class ItemId {
 
   /** The id as a map's key. */
   get name(): string {
-    return `${this.author.who}:${this.author.minter}:${this.counter}`;
+    return `${this.#who}:${this.author.minter}:${this.counter}`;
   }
 
   /** The id as a read gives it, an item's `_id`: `d` for a device's mint or `p` for the
-   * deployment's, the writer's index, and the counter ({@link Opaque}). */
+   * deployment's, the writer's index or `n` and its name's place, and the counter
+   * ({@link Opaque}). */
   get text(): string {
-    return `${this.author.minter === "device" ? "d" : "p"}${this.author.who}.${this.counter}`;
+    return `${this.author.minter === "device" ? "d" : "p"}${this.#who}.${this.counter}`;
+  }
+
+  get #who(): string {
+    const who = this.author.who;
+    return typeof who === "number" ? `${who}` : `n${who.named}`;
   }
 
   /** The id an item's `_id` spells ({@link ItemId.text}), or none for any other string. */
@@ -65,9 +71,9 @@ export class ItemId {
     return new ItemId(author, Number(counter));
   }
 
-  /** The id with `own` read as the writer's index. */
+  /** The id with the call's own writer read as its index `own`. */
   resolved(own: number): ItemId {
-    return this.author.who === "own" ? new ItemId(this.author.resolved(own), this.counter) : this;
+    return this.author.own ? new ItemId(this.author.resolved(own), this.counter) : this;
   }
 
   write(out: Bytes): void {
@@ -75,9 +81,10 @@ export class ItemId {
     out.i64(this.counter);
   }
 
-  /** `own`: whether it may name `own`, as a record's may and a chunk's or an index's may not. */
-  static read(this: void, reader: Reader, own: boolean): ItemId {
-    const author = Spelling.readSlot(reader, own);
+  /** `named`: whether it may name a writer by name, as a record's may and a chunk's or an
+   * index's may not. */
+  static read(this: void, reader: Reader, named: boolean): ItemId {
+    const author = Spelling.readSlot(reader, named);
     return new ItemId(author, reader.i64());
   }
 }
@@ -93,8 +100,8 @@ export class Items {
     out.value(item.value);
   }
 
-  static read(this: void, reader: Reader, own: boolean): Item {
-    const id = ItemId.read(reader, own);
+  static read(this: void, reader: Reader, named: boolean): Item {
+    const id = ItemId.read(reader, named);
     return { id, value: reader.value() };
   }
 }

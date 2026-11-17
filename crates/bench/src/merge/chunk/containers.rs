@@ -103,8 +103,8 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
             checks += 1;
             let mut docs = 1;
             let me = *ids_of.get(w).ok_or("a writer")?;
-            let author = Author::device(dictionary.get(&me).map_or(Who::Own, Who::Index));
-            if author.who == Who::Own {
+            let author = Author::device(dictionary.get(&me).map_or(Who::OWN, Who::Index));
+            if author.who == Who::OWN {
                 docs += 1;
                 looked += 1;
                 check_chunk += DICTIONARY_ENTRY;

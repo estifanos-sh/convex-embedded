@@ -64,7 +64,7 @@ fn oversized(bytes: usize, bound: usize) -> StorageError {
 
 impl Field {
     fn author(&self) -> Author {
-        Author::device(self.own.map_or(Who::Own, Who::Index))
+        Author::device(self.own.map_or(Who::OWN, Who::Index))
     }
 
     /// C2: keys the local records among the first `limit` unsent ones, in counter order. Each gap

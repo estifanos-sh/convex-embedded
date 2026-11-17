@@ -11,8 +11,10 @@
 //!
 //! A segment spells only the elements its run does not share with the run before it; a run's
 //! incarnation is the chunk's and is not spelled. A place is `uv(0) uv(inc)` for an escape or
-//! `uv(position + 1) uv(writer << 1 | deployment)`, its writer `0` for `Own` and its index in the
-//! field's dictionary plus one otherwise (`writers.rs`); a chunk holds no `Own`. Its offset is the
+//! `uv(position + 1) uv(writer << 1 | deployment)`, its writer the place of a name (`key::Who`)
+//! below the call's table's length and the index in the field's dictionary past it
+//! (`writers.rs`). A call's table holds one place, its own writer, so a record spells `0` for it
+//! and an index plus one, as a chunk does, which names no writer by name. Its offset is the
 //! gap from the segment before when the run is the same. A span (an insert's place, a delete's or a
 //! mark's target) is spelled by the same element codec, its incarnation included and its offset
 //! whole, so spans stand in any offset order (spikes-review F12).
@@ -42,11 +44,12 @@ fn element(out: &mut Bytes, element: &El) {
     }
 }
 
-/// An author as a place spells it: `writer << 1 | deployment`, its writer `0` for `Own`.
+/// An author as a place spells it: `writer << 1 | deployment`, its writer the place of a name and
+/// an index past the one place a call's table holds.
 pub(super) fn slot(out: &mut Bytes, author: &Author) {
     let writer = match author.who {
-        Who::Own => 0,
-        Who::Index(index) => index.saturating_add(1),
+        Who::Named(place) => place,
+        Who::Index(index) => index.saturating_add(PLACES),
     };
     let deployed = u32::from(author.minter == Minter::Deployment);
     out.u32(writer << 1 | deployed);
@@ -55,10 +58,11 @@ pub(super) fn slot(out: &mut Bytes, author: &Author) {
 pub(super) fn read_slot(reader: &mut Reader<'_>, names: Names) -> Result<Author, Refusal> {
     let at = reader.at();
     let slot = reader.u32()?;
-    let who = match slot >> 1 {
-        0 if names == Names::Own => Who::Own,
-        0 => return Err(reader.refusal_at(at, "a writer the field's dictionary indexes")),
-        writer => Who::Index(writer - 1),
+    let writer = slot >> 1;
+    let who = match writer.checked_sub(PLACES) {
+        Some(index) => Who::Index(index),
+        None if names == Names::Named => Who::Named(writer),
+        None => return Err(reader.refusal_at(at, "a writer the field's dictionary indexes")),
     };
     let minter = if slot & 1 == 1 {
         Minter::Deployment
@@ -68,10 +72,13 @@ pub(super) fn read_slot(reader: &mut Reader<'_>, names: Names) -> Result<Author,
     Ok(Author { who, minter })
 }
 
-/// Whether a run may name `Own`: a record's may, a chunk's or a map's may not.
+/// The places a call's name table holds: its own writer's, the one name a device mints.
+const PLACES: u32 = 1;
+
+/// Whether a run may name a writer by name: a record's may, a chunk's or a map's may not.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Names {
-    Own,
+    Named,
     Indexed,
 }
 
@@ -187,7 +194,12 @@ pub fn read_spans(reader: &mut Reader<'_>) -> Result<Vec<Span>, Refusal> {
     let n = reader.count()?;
     let mut spans: Vec<Span> = Vec::with_capacity(n);
     for _ in 0..n {
-        let (run, _) = read_run(reader, spans.last().map(|prev| &prev.run), &[], Names::Own)?;
+        let (run, _) = read_run(
+            reader,
+            spans.last().map(|prev| &prev.run),
+            &[],
+            Names::Named,
+        )?;
         spans.push(Span {
             run,
             off: reader.i64()?,

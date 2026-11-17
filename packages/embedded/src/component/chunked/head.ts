@@ -10,7 +10,7 @@
 import type { Value } from "convex/values";
 
 import type { Edited } from "../../sequence/chunk/fold";
-import { Author, Runs } from "../../sequence/chunk/key";
+import { Author, OWN, Runs } from "../../sequence/chunk/key";
 import type { Kind } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import type { Asked } from "./check";
@@ -117,7 +117,7 @@ export class Head {
    * device minted (C11), or at a key `S` holds (build5.md §4.3), refuses it `EMBEDDED_INVARIANT`;
    * one its fold refuses (a tree past its depth) refuses it with that refusal's code. */
   async admit(edits: readonly Edited[]): Promise<string | undefined> {
-    const own = Author.device("own");
+    const own = Author.device(OWN);
     for (const edited of edits)
       for (const op of edited.ops) {
         if (op.kind !== "insert" && op.kind !== "put" && op.kind !== "nest") continue;

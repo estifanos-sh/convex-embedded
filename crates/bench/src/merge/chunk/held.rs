@@ -64,7 +64,7 @@ fn typed(chars: usize, random: &mut Random) -> Out<Container> {
                 left_key.as_ref(),
                 right_key.as_ref(),
                 5,
-                Author::device(Who::Own),
+                Author::device(Who::OWN),
                 counter,
                 &field.router,
             )

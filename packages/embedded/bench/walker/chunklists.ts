@@ -17,7 +17,7 @@ import type { Writer } from "../../src/sequence/id";
 import { Chunk } from "../../src/sequence/chunk/codec";
 import { type Bound, type Chunks, Fold, type Next } from "../../src/sequence/chunk/fold";
 import { Ids, Index, type Item, ItemId } from "../../src/sequence/chunk/items";
-import { Author, Element, type Inc, type Run, Runs } from "../../src/sequence/chunk/key";
+import { Author, Element, type Inc, OWN, type Run, Runs } from "../../src/sequence/chunk/key";
 import { type Identity, List, type Written } from "../../src/sequence/chunk/list";
 import { KeyMaps } from "../../src/sequence/chunk/map";
 import type { Counter } from "../../src/sequence/chunk/mint";
@@ -629,7 +629,7 @@ class Dev {
   }
 
   get author(): Author {
-    return Author.device(this.index ?? "own");
+    return Author.device(this.index ?? OWN);
   }
 
   view(world: World): Chunk {

@@ -14,10 +14,23 @@ export type Inc = number;
  * (spikes-review F2). A device's run sorts before the deployment's at one writer and position. */
 export type Minter = "device" | "deployment";
 
-/** A writer as a key names it: its index in the field's dictionary (`writers.ts`), or `own`, the
- * record's own writer before the field gave it one, which sorts after every index: the index a
- * fold gives is past every index a head the writer minted against holds. */
-export type Who = number | "own";
+/** A writer as a key names it: its index in the field's dictionary (`writers.ts`), or a name,
+ * place `named` of the name table of the call that carries the key, a writer the field had not
+ * indexed when the call's author minted it (arch/p2p-h/design.md §2). Place 0 is the call's own
+ * writer ({@link OWN}), the push's, so a call's table spells nothing more until a session names
+ * other writers. A name sorts after every index, the index a fold gives being past every index a
+ * head the writer minted against holds, and names sort by place, the order the fold admits them
+ * in. */
+export type Who = number | Named;
+
+export interface Named {
+  readonly named: number;
+}
+
+/** The call's own writer before the field gave it an index. */
+export const OWN: Named = { named: 0 };
+
+const named = (who: Who): number | undefined => (typeof who === "number" ? undefined : who.named);
 
 export class Author {
   constructor(
@@ -35,21 +48,28 @@ export class Author {
 
   /** The jitter a dense position takes from its writer. */
   get seed(): number {
-    return this.who === "own" ? 0 : (this.who + 1) >>> 0;
+    return typeof this.who === "number" ? (this.who + 1) >>> 0 : 0;
   }
 
   order(other: Author): number {
-    if (this.who !== other.who) {
-      if (this.who === "own") return 1;
-      if (other.who === "own") return -1;
-      return this.who < other.who ? -1 : 1;
-    }
+    const a = this.who;
+    const b = other.who;
+    if (typeof a === "number" && typeof b === "number") {
+      if (a !== b) return a < b ? -1 : 1;
+    } else if (typeof a === "number") return -1;
+    else if (typeof b === "number") return 1;
+    else if (a.named !== b.named) return a.named < b.named ? -1 : 1;
     return this.minter === other.minter ? 0 : this.minter === "device" ? -1 : 1;
   }
 
-  /** The author with `own` read as the writer's index. */
+  /** Whether it names the call's own writer by name. */
+  get own(): boolean {
+    return named(this.who) === 0;
+  }
+
+  /** The author with the call's own writer read as its index `own`. */
   resolved(own: number): Author {
-    return this.who === "own" ? new Author(own, this.minter) : this;
+    return this.own ? new Author(own, this.minter) : this;
   }
 }
 
@@ -164,9 +184,9 @@ export class Runs {
     return 1 + Math.floor(run.length / 2);
   }
 
-  /** `run` with every `own` read as the writer's index `own`; the run itself when it names none. */
+  /** `run` with the call's own writer read as its index `own`; the run itself when it names none. */
   static resolve(this: void, run: Run, own: number): Run {
-    if (!run.some((element) => element.kind === "at" && element.author.who === "own")) return run;
+    if (!run.some((element) => element.kind === "at" && element.author.own)) return run;
     return run.map((element) =>
       element.kind === "at"
         ? { kind: "at", position: element.position, author: element.author.resolved(own) }

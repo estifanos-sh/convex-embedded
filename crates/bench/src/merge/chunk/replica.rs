@@ -102,7 +102,7 @@ impl Deployment {
             for span in spans {
                 let run = own.map_or_else(|| Run::clone(&span.run), |own| resolve(&span.run, own));
                 let mine = author(&run).is_some_and(|author| match (author.who, own) {
-                    (Who::Own, _) => author == Author::device(Who::Own),
+                    (Who::Named(_), _) => author == Author::device(Who::OWN),
                     (Who::Index(index), Some(own)) => {
                         author == Author::device(Who::Index(own)) && index == own
                     }

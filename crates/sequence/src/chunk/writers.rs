@@ -7,7 +7,7 @@
 //! writer) to index, which the fold writes once a writer and reads by point, and the count given
 //! is held in the field's control, which the fold writes already. A chunk reads without it, for
 //! keys compare by index; a check reads the writer's own entry, one point read, only until its
-//! writer has an index, and a record minted before that names it `Own` (`key::Who`).
+//! writer has an index, and a record minted before that names it by name (`key::Who`).
 
 use rustc_hash::FxHashMap;
 

@@ -949,7 +949,7 @@ impl Dev {
     const fn author(&self) -> Author {
         Author::device(match self.index {
             Some(index) => Who::Index(index),
-            None => Who::Own,
+            None => Who::OWN,
         })
     }
 

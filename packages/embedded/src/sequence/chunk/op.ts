@@ -28,6 +28,7 @@ import { Writer as Bytes } from "../../lib/writer";
 import { Codec } from "../v2/codec";
 import { Spelling } from "./codec";
 import { type Item, ItemId, Items } from "./items";
+import type { OWN } from "./key";
 import { type Edit, Edits } from "./edits";
 import { type Entry, Router } from "./router";
 import { Scalars, type Span } from "./text";
@@ -217,8 +218,9 @@ const read = (reader: Reader): Op[] => {
   return ops;
 };
 
-/** One record's ops as a row spells them. Its writer is the push's, so the row names it as `own`
- * until the field gives it an index, and every other writer by index. */
+/** One record's ops as a row spells them. Its writer is the push's, so the row names it by its
+ * place in the call's table, {@link OWN}, until the field gives it an index, and every other
+ * writer by index. */
 export class Row {
   constructor(readonly ops: readonly Op[]) {}
 

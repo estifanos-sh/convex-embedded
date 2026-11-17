@@ -491,12 +491,12 @@ impl Field {
         Ok(())
     }
 
-    /// Every key naming `Own` names the writer's index `own` from now on: the view's cells and
+    /// Every key naming the writer by name (`Who::OWN`) names the writer's index `own` from now on: the view's cells and
     /// the rows minted but not sent.
     fn resolve(&mut self, own: u32) -> Result<(), StorageError> {
         let names = |run: &Run| {
             run.iter()
-                .any(|element| matches!(element, El::At(_, author) if author.who == Who::Own))
+                .any(|element| matches!(element, El::At(_, author) if author.who == Who::OWN))
         };
         let pieces: Vec<(Handle, u32, Run, i64)> = self
             .view

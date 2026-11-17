@@ -179,7 +179,7 @@ fn line(seed: u32) -> Out<serde_json::Value> {
         left.as_ref().map(|s| Key::char(&s.run, s.off)).as_ref(),
         right.as_ref().map(|s| Key::char(&s.run, s.off)).as_ref(),
         len,
-        Author::device(Who::Own),
+        Author::device(Who::OWN),
         &mut 1,
         &router,
     )

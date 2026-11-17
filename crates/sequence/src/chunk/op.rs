@@ -196,17 +196,17 @@ impl Op {
                 Ok(Self::Put { spans, items })
             }
             4 => Ok(Self::Drop {
-                id: ItemId::read(reader, Names::Own)?,
+                id: ItemId::read(reader, Names::Named)?,
             }),
             5 => {
-                let id = ItemId::read(reader, Names::Own)?;
+                let id = ItemId::read(reader, Names::Named)?;
                 Ok(Self::Move {
                     id,
                     span: one(reader)?,
                 })
             }
             6 => Ok(Self::Set {
-                id: ItemId::read(reader, Names::Own)?,
+                id: ItemId::read(reader, Names::Named)?,
                 key: reader.str()?,
                 value: read_opt_value(reader)?,
             }),
@@ -220,7 +220,7 @@ impl Op {
                 })
             }
             8 => {
-                let id = ItemId::read(reader, Names::Own)?;
+                let id = ItemId::read(reader, Names::Named)?;
                 let parent = parent(reader)?;
                 Ok(Self::Hang {
                     id,
@@ -250,7 +250,7 @@ fn put(reader: &mut Reader<'_>) -> Result<(Vec<Span>, Vec<Item>), Refusal> {
     let n = length(&spans).ok_or_else(|| reader.refusal_at(at, "a put's spans within a length"))?;
     let mut items = Vec::with_capacity(n.min(reader.rest().len()));
     for _ in 0..n {
-        items.push(Item::read(reader, Names::Own)?);
+        items.push(Item::read(reader, Names::Named)?);
     }
     Ok((spans, items))
 }
@@ -267,7 +267,7 @@ fn one(reader: &mut Reader<'_>) -> Result<Span, Refusal> {
 
 fn parent(reader: &mut Reader<'_>) -> Result<Option<ItemId>, Refusal> {
     if reader.bool()? {
-        Ok(Some(ItemId::read(reader, Names::Own)?))
+        Ok(Some(ItemId::read(reader, Names::Named)?))
     } else {
         Ok(None)
     }
@@ -289,8 +289,9 @@ fn read_ops(reader: &mut Reader<'_>) -> Result<Vec<Op>, Refusal> {
     Ok(out)
 }
 
-/// One record's ops as a row spells them. Its writer is the push's, so the row names it as `Own`
-/// until the field gives it an index, and every other writer by index.
+/// One record's ops as a row spells them. Its writer is the push's, so the row names it by its
+/// place in the call's table, [`super::key::Who::OWN`], until the field gives it an index, and
+/// every other writer by index.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
     pub ops: Vec<Op>,

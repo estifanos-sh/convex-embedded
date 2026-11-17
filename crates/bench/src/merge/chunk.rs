@@ -59,7 +59,12 @@
 //! - `chunk driver contract <seeds> [control]` runs lane 8's driver (`remote::held`) against a
 //!   simulated deployment through the identity oracle; `chunk driver drain [unlined]` drains 1,000
 //!   and 10,000 records at the Lines with no halving and no send waiting on a fold
-//!   (`chunk/driver.rs`).
+//!   (`chunk/driver.rs`);
+//! - `chunk session text <seeds> [search <seeds>]` and `chunk session items <seeds>` run a session's
+//!   return (arch/p2p-h/spike-ahead.md): members author against one shared view, then each
+//!   author's rows fold at a deployment that moved on, in commit order, author by author, or gated
+//!   on their dependencies; one line a run and a tally of the runs whose oracle failed: a delete,
+//!   a drop or a move that named nothing (`chunk/session.rs`).
 //!
 //! Each prints its report line last, the size beside its counted cause
 //! (`docs/engineering/size.yaml`: size is reported, never gated).
@@ -83,6 +88,7 @@ mod lists;
 #[cfg(not(target_arch = "wasm32"))]
 mod replica;
 mod search;
+mod session;
 mod trees;
 mod typing;
 mod world;
@@ -603,6 +609,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command] if command == "markcost" => markcost(),
         [command] if command == "codec" => codec::run(),
         [command] if command == "typing" => typing(),
+        [command, rest @ ..] if command == "session" => session::run(rest),
         [command] if command == "containers" => containers(),
         [command, seeds, rest @ ..] if command == "lists" => listed(seeds, rest.first()),
         [command] if command == "listcost" => listcost(),

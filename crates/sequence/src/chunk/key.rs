@@ -21,21 +21,27 @@ pub enum Minter {
 }
 
 /// A writer as a key names it: its index in the field's dictionary ([`super::writers`]), or
-/// `Own`, the record's own writer before the field gave it one. `Own` sorts after every index:
-/// the index a fold gives is past every index a head the writer minted against holds.
+/// `Named(k)`, place `k` of the name table of the call that carries the key, a writer the field
+/// had not indexed when the call's author minted it (arch/p2p-h/design.md §2). Place 0 is the
+/// call's own writer ([`Who::OWN`]), the push's, so a call's table spells nothing more until a
+/// session names other writers. A name sorts after every index, the index a fold gives being past
+/// every index a head the writer minted against holds, and names sort by place, the order the
+/// fold admits them in.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Who {
     Index(u32),
-    Own,
+    Named(u32),
 }
 
 impl Who {
+    /// The call's own writer before the field gave it an index.
+    pub const OWN: Self = Self::Named(0);
+
     fn order(self, other: Self) -> Ordering {
         match (self, other) {
-            (Self::Index(a), Self::Index(b)) => a.cmp(&b),
-            (Self::Index(_), Self::Own) => Ordering::Less,
-            (Self::Own, Self::Index(_)) => Ordering::Greater,
-            (Self::Own, Self::Own) => Ordering::Equal,
+            (Self::Index(a), Self::Index(b)) | (Self::Named(a), Self::Named(b)) => a.cmp(&b),
+            (Self::Index(_), Self::Named(_)) => Ordering::Less,
+            (Self::Named(_), Self::Index(_)) => Ordering::Greater,
         }
     }
 }
@@ -67,7 +73,7 @@ impl Author {
     pub(crate) const fn seed(&self) -> u32 {
         match self.who {
             Who::Index(index) => index.wrapping_add(1),
-            Who::Own => 0,
+            Who::Named(_) => 0,
         }
     }
 
@@ -77,15 +83,15 @@ impl Author {
             .then(self.minter.cmp(&other.minter))
     }
 
-    /// The author with `Own` read as the writer's index.
+    /// The author with the call's own writer read as its index `own`.
     #[must_use]
     pub const fn resolved(self, own: u32) -> Self {
         match self.who {
-            Who::Own => Self {
+            Who::Named(0) => Self {
                 who: Who::Index(own),
                 minter: self.minter,
             },
-            Who::Index(_) => self,
+            Who::Index(_) | Who::Named(_) => self,
         }
     }
 }
@@ -218,12 +224,12 @@ pub fn within(key: &Key<'_>, run: &[El]) -> bool {
     key.len() > run.len() && key.run.get(..run.len()).is_some_and(|head| head == run)
 }
 
-/// `run` with every `Own` read as the writer's index `own`; the run itself when it names none.
+/// `run` with the call's own writer read as its index `own`; the run itself when it names none.
 #[must_use]
 pub fn resolve(run: &Run, own: u32) -> Run {
     if !run
         .iter()
-        .any(|element| matches!(element, El::At(_, author) if author.who == Who::Own))
+        .any(|element| matches!(element, El::At(_, author) if author.who == Who::OWN))
     {
         return Run::clone(run);
     }

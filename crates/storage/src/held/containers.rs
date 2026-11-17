@@ -346,7 +346,7 @@ impl Containers {
     }
 
     fn author(&self) -> Author {
-        Author::device(self.own.map_or(Who::Own, Who::Index))
+        Author::device(self.own.map_or(Who::OWN, Who::Index))
     }
 
     fn own_index(&self) -> u32 {
@@ -1007,7 +1007,7 @@ impl Containers {
     /// A head lands as a clean jump: each container's docs the answer carries, by its address,
     /// replace the head's,
     /// its maps join the head's, the records stay pending. `own` is this writer's index once
-    /// the field's dictionary gave it one; a key or id the pending records minted under `Own`
+    /// the field's dictionary gave it one; a key or id the pending records minted under `Who::OWN`
     /// names it from then on.
     pub fn jump(
         &mut self,
@@ -1261,16 +1261,16 @@ impl Containers {
     }
 }
 
-/// The index a fold reads `Own` as while the field's dictionary has given this writer none: the
+/// The index a fold reads `Who::OWN` as while the field's dictionary has given this writer none: the
 /// view holds the writer's own keys and ids under it, so a diff over the view names them so.
 const UNINDEXED: u32 = u32::MAX;
 
 /// An op as a record carries it before the writer has an index: what it names of the writer's
-/// own under [`UNINDEXED`] named `Own`, which every later fold resolves to the index it gets.
+/// own under [`UNINDEXED`] named `Who::OWN`, which every later fold resolves to the index it gets.
 fn unresolved(op: &mut Op) {
     let id = |id: &mut ItemId| {
         if id.author.who == Who::Index(UNINDEXED) {
-            id.author.who = Who::Own;
+            id.author.who = Who::OWN;
         }
     };
     let span = |span: &mut Span| {
@@ -1283,7 +1283,7 @@ fn unresolved(op: &mut Op) {
                     El::At(position, author) if author.who == Who::Index(UNINDEXED) => El::At(
                         *position,
                         Author {
-                            who: Who::Own,
+                            who: Who::OWN,
                             minter: author.minter,
                         },
                     ),

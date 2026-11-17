@@ -18,7 +18,7 @@ import { Writer as Bytes } from "../../src/lib/writer";
 import { Writer } from "../../src/sequence/id";
 import { Chunk } from "../../src/sequence/chunk/codec";
 import { type Bound, type Chunks, type Content, Fold } from "../../src/sequence/chunk/fold";
-import { Author, Element, type Inc, Key, type Run, Runs } from "../../src/sequence/chunk/key";
+import { Author, Element, type Inc, Key, OWN, type Run, Runs } from "../../src/sequence/chunk/key";
 import { KeyMaps } from "../../src/sequence/chunk/map";
 import { Marks, type Stretch } from "../../src/sequence/chunk/marks";
 import { type Counter, Mint } from "../../src/sequence/chunk/mint";
@@ -64,7 +64,7 @@ const runKey = (run: Run): string =>
   run
     .map((element) =>
       element.kind === "at"
-        ? `a${element.position}w${element.author.who}${element.author.minter}`
+        ? `a${element.position}w${typeof element.author.who === "number" ? element.author.who : `n${element.author.who.named}`}${element.author.minter}`
         : element.kind === "off"
           ? `o${element.off}`
           : `${element.kind}${element.inc}`,
@@ -443,7 +443,7 @@ class Dev {
   }
 
   get author(): Author {
-    return Author.device(this.index ?? "own");
+    return Author.device(this.index ?? OWN);
   }
 
   view(world: World): Chunk {
@@ -1046,7 +1046,7 @@ const codecLine = (seed: number): Record<string, unknown> => {
     keyOf(left),
     keyOf(text.at(at)),
     len,
-    Author.device("own"),
+    Author.device(OWN),
     { next: 1 },
     router,
   );

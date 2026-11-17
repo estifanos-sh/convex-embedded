@@ -17,7 +17,7 @@
 //! ```
 //!
 //! A slot spells an author as a key's place does (`codec.rs`); a chunk or an index names no
-//! `Own`, a record's ops may. An entry's key is spelled against the entry before it. A tree's
+//! writer by name, a record's ops may. An entry's key is spelled against the entry before it. A tree's
 //! index chunk holds a node beside each entry (arch/writers/wtree.md): its parent and how many of
 //! its live children stand at each height, which its ancestor walks and Depth read.
 
@@ -47,7 +47,7 @@ impl ItemId {
         };
         match self.author.who {
             Who::Index(index) => format!("{minter}{index}.{}", self.counter),
-            Who::Own => format!("{minter}own.{}", self.counter),
+            Who::Named(place) => format!("{minter}n{place}.{}", self.counter),
         }
     }
 
@@ -58,7 +58,7 @@ impl ItemId {
             .then(self.counter.cmp(&other.counter))
     }
 
-    /// The id with `Own` read as the writer's index.
+    /// The id with the call's own writer read as its index `own`.
     #[must_use]
     pub const fn resolved(self, own: u32) -> Self {
         Self {
