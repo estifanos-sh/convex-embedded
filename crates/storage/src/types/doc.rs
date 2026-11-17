@@ -263,13 +263,13 @@ impl ColValue {
             0x00 => Some(ColValue::Undefined),
             0x01 => Some(ColValue::Null),
             0x02 => {
-                let raw = u64::from_be_bytes(bytes.get(1..9)?.try_into().ok()?);
+                let raw = u64::from_be_bytes(*bytes.get(1..)?.first_chunk()?);
                 Some(ColValue::Integer(i64::from_be_bytes(
                     (raw ^ 0x8000_0000_0000_0000).to_be_bytes(),
                 )))
             }
             0x03 => {
-                let key = u64::from_be_bytes(bytes.get(1..9)?.try_into().ok()?);
+                let key = u64::from_be_bytes(*bytes.get(1..)?.first_chunk()?);
                 let bits = if key & 0x8000_0000_0000_0000 != 0 {
                     key ^ 0x8000_0000_0000_0000
                 } else {

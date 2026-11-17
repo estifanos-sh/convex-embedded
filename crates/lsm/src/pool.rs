@@ -87,14 +87,14 @@ impl PoolIo {
     }
 
     fn named(header: &[u8]) -> Option<String> {
-        let magic = u32::from_le_bytes(header.get(..4)?.try_into().ok()?);
+        let magic = u32::from_le_bytes(*header.first_chunk()?);
         if magic != MAGIC {
             return None;
         }
-        let (name, rest) = take(&header[4..]).ok()?;
+        let (name, rest) = take(header.get(4..)?).ok()?;
         let end = header.subslice_range(rest)?.start;
-        let checksum = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?);
-        if crate::checksum::of(&header[..end]) != checksum {
+        let checksum = u32::from_le_bytes(*rest.first_chunk()?);
+        if crate::checksum::of(header.get(..end)?) != checksum {
             return None;
         }
         String::from_utf8(name.to_vec()).ok()

@@ -98,14 +98,10 @@ impl Id {
 
     #[must_use]
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let bytes: &[u8; ID] = bytes.try_into().ok()?;
-        let mut writer = [0u8; WRITER];
-        writer.copy_from_slice(&bytes[..WRITER]);
-        let mut clock = [0u8; 8];
-        clock.copy_from_slice(&bytes[WRITER..]);
-        let clock = u64::from_be_bytes(clock);
+        let (writer, clock) = bytes.split_first_chunk::<WRITER>()?;
+        let clock = u64::from_be_bytes(*clock.as_array()?);
         (clock <= SAFE).then_some(Self {
-            writer: Writer(writer),
+            writer: Writer(*writer),
             clock,
         })
     }

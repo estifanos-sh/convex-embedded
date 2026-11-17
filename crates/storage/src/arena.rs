@@ -234,9 +234,11 @@ impl Arenas {
 
     /// Whether `record`, `read` bytes of which the file gave, is whole and its checksum holds.
     fn holds(record: &[u8], read: usize) -> bool {
-        let (sum, payload) = record.split_at(SUM);
-        let held = <[u8; 4]>::try_from(sum).map(u32::from_le_bytes).ok();
-        read == record.len() && held == Some(lsm::checksum(payload))
+        record
+            .split_first_chunk::<SUM>()
+            .is_some_and(|(sum, payload)| {
+                read == record.len() && u32::from_le_bytes(*sum) == lsm::checksum(payload)
+            })
     }
 
     #[cold]

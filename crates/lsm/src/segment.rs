@@ -554,6 +554,21 @@ fn malformed(detail: &str) -> Error {
 }
 
 /// How many leading bytes `a` and `b` share, compared eight bytes at a time.
+/// The footer's table offset, table length and table checksum, when its magic is ours.
+fn footer_fields(footer: &[u8; FOOTER]) -> Option<(u64, u32, u32)> {
+    let (table_at, rest) = footer.split_first_chunk::<8>()?;
+    let &[length, checksum, magic] = rest.as_chunks::<4>().0 else {
+        return None;
+    };
+    (u32::from_le_bytes(magic) == MAGIC).then(|| {
+        (
+            u64::from_le_bytes(*table_at),
+            u32::from_le_bytes(length),
+            u32::from_le_bytes(checksum),
+        )
+    })
+}
+
 fn common(a: &[u8], b: &[u8]) -> usize {
     let (left, _) = a.as_chunks::<8>();
     let (right, _) = b.as_chunks::<8>();
@@ -569,11 +584,11 @@ impl Block {
     /// The block a segment stores in `bytes`: its header, then its entries and restarts packed.
     fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let word = |at: usize| -> Result<u32, Error> {
-            let field = bytes
-                .get(at..at + 4)
-                .and_then(|field| field.try_into().ok())
-                .ok_or_else(|| malformed("truncated"))?;
-            Ok(u32::from_le_bytes(field))
+            bytes
+                .get(at..)
+                .and_then(<[u8]>::first_chunk)
+                .map(|field| u32::from_le_bytes(*field))
+                .ok_or_else(|| malformed("truncated"))
         };
         let packed = word(0)? as usize;
         let checksum = word(4)?;
@@ -594,11 +609,8 @@ impl Block {
     /// entries, in order, the first at their start.
     fn open(bytes: Vec<u8>) -> Result<Self, Error> {
         let count = bytes
-            .len()
-            .checked_sub(4)
-            .and_then(|at| bytes.get(at..))
-            .and_then(|field| field.try_into().ok())
-            .map(u32::from_le_bytes)
+            .last_chunk()
+            .map(|field| u32::from_le_bytes(*field))
             .ok_or_else(|| malformed("no restart count"))? as usize;
         let end = count
             .checked_mul(4)
@@ -1179,15 +1191,11 @@ impl Segment {
         }
         let mut footer = [0u8; FOOTER];
         file.read(size - FOOTER as u64, &mut footer)?;
-        let word =
-            |at: usize| u32::from_le_bytes(footer[at..at + 4].try_into().unwrap_or_default());
-        if word(16) != MAGIC {
-            return Err(corrupt("no footer"));
-        }
-        let table_at = u64::from_le_bytes(footer[0..8].try_into().unwrap_or_default());
-        let mut table = vec![0; usize::try_from(word(8)).map_err(|_| corrupt("table size"))?];
+        let (table_at, length, checksum) =
+            footer_fields(&footer).ok_or_else(|| corrupt("no footer"))?;
+        let mut table = vec![0; usize::try_from(length).map_err(|_| corrupt("table size"))?];
         file.read(table_at, &mut table)?;
-        if crate::checksum::of(&table) != word(12) {
+        if crate::checksum::of(&table) != checksum {
             return Err(corrupt("table checksum"));
         }
         let table = Index::decode(table)?;

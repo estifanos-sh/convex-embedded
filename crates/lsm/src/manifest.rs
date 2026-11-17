@@ -99,28 +99,30 @@ impl Manifest {
     }
 
     fn decode(bytes: &[u8]) -> Option<Self> {
-        let checksum = u32::from_le_bytes(bytes.get(0..4)?.try_into().ok()?);
-        let size = usize::try_from(u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?)).ok()?;
-        let payload = bytes.get(8..8usize.checked_add(size)?)?;
-        if size < 44 || crate::checksum::of(payload) != checksum {
+        let (checksum, rest) = bytes.split_first_chunk::<4>()?;
+        let (size, rest) = rest.split_first_chunk::<4>()?;
+        let payload = rest.get(..usize::try_from(u32::from_le_bytes(*size)).ok()?)?;
+        if crate::checksum::of(payload) != u32::from_le_bytes(*checksum) {
             return None;
         }
-        let word = |at: usize| -> Option<u64> {
-            Some(u64::from_le_bytes(
-                payload.get(at..at + 8)?.try_into().ok()?,
-            ))
+        let (head, rest) = payload.split_first_chunk::<40>()?;
+        let &[version, generation, first, frozen, frozen_first] = head.as_chunks::<8>().0 else {
+            return None;
         };
-        let count =
-            usize::try_from(u32::from_le_bytes(payload.get(40..44)?.try_into().ok()?)).ok()?;
-        let segments = (0..count)
-            .map(|index| word(44 + 8 * index))
-            .collect::<Option<Vec<_>>>()?;
-        let (frozen, frozen_first) = (word(24)?, word(32)?);
+        let (count, rest) = rest.split_first_chunk::<4>()?;
+        let segments = rest
+            .as_chunks::<8>()
+            .0
+            .get(..usize::try_from(u32::from_le_bytes(*count)).ok()?)?
+            .iter()
+            .map(|word| u64::from_le_bytes(*word))
+            .collect();
+        let frozen = u64::from_le_bytes(frozen);
         Some(Self {
-            version: word(0)?,
-            generation: word(8)?,
-            first: word(16)?,
-            frozen: (frozen != 0).then_some((frozen, frozen_first)),
+            version: u64::from_le_bytes(version),
+            generation: u64::from_le_bytes(generation),
+            first: u64::from_le_bytes(first),
+            frozen: (frozen != 0).then_some((frozen, u64::from_le_bytes(frozen_first))),
             segments,
         })
     }

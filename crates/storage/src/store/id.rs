@@ -37,16 +37,13 @@ impl Txn<'_> {
         at: i64,
     ) -> Result<(), StorageError> {
         let key = format!("{HOSTED_TABLE_META}{table}");
-        let held = self
-            .read_meta(&key)?
-            .and_then(|bytes| <[u8; 12]>::try_from(bytes.as_slice()).ok())
-            .map(|bytes| {
-                let (held, seen) = bytes.split_at(4);
-                (
-                    u32::from_le_bytes(held.try_into().unwrap_or_default()),
-                    i64::from_le_bytes(seen.try_into().unwrap_or_default()),
-                )
-            });
+        let held = self.read_meta(&key)?.and_then(|bytes| {
+            let (held, seen) = bytes.split_first_chunk()?;
+            Some((
+                u32::from_le_bytes(*held),
+                i64::from_le_bytes(*seen.as_array()?),
+            ))
+        });
         if held.is_some_and(|(_, seen)| at <= seen) {
             return Ok(());
         }

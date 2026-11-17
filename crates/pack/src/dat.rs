@@ -80,8 +80,7 @@ impl<S: Source> Dat<S> {
     }
 
     fn offset_in(bytes: &[u8], at: usize) -> Option<usize> {
-        let word = bytes.get(at..at.checked_add(4)?)?;
-        usize::try_from(u32::from_le_bytes(word.try_into().ok()?)).ok()
+        usize::try_from(u32::from_le_bytes(*bytes.get(at..)?.first_chunk()?)).ok()
     }
 
     /// The `at`th item's name. Every offset the file holds is checked: a section may arrive from

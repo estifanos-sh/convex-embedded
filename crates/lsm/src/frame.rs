@@ -145,7 +145,7 @@ pub(crate) fn header(size: usize, sequence: u64, synced: u64) -> [u8; HEADER] {
 }
 
 pub(crate) fn spans(bytes: &[u8]) -> Option<usize> {
-    let size = u32::from_le_bytes(bytes.get(0..4)?.try_into().ok()?);
+    let size = u32::from_le_bytes(*bytes.first_chunk()?);
     usize::try_from(size).ok()?.checked_add(HEADER)
 }
 
@@ -168,18 +168,21 @@ pub(crate) fn head<'a>(out: &mut Vec<u8>, op: &'a Op) -> Option<&'a [u8]> {
 /// The frame at the start of `bytes` when it is whole, carries `sequence`, and checks: its
 /// operations, its length and its synced mark. Anything else ends the log.
 pub(crate) fn decode(bytes: &[u8], sequence: u64) -> Option<(Vec<Framed<'_>>, usize, u64)> {
-    let header = bytes.get(..HEADER)?;
-    let size = usize::try_from(u32::from_le_bytes(header[0..4].try_into().ok()?)).ok()?;
-    let checksum = u32::from_le_bytes(header[4..8].try_into().ok()?);
+    let (size, rest) = bytes.split_first_chunk::<4>()?;
+    let (checksum, rest) = rest.split_first_chunk::<4>()?;
+    let (stamped, rest) = rest.split_first_chunk::<8>()?;
+    let (synced, _) = rest.split_first_chunk::<8>()?;
+    let size = usize::try_from(u32::from_le_bytes(*size)).ok()?;
     let end = HEADER.checked_add(size)?;
     let frame = bytes.get(..end)?;
-    if crate::checksum::of(&frame[8..]) != checksum
-        || u64::from_le_bytes(header[8..16].try_into().ok()?) != sequence
+    if crate::checksum::of(frame.get(8..)?) != u32::from_le_bytes(*checksum)
+        || u64::from_le_bytes(*stamped) != sequence
     {
         return None;
     }
-    let synced = u64::from_le_bytes(header[16..24].try_into().ok()?);
-    ops(frame).ok().map(|ops| (ops, end, synced))
+    ops(frame)
+        .ok()
+        .map(|ops| (ops, end, u64::from_le_bytes(*synced)))
 }
 
 /// The operations of a frame whose checksum held, so its varints are read lax.
@@ -208,12 +211,9 @@ fn ops(frame: &[u8]) -> Result<Vec<Framed<'_>>, Error> {
 /// A `[length u32][bytes]` field and what follows it.
 pub(crate) fn take(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
     let short = || Error::corrupt("record", "truncated field");
-    let size = bytes.get(..4).ok_or_else(short)?;
-    let size = usize::try_from(u32::from_le_bytes(size.try_into().map_err(|_| short())?))
-        .map_err(|_| short())?;
-    let end = 4usize.checked_add(size).ok_or_else(short)?;
-    let field = bytes.get(4..end).ok_or_else(short)?;
-    Ok((field, &bytes[end..]))
+    let (size, rest) = bytes.split_first_chunk::<4>().ok_or_else(short)?;
+    let size = usize::try_from(u32::from_le_bytes(*size)).map_err(|_| short())?;
+    rest.split_at_checked(size).ok_or_else(short)
 }
 
 /// A length as the formats store it, far below 4 GiB once each commit is within its bounds

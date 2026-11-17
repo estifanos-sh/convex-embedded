@@ -555,8 +555,10 @@ impl Meter {
         let Some(minted) = Minted::decode(text) else {
             return Ok(());
         };
-        let [prefix, counter] = [&minted.bits[..8], &minted.bits[8..]]
-            .map(|half| u64::from_be_bytes(half.try_into().unwrap_or_default()));
+        let &[prefix, counter] = minted.bits.as_chunks::<8>().0 else {
+            return Ok(());
+        };
+        let [prefix, counter] = [prefix, counter].map(u64::from_be_bytes);
         let prefixes = slot(pages, table)?;
         let first = !prefixes.contains_key(&prefix);
         if prefixes
@@ -611,11 +613,13 @@ impl Meter {
         let frame = Self::frame(replay)?;
         slot(&mut frame.held, table)?.insert(id.to_owned());
         slot(&mut frame.wrote, table)?.insert(id.to_owned());
-        let (prefix, counter) = Minted::decode(id).map_or((0, 0), |minted| {
-            let [prefix, counter] = [&minted.bits[..8], &minted.bits[8..]]
-                .map(|half| u64::from_be_bytes(half.try_into().unwrap_or_default()));
-            (prefix, counter)
-        });
+        let (prefix, counter) = match Minted::decode(id)
+            .as_ref()
+            .map(|minted| minted.bits.as_chunks::<8>().0)
+        {
+            Some(&[prefix, counter]) => (u64::from_be_bytes(prefix), u64::from_be_bytes(counter)),
+            _ => (0, 0),
+        };
         let reached =
             replay
                 .pages

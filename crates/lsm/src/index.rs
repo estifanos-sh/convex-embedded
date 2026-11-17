@@ -24,7 +24,8 @@
 //! reads that block and finds nothing there, which its filter makes rare.
 
 use std::cmp::Ordering;
-use std::ops::{Bound, Range};
+use std::ops::Bound;
+use std::range::Range;
 
 use crate::Error;
 use crate::filter::{self, Filter};
@@ -169,17 +170,19 @@ pub(crate) struct Index {
     pub(crate) id: u64,
 }
 
-/// A little-endian word of `bytes` at `at`, which the caller checked lies within them.
+/// A little-endian word of `bytes` at `at`, which [`Index::decode`] checked lies within them.
 fn u64_at(bytes: &[u8], at: usize) -> u64 {
-    let mut word = [0; 8];
-    word.copy_from_slice(&bytes[at..at + 8]);
-    u64::from_le_bytes(word)
+    bytes
+        .get(at..)
+        .and_then(<[u8]>::first_chunk)
+        .map_or(0, |word| u64::from_le_bytes(*word))
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> u32 {
-    let mut word = [0; 4];
-    word.copy_from_slice(&bytes[at..at + 4]);
-    u32::from_le_bytes(word)
+    bytes
+        .get(at..)
+        .and_then(<[u8]>::first_chunk)
+        .map_or(0, |word| u32::from_le_bytes(*word))
 }
 
 #[cold]
@@ -194,29 +197,44 @@ struct Cursor<'a> {
     at: usize,
 }
 
-impl Cursor<'_> {
-    /// The place of the next `size` bytes, past which it moves.
-    fn take(&mut self, size: usize) -> Result<Range<usize>, Error> {
-        let end = self
-            .at
-            .checked_add(size)
-            .filter(|end| *end <= self.bytes.len())
+impl<'a> Cursor<'a> {
+    /// The next `size` bytes and their place, past which it moves.
+    fn take(&mut self, size: usize) -> Result<(Range<usize>, &'a [u8]), Error> {
+        let taken = self
+            .bytes
+            .get(self.at..)
+            .and_then(|rest| rest.get(..size))
             .ok_or_else(|| malformed("truncated"))?;
-        let place = self.at..end;
-        self.at = end;
-        Ok(place)
+        let place = Range {
+            start: self.at,
+            end: self.at + size,
+        };
+        self.at = place.end;
+        Ok((place, taken))
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], Error> {
+        let word = *self
+            .bytes
+            .get(self.at..)
+            .and_then(<[u8]>::first_chunk)
+            .ok_or_else(|| malformed("truncated"))?;
+        self.at += N;
+        Ok(word)
     }
 
     fn u32(&mut self) -> Result<usize, Error> {
-        let place = self.take(4)?;
-        Ok(u32_at(self.bytes, place.start) as usize)
+        Ok(u32::from_le_bytes(self.array()?) as usize)
+    }
+
+    fn u64(&mut self) -> Result<u64, Error> {
+        Ok(u64::from_le_bytes(self.array()?))
     }
 
     /// A `[length u32][bytes]` field.
-    fn field(&mut self) -> Result<&[u8], Error> {
+    fn field(&mut self) -> Result<&'a [u8], Error> {
         let size = self.u32()?;
-        let place = self.take(size)?;
-        Ok(&self.bytes[place])
+        Ok(self.take(size)?.1)
     }
 }
 
@@ -233,33 +251,33 @@ impl Index {
         };
         let count = cursor.u32()?;
         let size = cursor.u32()?;
-        let prefix = cursor.take(size)?;
+        let (prefix, _) = cursor.take(size)?;
         let size = cursor.u32()?;
-        let last = cursor.take(size)?;
-        let words = cursor.take(count.saturating_mul(8))?;
-        let ends = cursor.take(count.saturating_mul(8))?;
-        let totals = cursor.take(count.saturating_mul(8))?;
-        let keys = cursor.take(count.saturating_mul(4))?;
+        let (last, _) = cursor.take(size)?;
+        let (words, _) = cursor.take(count.saturating_mul(8))?;
+        let (ends, end_words) = cursor.take(count.saturating_mul(8))?;
+        let (totals, total_words) = cursor.take(count.saturating_mul(8))?;
+        let (keys, key_words) = cursor.take(count.saturating_mul(4))?;
         let mut before = 0;
-        for number in 0..count {
-            let end = u32_at(&bytes, keys.start + number * 4) as usize;
+        for word in key_words.as_chunks::<4>().0 {
+            let end = u32::from_le_bytes(*word) as usize;
             if end < before {
                 return Err(malformed("first keys out of order"));
             }
             before = end;
         }
-        let heap = cursor.take(before)?;
+        let (heap, _) = cursor.take(before)?;
         let mut at = 0;
-        for number in 0..count {
-            let end = u64_at(&bytes, ends.start + number * 8);
+        for word in end_words.as_chunks::<8>().0 {
+            let end = u64::from_le_bytes(*word);
             if end <= at {
                 return Err(malformed("blocks out of order"));
             }
             at = end;
         }
         let mut ahead = 0;
-        for number in 0..count {
-            let work = u64_at(&bytes, totals.start + number * 8);
+        for word in total_words.as_chunks::<8>().0 {
+            let work = u64::from_le_bytes(*word);
             if work < ahead {
                 return Err(malformed("block work out of order"));
             }
@@ -272,21 +290,15 @@ impl Index {
             ranges.insert(lower, upper);
         }
         let size = cursor.u32()?;
-        let filter = cursor.take(size / filter::LINE * filter::LINE)?;
+        let (filter, _) = cursor.take(size / filter::LINE * filter::LINE)?;
         cursor.take(size % filter::LINE)?;
-        let work = cursor.take(8)?;
-        let values = cursor.take(8)?;
-        let hidden = cursor.take(8)?;
-        let id = cursor.take(8)?;
+        let work = cursor.u64()?;
+        let values = cursor.u64()?;
+        let hidden = cursor.u64()?;
+        let id = cursor.u64()?;
         if cursor.at != bytes.len() {
             return Err(malformed("bytes past its id"));
         }
-        let (work, values, hidden, id) = (
-            u64_at(&bytes, work.start),
-            u64_at(&bytes, values.start),
-            u64_at(&bytes, hidden.start),
-            u64_at(&bytes, id.start),
-        );
         Ok(Self {
             bytes: bytes.into_boxed_slice(),
             count,
@@ -329,7 +341,7 @@ impl Index {
     }
 
     fn prefix(&self) -> &[u8] {
-        &self.bytes[self.prefix.clone()]
+        &self.bytes[self.prefix]
     }
 
     /// Block `number`'s first key past the prefix.
@@ -408,13 +420,13 @@ impl Index {
     pub(crate) fn may_hold(&self, key: &[u8], hash: Option<u64>) -> bool {
         self.count > 0
             && self.order(0, key) != Ordering::Greater
-            && key <= &self.bytes[self.last.clone()]
-            && hash.is_none_or(|hash| Filter::holds(&self.bytes[self.filter.clone()], hash))
+            && key <= &self.bytes[self.last]
+            && hash.is_none_or(|hash| Filter::holds(&self.bytes[self.filter], hash))
     }
 
     /// The most keys its filter holds, as its size bounds them.
     pub(crate) fn keys(&self) -> usize {
-        Filter::bounds(self.filter.len())
+        Filter::bounds(self.filter.end - self.filter.start)
     }
 
     /// The block that would hold `key`: the last whose first key is at most `key`, if any is.

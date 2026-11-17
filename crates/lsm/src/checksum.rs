@@ -16,12 +16,6 @@ fn round(acc: u64, input: u64) -> u64 {
         .wrapping_mul(P1)
 }
 
-fn word(bytes: &[u8]) -> u64 {
-    let mut word = [0; 8];
-    word.copy_from_slice(&bytes[..8]);
-    u64::from_le_bytes(word)
-}
-
 /// XXH64 over bytes that arrive in pieces: a segment's table is checksummed as it is written,
 /// whole 32-byte stripes at a time, and the bytes past the last stripe at the end.
 pub(crate) struct Checksum {
@@ -39,13 +33,11 @@ impl Checksum {
 
     /// Takes in the whole stripes of `stripes`; a caller hands what is left to `digest`.
     pub(crate) fn update(&mut self, stripes: &[u8]) {
-        let mut rest = stripes;
-        while let Some((stripe, tail)) = rest.split_first_chunk::<32>() {
-            for (lane, value) in self.lanes.iter_mut().enumerate() {
-                *value = round(*value, word(&stripe[lane * 8..]));
+        for stripe in stripes.as_chunks::<32>().0 {
+            for (value, word) in self.lanes.iter_mut().zip(stripe.as_chunks::<8>().0) {
+                *value = round(*value, u64::from_le_bytes(*word));
             }
             self.total += 32;
-            rest = tail;
         }
     }
 

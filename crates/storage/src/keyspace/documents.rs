@@ -654,9 +654,9 @@ impl Doc {
         let slot = self.stored + 8 * at;
         let word = |at: usize| {
             self.bytes
-                .get(at..at + 4)
-                .and_then(|word| word.try_into().ok())
-                .map_or(0, |word| u32::from_le_bytes(word) as usize)
+                .get(at..)
+                .and_then(<[u8]>::first_chunk)
+                .map_or(0, |word| u32::from_le_bytes(*word) as usize)
         };
         self.bytes
             .get(word(slot)..word(slot + 4))
@@ -685,9 +685,8 @@ impl Doc {
 /// The creation time a row's value starts with.
 fn stored_time(value: &[u8]) -> Result<f64, StorageError> {
     value
-        .get(..8)
-        .and_then(|word| word.try_into().ok())
-        .map(|word| f64::from_bits(u64::from_be_bytes(word)))
+        .first_chunk()
+        .map(|word| f64::from_bits(u64::from_be_bytes(*word)))
         .ok_or_else(|| decoded("a creation time"))
 }
 

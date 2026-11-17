@@ -57,7 +57,7 @@ impl Hosted {
                 break;
             }
         }
-        let internal: [u8; 16] = bytes.get(at..)?.try_into().ok()?;
+        let internal = *bytes.get(at..)?.as_array()?;
         (table != 0).then_some(Self { table, internal })
     }
 

@@ -256,7 +256,7 @@ impl Keys<'_> {
             .fixed(&counter.to_be_bytes());
         Ok(self
             .read(key)?
-            .and_then(|bytes| <[u8; 8]>::try_from(bytes.as_slice()).ok())
+            .and_then(|bytes| bytes.as_array::<8>().copied())
             .map(u64::from_be_bytes))
     }
 
@@ -295,8 +295,8 @@ impl Keys<'_> {
             lsm::Order::Asc,
             limit,
             &mut |mut key, value| {
-                let held = <[u8; 8]>::try_from(key.fixed(8)?).ok();
-                let ordinal = <[u8; 8]>::try_from(value).ok();
+                let held = key.fixed(8)?.as_array::<8>().copied();
+                let ordinal = value.as_array::<8>().copied();
                 if let (Some(held), Some(ordinal)) = (held, ordinal) {
                     after.push((u64::from_be_bytes(held), u64::from_be_bytes(ordinal)));
                 }
@@ -322,9 +322,11 @@ impl Keys<'_> {
                 lsm::Order::Asc,
                 1,
                 &mut |mut key, _| {
-                    let writer =
-                        <[u8; sequence::WRITER]>::try_from(key.fixed(sequence::WRITER)?).ok();
-                    let counter = <[u8; 8]>::try_from(key.fixed(8)?).ok();
+                    let writer = key
+                        .fixed(sequence::WRITER)?
+                        .as_array::<{ sequence::WRITER }>()
+                        .copied();
+                    let counter = key.fixed(8)?.as_array::<8>().copied();
                     if let (Some(writer), Some(counter)) = (writer, counter) {
                         first = Some((Writer(writer), u64::from_be_bytes(counter)));
                     }
@@ -351,9 +353,12 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut key, value| {
-                let writer = <[u8; sequence::WRITER]>::try_from(key.fixed(sequence::WRITER)?).ok();
-                let counter = <[u8; 8]>::try_from(key.fixed(8)?).ok();
-                let ordinal = <[u8; 8]>::try_from(value).ok();
+                let writer = key
+                    .fixed(sequence::WRITER)?
+                    .as_array::<{ sequence::WRITER }>()
+                    .copied();
+                let counter = key.fixed(8)?.as_array::<8>().copied();
+                let ordinal = value.as_array::<8>().copied();
                 if let (Some(writer), Some(counter), Some(ordinal)) = (writer, counter, ordinal) {
                     held.push((
                         Writer(writer),
@@ -630,9 +635,12 @@ impl Keys<'_> {
             limit,
             lsm::Admit::Cache,
             &mut |mut key, value| {
-                let through = <[u8; 8]>::try_from(key.fixed(8)?).ok();
-                let writer = <[u8; sequence::WRITER]>::try_from(key.fixed(sequence::WRITER)?).ok();
-                let counter = <[u8; 8]>::try_from(key.fixed(8)?).ok();
+                let through = key.fixed(8)?.as_array::<8>().copied();
+                let writer = key
+                    .fixed(sequence::WRITER)?
+                    .as_array::<{ sequence::WRITER }>()
+                    .copied();
+                let counter = key.fixed(8)?.as_array::<8>().copied();
                 let (Some(through), Some(writer), Some(counter)) = (through, writer, counter)
                 else {
                     return Ok(true);
