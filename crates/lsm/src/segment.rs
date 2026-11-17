@@ -554,7 +554,6 @@ fn malformed(detail: &str) -> Error {
     Error::corrupt("segment block", detail.to_owned())
 }
 
-/// How many leading bytes `a` and `b` share, compared eight bytes at a time.
 /// The footer's table offset, table length and table checksum, when its magic is ours.
 fn footer_fields(footer: &[u8; FOOTER]) -> Option<(u64, u32, u32)> {
     let (table_at, rest) = footer.split_first_chunk::<8>()?;
@@ -570,6 +569,7 @@ fn footer_fields(footer: &[u8; FOOTER]) -> Option<(u64, u32, u32)> {
     })
 }
 
+/// How many leading bytes `a` and `b` share, compared eight bytes at a time.
 fn common(a: &[u8], b: &[u8]) -> usize {
     let (left, _) = a.as_chunks::<8>();
     let (right, _) = b.as_chunks::<8>();
