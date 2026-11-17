@@ -89,6 +89,16 @@ export class Domain {
   static readonly BASE_PAGE = new Domain("convex-embedded/ledger/base-page");
   /** An author's id. */
   static readonly AUTHOR = new Domain("convex-embedded/identity/author");
+  /** A sealing key's id, which commits to its secret. */
+  static readonly SEAL_KEY = new Domain("convex-embedded/seal/key");
+  /** A keyring's log entry, which the next entry's `prev` names. */
+  static readonly SEAL_ENTRY = new Domain("convex-embedded/seal/entry");
+  /** The members and recipients a keyring's key is wrapped to. */
+  static readonly SEAL_MEMBERS = new Domain("convex-embedded/seal/members");
+  /** A sender key's wrap, as its sender record signs it. */
+  static readonly SEAL_WRAP = new Domain("convex-embedded/seal/wrap");
+  /** What a sealed value is bound to: its keyring, table and field. */
+  static readonly SEAL_BOUND = new Domain("convex-embedded/seal/bound");
 
   /** Every registered domain of this kind, by name: what the fixtures enumerate.
    */
@@ -130,6 +140,11 @@ export class Domain {
     ["RECORD_CLAIM", Domain.RECORD_CLAIM],
     ["BASE_PAGE", Domain.BASE_PAGE],
     ["AUTHOR", Domain.AUTHOR],
+    ["SEAL_KEY", Domain.SEAL_KEY],
+    ["SEAL_ENTRY", Domain.SEAL_ENTRY],
+    ["SEAL_MEMBERS", Domain.SEAL_MEMBERS],
+    ["SEAL_WRAP", Domain.SEAL_WRAP],
+    ["SEAL_BOUND", Domain.SEAL_BOUND],
   ];
 }
 
@@ -156,6 +171,10 @@ export class Keyed {
   static readonly HANDLE = new Keyed("convex-embedded/identity/handle");
   /** A page's sealed span bounds: their keys and nonces. */
   static readonly SPAN = new Keyed("convex-embedded/sync/span");
+  /** A draw of the sealing stream. */
+  static readonly SEAL_DRAW = new Keyed("convex-embedded/seal/draw");
+  /** The sealing stream's next secret, which replaces the one it is keyed by. */
+  static readonly SEAL_RATCHET = new Keyed("convex-embedded/seal/ratchet");
 
   /** Every registered domain of this kind, by name: what the fixtures enumerate.
    */
@@ -165,5 +184,7 @@ export class Keyed {
     ["CAPABILITY", Keyed.CAPABILITY],
     ["HANDLE", Keyed.HANDLE],
     ["SPAN", Keyed.SPAN],
+    ["SEAL_DRAW", Keyed.SEAL_DRAW],
+    ["SEAL_RATCHET", Keyed.SEAL_RATCHET],
   ];
 }

@@ -15,7 +15,7 @@ import type { Op } from "../../src/sequence/chunk/op";
 import { Router } from "../../src/sequence/chunk/router";
 import { Seg, type Span, Text } from "../../src/sequence/chunk/text";
 import { Tree } from "../../src/sequence/chunk/tree";
-import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Ahead } from "../../../../docs/spec/sync/peers.yaml";
 import { fnv, hex, Store } from "./chunklists";
 
 const OWN = 1000;

@@ -1,0 +1,103 @@
+# Keys: who holds the keys a sealed field opens with, decided by signed logs only members' devices
+# write, never by the deployment that stores them.
+
+Keyring:
+  rule: >-
+    A keyring is a hash-chain log of entries, each `prev ‖ signer ‖ op` signed by a member's device,
+    over the ops `Root{name, member}`, `Add{member, recipient}`, `Remove`, `Key{id, recipient, members, prev}`,
+    `Pin{root}`, `Reset{keep}` and `Named{row}`, each member tagged `device`, `link`, `recovery`,
+    `account` or `sealer`; a `Key` names a new X25519 generation by an id committing to its secret,
+    its public half, a commitment to the (member, recipient) pairs it is wrapped to and, past the
+    first, the previous generation's secret sealed under it, so one wrap of the newest opens the
+    whole history. An account's entries are signed by its devices, by its link member once, for the
+    `Add` of a device, and by its recovery member only for `Reset` and its own removal.
+  from: [sync/peers.Chain, principles.Authorization, principles.Deterministic]
+  source:
+    - name: Keybase, Per-user keys and Sigchain
+      what: a per-user key wrapped to each device, and a signed chain of the devices a user holds
+      url: https://book.keybase.io/docs/teams/puk
+    - name: The Messaging Layer Security (MLS) Protocol (RFC 9420)
+      what: group keys in generations, rotated on removal by a signed commit of a member
+      url: https://www.rfc-editor.org/rfc/rfc9420
+    - name: Hybrid Public Key Encryption (RFC 9180)
+      what: each generation wrapped to a member's X25519 key, base mode, its info binding keyring, key and recipient
+      url: https://www.rfc-editor.org/rfc/rfc9180
+
+Rooted:
+  rule: >-
+    A keyring's root names its principal: an account's the user id, an audience's its (table, row id),
+    each bounded by Convex's longest identifier and id and refused `limitExceeded` past them. A device
+    seals to a row only under the keyring whose verified root names that row, or whose one `Named`
+    entry names the id it was adopted under, and only while that log admits its own account.
+  from: [Keyring, principles.Authorization]
+
+Separated:
+  rule: >-
+    A key's 32-byte secret is never used directly: its X25519 scalar, its AEAD key and its id input
+    are each expanded from it with HKDF under their own label.
+  from: [Keyring]
+  source:
+    - name: HMAC-based Extract-and-Expand Key Derivation Function (RFC 5869)
+      what: one secret expanded under distinct labels into independent keys
+      url: https://www.rfc-editor.org/rfc/rfc5869
+
+Sender:
+  rule: >-
+    Values are sealed under a sender key, one per writing device and generation, admitted only by its
+    sender record: the key wrapped to the generation's public half and signed by the device that drew
+    it over the keyring's root, the generation's id, the sender key's id and the wrap's digest. A
+    record is admitted only when its signer belonged under the generation it names: a device that
+    generation admits (Generation), or a sealer that was a member while it was the newest. A later
+    removal does not reach back, so a removed member's earlier records and values keep opening, and
+    its record under a generation opened after its removal is refused, and so is every value under
+    that key. No signature tells a later record naming an older generation from an earlier one; a
+    removed member's new writes are refused by the deployment's own authorization of the mutation.
+  from: [Keyring, Generation, principles.Authorization, principles.NoLoss]
+  source:
+    - name: Signal, Sender Keys (Sesame)
+      what: one key per sender a group's members unwrap once, then open every message under it
+      url: https://signal.org/docs/specifications/sesame/
+
+Generation:
+  rule: >-
+    An audience's entry or sender record signed by device D is admitted only when D is a device of a
+    member account I at the account generation the audience's newest `Key` before it wraps I to (for
+    entries before the first `Key`, that key), and I is still a member; so a device removed from its
+    account acts in an audience exactly until the audience is re-keyed to the account's next
+    generation. A member added after the first `Key` signs under the account generation its `Add`
+    names, `recipient`, signed by the adding device, never one a wrap row names; an audience's `Add`
+    of an account after its first `Key` names one, every other `Add` names none, and an `Add` that
+    breaks this is refused.
+  from: [Keyring, principles.Authorization]
+
+Recipient:
+  rule: >-
+    An unwrapped generation is kept only when its public half is the one its `Key` entry names, and
+    an unlinked previous generation only when its id is the one the previous `Key` names; a wrap whose
+    key does not match the id it is filed under does not open.
+  from: [Keyring]
+
+Strict:
+  rule: >-
+    Entry and sender-record signatures are verified strictly (Ed25519's `verify_strict`), and a
+    member of a curve kind whose key is not a point or is of small order is refused at its `Add`.
+  from: [Keyring]
+  source:
+    - name: Edwards-Curve Digital Signature Algorithm (RFC 8032)
+      what: Ed25519, and the canonical encodings a strict verifier insists on
+      url: https://www.rfc-editor.org/rfc/rfc8032
+
+Split:
+  rule: >-
+    A device keeps every log it verified, and an answer is read only as an extension of the kept tip:
+    one that does not hold that tip at the kept length is a split, raised and never replacing the
+    log.
+  from: [Keyring, sync/peers.Chain]
+
+Entropy:
+  rule: >-
+    Every key, nonce and HPKE ephemeral is drawn from the sealing stream, one draw of the core's
+    entropy handed it at open, which ratchets: each draw replaces its secret with a keyed hash of it,
+    so a memory image of a running core yields no earlier draw; no seal reads the OS, and none runs
+    inside a replicated run, whose draws are seeded (docs/engineering/shape.yaml, Entropy).
+  from: [principles.Deterministic]

@@ -164,4 +164,40 @@ export const DIGEST_DECLARATION = {
     hash: "hmac",
     about: "A page's sealed span bounds: their keys and nonces.",
   },
+
+  sealKey: {
+    path: "seal/key",
+    hash: "sha256",
+    about: "A sealing key's id, which commits to its secret.",
+  },
+  sealEntry: {
+    path: "seal/entry",
+    hash: "sha256",
+    about: "A keyring's log entry, which the next entry's `prev` names.",
+  },
+  sealMembers: {
+    path: "seal/members",
+    hash: "sha256",
+    about: "The members and recipients a keyring's key is wrapped to.",
+  },
+  sealWrap: {
+    path: "seal/wrap",
+    hash: "sha256",
+    about: "A sender key's wrap, as its sender record signs it.",
+  },
+  sealBound: {
+    path: "seal/bound",
+    hash: "sha256",
+    about: "What a sealed value is bound to: its keyring, table and field.",
+  },
+  sealDraw: {
+    path: "seal/draw",
+    hash: "hmac",
+    about: "A draw of the sealing stream.",
+  },
+  sealRatchet: {
+    path: "seal/ratchet",
+    hash: "hmac",
+    about: "The sealing stream's next secret, which replaces the one it is keyed by.",
+  },
 } as const;

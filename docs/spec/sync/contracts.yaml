@@ -40,5 +40,6 @@ Admit:
 Rebuilt:
   rule: >-
     An incompatible artifact or store is rebuilt, never aliased, versioned by hand or translated; the
-    outbox alone is read across versions (storage/outbox.md, Frozen).
+    outbox and sealed data alone are read across versions (storage/outbox.md, Frozen;
+    fields/sealed.yaml, Frozen).
   from: [principles.NoCompat]

@@ -1510,6 +1510,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["kinds scale", bench, ["scale", "engine"]],
     ["kinds g21", bench, ["scale", "g21"]],
     ["kinds record bytes", bench, ["scale", "ids"]],
+    ["seal scale", bench, ["scale", "seal"]],
     ["kinds chains (g9)", bench, ["scale", "g9"]],
     ["kinds g19", bench, ["scale", "g19"]],
     ["kinds g20", bench, ["scale", "g20"]],

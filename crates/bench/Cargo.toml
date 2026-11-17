@@ -73,6 +73,7 @@ mio = { workspace = true, optional = true }
 noq-proto = { workspace = true, optional = true }
 pack = { workspace = true, optional = true }
 remote = { workspace = true, features = ["bench"] }
+seal = { workspace = true }
 runtime = { workspace = true, optional = true, features = ["bench"] }
 rustls = { workspace = true, optional = true }
 storage = { workspace = true, features = ["bench"] }

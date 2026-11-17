@@ -12,6 +12,7 @@ members = [
   "crates/pack",
   "crates/remote",
   "crates/runtime",
+  "crates/seal",
   "crates/sequence",
   "crates/storage",
   "crates/value",
@@ -123,6 +124,7 @@ lsm = { path = "crates/lsm" }
 pack = { path = "crates/pack" }
 remote = { path = "crates/remote" }
 runtime = { path = "crates/runtime" }
+seal = { path = "crates/seal" }
 sequence = { path = "crates/sequence" }
 storage = { path = "crates/storage" }
 value = { path = "crates/value" }
@@ -227,6 +229,12 @@ sec1 = { version = "0.8", default-features = false, features = ["der"] }
 sha1 = "0.11"
 spki = { version = "0.8", features = ["alloc"] }
 x25519-dalek = { version = "3", default-features = false, features = ["static_secrets"] }
+
+# Sealing (`crates/seal`): HPKE (RFC 9180) over the runtime's own x25519-dalek, hkdf and sha2, and
+# XChaCha20-Poly1305, the one AEAD of sealed values (docs/spec/fields/sealed.yaml, Envelope).
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["zeroize"] }
+hpke = { version = "0.15.1", default-features = false, features = ["x25519", "chacha"] }
+zeroize = { version = "1.9", default-features = false }
 
 # Stock iroh and its relay, the endpoint gate's other side (`crates/bench`'s `endpoint` feature);
 # no shipped crate links them, or tokio (`deny.toml`, the `engines` task).

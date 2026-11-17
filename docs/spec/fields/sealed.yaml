@@ -1,0 +1,49 @@
+# Sealed: a field only its audience's members' devices can read, held everywhere else as an envelope
+# the deployment stores, orders and authorizes without reading.
+
+Envelope:
+  rule: >-
+    A sealed value is one envelope, `version ‖ sender key id ‖ nonce ‖ XChaCha20-Poly1305(padded
+    codec value) ‖ tag`, 57 bytes over its padded plaintext: the value in the binary codec, sealed under
+    the sender key its id names with a 24-byte nonce from the sealing stream (sync/keys.yaml,
+    Entropy); XChaCha20-Poly1305 is the one AEAD, and an envelope that does not authenticate is
+    refused, never shown.
+  from: [sync/keys.Sender, principles.OnePath, principles.Typed]
+  source:
+    - name: XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha)
+      what: a 24-byte nonce drawn at random per value, which no counter has to coordinate
+      url: https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-xchacha
+    - name: ChaCha20 and Poly1305 for IETF Protocols (RFC 8439)
+      what: the AEAD construction XChaCha20 extends
+      url: https://www.rfc-editor.org/rfc/rfc8439
+
+Bound:
+  rule: >-
+    An envelope's additional data is one digest of its keyring's root, the table and the field its
+    validator sits at, then the row id when the call names one as an argument, then its header; a
+    value moved to another keyring, field or named row does not open. Binding any other plain field is
+    a stated limit with no option; a table past Convex's longest identifier, a field past its longest
+    field name or a row id past its longest id is refused `limitExceeded`.
+  from: [Envelope, sync/keys.Rooted, principles.OnePath]
+
+Padded:
+  rule: >-
+    Every plaintext is padded with zeros to its Padmé length before sealing, always and with no knob:
+    a length `L` rounds up to a multiple of `2^(E − ⌊log₂ E⌋ − 1)`, `E = ⌊log₂ L⌋`, so it leaks
+    `O(log log L)` bits and costs at most 11.6%; the codec value is self-delimiting, so a reader stops
+    before the padding.
+  from: [Envelope, principles.OnePath]
+  source:
+    - name: Nikitin et al., Reducing Metadata Leakage from Encrypted Files and Communication with PURBs (PETS 2019)
+      what: Padmé, padding whose overhead and leakage both shrink with the length
+      url: https://petsymposium.org/2019/files/papers/issue4/popets-2019-0056.pdf
+
+Frozen:
+  rule: >-
+    Envelopes, wraps, sender records and keyring entries are frozen layouts, declared once
+    (`packages/embedded/src/contract/seal.ts`) and generated, with their signature, HPKE and HKDF
+    labels: only members' devices can write them, under keys no later version can re-seal, so a later
+    algorithm or layout is a new version beside this one, every later version reads each version,
+    and no contract rotation makes one unreadable; beside storage/outbox.md's Frozen, the second of
+    Principle 9's two exceptions.
+  from: [principles.NoCompat, principles.NoLoss]

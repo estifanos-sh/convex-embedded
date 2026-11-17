@@ -53,7 +53,9 @@ it; never work around the check.
   the C ABI (`crates/host/src/abi/c/mod.rs`), which `Sources/ConvexMobile/Core.swift` alone calls;
   `Sources/ConvexMobile/Wire` holds the generated wire types beside their hand-written `Codec.swift`.
 - `crates/`: `value` (the binary codec and Convex `Value`), `lsm` (the storage engine), `storage`
-  (the store: keyspaces, views, fields, search, query), `sequence` (the engine's Rust port),
+  (the store: keyspaces, views, fields, search, query), `seal` (end-to-end sealing: device keys,
+  keyrings and their signed logs, wraps, sender records, envelopes; wired into no shipped crate
+  yet), `sequence` (the engine's Rust port),
   `remote` (the replication driver), `binding` (the generated call table), `node` (the Node and
   Bun addon and the browser module), `host` (the native host loop: the core's serial thread, its
   inbox and its one timer; and the library iOS and Android link, its C ABI (`abi-c`) and JNI
@@ -78,7 +80,7 @@ it; never work around the check.
   `lib/domain.ts`, `lib/icu.ts`, `bundler/contract.ts` and `storage/call.ts`; `packages/kotlin/src/main/kotlin/dev/convex/embedded/wire/Wire.kt`,
   `Limits.kt` and `Contract.kt`; `packages/kotlin/src/main/kotlin/dev/convex/android/EmbeddedErrorCode.kt`; `packages/swift/Sources/ConvexMobile/Wire/Wire.swift`,
   `Limits.swift` and `Contract.swift`; `packages/swift/Sources/ConvexMobile/ErrorCode.swift`; `crates/value/src/limits.rs`,
-  `crates/value/src/domain.rs`, `crates/value/src/digests.txt`, `crates/storage/src/types/push.rs`, `crates/binding/src/call.rs`, `packages/embedded/cpp/ConvexEmbeddedPerformed.hpp`,
+  `crates/value/src/domain.rs`, `crates/value/src/digests.txt`, `crates/storage/src/types/push.rs`, `crates/seal/src/layout.rs`, `crates/binding/src/call.rs`, `packages/embedded/cpp/ConvexEmbeddedPerformed.hpp`,
   `crates/storage/src/keyspace/records.txt`, `crates/host/include/convex_embedded_host.h`;
   each application's `_embedded/` (its contract, `local`, each module's builders, and its
   transports under `_embedded/transport/`) (`demos/notes/convex/_embedded/contract.ts`).
@@ -120,9 +122,12 @@ existing one fits, a paid service or credential, or shared infrastructure goes t
    reading the paths and by cross-model review; there are no test suites. Size is reported, never
    gated.
 9. **Nothing ships for compatibility before release.** A protocol or layout change rotates its
-   contract and deletes the old path; no aliases or translation paths. The one exception is the
+   contract and deletes the old path; no aliases or translation paths. The two exceptions are the
    outbox (`docs/spec/storage/outbox.md`, Frozen): the writes a store has not sent, kept in a
-   format frozen for good, which a later version that cannot read the store replays after emptying it.
+   format frozen for good, which a later version that cannot read the store replays after emptying
+   it; and sealed data (`docs/spec/fields/sealed.yaml`, Frozen): the envelopes, wraps, sender
+   records and keyring entries only members' devices can write, in layouts frozen for good, which
+   every later version reads.
 
 ## Commands
 

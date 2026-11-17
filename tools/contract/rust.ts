@@ -30,6 +30,11 @@ const TYPES: Record<string, string> = {
   encoded: "Encoded",
   bytes: "Vec<u8>",
   records: "Parts",
+  b16: "[u8; 16]",
+  b24: "[u8; 24]",
+  b32: "[u8; 32]",
+  b48: "[u8; 48]",
+  b64: "[u8; 64]",
 };
 const WRITE: Record<string, string> = {
   bool: "out.bool(*{0})",
@@ -45,6 +50,11 @@ const WRITE: Record<string, string> = {
   encoded: "Encoded::write({0}, out)",
   bytes: "out.bytes({0})",
   records: "Parts::encode({0}, out)",
+  b16: "out.raw({0})",
+  b24: "out.raw({0})",
+  b32: "out.raw({0})",
+  b48: "out.raw({0})",
+  b64: "out.raw({0})",
 };
 const READ: Record<string, string> = {
   bool: "input.bool()",
@@ -60,6 +70,11 @@ const READ: Record<string, string> = {
   encoded: "Encoded::read(input)",
   bytes: "input.bytes()",
   records: "Parts::decode(input)",
+  b16: "input.array::<16>()",
+  b24: "input.array::<24>()",
+  b32: "input.array::<32>()",
+  b48: "input.array::<48>()",
+  b64: "input.array::<64>()",
 };
 const SKIP: Record<string, string> = {
   bool: "input.bool()?;",
@@ -75,10 +90,27 @@ const SKIP: Record<string, string> = {
   encoded: "Value::skip(input)?;",
   bytes: "input.slice()?;",
   records: "input.slice()?;",
+  b16: "input.take(16)?;",
+  b24: "input.take(24)?;",
+  b32: "input.take(32)?;",
+  b48: "input.take(48)?;",
+  b64: "input.take(64)?;",
 };
 // A store operation borrows its bytes from the call they arrived in rather than copying them.
 const BORROWED: Record<string, [string, string]> = { bytes: ["&[u8]", "input.slice()?"] };
-const COPIED = new Set(["bool", "flag", "u32", "i64", "bigint", "f64"]);
+const COPIED = new Set([
+  "bool",
+  "flag",
+  "u32",
+  "i64",
+  "bigint",
+  "f64",
+  "b16",
+  "b24",
+  "b32",
+  "b48",
+  "b64",
+]);
 
 export const snake = (name: string): string =>
   name.replaceAll(".", "_").replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);

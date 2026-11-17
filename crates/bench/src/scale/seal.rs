@@ -1,0 +1,1012 @@
+//! The `seal` row: the acts of sealing at `n` and `10n` through `crates/seal`, each counted by the
+//! work its calls do (bytes written, X25519 scalar multiplications, Ed25519 signatures and
+//! verifies, AEAD calls), and the `gate` lines `run.ts --race scale` reads. A team of `n` members
+//! of two devices each, `n / 2.5` writers and `100n` notes of 300 bytes; Relay's two organisations
+//! of `n / 2` shared devices and `n` exchanges an organisation.
+//!
+//! Each primitive's work is fixed by its construction, so a call adds it: an HPKE wrap is two
+//! scalar multiplications (the ephemeral key and the agreement) and one AEAD, an unwrap one and
+//! one, a generation's public half one more (docs/spec/sync/keys.yaml, Recipient), a log verified
+//! one verify an entry, a sender record one sign or one verify.
+
+use std::collections::BTreeMap;
+
+use seal::layout::{Entry, Kind, Member, Name, Op, Sender, Wrap};
+use seal::{Bound, Device, Entropy, Held, KEY_ID, Key, Log, Recipient, SealError};
+use value::{Digest, Value};
+
+const BODY: usize = 300;
+
+#[derive(Clone, Copy, Default)]
+struct Count {
+    bytes: u64,
+    scalar: u64,
+    sign: u64,
+    verify: u64,
+    aead: u64,
+}
+
+impl Count {
+    fn bytes(&mut self, bytes: usize) {
+        self.bytes += u64::try_from(bytes).unwrap_or(u64::MAX);
+    }
+
+    fn verifies(&mut self, entries: usize) {
+        self.verify += u64::try_from(entries).unwrap_or(u64::MAX);
+    }
+}
+
+/// A verifier's holdings: the account logs it verified and each key's recipients, the wrap rows'
+/// columns.
+#[derive(Default)]
+struct Holdings {
+    accounts: BTreeMap<Digest, Log>,
+    recipients: BTreeMap<[u8; KEY_ID], Vec<Recipient>>,
+}
+
+impl Held for Holdings {
+    fn account(&self, root: &Digest) -> Option<&Log> {
+        self.accounts.get(root)
+    }
+
+    fn recipients(&self, key: &[u8; KEY_ID]) -> Option<&[Recipient]> {
+        self.recipients.get(key).map(Vec::as_slice)
+    }
+}
+
+/// The signing side: the sealing stream every act draws from and what the acts counted.
+struct Acts {
+    entropy: Entropy,
+    count: Count,
+}
+
+impl Acts {
+    fn device(&mut self) -> Result<Device, SealError> {
+        Device::new(&self.entropy.draw())
+    }
+
+    fn entry(&mut self, device: &Device, log: &mut Vec<Entry>, op: Op) -> Result<(), SealError> {
+        let prev = match log.last() {
+            Some(last) => last.digest()?,
+            None => [0; 32],
+        };
+        let entry = Entry::signed(device, prev, op)?;
+        self.count.sign += 1;
+        self.count.bytes(entry.size());
+        log.push(entry);
+        Ok(())
+    }
+
+    fn wrap(&mut self, root: &Digest, recipient: &[u8; 32], key: &Key) -> Result<Wrap, SealError> {
+        let wrap = seal::wrap(&mut self.entropy, root, recipient, key)?;
+        self.count.scalar += 2;
+        self.count.aead += 1;
+        self.count.bytes(seal::WRAPPED);
+        Ok(wrap)
+    }
+
+    /// A new generation: its key, its public half, and the link to the one it replaces.
+    fn key(
+        &mut self,
+        root: &Digest,
+        older: Option<&Key>,
+        recipients: &[Recipient],
+    ) -> Result<(Key, Op), SealError> {
+        let key = Key::fresh(&mut self.entropy)?;
+        let holder = key.holder()?;
+        self.count.scalar += 1;
+        let prev = match older {
+            Some(older) => {
+                self.count.aead += 1;
+                Some(seal::link(&mut self.entropy, root, &key, older)?)
+            }
+            None => None,
+        };
+        let op = Op::Key {
+            id: *key.id(),
+            recipient: *holder.public(),
+            members: seal::committed(recipients)?,
+            prev,
+        };
+        Ok((key, op))
+    }
+
+    /// A seed sealed under an account's key, as a link member's is so every device shows its code.
+    fn seed(&mut self, root: &Digest, key: &Key) -> Result<(), SealError> {
+        let mut out = Vec::new();
+        let seed = self.entropy.draw();
+        Bound::new(root, "_embedded", "link")?.seal(
+            &mut self.entropy,
+            None,
+            key,
+            &seed,
+            &mut out,
+        )?;
+        self.count.aead += 1;
+        self.count.bytes(out.len());
+        Ok(())
+    }
+
+    fn sender(
+        &mut self,
+        device: &Device,
+        root: &Digest,
+        generation: (&[u8; KEY_ID], &[u8; 32]),
+    ) -> Result<(Key, Sender), SealError> {
+        let key = Key::fresh(&mut self.entropy)?;
+        let record = Sender::signed(device, &mut self.entropy, root, generation, &key)?;
+        self.count.sign += 1;
+        self.count.scalar += 2;
+        self.count.aead += 1;
+        self.count.bytes(record.size());
+        Ok((key, record))
+    }
+}
+
+/// An account: its devices, its link and recovery members, its log, and its newest key.
+struct Account {
+    devices: Vec<Device>,
+    link: Device,
+    recovery: Device,
+    log: Vec<Entry>,
+    key: Key,
+    public: [u8; 32],
+    /// The account key's wrap to each of its members, by member key.
+    wraps: BTreeMap<[u8; 32], Wrap>,
+}
+
+impl Account {
+    fn root(&self) -> Result<Digest, SealError> {
+        self.log
+            .first()
+            .ok_or_else(|| SealError::malformed("an account with no log"))?
+            .digest()
+    }
+
+    fn members(&self) -> Vec<Recipient> {
+        Self::recipients(&self.devices, &self.link, &self.recovery)
+    }
+
+    fn recipients(devices: &[Device], link: &Device, recovery: &Device) -> Vec<Recipient> {
+        let mut members: Vec<Recipient> = devices
+            .iter()
+            .map(|device| (Kind::Device, device))
+            .chain([(Kind::Link, link), (Kind::Recovery, recovery)])
+            .map(|(kind, device)| Recipient {
+                member: Member {
+                    kind,
+                    key: device.key(),
+                },
+                recipient: *device.holder().public(),
+            })
+            .collect();
+        members.sort_by_key(|each| each.member.key);
+        members
+    }
+
+    /// An account's first device trusted on first use, its link and recovery members, its first
+    /// key wrapped to the three, and every further device linked by the code.
+    fn new(acts: &mut Acts, user: &str, devices: usize) -> Result<Self, SealError> {
+        let first = acts.device()?;
+        let link = acts.device()?;
+        let recovery = acts.device()?;
+        let mut log = Vec::new();
+        acts.entry(
+            &first,
+            &mut log,
+            Op::Root {
+                name: Name::Account {
+                    user: user.to_owned(),
+                },
+                member: Member {
+                    kind: Kind::Device,
+                    key: first.key(),
+                },
+            },
+        )?;
+        for (kind, member) in [(Kind::Link, &link), (Kind::Recovery, &recovery)] {
+            acts.entry(
+                &first,
+                &mut log,
+                Op::Add {
+                    member: Member {
+                        kind,
+                        key: member.key(),
+                    },
+                    recipient: None,
+                },
+            )?;
+        }
+        let root = log[0].digest()?;
+        let devices_held = vec![first];
+        let (key, op) = acts.key(
+            &root,
+            None,
+            &Self::recipients(&devices_held, &link, &recovery),
+        )?;
+        acts.entry(&devices_held[0], &mut log, op)?;
+        let mut account = Self {
+            public: *key.holder()?.public(),
+            key,
+            devices: devices_held,
+            link,
+            recovery,
+            log,
+            wraps: BTreeMap::new(),
+        };
+        for member in account.members() {
+            let wrap = acts.wrap(&root, &member.recipient, &account.key)?;
+            account.wraps.insert(member.member.key, wrap);
+        }
+        for _ in 1..devices {
+            account.linked(acts)?;
+        }
+        Ok(account)
+    }
+
+    /// A device linked by the code: the link member signs its `Add`, and the new device removes
+    /// the spent link and adds the next one; the account key wrapped to both, the next link's seed
+    /// sealed under it.
+    fn linked(&mut self, acts: &mut Acts) -> Result<(), SealError> {
+        let root = self.root()?;
+        let device = acts.device()?;
+        let next = acts.device()?;
+        acts.entry(
+            &self.link,
+            &mut self.log,
+            Op::Add {
+                member: Member {
+                    kind: Kind::Device,
+                    key: device.key(),
+                },
+                recipient: None,
+            },
+        )?;
+        acts.entry(
+            &device,
+            &mut self.log,
+            Op::Remove {
+                member: Member {
+                    kind: Kind::Link,
+                    key: self.link.key(),
+                },
+            },
+        )?;
+        acts.entry(
+            &device,
+            &mut self.log,
+            Op::Add {
+                member: Member {
+                    kind: Kind::Link,
+                    key: next.key(),
+                },
+                recipient: None,
+            },
+        )?;
+        for member in [&device, &next] {
+            let wrap = acts.wrap(&root, member.holder().public(), &self.key)?;
+            self.wraps.insert(member.key(), wrap);
+        }
+        acts.seed(&root, &self.key)?;
+        self.wraps.remove(&self.link.key());
+        self.link = next;
+        self.devices.push(device);
+        Ok(())
+    }
+
+    /// Removes the account's last device and rotates its key: the removal, the link replaced, a new
+    /// key wrapped to every remaining member; answers the removed device.
+    fn revoke(&mut self, acts: &mut Acts) -> Result<Device, SealError> {
+        let root = self.root()?;
+        let gone = self
+            .devices
+            .pop()
+            .ok_or_else(|| SealError::malformed("an account with no device to remove"))?;
+        let next = acts.device()?;
+        for op in [
+            Op::Remove {
+                member: Member {
+                    kind: Kind::Device,
+                    key: gone.key(),
+                },
+            },
+            Op::Remove {
+                member: Member {
+                    kind: Kind::Link,
+                    key: self.link.key(),
+                },
+            },
+            Op::Add {
+                member: Member {
+                    kind: Kind::Link,
+                    key: next.key(),
+                },
+                recipient: None,
+            },
+        ] {
+            acts.entry(&self.devices[0], &mut self.log, op)?;
+        }
+        self.link = next;
+        let (key, op) = acts.key(&root, Some(&self.key), &self.members())?;
+        acts.entry(&self.devices[0], &mut self.log, op)?;
+        self.public = *key.holder()?.public();
+        self.key = key;
+        self.wraps.clear();
+        for member in self.members() {
+            let wrap = acts.wrap(&root, &member.recipient, &self.key)?;
+            self.wraps.insert(member.member.key, wrap);
+        }
+        acts.seed(&root, &self.key)?;
+        Ok(gone)
+    }
+}
+
+/// An audience: its log, its newest key, and that key's wrap to each member account.
+struct Audience {
+    log: Vec<Entry>,
+    key: Key,
+    recipients: Vec<Recipient>,
+    wraps: BTreeMap<Digest, Wrap>,
+    /// Every wrap row any of its generations was given.
+    retained: u64,
+}
+
+impl Audience {
+    fn root(&self) -> Result<Digest, SealError> {
+        self.log
+            .first()
+            .ok_or_else(|| SealError::malformed("an audience with no log"))?
+            .digest()
+    }
+
+    fn recipients(members: &[&Account]) -> Result<Vec<Recipient>, SealError> {
+        let mut recipients = Vec::new();
+        for member in members {
+            recipients.push(Recipient {
+                member: Member {
+                    kind: Kind::Account,
+                    key: member.root()?,
+                },
+                recipient: member.public,
+            });
+        }
+        recipients.sort_by_key(|each| each.member.key);
+        Ok(recipients)
+    }
+
+    /// Created by `members[0]`'s first device: the root, an `Add` a member, the first key wrapped
+    /// to every member account.
+    fn new(
+        acts: &mut Acts,
+        table: &str,
+        row: &str,
+        members: &[&Account],
+    ) -> Result<Self, SealError> {
+        let signer = &members[0].devices[0];
+        let mut log = Vec::new();
+        acts.entry(
+            signer,
+            &mut log,
+            Op::Root {
+                name: Name::Audience {
+                    table: table.to_owned(),
+                    row: row.to_owned(),
+                },
+                member: Member {
+                    kind: Kind::Account,
+                    key: members[0].root()?,
+                },
+            },
+        )?;
+        for member in &members[1..] {
+            acts.entry(
+                signer,
+                &mut log,
+                Op::Add {
+                    member: Member {
+                        kind: Kind::Account,
+                        key: member.root()?,
+                    },
+                    recipient: None,
+                },
+            )?;
+        }
+        let root = log[0].digest()?;
+        let recipients = Self::recipients(members)?;
+        let (key, op) = acts.key(&root, None, &recipients)?;
+        acts.entry(signer, &mut log, op)?;
+        let mut wraps = BTreeMap::new();
+        for each in &recipients {
+            wraps.insert(each.member.key, acts.wrap(&root, &each.recipient, &key)?);
+        }
+        Ok(Self {
+            log,
+            key,
+            retained: u64::try_from(recipients.len()).unwrap_or(u64::MAX),
+            recipients,
+            wraps,
+        })
+    }
+
+    /// A new key linking the old one, wrapped to every member account in `members`.
+    fn rekey(
+        &mut self,
+        acts: &mut Acts,
+        signer: &Device,
+        members: &[&Account],
+    ) -> Result<(), SealError> {
+        let root = self.root()?;
+        let recipients = Self::recipients(members)?;
+        let (key, op) = acts.key(&root, Some(&self.key), &recipients)?;
+        acts.entry(signer, &mut self.log, op)?;
+        self.wraps.clear();
+        for each in &recipients {
+            self.wraps
+                .insert(each.member.key, acts.wrap(&root, &each.recipient, &key)?);
+        }
+        self.key = key;
+        self.retained += u64::try_from(recipients.len()).unwrap_or(u64::MAX);
+        self.recipients = recipients;
+        Ok(())
+    }
+
+    fn generation(&self) -> Result<([u8; KEY_ID], [u8; 32]), SealError> {
+        Ok((*self.key.id(), *self.key.holder()?.public()))
+    }
+}
+
+/// What one size's acts counted, by act.
+struct Sized {
+    acts: Vec<(&'static str, Count)>,
+    /// Each refusal a rule makes, and whether it refused.
+    refusals: Vec<(&'static str, bool)>,
+    /// The wrap rows the deployment keeps for the team when every generation's are kept, as
+    /// docs/spec/sync/keys.yaml, Generation needs them to admit the team's older entries.
+    retained: u64,
+}
+
+/// A wrap row: its bytes, and the key id, member and recipient columns beside them.
+const WRAP_ROW: u64 = (seal::WRAPPED + KEY_ID + 1 + 32 + 32) as u64;
+
+/// A string value whose encoding in the codec is `bytes` long.
+fn value(bytes: usize) -> Vec<u8> {
+    let mut text = "n".repeat(bytes);
+    while Value::String(text.clone()).encode().len() > bytes {
+        text.pop();
+    }
+    Value::String(text).encode()
+}
+
+/// The team: `members` accounts of two devices, `writers` of them sealing `notes` notes, then a
+/// fresh device of the last member reading them all, a member added, a device linked, a member
+/// removed and a device removed.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one act after another, as the design counts them"
+)]
+fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Sized, SealError> {
+    let mut acts = Acts {
+        entropy: Entropy::new(seed),
+        count: Count::default(),
+    };
+    let mut out = Vec::new();
+    let accounts = (0..members)
+        .map(|index| Account::new(&mut acts, &format!("user{index:0>27}"), 2))
+        .collect::<Result<Vec<_>, _>>()?;
+    let everyone: Vec<&Account> = accounts.iter().collect();
+    let team = Audience::new(
+        &mut acts,
+        "teams",
+        "k57a2rxtq5ah8sx7cn1n6jd2hd7rprh0",
+        &everyone,
+    )?;
+    let root = team.root()?;
+    let generation = team.generation()?;
+    let mut senders = Vec::new();
+    for writer in &accounts[..writers] {
+        senders.push(acts.sender(&writer.devices[0], &root, (&generation.0, &generation.1))?);
+    }
+    let body = value(BODY);
+    let bound = Bound::new(&root, "notes", "body")?;
+    acts.count = Count::default();
+    let mut envelopes = Vec::with_capacity(notes);
+    for note in 0..notes {
+        let mut envelope = Vec::new();
+        bound.seal(
+            &mut acts.entropy,
+            None,
+            &senders[note % writers].0,
+            &body,
+            &mut envelope,
+        )?;
+        acts.count.aead += 1;
+        acts.count.bytes(envelope.len());
+        envelopes.push(envelope);
+    }
+    let mut per = acts.count;
+    let rows = u64::try_from(notes).unwrap_or(1);
+    per.bytes /= rows;
+    per.aead /= rows;
+    out.push(("seal a value", per));
+
+    let reader = &accounts[members - 1];
+    let reader_root = reader.root()?;
+    let device = &reader.devices[1];
+    let mut read = Count::default();
+    let mut held = Holdings::default();
+    for account in [reader, &accounts[0]]
+        .into_iter()
+        .chain(accounts[1..writers].iter())
+    {
+        let log = Log::verify(&account.log, &held)?;
+        read.verifies(account.log.len());
+        held.accounts.insert(*log.root(), log);
+    }
+    held.recipients
+        .insert(*team.key.id(), team.recipients.clone());
+    let team_log = Log::verify(&team.log, &held)?;
+    read.verifies(team.log.len());
+    let own = held
+        .accounts
+        .get(&reader.root()?)
+        .ok_or_else(|| SealError::malformed("the reader's own log"))?;
+    let (account_key, account_holder) = own.unwrap(
+        device.holder(),
+        reader
+            .wraps
+            .get(&device.key())
+            .ok_or_else(|| SealError::malformed("the reader's wrap"))?,
+    )?;
+    read.scalar += 2;
+    read.aead += 1;
+    drop(account_key);
+    let (team_key, team_holder) = team_log.unwrap(
+        &account_holder,
+        team.wraps
+            .get(&reader.root()?)
+            .ok_or_else(|| SealError::malformed("the reader's team wrap"))?,
+    )?;
+    read.scalar += 2;
+    read.aead += 1;
+    let mut opened = BTreeMap::new();
+    for (key, record) in &senders {
+        let sender = team_log.sender((&team_key, &team_holder), key.id(), record)?;
+        read.verify += 1;
+        read.scalar += 1;
+        read.aead += 1;
+        opened.insert(*sender.id(), sender);
+    }
+    let mut plain = Vec::with_capacity(BODY + seal::OVERHEAD);
+    for envelope in &envelopes {
+        let id = seal::sealed_under(envelope)
+            .ok_or_else(|| SealError::malformed("an envelope's header"))?;
+        let sender = opened
+            .get(&id)
+            .ok_or_else(|| SealError::unadmitted("a value under no admitted sender"))?;
+        plain.clear();
+        let opened = bound.open(None, sender, envelope, &mut plain)?;
+        read.aead += 1;
+        if opened.get(..body.len()) != Some(&body[..]) {
+            return Err(SealError::forged("a note"));
+        }
+    }
+    out.push(("fresh device reads every note", read));
+
+    let mut kept = team_log;
+    let creator = &accounts[0].devices[0];
+    acts.count = Count::default();
+    let joiner = Account::new(
+        &mut Acts {
+            entropy: Entropy::new(acts.entropy.draw()),
+            count: Count::default(),
+        },
+        &format!("user{:0>27}", "joiner"),
+        1,
+    )?;
+    let mut log = team.log.clone();
+    acts.entry(
+        creator,
+        &mut log,
+        Op::Add {
+            member: Member {
+                kind: Kind::Account,
+                key: joiner.root()?,
+            },
+            recipient: Some(joiner.public),
+        },
+    )?;
+    acts.wrap(&root, &joiner.public, &team.key)?;
+    out.push(("add a member", acts.count));
+    let verified = Log::verify(&joiner.log, &Holdings::default())?;
+    held.accounts.insert(*verified.root(), verified);
+    kept.extend(&log, &held)?;
+    let early = acts.sender(&joiner.devices[0], &root, (&generation.0, &generation.1))?;
+    let mut bare = team.log.clone();
+    acts.entry(
+        creator,
+        &mut bare,
+        Op::Add {
+            member: Member {
+                kind: Kind::Account,
+                key: joiner.root()?,
+            },
+            recipient: None,
+        },
+    )?;
+    let bare = Log::verify(&bare, &held);
+
+    let mut linking = Account::new(
+        &mut Acts {
+            entropy: Entropy::new(acts.entropy.draw()),
+            count: Count::default(),
+        },
+        &format!("user{:0>27}", "linking"),
+        1,
+    )?;
+    acts.count = Count::default();
+    linking.linked(&mut acts)?;
+    out.push(("link a device", acts.count));
+    Log::verify(&linking.log, &Holdings::default())?;
+    let mut refusals = Vec::new();
+    let mut reused = linking.log.clone();
+    for _ in 0..2 {
+        let device = acts.device()?;
+        acts.entry(
+            &linking.link,
+            &mut reused,
+            Op::Add {
+                member: Member {
+                    kind: Kind::Device,
+                    key: device.key(),
+                },
+                recipient: None,
+            },
+        )?;
+    }
+    refusals.push((
+        "an audience's add after its key naming no recipient",
+        matches!(bare, Err(SealError::Malformed(_))),
+    ));
+    refusals.push((
+        "a link member's second add",
+        matches!(
+            Log::verify(&reused, &Holdings::default()),
+            Err(SealError::Unadmitted(_))
+        ),
+    ));
+
+    let mut team = team;
+    team.log = log;
+    team.retained += 1;
+    acts.count = Count::default();
+    let remove = Member {
+        kind: Kind::Account,
+        key: joiner.root()?,
+    };
+    acts.entry(creator, &mut team.log, Op::Remove { member: remove })?;
+    team.rekey(&mut acts, creator, &everyone)?;
+    out.push(("remove a member", acts.count));
+    held.recipients
+        .insert(*team.key.id(), team.recipients.clone());
+    kept.extend(&team.log, &held)?;
+
+    let mut accounts = accounts;
+    acts.count = Count::default();
+    let gone = accounts[0].revoke(&mut acts)?;
+    let everyone: Vec<&Account> = accounts.iter().collect();
+    let signer = &accounts[0].devices[0];
+    team.rekey(&mut acts, signer, &everyone)?;
+    out.push(("remove a device", acts.count));
+    let creator = held
+        .accounts
+        .get_mut(&accounts[0].root()?)
+        .ok_or_else(|| SealError::malformed("the creator's log"))?;
+    creator.extend(&accounts[0].log, &Holdings::default())?;
+    held.recipients
+        .insert(*team.key.id(), team.recipients.clone());
+    kept.extend(&team.log, &held)?;
+
+    let retained = team.retained;
+    refusals.push((
+        "a removed member's earlier sender record still opening",
+        kept.sender((&team_key, &team_holder), early.0.id(), &early.1)
+            .is_ok(),
+    ));
+    let (team_key, team_holder) = kept.unwrap(
+        &account_holder,
+        team.wraps
+            .get(&reader_root)
+            .ok_or_else(|| SealError::malformed("the reader's team wrap"))?,
+    )?;
+    let generation = team.generation()?;
+    for (name, device, admitted) in [
+        (
+            "a sender record of a device still its account's",
+            &accounts[0].devices[0],
+            true,
+        ),
+        (
+            "a sender record of a device its account removed",
+            &gone,
+            false,
+        ),
+        (
+            "a removed member's later sender record",
+            &joiner.devices[0],
+            false,
+        ),
+    ] {
+        let (key, record) = acts.sender(device, &root, (&generation.0, &generation.1))?;
+        let verdict = kept.sender((&team_key, &team_holder), key.id(), &record);
+        refusals.push((
+            name,
+            if admitted {
+                verdict.is_ok()
+            } else {
+                matches!(verdict, Err(SealError::Forged(_)))
+            },
+        ));
+    }
+    let mut tampered = envelopes[0].clone();
+    if let Some(byte) = tampered.last_mut() {
+        *byte ^= 1;
+    }
+    let sender = &senders[0].0;
+    for (name, field, row, envelope) in [
+        ("a value tampered with", "body", None, &tampered),
+        (
+            "a value moved to another field",
+            "title",
+            None,
+            &envelopes[0],
+        ),
+        (
+            "a value moved to another row",
+            "body",
+            Some("k57a2rxtq5ah8sx7cn1n6jd2hd7rprh1"),
+            &envelopes[0],
+        ),
+    ] {
+        plain.clear();
+        let verdict = Bound::new(&root, "notes", field)?.open(row, sender, envelope, &mut plain);
+        refusals.push((name, matches!(verdict, Err(SealError::Forged(_)))));
+    }
+    let sealer = acts.device()?;
+    let signer = &accounts[0].devices[0];
+    let named = Member {
+        kind: Kind::Sealer,
+        key: sealer.key(),
+    };
+    acts.entry(
+        signer,
+        &mut team.log,
+        Op::Add {
+            member: named.clone(),
+            recipient: None,
+        },
+    )?;
+    kept.extend(&team.log, &held)?;
+    let record_before = acts.sender(&sealer, &root, (&generation.0, &generation.1))?;
+    acts.entry(signer, &mut team.log, Op::Remove { member: named })?;
+    team.rekey(&mut acts, signer, &everyone)?;
+    held.recipients
+        .insert(*team.key.id(), team.recipients.clone());
+    kept.extend(&team.log, &held)?;
+    refusals.push((
+        "a removed sealer's earlier sender record still opening",
+        kept.sender(
+            (&team_key, &team_holder),
+            record_before.0.id(),
+            &record_before.1,
+        )
+        .is_ok(),
+    ));
+    let (newest_key, newest_holder) = kept.unwrap(
+        &account_holder,
+        team.wraps
+            .get(&reader_root)
+            .ok_or_else(|| SealError::malformed("the reader's team wrap"))?,
+    )?;
+    let newest = team.generation()?;
+    let (key, record) = acts.sender(&sealer, &root, (&newest.0, &newest.1))?;
+    refusals.push((
+        "a removed sealer's later sender record",
+        matches!(
+            kept.sender((&newest_key, &newest_holder), key.id(), &record),
+            Err(SealError::Forged(_))
+        ),
+    ));
+    let kept_length = usize::try_from(kept.length()).unwrap_or(usize::MAX);
+    refusals.push((
+        "an answer short of the kept tip",
+        matches!(
+            kept.extend(&team.log[..kept_length - 1], &held),
+            Err(SealError::Split)
+        ),
+    ));
+    let mut forked = team.log[..kept_length - 1].to_vec();
+    acts.entry(
+        &accounts[0].devices[0],
+        &mut forked,
+        Op::Named {
+            row: "k57a2rxtq5ah8sx7cn1n6jd2hd7rprh2".to_owned(),
+        },
+    )?;
+    refusals.push((
+        "an answer forking the kept tip",
+        matches!(kept.extend(&forked, &held), Err(SealError::Split)),
+    ));
+    refusals.push((
+        "a name past Convex's longest id",
+        matches!(
+            Entry::signed(
+                &accounts[0].devices[0],
+                [0; 32],
+                Op::Named {
+                    row: "k".repeat(38)
+                }
+            ),
+            Err(SealError::Limit(_))
+        ),
+    ));
+    refusals.push((
+        "a table past Convex's longest identifier",
+        matches!(
+            Bound::new(&root, &"t".repeat(65), "body"),
+            Err(SealError::Limit(_))
+        ),
+    ));
+    Ok(Sized {
+        acts: out,
+        refusals,
+        retained,
+    })
+}
+
+/// Relay: two organisations of `devices` shared devices, `exchanges` exchanges between them, and
+/// one of organisation A's devices revoked, which rotates A and re-keys every exchange of A.
+fn relay(seed: Digest, devices: usize, exchanges: usize) -> Result<Sized, SealError> {
+    let mut acts = Acts {
+        entropy: Entropy::new(seed),
+        count: Count::default(),
+    };
+    let mut a = Account::new(&mut acts, &format!("org{:0>28}", "a"), devices)?;
+    let b = Account::new(&mut acts, &format!("org{:0>28}", "b"), devices)?;
+    let mut held = Holdings::default();
+    let mut all = Vec::with_capacity(exchanges);
+    for index in 0..exchanges {
+        let exchange = Audience::new(&mut acts, "exchanges", &format!("k{index:0>31}"), &[&a, &b])?;
+        held.recipients
+            .insert(*exchange.key.id(), exchange.recipients.clone());
+        all.push(exchange);
+    }
+    for account in [&a, &b] {
+        let log = Log::verify(&account.log, &Holdings::default())?;
+        held.accounts.insert(*log.root(), log);
+    }
+    let mut kept = all
+        .iter()
+        .map(|exchange| Log::verify(&exchange.log, &held))
+        .collect::<Result<Vec<_>, _>>()?;
+    acts.count = Count::default();
+    a.revoke(&mut acts)?;
+    let signer = &a.devices[0];
+    for exchange in &mut all {
+        exchange.rekey(&mut acts, signer, &[&a, &b])?;
+    }
+    let revoke = acts.count;
+    let root = a.root()?;
+    held.accounts
+        .get_mut(&root)
+        .ok_or_else(|| SealError::malformed("organisation A's log"))?
+        .extend(&a.log, &Holdings::default())?;
+    for (exchange, log) in all.iter().zip(&mut kept) {
+        held.recipients
+            .insert(*exchange.key.id(), exchange.recipients.clone());
+        log.extend(&exchange.log, &held)?;
+    }
+    Ok(Sized {
+        acts: vec![("revoke a shared device", revoke)],
+        refusals: Vec::new(),
+        retained: 0,
+    })
+}
+
+/// Every act's counters at `n` and `10n` as gate lines, then each act's absolute counts: an act the
+/// design holds fixed (sealing, linking, adding) is held flat, the rest linear.
+pub(crate) fn run() -> Result<Vec<String>, String> {
+    let fail = |error: SealError| error.to_string();
+    let small = team([1; 32], 10, 4, 1_000).map_err(fail)?;
+    let large = team([2; 32], 100, 40, 10_000).map_err(fail)?;
+    let small_relay = relay([3; 32], 5, 10).map_err(fail)?;
+    let large_relay = relay([4; 32], 50, 100).map_err(fail)?;
+    let mut lines = Vec::new();
+    let mut pass = true;
+    for ((name, at), (_, at_m)) in small
+        .acts
+        .iter()
+        .chain(&small_relay.acts)
+        .zip(large.acts.iter().chain(&large_relay.acts))
+    {
+        let flat = matches!(*name, "seal a value" | "add a member" | "link a device");
+        for (unit, n, m) in [
+            ("bytes", at.bytes, at_m.bytes),
+            ("scalar", at.scalar, at_m.scalar),
+            ("sign", at.sign, at_m.sign),
+            ("verify", at.verify, at_m.verify),
+            ("aead", at.aead, at_m.aead),
+        ] {
+            let held = if flat { n == m } else { m <= 20 * n.max(1) };
+            pass &= held;
+            lines.push(super::gate(
+                format!("seal: {name}"),
+                unit,
+                unit,
+                (10, 100),
+                (n, m),
+                if flat { "= n" } else { "<= 20x" },
+                held,
+            ));
+        }
+        lines.push(format!(
+            "seal: {name}: n bytes {} scalar {} sign {} verify {} aead {}; 10n bytes {} scalar {} sign {} verify {} aead {}",
+            at.bytes,
+            at.scalar,
+            at.sign,
+            at.verify,
+            at.aead,
+            at_m.bytes,
+            at_m.scalar,
+            at_m.sign,
+            at_m.verify,
+            at_m.aead
+        ));
+    }
+    for (unit, n, m) in [
+        ("rows", small.retained, large.retained),
+        (
+            "bytes",
+            small.retained * WRAP_ROW,
+            large.retained * WRAP_ROW,
+        ),
+    ] {
+        let held = m <= 20 * n.max(1);
+        pass &= held;
+        lines.push(super::gate(
+            "seal: retain every wrap of the team".to_owned(),
+            unit,
+            unit,
+            (10, 100),
+            (n, m),
+            "<= 20x",
+            held,
+        ));
+    }
+    lines.push(format!(
+        "seal: retain every wrap of the team: n rows {} bytes {}; 10n rows {} bytes {}",
+        small.retained,
+        small.retained * WRAP_ROW,
+        large.retained,
+        large.retained * WRAP_ROW
+    ));
+    for (name, refused) in small.refusals.iter().chain(&large.refusals) {
+        pass &= refused;
+        lines.push(super::gate(
+            format!("seal: {name}"),
+            "refused",
+            "check",
+            (10, 100),
+            (u64::from(*refused), u64::from(*refused)),
+            "= 1",
+            *refused,
+        ));
+    }
+    if pass {
+        Ok(lines)
+    } else {
+        for line in &lines {
+            println!("{line}");
+        }
+        Err("seal: a gate is not held".to_owned())
+    }
+}

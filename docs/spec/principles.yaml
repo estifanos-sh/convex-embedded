@@ -56,5 +56,5 @@ Typed:
 NoCompat:
   rule: >-
     A protocol or layout change rotates its contract and deletes the old path, with no aliases or
-    translation; the outbox alone is read across versions.
+    translation; the outbox and sealed data alone are read across versions.
   from: []

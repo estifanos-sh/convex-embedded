@@ -10,6 +10,8 @@
 //!   (`order.rs`), with `<dir>` as `store`;
 //! - `engine`, `g9`, `g19`, `g20`, `g21`: the v2 engine's paths and cost laws (`engine.rs`,
 //!   `chains.rs`, `costs.rs`);
+//! - `seal`: sealing's acts, each counted in bytes, scalar multiplications, signatures, verifies
+//!   and AEAD calls (`seal.rs`);
 //! - `ids`: the bytes per record, step, entry and op of a fixed history as its writers grow,
 //!   and the codec's allocations per op (`merge/kinds.rs`);
 //! - `walk [mixed]`: what a page behind deleted rows, a write behind them and a queue's head cost
@@ -151,6 +153,8 @@ mod runs;
 mod saved;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod scheduled;
+#[cfg(not(target_arch = "wasm32"))]
+mod seal;
 #[cfg(not(target_arch = "wasm32"))]
 mod search;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
@@ -411,6 +415,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("g20") => lines(costs::trees()),
         Some("g21") => lines(costs::churn()),
         Some("ids") => lines(crate::merge::kinds::bytes()),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("seal") => lines(seal::run()),
         #[cfg(not(target_arch = "wasm32"))]
         Some("lsm") => lsm::run(),
         #[cfg(not(target_arch = "wasm32"))]

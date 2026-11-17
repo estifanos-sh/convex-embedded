@@ -1,0 +1,46 @@
+import type { Frozen } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Keyring } from "../../../../docs/spec/sync/keys.yaml";
+
+/**
+ * The sealed layouts, the one declaration of them: a keyring's log entries and their ops, a wrap,
+ * a sender record and an envelope's header ({@link Keyring}). `tools/generate.ts` generates their
+ * types and binary codecs (`crates/seal/src/layout.rs`) and folds them into the `storage` and
+ * `host` identities.
+ *
+ * Every layout here is frozen ({@link Frozen}): a member's device wrote it under a key no later
+ * version can re-seal, so a change is a new layout beside this one, never an edit of it. A
+ * `Name`'s strings are bounded by Convex's own identifier and id lengths, and a longer one is
+ * refused `limitExceeded`, never cut. A wrap's keyring, key, member and recipient, and a sender
+ * record's keyring, generation and sender key, are the row's columns its signature or HPKE info
+ * binds, so the layouts carry none of them twice. An audience's `Add` of an account after its first
+ * `Key` names the account generation it is wrapped to, signed, so no wrap row decides who signs.
+ */
+export const SEAL_DECLARATION = {
+  root: "Entry",
+  types: {
+    Kind: { values: ["device", "link", "recovery", "account", "sealer"] },
+    Member: { fields: { kind: "Kind", key: "b32" } },
+    Name: {
+      tag: "kind",
+      variants: { account: { user: "str" }, audience: { table: "str", row: "str" } },
+    },
+    Link: { fields: { nonce: "b24", sealed: "b48" } },
+    Op: {
+      tag: "op",
+      variants: {
+        root: { name: "Name", member: "Member" },
+        add: { member: "Member", recipient: "b32?" },
+        remove: { member: "Member" },
+        key: { id: "b16", recipient: "b32", members: "b32", prev: "Link?" },
+        pin: { root: "b32" },
+        reset: { keep: "b32" },
+        named: { row: "str" },
+      },
+    },
+    Body: { fields: { prev: "b32", signer: "b32", op: "Op" } },
+    Entry: { fields: { body: "Body", signature: "b64" } },
+    Wrap: { fields: { enc: "b32", sealed: "b48" } },
+    Sender: { fields: { signer: "b32", wrap: "Wrap", signature: "b64" } },
+    Header: { fields: { version: "u32", key: "b16", nonce: "b24" } },
+  },
+};

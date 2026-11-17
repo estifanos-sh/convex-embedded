@@ -79,6 +79,16 @@ impl Domain {
     pub const BASE_PAGE: Self = Self::new(b"convex-embedded/ledger/base-page\0");
     /// An author's id.
     pub const AUTHOR: Self = Self::new(b"convex-embedded/identity/author\0");
+    /// A sealing key's id, which commits to its secret.
+    pub const SEAL_KEY: Self = Self::new(b"convex-embedded/seal/key\0");
+    /// A keyring's log entry, which the next entry's `prev` names.
+    pub const SEAL_ENTRY: Self = Self::new(b"convex-embedded/seal/entry\0");
+    /// The members and recipients a keyring's key is wrapped to.
+    pub const SEAL_MEMBERS: Self = Self::new(b"convex-embedded/seal/members\0");
+    /// A sender key's wrap, as its sender record signs it.
+    pub const SEAL_WRAP: Self = Self::new(b"convex-embedded/seal/wrap\0");
+    /// What a sealed value is bound to: its keyring, table and field.
+    pub const SEAL_BOUND: Self = Self::new(b"convex-embedded/seal/bound\0");
 
     /// Every registered domain of this kind, by name: what the fixtures
     /// enumerate.
@@ -120,6 +130,11 @@ impl Domain {
         ("RECORD_CLAIM", Self::RECORD_CLAIM),
         ("BASE_PAGE", Self::BASE_PAGE),
         ("AUTHOR", Self::AUTHOR),
+        ("SEAL_KEY", Self::SEAL_KEY),
+        ("SEAL_ENTRY", Self::SEAL_ENTRY),
+        ("SEAL_MEMBERS", Self::SEAL_MEMBERS),
+        ("SEAL_WRAP", Self::SEAL_WRAP),
+        ("SEAL_BOUND", Self::SEAL_BOUND),
     ];
 }
 
@@ -134,6 +149,10 @@ impl Keyed {
     pub const HANDLE: Self = Self::new(b"convex-embedded/identity/handle\0");
     /// A page's sealed span bounds: their keys and nonces.
     pub const SPAN: Self = Self::new(b"convex-embedded/sync/span\0");
+    /// A draw of the sealing stream.
+    pub const SEAL_DRAW: Self = Self::new(b"convex-embedded/seal/draw\0");
+    /// The sealing stream's next secret, which replaces the one it is keyed by.
+    pub const SEAL_RATCHET: Self = Self::new(b"convex-embedded/seal/ratchet\0");
 
     /// Every registered domain of this kind, by name: what the fixtures
     /// enumerate.
@@ -143,5 +162,7 @@ impl Keyed {
         ("CAPABILITY", Self::CAPABILITY),
         ("HANDLE", Self::HANDLE),
         ("SPAN", Self::SPAN),
+        ("SEAL_DRAW", Self::SEAL_DRAW),
+        ("SEAL_RATCHET", Self::SEAL_RATCHET),
     ];
 }

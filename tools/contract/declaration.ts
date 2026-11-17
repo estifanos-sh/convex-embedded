@@ -1,4 +1,4 @@
-// The contract declarations (`WIRE_`, `BINDING_`, `PUSH_`, `LIMITS_`, `CLOCKS_` and
+// The contract declarations (`WIRE_`, `BINDING_`, `PUSH_`, `SEAL_`, `LIMITS_`, `CLOCKS_` and
 // `DIGEST_DECLARATION`) as one JSON value. The surface's `validators` are not declared: each is the digest of what an
 // endpoint defined from the package's source exports as its argument or return validator.
 import { execFileSync } from "node:child_process";
@@ -17,9 +17,10 @@ const MAX_SAFE = Number.MAX_SAFE_INTEGER;
 /** Each declared record codec: where its Rust is generated. Only the artifact reads a record. */
 export const RECORDS: Record<string, string> = {
   push: "crates/storage/src/types/push.rs",
+  seal: "crates/seal/src/layout.rs",
 };
 /** The records the artifact writes as well as reads. */
-export const WRITTEN = new Set(["push"]);
+export const WRITTEN = new Set(["push", "seal"]);
 
 const bound = (value: unknown): boolean =>
   Number.isInteger(value) && Number(value) > 0 && Number(value) <= MAX_SAFE;
@@ -69,6 +70,7 @@ export class Declaration {
         ...((await load("WIRE_DECLARATION", "./declaration.ts")) as Json),
         binding: await load("BINDING_DECLARATION", "./binding.ts"),
         push: await load("PUSH_DECLARATION", "./push.ts"),
+        seal: await load("SEAL_DECLARATION", "./seal.ts"),
         limits: await load("LIMITS_DECLARATION", "./limits.ts"),
         clocks: await load("CLOCKS_DECLARATION", "./limits.ts"),
         digest: await load("DIGEST_DECLARATION", "./digest.ts"),

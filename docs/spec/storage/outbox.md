@@ -6,7 +6,7 @@ the store's layout rotates freely.
 
 ## Frozen
 
-The outbox is Principle 9's one exception: every later version reads each of its versions, a change
+The outbox is one of Principle 9's two exceptions, sealed data the other (`docs/spec/fields/sealed.yaml`, Frozen): every later version reads each of its versions, a change
 to what it holds is a new version, and no layout, engine, wire, pack or contract change can make it
 unreadable.
 
