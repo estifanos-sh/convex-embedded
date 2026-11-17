@@ -131,11 +131,14 @@ pub fn hashes(
             let Some(Value::Object(fields)) = change.get("fields") else {
                 return Err(RemoteError::protocol("a page change holds no fields"));
             };
-            let body: ::value::Object = fields
+            let mut body: ::value::Object = fields
                 .iter()
                 .filter(|(name, _)| *name != "_creationTime")
                 .map(|(name, value)| (name, value.clone()))
                 .collect();
+            if let Some(embedded) = change.get("embedded") {
+                body.insert("embedded", embedded.clone());
+            }
             let mut plain = Hasher::new(Domain::PLAIN);
             plain.value(&Value::Object(body));
             let plain = Hex::encode(&plain.finish());

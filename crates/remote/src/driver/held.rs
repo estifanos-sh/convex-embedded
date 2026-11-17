@@ -165,9 +165,10 @@ impl Watch {
             if self.open.contains_key(&want) {
                 continue;
             }
-            let args = args
+            let request = args
                 .value("runtime", session.config.runtime.value())
-                .fields();
+                .finish();
+            let args = ::value::Object::from([("request".to_owned(), request)]);
             let subscriber = session
                 .base
                 .subscribe(protocol::pull_function()?.into_udf_path(), args);

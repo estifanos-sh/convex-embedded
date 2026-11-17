@@ -145,11 +145,20 @@ export class Folds {
           rows.push({ value, entry: entryOf(row, name) });
           asked.push({ field, kind, digest: digest(value), ops });
         }
+        const before = await ctx.meta.getTransactionMetrics();
         const snaps: Snap[] = await ctx.runQuery(component.chunks.view, {
           writer,
           whole,
           fields: asked,
         });
+        const after = await ctx.meta.getTransactionMetrics();
+        Transport.why(
+          "check",
+          fields.length,
+          after.documentsRead.used - before.documentsRead.used,
+          after.bytesRead.used - before.bytesRead.used,
+          snaps.reduce((bodies, snap) => bodies + snap.bodies.length, 0),
+        );
         return {
           fields: rows.map(({ value, entry }, at) => ({
             value,

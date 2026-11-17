@@ -62,6 +62,7 @@ const pageChangeValidator = v.union(
     table: v.string(),
     rowId: v.string(),
     fields: v.any(),
+    embedded: v.optional(v.any()),
     files: v.optional(v.array(v.string())),
     caps: v.optional(v.array(v.object({ field: v.string(), cap: v.string(), upTo: v.int64() }))),
   }),
