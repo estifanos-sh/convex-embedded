@@ -330,7 +330,7 @@ const FILES: [(&str, &str); 20] = [
 fn file(symbol: &str) -> Option<&'static str> {
     let name = symbol.trim_start_matches('_');
     let name = name.split('$').next().unwrap_or(name);
-    let name = name.strip_suffix("_nocancel").unwrap_or(name);
+    let name = name.trim_suffix("_nocancel");
     FILES
         .iter()
         .find(|(call, _)| *call == name)

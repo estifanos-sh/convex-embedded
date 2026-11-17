@@ -113,10 +113,7 @@ impl Manifest {
         mut sections: Vec<Section>,
     ) -> Result<Self, Error> {
         sections.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-        let twice = sections.windows(2).any(|pair| match pair {
-            [a, b] => a.name == b.name,
-            _ => false,
-        });
+        let twice = sections.array_windows().any(|[a, b]| a.name == b.name);
         if sections.is_empty() || sections.len() > usize::from(u8::MAX) || twice {
             return Err(malformed());
         }

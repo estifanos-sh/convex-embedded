@@ -62,8 +62,8 @@ impl PoolIo {
         let mut held: Vec<&str> = names.iter().flatten().map(String::as_str).collect();
         held.sort_unstable();
         if let Some(twice) = held
-            .windows(2)
-            .find_map(|pair| (pair[0] == pair[1]).then_some(pair[0]))
+            .array_windows()
+            .find_map(|&[a, b]| (a == b).then_some(a))
         {
             return Err(Error::corrupt(
                 "pool slot",
@@ -92,7 +92,7 @@ impl PoolIo {
             return None;
         }
         let (name, rest) = take(&header[4..]).ok()?;
-        let end = header.len() - rest.len();
+        let end = header.subslice_range(rest)?.start;
         let checksum = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?);
         if crate::checksum::of(&header[..end]) != checksum {
             return None;

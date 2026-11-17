@@ -57,6 +57,16 @@ fn narrow(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
 }
 
+#[cold]
+#[inline(never)]
+const fn short(at: usize) -> value::Refusal {
+    value::Refusal {
+        at,
+        expected: "a buffer the leaf fits",
+        fault: value::Fault::Overflow,
+    }
+}
+
 /// What a leaf renders beside its bytes, written straight into its buffer: `head`, then a value's
 /// encoding, so a value is encoded once, where its leaf keeps it.
 #[derive(Clone, Copy)]
@@ -91,11 +101,12 @@ impl<'a> Data<'a> {
             })
     }
 
-    fn write(&self, out: &mut [u8]) -> Result<(), value::Refusal> {
-        let (head, rest) = out.split_at_mut(self.head.len());
-        head.copy_from_slice(self.head);
+    fn write(&self, mut out: &mut [u8]) -> Result<(), value::Refusal> {
+        out.split_off_mut(..self.head.len())
+            .ok_or_else(|| short(self.head.len()))?
+            .copy_from_slice(self.head);
         if let Some(value) = self.value {
-            let mut filling = value::Writer::filling(rest);
+            let mut filling = value::Writer::filling(out);
             value.write(&mut filling);
             filling.filled()?;
         }
@@ -118,15 +129,16 @@ impl Leaf {
         let size = head.len() + len + tail.len();
         let data_len = data.as_ref().map_or(0, Data::len);
         let mut buf: Arc<[u8]> = std::iter::repeat_n(0, size + data_len).collect();
-        if let Some(out) = Arc::get_mut(&mut buf) {
-            let (front, rest) = out.split_at_mut(head.len());
-            front.copy_from_slice(head);
-            let (key, rest) = rest.split_at_mut(len);
-            fill(key);
-            let (back, rest) = rest.split_at_mut(tail.len());
-            back.copy_from_slice(tail);
+        if let Some(mut out) = Arc::get_mut(&mut buf) {
+            out.split_off_mut(..head.len())
+                .ok_or_else(|| short(0))?
+                .copy_from_slice(head);
+            fill(out.split_off_mut(..len).ok_or_else(|| short(head.len()))?);
+            out.split_off_mut(..tail.len())
+                .ok_or_else(|| short(head.len() + len))?
+                .copy_from_slice(tail);
             if let Some(data) = &data {
-                data.write(rest)?;
+                data.write(out)?;
             }
         }
         let end = narrow(buf.len());

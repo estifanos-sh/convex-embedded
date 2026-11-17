@@ -90,19 +90,17 @@ fn ended(input: &mut &[u8]) -> bool {
 fn unescaped(input: &mut &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     loop {
-        let at = input.iter().position(|&byte| byte == TERMINATOR)?;
-        let (held, rest) = input.split_at_checked(at)?;
+        let (held, rest) = input.split_once(|&byte| byte == TERMINATOR)?;
         out.extend_from_slice(held);
         match rest {
-            [TERMINATOR, ESCAPE, past @ ..] => {
+            [ESCAPE, past @ ..] => {
                 out.push(TERMINATOR);
                 *input = past;
             }
-            [TERMINATOR, past @ ..] => {
+            past => {
                 *input = past;
                 return Some(out);
             }
-            _ => return None,
         }
     }
 }

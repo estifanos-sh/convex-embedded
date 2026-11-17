@@ -9,6 +9,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::{CStr, c_char, c_void};
+use std::mem::DropGuard;
 use std::ptr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -39,16 +40,6 @@ thread_local! {
 /// then a `UDataInfo`): an item shorter is malformed, never handed to ICU.
 const HEADER: i32 = 24;
 
-/// The reader [`CURRENT`] named before [`Reader::with`] named its own, put back when this drops,
-/// so a call that unwinds leaves no pointer to a reader behind.
-struct Current(*const Reader);
-
-impl Drop for Current {
-    fn drop(&mut self) {
-        CURRENT.set(self.0);
-    }
-}
-
 /// One [`crate::Icu`]'s pack, and the first read that failed during the call in flight. Every
 /// service holding one declares it last, so the ICU objects it holds close before the last
 /// `Reader`'s drop ends ICU.
@@ -70,7 +61,10 @@ impl Reader {
     /// fails fails the call whatever ICU made of it, since ICU would otherwise fall back to a
     /// parent locale's data and answer something Convex's runtime does not.
     pub(crate) fn with<T>(&self, call: impl FnOnce() -> T) -> Result<T, Error> {
-        let current = Current(CURRENT.replace(ptr::from_ref(self)));
+        // Put back on unwind too, so a call that panics leaves no pointer to this reader behind.
+        let current = DropGuard::new(CURRENT.replace(ptr::from_ref(self)), |previous| {
+            CURRENT.set(previous);
+        });
         let answer = call();
         drop(current);
         match self.failed.borrow_mut().take() {

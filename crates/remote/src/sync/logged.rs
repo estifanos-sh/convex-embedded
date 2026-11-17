@@ -163,7 +163,7 @@ impl Heard {
         ["", "Timer '"].into_iter().find_map(|lead| {
             let tagged = message.strip_prefix(lead)?.strip_prefix('\'')?;
             let (id, rest) = tagged.strip_prefix(WIRE_RECORD_TAG)?.split_once('\'')?;
-            let rest = rest.strip_prefix(' ').unwrap_or(rest);
+            let rest = rest.trim_prefix(' ');
             Some((id, format!("{level}] {lead}{rest}")))
         })
     }

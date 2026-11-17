@@ -6,7 +6,7 @@
 //! the deployment measure one value's JSON alike (`packages/embedded/src/sequence/fits.ts`).
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::fmt::{NumBuffer, Write as _};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -543,8 +543,9 @@ fn number(value: f64, out: &mut impl std::fmt::Write) -> Option<()> {
             out.write_char('.').ok()?;
             put(out, k - 1)?;
         }
-        let sign = if n > 0 { '+' } else { '-' };
-        write!(out, "e{sign}{}", (n - 1).unsigned_abs()).ok()
+        out.write_str(if n > 0 { "e+" } else { "e-" }).ok()?;
+        out.write_str((n - 1).unsigned_abs().format_into(&mut NumBuffer::new()))
+            .ok()
     }
 }
 

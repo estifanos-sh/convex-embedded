@@ -21,18 +21,19 @@ impl Message {
     }
 
     /// Writes its bytes, in order, into `out`, which holds exactly `len()` of them: one copy of
-    /// each byte, where `join` makes a buffer first.
-    pub fn write_to(&self, out: &mut [u8]) {
+    /// each byte, where `join` makes a buffer first. A shorter `out` ends the write where it runs
+    /// out.
+    pub fn write_to(&self, mut out: &mut [u8]) {
         let (head, tail) = self.bytes.split_at(self.place);
-        let (front, rest) = out.split_at_mut(head.len());
-        front.copy_from_slice(head);
-        let mut rest = rest;
-        for piece in &self.pieces {
-            let (into, after) = rest.split_at_mut(piece.len());
+        let pieces = std::iter::once(head)
+            .chain(self.pieces.iter().map(Vec::as_slice))
+            .chain(std::iter::once(tail));
+        for piece in pieces {
+            let Some(into) = out.split_off_mut(..piece.len()) else {
+                return;
+            };
             into.copy_from_slice(piece);
-            rest = after;
         }
-        rest.copy_from_slice(tail);
     }
 
     /// Its bytes as one buffer, for a host that reads them contiguous: the writer's own, the bytes

@@ -690,7 +690,7 @@ impl<T> Cache<T> {
     /// The parts of the item's key.
     fn key(&self, at: u32) -> Result<impl Iterator<Item = &str>, Error> {
         let key = self.entry(at)?.key();
-        let key = key.strip_suffix(&[END]).unwrap_or(key);
+        let key = key.trim_suffix(&[END]);
         Ok(key
             .split(|&byte| byte == END)
             .map(|part| std::str::from_utf8(part).unwrap_or_default()))

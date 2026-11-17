@@ -37,7 +37,7 @@ impl DeploymentUrl {
                 )));
             }
         };
-        let authority = rest.strip_suffix('/').unwrap_or(rest);
+        let authority = rest.trim_suffix('/');
         if authority.is_empty() {
             return Err(RemoteError::InvalidConfig(
                 "deployment url must include a host".to_owned(),

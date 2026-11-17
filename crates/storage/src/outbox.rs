@@ -3990,7 +3990,7 @@ pub fn extents(n: usize) -> Result<Extents, StorageError> {
             .map(|run| (run.at, run.at + run.length))
             .collect();
         runs.sort_unstable();
-        runs.windows(2).filter(|pair| pair[0].1 > pair[1].0).count() as u64
+        runs.array_windows().filter(|[a, b]| a.1 > b.0).count() as u64
     };
     let mut overlap = overlaps(&outbox);
     let unnamed = before.saturating_sub(damaged_bytes(&outbox)?);

@@ -2457,7 +2457,6 @@ fn accepted(driver: &mut RemoteDriver) -> Result<(), String> {
         .effects()
         .iter()
         .any(|effect| matches!(effect, Effect::Tick(tick) if tick.push_accepted == 1))
-        .then_some(())
         .ok_or_else(|| "the push did not settle".to_owned())
 }
 

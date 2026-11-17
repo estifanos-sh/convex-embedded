@@ -228,5 +228,5 @@ pub(crate) fn component(reference: &str) -> Option<String> {
 
 /// The path Convex names a function by: a default export by its module alone.
 pub(crate) fn canonical(name: &str) -> &str {
-    name.strip_suffix(":default").unwrap_or(name)
+    name.trim_suffix(":default")
 }

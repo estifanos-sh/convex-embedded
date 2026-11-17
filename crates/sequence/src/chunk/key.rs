@@ -164,11 +164,10 @@ impl<'a> Key<'a> {
     /// The element at `index`, the offset after the run.
     #[must_use]
     pub fn at(&self, index: usize) -> Option<El> {
-        self.run.get(index).cloned().or_else(|| {
-            (index == self.run.len())
-                .then_some(())
-                .and_then(|()| self.off.map(El::Off))
-        })
+        self.run
+            .get(index)
+            .cloned()
+            .or_else(|| self.off.filter(|_| index == self.run.len()).map(El::Off))
     }
 
     #[must_use]

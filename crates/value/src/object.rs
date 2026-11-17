@@ -28,7 +28,7 @@ impl Object {
 
     /// Fields already in strictly ascending order of their names, each once, taken as they are.
     pub(crate) fn sorted(fields: Vec<(Arc<str>, Value)>) -> Self {
-        debug_assert!(fields.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        debug_assert!(fields.array_windows().all(|[a, b]| a.0 < b.0));
         Self { fields }
     }
 

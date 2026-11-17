@@ -413,7 +413,7 @@ impl Played {
         } else {
             page.clone()
         };
-        let page = page.strip_suffix('}').unwrap_or(&page);
+        let page = page.trim_suffix('}');
         format!(
             r#"{{"type":"QueryUpdated","queryId":{query},"value":{page},"tails":[{tails}]}},"logLines":[]}}"#
         )

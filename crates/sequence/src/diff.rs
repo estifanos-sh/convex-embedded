@@ -720,8 +720,7 @@ impl<'a> Diff<'a> {
                 }
             };
             let cuts: Vec<usize> = cuts.into_iter().collect();
-            for pair in cuts.windows(2) {
-                let (from, to) = (pair[0], pair[1]);
+            for &[from, to] in cuts.array_windows() {
                 let wants = want.at(from);
                 if same(wants, has.at(from)) {
                     flush(&mut run);
