@@ -306,6 +306,9 @@ export default defineSchema({
     rowId: v.string(),
     name: v.string(),
     version: versionValidator,
+    /** The version the application row's entry carries: the one a fold last wrote there
+     * (docs/spec/fields/merge.yaml, Versioned). */
+    row: v.optional(versionValidator),
     digest: v.string(),
     router: v.bytes(),
     head: v.bytes(),

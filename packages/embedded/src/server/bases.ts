@@ -91,6 +91,8 @@ export class Bases {
   readonly #fields = new Map<string, RecordField[]>();
   readonly #based = new Map<string, Promise<Based>>();
   readonly #written: ReadonlySet<string>;
+  /** The rows the record's held fields name, which no view reads and the snapshot answers. */
+  readonly #held: ReadonlyMap<string, { table: string; rowId: string }>;
   readonly #adopted: Compiled[] = [];
   readonly #tails: Map<string, Handed>;
   readonly #fresh = new Map<string, Handed>();
@@ -109,6 +111,7 @@ export class Bases {
     private readonly ctx: Ctx,
     private readonly installation: Installation,
     fields: readonly RecordField[],
+    held: readonly { table: string; rowId: string }[],
     written: readonly { table: string; rowId: string }[],
     private readonly hosting: (table: string, field: string, value: Value) => Promise<Value>,
     private readonly placed: (
@@ -130,6 +133,7 @@ export class Bases {
       this.#fields.set(at, [...(this.#fields.get(at) ?? []), held]);
     }
     this.#written = new Set(written.map(({ table, rowId }) => key(table, rowId)));
+    this.#held = new Map(held.map(({ table, rowId }) => [key(table, rowId), { table, rowId }]));
   }
 
   /** A pushed row the codec refuses is the record's invalid argument, never the deployment's fault. */
@@ -250,6 +254,12 @@ export class Bases {
     return this.#fields.has(key(table, rowId));
   }
 
+  /** {@link Snapshot}, {@link Fence}: a row the record names, of a field it logs or holds. */
+  snapshots(table: string, rowId: string): boolean {
+    const at = key(table, rowId);
+    return this.#fields.has(at) || this.#held.has(at);
+  }
+
   /** {@link Snapshot}, {@link Fence} */
   async read(
     table: string,
@@ -274,7 +284,10 @@ export class Bases {
   async #snap(): Promise<ReadonlyMap<string, GenericDocument | null>> {
     if (this.prepared !== undefined)
       return new Map(this.prepared.rows.map(({ table, rowId, row }) => [key(table, rowId), row]));
-    const rows = this.rows.filter(({ table, rowId }) => this.stale(table, rowId));
+    const rows = [
+      ...this.rows,
+      ...[...this.#held].flatMap(([at, row]) => (this.#fields.has(at) ? [] : [row])),
+    ].filter(({ table, rowId }) => this.stale(table, rowId));
     const { rows: read, at } = await this.ctx.runQuery(
       Settle.ROWS,
       { rows: rows.map(({ table, rowId }) => ({ table, id: rowId })) },

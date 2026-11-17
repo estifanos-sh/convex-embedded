@@ -857,6 +857,7 @@ impl Txn<'_> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn outside() -> StorageError {
     StorageError::Invariant("a collaborative write outside a pushed mutation".to_owned())

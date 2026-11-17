@@ -25,7 +25,8 @@ import type { HeldAnswer, HeldCall, HeldField, Pushed } from "./batch";
 import { type Checked, Folds, type Place } from "./folds";
 import { Transport } from "./transport";
 import type { Installation } from "./installation";
-import type { Behind, Unlanded } from "../../../../docs/spec/fields/log.yaml";
+import type { Behind, Holding, Unlanded } from "../../../../docs/spec/fields/log.yaml";
+import type { Turn } from "../../../../docs/spec/fields/merge.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
@@ -48,7 +49,7 @@ export type Preparing =
   | { readonly kind: "refused"; readonly code: string; readonly held: readonly HeldAnswer[] };
 
 /** A field's state across the call. */
-interface Holding {
+interface Held {
   readonly place: Place;
   readonly kind: Kind;
   readonly checked: { readonly value: Value; readonly entry?: Version; readonly snap: Snap };
@@ -71,7 +72,7 @@ const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
 export class Heads {
   /** The kinds a device holds as chunks; every other kind is the frontier log's. */
   static readonly KINDS: ReadonlySet<string> = new Set(["text"]);
-  readonly #fields = new Map<string, Holding>();
+  readonly #fields = new Map<string, Held>();
   /** Each record's rows of a field, decoded once, by field and record counter. */
   readonly #edits = new Map<string, Edited[]>();
   /** Every record's rows of a field as its check reads them, one encoding a record. */
@@ -79,7 +80,6 @@ export class Heads {
   readonly #verdicts: { counter: number; held: HeldAnswer[] }[] = [];
   #viewed: Map<string, Checked["fields"][number]> | undefined;
   #trusted: { logged: number | null } | undefined;
-  #ended = false;
 
   /** `places`: every held field the call's records carry; `held`: each record's entries. */
   constructor(
@@ -106,13 +106,9 @@ export class Heads {
     return `${field}\u0000${counter}`;
   }
 
-  static holds(this: void, kind: Kind | undefined): kind is Kind {
-    return kind !== undefined && Heads.KINDS.has(kind.kind);
-  }
-
-  /** Whether a replaced record ended the call: the records after it are not run. */
-  get ended(): boolean {
-    return this.#ended;
+  /** `kind` when the device holds a field of it as chunks. */
+  static decode(this: void, kind: Kind | undefined): Kind | undefined {
+    return kind !== undefined && Heads.KINDS.has(kind.kind) ? kind : undefined;
   }
 
   async #further(): Promise<Further> {
@@ -166,7 +162,7 @@ export class Heads {
     held: HeldField,
     kind: Kind,
     value: (place: Place) => Promise<Value | undefined>,
-  ): Promise<Holding> {
+  ): Promise<Held> {
     const place = { field: held.field, table: held.table, rowId: held.rowId, name: held.name };
     const checked = (await this.#view()).get(held.field);
     if (checked === undefined) throw hostedError("EMBEDDED_INVARIANT", "a held field unviewed");
@@ -193,7 +189,7 @@ export class Heads {
 
   /** `S` again from the call's snapshot with the records the call logged so far, then those of
    * `kept`: a record that did not run left its ops in `S`. */
-  async #rebuild(holding: Holding, kept: Holding["pending"] = []): Promise<void> {
+  async #rebuild(holding: Held, kept: Held["pending"] = []): Promise<void> {
     const { checked, place, kind } = holding;
     const asked = {
       field: place.field,
@@ -203,12 +199,13 @@ export class Heads {
       ops: [],
     };
     const head = await Head.open(checked.snap, asked, kind, checked.value, await this.#further());
+    head.carry(holding.head.counter);
     const again = [
       ...holding.logged.map((logged) => [...logged.ops, ...(logged.correction ?? [])]),
       ...kept.map((pending) => pending.ops),
     ];
     for (const ops of again) {
-      await head.field.need(ops, head.own);
+      if (!(await head.reached(ops))) throw new ConvexError({ embeddedUnread: true });
       await head.field.apply(ops, head.own, await head.field.judge(ops, head.own));
     }
     holding.head = head;
@@ -222,12 +219,12 @@ export class Heads {
     value: (place: Place) => Promise<Value | undefined>,
   ): Promise<Preparing> {
     const out: Prepared[] = [];
-    const touched: Holding[] = [];
-    const pending: [Holding, Holding["pending"][number]][] = [];
+    const touched: Held[] = [];
+    const pending: [Held, Held["pending"][number]][] = [];
     for (const held of record.held ?? []) {
-      const kind = this.installation.kinds.get(held.table)?.get(held.name);
+      const kind = Heads.decode(this.installation.kinds.get(held.table)?.get(held.name));
       const edits = this.#edits.get(Heads.#key(held.field, held.counter));
-      if (!Heads.holds(kind) || edits === undefined)
+      if (kind === undefined || edits === undefined)
         return await this.#refuse(record, touched, "EMBEDDED_INVARIANT", "unheld");
       let holding = this.#fields.get(held.field);
       if (holding === undefined) {
@@ -238,6 +235,7 @@ export class Heads {
         return await this.#refuse(record, touched, "EMBEDDED_REJECTED", "restored");
       const read = await Heads.#render(holding);
       touched.push(holding);
+      if (!(await holding.head.reached(edits))) throw new ConvexError({ embeddedUnread: true });
       const refused = await holding.head.admit(edits);
       if (refused !== undefined) return await this.#refuse(record, touched, refused, "admit");
       const expected = await Heads.#render(holding);
@@ -259,7 +257,7 @@ export class Heads {
     return { kind: "ready", held: out };
   }
 
-  static async #render(holding: Holding): Promise<Value> {
+  static async #render(holding: Held): Promise<Value> {
     const value = await holding.head.render();
     if (value === undefined) throw new ConvexError({ embeddedUnread: true });
     return value;
@@ -267,7 +265,7 @@ export class Heads {
 
   async #refuse(
     record: Pushed,
-    touched: readonly Holding[],
+    touched: readonly Held[],
     code: string,
     cause: string,
   ): Promise<Preparing> {
@@ -300,7 +298,7 @@ export class Heads {
   }
 
   /** The record ran and wrote `written` of each held field it names: applied, or replaced and the
-   * call ended after it. A correction whose chunks no snapshot at `S`'s control version answered
+   * call goes on ({@link Turn}). A correction whose chunks no snapshot at `S`'s control version answered
    * rolls the call back whole, for the device to send it again reading every chunk. */
   async judge(record: Pushed, written: (place: Place) => Value | undefined): Promise<HeldAnswer[]> {
     const answers: HeldAnswer[] = [];
@@ -328,22 +326,24 @@ export class Heads {
         verdict: "replaced",
         correction: stored(Addressed.encode(correction)),
       });
-      this.#ended = true;
     }
     if (answers.length > 0) this.#verdicts.push({ counter: record.counter, held: answers });
     return answers;
   }
 
   /** The call's rows, one a field it logged, each with its settle's wake; and the markers its
-   * fence made durable. */
-  async log(): Promise<void> {
+   * fence made durable. A field whose row the call's transaction writes (`holds`) folds in it
+   * ({@link Holding}). */
+  async log(holds: (place: Place) => boolean): Promise<void> {
     const rows = [];
+    const logged: Held[] = [];
     let deployed: number | undefined;
     for (const holding of this.#fields.values()) {
       const last = holding.logged[holding.logged.length - 1];
       if (last === undefined) continue;
       const wake = await Folds.wake(this.ctx, holding.place);
       deployed = Math.max(deployed ?? 0, holding.head.counter);
+      logged.push(holding);
       rows.push({
         field: holding.place.field,
         records: stored(new Records(holding.logged).encode()),
@@ -354,7 +354,7 @@ export class Heads {
       });
     }
     if (rows.length === 0 && this.call.forget.length === 0) return;
-    await this.ctx.runMutation(this.installation.component.chunks.log, {
+    const ids = await this.ctx.runMutation(this.installation.component.chunks.log, {
       writer: this.call.writer,
       rows,
       forget: this.call.forget,
@@ -362,5 +362,13 @@ export class Heads {
       ...(this.#trusted === undefined ? {} : { trusted: this.#trusted }),
       verdicts: this.#verdicts,
     });
+    await Folds.hold(
+      this.ctx,
+      this.installation,
+      logged.flatMap(({ place, kind }, at) => {
+        const own = ids[at];
+        return own === undefined || !holds(place) ? [] : [{ place, kind, own }];
+      }),
+    );
   }
 }

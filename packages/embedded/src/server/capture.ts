@@ -556,7 +556,7 @@ export class Capture implements HostedWriter {
     const cached = this.#rows.get(key);
     if (cached !== undefined) return cached;
     const { row: current, stale } =
-      this.source?.names(table, id) === true
+      this.source?.snapshots(table, id) === true
         ? await this.source.read(table, id)
         : { row: await this.real.get(table, id), stale: false };
     (stale ? this.#snapshot : this.#transaction).add(key);

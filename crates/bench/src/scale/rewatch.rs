@@ -91,7 +91,11 @@ fn commits(store: &EmbeddedStore) -> Result<u64, String> {
 fn rewatched(dir: &Path, n: usize, changed: usize, followed: bool) -> Result<Rewatched, String> {
     let name = format!("rewatch-{n}-{changed}-{followed}");
     let path = dir.join(&name).join("store").to_string_lossy().into_owned();
-    let seeded = watching(dir, &name, n, None)?;
+    let seeded = if followed {
+        super::driver::watching_rich(dir, &name, n)?
+    } else {
+        watching(dir, &name, n, None)?
+    };
     let (store, pages) = seeded.close();
     if followed {
         store
@@ -104,7 +108,7 @@ fn rewatched(dir: &Path, n: usize, changed: usize, followed: bool) -> Result<Rew
                 0,
             )])
             .map_err(|error| error.to_string())?;
-        super::lacked::put(&store, "m1", "r0", "x")?;
+        super::lacked::rich(&store, "m1", "r0", "x")?;
     }
     let (driver, socket) = relaunch(&store, n)?;
     let before = (commits(&store)?, super::store::files(&path));
@@ -127,7 +131,7 @@ fn rewatched(dir: &Path, n: usize, changed: usize, followed: bool) -> Result<Rew
         .map(|(index, (query, id))| {
             let at = id.trim_start_matches("pg").parse::<usize>().unwrap_or(0);
             let answer = if index < changed {
-                Deployment::page(Some(id), at, "c", "changed")
+                deployment.bodied(Some(id), at, "c", "changed")
             } else {
                 format!(r#"{{"pageId":"{id}","removed":[],"changes":[],"files":[]}}"#)
             };
@@ -2184,7 +2188,7 @@ fn small(count: usize) -> u8 {
 /// the field once the write landed.
 fn written_live(dir: &Path, n: usize, inflight: bool) -> Result<usize, String> {
     let name = format!("written-{n}-{inflight}");
-    let mut deployment = watching(dir, &name, n, None)?;
+    let mut deployment = super::driver::watching_rich(dir, &name, n)?;
     deployment.feeds.clear();
     if inflight {
         let query = deployment.watch("pg0").ok_or("the page is not watched")?;
@@ -2192,7 +2196,7 @@ fn written_live(dir: &Path, n: usize, inflight: bool) -> Result<usize, String> {
         let query_set = deployment.version.0;
         deployment.transition(
             query_set,
-            &[(query, Deployment::page(Some("pg0"), 0, "c", "changed"))],
+            &[(query, deployment.bodied(Some("pg0"), 0, "c", "changed"))],
         );
         deployment.drain()?;
     }
@@ -2207,7 +2211,7 @@ fn written_live(dir: &Path, n: usize, inflight: bool) -> Result<usize, String> {
             0,
         )])
         .map_err(|error| error.to_string())?;
-    super::lacked::put(&deployment.store, "m1", "r0", "x")?;
+    super::lacked::rich(&deployment.store, "m1", "r0", "x")?;
     deployment.input(Input::Call {
         call: 3,
         command: Command::Pull {

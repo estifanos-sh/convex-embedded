@@ -106,7 +106,7 @@ impl Deployment {
                 self.query_set = new;
                 let mut updates = Vec::new();
                 let mut held = 0;
-                let modifications = frame["modifications"].as_array().map_or(0, Vec::len);
+                let modifications = frame["modifications"].as_array().map_or_default(Vec::len);
                 for change in frame["modifications"].as_array().into_iter().flatten() {
                     let query = change["queryId"].as_u64().unwrap_or(0);
                     if change["type"] == "Remove" {

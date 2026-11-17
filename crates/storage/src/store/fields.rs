@@ -2313,7 +2313,8 @@ impl Txn<'_> {
                 .map(|grant| grant.up_to),
         };
         let current = bound.is_some() && bound == up_to;
-        if !meta.landed && !tail.more && current && meta.next == 0 {
+        // docs/spec/fields/merge.yaml, Unlogged
+        if !meta.landed && !tail.more && current && meta.next == 0 && !super::held::holds(&kind) {
             let seeded = match &meta.unlanded {
                 Some(unlanded) => !unlanded.opened && unlanded.base != digest_of(&empty(&kind)?),
                 None => self

@@ -102,3 +102,14 @@ export function encodeFields(fields: PropertyValidators): Record<string, ObjectF
 }
 
 export const fieldMeta = new Annotated<EmbeddedFieldMeta>("convex-embedded:field");
+
+/** Each argument a replicated mutation declares a collaborative whole value, by its merge kind:
+ * the arguments a device diffs its held fields against, and the deployment rewrites. */
+export function declaredKinds(fields: PropertyValidators): Record<string, string> {
+  const declared: Record<string, string> = {};
+  for (const [name, field] of Object.entries(fields)) {
+    const kind = fieldMeta.decode(field)?.merge.kind;
+    if (kind === "text" || kind === "rich") declared[name] = kind;
+  }
+  return declared;
+}

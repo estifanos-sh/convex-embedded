@@ -6,6 +6,8 @@
 //! - `view`: keystrokes and deletes at random places over the installed head;
 //! - `read`: the view rendered;
 //! - `pending`: 1,000 and 10,000 offline records held as anchors over a 2,000-char seed;
+//! - `refused`: every tenth of 1,000 and 10,000 sent records refused;
+//! - `feed`: another writer's folds landing as clean jumps on a 10,000 and a 100,000-char head;
 //! - `nest`: 100 and 1,000 offline writes each nested in the one before (build2.md §7);
 //! - `kinds`: every kind's held field, written, jumped and reopened (`heldkinds`).
 //!
@@ -232,6 +234,38 @@ fn pending(records: usize) -> Out<Value> {
     }))
 }
 
+/// `records` offline records over a 2,000-char seed, minted and sent, then every tenth refused:
+/// each refusal leaves the view what its record touched.
+fn refused(records: usize) -> Out<Value> {
+    let mut random = Random::new(23);
+    let mut field = Field::seed(&".".repeat(2000)).map_err(held)?;
+    for index in 0..records {
+        let n = usize::try_from(field.view.total().shown).unwrap_or(0);
+        let at = u64::try_from(random.below(n + 1)).unwrap_or(0);
+        if index % 5 == 4 && at > 0 {
+            field.delete(at - 1, 1).map_err(held)?;
+        } else {
+            field.insert(at, "y").map_err(held)?;
+        }
+    }
+    while !field.mint(64).map_err(held)?.minted.is_empty() {
+        let count = field.size(ROW_BOUND).map_err(held)?;
+        field.send(count);
+    }
+    let counters: Vec<i64> = field.records.keys().copied().step_by(10).collect();
+    let (steps0, compared0) = (steps(&field), field.view.compared);
+    for counter in &counters {
+        field.refuse(*counter).map_err(held)?;
+    }
+    Ok(json!({
+        "held": "refused",
+        "records": records,
+        "refused": counters.len(),
+        "steps/refusal": per(steps(&field) - steps0, counters.len()),
+        "compared/refusal": per(field.view.compared - compared0, counters.len()),
+    }))
+}
+
 /// Each cell of the view in order, shown or hidden: its key or its record's char, and its hides.
 fn cells(field: &Field) -> Vec<(Cell, u32)> {
     let mut out = Vec::new();
@@ -423,6 +457,65 @@ fn reopen(records: usize) -> Out<Value> {
         "storedBytes/record": ratio(stored, records),
         "residentBytes/record": ratio(usize::try_from(usage.live).unwrap_or(0), records),
         "peakBytes/record": ratio(usize::try_from(usage.peak).unwrap_or(0), records),
+    }))
+}
+
+/// Another writer's keystrokes landing on a device holding a head of `chars` chars: each fold of
+/// its records reaches the device as a clean jump, which costs what the landing touched.
+fn feed(chars: usize) -> Out<Value> {
+    let mut random = Random::new(19);
+    let seed = ".".repeat(chars);
+    let mut field = Field::seed(&seed).map_err(held)?;
+    let mut deployment = Deployment::new(&seed, BOUND);
+    let other = writer(2);
+    let mut counter = 0i64;
+    let landings = 200;
+    let (steps0, compared0) = (steps(&field), field.view.compared);
+    for _ in 0..landings {
+        for _ in 0..5 {
+            let head = deployment.field.head().text;
+            let at = random.below(head.chars() + 1);
+            let left = at.checked_sub(1).and_then(|index| head.at(index));
+            let right = head.at(at);
+            let left_key = left.as_ref().map(|span| Key::char(&span.run, span.off));
+            let right_key = right.as_ref().map(|span| Key::char(&span.run, span.off));
+            let minted = mint(
+                left_key.as_ref(),
+                right_key.as_ref(),
+                5,
+                Author::device(Who::OWN),
+                &mut counter,
+                &deployment.field.router,
+            )
+            .map_err(fault)?;
+            let ops = vec![Op::Insert {
+                spans: vec![Span {
+                    run: minted.run,
+                    off: minted.off,
+                    len: 5,
+                }],
+                text: "abcde".to_owned(),
+            }];
+            if !deployment.check(other, &ops)? {
+                return Err(format!("feed {chars}: an honest record refused"));
+            }
+            deployment.queue(other, counter, ops);
+        }
+        let folded = deployment.fold()?;
+        field
+            .jump(folded.router, &folded.chunks, folded.made, None, &[])
+            .map_err(held)?;
+    }
+    if field.render() != deployment.field.head().text.render() {
+        return Err(format!("feed {chars}: the device's view is not the head"));
+    }
+    Ok(json!({
+        "held": "feed",
+        "chars": chars,
+        "landings": landings,
+        "rekeys": deployment.field.rekeys,
+        "steps/landing": per(steps(&field) - steps0, landings),
+        "compared/landing": per(field.view.compared - compared0, landings),
     }))
 }
 
@@ -658,6 +751,15 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
             "mintCompared/record",
         ],
     );
+    let (x1, x2) = (refused(1000)?, refused(10_000)?);
+    println!("{x1}\n{x2}");
+    grown(
+        &mut red,
+        "refused",
+        &x1,
+        &x2,
+        &["steps/refusal", "compared/refusal"],
+    );
     let (o1, o2) = (reopen(1000)?, reopen(10_000)?);
     println!("{o1}\n{o2}");
     grown(
@@ -681,6 +783,15 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
             red.push("a clean jump moved the view the device wrote".to_owned());
         }
     }
+    let (f1, f2) = (feed(10_000)?, feed(100_000)?);
+    println!("{f1}\n{f2}");
+    grown(
+        &mut red,
+        "feed",
+        &f1,
+        &f2,
+        &["steps/landing", "compared/landing"],
+    );
     let (n1, n2) = (nest(100, false)?, nest(1000, false)?);
     println!("{n1}\n{n2}");
     grown(

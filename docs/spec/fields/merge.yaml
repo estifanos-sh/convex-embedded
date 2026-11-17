@@ -349,3 +349,39 @@ Rules:
     plain Convex, where the transaction that commits second rereads the value; an application that
     needs the rule held across writers keeps that value in a plain column.
   from: [fields/sequencer.Lag, principles.Convex]
+
+Turn:
+  rule: >-
+    A held record the deployment replaces does not end its call: the records after it run at head
+    after it, in order, as Convex runs a client's queued mutations each in turn, each prepared again
+    on the field as the replacement left it and judged as its own record. A later record whose
+    arguments came from the replaced record's effect is judged the same way, and its correction
+    reaches the device with its own answer.
+  from: [principles.Convex, principles.NoLoss]
+
+Verdicts:
+  rule: >-
+    A record's answer names its held verdicts in its held fields' order up to the last one that is
+    not applied: a device reads each verdict the answer leaves out as applied, or as refused when
+    the record's outcome is a rejection, so the answer of a record whose held fields all applied
+    carries none.
+  from: [Turn, principles.Cost]
+
+Versioned:
+  rule: >-
+    A held field's version is the control's fold counter and the fold's own randomness, compared for
+    equality only. Every fold that changes the chunk state issues a fresh one into the control; the
+    application row's entry takes it only from a fold that moves the row's value or finds the entry
+    other than the one the control last wrote there (an outside write: a restore, a forged or an
+    erased entry), and the control keeps that entry as its row version. A fold that leaves the
+    row's value as it stands writes nothing to the row, so no push that read the row conflicts with
+    it and no page answers it again. A holding push writes the row with the fold (fields/log.yaml,
+    Holding), and its settle finds nothing to patch. A call is refused as a restored pair against
+    the row version the control keeps, never against the control's own.
+  from: [principles.Cost, principles.NoLoss]
+
+Unlogged:
+  rule: >-
+    A held field has no field log: a device never opens or seeds it through one, and an open naming
+    it seeds nothing. Its chunks, their answers and its own records are its one path.
+  from: [principles.OnePath]

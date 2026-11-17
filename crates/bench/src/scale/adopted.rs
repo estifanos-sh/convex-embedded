@@ -4,11 +4,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use remote::{Command, Input};
-use storage::{RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite};
+use storage::{RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite, StoreSchema};
 use value::{Object, Value};
 
-use super::driver::{Deployment, entered, prepare, queue, report, store};
-use crate::fixture::device::schema;
+use super::driver::{Body, Deployment, entered, inserting, prepare, report, store};
 
 const HOSTED: usize = 900_003;
 
@@ -24,15 +23,19 @@ fn born(hosted: &str) -> String {
     format!(r#"{{"table":"notes","rowId":"{hosted}","fields":{{"body":"x"}}}}"#)
 }
 
+/// The followed field is rich: a held text field is followed by no field log
+/// (docs/spec/fields/merge.yaml, Unlogged).
+const RICH: &str = r#"{"text":"x","marks":[]}"#;
+
 fn followed(hosted: &str) -> String {
     format!(
-        r#"{{"table":"notes","rowId":"{hosted}","fields":{{"body":"x"}},"caps":[{{"field":"body","cap":"00112233445566778899aabbccddeeff","upTo":0}}]}}"#
+        r#"{{"table":"notes","rowId":"{hosted}","fields":{{"body":{RICH}}},"caps":[{{"field":"body","cap":"00112233445566778899aabbccddeeff","upTo":0}}]}}"#
     )
 }
 
-fn answer(hosted: &str) -> String {
+fn answer(hosted: &str, body: &str) -> String {
     format!(
-        r#"{{"outcome":"none","readyThrough":0,"rows":[{{"op":"put","table":"notes","rowId":"{hosted}","fields":{{"body":"x"}},"plainHash":"h"}}],"effects":{{"inserts":[{{"ordinal":0,"table":"notes","id":"{hosted}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+        r#"{{"outcome":"none","readyThrough":0,"rows":[{{"op":"put","table":"notes","rowId":"{hosted}","fields":{{"body":{body}}},"plainHash":"h"}}],"effects":{{"inserts":[{{"ordinal":0,"table":"notes","id":"{hosted}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
     )
 }
 
@@ -112,6 +115,25 @@ fn learned(deployment: &Deployment, hosted: &str) -> Result<i64, String> {
     Ok(i64::from(mapping.is_some()))
 }
 
+/// The schema, page body and inserted body of `window`: rich where a field is followed.
+fn bodies(window: Window) -> (Body, StoreSchema, &'static str, Value) {
+    if matches!(window, Window::Followed) {
+        (
+            Body::Rich,
+            crate::fixture::device::rich(),
+            RICH,
+            super::fold::rich("x"),
+        )
+    } else {
+        (
+            Body::Text,
+            crate::fixture::device::schema(),
+            r#""x""#,
+            Value::String("x".to_owned()),
+        )
+    }
+}
+
 fn adopted(dir: &Path, window: Window, n: usize) -> Result<[i64; 3], String> {
     let name = match window {
         Window::Crashed => format!("adopted-crashed-{n}"),
@@ -119,12 +141,14 @@ fn adopted(dir: &Path, window: Window, n: usize) -> Result<[i64; 3], String> {
         Window::Deleted => format!("adopted-deleted-{n}"),
         Window::Followed => format!("adopted-followed-{n}"),
     };
+    let (kind, schema, body, written) = bodies(window);
     let (store, mut entropy) = store(dir, &name)?;
-    prepare(&store, &schema()).map_err(|error| error.to_string())?;
+    prepare(&store, &schema).map_err(|error| error.to_string())?;
     let mut deployment = entered(Arc::clone(&store), value::Entropy::new(entropy.read()), n)?;
+    deployment.body = kind;
     deployment.drain()?;
     deployment.moved()?;
-    queue(&store, "pushed", None).map_err(|error| error.to_string())?;
+    inserting(&store, "pushed", None, written).map_err(|error| error.to_string())?;
     let minted = crate::fixture::minted("notes", 0);
     if matches!(window, Window::Deleted) {
         delete(&store, &minted).map_err(|error| error.to_string())?;
@@ -188,7 +212,7 @@ fn adopted(dir: &Path, window: Window, n: usize) -> Result<[i64; 3], String> {
                     .count();
                 let opened = deployment.feeds.len();
                 deployment.feeds.clear();
-                deployment.commit(&answer(&hosted));
+                deployment.commit(&answer(&hosted, body));
                 deployment.drain()?;
                 let after = deployment
                     .feeds
@@ -203,8 +227,8 @@ fn adopted(dir: &Path, window: Window, n: usize) -> Result<[i64; 3], String> {
         }
     };
     let answers = match window {
-        Window::Deleted => format!("{},{}", answer(&hosted), removed(&hosted)),
-        Window::Crashed | Window::Closed | Window::Followed => answer(&hosted),
+        Window::Deleted => format!("{},{}", answer(&hosted, body), removed(&hosted)),
+        Window::Crashed | Window::Closed | Window::Followed => answer(&hosted, body),
     };
     deployment.commit(&answers);
     deployment.drain()?;

@@ -63,6 +63,7 @@ export class CaughtCost {
       Reflect.get(stubs, "installation"),
       [own],
       [],
+      [],
       async (_table, _field, value) => value,
       (_table, _field, value) => ({ value, ids: [] }),
       () => undefined,

@@ -143,7 +143,7 @@ export class Writes {
     );
     const out: Verdict[] = [];
     for (const entry of await this.entries()) {
-      if (Heads.holds(entry.kind)) continue;
+      if (Heads.decode(entry.kind) !== undefined) continue;
       const held = carried.get(entry.ref);
       carried.delete(entry.ref);
       if (held === undefined && entry.value === undefined) {

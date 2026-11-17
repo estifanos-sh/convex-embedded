@@ -16,15 +16,15 @@ use storage::{
 };
 use value::Object;
 
-use super::fold::{BODY, DOC, Device, NOTES, PAGES, stamped, unlanded_device};
+use super::fold::{BODY, DOC, Device, NOTE, NOTES, PAGES, stamped, unlanded_device};
 
 const ROOM: RunRoom = RunRoom {
     read: usize::MAX,
     written: usize::MAX,
 };
 
-pub(super) fn put(store: &EmbeddedStore, id: &str, row: &str, body: &str) -> Result<(), String> {
-    patch(store, id, row, BODY, &Value::String(body.to_owned()))
+pub(super) fn rich(store: &EmbeddedStore, id: &str, row: &str, text: &str) -> Result<(), String> {
+    patch(store, id, row, BODY, &super::fold::rich(text))
 }
 
 pub(super) fn plain(store: &EmbeddedStore, id: &str, row: &str) -> Result<(), String> {
@@ -75,17 +75,12 @@ fn patch(
     run().map_err(|error| error.to_string())
 }
 
-fn seed(text: &str) -> Result<Row, String> {
+fn seed(kind: Kind, written: &Value) -> Result<Row, String> {
     let writer = Writer::deployment();
-    let mut log = Fold::new(Kind::Text, Fold::TOP);
+    let mut log = Fold::new(kind, Fold::TOP);
     let frontier = log.frontier();
     let ops = log
-        .write(
-            None,
-            (&writer, 1),
-            (&writer, 1),
-            &Value::String(text.to_owned()),
-        )
+        .write(None, (&writer, 1), (&writer, 1), written)
         .map_err(|error| error.to_string())?;
     Ok(Row {
         writer,
@@ -96,13 +91,13 @@ fn seed(text: &str) -> Result<Row, String> {
     })
 }
 
-fn page(device: &Device, body: Option<&str>, grant: Option<(&str, i64)>) -> Result<(), String> {
+fn page(device: &Device, body: Option<Value>, grant: Option<(&str, i64)>) -> Result<(), String> {
     let (table, id, field) = device.place();
     let mut row = Object::new();
     row.insert("_id", Value::String(id.clone()));
     row.insert("_creationTime", Value::Float64(1.0));
     if let Some(body) = body {
-        row.insert(field.as_str(), Value::String(body.to_owned()));
+        row.insert(field.as_str(), body);
     }
     let member = RemoteMember {
         table: table.clone(),
@@ -164,7 +159,7 @@ fn blind(dir: &Path) -> Result<(bool, usize, Value, Option<String>), String> {
         .map_err(error)?
         .ok_or("no record is queued")?;
     let waited = device.store.fields().landing(&queued.push).map_err(error)?;
-    let log = seed("hello")?;
+    let log = seed(Kind::Text, &Value::String("hello".to_owned()))?;
     device.fed_under(vec![&log], 5).map_err(error)?;
     let (rows, _) = device.queued_rows().map_err(error)?;
     let deployed = if rows.is_empty() {
@@ -185,9 +180,14 @@ fn blind(dir: &Path) -> Result<(bool, usize, Value, Option<String>), String> {
 fn newer(dir: &Path) -> Result<(Option<i64>, bool), String> {
     let error = |error: storage::StorageError| error.to_string();
     let mut device = unlanded_device(dir, "lacked-newer", "base").map_err(error)?;
-    let sent = device.write(Some("basex")).map_err(error)?;
-    page(&device, Some("basex"), Some(("newer", 9)))?;
-    let other = seed("other")?;
+    let note = |text: &str| Object::from([(NOTE.to_owned(), super::fold::rich(text))]);
+    let sent = device.put(note("basex")).map_err(error)?;
+    page(
+        &device,
+        Some(super::fold::rich("basex")),
+        Some(("newer", 9)),
+    )?;
+    let other = seed(Kind::Rich, &super::fold::rich("other"))?;
     device.fed_under(vec![&other], 5).map_err(error)?;
     device.merged(&sent).map_err(error)?;
     let (table, row, field) = device.place();
@@ -197,7 +197,7 @@ fn newer(dir: &Path) -> Result<(Option<i64>, bool), String> {
         .grant(&table, &row, &field)
         .map_err(error)?
         .map(|(_, up_to)| up_to);
-    device.write(Some("basexy")).map_err(error)?;
+    device.put(note("basexy")).map_err(error)?;
     let unlanded = device
         .store
         .fields()

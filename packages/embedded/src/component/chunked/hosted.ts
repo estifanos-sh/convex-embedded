@@ -98,6 +98,6 @@ export class Hosting {
       return false;
     const control = await stale.head(hosted.field);
     if (control === null) return hosted.entry === undefined;
-    return digest(hosted.value) === control.digest || sameVersion(hosted.entry, control.version);
+    return digest(hosted.value) === control.digest || sameVersion(hosted.entry, control.row);
   }
 }

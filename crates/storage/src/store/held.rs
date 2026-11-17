@@ -68,7 +68,7 @@ impl Holds {
                 let at = landings.partition_point(|(token, _)| *token <= handed);
                 at.checked_sub(1).and_then(|at| landings.get(at))
             })
-            .map_or(0, |(_, sequence)| *sequence)
+            .map_or_default(|(_, sequence)| *sequence)
     }
 
     /// The fields `names` keep no landing below the floor: the device acknowledges each under one
@@ -218,7 +218,10 @@ impl Txn<'_> {
             }
             before.entry(name.clone()).or_insert_with(|| {
                 (
-                    holds.fields.get(&name).map_or(0, |field| field.sequence),
+                    holds
+                        .fields
+                        .get(&name)
+                        .map_or_default(|field| field.sequence),
                     String::new(),
                 )
             });
@@ -277,6 +280,7 @@ fn argument<'a>(args: &Value, declared: &'a [(String, String)], written: &str) -
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn untext(table: &str, field: &str) -> StorageError {
     StorageError::InvalidArgument(format!(
@@ -285,6 +289,7 @@ fn untext(table: &str, field: &str) -> StorageError {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unheld() -> StorageError {
     StorageError::Invariant("a held field its commit seeded is gone".to_owned())
@@ -358,7 +363,9 @@ impl Txn<'_> {
             let field = Field::open(&Saved::decode(&stored)?)?;
             let reference = super::reference(&table, &row, &name);
             holds.fields.insert(reference.clone(), field);
-            holds.places.insert(reference, HeldPlace { table, row, name });
+            holds
+                .places
+                .insert(reference, HeldPlace { table, row, name });
         }
         holds.loaded = true;
         Ok(holds)

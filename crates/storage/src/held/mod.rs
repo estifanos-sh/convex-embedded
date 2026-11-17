@@ -19,7 +19,7 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::key::{El, Run, Who, resolve};
+use sequence::chunk::key::{El, Run, Who, author, resolve};
 use sequence::chunk::map::{Map, Maps};
 use sequence::chunk::op::Op;
 use sequence::chunk::router::{Entry, Router};
@@ -227,12 +227,27 @@ impl Field {
         if let (None, Some(index)) = (self.own, own) {
             self.resolve(index)?;
         }
+        let writer = self.own;
+        self.land(records, made, router, &|index| writer == Some(index))
+    }
+
+    /// [`Field::apply`], with `mine` naming the writer indexes whose records are this device's
+    /// writer's rows: one whose record has gone lands seen by every base, at sequence 0, and
+    /// keeps no landing (docs/spec/fields/base.yaml, Device).
+    fn land(
+        &mut self,
+        records: &[(u32, Option<i64>, &[Op])],
+        made: Vec<Map>,
+        router: Router,
+        mine: &dyn Fn(u32) -> bool,
+    ) -> Result<(), StorageError> {
         self.sequence += 1;
         let mut read = FxHashSet::default();
         let mut landings: BTreeMap<u64, Landing> = BTreeMap::new();
         for (own, counter, ops) in records {
             let (sequence, client) = match counter.and_then(|counter| self.records.get(&counter)) {
                 Some(record) => (record.sequence, Some(record.client)),
+                None if mine(*own) => (0, None),
                 None => (self.sequence, None),
             };
             let landing = landings.entry(sequence).or_default();
@@ -282,7 +297,7 @@ impl Field {
                 }
             }
         }
-        for (sequence, landing) in landings {
+        for (sequence, landing) in landings.split_off(&1) {
             let held = self.retained.entry(sequence).or_default();
             held.client = landing.client;
             held.inserted.extend(landing.inserted);
@@ -294,8 +309,9 @@ impl Field {
     /// A head lands as a clean jump (build.md, Lane 7): its maps join and re-key the view, then
     /// each chunk it carries replaces the head's cells of its incarnation and those of the
     /// records it `folded`: a key it no longer holds leaves, one only a record held is placed in
-    /// the head. The records it did not fold stay pending, and the chunks are stored as they
-    /// came.
+    /// the head. A char this device's writer minted, or one of its records held, lands seen by
+    /// every base (docs/spec/fields/base.yaml, Device). The records it did not fold stay pending,
+    /// and the chunks are stored as they came.
     pub fn jump(
         &mut self,
         router: Router,
@@ -307,20 +323,24 @@ impl Field {
         self.apply(&[], maps, router.clone(), own)?;
         let mut deletes: Vec<Span> = Vec::new();
         let mut ops = Vec::new();
+        let mut mine: Vec<(Span, String)> = Vec::new();
         for chunk in chunks {
             let mut keys: FxHashSet<(Run, i64)> = FxHashSet::default();
             let mut inserts: Vec<(Span, String)> = Vec::new();
             for seg in &chunk.text.segs {
+                let authored = self.authored(&seg.run);
                 for (k, char) in seg.text.chars().enumerate() {
                     let off = seg.off + sequence::chunk::text::count(k);
                     keys.insert((Run::clone(&seg.run), off));
-                    let stands = matches!(
-                        self.view.held(&seg.run, off)?,
-                        Some(keyed) if self.unsaved.owner(keyed.handle).is_none()
-                    );
-                    if stands {
+                    let held = self.view.held(&seg.run, off)?;
+                    if matches!(held, Some(keyed) if self.unsaved.owner(keyed.handle).is_none()) {
                         continue;
                     }
+                    let inserts = if authored || held.is_some() {
+                        &mut mine
+                    } else {
+                        &mut inserts
+                    };
                     match inserts.last_mut() {
                         Some((span, text))
                             if span.run == seg.run
@@ -369,19 +389,41 @@ impl Field {
         if !deletes.is_empty() {
             ops.insert(0, Op::Delete { spans: deletes });
         }
+        let own: Vec<Op> = mine
+            .into_iter()
+            .map(|(span, text)| Op::Insert {
+                spans: vec![span],
+                text,
+            })
+            .collect();
+        let index = self.own.unwrap_or(0);
         if !ops.is_empty() {
-            let index = self.own.unwrap_or(0);
-            self.apply(
+            self.land(
                 &[(index, None, ops.as_slice())],
                 Vec::new(),
+                router.clone(),
+                &|_| false,
+            )?;
+        }
+        if !own.is_empty() {
+            self.land(
+                &[(index, None, own.as_slice())],
+                Vec::new(),
                 router,
-                self.own,
+                &|_| true,
             )?;
         }
         for chunk in chunks {
             self.unsaved.received(chunk);
         }
         Ok(())
+    }
+
+    /// Whether `run` is a run this device's writer minted.
+    fn authored(&self, run: &[El]) -> bool {
+        author(run).is_some_and(|author| {
+            author.who == Who::OWN || self.own.is_some_and(|own| author.who == Who::Index(own))
+        })
     }
 
     /// The least transition a live client acknowledged, or the head with none.

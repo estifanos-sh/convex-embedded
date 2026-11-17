@@ -342,8 +342,9 @@ export class Field {
   }
 
   /** Loads what `edits`' keys reach: the maps their stale keys go through and the chunks they
-   * land in. What an op reaches through an id or a name its fold reads ({@link Field.#loading}). */
-  async need(edits: readonly Edited[], own: number): Promise<void> {
+   * land in, its store's or past them `further`'s. What an op reaches through an id or a name its
+   * fold reads ({@link Field.#loading}). False when `further` answers none of them. */
+  async need(edits: readonly Edited[], own: number, further?: Further): Promise<boolean> {
     for (const edited of edits) {
       const part = this.#part(edited.address);
       const wanted = new Map<Inc, Holding>();
@@ -352,8 +353,10 @@ export class Field {
           await this.#map(incOf(span.run));
           for (const piece of part.fold.current(span, [own])) wanted.set(incOf(piece.run), "chunk");
         }
-      await part.container.load(wanted);
+      if (further === undefined) await part.container.load(wanted);
+      else if (!(await this.#read(part.container, wanted, further))) return false;
     }
+    return true;
   }
 
   /** `attempt` run again until it stops at no document a container had not read, each one it

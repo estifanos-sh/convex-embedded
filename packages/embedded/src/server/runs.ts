@@ -35,6 +35,7 @@ import type { Seen } from "./bases";
 import { type Logging, type Logs, Mutation } from "./mutation";
 import { Transport } from "./transport";
 import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Turn } from "../../../../docs/spec/fields/merge.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
@@ -148,6 +149,7 @@ export class Runs {
         Lineage.ref(table, rowId, field),
       );
       const own = record.pushed.fields.map((field) => read.get(Runs.#key(field)));
+      const holds = (record.pushed.held ?? []).map((held) => read.get(Runs.#key(held)));
       const from = record.seen.flatMap(({ field, view }, j) => {
         const seen: Seen = view;
         if (seen.chained !== true) return [];
@@ -190,7 +192,11 @@ export class Runs {
             }),
             run: {
               seen: record.seen,
-              rows: [...new Set(own.flatMap((held) => (held === undefined ? [] : [held])))],
+              rows: [
+                ...new Set(
+                  [...own, ...holds].flatMap((held) => (held === undefined ? [] : [held])),
+                ),
+              ],
               from,
               behind: pending.length > 0,
               defers: true,
@@ -263,7 +269,8 @@ export class Runs {
   }
 
   /** Whether a record's handler wrote a held field other than as its record's ops would: the
-   * deployment replaces it, and the records after it do not run. */
+   * deployment replaces it and the run ends after it, for the records after it were prepared on
+   * the field as its ops left it; the call prepares them again ({@link Turn}). */
   static #replaced(
     this: void,
     heads: RunRequest["records"][number]["heads"],

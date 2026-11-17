@@ -95,6 +95,7 @@ export class Run {
             ctx,
             installation,
             Bases.named(replay.pushed.fields),
+            (replay.pushed.held ?? []).map(({ table, rowId }) => ({ table, rowId })),
             replay.written,
             async (table: string, field: string, value: ConvexValue) =>
               await this.capture.lineages.hosted(table, field, value),

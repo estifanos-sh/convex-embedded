@@ -15,10 +15,10 @@ use sequence::fold::{Fold, Row};
 use sequence::{Kind, Writer};
 use storage::{
     AuthoritativeRow, ColumnDef, Cursor, EmbeddedStore, FieldAnswer, IndexDef, Membership,
-    MergeFieldDef, MergeFieldKind, Refusal, Rejection, RemoteMember,
-    RemotePageWrite, RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RetainedRevision, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite, SettledRows,
-    StorageError, StoreSchema, TableDef, TablePlacement, Tail, TailRow, Value,
+    MergeFieldDef, MergeFieldKind, Refusal, Rejection, RemoteMember, RemotePageWrite,
+    RemoteRowTarget, RemoteSettlementOutcome, RemoteSettlementWrite, RetainedRevision, RunEffects,
+    RunFinish, RunPush, RunRoom, RunStart, RunWrite, SettledRows, StorageError, StoreSchema,
+    TableDef, TablePlacement, Tail, TailRow, Value,
 };
 use value::Object;
 
@@ -29,9 +29,9 @@ use crate::fixture::fresh;
 pub(super) const NOTES: &str = "notes";
 pub(super) const BODY: &str = "body";
 pub(super) const KINDS: &str = "kinds";
-const OUTLINES: &str = "outlines";
+pub(super) const OUTLINES: &str = "outlines";
 const OUTLINE: &str = "outline";
-const NOTE: &str = "note";
+pub(super) const NOTE: &str = "note";
 pub(super) const PAGES: &str = "pages";
 pub(super) const DOC: &str = "doc";
 const CARDS: &str = "cards";
@@ -121,7 +121,14 @@ pub(super) fn schema() -> StoreSchema {
             table(
                 OUTLINES,
                 vec![
-                    text(NOTE, true),
+                    MergeFieldDef {
+                        field: NOTE.to_owned(),
+                        kind: MergeFieldKind::Rich,
+                        optional: true,
+                        validator: None,
+                        shape: None,
+                        member: None,
+                    },
                     MergeFieldDef {
                         field: OUTLINE.to_owned(),
                         kind: MergeFieldKind::Tree,
@@ -583,22 +590,25 @@ pub(super) fn stamped(row: &Row, stamp: u64) -> Row {
 
 impl Device {}
 
+/// A rich value of `text` with no marks: the note's kind, which stays on the field log.
+pub(super) fn rich(text: &str) -> Value {
+    Value::Object(Object::from([
+        ("text".to_owned(), Value::String(text.to_owned())),
+        ("marks".to_owned(), Value::Array(Vec::new())),
+    ]))
+}
+
 /// A row `model` commits at `stamp`: `writer`'s `counter`, minting from `mint`.
 fn committed(
     model: &mut Fold,
     (writer, counter): (&Writer, u64),
     mint: u64,
-    text: &str,
+    value: &Value,
     stamp: u64,
 ) -> Result<Row, Failed> {
     let frontier = model.frontier();
     let ops = model
-        .write(
-            None,
-            (writer, counter),
-            (writer, mint),
-            &Value::String(text.to_owned()),
-        )
+        .write(None, (writer, counter), (writer, mint), value)
         .map_err(sequence_error)?;
     model
         .settle(writer, counter, stamp)
@@ -614,23 +624,23 @@ fn committed(
 
 /// The store closes between the answer and the log, and between the write and its answer: the
 /// flip still keeps a revision, and a settled row still lands.
-/// A device holding `body` under a grant, with no log.
+/// A device holding the rich `body` under a grant, with no log.
 pub(super) fn unlanded_device(dir: &Path, label: &str, body: &str) -> Result<Device, Failed> {
-    let device = Device::open(dir, label)?;
+    let device = Device::open_on(dir, label, OUTLINES, NOTE)?;
     let mut row = Object::new();
     row.insert("_id", Value::String(device.id.clone()));
     row.insert("_creationTime", Value::Float64(1.0));
     row.insert(TITLE, Value::Float64(0.0));
-    row.insert(BODY, Value::String(body.to_owned()));
+    row.insert(NOTE, rich(body));
     device.store.remote().page().write(RemotePageWrite {
         withheld: Vec::new(),
         subscription: "s".to_owned(),
         members: Membership::Whole(vec![RemoteMember {
-            table: NOTES.to_owned(),
+            table: OUTLINES.to_owned(),
             server_document_id: device.id.clone(),
         }]),
         projections: vec![AuthoritativeRow {
-            table: NOTES.to_owned(),
+            table: OUTLINES.to_owned(),
             local_document_id: None,
             server_document_id: device.id.clone(),
             plain_hash: "1".repeat(64),
@@ -649,9 +659,9 @@ pub(super) fn unlanded_device(dir: &Path, label: &str, body: &str) -> Result<Dev
         tails: Vec::new(),
     })?;
     device.store.fields().grant_all(&[(
-        NOTES.to_owned(),
+        OUTLINES.to_owned(),
         device.id.clone(),
-        BODY.to_owned(),
+        NOTE.to_owned(),
         "cap".to_owned(),
         5,
     )])?;
@@ -1183,7 +1193,7 @@ fn deep_shared(dir: &Path) -> Result<bool, Failed> {
     };
     *children(&mut roots(&mut tree)?[1])? = vec![chain(6)];
     let mut patch = outline(tree);
-    patch.insert(NOTE, Value::String("n".to_owned()));
+    patch.insert(NOTE, rich("n"));
     let sent = device.put(patch)?;
     let Some(own) = sent.row.clone() else {
         return Err(invariant("the write carried no row".to_owned()));
@@ -1240,7 +1250,7 @@ fn deep_headed(dir: &Path) -> Result<bool, Failed> {
     };
     *children(&mut roots(&mut tree)?[1])? = vec![chain(6)];
     let mut patch = outline(tree);
-    patch.insert(NOTE, Value::String("n".to_owned()));
+    patch.insert(NOTE, rich("n"));
     let sent = device.put(patch)?;
     device.answer(
         &sent,
@@ -1258,8 +1268,8 @@ fn deep_headed(dir: &Path) -> Result<bool, Failed> {
                 _ => None,
             }))
     };
-    let mut theirs = Fold::new(Kind::Text, Fold::TOP);
-    let typed = committed(&mut theirs, (&other, 1), 1, "x", 1)?;
+    let mut theirs = Fold::new(Kind::Rich, Fold::TOP);
+    let typed = committed(&mut theirs, (&other, 1), 1, &rich("x"), 1)?;
     let tail = Tail {
         rows: vec![TailRow {
             row: typed.encode(),
@@ -1282,7 +1292,7 @@ fn deep_headed(dir: &Path) -> Result<bool, Failed> {
         Some(rev) => note(&device, &rev.archived_rev_id)?,
         None => None,
     };
-    let want = Value::String("n".to_owned());
+    let want = rich("n");
     let pass = kept.len() == 1
         && revisions == 1
         && shown.as_ref() != Some(&want)
@@ -1312,15 +1322,29 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
 /// The field log's rows on the kinds it still holds. A text is held (`storage::held`), so its
 /// rows count on the held path: `bench merge chunk held` at N and 10N.
 fn gates(dir: &Path) -> Result<bool, Failed> {
-    let mut held = true;
+    let mut rows = Vec::new();
     for how in [Deep::Answered, Deep::Local, Deep::Settled, Deep::Rotated] {
-        held &= deep(dir, how)?;
+        rows.push(deep(dir, how)?);
     }
-    held &= deep_pushed(dir)?;
-    held &= deep_foreign(dir)?;
-    held &= deep_shared(dir)?;
-    held &= deep_headed(dir)?;
-    Ok(held)
+    rows.push(deep_pushed(dir)?);
+    rows.push(deep_foreign(dir)?);
+    rows.push(deep_shared(dir)?);
+    rows.push(deep_headed(dir)?);
+    let broke = rows.iter().filter(|held| !**held).count();
+    let count = rows.len() as u64;
+    println!(
+        "{}",
+        super::gate(
+            "deep",
+            "fold: deep rows that broke their rule",
+            "rows",
+            (count, count),
+            (broke, broke),
+            "0",
+            broke == 0,
+        )
+    );
+    Ok(broke == 0)
 }
 
 /// What a device holds resident for one followed text field of `k` keystrokes, every one settled,

@@ -405,6 +405,7 @@ impl Fields<'_> {
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn unran() -> StorageError {
     StorageError::Invariant("a held work that never ran".to_owned())

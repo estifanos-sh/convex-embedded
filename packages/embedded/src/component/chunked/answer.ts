@@ -71,9 +71,9 @@ export interface Driving {
 export class Answers {
   constructor(private readonly reads: Reads) {}
 
-  /** `version`: the device's control version, absent for a device holding none of the field. A
-   * version is an identity, so a device whose counter is not behind the control's takes every
-   * chunk. */
+  /** `version`: the device's control version, absent for a device holding at most the field's
+   * seed, whose records keyed against it take every re-key map. A version is an identity, so a
+   * device whose counter is not behind the control's takes every chunk. */
   async chunks(
     field: string,
     kind: Kind,
@@ -126,12 +126,11 @@ export class Answers {
     const routed = new Set(
       [root, ...parts].flatMap((container) => container.router.entries.map(({ inc }) => inc)),
     );
-    const maps =
-      version === undefined || sameVersion(version, control.version)
-        ? []
-        : (await this.reads.maps(field))
-            .filter(({ inc }) => !routed.has(inc))
-            .map(({ map }) => new Uint8Array(map));
+    const maps = sameVersion(version, control.version)
+      ? []
+      : (await this.reads.maps(field))
+          .filter(({ inc }) => !routed.has(inc))
+          .map(({ map }) => new Uint8Array(map));
     const own = writer === undefined ? undefined : (await this.reads.name(field, writer))?.index;
     return {
       kind: "started",

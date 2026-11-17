@@ -314,6 +314,21 @@ pub(super) fn queue(
     mutation_id: &str,
     unresolved: Option<&str>,
 ) -> Result<(), storage::StorageError> {
+    inserting(
+        store,
+        mutation_id,
+        unresolved,
+        Value::String("x".to_owned()),
+    )
+}
+
+/// [`queue`], inserting `body`.
+pub(super) fn inserting(
+    store: &EmbeddedStore,
+    mutation_id: &str,
+    unresolved: Option<&str>,
+    body: Value,
+) -> Result<(), storage::StorageError> {
     let mut args = Object::new();
     if let Some(id) = unresolved {
         args.insert("id", Value::String(id.to_owned()));
@@ -333,7 +348,7 @@ pub(super) fn queue(
         }),
     })?;
     let mut row = Object::new();
-    row.insert("body", Value::String("x".to_owned()));
+    row.insert("body", body);
     store.run().write(
         &RunWrite::Insert {
             table: "notes".to_owned(),
@@ -1021,6 +1036,15 @@ pub(super) struct Deployment {
     pub(super) ended: usize,
     /// The reconnect clock's fires [`Self::retry`] and [`Self::reopen`] played.
     pub(super) clocked: usize,
+    /// The body the pages it opens carry.
+    pub(super) body: Body,
+}
+
+/// The kind of the body a [`Deployment`]'s pages carry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Body {
+    Text,
+    Rich,
 }
 
 impl Deployment {
@@ -1081,6 +1105,7 @@ impl Deployment {
             feeds: Vec::new(),
             ended: 0,
             clocked: 0,
+            body: Body::Text,
         }
     }
 
@@ -1226,12 +1251,35 @@ impl Deployment {
     /// An open's page, which names its member, or what changed in the page `page_id`; either
     /// carries its result, the one row, whole.
     pub(super) fn page(page_id: Option<&str>, at: usize, hash: &str, body: &str) -> String {
+        Self::framed(page_id, at, hash, &format!(r#""{body}""#))
+    }
+
+    /// [`Self::page`], its body of [`Self::body`]'s kind.
+    pub(super) fn bodied(
+        &self,
+        page_id: Option<&str>,
+        at: usize,
+        hash: &str,
+        body: &str,
+    ) -> String {
+        match self.body {
+            Body::Text => Self::page(page_id, at, hash, body),
+            Body::Rich => Self::framed(
+                page_id,
+                at,
+                hash,
+                &format!(r#"{{"text":"{body}","marks":[]}}"#),
+            ),
+        }
+    }
+
+    fn framed(page_id: Option<&str>, at: usize, hash: &str, body: &str) -> String {
         let named = page_id.map_or_else(
             || format!(r#""members":[{{"table":"notes","rowId":"r{at}"}}],"#),
             |id| format!(r#""pageId":"{id}","removed":[],"#),
         );
         format!(
-            r#"{{{named}"changes":[{{"table":"notes","rowId":"r{at}","fields":{{"body":"{body}"}}}}],"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{at}"}}],"resultHash":"{hash}{at}"}}"#
+            r#"{{{named}"changes":[{{"table":"notes","rowId":"r{at}","fields":{{"body":{body}}}}}],"files":[],"result":{{"page":[null],"isDone":true,"continueCursor":"c"}},"resultRows":[{{"path":"/page/0","table":"notes","rowId":"r{at}"}}],"resultHash":"{hash}{at}"}}"#
         )
     }
 
@@ -1442,7 +1490,7 @@ impl Deployment {
                 let page = if self.wide > 1 {
                     Self::wide(*at, self.wide, hash, None)
                 } else {
-                    Self::page(None, *at, hash, "x")
+                    self.bodied(None, *at, hash, "x")
                 }
                 .replace(r#""table":"notes""#, table);
                 let page = match self.born.take_if(|_| *at == 0) {
@@ -1516,7 +1564,7 @@ impl Deployment {
         let page = if self.serving {
             Self::served(self.pages.get(&id)?, request).ok()?
         } else {
-            let page = Self::page(None, at, "h", "x");
+            let page = self.bodied(None, at, "h", "x");
             self.keep(at, &page);
             page
         };
@@ -2132,6 +2180,14 @@ pub(super) fn watching(
     split(dir, name, n, partition, 0..0, 0)
 }
 
+/// `watching`, the field rich: what a write follows by the field log, a held text field never
+/// being followed (docs/spec/fields/merge.yaml, Unlogged).
+pub(super) fn watching_rich(dir: &Path, name: &str, n: usize) -> Result<Deployment, String> {
+    let mut deployment = entries_under(dir, name, n, None, &crate::fixture::device::rich())?;
+    deployment.body = Body::Rich;
+    pages(deployment, n, 0..0, 0)
+}
+
 /// `watching`, the entries in `split` each holding `extra` more pages after the first.
 pub(super) fn split(
     dir: &Path,
@@ -2141,7 +2197,15 @@ pub(super) fn split(
     split: std::ops::Range<usize>,
     extra: usize,
 ) -> Result<Deployment, String> {
-    let mut deployment = entries(dir, name, n, partition)?;
+    pages(entries(dir, name, n, partition)?, n, split, extra)
+}
+
+fn pages(
+    mut deployment: Deployment,
+    n: usize,
+    split: std::ops::Range<usize>,
+    extra: usize,
+) -> Result<Deployment, String> {
     let pages = n + extra * split.clone().filter(|at| *at < n).count();
     deployment.pieced = split;
     deployment.pieces = extra;
@@ -2166,8 +2230,18 @@ pub(super) fn entries(
     n: usize,
     partition: Option<&str>,
 ) -> Result<Deployment, String> {
+    entries_under(dir, name, n, partition, &schema())
+}
+
+fn entries_under(
+    dir: &Path,
+    name: &str,
+    n: usize,
+    partition: Option<&str>,
+    schema: &StoreSchema,
+) -> Result<Deployment, String> {
     let (store, entropy) = store(dir, name)?;
-    prepare(&store, &schema()).map_err(|error| error.to_string())?;
+    prepare(&store, schema).map_err(|error| error.to_string())?;
     if let Some(partition) = partition {
         store
             .identity()

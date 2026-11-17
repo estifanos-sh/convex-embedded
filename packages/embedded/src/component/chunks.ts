@@ -24,6 +24,7 @@ import { pairValidator, versionValidator } from "./chunked/version";
 import { heldAnswerValidator } from "./sequenced/answers";
 import { Capabilities } from "./sequenced/capabilities";
 import { Replicas } from "./sequenced/replicas";
+import type { Holding } from "../../../../docs/spec/fields/log.yaml";
 
 const rowValidator = v.object({
   field: v.string(),
@@ -44,6 +45,7 @@ const askedValidator = {
   rest: v.number(),
   entry: v.optional(versionValidator),
   job: v.optional(v.string()),
+  own: v.optional(v.array(v.id("chunkRows"))),
 };
 
 const cursorValidator = v.object({
@@ -154,22 +156,39 @@ export const driving = query({
   handler: (ctx, args) => new Answers(new ConvexReads(ctx)).driving(args.field),
 });
 
+const foldedValidator = v.union(
+  v.object({ kind: v.literal("idle") }),
+  v.object({
+    kind: v.literal("folded"),
+    value: v.any(),
+    version: versionValidator,
+    shown: v.boolean(),
+    records: v.number(),
+    flipped: v.number(),
+    more: v.boolean(),
+  }),
+  v.object({ kind: v.literal("collected"), flipped: v.number(), more: v.boolean() }),
+);
+
 export const fold = mutation({
   args: askedValidator,
-  returns: v.union(
-    v.object({ kind: v.literal("idle") }),
-    v.object({
-      kind: v.literal("folded"),
-      value: v.any(),
-      version: versionValidator,
-      records: v.number(),
-      flipped: v.number(),
-      more: v.boolean(),
-    }),
-    v.object({ kind: v.literal("collected"), flipped: v.number(), more: v.boolean() }),
-  ),
+  returns: foldedValidator,
   handler: (ctx, args) =>
     new Folding(new ConvexStore(ctx)).run({ ...args, kind: ensureKind(args.kind) }),
+});
+
+/** {@link Holding}: every field a push holds in its write, folded in one transaction, in order. */
+export const hold = mutation({
+  args: { fields: v.array(v.object(askedValidator)) },
+  returns: v.array(foldedValidator),
+  handler: async (ctx, { fields }) => {
+    const answers = [];
+    for (const asked of fields)
+      answers.push(
+        await new Folding(new ConvexStore(ctx)).run({ ...asked, kind: ensureKind(asked.kind) }),
+      );
+    return answers;
+  },
 });
 
 /** A fold that failed narrows the field's next slice by half, down to one record, which the next

@@ -374,6 +374,7 @@ fn markers(
 }
 
 #[cold]
+#[optimize(size)]
 #[inline(never)]
 fn undecoded(what: &str) -> RemoteError {
     RemoteError::protocol(&format!(

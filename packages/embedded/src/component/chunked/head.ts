@@ -19,6 +19,7 @@ import type { Further } from "./further";
 import { type Logged, Records } from "./records";
 import { type Snap, Snapshot } from "./snapshot";
 import { type Pair, type Version, sameVersion } from "./version";
+import type { Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 
 /** How a record of the call stands after its check. */
 export type Verdict =
@@ -52,6 +53,12 @@ export class Head {
 
   get counter(): number {
     return this.#counter;
+  }
+
+  /** A head opened again in one call mints past the keys the call's earlier heads minted, which
+   * its admission row does not hold until the call ends. */
+  carry(counter: number): void {
+    this.#counter = Math.max(this.#counter, counter);
   }
 
   /** `S` before the call's first record: adopted, then the writer's own unfolded rows. */
@@ -94,15 +101,16 @@ export class Head {
     );
   }
 
-  /** The restored pair (build5.md §2.5): a call keyed against a row version the control moved
-   * from, by a device whose control version is not the control's either. */
+  /** The restored pair (build5.md §2.5): a call keyed against a row version other than the one
+   * the control last wrote into the row, by a device whose control version is not the control's
+   * either ({@link Versioned}). */
   restored(pair: Pair | undefined, entry: Version | undefined): boolean {
-    const control = this.field.control.version;
+    const { version, row } = this.field.control;
     if (pair === undefined || !this.started) return false;
     return (
       sameVersion(pair.row, entry) &&
-      !sameVersion(entry, control) &&
-      !sameVersion(pair.control, control)
+      !sameVersion(entry, row) &&
+      !sameVersion(pair.control, version)
     );
   }
 
@@ -111,6 +119,12 @@ export class Head {
    * read nor answered at `S`'s control version. */
   async render(): Promise<Value | undefined> {
     return await this.field.spliced(this.value, this.further);
+  }
+
+  /** Whether every chunk `edits` reach is read, past the snapshot's own at `S`'s control version:
+   * a correction earlier in the call moves what a later record's ops reach. */
+  async reached(edits: readonly Edited[]): Promise<boolean> {
+    return await this.field.need(edits, this.own, this.further);
   }
 
   /** A record's ops checked and applied to `S`: a char, item or node any author but the pusher's

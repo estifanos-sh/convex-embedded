@@ -8,9 +8,10 @@
  * device's record, so an applied record is always in an unfolded row past the cursor, the head, or
  * a marker. Its slice's writers' dictionary entries are read together, one batch of reads (wfold.md
  * 6b). It writes a fresh version whenever the chunk state changed or the row's entry is not the
- * control's.
+ * one the control last wrote there, and the row's value and entry only when one of them moved
+ * ({@link Versioned}).
  */
-import type { Value } from "convex/values";
+import { ConvexError, type Value } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
@@ -22,7 +23,8 @@ import { Field, type Judged, type Written } from "./field";
 import { Records } from "./records";
 import { type Store, stored } from "./store";
 import { type Cursor, UNFOLDED, type Version, sameVersion, digest } from "./version";
-import type { Collected, Settled, Wedged } from "../../../../../docs/spec/fields/log.yaml";
+import type { Collected, Holding, Settled, Wedged } from "../../../../../docs/spec/fields/log.yaml";
+import type { Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 
 /** Why a fold flips a record, and the code its marker carries (build4.md §4, build5.md §4.3). */
 export const FLIPS = {
@@ -58,6 +60,8 @@ export interface Asked {
   readonly entry?: Version;
   /** The job that runs this fold, which becomes the field's owner when it folds (hybrid.md §3). */
   readonly job?: string;
+  /** The rows the push this fold runs in logged, folded after the slice ({@link Holding}). */
+  readonly own?: readonly Id<"chunkRows">[];
 }
 
 export type Answer =
@@ -66,6 +70,8 @@ export type Answer =
       readonly kind: "folded";
       readonly value: Value;
       readonly version: Version;
+      /** Whether the row takes `value` and `version`: its value moved, or its entry did. */
+      readonly shown: boolean;
       readonly records: number;
       readonly flipped: number;
       readonly more: boolean;
@@ -234,19 +240,29 @@ export class Folding {
         break;
       }
     }
-    if (!changed && sameVersion(asked.entry, control.version)) return { kind: "idle" };
+    if (asked.own !== undefined && !more && narrowed === undefined)
+      for (const id of asked.own) {
+        const row = await this.store.row(id);
+        if (row === null) continue;
+        await this.#own(field, row, given, bound, control.seed);
+        changed = true;
+      }
+    const outside = !sameVersion(asked.entry, control.row);
+    if (!changed && !outside) return { kind: "idle" };
     const doubled =
       narrowed === undefined || narrowed === 0 || applied < limit ? undefined : 2 * narrowed;
     const counter = control.version.counter + 1;
     const value = await field.value(asked.value);
     const folded = field.finish(counter);
     const version: Version = { counter, nonce: this.store.nonce() };
+    const shown = outside || digest(value) !== digest(asked.value);
     await this.#write(field, folded);
     const [root, ...nested] = field.parts.map((part) => part.container);
     if (root === undefined) throw new EmbeddedInvariantError("chunked: a field with no root");
     const directory = root.shelves;
     await this.store.patch("chunkHeads", control._id, {
       version,
+      ...(shown ? { row: version } : {}),
       digest: digest(value),
       router: stored(root.routed()),
       head: this.#headBytes(field),
@@ -270,7 +286,31 @@ export class Folding {
       wedge: undefined,
       ...(asked.job === undefined ? {} : { job: asked.job, bound: this.store.commit }),
     });
-    return { kind: "folded", value, version, records: applied, flipped: this.#flips, more };
+    return { kind: "folded", value, version, shown, records: applied, flipped: this.#flips, more };
+  }
+
+  /** {@link Holding}: a row of the push this fold runs in, applied after the slice and deleted,
+   * the cursor left at the slice's end. A record the fold would flip throws, so the push logs its
+   * call's rows for the settle, which flips it with its marker. */
+  async #own(
+    field: Field,
+    row: Doc<"chunkRows">,
+    given: { n: number },
+    bound: number,
+    seed: string | undefined,
+  ): Promise<void> {
+    if (row.seed !== undefined && row.seed !== seed) throw new ConvexError({ code: FLIPS.seed });
+    const own = await this.#index(field, row.writer, given);
+    for (const record of Records.decode(row.records).records) {
+      const ops: Edited[] = [...record.ops, ...(record.correction ?? [])];
+      await field.need(ops, own);
+      const judged = await field.judge(ops, own);
+      if (judged.held) throw new ConvexError({ code: FLIPS.held });
+      if (judged.bytes > bound) throw new ConvexError({ code: FLIPS.bound });
+      if ((await field.apply(ops, own, judged)) !== undefined)
+        throw new ConvexError({ code: FLIPS.limit });
+    }
+    await this.store.delete("chunkRows", row._id);
   }
 
   /** {@link Asked}'s slice narrowed after a failed fold: half the records the last one tried, or,

@@ -31,7 +31,7 @@ import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { hashValue } from "../lib/hash";
 import { type HostedIds, validateJson } from "../client/validate";
-import { encodeValidator, fieldMeta } from "../schema/meta";
+import { declaredKinds, encodeValidator } from "../schema/meta";
 import { fieldValue } from "../schema/field";
 import { Writer } from "../sequence/id";
 import {
@@ -131,11 +131,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
   }
   const returns =
     definition.returns === undefined ? undefined : asObjectValidator(definition.returns);
-  const declared: Record<string, string> = {};
-  for (const [name, field] of Object.entries(args.fields)) {
-    const kind = fieldMeta.decode(field)?.merge.kind;
-    if (kind === "text" || kind === "rich") declared[name] = kind;
-  }
+  const declared = declaredKinds(args.fields);
   const run = new Mutation(
     installation,
     handler,
@@ -224,10 +220,13 @@ export class Mutation {
       const writes = await author.entries();
       await run.close();
       const bump = run.capture.fenced();
-      const logged = writes.filter(({ inserted, kind }) => !inserted && !Heads.holds(kind));
+      const logged = writes.filter(
+        ({ inserted, kind }) => !inserted && Heads.decode(kind) === undefined,
+      );
       const renders: { table: string; rowId: string; field: string; value: unknown }[] = [];
-      for (const { table, rowId, field, ref, value, inserted, kind } of writes) {
-        if (inserted || !Heads.holds(kind)) continue;
+      for (const { table, rowId, field, ref, value, inserted, kind: declared } of writes) {
+        const kind = Heads.decode(declared);
+        if (inserted || kind === undefined) continue;
         const row = await run.capture.base(table, rowId);
         const entry = entryOf(row, field);
         const written = value ?? Schema.empty(kind) ?? null;
@@ -390,7 +389,7 @@ export class Mutation {
     const written = verdicts.flatMap((verdict) => (verdict.verdict === "refused" ? [] : [verdict]));
     const outcome = written.some(({ verdict }) => verdict === "head")
       ? "head"
-      : written.length > 0
+      : written.length > 0 || (replay.heads?.length ?? 0) > 0
         ? "merge"
         : "none";
     const merged = new Map<string, Merged>();

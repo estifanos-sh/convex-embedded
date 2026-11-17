@@ -1,5 +1,6 @@
 //! A declared whole-value write against the keyed view at the version its client was handed,
-//! plus that client's own calls (build5.md §9.1): `B(V, client)`. The edit is the engine's diff
+//! plus every row of this device's writer, landed or not (docs/spec/fields/base.yaml, Device):
+//! `B(V, client)`. The edit is the engine's diff
 //! of the argument against render(B) (docs/spec/fields/kinds.yaml, Diff): deletes of B's cells
 //! and an insert placed first in B's gap, ahead of keyed chars that landed after V. Nothing of B
 //! leaves the device; the edit is keyed at send.
@@ -47,6 +48,16 @@ impl Field {
             const fn writer(&self) -> bool {
                 false
             }
+        }
+    }
+
+    /// Whether `cell` is a row of this device's writer, which every base holds landed or not
+    /// (docs/spec/fields/base.yaml, Device): a local cell, or a key the writer's run names. Only
+    /// the writer takes a local cell out, so a base never shows one again.
+    fn owns(&self, cell: &Cell) -> bool {
+        match cell {
+            Cell::Local { .. } => true,
+            Cell::Keyed { run, .. } => self.authored(run),
         }
     }
 
@@ -99,9 +110,13 @@ impl Field {
                 }
                 continue;
             }
+            let own = self.owns(&piece.cell);
             for (handle, char) in (piece.first..).zip(piece.text.chars()) {
-                let unhidden = shown.get(&handle).copied().unwrap_or(0);
-                if !excluded.contains(&handle) && piece.hidden <= unhidden {
+                let unhidden = match piece.cell {
+                    Cell::Local { .. } => 0,
+                    Cell::Keyed { .. } => shown.get(&handle).copied().unwrap_or(0),
+                };
+                if (own || !excluded.contains(&handle)) && piece.hidden <= unhidden {
                     text.push(char);
                     cells.push(handle);
                 }

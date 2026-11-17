@@ -28,6 +28,7 @@ import type { Usage } from "../lib/limit";
 import { fieldValue } from "../schema/field";
 import { bounded } from "./capture";
 import { Folds } from "./folds";
+import { Heads } from "./heads";
 import { Installation } from "./installation";
 import { Serialized } from "./serialized";
 import { Lineages } from "./lineage";
@@ -46,6 +47,7 @@ import type {
   Woken,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Unlogged } from "../../../../docs/spec/fields/merge.yaml";
 import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -393,7 +395,7 @@ export class Settle {
     });
   }
 
-  /** {@link Seeded}, {@link Capability} */
+  /** {@link Seeded}, {@link Capability}, {@link Unlogged} */
   static async seed(
     this: void,
     ctx: Ctx,
@@ -408,7 +410,12 @@ export class Settle {
     }[],
   ): Promise<{ field: string; cap: string; upTo: bigint }[]> {
     const lineages = new Lineages(ctx, installation);
-    const declared = fields.filter(({ table, field }) => installation.kinds.get(table)?.has(field));
+    const declared = fields.filter(({ table, field }) => {
+      const kind = installation.kinds.get(table)?.get(field);
+      const held = Heads.decode(kind) !== undefined;
+      Transport.why("open", `${table}.${field}`, kind?.kind ?? "none", held ? "held" : "logged");
+      return kind !== undefined && !held;
+    });
     const identity = (await Principal.open(ctx))?.key;
     const writes = [];
     for (const { table, rowId, field, digest, cap, upTo } of declared) {

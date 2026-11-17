@@ -1,4 +1,5 @@
 //! The field rows of the driver entry: docs/spec/fields/log.yaml, `Followed`, `Feed`, `Seeded`.
+//! The field is rich, which stays on the field log (docs/spec/fields/merge.yaml, Both).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
@@ -12,7 +13,7 @@ use storage::{EmbeddedStore, Value};
 use value::Object;
 
 use super::driver::{Deployment, Served};
-use crate::fixture::device::schema;
+use super::fold::rich;
 
 const ROW: &str = "r0";
 const CAP: &str = "00112233445566778899aabbccddeeff";
@@ -245,7 +246,7 @@ impl Played {
                     )
                 } else {
                     format!(
-                        r#"{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"body":"{body}"}},"caps":[{{"field":"body","cap":"{CAP}","upTo":{}}}]}}"#,
+                        r#"{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"body":{{"text":"{body}","marks":[]}}}},"caps":[{{"field":"body","cap":"{CAP}","upTo":{}}}]}}"#,
                         self.bound
                     )
                 }
@@ -885,7 +886,7 @@ impl Played {
     /// A writer of its own, one row over the whole log.
     fn crowd(&mut self, at: u64, spent: &[(Writer, u64)]) -> Result<(), String> {
         let shown = match self.folded(spent)?.value(None) {
-            Ok(Value::String(text)) => text,
+            Ok(value) => text(&value),
             _ => String::new(),
         };
         let writer = Writer::replica(&format!("{THIRD}{at}"));
@@ -911,7 +912,7 @@ impl Played {
     /// docs/spec/fields/merge.yaml, Carried
     fn third(&mut self) -> Result<Vec<String>, String> {
         let writer = Writer::replica(THIRD);
-        let mut fold = Fold::new(Kind::Text, Fold::TOP);
+        let mut fold = Fold::new(Kind::Rich, Fold::TOP);
         let mut carried = Vec::new();
         for counter in 1..=3 {
             let frontier = fold.frontier();
@@ -920,7 +921,7 @@ impl Played {
                     None,
                     (&writer, counter),
                     (&writer, 3000 + counter * 8),
-                    &Value::String("Q".repeat(usize::try_from(counter).unwrap_or(0))),
+                    &rich(&"Q".repeat(usize::try_from(counter).unwrap_or(0))),
                 )
                 .map_err(|error| error.to_string())?;
             let row = Row {
@@ -963,7 +964,7 @@ impl Played {
             .max()
             .unwrap_or(0);
         let shown = match self.folded(spent)?.value(None) {
-            Ok(Value::String(text)) => text,
+            Ok(value) => text(&value),
             _ => String::new(),
         };
         let counter = last + 1;
@@ -993,7 +994,7 @@ impl Played {
                 None,
                 (&writer, counter),
                 (&writer, 1000 * counter),
-                &Value::String(text.to_owned()),
+                &rich(text),
             )
             .map_err(|error| error.to_string())?;
         let row = Row {
@@ -1057,12 +1058,7 @@ impl Played {
         let mut fold = self.folded(spent)?;
         let frontier = fold.frontier();
         let ops = fold
-            .write(
-                None,
-                (&writer, counter),
-                (&writer, clock),
-                &Value::String(text.to_owned()),
-            )
+            .write(None, (&writer, counter), (&writer, clock), &rich(text))
             .map_err(|error| error.to_string())?;
         let row = Row {
             writer,
@@ -1076,7 +1072,7 @@ impl Played {
     }
 
     fn folded(&self, spent: &[(Writer, u64)]) -> Result<Fold, String> {
-        let mut fold = Fold::new(Kind::Text, Fold::TOP);
+        let mut fold = Fold::new(Kind::Rich, Fold::TOP);
         for row in &self.log {
             let row = Row::decode(&super::driver::unbase64(row))
                 .map_err(|_| "a logged row does not decode")?;
@@ -1474,17 +1470,23 @@ impl Played {
     }
 }
 
+/// The text of a rich value.
+fn text(value: &Value) -> String {
+    match value {
+        Value::Object(rich) => match rich.get("text") {
+            Some(Value::String(text)) => text.clone(),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
 fn seed() -> Result<String, String> {
     let writer = Writer::deployment();
-    let mut log = Fold::new(Kind::Text, Fold::TOP);
+    let mut log = Fold::new(Kind::Rich, Fold::TOP);
     let frontier = log.frontier();
     let ops = log
-        .write(
-            None,
-            (&writer, 1),
-            (&writer, 1),
-            &Value::String(BODY.to_owned()),
-        )
+        .write(None, (&writer, 1), (&writer, 1), &rich(BODY))
         .map_err(|error| error.to_string())?;
     let row = Row {
         writer,
@@ -1498,7 +1500,7 @@ fn seed() -> Result<String, String> {
 
 fn rows(count: u64) -> Result<Vec<String>, String> {
     let writer = Writer::deployment();
-    let mut log = Fold::new(Kind::Text, Fold::TOP);
+    let mut log = Fold::new(Kind::Rich, Fold::TOP);
     let mut clock = 1;
     let mut text = String::new();
     let mut rows = Vec::new();
@@ -1506,12 +1508,7 @@ fn rows(count: u64) -> Result<Vec<String>, String> {
         text.push('x');
         let frontier = log.frontier();
         let ops = log
-            .write(
-                None,
-                (&writer, counter),
-                (&writer, clock),
-                &Value::String(text.clone()),
-            )
+            .write(None, (&writer, counter), (&writer, clock), &rich(&text))
             .map_err(|error| error.to_string())?;
         clock += ops.iter().map(Op::minted).sum::<u64>();
         log.settle(&writer, counter, counter)
@@ -1534,7 +1531,7 @@ fn fresh(
     setup: Setup,
 ) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
     let (store, entropy) = super::driver::store(dir, name)?;
-    let mut schema = schema();
+    let mut schema = crate::fixture::device::rich();
     for table in &mut schema.tables {
         let mut def = (**table).clone();
         for field in &mut def.merge_fields {
@@ -1770,7 +1767,7 @@ fn written(
     id: &str,
     value: &str,
 ) -> Result<(), String> {
-    super::lacked::put(store, id, ROW, value)?;
+    super::lacked::rich(store, id, ROW, value)?;
     played.call(
         9,
         Command::Pull {
@@ -1810,7 +1807,7 @@ fn lingered(dir: &Path, n: usize, wide: bool, left: bool) -> Result<(u64, u64), 
     played.quiet = true;
     played.opens = usize::MAX;
     let first = order[0];
-    super::lacked::put(&reader, &format!("m{first}"), &format!("r{first}"), &value)?;
+    super::lacked::rich(&reader, &format!("m{first}"), &format!("r{first}"), &value)?;
     played.call(
         9,
         Command::Pull {
@@ -1819,7 +1816,7 @@ fn lingered(dir: &Path, n: usize, wide: bool, left: bool) -> Result<(u64, u64), 
     );
     played.drain()?;
     for at in order.into_iter().skip(1) {
-        super::lacked::put(&reader, &format!("m{at}"), &format!("r{at}"), &value)?;
+        super::lacked::rich(&reader, &format!("m{at}"), &format!("r{at}"), &value)?;
     }
     played.call(
         10,
@@ -1898,7 +1895,7 @@ fn kept_by(dir: &Path, name: &str) -> Result<(usize, usize), String> {
     played.quiet = true;
     let value = format!("{}y", played.body());
     let write = |played: &mut Played, id: &str, row: &str| -> Result<(), String> {
-        super::lacked::put(&reader, id, row, &value)?;
+        super::lacked::rich(&reader, id, row, &value)?;
         played.call(
             9,
             Command::Pull {
@@ -1948,7 +1945,7 @@ fn written_then_left(dir: &Path, same_turn: bool) -> Result<(usize, usize), Stri
     played.answer_held(&reader)?;
     played.tails()?;
     if same_turn {
-        super::lacked::put(&reader, "m2", ROW, &format!("{value}z"))?;
+        super::lacked::rich(&reader, "m2", ROW, &format!("{value}z"))?;
     } else {
         written(&mut played, &reader, "m2", &format!("{value}z"))?;
     }
@@ -2010,7 +2007,7 @@ fn lagged_ops(dir: &Path, n: usize) -> Result<u64, String> {
     played.quiet = true;
     let value = format!("{}y", played.body());
     for at in 0..n {
-        super::lacked::put(&reader, &format!("m{at}"), ROW, &value)?;
+        super::lacked::rich(&reader, &format!("m{at}"), ROW, &value)?;
         played.call(
             9,
             Command::Pull {
@@ -2160,7 +2157,7 @@ fn paged(
         .map_err(|error| error.to_string())?;
     let rendered = match image {
         Some(Value::Object(row)) => match row.get("body") {
-            Some(Value::String(body)) => body.len(),
+            Some(body) => text(body).len(),
             _ => 0,
         },
         _ => 0,
@@ -2412,7 +2409,7 @@ fn resubscribed(dir: &Path) -> Result<(usize, u64, usize), String> {
     };
     let (mut played, reader) = Played::open(dir, "resubscribed", setup, &["notes:get"])?;
     let value = format!("{}y", played.body());
-    super::lacked::put(&reader, "m1", ROW, &value)?;
+    super::lacked::rich(&reader, "m1", ROW, &value)?;
     played.edited("there")?;
     played.call(
         9,
@@ -2807,7 +2804,7 @@ fn plain_away(dir: &Path) -> Result<(usize, usize, usize, usize), String> {
     let (mut played, reader) = Played::over(store, &mut entropy, setup, &["notes:get"])?;
     let value = format!("{}y", played.body());
     played.scoped(11, leave("notes:get"))?;
-    super::lacked::put(&reader, "m1", ROW, &value)?;
+    super::lacked::rich(&reader, "m1", ROW, &value)?;
     let mut played = Played::restarted(played, &reader, &mut entropy, setup, false)?;
     played.drain()?;
     let waiting = reader
@@ -2880,7 +2877,7 @@ fn partitioned(
     name: &str,
 ) -> Result<(Deployment, Arc<EmbeddedStore>, value::Entropy), String> {
     let (store, mut entropy) = super::driver::store(dir, name)?;
-    super::driver::prepare(&store, &schema())
+    super::driver::prepare(&store, &crate::fixture::device::schema())
         .and_then(|()| store.identity().write("unauthenticated", None, None))
         .map_err(|error| error.to_string())?;
     let mut deployment =
@@ -2928,7 +2925,7 @@ fn staged_away(dir: &Path) -> Result<Away, String> {
     deployment.resolves = Some(Vec::new());
     let watch = deployment.watch("pg0").ok_or("no watch of the page")?;
     let changed = format!(
-        r#"{{"pageId":"pg0","removed":[],"changes":[{{"table":"notes","rowId":"{hosted}","fields":{{"body":"x"}}}}],"files":[]}}"#
+        r#"{{"pageId":"pg0","removed":[],"changes":[{{"table":"notes","rowId":"{hosted}","fields":{{"body":{{"text":"x","marks":[]}}}}}}],"files":[]}}"#
     );
     deployment.transition(deployment.version.0, &[(watch, changed)]);
     deployment.drain()?;
@@ -3178,7 +3175,7 @@ fn crowded(dir: &Path, n: usize) -> Result<(usize, u64, usize), String> {
     let (mut played, reader) = Played::open(dir, &format!("crowded-{n}"), setup, &["notes:get"])?;
     let first = played.reads;
     for at in 0..n {
-        super::lacked::put(&reader, &format!("m{at}"), &format!("r{at}"), "hellox")?;
+        super::lacked::rich(&reader, &format!("m{at}"), &format!("r{at}"), "hellox")?;
     }
     played.call(
         9,
@@ -3260,7 +3257,7 @@ fn unrevoked(dir: &Path, n: usize, sealed: bool) -> Result<[usize; 3], String> {
         &["notes:get"],
     )?;
     for at in (0..n).step_by(2) {
-        super::lacked::put(&reader, &format!("m{at}"), &format!("r{at}"), "hellox")?;
+        super::lacked::rich(&reader, &format!("m{at}"), &format!("r{at}"), "hellox")?;
     }
     played.answers = Answers::Refused;
     played.sealing = sealed;
@@ -3285,7 +3282,7 @@ fn unrevoked(dir: &Path, n: usize, sealed: bool) -> Result<[usize; 3], String> {
         played.deaf = true;
         played.drain()?;
         for at in (0..n).step_by(2) {
-            super::lacked::put(&reader, &format!("w{at}"), &format!("r{at}"), "helloxy")?;
+            super::lacked::rich(&reader, &format!("w{at}"), &format!("r{at}"), "helloxy")?;
         }
         let capped = reader
             .fields()
@@ -3683,7 +3680,7 @@ fn copied(
     for (at, record) in case.records.iter().enumerate() {
         let id = format!("m{}", at + 1);
         match record {
-            Record::Field(value) => super::lacked::put(&reader, &id, ROW, value)?,
+            Record::Field(value) => super::lacked::rich(&reader, &id, ROW, value)?,
             Record::Plain => super::lacked::plain(&reader, &id, ROW)?,
         }
     }
@@ -3698,10 +3695,10 @@ fn copied(
     played.scoped(11, pull())?;
     played.scoped(13, pull())?;
     if matches!(case.then, Then::Typed | Then::Shadowed) {
-        let Some(Value::String(seen)) = shown(&reader)? else {
+        let Some(seen) = shown(&reader)?.as_ref().map(text) else {
             return Err("no body is shown".to_owned());
         };
-        super::lacked::put(&reader, "m5", ROW, &format!("{seen}W"))?;
+        super::lacked::rich(&reader, "m5", ROW, &format!("{seen}W"))?;
         played.scoped(23, pull())?;
         played.later()?;
         played.scoped(25, pull())?;
@@ -3710,7 +3707,7 @@ fn copied(
         if let Some(calls) = played.calls.as_mut() {
             calls.late = copy.map(|copy| ("m9", Some(copy)));
         }
-        super::lacked::put(&reader, "m9", ROW, value)?;
+        super::lacked::rich(&reader, "m9", ROW, value)?;
         played.scoped(17, pull())?;
         played.scoped(19, pull())?;
         played.answered()?;
@@ -3787,7 +3784,7 @@ fn answered(dir: &Path, n: usize, then: Then) -> Result<(Compared, Counted), Str
     let mut value = String::from("xa");
     for at in 1..=2 * n {
         value.push(if at <= n { 'b' } else { 'c' });
-        super::lacked::put(&reader, &format!("m{at}"), ROW, &value)?;
+        super::lacked::rich(&reader, &format!("m{at}"), ROW, &value)?;
     }
     let operations = || reader.maintenance().counters().operations;
     let before = (
@@ -3978,7 +3975,7 @@ fn ahead(dir: &Path, busy: bool) -> Result<Compared, String> {
         if let Some(calls) = played.calls.as_mut() {
             calls.reclaims.insert(1, None);
         }
-        super::lacked::put(&reader, "m1", ROW, "xab")?;
+        super::lacked::rich(&reader, "m1", ROW, "xab")?;
         played.scoped(7, pull())?;
     }
     let spent = played
@@ -3988,10 +3985,10 @@ fn ahead(dir: &Path, busy: bool) -> Result<Compared, String> {
     let counter = if busy { 3 } else { 2 };
     played.copied(writer, counter, ("xaT", 500 + counter * 8), &spent)?;
     played.tails()?;
-    let Some(Value::String(seen)) = shown(&reader)? else {
+    let Some(seen) = shown(&reader)?.as_ref().map(text) else {
         return Err("no body is shown".to_owned());
     };
-    super::lacked::put(&reader, "m2", ROW, &format!("c{seen}"))?;
+    super::lacked::rich(&reader, "m2", ROW, &format!("c{seen}"))?;
     played.scoped(9, pull())?;
     played.answered()?;
     played.scoped(11, pull())?;
@@ -4030,7 +4027,7 @@ fn retired(dir: &Path) -> Result<[usize; 6], String> {
     });
     written(&mut played, &reader, "m0", "xa")?;
     let before = played.settlements;
-    super::lacked::put(&reader, "m1", ROW, "xab")?;
+    super::lacked::rich(&reader, "m1", ROW, "xab")?;
     super::lacked::plain(&reader, "m2", ROW)?;
     played.scoped(7, pull())?;
     played.scoped(9, pull())?;
@@ -4083,10 +4080,10 @@ fn asleep(dir: &Path) -> Result<Asleep, String> {
         reclaims: BTreeMap::from([(1, None)]),
         ..Calls::default()
     });
-    super::lacked::put(&reader, "m1", ROW, "xa")?;
+    super::lacked::rich(&reader, "m1", ROW, "xa")?;
     played.scoped(5, pull())?;
-    super::lacked::put(&reader, "m2", ROW, "xab")?;
-    super::lacked::put(&reader, "m3", ROW, "cxab")?;
+    super::lacked::rich(&reader, "m2", ROW, "xab")?;
+    super::lacked::rich(&reader, "m3", ROW, "cxab")?;
     played.scoped(7, pull())?;
     played.scoped(9, pull())?;
     let followed = played.followed();
@@ -4197,7 +4194,7 @@ fn copied_gate(dir: &Path) -> Result<bool, String> {
             if busy { "a push out" } else { "no push out" }
         );
         let (shown, log, unstated, ended) = ahead(dir, busy)?;
-        let wanted = Value::String("cxaT".to_owned());
+        let wanted = rich("cxaT");
         let same = shown.as_ref() == Some(&wanted) && log.as_ref().ok() == Some(&wanted);
         println!(
             "H1 {name}: shown {shown:?}, the log renders {log:?}, {unstated} unstated, ended {ended:?}"
@@ -4219,7 +4216,7 @@ fn copied_gate(dir: &Path) -> Result<bool, String> {
                 if awake { "awake" } else { "asleep" },
                 if early { "before" } else { "after" }
             );
-            let wanted = Value::String(format!("{}Z", case.settled));
+            let wanted = rich(&format!("{}Z", case.settled));
             let same = shown.as_ref() == Some(&wanted) && log.as_ref().ok() == Some(&wanted);
             println!(
                 "H1 {name}: shown {shown:?}, the log renders {log:?}, {unstated} unstated, ended {ended:?}, a moved row names its first writer through {moved:?}, {spent} spends held"
@@ -4268,7 +4265,7 @@ fn frontier(dir: &Path, n: u64) -> Result<u64, String> {
         played.other_at("y", counter)?;
         played.tails()?;
     }
-    super::lacked::put(&reader, "m1", ROW, "xab")?;
+    super::lacked::rich(&reader, "m1", ROW, "xab")?;
     played.scoped(7, pull())?;
     played.tails()?;
     played

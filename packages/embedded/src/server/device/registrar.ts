@@ -8,7 +8,9 @@ import type {
   RegisteredMutation,
   RegisteredQuery,
 } from "convex/server";
+import { asObjectValidator } from "convex/values";
 
+import { declaredKinds } from "../../schema/meta";
 import type { Installation } from "../installation";
 import type { MutationDefinition } from "../mutation";
 import type { QueryDefinition } from "../query";
@@ -56,6 +58,7 @@ export class Device implements Registrar {
   ): RegisteredMutation<Visibility, never, unknown> {
     // The overload typed the handler's context by the application's data model.
     const handler = definition.handler as MutationHandler;
+    const args = asObjectValidator(definition.args ?? {});
     const registered = base({
       args: definition.args ?? {},
       ...(definition.returns === undefined ? {} : { returns: definition.returns }),
@@ -64,6 +67,7 @@ export class Device implements Registrar {
     return Object.assign(registered, {
       __embeddedHandler: definition.handler,
       __embeddedPlacement: "replicated" as const,
+      __embeddedDeclared: args.kind === "object" ? declaredKinds(args.fields) : {},
     });
   }
 }

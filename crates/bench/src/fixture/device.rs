@@ -26,3 +26,17 @@ pub(crate) fn schema() -> StoreSchema {
         })],
     }
 }
+
+/// The schema with its field rich: a held text field is followed by no field log
+/// (docs/spec/fields/merge.yaml, Unlogged).
+pub(crate) fn rich() -> StoreSchema {
+    let mut schema = schema();
+    for table in &mut schema.tables {
+        let mut def = (**table).clone();
+        for field in &mut def.merge_fields {
+            field.kind = MergeFieldKind::Rich;
+        }
+        *table = std::sync::Arc::new(def);
+    }
+    schema
+}

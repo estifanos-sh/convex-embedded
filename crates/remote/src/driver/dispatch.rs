@@ -684,7 +684,7 @@ impl PushLane {
             }
             let ts = self
                 .committed_at
-                .map_or(0, |at| u64::try_from(at.nanos()).unwrap_or(0));
+                .map_or_default(|at| u64::try_from(at.nanos()).unwrap_or(0));
             self.held_answer(session, true, Answer::Ran { ts, verdicts })?;
         }
         let (carried, sent, room) =

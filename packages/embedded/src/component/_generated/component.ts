@@ -131,6 +131,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           job?: string;
           kind: any;
           name: string;
+          own?: Array<string>;
           rest: number;
           rowId: string;
           table: string;
@@ -142,10 +143,43 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             kind: "folded";
             more: boolean;
             records: number;
+            shown: boolean;
             value: any;
             version: { counter: number; nonce: string };
           }
         | { flipped: number; kind: "collected"; more: boolean },
+        Name
+      >;
+      hold: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          fields: Array<{
+            entry?: { counter: number; nonce: string };
+            field: string;
+            job?: string;
+            kind: any;
+            name: string;
+            own?: Array<string>;
+            rest: number;
+            rowId: string;
+            table: string;
+            value?: any;
+          }>;
+        },
+        Array<
+          | { kind: "idle" }
+          | {
+              flipped: number;
+              kind: "folded";
+              more: boolean;
+              records: number;
+              shown: boolean;
+              value: any;
+              version: { counter: number; nonce: string };
+            }
+          | { flipped: number; kind: "collected"; more: boolean }
+        >,
         Name
       >;
       hosted: FunctionReference<
@@ -218,6 +252,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           job?: string;
           kind: any;
           name: string;
+          own?: Array<string>;
           rest: number;
           rowId: string;
           table: string;

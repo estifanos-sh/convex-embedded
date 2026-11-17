@@ -1,8 +1,9 @@
 /**
  * The settle of a field held as chunks (hybrid H): a push's wake, or a fold's link, decides on a
  * stale read whether a live job will fold what it would, and otherwise folds the field in the
- * component and writes its value and version entry into the application row. Each run is one stale
- * query and, unless it exits, one component mutation and the row's patch. The push's stale `check`
+ * component, writing its value and version entry into the application row only when the fold moved
+ * the value or found the entry other than the control's row version ({@link Versioned}). Each run is
+ * one stale query and, unless it exits, one component mutation. The push's stale `check`
  * is here too, since it reads the row's value beside the component's `S` on one snapshot.
  */
 import {
@@ -16,7 +17,7 @@ import {
   type RegisteredMutation,
   type RegisteredQuery,
 } from "convex/server";
-import { type ObjectType, type Value, v } from "convex/values";
+import { type GenericId, type ObjectType, type Value, v } from "convex/values";
 
 import type { Driving } from "../component/chunked/answer";
 import { Chain } from "../component/chunked/chain";
@@ -29,7 +30,8 @@ import { Schema } from "../sequence/schema";
 import type { Kind } from "../sequence/schema";
 import type { Installation } from "./installation";
 import { Transport } from "./transport";
-import type { Exit, Snapshot, Wedged } from "../../../../docs/spec/fields/log.yaml";
+import type { Exit, Holding, Snapshot, Wedged } from "../../../../docs/spec/fields/log.yaml";
+import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 
 type Mutation = GenericMutationCtx<GenericDataModel>;
 type Query = GenericQueryCtx<GenericDataModel>;
@@ -212,16 +214,15 @@ export class Folds {
             await ctx.runMutation(component.chunks.narrow, { ...asked, ...CODE });
             return { kind: "failed" as const, why: errorMessage(error) };
           });
-        if (answer.kind === "folded" && id !== null && row !== null) {
-          const entries: unknown = row.embedded;
-          await ctx.db.patch(place.table, id, {
-            [place.name]: answer.value,
-            embedded: {
-              ...(typeof entries === "object" && entries !== null ? entries : {}),
-              [place.name]: answer.version,
-            },
-          });
-        } else if (answer.kind === "idle" || (answer.kind === "collected" && !answer.more))
+        Transport.why(
+          "fold",
+          `${place.table}.${place.name}`,
+          answer.kind,
+          answer.kind === "folded" && answer.shown ? "shown" : "unshown",
+        );
+        if (answer.kind === "folded" && answer.shown && id !== null && row !== null)
+          await Folds.#shown(ctx, place, id, row, answer);
+        else if (answer.kind === "idle" || (answer.kind === "collected" && !answer.more))
           await ctx.scheduler.cancel(link);
         return null;
       },
@@ -230,6 +231,70 @@ export class Folds {
 
   static #unviewed(this: void): never {
     throw hostedError("EMBEDDED_INVARIANT", "a call's view answered fewer fields");
+  }
+
+  static async #shown(
+    ctx: Mutation,
+    place: Place,
+    id: GenericId<string>,
+    row: GenericDocument,
+    { value, version }: { value: Value; version: Version },
+  ): Promise<void> {
+    const entries: unknown = row.embedded;
+    await ctx.db.patch(place.table, id, {
+      [place.name]: value,
+      embedded: {
+        ...(typeof entries === "object" && entries !== null ? entries : {}),
+        [place.name]: version,
+      },
+    });
+  }
+
+  /** {@link Holding}: a push that writes the rows of `fields` folds each in that write, its call's
+   * logged row `own` after the slice. A fold that throws rolls all of them back, leaving each row
+   * to the settle the call woke. */
+  static async hold(
+    ctx: Mutation,
+    installation: Pick<Installation, "component">,
+    fields: readonly { place: Place; kind: Kind; own: string }[],
+  ): Promise<void> {
+    const held = [];
+    for (const { place, kind, own } of fields) {
+      const id = ctx.db.normalizeId(place.table, place.rowId);
+      const row = id === null ? null : await ctx.db.get(place.table, id);
+      if (id !== null && row !== null) held.push({ place, kind, own, id, row });
+    }
+    if (held.length === 0) return;
+    const answers = await ctx
+      .runMutation(installation.component.chunks.hold, {
+        fields: held.map(({ place, kind, own, row }) => {
+          const entry = entryOf(row, place.name);
+          return {
+            ...place,
+            kind,
+            value: valueOf(row, place.name, kind),
+            rest: REST,
+            ...(entry === undefined ? {} : { entry }),
+            own: [own],
+          };
+        }),
+      })
+      .catch(() => {
+        Transport.why("hold", "rolled");
+        return [];
+      });
+    for (const [at, answer] of answers.entries()) {
+      const holding = held[at];
+      if (holding === undefined) break;
+      const { place, id, row } = holding;
+      Transport.why(
+        "hold",
+        `${place.table}.${place.name}`,
+        answer.kind,
+        answer.kind === "folded" && answer.shown ? "shown" : "unshown",
+      );
+      if (answer.kind === "folded" && answer.shown) await Folds.#shown(ctx, place, id, row, answer);
+    }
   }
 
   /** One wake of `place`'s field, scheduled by the call that logged its row. */

@@ -79,7 +79,9 @@ Deferred:
     the push nothing and conflict with the next push that reads the row the same way. A push reads
     a row it defers on the snapshot, and the fence of a row a `get` handed it (Fence), so it holds
     the row against the settle that renders it only by a range that passed over the row and did
-    not hand it, and what a call of deferred records spends is flat in how many it carries.
+    not hand it, and what a call of deferred records spends is flat in how many it carries. For a
+    held field, rendering is folding: a record whose transaction holds the row folds in that
+    transaction (Holding).
   from: [principles.Convex, principles.Cost]
   source:
     - name: convex-backend writes_overlap_by_index
@@ -467,8 +469,8 @@ Started:
 
 Born:
   rule: >-
-    A field a rendering record starts holds only rows of that record's call, and no other transaction
-    can read one before the call commits: nothing the call wrote is visible until it does, a
+    A field a rendering record starts holds only rows of that record's call (a field whose row the
+    call writes is Holding), and no other transaction can read one before the call commits: nothing the call wrote is visible until it does, a
     concurrent start, push or open that reads the field meets the control document's unique read and
     runs again past the commit, a feed answers only committed rows, and a row the call inserted has
     an id only the call holds. So the call folds those rows itself, the fold a settle runs (Root), once
@@ -507,6 +509,36 @@ Born:
       sync/push.Untyped,
       runtime/limits/transactions.Line,
       principles.Cost,
+    ]
+
+Holding:
+  rule: >-
+    A push whose transaction writes a row (Deferred: a plain write, an insert or delete, a seat, a get
+    the stale snapshot did not answer, a query that handed it) folds each collaborative field of that
+    row its call wrote in that write, as a settle would, so a write updates the row once. It runs the
+    settle's fold of the field's rows at or below its snapshot (Control), and when that fold reaches
+    the log's end there and stops at no row not yet shown (Slice), it applies the call's own records
+    after them, which no other transaction can read before the call commits (Born). The cursor stays
+    at the last row at or below the snapshot, so a row committed after the snapshot stays ahead of
+    it for its wake (Woken); the call's own rows are folded and deleted in the same transaction. A
+    fold that does not reach the end leaves the call's records logged for the settle, and the row
+    takes the value the fold reached; a record the fold would flip rolls back the call's folds of
+    every field, one transaction for them all, their rows left logged for the settle to flip
+    (Settled). The push writes the row's value and version
+    entry and the control in one commit, so the row is a render of the control (fields/merge.yaml,
+    Versioned), and its read set gains only the control and rows at or below its snapshot: a
+    deferred push reads neither, so no push that leaves the row alone meets it.
+  from:
+    [
+      Deferred,
+      Control,
+      Born,
+      Slice,
+      Woken,
+      Settled,
+      fields/merge.Versioned,
+      principles.Cost,
+      principles.Deterministic,
     ]
 
 State:

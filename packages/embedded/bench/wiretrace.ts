@@ -42,6 +42,7 @@ export class WireTrace {
       out.ts = frame.ts;
       const answers = WireTrace.#parse(frame.result)?.answers;
       out.answers = Array.isArray(answers) ? answers.length : undefined;
+      if (Array.isArray(answers)) out.parts = WireTrace.#parts(answers);
     }
     appendFileSync(this.#path, `${JSON.stringify(out)}\n`);
   }
@@ -114,6 +115,27 @@ export class WireTrace {
       out.error = String(held.errorMessage).slice(0, 120);
     }
     return out;
+  }
+
+  /** The bytes each key of the answers spells, and each key of the objects an array key holds. */
+  static #parts(answers: readonly unknown[]): Json {
+    const parts: Record<string, number> = {};
+    const add = (key: string, value: unknown) => {
+      parts[key] = (parts[key] ?? 0) + JSON.stringify(value ?? null).length;
+    };
+    for (const answer of answers) {
+      const held = WireTrace.#parse(answer) ?? {};
+      for (const [key, value] of Object.entries(held)) {
+        add(key, value);
+        if (!Array.isArray(value)) continue;
+        for (const item of value) {
+          const entry = WireTrace.#parse(item);
+          if (entry !== undefined)
+            for (const [inner, part] of Object.entries(entry)) add(`${key}.${inner}`, part);
+        }
+      }
+    }
+    return parts;
   }
 
   static #parse(value: unknown): Json | undefined {

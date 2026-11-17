@@ -230,8 +230,8 @@ export class Pull {
     args: Extract<Infer<typeof pullRequestValidator>, { kind: "chunks" }>,
   ): Promise<Infer<typeof pullReturnsValidator>> {
     const { table, rowId, name, field } = args;
-    const kind = this.installation.kinds.get(table)?.get(name);
-    if (!Heads.holds(kind))
+    const kind = Heads.decode(this.installation.kinds.get(table)?.get(name));
+    if (kind === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${table}.${name} is not held as chunks`);
     if (Lineage.ref(table, rowId, name) !== field)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field ${field} is not ${table}.${name}`);

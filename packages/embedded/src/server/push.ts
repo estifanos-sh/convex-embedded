@@ -54,6 +54,7 @@ import { Settle } from "./settle";
 import { Transport } from "./transport";
 import type { Born, Collected, Delta, Snapshot, Tail } from "../../../../docs/spec/fields/log.yaml";
 import type { Seeded } from "../../../../docs/spec/fields/log.yaml";
+import type { Verdicts } from "../../../../docs/spec/fields/merge.yaml";
 import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Begin, Pushed } from "../../../../docs/spec/sync/reset.md";
 import type { Admitted, Run, Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
@@ -335,7 +336,8 @@ export class Push {
       for (const { field, kind } of started) born.set(field, kind);
       if ([...named, ...started.map(({ field }) => field)].some((field) => born.has(field)))
         folds = Meter.plus(folds, rows);
-      answer(held === undefined ? replied : { ...replied, held: [...held] });
+      const verdicts = Push.#verdicts(held ?? []);
+      answer(verdicts.length === 0 ? replied : { ...replied, held: verdicts });
     };
     const learned = ({ unmetered: snapshot, named: known, numbers }: Replayed): void => {
       unmetered = Meter.more(unmetered, snapshot);
@@ -391,8 +393,10 @@ export class Push {
       }
       const named = [
         ...new Map(
-          run.flatMap(({ fields }) =>
-            fields.map(({ table, rowId }) => [key({ table, rowId }), { table, rowId }] as const),
+          run.flatMap(({ at, fields }) =>
+            [...fields, ...(request.records[at]?.held ?? [])].map(
+              ({ table, rowId }) => [key({ table, rowId }), { table, rowId }] as const,
+            ),
           ),
         ).values(),
       ];
@@ -503,7 +507,7 @@ export class Push {
         ...new Map(
           walked
             .slice(0, views.length)
-            .flatMap(({ fields }) => fields)
+            .flatMap(({ at, fields }) => [...fields, ...(request.records[at]?.held ?? [])])
             .map(({ table, rowId }) => [
               key({ table, rowId }),
               { table, rowId, row: rows.get(key({ table, rowId })) ?? null },
@@ -599,7 +603,7 @@ export class Push {
           }[] = [];
           const handed = new Set<string>();
           let unheld: Extract<Preparing, { kind: "refused" }> | undefined;
-          for (let next = at; next < bound; next += 1) {
+          for (let next = at; next < bound && records.length < Math.max(1, room); next += 1) {
             const record = request.records[next];
             const seen = prepared.get(next);
             if (record === undefined || seen === undefined) break;
@@ -695,9 +699,8 @@ export class Push {
           await heads?.unrun();
           for (const index of prepared.keys())
             if (index < at + done.answers.length) prepared.delete(index);
-          prepared.clear();
+          if (done.ended?.why !== "replaced") prepared.clear();
           if (done.refused !== undefined) carried.set(at + done.refused.at, done.refused);
-          if (heads?.ended === true) break;
           at += done.answers.length - 1;
           continue;
         }
@@ -749,7 +752,6 @@ export class Push {
         counted(began, replayed);
         Transport.why("record", at, "alone");
         await settled(pushed, rows, replayed, await judged(holdingRecord, replayed));
-        if (heads?.ended === true) break;
       } catch (error) {
         if (Heads.unread(error)) throw error;
         await heads?.unrun();
@@ -778,7 +780,7 @@ export class Push {
         );
       }
     }
-    await heads?.log();
+    await heads?.log(({ table, rowId }) => written.has(`${table}\u0000${rowId}`));
     if (born.size > 0) {
       if (ran !== undefined) most = Meter.most(most, ran, await meter.used());
       ran = undefined;
@@ -807,6 +809,13 @@ export class Push {
       cut ? "cut" : "end",
     );
     return { answers, room };
+  }
+
+  /** {@link Verdicts}: the held verdicts up to the last one not applied, for a device reads an
+   * absent one as applied. */
+  static #verdicts(this: void, held: readonly HeldAnswer[]): HeldAnswer[] {
+    const last = held.findLastIndex(({ verdict }) => verdict !== "applied");
+    return held.slice(0, last + 1);
   }
 
   /** {@link Born} */
