@@ -267,6 +267,7 @@
     "abortcontroller-polyfill": "catalog:",
     "binaryen": "catalog:",
     "convex": "catalog:",
+    "convex-helpers": "catalog:",
     "diamond-types-web": "catalog:",
     "expo": "catalog:",
     "loro-crdt": "catalog:",

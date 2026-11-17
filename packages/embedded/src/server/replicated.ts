@@ -108,7 +108,10 @@ type Definition<
   handler: (ctx: Ctx, ...args: Rest) => Value;
 };
 
-/** Convex's generic builder signature over a replicated definition. */
+/** A replicated function's bare handler, Convex's second form: no validators, the context and arguments alone. */
+type Handler<Ctx, Value, Rest extends unknown[]> = (ctx: Ctx, ...args: Rest) => Value;
+
+/** Convex's generic builder signature over a replicated definition or a bare handler. */
 type Builder<
   Ctx,
   Registered extends "query" | "mutation",
@@ -119,7 +122,7 @@ type Builder<
   Value extends ReturnValueForOptionalValidator<Returns> = ReturnValueForOptionalValidator<Returns>,
   Rest extends ArgsArrayForOptionalValidator<Args> = DefaultArgsForOptionalValidator<Args>,
 >(
-  definition: Definition<Ctx, Args, Returns, Value, Rest>,
+  definition: Definition<Ctx, Args, Returns, Value, Rest> | Handler<Ctx, Value, Rest>,
 ) => Registered extends "query"
   ? RegisteredQuery<Visibility, ArgsArrayToObject<Rest>, Value>
   : RegisteredMutation<Visibility, ArgsArrayToObject<Rest>, Value>;
@@ -143,7 +146,7 @@ export interface Registrar {
 
 /**
  * The builders for functions that can execute on a device as well as on the deployment. Each
- * takes a Convex definition and returns the registered function to export, as Convex's `query`
+ * takes a Convex definition, or a bare handler, and returns the registered function to export, as Convex's `query`
  * and `mutation` do; its `ctx.db` reaches the replicated tables only. See `/guide/functions`.
  *
  * @typeParam DataModel The replicated data model of the application schema.
@@ -170,7 +173,7 @@ export class Replicated<DataModel extends GenericDataModel> {
    * ```
    */
   readonly query: Builder<EmbeddedQueryCtx<DataModel>, "query", "public"> = (definition) =>
-    this.registrar.query(queryGeneric, this.installation, definition);
+    this.registrar.query(queryGeneric, this.installation, Replicated.define(definition));
   /**
    * An internal replicated query: a replicated function's `ctx.runQuery(internal.x.y, args)` runs
    * it, on the device against the rows it holds and on the deployment, and so do the deployment's
@@ -178,7 +181,7 @@ export class Replicated<DataModel extends GenericDataModel> {
    */
   readonly internalQuery: Builder<EmbeddedQueryCtx<DataModel>, "query", "internal"> = (
     definition,
-  ) => this.registrar.query(internalQueryGeneric, this.installation, definition);
+  ) => this.registrar.query(internalQueryGeneric, this.installation, Replicated.define(definition));
   /**
    * A mutation that commits on the device, online or offline, and that the deployment runs again
    * on what it holds; that run is the truth. The device's run sees the clock and random draws the
@@ -189,17 +192,34 @@ export class Replicated<DataModel extends GenericDataModel> {
    * deployment's run.
    */
   readonly mutation: Builder<EmbeddedMutationCtx<DataModel>, "mutation", "public"> = (definition) =>
-    this.registrar.mutation(mutationGeneric, this.installation, definition);
+    this.registrar.mutation(mutationGeneric, this.installation, Replicated.define(definition));
   /**
    * An internal replicated mutation: the deployment runs it when another function or the
    * scheduler calls it, writing replicated tables as a device's replay does.
    */
   readonly internalMutation: Builder<EmbeddedMutationCtx<DataModel>, "mutation", "internal"> = (
     definition,
-  ) => this.registrar.mutation(internalMutationGeneric, this.installation, definition);
+  ) =>
+    this.registrar.mutation(
+      internalMutationGeneric,
+      this.installation,
+      Replicated.define(definition),
+    );
 
   constructor(
     private readonly installation: Installation,
     private readonly registrar: Registrar,
   ) {}
+
+  private static define<
+    Ctx,
+    Args extends ArgsValidator,
+    Returns extends ReturnsValidator,
+    Value,
+    Rest extends unknown[],
+  >(
+    definition: Definition<Ctx, Args, Returns, Value, Rest> | Handler<Ctx, Value, Rest>,
+  ): Definition<Ctx, Args, Returns, Value, Rest> {
+    return typeof definition === "function" ? { handler: definition } : definition;
+  }
 }

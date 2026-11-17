@@ -27,6 +27,7 @@ catalog:
   "@automerge/automerge": ^3.5.0
   diamond-types-web: ^1.0.2
   convex: ^1.50.0
+  convex-helpers: ^0.1.135
   # Convex's bundle report for the deployment-side modules: `vp exec bundle-analyzer summary`.
   "@convex-dev/bundle-analyzer": ^0.1.0
   unplugin: ^3.7.0
