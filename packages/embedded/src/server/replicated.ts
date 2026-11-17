@@ -112,20 +112,43 @@ type Definition<
 type Handler<Ctx, Value, Rest extends unknown[]> = (ctx: Ctx, ...args: Rest) => Value;
 
 /** Convex's generic builder signature over a replicated definition or a bare handler. */
-type Builder<
+type Signature<
   Ctx,
   Registered extends "query" | "mutation",
   Visibility extends "public" | "internal",
+  Accepted,
 > = <
   Args extends ArgsValidator,
   Returns extends ReturnsValidator,
   Value extends ReturnValueForOptionalValidator<Returns> = ReturnValueForOptionalValidator<Returns>,
   Rest extends ArgsArrayForOptionalValidator<Args> = DefaultArgsForOptionalValidator<Args>,
 >(
-  definition: Definition<Ctx, Args, Returns, Value, Rest> | Handler<Ctx, Value, Rest>,
+  definition: (Definition<Ctx, Args, Returns, Value, Rest> | Handler<Ctx, Value, Rest>) & Accepted,
 ) => Registered extends "query"
   ? RegisteredQuery<Visibility, ArgsArrayToObject<Rest>, Value>
   : RegisteredMutation<Visibility, ArgsArrayToObject<Rest>, Value>;
+
+declare const unreachable: unique symbol;
+
+/** What no definition holds: a signature that takes it accepts nothing. */
+interface Unreachable {
+  readonly [unreachable]: never;
+}
+
+/**
+ * A replicated builder: its signature over the replicated context, then one over Convex's that
+ * accepts nothing. TypeScript infers a data model from the last signature, and cannot through
+ * the replicated context, so the second lets a function taking Convex's
+ * `QueryBuilder<DataModel, Visibility>` (convex-helpers' `customQuery`) infer `DataModel`; a
+ * handler typed on Convex's context of a wider model matches neither.
+ */
+type Builder<
+  Ctx,
+  Convex,
+  Registered extends "query" | "mutation",
+  Visibility extends "public" | "internal",
+> = Signature<Ctx, Registered, Visibility, unknown> &
+  Signature<Convex, Registered, Visibility, Unreachable>;
 
 /**
  * How one build registers a replicated function: the deployment's registration also runs a
@@ -172,16 +195,25 @@ export class Replicated<DataModel extends GenericDataModel> {
    * });
    * ```
    */
-  readonly query: Builder<EmbeddedQueryCtx<DataModel>, "query", "public"> = (definition) =>
+  readonly query: Builder<
+    EmbeddedQueryCtx<DataModel>,
+    GenericQueryCtx<DataModel>,
+    "query",
+    "public"
+  > = (definition) =>
     this.registrar.query(queryGeneric, this.installation, Replicated.define(definition));
   /**
    * An internal replicated query: a replicated function's `ctx.runQuery(internal.x.y, args)` runs
    * it, on the device against the rows it holds and on the deployment, and so do the deployment's
    * own functions. A client never calls it, as with Convex's `internalQuery`: {@link Internal}.
    */
-  readonly internalQuery: Builder<EmbeddedQueryCtx<DataModel>, "query", "internal"> = (
-    definition,
-  ) => this.registrar.query(internalQueryGeneric, this.installation, Replicated.define(definition));
+  readonly internalQuery: Builder<
+    EmbeddedQueryCtx<DataModel>,
+    GenericQueryCtx<DataModel>,
+    "query",
+    "internal"
+  > = (definition) =>
+    this.registrar.query(internalQueryGeneric, this.installation, Replicated.define(definition));
   /**
    * A mutation that commits on the device, online or offline, and that the deployment runs again
    * on what it holds; that run is the truth. The device's run sees the clock and random draws the
@@ -191,15 +223,23 @@ export class Replicated<DataModel extends GenericDataModel> {
    * `rejected` revision. Its `ctx.scheduler` schedules a hosted function (a local one is refused `EMBEDDED_INVALID_ARGUMENT`), from the
    * deployment's run.
    */
-  readonly mutation: Builder<EmbeddedMutationCtx<DataModel>, "mutation", "public"> = (definition) =>
+  readonly mutation: Builder<
+    EmbeddedMutationCtx<DataModel>,
+    GenericMutationCtx<DataModel>,
+    "mutation",
+    "public"
+  > = (definition) =>
     this.registrar.mutation(mutationGeneric, this.installation, Replicated.define(definition));
   /**
    * An internal replicated mutation: the deployment runs it when another function or the
    * scheduler calls it, writing replicated tables as a device's replay does.
    */
-  readonly internalMutation: Builder<EmbeddedMutationCtx<DataModel>, "mutation", "internal"> = (
-    definition,
-  ) =>
+  readonly internalMutation: Builder<
+    EmbeddedMutationCtx<DataModel>,
+    GenericMutationCtx<DataModel>,
+    "mutation",
+    "internal"
+  > = (definition) =>
     this.registrar.mutation(
       internalMutationGeneric,
       this.installation,

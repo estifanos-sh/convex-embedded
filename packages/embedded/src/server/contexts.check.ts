@@ -1,22 +1,26 @@
 /**
  * Type-level checks of the replicated contexts, compiled by `vp check` and never run: a replicated
  * context is refused where a hosted one is expected, a hosted context passes for a helper typed on
- * the replicated tables it reads, and a helper generic over a table name reads as in Convex
- * (`docs/content/guide/functions`).
+ * the replicated tables it reads, a helper generic over a table name reads as in Convex
+ * (`docs/content/guide/functions`), and so does one generic over the data model.
  */
+import { customMutation, customQuery } from "convex-helpers/server/customFunctions";
 import {
   defineTable,
   type TableNamesInDataModel,
   type DataModelFromSchemaDefinition,
+  type DocumentByName,
+  type GenericDataModel,
   type GenericMutationCtx,
   type GenericQueryCtx,
+  type WithoutSystemFields,
 } from "convex/server";
 import { v, type GenericId } from "convex/values";
 
 import { e } from "../schema/values";
 import { defineEmbeddedSchema, type ReplicatedDataModel } from "../schema/define";
 import { replicatedTable } from "../schema/table";
-import type { EmbeddedMutationCtx, EmbeddedQueryCtx } from "./replicated";
+import type { EmbeddedMutationCtx, EmbeddedQueryCtx, Replicated } from "./replicated";
 
 const schema = defineEmbeddedSchema({
   notes: replicatedTable({ body: v.string() }).index("by_body", ["body"]),
@@ -85,4 +89,41 @@ export async function contexts(): Promise<void> {
   await query.db.query(either).collect();
   await scan(query, "notes", note);
   for (const event of events) if (event.kind === "posted") void (event.amount satisfies number);
+}
+
+export async function generic<
+  DataModel extends GenericDataModel,
+  Table extends TableNamesInDataModel<DataModel>,
+>(
+  replicated: Replicated<DataModel>,
+  query: EmbeddedQueryCtx<DataModel>,
+  mutation: EmbeddedMutationCtx<DataModel>,
+  hostedQuery: GenericQueryCtx<DataModel>,
+  hostedMutation: GenericMutationCtx<DataModel>,
+  table: Table,
+  value: WithoutSystemFields<DocumentByName<DataModel, Table>>,
+): Promise<number> {
+  const asHosted: GenericQueryCtx<DataModel> = query;
+  const asHostedMutation: GenericMutationCtx<DataModel> = mutation;
+  const asReplicated: EmbeddedQueryCtx<DataModel> = hostedQuery;
+  const asReplicatedMutation: EmbeddedMutationCtx<DataModel> = hostedMutation;
+  const asQuery: EmbeddedQueryCtx<DataModel> = mutation;
+  // @ts-expect-error a query's database does not write
+  const asMutation: EmbeddedMutationCtx<DataModel> = query;
+  const wrappedQuery = customQuery(replicated.query, {
+    args: {},
+    input: async () => ({ ctx: {}, args: {} }),
+  });
+  const wrappedMutation = customMutation(replicated.internalMutation, {
+    args: {},
+    input: async () => ({ ctx: {}, args: {} }),
+  });
+  const id = await mutation.db.insert(table, value);
+  await mutation.db.patch(id, {});
+  const rows = await query.db.query(table).collect();
+  const row = await query.db.get(id);
+  const normalized = query.db.normalizeId(table, id);
+  void [asHosted, asHostedMutation, asReplicated, asReplicatedMutation, asQuery, asMutation];
+  void [wrappedQuery, wrappedMutation];
+  return rows.length + (row === null ? 0 : 1) + (normalized === null ? 0 : 1);
 }
