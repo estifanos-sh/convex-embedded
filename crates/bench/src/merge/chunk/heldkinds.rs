@@ -1,7 +1,10 @@
 //! Lane 7's held gates for every kind (`storage::held::Containers`): offline whole-value writes
 //! held as pending records over each container's head, a deployment folding a call of them every
 //! 512 under the bound (its chunks re-keyed), each answer installed as a clean jump, and the
-//! field read back from its store after a reopen, at N and 10N.
+//! field read back from its store after a reopen, at N and 10N. A text, a rich text and a list
+//! of values write one item put or dropped at a random place, a tree a node nested at a random
+//! place or a leaf dropped, a map one key's count moved, a set one member added or removed and
+//! a count the sum of the items.
 
 use sequence::Kind;
 use sequence::chunk::fold::{Bound, Content, Edited, Fold};
@@ -9,7 +12,7 @@ use sequence::chunk::key::Inc;
 use serde_json::{Value, json};
 use storage::held::{Containers, Docs, Head};
 use storage::{EmbeddedStore, FieldAt};
-use value::Object;
+use value::{Limits, Object};
 
 use super::world::{Out, Random, ratio};
 
@@ -20,6 +23,9 @@ const BOUND: Bound = Bound {
 };
 
 const OWN: u32 = 1;
+
+/// A tree's levels at a document's top key (docs/spec/runtime/limits/fields.yaml, Depth).
+const LEVELS: usize = (Limits::DOCUMENT_NESTING - 2) / 2;
 
 #[expect(
     clippy::needless_pass_by_value,
@@ -82,8 +88,8 @@ impl Hosted {
             fold = match content {
                 Content::List => fold.indexed(index),
                 Content::Keyed => fold.keyed(directory, kind.clone()),
+                Content::Tree => fold.indexed(index).levels(LEVELS),
                 Content::Text | Content::Marks => fold,
-                Content::Tree => return Err("the held kinds gate folds no tree".to_owned()),
             };
             for edited in ops {
                 if let Some(refused) = fold.record(&edited.ops, OWN).map_err(|e| e.to_string())? {
@@ -148,14 +154,113 @@ fn valued(name: &str, items: &[i64]) -> value::Value {
                 .map(|item| value::Value::Int64(*item))
                 .collect(),
         ),
+        "map" => {
+            let mut counts = std::collections::BTreeMap::new();
+            for item in items {
+                *counts
+                    .entry(format!("k{:03}", item.rem_euclid(1000)))
+                    .or_insert(0_i64) += 1;
+            }
+            let mut object = Object::with_capacity(counts.len());
+            for (key, count) in counts {
+                object.insert(key.as_str(), value::Value::Int64(count));
+            }
+            value::Value::Object(object)
+        }
+        "set" => value::Value::Array(
+            items
+                .iter()
+                .map(|item| format!("m{:03}", item.rem_euclid(1000)))
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .map(value::Value::String)
+                .collect(),
+        ),
+        "count" => value::Value::Float64(
+            items
+                .iter()
+                .map(|item| f64::from(i32::try_from(*item).unwrap_or(0)))
+                .sum(),
+        ),
         _ => value::Value::String(text()),
     }
+}
+
+/// A value with every `_id` aside: a tree's own nodes' ids name the writer's index only once
+/// the field's dictionary gave it one.
+fn unnamed(value: &value::Value) -> value::Value {
+    match value {
+        value::Value::Array(items) => value::Value::Array(items.iter().map(unnamed).collect()),
+        value::Value::Object(fields) => {
+            let mut out = Object::with_capacity(fields.len());
+            for (key, held) in fields.iter() {
+                if key != "_id" {
+                    out.insert(key, unnamed(held));
+                }
+            }
+            value::Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+fn children(node: &mut value::Value) -> Option<&mut Vec<value::Value>> {
+    let value::Value::Object(fields) = node else {
+        return None;
+    };
+    match fields.get_mut("children") {
+        Some(value::Value::Array(children)) => Some(children),
+        _ => None,
+    }
+}
+
+/// The tree `roots` with one node nested at a random place, a root or a root's child, or every
+/// fifth write a leaf dropped: the value the device writes, each held node keeping its `_id`.
+fn treed(random: &mut Random, roots: &value::Value, index: usize) -> value::Value {
+    let mut roots = match roots {
+        value::Value::Array(roots) => roots.clone(),
+        _ => Vec::new(),
+    };
+    if index % 5 == 4 && !roots.is_empty() {
+        let at = random.below(roots.len());
+        let under = roots.get_mut(at).and_then(children);
+        match under {
+            Some(under) if !under.is_empty() => {
+                let child = random.below(under.len());
+                under.remove(child);
+            }
+            _ => {
+                roots.remove(at);
+            }
+        }
+        return value::Value::Array(roots);
+    }
+    let mut node = Object::with_capacity(2);
+    node.insert("children", value::Value::Array(Vec::new()));
+    node.insert(
+        "v",
+        value::Value::Int64(i64::try_from(random.below(1000)).unwrap_or(0)),
+    );
+    let node = value::Value::Object(node);
+    let place = random.below(roots.len() + 1);
+    match roots.get_mut(place).and_then(children) {
+        Some(under) if random.below(2) == 0 => {
+            let at = random.below(under.len() + 1);
+            under.insert(at, node);
+        }
+        _ => roots.insert(place, node),
+    }
+    value::Value::Array(roots)
 }
 
 fn kind_of(name: &str) -> Kind {
     match name {
         "rich" => Kind::Rich,
         "list" => Kind::List(Box::new(Kind::Value)),
+        "tree" => Kind::Tree(Box::new(Kind::Map(Vec::new()))),
+        "map" => Kind::Map(Vec::new()),
+        "set" => Kind::Set,
+        "count" => Kind::Count,
         _ => Kind::Text,
     }
 }
@@ -169,10 +274,32 @@ fn pending(field: &Containers) -> Vec<(i64, Vec<Edited>)> {
         .collect()
 }
 
+/// Write `index` of a field of kind `name`: a tree's grown from the value `last` read back, any
+/// other kind's from `items`, one inserted or every fifth removed.
+fn next(
+    name: &str,
+    random: &mut Random,
+    items: &mut Vec<i64>,
+    last: &value::Value,
+    index: usize,
+) -> value::Value {
+    if name == "tree" {
+        return treed(random, last, index);
+    }
+    let place = random.below(items.len() + 1);
+    if index % 5 == 4 && place > 0 {
+        items.remove(place - 1);
+    } else {
+        items.insert(place, i64::try_from(random.below(1000)).unwrap_or(0));
+    }
+    valued(name, items)
+}
+
 /// A field of kind `name` held in a store through `writes` offline writes, flushed every 64,
 /// with a call of 64 folded by the deployment every 512 and installed as a clean jump; then the
-/// store closed and opened again. Red unless every jump left the value the device wrote, and the
-/// reopened field reads the same value with the same records.
+/// store closed and opened again. Red unless every jump left the value the device wrote (a tree's
+/// as the device read it back, its new nodes' `_id`s minted), and the reopened field reads the
+/// same value with the same records.
 fn row(name: &str, writes: usize) -> Out<Value> {
     let mut random = Random::new(23);
     let dir = std::env::temp_dir().join(format!("bench-held-kinds-{name}-{writes}"));
@@ -184,6 +311,7 @@ fn row(name: &str, writes: usize) -> Out<Value> {
     let mut field = Containers::empty(kind_of(name)).map_err(held)?;
     let mut hosted = Hosted::new(&field);
     let mut items: Vec<i64> = Vec::new();
+    let mut last = field.read().map_err(held)?;
     let (mut flushes, mut records_written, mut bytes_written) = (0usize, 0usize, 0usize);
     let (mut jumps, mut jumped_wrong, mut folded) = (0usize, 0usize, 0usize);
     let mut flush = |field: &mut Containers, store: &EmbeddedStore| -> Out<()> {
@@ -204,15 +332,14 @@ fn row(name: &str, writes: usize) -> Out<Value> {
         store.held().write(at, &flush).map_err(held)
     };
     for index in 0..writes {
-        let place = random.below(items.len() + 1);
-        if index % 5 == 4 && place > 0 {
-            items.remove(place - 1);
-        } else {
-            items.insert(place, i64::try_from(random.below(1000)).unwrap_or(0));
-        }
-        let written = valued(name, &items);
+        let written = next(name, &mut random, &mut items, &last, index);
         let version = field.sequence;
         field.write(&written, version, 0).map_err(held)?;
+        last = if name == "tree" {
+            field.read().map_err(held)?
+        } else {
+            written
+        };
         if index % 512 == 511 {
             let sent = field.send(64);
             let heads = hosted.fold(&sent)?;
@@ -222,9 +349,11 @@ fn row(name: &str, writes: usize) -> Out<Value> {
                 folded += 1;
             }
             jumps += 1;
-            if field.read().map_err(held)? != written {
+            let now = field.read().map_err(held)?;
+            if unnamed(&now) != unnamed(&last) {
                 jumped_wrong += 1;
             }
+            last = now;
         }
         if index % 64 == 63 {
             flush(&mut field, &store)?;
@@ -245,7 +374,7 @@ fn row(name: &str, writes: usize) -> Out<Value> {
     let mut opened = opened.map_err(held)?;
     let reread = opened.read().map_err(held)?;
     let same = reread == live
-        && reread == valued(name, &items)
+        && reread == last
         && pending(&opened) == pending(&field)
         && (opened.own, opened.counter, opened.offs) == (field.own, field.counter, field.offs);
     let stored_bytes: usize = stored.records.iter().map(|(_, bytes)| bytes.len()).sum();
@@ -276,7 +405,7 @@ fn row(name: &str, writes: usize) -> Out<Value> {
 
 /// Each kind's rows at N and 10N; a kind the engine does not fold yet answers its refusal.
 pub(super) fn run(red: &mut Vec<String>) {
-    for name in ["text", "rich", "list"] {
+    for name in ["text", "rich", "list", "tree", "map", "set", "count"] {
         let rows = row(name, 1000).and_then(|small| Ok((small, row(name, 10_000)?)));
         let (small, large) = match rows {
             Ok(rows) => rows,

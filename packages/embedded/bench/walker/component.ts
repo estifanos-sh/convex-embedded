@@ -31,7 +31,9 @@
  * - `hosted`: a hosted burst past 1,000 fields through the table pass (§8);
  * - `hosted-fold`: a hosted run whose fields fold between its reads and its commit, `S` stale, and
  *   the red controls reading `S` or the row in its transaction (Behind);
- * - `updated`: `updatedAt` patches × folds, against a plain control (§6).
+ * - `updated`: `updatedAt` patches × folds, against a plain control (§6);
+ * - `kinds-cost`: one push and its fold on a field of each kind at N and 10N items, the documents
+ *   each reads, text the control (Principle 7), its handler as sent and correcting.
  */
 import { CommitTsPlaceholder, type GenericId } from "convex/values";
 
@@ -58,6 +60,7 @@ import type { Edited } from "../../src/sequence/chunk/fold";
 import { Author } from "../../src/sequence/chunk/key";
 import type { Op } from "../../src/sequence/chunk/op";
 import { Writer } from "../../src/sequence/id";
+import { Values } from "../../src/sequence/values";
 import type { Kind as Declared } from "../../src/sequence/schema";
 import type { Cursor } from "../../src/component/chunked/version";
 
@@ -67,6 +70,13 @@ const TEXT: Declared = { kind: "text" };
 const rooted = (ops: readonly Op[]): Edited[] => (ops.length === 0 ? [] : [{ address: [], ops }]);
 
 const flat = (edits: readonly Edited[]): Op[] => edits.flatMap((edited) => edited.ops);
+
+/** `render(S)` of a head whose documents were all read. */
+const rendered = async (head: Head): Promise<Value> => {
+  const value = await head.render();
+  if (value === undefined) throw new EmbeddedInvariantError("gate: a head read whole unrendered");
+  return value;
+};
 
 /** A text field's value, which every value this gate writes is. */
 const textual = (value: Value): string => {
@@ -772,7 +782,11 @@ class App {
     const head = await this.view(device, field, at);
     await head.field.all();
     const counter = { next: device.minted };
-    const edits = head.field.diff(edit(textual(head.render())), Author.device(head.own), counter);
+    const edits = head.field.diff(
+      edit(textual(await rendered(head))),
+      Author.device(head.own),
+      counter,
+    );
     device.minted = counter.next;
     return flat(Field.spell(edits, head.own));
   }
@@ -1386,7 +1400,7 @@ const held = async (seed: number, skip: boolean): Promise<Line> => {
     const own = (await store.name("h", device.hex))?.index ?? 0;
     await field.need(rooted(again), own);
     for (const op of again)
-      if (op.kind !== "insert" || !field.judge(rooted([op]), own).held) field.step(op, own);
+      if (op.kind !== "insert" || !(await field.judge(rooted([op]), own)).held) field.step(op, own);
     const body = textual(await field.render());
     const whole = body.includes(typed) && !body.includes("x");
     const untouched = !body.includes(typed) && body.includes("x");
@@ -1840,7 +1854,11 @@ const halving = async (rows: number, records: number, seed: number): Promise<Lin
     for (let k = 0; k < records; k++, n++) {
       const c = n === bad ? POISON : device.char();
       const counter = { next: device.minted };
-      const edits = field.diff(`${textual(stale.render())}${c}`, Author.device(stale.own), counter);
+      const edits = field.diff(
+        `${textual(await rendered(stale))}${c}`,
+        Author.device(stale.own),
+        counter,
+      );
       device.minted = counter.next;
       for (const op of flat(edits)) field.step(op, stale.own);
       batch.push({ ops: flat(Field.spell(edits, stale.own)) });
@@ -2141,6 +2159,240 @@ const updated = async (writers: number, keystrokes: number, seed: number): Promi
   };
 };
 
+/** One kind the `kinds-cost` gate writes: its declared kind, its first value of `n` items, and a
+ * device's edit of one item near the middle, which a handler that corrects writes once more. */
+interface Costed {
+  readonly kind: Declared;
+  seed(n: number): Value;
+  edit(value: Value, mark: string): Value;
+}
+
+const objects = (n: number, from = 0): Value[] =>
+  Array.from({ length: n }, (_, k) => ({ v: `item ${from + k}` }));
+
+const midst = <T>(items: readonly T[], item: T): T[] => {
+  const mid = Math.floor(items.length / 2);
+  return [...items.slice(0, mid), item, ...items.slice(mid)];
+};
+
+const arrayed = (value: Value | undefined): Value[] => {
+  if (!Array.isArray(value)) throw new EmbeddedInvariantError("gate: a list that is no array");
+  return value;
+};
+
+const fielded = (value: Value | undefined): Record<string, Value> => {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new EmbeddedInvariantError("gate: a map that is no object");
+  return Object.fromEntries(Object.entries(value).filter(([, each]) => each !== undefined));
+};
+
+const chars = (n: number): string =>
+  Array.from({ length: n }, (_, k) => String.fromCharCode(97 + (k % 26))).join("");
+
+const inserted = (text: string, mark: string): string => {
+  const units = Array.from(text);
+  return midst(units, mark).join("");
+};
+
+const LISTED: Declared = { kind: "list", item: { kind: "map", fields: [] } };
+
+const COSTED: Readonly<Record<string, Costed>> = {
+  text: {
+    kind: TEXT,
+    seed: (n) => chars(10 * n),
+    edit: (value, mark) => inserted(textual(value), mark),
+  },
+  rich: {
+    kind: { kind: "rich" },
+    seed: (n) => ({ marks: [{ from: 0, key: "b", to: 10, value: true }], text: chars(10 * n) }),
+    edit: (value, mark) => {
+      const rich = fielded(value);
+      return { ...rich, text: inserted(textual(rich.text ?? ""), mark) };
+    },
+  },
+  list: {
+    kind: LISTED,
+    seed: (n) => objects(n),
+    edit: (value, mark) => midst(arrayed(value), { v: mark }),
+  },
+  tree: {
+    kind: { kind: "tree", item: { kind: "map", fields: [] } },
+    seed: (n) =>
+      Array.from({ length: Math.max(1, Math.floor(n / 10)) }, (_, root) => ({
+        v: `root ${root}`,
+        children: objects(9, root * 9).map((child) => ({ ...fielded(child), children: [] })),
+      })),
+    edit: (value, mark) => {
+      const roots = arrayed(value);
+      const mid = Math.floor(roots.length / 2);
+      return roots.map((root, at) => {
+        if (at !== mid) return root;
+        const node = fielded(root);
+        return { ...node, children: midst(arrayed(node.children), { v: mark, children: [] }) };
+      });
+    },
+  },
+  set: {
+    kind: { kind: "set" },
+    seed: (n) => Array.from({ length: n }, (_, k) => `member ${k}`),
+    edit: (value, mark) => [...arrayed(value), `member ${mark}`],
+  },
+  map: {
+    kind: {
+      kind: "map",
+      fields: [
+        ["items", LISTED],
+        ["tally", { kind: "count" }],
+      ],
+    },
+    seed: (n) => ({ items: objects(n), tally: 0 }),
+    edit: (value, mark) => {
+      const map = fielded(value);
+      const tally = typeof map.tally === "number" ? map.tally : 0;
+      return { ...map, items: midst(arrayed(map.items), { v: mark }), tally: tally + 1 };
+    },
+  },
+};
+
+/** Principle 7 for every kind (wkindsinc): a field of `n` items, one push of one record (its
+ * check's stale reads and the push's own) and the fold that settles it, each the documents it
+ * read; `corrected` runs a handler that writes once more than the record, so the push mints a
+ * correction. */
+const kindCost = async (
+  name: string,
+  n: number,
+  corrected: boolean,
+): Promise<Record<string, number | string>> => {
+  const costed = COSTED[name];
+  if (costed === undefined) throw new EmbeddedInvariantError(`gate: no kind ${name}`);
+  const kind = costed.kind;
+  const db = new Db();
+  const field = "k";
+  const writer = Writer.replica(`kinds cost ${name}`);
+  let value: Value = costed.seed(n);
+  let entry: Version | undefined;
+  let minted = 0;
+  let counter = 0;
+  const marks = ["Q", "R", "S", "T"];
+  const push = async (handler: (argument: Value) => Value) => {
+    const asked = { field, kind, writer: writer.hex, digest: digest(value), ops: [] };
+    const device = db.open("query");
+    const whole = await new Check(new ModelStore(db, device)).read({ ...asked, whole: true });
+    const seen = await Head.open(whole, asked, kind, value);
+    await seen.field.all();
+    const keyed = { next: minted };
+    const written = costed.edit(await rendered(seen), marks.shift() ?? "U");
+    const edits = Field.spell(seen.field.diff(written, Author.device(seen.own), keyed), seen.own);
+    minted = keyed.next;
+    const ops = [Addressed.encode(edits).slice().buffer];
+    const stale = db.open("query");
+    const snap = await new Check(new ModelStore(db, stale)).read({ ...asked, ops });
+    const txn = db.open("push");
+    const store = new ModelStore(db, txn);
+    const head = await Head.open(
+      snap,
+      { ...asked, ops },
+      kind,
+      value,
+      new FurtherReads(new ModelStore(db, stale)),
+    );
+    const verdict = await head.verdict(counter, edits, handler);
+    if (verdict.kind !== "applied" && verdict.kind !== "replaced")
+      throw new EmbeddedInvariantError(`gate: a ${name} record ${verdict.kind}`);
+    await new Log(store).write({
+      writer: writer.hex,
+      rows: [
+        {
+          field,
+          records: new Records([verdict.logged]).encode().slice().buffer,
+          last: counter,
+          wake: db.schedule(txn, "wake", field),
+        },
+      ],
+      forget: [],
+      deployed: head.counter,
+    });
+    counter += 1;
+    if (!db.commit(txn)) throw new EmbeddedInvariantError("gate: a push conflicted");
+    return { check: stale.spent.docs, push: txn.spent.docs, verdict: verdict.kind };
+  };
+  const fold = async () => {
+    const txn = db.open("settle");
+    const answer = await new Folding(new ModelStore(db, txn)).run({
+      field,
+      table: "notes",
+      rowId: field,
+      name: "body",
+      kind,
+      value,
+      rest: 64,
+      ...(entry === undefined ? {} : { entry }),
+    });
+    if (answer.kind !== "folded") throw new EmbeddedInvariantError(`gate: a ${name} fold idle`);
+    if (!db.commit(txn)) throw new EmbeddedInvariantError("gate: a fold conflicted");
+    value = answer.value;
+    entry = answer.version;
+    return txn.spent.docs;
+  };
+  await push((argument) => argument);
+  await fold();
+  const pushed = await push((argument) =>
+    corrected ? costed.edit(argument, marks.shift() ?? "V") : argument,
+  );
+  const folded = await fold();
+  const reread = await new Check(new ModelStore(db, db.open("query"))).read({
+    field,
+    kind,
+    writer: writer.hex,
+    digest: "",
+    ops: [],
+  });
+  const settled = await Head.open(
+    reread,
+    { field, kind, writer: writer.hex, digest: "", ops: [] },
+    kind,
+    value,
+  );
+  await settled.field.all();
+  const same = Values.equal(await settled.field.render(), value);
+  return {
+    kind: name,
+    n,
+    verdict: pushed.verdict,
+    "check reads": pushed.check,
+    "push reads": pushed.push,
+    "fold reads": folded,
+    same: same ? "yes" : "no",
+  };
+};
+
+/** Each kind's {@link kindCost} at `n` and `10n`: flat when what it reads at `10n` is at most twice
+ * what it reads at `n`, text the control. */
+const kindsCost = async (n: number): Promise<Line[]> => {
+  const lines: Line[] = [];
+  for (const corrected of [false, true])
+    for (const name of Object.keys(COSTED)) {
+      const small = await kindCost(name, n, corrected);
+      const large = await kindCost(name, 10 * n, corrected);
+      const counted = ["check reads", "push reads", "fold reads"] as const;
+      const grown = counted.filter(
+        (key) => Number(large[key]) > 2 * Math.max(1, Number(small[key])),
+      );
+      lines.push({
+        gate: "kinds-cost",
+        kind: name,
+        handler: corrected ? "corrects" : "as sent",
+        n,
+        m: 10 * n,
+        ...Object.fromEntries(counted.map((key) => [key, [small[key], large[key]]])),
+        verdicts: [small.verdict, large.verdict],
+        grown,
+        pass: grown.length === 0 && small.same === "yes" && large.same === "yes",
+      });
+    }
+  return lines;
+};
+
 export class ComponentGate {
   /** Prints one line a gate; false when a gate's verdict failed. */
   static async run(this: void, args: readonly string[]): Promise<boolean> {
@@ -2197,6 +2449,7 @@ export class ComponentGate {
       lines.push({ ...row, control: "row", pass: !row.pass });
     }
     if (want("updated")) lines.push(await updated(4, 400, 12));
+    if (want("kinds-cost")) lines.push(...(await kindsCost(400)));
     let ok = true;
     for (const line of lines) {
       process.stdout.write(

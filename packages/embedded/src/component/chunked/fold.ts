@@ -173,7 +173,6 @@ export class Folding {
     const field = await Field.open(this.store, asked.field, asked.kind);
     if (field === undefined) throw new EmbeddedInvariantError("chunked: a control unread");
     if (asked.value === undefined) return await this.#orphans(asked, control);
-    const before = field.router.clone();
     const given = { n: control.writers };
     const adopter = field.adopter(asked.value);
     let changed = false;
@@ -212,10 +211,10 @@ export class Folding {
         else if (row.seed !== undefined && row.seed !== control.seed) flip = "seed";
         else {
           await field.need(ops, own);
-          const judged: Judged = field.judge(ops, own);
+          const judged: Judged = await field.judge(ops, own);
           if (judged.held) flip = "held";
           else if (judged.bytes > bound) flip = "bound";
-          else if (field.apply(ops, own, judged) !== undefined) flip = "limit";
+          else if ((await field.apply(ops, own, judged)) !== undefined) flip = "limit";
         }
         if (flip !== undefined) flipped.push({ counter: record.counter, code: FLIPS[flip] });
         changed = true;
@@ -239,16 +238,8 @@ export class Folding {
     const doubled =
       narrowed === undefined || narrowed === 0 || applied < limit ? undefined : 2 * narrowed;
     const counter = control.version.counter + 1;
+    const value = await field.value(asked.value);
     const folded = field.finish(counter);
-    const written = new Set(
-      folded
-        .flatMap((each) => (each.address.length === 0 ? each.folded.chunks : []))
-        .map((chunk) => chunk.inc),
-    );
-    const value =
-      adopter === undefined || !field.text
-        ? field.value(asked.value, before, written)
-        : await field.render();
     const version: Version = { counter, nonce: this.store.nonce() };
     await this.#write(field, folded);
     const [root, ...nested] = field.parts.map((part) => part.container);

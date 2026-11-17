@@ -242,13 +242,15 @@ pub trait Chunks {
     }
 }
 
-/// A document an op read: a chunk, an index chunk, a map or a keyed chunk, each by its number.
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
-enum Doc {
+/// A document an op read: a chunk, an index chunk, a map or a keyed chunk, each by its number;
+/// or, as [`Fold::traced`] names what it read of an index chunk, one entry by its item's id.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Doc {
     Chunk(Inc),
     Ids(Inc),
     Map(Inc),
     Slots(Inc),
+    Entry(ItemId),
 }
 
 /// Where a fold writes a chunk again as new incarnations: past `bytes` or `chars` in two, past
@@ -338,6 +340,9 @@ pub struct Fold<'a> {
     seen: FxHashMap<Inc, Chunk>,
     seen_ids: FxHashMap<Inc, Ids>,
     seen_slots: FxHashMap<Inc, Slots>,
+    /// What the ops read since [`Fold::traced`] last took it, when the fold was made
+    /// [`Fold::tracing`].
+    trace: Option<FxHashSet<Doc>>,
     #[cfg(feature = "bench")]
     acyclic: bool,
 }
@@ -377,6 +382,7 @@ impl<'a> Fold<'a> {
             seen: FxHashMap::default(),
             seen_ids: FxHashMap::default(),
             seen_slots: FxHashMap::default(),
+            trace: None,
             #[cfg(feature = "bench")]
             acyclic: true,
         }
@@ -395,6 +401,29 @@ impl<'a> Fold<'a> {
     pub fn indexed(mut self, index: Index) -> Self {
         self.index = index;
         self
+    }
+
+    /// The fold that answers, after each record, the documents it read ([`Fold::traced`]).
+    #[must_use]
+    pub fn tracing(mut self) -> Self {
+        self.trace = Some(FxHashSet::default());
+        self
+    }
+
+    /// The chunks, index entries and keyed chunks the ops read since the last call: every
+    /// document a later fold of them over the same documents reads, so one whose document
+    /// changes under them is folded again. An index chunk is named by the entries read of it:
+    /// a split of it moves no entry.
+    pub fn traced(&mut self) -> FxHashSet<Doc> {
+        self.trace
+            .as_mut()
+            .map_or_else(FxHashSet::default, std::mem::take)
+    }
+
+    fn trace(&mut self, doc: Doc) {
+        if let Some(trace) = self.trace.as_mut() {
+            trace.insert(doc);
+        }
     }
 
     /// The fold of a tree of at most `levels` levels.
@@ -496,6 +525,7 @@ impl<'a> Fold<'a> {
     }
 
     fn load(&mut self, inc: Inc) -> Result<(), Error> {
+        self.trace(Doc::Chunk(inc));
         if !self.held.contains_key(&inc) {
             self.router.rank(inc)?;
             let chunk = if let Some(chunk) = self.seen.remove(&inc) {
@@ -675,6 +705,7 @@ impl<'a> Fold<'a> {
     fn shelf(&mut self, id: &ItemId, docs: &mut FxHashSet<Doc>) -> Result<&mut Ids, Error> {
         let number = self.index.find(id)?;
         docs.insert(Doc::Ids(number));
+        self.trace(Doc::Entry(*id));
         if !self.ids.contains_key(&number) {
             let ids = if let Some(ids) = self.seen_ids.remove(&number) {
                 ids
@@ -888,7 +919,7 @@ impl<'a> Fold<'a> {
         self.documents += docs.len() + 1;
         for doc in docs {
             let part = match doc {
-                Doc::Ids(_) => 0,
+                Doc::Ids(_) | Doc::Entry(_) => 0,
                 Doc::Chunk(_) | Doc::Slots(_) => 1,
                 Doc::Map(_) => 2,
             };

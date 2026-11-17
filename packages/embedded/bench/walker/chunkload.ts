@@ -162,7 +162,10 @@ class Device {
     const head = await Head.open(snap, asked, kind, value);
     await head.field.all();
     const c = this.char();
-    const written = Typed.edit(named, head.render(), c, this.typed, at);
+    const rendered = await head.render();
+    if (rendered === undefined)
+      throw new EmbeddedInvariantError("chunkload: a head read whole unrendered");
+    const written = Typed.edit(named, rendered, c, this.typed, at);
     const counter = { next: this.minted };
     const edits = Field.spell(head.field.diff(written, Author.device(head.own), counter), head.own);
     this.minted = counter.next;

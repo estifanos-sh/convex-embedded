@@ -589,6 +589,15 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         [command, rest @ ..] if command == "base" => {
             return super::base::run(rest.first().map(String::as_str));
         }
+        [command] if command == "kinds" => {
+            let mut red = Vec::new();
+            super::heldkinds::run(&mut red);
+            return if red.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("chunk held kinds: {}", red.join("; ")))
+            };
+        }
         [command, seeds, rest @ ..] if command == "contract" => {
             let seeds = seeds
                 .parse()
@@ -597,7 +606,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         }
         _ => {
             return Err(
-                "usage: bench merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked]]"
+                "usage: bench merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds]"
                     .to_owned(),
             )
         }

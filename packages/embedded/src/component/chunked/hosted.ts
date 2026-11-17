@@ -69,7 +69,7 @@ export class Hosting {
       for (const record of Records.decode(row.records).records) {
         const ops = [...record.ops, ...(record.correction ?? [])];
         await field.need(ops, own);
-        field.apply(ops, own, field.judge(ops, own));
+        await field.apply(ops, own, await field.judge(ops, own));
       }
     await field.all();
     const next = { next: counter?.counter ?? 0 };

@@ -9,9 +9,9 @@
  * write's window holds the same keys and the field's next fold writes them (build5.md §2.2).
  *
  * A field holds one value of its kind ({@link Plain}), in the containers {@link Nesting} gives it.
- * A text's reader reads only the chunks its ops reach and splices the rest of its value from the
- * row's; a reader of any other kind reads every document of its containers, which its render and
- * its diff walk whole.
+ * A reader of any kind reads only the documents its ops reach (a record stopped at one it has not
+ * read is put back, the document read, and folded again) and splices the rest of its value from
+ * the row's ({@link Part.spliced}). An outside write's adoption reads every document.
  */
 import type { Value } from "convex/values";
 
@@ -27,17 +27,19 @@ import {
   type Views,
 } from "../../sequence/chunk/fold";
 import { ItemId } from "../../sequence/chunk/items";
+import { Keyeds } from "../../sequence/chunk/keyed";
 import { Author, type El, type Inc, Key, type Run, Runs } from "../../sequence/chunk/key";
 import { KeyMap, KeyMaps } from "../../sequence/chunk/map";
+import { Marks, type Shown } from "../../sequence/chunk/marks";
 import type { Op } from "../../sequence/chunk/op";
 import { Router } from "../../sequence/chunk/router";
-import { Scalars, Seg, type Span, Text } from "../../sequence/chunk/text";
+import { Seg, type Span, Text } from "../../sequence/chunk/text";
 import { type Kind, Schema } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import type { Writer } from "../../sequence/id";
-import type { Doc } from "../server";
 import { Authors } from "./authors";
 import { Container, type Holding } from "./container";
+import type { Further } from "./further";
 import { Part } from "./part";
 import { type Fields, type Reads, stored } from "./store";
 import { UNFOLDED, digest } from "./version";
@@ -132,6 +134,9 @@ export class Field {
   readonly #mapped = new Set<Inc>();
   readonly #parts = new Map<string, Part>();
   readonly #root: Part;
+  /** Whether an outside write's adoption moved the chunks, every document then read: the row's
+   * value is no longer `render` of the routers the field opened with. */
+  #adopted = false;
   /** The next number, past every one a re-key or a split made. */
   next: number;
   bytes: number;
@@ -206,14 +211,11 @@ export class Field {
     return reads;
   }
 
-  /** The field's control and head, or none for an unstarted field. A field of any kind but text
-   * reads every document of its containers. */
+  /** The field's control and head, or none for an unstarted field. */
   static async open(store: Reads, field: string, kind: Kind): Promise<Field | undefined> {
     const control = await store.head(field);
     if (control === null) return undefined;
-    const held = new Field(control, kind, store);
-    if (!held.text) await held.all();
-    return held;
+    return new Field(control, kind, store);
   }
 
   /** The first state of an unstarted text: its value as one chunk of incarnation 1, the
@@ -339,18 +341,76 @@ export class Field {
     for (const entry of map.entries) await this.#map(entry.inc);
   }
 
-  /** Loads what `edits` reach: the maps their stale keys go through and, for a text, the chunks
-   * they land in; a field of any other kind holds every document already. */
+  /** Loads what `edits`' keys reach: the maps their stale keys go through and the chunks they
+   * land in. What an op reaches through an id or a name its fold reads ({@link Field.#loading}). */
   async need(edits: readonly Edited[], own: number): Promise<void> {
     for (const edited of edits) {
       const part = this.#part(edited.address);
+      const wanted = new Map<Inc, Holding>();
       for (const op of edited.ops)
         for (const span of op.spans) {
           await this.#map(incOf(span.run));
-          if (this.text)
-            for (const piece of part.fold.current(span, own)) await this.load(incOf(piece.run));
+          for (const piece of part.fold.current(span, own)) wanted.set(incOf(piece.run), "chunk");
         }
+      await part.container.load(wanted);
     }
+  }
+
+  /** `attempt` run again until it stops at no document a container had not read, each one it
+   * stopped at read (and the maps an index chunk's entries go through) between: its store's, or
+   * past them `further`'s at the control's version. None when `further` answers no document or one
+   * of them: `S` then reads its documents again whole. */
+  async #loading<T>(attempt: () => T, further?: Further): Promise<{ value: T } | undefined> {
+    for (;;) {
+      try {
+        return { value: attempt() };
+      } catch (error) {
+        const parts = [...this.#parts.values()].filter((part) => part.container.missing.size > 0);
+        if (parts.length === 0) throw error;
+        for (const part of parts) {
+          const wanted = new Map(part.container.missing);
+          part.container.missing.clear();
+          if (!(await this.#read(part.container, wanted, further))) return undefined;
+        }
+      }
+    }
+  }
+
+  /** {@link Field.#loading} where every document is its store's. */
+  async #loaded<T>(attempt: () => T): Promise<T> {
+    const loaded = await this.#loading(attempt);
+    if (loaded === undefined) throw new EmbeddedInvariantError("chunked: a document unstored");
+    return loaded.value;
+  }
+
+  /** Each document `wanted` names that `container` has not read, read: its store's, or past them
+   * `further`'s; and the maps the entries of each index chunk among them go through. False when
+   * `further` answers none of them. */
+  async #read(
+    container: Container,
+    wanted: ReadonlyMap<Inc, Holding>,
+    further?: Further,
+  ): Promise<boolean> {
+    const unstored: Inc[] = [];
+    for (const [number, holding] of wanted) {
+      if (container.holds(number, holding)) continue;
+      const doc = await this.store.body(this.field, number);
+      if (doc === null) unstored.push(number);
+      else container.hold(number, holding, new Uint8Array(doc.chunk));
+    }
+    if (unstored.length > 0) {
+      if (further === undefined)
+        throw new EmbeddedInvariantError(`chunked: documents ${unstored.join(", ")} unstored`);
+      const docs = await further.bodies(this.field, unstored, this.control.version);
+      if (docs === undefined || docs.length < unstored.length) return false;
+      for (const doc of docs)
+        container.hold(doc.inc, wanted.get(doc.inc) ?? "chunk", new Uint8Array(doc.chunk));
+    }
+    for (const [number, holding] of wanted)
+      if (holding === "ids")
+        for (const entry of container.idsAt(number)?.entries ?? [])
+          await this.#map(incOf(entry.run));
+    return true;
   }
 
   /** Whether every chunk `edits` reach is one this state holds: ops keyed against a later state
@@ -392,6 +452,73 @@ export class Field {
     return Fold.render(this.kind, this.#views);
   }
 
+  /** `render(S)` before the fold's finish, spliced from `value`, the row's value as the field
+   * opened ({@link Part.spliced}): the root's keyed chunks that hold its nested containers' keys
+   * read first, whose presence no value spells, and a tree whose splice cannot place a node
+   * rendered from every document of its container. None when `further` answers no document the
+   * splice needs. */
+  async spliced(value: Value, further?: Further): Promise<Value | undefined> {
+    if (this.#adopted) return Fold.render(this.kind, this.#views);
+    const wholes = new Set<string>();
+    for (;;) {
+      const loaded = await this.#loading(() => {
+        this.#presence();
+        const each = new Map<string, Value>();
+        for (const part of this.#parts.values()) {
+          const name = named(part.address);
+          const kind = part.container.kind;
+          const held = wholes.has(name)
+            ? Fold.value(kind, part.view)
+            : part.spliced(Fold.reached(value, part.address) ?? Schema.empty(kind) ?? null);
+          if (held === undefined) return { whole: part };
+          each.set(name, held);
+        }
+        return { value: Fold.placed(this.kind, (address) => each.get(named(address)) ?? null) };
+      }, further);
+      if (loaded === undefined) return undefined;
+      const rendered = loaded.value;
+      if ("value" in rendered) return rendered.value;
+      const container = rendered.whole.container;
+      wholes.add(named(rendered.whole.address));
+      const wanted = new Map<Inc, Holding>();
+      for (const entry of container.router.entries) wanted.set(entry.inc, "chunk");
+      for (const shelf of container.index.shelves) wanted.set(shelf.number, "ids");
+      if (!(await this.#read(container, wanted, further))) return undefined;
+    }
+  }
+
+  /** Every document of every container read, its store's or past them `further`'s, and the maps
+   * their indexes' keys go through: false when `further` answers none of them. */
+  async whole(further?: Further): Promise<boolean> {
+    for (const part of this.#parts.values()) {
+      const container = part.container;
+      const wanted = new Map<Inc, Holding>();
+      for (const entry of container.router.entries) wanted.set(entry.inc, "chunk");
+      for (const shelf of container.index.shelves) wanted.set(shelf.number, "ids");
+      for (const shelf of container.directory.shelves) wanted.set(shelf.number, "slots");
+      if (!(await this.#read(container, wanted, further))) return false;
+    }
+    return true;
+  }
+
+  /** The root's keyed chunks that hold each nested container's key and the keys of the maps on
+   * its way, read: their presence entries render the key, and no value spells them. */
+  #presence(): void {
+    const root = this.#root;
+    if (root.container.content !== "keyed") return;
+    for (const address of Fold.addresses(this.kind).slice(1))
+      for (let depth = 1; depth <= address.length; depth++) {
+        const number = root.fold.directory.find(Keyeds.name(address.slice(0, depth)));
+        if (!root.container.holds(number, "slots")) root.container.reader.slots(number);
+      }
+  }
+
+  /** Reads the root's keyed chunks {@link spliced} needs whatever the value: a check, which holds
+   * no value, reads them for the push. */
+  async present(): Promise<void> {
+    await this.#loaded(() => this.#presence());
+  }
+
   /** The ops that take `S`, every document read, to `written`, minted under `author`'s
    * `counter`. */
   diff(written: Value, author: Author, counter: { next: number }): Edited[] {
@@ -413,9 +540,10 @@ export class Field {
     if (this.adopter(value) === undefined) return [];
     await this.all();
     const edits = this.diff(value, Author.device(this.control.writers), { next: 0 });
-    const refused = this.#record(edits, this.control.writers);
+    const refused = await this.#loaded(() => this.#record(edits, this.control.writers));
     if (refused !== undefined) throw refused;
     this.bytes = sized(value);
+    this.#adopted = true;
     return edits;
   }
 
@@ -452,7 +580,11 @@ export class Field {
   }
 
   /** A record's ops judged on the state before they apply: no op is applied. */
-  judge(edits: readonly Edited[], own: number): Judged {
+  async judge(edits: readonly Edited[], own: number): Promise<Judged> {
+    return await this.#loaded(() => this.#judged(edits, own));
+  }
+
+  #judged(edits: readonly Edited[], own: number): Judged {
     let held = false;
     let bytes = this.bytes;
     for (const edited of edits) {
@@ -493,26 +625,46 @@ export class Field {
     }
   }
 
-  /** A record applied to every container it reaches, or, when one refuses it (a tree's past its
-   * {@link Depth}, an entry past the chunk bound), put back from every one. */
+  /** A record applied to every container it reaches, or refused whole: one whose op writes an
+   * entry past the chunk bound before any applies, then its trees' first, so one past its
+   * {@link Depth} puts back only trees, and its texts' last, whose chunks {@link need} read. A record
+   * that stops at a document its reader has not read is put back from every container. */
   #record(edits: readonly Edited[], own: number): Error | undefined {
-    const done: Part[] = [];
     for (const edited of edits) {
-      const part = this.#part(edited.address);
-      const refused = part.record(edited.ops, own);
-      if (refused !== undefined) {
-        for (const each of done) each.undo();
-        return refused;
+      const over = Fold.oversized(edited.ops);
+      if (over !== undefined) return over;
+    }
+    const done: Part[] = [];
+    try {
+      for (const edited of this.#ordered(edits)) {
+        const part = this.#part(edited.address);
+        const refused = part.record(edited.ops, own);
+        if (refused !== undefined) {
+          for (const each of done) each.undo();
+          return refused;
+        }
+        done.push(part);
       }
-      done.push(part);
+    } catch (error) {
+      for (const each of done) each.undo();
+      throw error;
     }
     return undefined;
   }
 
+  /** `edits` by container: trees, then lists and keyed containers, then texts and rich texts. */
+  #ordered(edits: readonly Edited[]): Edited[] {
+    const rank = (edited: Edited): number => {
+      const content = this.#part(edited.address).container.content;
+      return content === "tree" ? 0 : content === "text" || content === "marks" ? 2 : 1;
+    };
+    return [...edits].sort((a, b) => rank(a) - rank(b));
+  }
+
   /** A record's ops applied, its bytes the ones {@link judge} found; a record the fold refuses is
    * put back whole and its refusal answered. */
-  apply(edits: readonly Edited[], own: number, judged: Judged): Error | undefined {
-    const refused = this.#record(edits, own);
+  async apply(edits: readonly Edited[], own: number, judged: Judged): Promise<Error | undefined> {
+    const refused = await this.#loaded(() => this.#record(edits, own));
     if (refused === undefined) this.bytes = judged.bytes;
     return refused;
   }
@@ -532,73 +684,181 @@ export class Field {
     return written;
   }
 
-  /** The value as a fold leaves it, its bytes counted again: a text's spliced from `old` (the row's
-   * value, which the chunks rendered as the router `before` stood) and the chunks it wrote, so it
-   * reads no untouched chunk; any other kind's rendered from its containers as stored. */
-  value(old: Value, before: Router, written: ReadonlySet<Inc>): Value {
-    const value =
-      this.text && typeof old === "string"
-        ? this.#splice(old, before, written)
-        : Fold.render(this.kind, { view: (address) => this.#part(address).stored });
+  /** The value as a fold leaves it before its finish, spliced from `old`, the row's value, its
+   * bytes counted again. */
+  async value(old: Value): Promise<Value> {
+    const value = await this.spliced(old);
+    if (value === undefined) throw new EmbeddedInvariantError("chunked: a fold's value unread");
     this.bytes = sized(value);
     return value;
   }
 
-  #splice(old: string, before: Router, written: ReadonlySet<Inc>): string {
-    const at = new Map<Inc, [number, number]>();
-    let offset = 0;
-    for (const entry of before.entries) {
-      at.set(entry.inc, [offset, entry.chars]);
-      offset += entry.chars;
-    }
-    const root = this.#root.container;
-    let out = "";
-    for (const entry of this.router.entries) {
-      const held = at.get(entry.inc);
-      if (written.has(entry.inc) || held === undefined) {
-        const chunk = root.chunk(entry.inc);
-        if (chunk === undefined)
-          throw new EmbeddedInvariantError(`chunked: incarnation ${entry.inc} written unheld`);
-        out += chunk.text.render();
-        continue;
-      }
-      const [from, chars] = held;
-      const a = Scalars.unit(old, from);
-      out += old.slice(a, a + Scalars.unit(old.slice(a), chars));
-    }
-    return out;
-  }
-
-  /** `render(S)` with the router unchanged since the field opened: a text's chunks read rendered
-   * and every other one sliced from `value`, which the chunks rendered as the control stands; any
-   * other kind's rendered whole. */
-  spliced(value: Value): Value {
-    if (!this.text || typeof value !== "string") return Fold.render(this.kind, this.#views);
-    const root = this.#root;
-    let out = "";
-    let unit = 0;
-    for (const entry of this.router.entries) {
-      const units = Scalars.unit(value.slice(unit), entry.chars);
-      out +=
-        root.container.chunk(entry.inc) === undefined
-          ? value.slice(unit, unit + units)
-          : root.fold.chunk(entry.inc).text.render();
-      unit += units;
+  /** The ops that take `S` to `written` ({@link Diff}), minted under `author`'s `counter`, one
+   * entry a container they change: a keyed container's on its value spliced from `value`, the
+   * row's as the field opened; a text's, a rich text's and a list's on the chunks that cover the
+   * units between the common prefix and suffix of that value and `written`'s, one unit past each;
+   * a tree's on every document of its container. None when a document one needs is neither read
+   * nor answered by `further`. */
+  async correction(
+    value: Value,
+    written: Value,
+    author: Author,
+    counter: { next: number },
+    further?: Further,
+  ): Promise<Edited[] | undefined> {
+    const out: Edited[] = [];
+    for (const part of this.#parts.values()) {
+      const address = part.address;
+      const empty = Schema.empty(part.container.kind) ?? null;
+      const row = address.length === 0 ? value : (Fold.reached(value, address) ?? empty);
+      const now = address.length === 0 ? written : (Fold.reached(written, address) ?? empty);
+      const ops = await this.#corrected(part, row, now, author, counter, further);
+      if (ops === undefined) return undefined;
+      const over = Fold.oversized(ops);
+      if (over !== undefined) throw over;
+      if (ops.length > 0) out.push({ address, ops });
     }
     return out;
   }
 
-  /** A text's chunks that cover chars `from` to `to` of {@link spliced}'s value, each with the
-   * char it starts at, and the char past the last. */
-  #covering(from: number, to: number): { entries: { inc: Inc; at: number }[]; past: number } {
-    const root = this.#root;
+  async #corrected(
+    part: Part,
+    row: Value,
+    now: Value,
+    author: Author,
+    counter: { next: number },
+    further?: Further,
+  ): Promise<Op[] | undefined> {
+    const container = part.container;
+    const kind = container.kind;
+    const levels = LEVELS - part.address.length;
+    if (container.content === "tree") {
+      const wanted = new Map<Inc, Holding>();
+      for (const entry of container.router.entries) wanted.set(entry.inc, "chunk");
+      for (const shelf of container.index.shelves) wanted.set(shelf.number, "ids");
+      if (!(await this.#read(container, wanted, further))) return undefined;
+      return Fold.ops(kind, part.view, now, author, counter, levels);
+    }
+    const loaded = await this.#loading(
+      () => (this.#adopted ? Fold.value(kind, part.view) : part.spliced(row)),
+      further,
+    );
+    if (loaded === undefined) return undefined;
+    const old = loaded.value;
+    if (old === undefined) throw new EmbeddedInvariantError("chunked: a container unspliced");
+    if (container.content === "keyed") return new Keyeds(kind).diff(old, now);
+    if (Values.equal(old, now)) return [];
+    const units = Field.#units(container.content, old, now);
+    let prefix = 0;
+    while (prefix < units.old && prefix < units.now && units.same(prefix, prefix)) prefix += 1;
+    let suffix = 0;
+    while (
+      suffix < Math.min(units.old, units.now) - prefix &&
+      units.same(units.old - 1 - suffix, units.now - 1 - suffix)
+    )
+      suffix += 1;
+    const covering = this.#covering(part, Math.max(0, prefix - 1), units.old - suffix + 1);
+    const wanted = new Map<Inc, Holding>();
+    for (const entry of covering.entries)
+      if (!container.holds(entry.inc, "chunk")) wanted.set(entry.inc, "chunk");
+    if (!(await this.#read(container, wanted, further))) return undefined;
+    const chunks = covering.entries.map((entry) => part.fold.chunk(entry.inc));
+    const first = covering.entries[0];
+    const start = first?.at ?? covering.past;
+    let end = covering.past;
+    const last = covering.entries[covering.entries.length - 1];
+    if (last !== undefined) end = last.at + part.fold.chunk(last.inc).text.chars;
+    const view = { router: part.fold.router, chunks, ids: [], slots: [] };
+    return Fold.ops(
+      kind,
+      view,
+      units.part(start, units.now - (units.old - end)),
+      author,
+      counter,
+      levels,
+    );
+  }
+
+  /** A text's, rich text's or list's value and its written one as units: chars, chars with the
+   * marks over each, or items; and the written one's units `from` to `to` as a value of the kind. */
+  static #units(
+    content: string,
+    old: Value,
+    now: Value,
+  ): {
+    old: number;
+    now: number;
+    same: (at: number, to: number) => boolean;
+    part: (from: number, to: number) => Value;
+  } {
+    if (content === "list") {
+      if (!Array.isArray(old) || !Array.isArray(now))
+        throw new EmbeddedInvalidArgumentError("a list's value is an array");
+      return {
+        old: old.length,
+        now: now.length,
+        same: (at, to) => Values.equal(old[at] ?? null, now[to] ?? null),
+        part: (from, to) => now.slice(from, to),
+      };
+    }
+    if (content === "text") {
+      if (typeof old !== "string" || typeof now !== "string")
+        throw new EmbeddedInvalidArgumentError("a text's value is a string");
+      const was = Array.from(old);
+      const is = Array.from(now);
+      return {
+        old: was.length,
+        now: is.length,
+        same: (at, to) => was[at] === is[to],
+        part: (from, to) => is.slice(from, to).join(""),
+      };
+    }
+    const [oldText, oldMarks] = Marks.written(old);
+    const [nowText, nowMarks] = Marks.written(now);
+    const was = Field.#styled(oldText, oldMarks);
+    const is = Field.#styled(nowText, nowMarks);
+    const chars = Array.from(nowText);
+    return {
+      old: was.length,
+      now: is.length,
+      same: (at, to) => was[at] === is[to],
+      part: (from, to) => ({
+        marks: nowMarks.flatMap((mark) => {
+          const lo = Math.max(mark.from, from);
+          const hi = Math.min(mark.to, to);
+          return lo < hi
+            ? [{ from: lo - from, key: mark.key, to: hi - from, value: mark.value }]
+            : [];
+        }),
+        text: chars.slice(from, to).join(""),
+      }),
+    };
+  }
+
+  /** Each char of a rich text spelled with the marks over it. */
+  static #styled(text: string, marks: readonly Shown[]): string[] {
+    const chars = Array.from(text);
+    const over: string[][] = chars.map(() => []);
+    for (const mark of marks) {
+      const spelled = `${mark.key}\u0000${Values.encode(mark.value).join(",")}`;
+      for (let at = mark.from; at < mark.to; at++) over[at]?.push(spelled);
+    }
+    return chars.map((char, at) => `${char}\u0001${(over[at] ?? []).sort().join("\u0001")}`);
+  }
+
+  /** The chunks of `part` that cover units `from` to `to` of its value as `S` stands, each with
+   * the unit it starts at, and the unit past the last. */
+  #covering(
+    part: Part,
+    from: number,
+    to: number,
+  ): { entries: { inc: Inc; at: number }[]; past: number } {
     let at = 0;
     const entries: { inc: Inc; at: number }[] = [];
-    for (const entry of this.router.entries) {
-      const chars =
-        root.container.chunk(entry.inc) === undefined
-          ? entry.chars
-          : root.fold.chunk(entry.inc).text.chars;
+    for (const entry of part.fold.router.entries) {
+      const chars = part.container.holds(entry.inc, "chunk")
+        ? part.fold.chunk(entry.inc).text.chars
+        : entry.chars;
       const next = at + chars;
       const covers = next > from && at < Math.max(to, from + 1);
       const empty = chars === 0 && at >= from && at <= to;
@@ -608,47 +868,7 @@ export class Field {
     return { entries, past: at };
   }
 
-  /** A text's chunks covering chars `from` to `to` that this reader has not read. */
-  unread(from: number, to: number): Inc[] {
-    return this.#covering(from, to)
-      .entries.map((entry) => entry.inc)
-      .filter((inc) => this.#root.container.chunk(inc) === undefined);
-  }
-
-  /** Reads each of `incs` its store holds: the ones it does not hold. */
-  async gather(incs: readonly Inc[]): Promise<Inc[]> {
-    const out: Inc[] = [];
-    for (const inc of incs) {
-      const doc = await this.store.body(this.field, inc);
-      if (doc === null) out.push(inc);
-      else this.hold(doc);
-    }
-    return out;
-  }
-
-  /** A text's chunk read past the reader's own reads, on a snapshot at the control's version. */
-  hold(doc: Doc<"chunkBodies">): void {
-    this.#root.container.hold(doc.inc, "chunk", new Uint8Array(doc.chunk));
-  }
-
-  /** A text's chunks read that cover chars `from` to `to` of {@link spliced}'s value, as `S` holds
-   * them, with the chars they start and end at; none when one of them was not read. */
-  window(from: number, to: number): { chunks: Chunk[]; start: number; end: number } | undefined {
-    const root = this.#root;
-    const covering = this.#covering(from, to);
-    const chunks: Chunk[] = [];
-    let end = covering.past;
-    for (const entry of covering.entries) {
-      if (root.container.chunk(entry.inc) === undefined) return undefined;
-      const chunk = root.fold.chunk(entry.inc);
-      chunks.push(chunk);
-      end = entry.at + chunk.text.chars;
-    }
-    const first = covering.entries[0];
-    return { chunks, start: first?.at ?? covering.past, end };
-  }
-
-  /** A text's ops applied to `S` one by one, as a correction minted on it is. */
+  /** A text's ops applied to `S` one by one. */
   step(op: Op, own: number): void {
     this.#root.fold.step(op, own);
   }

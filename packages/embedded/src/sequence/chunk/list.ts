@@ -94,7 +94,9 @@ export class List {
     return out;
   }
 
-  /** The view position each written item matches, none for a new one. */
+  /** The view position each written item matches, none for a new one: a plain value by value and
+   * occurrence, past the prefix and suffix the view and the write hold alike, which match in place
+   * ({@link Values}). */
   static #matched(
     view: readonly [Span, Item][],
     written: readonly Written[],
@@ -116,21 +118,35 @@ export class List {
       }
       return out;
     }
+    const held = view.map(([, item]) => spelled(item.value));
+    const wrote = written.map((each) => spelled(each.value));
+    let prefix = 0;
+    while (prefix < held.length && prefix < wrote.length && held[prefix] === wrote[prefix])
+      prefix += 1;
+    let suffix = 0;
+    while (
+      suffix < Math.min(held.length, wrote.length) - prefix &&
+      held[held.length - 1 - suffix] === wrote[wrote.length - 1 - suffix]
+    )
+      suffix += 1;
     const at = new Map<string, number[]>();
-    view.forEach(([, item], index) => {
-      const name = spelled(item.value);
-      const held = at.get(name);
-      if (held === undefined) at.set(name, [index]);
-      else held.push(index);
-    });
-    const taken = new Map<string, number>();
-    for (const each of written) {
-      const name = spelled(each.value);
-      const next = taken.get(name) ?? 0;
-      const index = at.get(name)?.[next];
-      if (index !== undefined) taken.set(name, next + 1);
-      out.push(index);
+    for (let index = prefix; index < held.length - suffix; index++) {
+      const name = held[index] ?? "";
+      const named = at.get(name);
+      if (named === undefined) at.set(name, [index]);
+      else named.push(index);
     }
+    const taken = new Map<string, number>();
+    wrote.forEach((name, index) => {
+      if (index < prefix) out.push(index);
+      else if (index >= wrote.length - suffix) out.push(index + held.length - wrote.length);
+      else {
+        const next = taken.get(name) ?? 0;
+        const found = at.get(name)?.[next];
+        if (found !== undefined) taken.set(name, next + 1);
+        out.push(found);
+      }
+    });
     return out;
   }
 

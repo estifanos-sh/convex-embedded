@@ -68,7 +68,7 @@ export interface Frame {
 }
 
 /** One key's marks as disjoint stretches by `from`. */
-type Stretches = (readonly [number, number, Value])[];
+export type Stretches = (readonly [number, number, Value])[];
 
 const unit = (value: Value | undefined): number => {
   if (typeof value === "number" && Number.isInteger(value) && value >= 0 && value < 2 ** 32)
@@ -119,6 +119,12 @@ export class Marks {
       }
       base += chunk.text.chars;
     }
+    return Marks.merged(keyed);
+  }
+
+  /** Each key's stretches, from wherever in the text they stand, as {@link shown} renders them:
+   * each a maximal run of one key's one value, by `from`, then key. */
+  static merged(this: void, keyed: ReadonlyMap<string, Stretches>): Shown[] {
     const out: Shown[] = [];
     for (const [key, held] of keyed) {
       held.sort((a, b) => a[0] - b[0]);

@@ -43,8 +43,9 @@ Diff:
 
 Values:
   rule: >-
-    A list of plain values (`e.list(v.id("blocks"))`) is its own identity under the list law, a
-    value held twice told apart by occurrence.
+    A list of plain values (`e.list(v.id("blocks"))`) is its own identity under the list law: the
+    prefix and suffix the base and the write hold alike match in place, as a text's are trimmed,
+    and between them a value held twice is told apart by occurrence.
   from: [Diff]
 
 Opaque:

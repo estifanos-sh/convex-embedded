@@ -282,29 +282,51 @@ class Field implements Views {
 }
 
 /** A text with one run of chars deleted or inserted. */
-const edited = (random: Random, text: string): string => {
+/** Where a text's edit moved the chars after it: `n` chars inserted at `at`, or removed from it. */
+interface Shift {
+  readonly kind: "inserted" | "removed";
+  readonly at: number;
+  readonly n: number;
+}
+
+/** Where char boundary `at` stands after `shift`, a mark's `to` when `end`: an insert at a mark's
+ * start goes before it, one inside it extends it, one at its end stays outside. */
+const moved = (shift: Shift, at: number, end: boolean): number => {
+  if (shift.kind === "inserted")
+    return at > shift.at || (at === shift.at && !end) ? at + shift.n : at;
+  if (at <= shift.at) return at;
+  return at <= shift.at + shift.n ? shift.at : at - shift.n;
+};
+
+/** A text with one run of chars deleted or inserted, and where the edit moved the rest. */
+const shifted = (random: Random, text: string): [string, Shift] => {
   const chars = Array.from(text);
   if (chars.length > 0 && random.next() < 0.3) {
     const at = random.below(chars.length);
-    chars.splice(at, 1 + random.below(Math.min(4, chars.length - at)));
-  } else {
-    const at = random.below(chars.length + 1);
-    const n = 1 + random.below(3);
-    const added: string[] = [];
-    for (let k = 0; k < n; k++) added.push(ALPHABET[random.below(ALPHABET.length)] ?? "a");
-    chars.splice(at, 0, ...added);
+    const n = 1 + random.below(Math.min(4, chars.length - at));
+    chars.splice(at, n);
+    return [chars.join(""), { kind: "removed", at, n }];
   }
-  return chars.join("");
+  const at = random.below(chars.length + 1);
+  const n = 1 + random.below(3);
+  const added: string[] = [];
+  for (let k = 0; k < n; k++) added.push(ALPHABET[random.below(ALPHABET.length)] ?? "a");
+  chars.splice(at, 0, ...added);
+  return [chars.join(""), { kind: "inserted", at, n }];
 };
 
-/** A rich text edited, its marks held within it, one maybe dropped and one maybe added. */
+/** A text with one run of chars deleted or inserted. */
+const edited = (random: Random, text: string): string => shifted(random, text)[0];
+
+/** A rich text edited, its marks moved with the chars they cover, one maybe dropped and one maybe
+ * added. */
 const enriched = (random: Random, value: Value | undefined): Value => {
-  const text = edited(random, Values.text(Values.get(value, "text")));
+  const [text, shift] = shifted(random, Values.text(Values.get(value, "text")));
   const chars = Scalars.count(text);
   const marks: Value[] = [];
   for (const mark of Values.items(Values.get(value, "marks"))) {
-    const from = Number(Values.get(mark, "from"));
-    const to = Math.min(Number(Values.get(mark, "to")), chars);
+    const from = moved(shift, Number(Values.get(mark, "from")), false);
+    const to = Math.min(moved(shift, Number(Values.get(mark, "to")), true), chars);
     if (from < to)
       marks.push({
         from,

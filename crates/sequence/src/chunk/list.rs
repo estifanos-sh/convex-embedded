@@ -114,7 +114,9 @@ pub(super) fn unheld(id: &ItemId) -> Error {
     ))
 }
 
-/// The view position each written item matches, none for a new one.
+/// The view position each written item matches, none for a new one: a plain value by value and
+/// occurrence, past the prefix and suffix the view and the write hold alike, which match in place
+/// (docs/spec/fields/kinds.yaml, Values).
 fn matched(
     view: &[(Span, &Item)],
     written: &[Written],
@@ -136,15 +138,37 @@ fn matched(
             }
         }
         Identity::Value => {
-            let mut at: FxHashMap<Vec<u8>, VecDeque<usize>> = FxHashMap::default();
-            for (index, (_, item)) in view.iter().enumerate() {
-                at.entry(item.value.encode()).or_default().push_back(index);
+            let held: Vec<Vec<u8>> = view.iter().map(|(_, item)| item.value.encode()).collect();
+            let wrote: Vec<Vec<u8>> = written.iter().map(|each| each.value.encode()).collect();
+            let prefix = held
+                .iter()
+                .zip(&wrote)
+                .take_while(|(held, wrote)| held == wrote)
+                .count();
+            let suffix = held
+                .iter()
+                .skip(prefix)
+                .rev()
+                .zip(wrote.iter().skip(prefix).rev())
+                .take_while(|(held, wrote)| held == wrote)
+                .count();
+            let mut at: FxHashMap<&[u8], VecDeque<usize>> = FxHashMap::default();
+            for (index, name) in held
+                .iter()
+                .enumerate()
+                .take(held.len() - suffix)
+                .skip(prefix)
+            {
+                at.entry(name.as_slice()).or_default().push_back(index);
             }
-            for each in written {
-                out.push(
-                    at.get_mut(&each.value.encode())
-                        .and_then(VecDeque::pop_front),
-                );
+            for (index, name) in wrote.iter().enumerate() {
+                out.push(if index < prefix {
+                    Some(index)
+                } else if index >= wrote.len() - suffix {
+                    Some(index + held.len() - wrote.len())
+                } else {
+                    at.get_mut(name.as_slice()).and_then(VecDeque::pop_front)
+                });
             }
         }
     }

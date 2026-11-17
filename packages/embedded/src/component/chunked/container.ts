@@ -45,11 +45,14 @@ export class Container {
   readonly #chunks = new Map<Inc, Chunk>();
   readonly #ids = new Map<Inc, Ids>();
   readonly #slots = new Map<Inc, Slots>();
-  /** Each document's bytes as stored, which a fold put back decodes again: a fold reads and
-   * writes the decoded documents themselves, so none is held twice decoded. */
+  /** Each document's bytes as stored: a fold reads and writes the decoded documents themselves,
+   * so none is held twice decoded. */
   readonly #stored = new Map<Inc, Uint8Array>();
   /** Documents read, for the counted gates. */
   reads = 0;
+  /** The documents a fold asked {@link reader} for that this reader had not read: the field reads
+   * them and runs the fold's record again. */
+  readonly missing = new Map<Inc, Holding>();
 
   constructor(
     readonly kind: Kind,
@@ -154,21 +157,20 @@ export class Container {
   }
 
   /** The documents a fold of this container reads: the ones this reader holds, which the fold
-   * moves in place until {@link restore} decodes them again from their bytes. */
+   * moves in place; one it does not hold is {@link missing}. */
   get reader(): Required<Chunks> {
     return {
-      read: (inc) => this.#held(this.#chunks, inc),
-      ids: (number) => this.#held(this.#ids, number),
-      slots: (number) => this.#held(this.#slots, number),
+      read: (inc) => this.#reached(this.#chunks, inc, "chunk"),
+      ids: (number) => this.#reached(this.#ids, number, "ids"),
+      slots: (number) => this.#reached(this.#slots, number, "slots"),
     };
   }
 
-  /** Every document as stored again, decoded from its bytes, for a fold opened again after one
-   * that moved them was put back. */
-  restore(): void {
-    for (const number of this.#chunks.keys()) this.#decode(number, "chunk");
-    for (const number of this.#ids.keys()) this.#decode(number, "ids");
-    for (const number of this.#slots.keys()) this.#decode(number, "slots");
+  #reached<T>(from: Map<Inc, T>, number: Inc, part: Holding): T {
+    const held = from.get(number);
+    if (held !== undefined) return held;
+    this.missing.set(number, part);
+    throw new EmbeddedInvariantError(`chunked: ${part} ${number} read before it was loaded`);
   }
 
   holds(number: Inc, part: Holding): boolean {
@@ -230,6 +232,16 @@ export class Container {
 
   chunk(inc: Inc): Chunk | undefined {
     return this.#chunks.get(inc);
+  }
+
+  /** An index chunk this reader read, as a fold holds it now. */
+  idsAt(number: Inc): Ids | undefined {
+    return this.#ids.get(number);
+  }
+
+  /** A keyed chunk this reader read, as a fold holds it now. */
+  slotsAt(number: Inc): Slots | undefined {
+    return this.#slots.get(number);
   }
 
   /** Its chunks in router order, every one read. */

@@ -39,7 +39,7 @@ import { type Kind, Schema } from "../schema";
 import { Values } from "../values";
 import type { Edit } from "./edits";
 import type { Op } from "./op";
-import { Slots } from "./slots";
+import { type Slot, Slots } from "./slots";
 import type { Exact, Keyed } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Diff, Nesting, Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 
@@ -137,6 +137,55 @@ export class Keyeds {
       for (const slot of chunk.entries)
         root = Keyeds.#place(this.kind, root, slot.name, slot.value);
     return root;
+  }
+
+  /** The entries whose {@link render} is `value`, in name order: a declared map's or set's own
+   * name holding a null below the root, a set's members, a count's sum, a cell's and a plain key's
+   * value. A nested container's key holds its presence alone, which no value spells, so it holds
+   * none here. */
+  entries(value: Value): Slot[] {
+    const out: Slot[] = [];
+    Keyeds.#entries(this.kind, [], value, out);
+    return out.sort((a, b) => Slots.order(a.name, b.name));
+  }
+
+  static #entries(kind: Kind, path: string[], value: Value, out: Slot[]): void {
+    const name = Keyeds.name(path);
+    switch (kind.kind) {
+      case "map": {
+        if (path.length > 0) out.push({ name, value: null });
+        const fields = Values.object(value) ?? unkeyed("map that is not an object");
+        for (const [key, held] of Object.entries(fields)) {
+          if (held === undefined) continue;
+          const inner = Schema.field(kind, key);
+          path.push(key);
+          if (inner === undefined) out.push({ name: Keyeds.name(path), value: held });
+          else if (!contained.has(inner.kind)) Keyeds.#entries(inner, path, held, out);
+          path.pop();
+        }
+        return;
+      }
+      case "set": {
+        if (path.length > 0) out.push({ name, value: null });
+        if (!Array.isArray(value)) return unkeyed("set that is not an array");
+        for (const member of value) out.push({ name: Keyeds.member(name, member), value: member });
+        return;
+      }
+      case "count":
+        if (typeof value !== "number" || !Number.isInteger(value))
+          return unkeyed("count that is not an integer");
+        out.push({ name, value: BigInt(value) });
+        return;
+      case "cell":
+        out.push({ name, value });
+        return;
+      case "text":
+      case "rich":
+      case "list":
+      case "tree":
+      case "value":
+        return unkeyed("entry its kind does not hold");
+    }
   }
 
   /** A count's entry as the container renders it: the exact integer sum, made a float once

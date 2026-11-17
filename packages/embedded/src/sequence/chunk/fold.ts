@@ -165,11 +165,19 @@ export interface Folded {
   readonly slots: readonly Slots[];
 }
 
-/** What a record of a tree touched, as it stood before, so a record past Depth is put back whole. */
+/** What a record of a list, tree or keyed container touched, as it stood before, and what the
+ * fold held before it, so a record put back (past {@link Depth}, refused by another container of
+ * its write, or stopped at a document its reader had not read) leaves the fold as it was. */
 interface Journal {
   readonly chunks: Map<Inc, Chunk>;
   readonly ids: Map<Inc, Ids>;
+  readonly slots: Map<Inc, Slots>;
   readonly changed: Inc[];
+  readonly restocked: Inc[];
+  readonly touched: number;
+  readonly shelved: number;
+  readonly filed: number;
+  readonly counts: readonly number[];
 }
 
 /** An author's next incarnation, which a fold's re-keys advance. */
@@ -260,6 +268,8 @@ export class Fold {
   #documents = 0;
   readonly #parts: [number, number, number] = [0, 0, 0];
   #journal: Journal | undefined;
+  /** The last record's journal, until the next record or the finish. */
+  #last: Journal | undefined;
   #cycles = 0;
   #climbed = 0;
   /** A keyed container's chunks the fold read, in the order it read them, and those an op
@@ -306,6 +316,34 @@ export class Fold {
     const journal = this.#journal;
     if (journal !== undefined && !journal.chunks.has(inc)) journal.chunks.set(inc, held.clone());
     return held;
+  }
+
+  /** Whether an op of this fold has reached chunk `inc`: one it holds may differ from its
+   * document as stored. */
+  holds(inc: Inc): boolean {
+    return this.#held.has(inc);
+  }
+
+  /** The key `id`'s item stands at in the standing incarnations and its node, read through the
+   * index, none when the container holds no entry of it. Reads no chunk. */
+  placed(id: ItemId): { readonly key: Span; readonly node: Node | undefined } | undefined {
+    const number = this.index.find(id);
+    let ids = this.#ids.get(number) ?? this.#seenIds.get(number);
+    if (ids === undefined) {
+      ids = this.reader.ids?.(number) ?? unindexed();
+      this.#reads += 1;
+      this.#seenIds.set(number, ids);
+    }
+    const entry = ids.get(id);
+    if (entry === undefined) return undefined;
+    const pieces = this.maps.current(
+      { run: entry.run, off: entry.off, len: 1 },
+      Number.MAX_SAFE_INTEGER,
+      new Set(),
+    );
+    const key = pieces[0];
+    if (key === undefined || pieces.length !== 1) return unkeyed();
+    return { key, node: entry.node };
   }
 
   /** The container as the fold holds it now, before {@link Fold.finish}: its router, its chunks
@@ -358,21 +396,104 @@ export class Fold {
   record(ops: readonly Op[], own: number): EmbeddedInadmissibleError | undefined {
     const over = Fold.oversized(ops);
     if (over !== undefined) return over;
-    if (this.content !== "tree") {
+    this.#last = undefined;
+    if (this.content === "text" || this.content === "marks") {
       for (const op of ops) this.step(op, own);
       return undefined;
     }
-    const journal: Journal = { chunks: new Map(), ids: new Map(), changed: [] };
+    const journal: Journal = {
+      chunks: new Map(),
+      ids: new Map(),
+      slots: new Map(),
+      changed: [],
+      restocked: [],
+      touched: this.#touched.length,
+      shelved: this.#shelved.length,
+      filed: this.#filed.length,
+      counts: this.#counts,
+    };
     this.#journal = journal;
-    const placed: ItemId[] = [];
-    for (const op of ops) this.#node(op, own, placed);
-    const deepest = this.#deepest(placed);
-    this.#journal = undefined;
-    if (deepest <= this.levels) return undefined;
-    for (const [inc, chunk] of journal.chunks) this.#held.set(inc, chunk);
-    for (const [number, ids] of journal.ids) this.#ids.set(number, ids);
+    try {
+      if (this.content === "tree") {
+        const placed: ItemId[] = [];
+        for (const op of ops) this.#node(op, own, placed);
+        const deepest = this.#deepest(placed);
+        if (deepest > this.levels) {
+          this.#revert(journal, false);
+          return tooDeep(deepest, this.levels);
+        }
+      } else for (const op of ops) this.step(op, own);
+    } catch (error) {
+      this.#revert(journal, true);
+      throw error;
+    } finally {
+      this.#journal = undefined;
+    }
+    this.#last = journal;
+    return undefined;
+  }
+
+  /** The last record of a list, tree or keyed container put back, as when another container of
+   * its write refused it. */
+  revert(): void {
+    const last = this.#last;
+    this.#last = undefined;
+    if (last === undefined)
+      throw new EmbeddedInvariantError(
+        "sequence: a record put back that the fold holds no journal of",
+      );
+    this.#revert(last, true);
+  }
+
+  get #counts(): readonly number[] {
+    return [this.#walked, this.#documents, ...this.#parts, this.#cycles, this.#climbed];
+  }
+
+  /** Each document `journal` holds as it stood before its record, in place; and, `whole`, the
+   * documents its record read first held again as read and unwritten, and its counts undone. A
+   * record past {@link Depth} is put back in place alone, as Rust's port puts it back: the chunks
+   * it read stay written again. */
+  #revert(journal: Journal, whole: boolean): void {
+    for (const [inc, was] of journal.chunks) {
+      const held = this.#held.get(inc) ?? unread();
+      held.text = was.text;
+      held.marks = was.marks;
+      held.items = was.items;
+    }
+    for (const [number, was] of journal.ids)
+      (this.#ids.get(number) ?? unread()).entries = was.entries;
+    for (const [number, was] of journal.slots)
+      (this.#slots.get(number) ?? unread()).entries = was.entries;
     for (const number of journal.changed) this.#changed.delete(number);
-    return tooDeep(deepest, this.levels);
+    for (const number of journal.restocked) this.#restocked.delete(number);
+    if (!whole) return;
+    for (const inc of this.#touched.splice(journal.touched)) {
+      this.#seen.set(inc, this.#held.get(inc) ?? unread());
+      this.#held.delete(inc);
+    }
+    for (const number of this.#shelved.splice(journal.shelved)) {
+      this.#seenIds.set(number, this.#ids.get(number) ?? unread());
+      this.#ids.delete(number);
+    }
+    for (const number of this.#filed.splice(journal.filed)) {
+      this.#seenSlots.set(number, this.#slots.get(number) ?? unread());
+      this.#slots.delete(number);
+    }
+    const [walked, documents, ids, chunks, maps, cycles, climbed] = journal.counts;
+    this.#walked = walked ?? 0;
+    this.#documents = documents ?? 0;
+    this.#parts[0] = ids ?? 0;
+    this.#parts[1] = chunks ?? 0;
+    this.#parts[2] = maps ?? 0;
+    this.#cycles = cycles ?? 0;
+    this.#climbed = climbed ?? 0;
+  }
+
+  /** A keyed chunk an op changed, which the fold writes again. */
+  #stocked(number: Inc): void {
+    if (this.#restocked.has(number)) return;
+    this.#restocked.add(number);
+    this.#journal?.restocked.push(number);
   }
 
   /** One op of a record by the writer of index `own`, in commit order; a tree's folds by its
@@ -440,13 +561,13 @@ export class Fold {
     const docs = new Set<Doc>();
     for (const name of plan.heads) {
       const [number, slots] = this.#file(name, docs);
-      if (slots.get(name) === undefined && slots.put(name, null)) this.#restocked.add(number);
+      if (slots.get(name) === undefined && slots.put(name, null)) this.#stocked(number);
     }
     const act = plan.act;
     switch (act.kind) {
       case "put": {
         const [number, slots] = this.#file(act.name, docs);
-        if (slots.put(act.name, act.value)) this.#restocked.add(number);
+        if (slots.put(act.name, act.value)) this.#stocked(number);
         break;
       }
       case "sum": {
@@ -458,18 +579,18 @@ export class Fold {
           throw new EmbeddedInvariantError(
             "sequence: a count's entry that is not an integer sum within 64 bits",
           );
-        if (slots.put(act.name, sum)) this.#restocked.add(number);
+        if (slots.put(act.name, sum)) this.#stocked(number);
         break;
       }
       case "take": {
         const [number, slots] = this.#file(act.name, docs);
-        if (slots.take(act.name)) this.#restocked.add(number);
+        if (slots.take(act.name)) this.#stocked(number);
         break;
       }
       case "strip": {
         let number: Inc | undefined = this.directory.find(act.name);
         while (number !== undefined) {
-          if (this.#slotted(number, docs).strip(act.name) > 0) this.#restocked.add(number);
+          if (this.#slotted(number, docs).strip(act.name) > 0) this.#stocked(number);
           number = this.directory.after(number, act.name);
         }
         break;
@@ -497,6 +618,9 @@ export class Fold {
       this.#slots.set(number, slots);
       this.#filed.push(number);
     }
+    const journal = this.#journal;
+    if (journal !== undefined && !journal.slots.has(number))
+      journal.slots.set(number, slots.clone());
     return slots;
   }
 
@@ -845,6 +969,7 @@ export class Fold {
   /** Writes every chunk the fold touched, re-keying one past `bound`; new incarnations count from
    * `next`, and the maps are made at `version`. */
   finish(bound: Bound, next: Next, version: number): Folded {
+    this.#last = undefined;
     const queue = this.#touched;
     this.#touched = [];
     const chunks: Chunk[] = [];
@@ -1027,18 +1152,39 @@ export class Fold {
    * key renders its value while its entry stands or its value is not its kind's empty one, and
    * is absent otherwise ({@link Unwritten}, {@link Omitted}). */
   static render(this: void, kind: Kind, views: Views): Value {
-    let root = Fold.#value(kind, views.view([]));
+    return Fold.placed(kind, (address, inner) => Fold.value(inner, views.view(address)));
+  }
+
+  /** A field of `kind`'s value from each container's own, `value` answering the one at an address
+   * of a kind, as {@link render} places them. */
+  static placed(this: void, kind: Kind, value: (address: Address, kind: Kind) => Value): Value {
+    let root = value([], kind);
     for (const address of Fold.addresses(kind).slice(1)) {
-      const inner = Fold.#at(kind, address);
-      const value = Fold.#value(inner, views.view(address));
-      const shown = !Values.equal(value, Schema.empty(inner));
-      root = Fold.#lodged(root, address, 0, value, shown) ?? root;
+      const inner = Fold.at(kind, address);
+      const held = value(address, inner);
+      const shown = !Values.equal(held, Schema.empty(inner));
+      root = Fold.#lodged(root, address, 0, held, shown) ?? root;
     }
     return root;
   }
 
+  /** A list's items as `chunks` hold them, each rendered as a field's value holds it. */
+  static listed(this: void, kind: Kind, chunks: readonly Chunk[]): Value[] {
+    if (kind.kind !== "list")
+      throw new EmbeddedInvariantError("sequence: a list's items of no list");
+    const identity = Fold.#identity(kind.item);
+    return List.render(chunks).map((item) =>
+      identity === "value" ? item.value : Fold.#shown(item, undefined),
+    );
+  }
+
+  /** A tree's node as it renders, its `children` given. */
+  static node(this: void, item: Item, children: Value[]): Value {
+    return Fold.#shown(item, children);
+  }
+
   /** The kind at a container's address. */
-  static #at(kind: Kind, address: Address): Kind {
+  static at(this: void, kind: Kind, address: Address): Kind {
     let at: Kind | undefined = kind;
     for (const key of address) at = at === undefined ? undefined : Schema.field(at, key);
     if (at === undefined) throw new EmbeddedInvariantError("sequence: an address its kind lacks");
@@ -1066,7 +1212,7 @@ export class Fold {
   }
 
   /** The value `written` holds at `path`, none where a key on the way is absent. */
-  static #reached(written: Value, path: Address): Value | undefined {
+  static reached(this: void, written: Value, path: Address): Value | undefined {
     let at: Value | undefined = written;
     for (const key of path) at = Values.get(at, key);
     return at;
@@ -1075,7 +1221,7 @@ export class Fold {
   /** One container of `kind`'s value: a text's string, a rich text's `{ marks, text }`, a list's
    * items and a tree's roots, each object item with its `_id` ({@link Opaque}) and each node with
    * its `children`, and a keyed container's value. */
-  static #value(kind: Kind, view: View): Value {
+  static value(this: void, kind: Kind, view: View): Value {
     switch (kind.kind) {
       case "text": {
         let out = "";
@@ -1093,12 +1239,8 @@ export class Fold {
         }));
         return { marks, text };
       }
-      case "list": {
-        const identity = Fold.#identity(kind.item);
-        return List.render(view.chunks).map((item) =>
-          identity === "value" ? item.value : Fold.#shown(item, undefined),
-        );
-      }
+      case "list":
+        return Fold.listed(kind, view.chunks);
       case "tree": {
         Fold.#identity(kind.item);
         const roots: Value[] = [];
@@ -1158,13 +1300,13 @@ export class Fold {
   ): Edited[] {
     const out: Edited[] = [];
     for (const address of Fold.addresses(kind)) {
-      const inner = Fold.#at(kind, address);
+      const inner = Fold.at(kind, address);
       const now =
         address.length === 0
           ? written
-          : (Fold.#reached(written, address) ?? Schema.empty(inner) ?? null);
+          : (Fold.reached(written, address) ?? Schema.empty(inner) ?? null);
       const view = views.view(address);
-      const ops = Fold.#ops(inner, view, now, author, counter, levels - address.length);
+      const ops = Fold.ops(inner, view, now, author, counter, levels - address.length);
       const over = Fold.oversized(ops);
       if (over !== undefined) throw over;
       if (ops.length > 0) out.push({ address, ops });
@@ -1198,7 +1340,7 @@ export class Fold {
 
   /** One container's ops ({@link Diff}): a text's window deleted and inserted, a rich text's then
    * its marks, a list's and a tree's by `_id` or value, a keyed container's by key. */
-  static #ops(
+  static ops(
     kind: Kind,
     view: View,
     written: Value,

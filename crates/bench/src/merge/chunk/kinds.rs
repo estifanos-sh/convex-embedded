@@ -419,13 +419,40 @@ fn views<'a>(held: &'a [(Vec<String>, Held<'a>)]) -> Vec<(Vec<String>, View<'a>)
         .collect()
 }
 
+/// Where a text's edit moved the chars after it: `n` chars inserted at `at`, or removed from it.
+#[derive(Clone, Copy)]
+enum Shift {
+    Inserted(usize, usize),
+    Removed(usize, usize),
+}
+
+impl Shift {
+    /// Where char boundary `at` stands after the edit, a mark's `to` when `end`: an insert at a
+    /// mark's start goes before it, one inside it extends it, one at its end stays outside.
+    const fn moved(self, at: usize, end: bool) -> usize {
+        match self {
+            Self::Inserted(from, n) if at > from || (at == from && !end) => at + n,
+            Self::Inserted(..) => at,
+            Self::Removed(from, _) if at <= from => at,
+            Self::Removed(from, n) if at <= from + n => from,
+            Self::Removed(_, n) => at - n,
+        }
+    }
+}
+
 /// A text with one run of chars deleted or inserted.
 fn edited(random: &mut Random, text: &str) -> String {
+    shifted(random, text).0
+}
+
+/// A text with one run of chars deleted or inserted, and where the edit moved the rest.
+fn shifted(random: &mut Random, text: &str) -> (String, Shift) {
     let mut chars: Vec<String> = text.chars().map(String::from).collect();
-    if !chars.is_empty() && random.next() < 0.3 {
+    let shift = if !chars.is_empty() && random.next() < 0.3 {
         let at = random.below(chars.len());
         let n = 1 + random.below(4.min(chars.len() - at));
         chars.drain(at..at + n);
+        Shift::Removed(at, n)
     } else {
         let at = random.below(chars.len() + 1);
         let n = 1 + random.below(3);
@@ -439,18 +466,20 @@ fn edited(random: &mut Random, text: &str) -> String {
             })
             .collect();
         chars.splice(at..at, added);
-    }
-    chars.concat()
+        Shift::Inserted(at, n)
+    };
+    (chars.concat(), shift)
 }
 
-/// A rich text edited, its marks held within it, one maybe dropped and one maybe added.
+/// A rich text edited, its marks moved with the chars they cover, one maybe dropped and one
+/// maybe added.
 fn enriched(random: &mut Random, value: Option<&Value>) -> Value {
-    let text = edited(random, &text(value.and_then(|value| value.get("text"))));
+    let (text, shift) = shifted(random, &text(value.and_then(|value| value.get("text"))));
     let chars = text.chars().count();
     let mut marks = Vec::new();
     for mark in items(value.and_then(|value| value.get("marks"))) {
-        let from = offset(mark.get("from"));
-        let to = offset(mark.get("to")).min(chars);
+        let from = shift.moved(offset(mark.get("from")), false);
+        let to = shift.moved(offset(mark.get("to")), true).min(chars);
         if from < to {
             marks.push(object(vec![
                 ("from", num(from)),

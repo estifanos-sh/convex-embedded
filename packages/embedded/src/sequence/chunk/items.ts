@@ -29,7 +29,7 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Spelling } from "./codec";
 import { Directory, type Edge, type Shelf as Chunked } from "./directory";
-import type { Author, Inc, Run } from "./key";
+import { Author, type Inc, type Run } from "./key";
 import type { Opaque } from "../../../../../docs/spec/fields/kinds.yaml";
 
 const sign = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -54,6 +54,15 @@ export class ItemId {
    * deployment's, the writer's index, and the counter ({@link Opaque}). */
   get text(): string {
     return `${this.author.minter === "device" ? "d" : "p"}${this.author.who}.${this.counter}`;
+  }
+
+  /** The id an item's `_id` spells ({@link ItemId.text}), or none for any other string. */
+  static decode(this: void, text: string): ItemId | undefined {
+    const spelled = /^([dp])(\d+)\.(-?\d+)$/u.exec(text);
+    if (spelled === null) return undefined;
+    const [, minter, who, counter] = spelled;
+    const author = minter === "d" ? Author.device(Number(who)) : Author.deployment(Number(who));
+    return new ItemId(author, Number(counter));
   }
 
   /** The id with `own` read as the writer's index. */

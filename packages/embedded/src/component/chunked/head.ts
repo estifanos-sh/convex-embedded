@@ -9,8 +9,7 @@
  */
 import type { Value } from "convex/values";
 
-import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
-import { type Edited, Fold } from "../../sequence/chunk/fold";
+import type { Edited } from "../../sequence/chunk/fold";
 import { Author, Runs } from "../../sequence/chunk/key";
 import type { Kind } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
@@ -80,7 +79,7 @@ export class Head {
         if (first && through !== undefined && record.counter <= through) continue;
         const ops = [...record.ops, ...(record.correction ?? [])];
         await field.need(ops, own);
-        field.apply(ops, own, field.judge(ops, own));
+        await field.apply(ops, own, await field.judge(ops, own));
       }
     }
     return new Head(
@@ -108,9 +107,10 @@ export class Head {
   }
 
   /** `render(S)`: the value with the chunks `S` moved rendered again, the rest as the row holds
-   * it, so a check renders no chunk it did not read (T1). */
-  render(): Value {
-    return this.field.spliced(this.value);
+   * it, so a check renders no chunk it did not read (T1); none when a chunk it needs is neither
+   * read nor answered at `S`'s control version. */
+  async render(): Promise<Value | undefined> {
+    return await this.field.spliced(this.value, this.further);
   }
 
   /** A record's ops checked and applied to `S`: a char, item or node any author but the pusher's
@@ -131,9 +131,9 @@ export class Head {
       }
     const field = this.field;
     await field.need(edits, this.own);
-    const judged = field.judge(edits, this.own);
+    const judged = await field.judge(edits, this.own);
     if (judged.held) return "EMBEDDED_INVARIANT";
-    const refused = field.apply(edits, this.own, judged);
+    const refused = await field.apply(edits, this.own, judged);
     return refused === undefined ? undefined : Head.#code(refused);
   }
 
@@ -148,54 +148,13 @@ export class Head {
    * the chunks it spans are neither read nor answered at `S`'s control version. */
   async correct(written: Value): Promise<Edited[] | undefined> {
     const field = this.field;
-    if (!field.text) {
-      const counter = { next: this.#counter };
-      const edits = field.diff(written, Author.deployment(this.own), counter);
-      this.#counter = counter.next;
-      const refused = field.apply(edits, this.own, field.judge(edits, this.own));
-      if (refused !== undefined) throw refused;
-      return Field.spell(edits, this.own);
-    }
-    const rendered = this.render();
-    if (typeof written !== "string" || typeof rendered !== "string")
-      throw new EmbeddedInvalidArgumentError("a text field's value is a string");
-    const old = Array.from(rendered);
-    const now = Array.from(written);
-    let prefix = 0;
-    while (prefix < old.length && prefix < now.length && old[prefix] === now[prefix]) prefix += 1;
-    let suffix = 0;
-    while (
-      suffix < Math.min(old.length, now.length) - prefix &&
-      old[old.length - 1 - suffix] === now[now.length - 1 - suffix]
-    )
-      suffix += 1;
-    const from = Math.max(0, prefix - 1);
-    const to = old.length - suffix + 1;
-    const unread = await field.gather(field.unread(from, to));
-    if (unread.length > 0) {
-      const docs = await this.further?.bodies(field.field, unread, field.control.version);
-      if (docs === undefined) return undefined;
-      for (const doc of docs) field.hold(doc);
-    }
-    const window = field.window(from, to);
-    if (window === undefined)
-      throw new EmbeddedInvariantError("chunked: a correction's chunks unanswered");
-    const part = now.slice(window.start, now.length - (old.length - window.end)).join("");
     const counter = { next: this.#counter };
-    const edits = Fold.diff(
-      field.kind,
-      Fold.alone(field.router, window.chunks),
-      part,
-      Author.deployment(this.own),
-      counter,
-      0,
-    );
+    const author = Author.deployment(this.own);
+    const edits = await field.correction(this.value, written, author, counter, this.further);
+    if (edits === undefined) return undefined;
     this.#counter = counter.next;
-    for (const edited of edits)
-      for (const op of edited.ops) {
-        await field.need([{ address: edited.address, ops: [op] }], this.own);
-        field.step(op, this.own);
-      }
+    const refused = await field.apply(edits, this.own, await field.judge(edits, this.own));
+    if (refused !== undefined) throw refused;
     return Field.spell(edits, this.own);
   }
 
@@ -207,7 +166,8 @@ export class Head {
   ): Promise<Verdict> {
     const code = await this.admit(ops);
     if (code !== undefined) return { kind: "refused", code };
-    const expected = this.render();
+    const expected = await this.render();
+    if (expected === undefined) return { kind: "unread" };
     const wrote = written(expected);
     if (Values.equal(wrote, expected)) return { kind: "applied", logged: { counter, ops } };
     const correction = await this.correct(wrote);

@@ -30,8 +30,10 @@ export class Check {
   constructor(private readonly reads: Reads) {}
 
   /** The documents `S` reads: the control and head, the chunks and maps the own rows and the
-   * call's ops reach (every chunk when the row is not the chunks'), the writer's dictionary entry
-   * and its own unfolded rows, its markers and admission. An answer whose snapshot predates the
+   * call's ops reach, each record applied as the push applies it so the next one's reads are
+   * `S`'s (every chunk when the row is not the chunks'), the root's keyed chunks that hold its
+   * nested containers' keys, the writer's dictionary entry and its own unfolded rows, its markers
+   * and admission. An answer whose snapshot predates the
    * state the device keyed against is `behind` ({@link Behind}). */
   async read(asked: Asked): Promise<Snap> {
     const recorded = new Recorded(this.reads);
@@ -44,15 +46,35 @@ export class Check {
     }
     const named = await recorded.name(asked.field, asked.writer);
     const own = named?.index ?? PENDING;
-    if (asked.whole === true || asked.digest !== field.control.digest) await field.all();
-    for (const row of await recorded.own(asked.field, asked.writer))
-      for (const record of Records.decode(row.records).records)
-        await field.need([...record.ops, ...(record.correction ?? [])], own);
+    if (asked.whole === true || asked.digest !== field.control.digest) {
+      await field.all();
+      for (const row of await recorded.own(asked.field, asked.writer))
+        for (const record of Records.decode(row.records).records)
+          await field.need([...record.ops, ...(record.correction ?? [])], own);
+      for (const bytes of asked.ops) {
+        const ops = Addressed.decode(new Uint8Array(bytes));
+        if (!(await field.knows(ops, own))) return { ...recorded.snap, behind: true };
+      }
+      return recorded.snap;
+    }
+    for (const row of await recorded.own(asked.field, asked.writer)) {
+      const through = field.control.cursor.through;
+      const first = row.ts === field.control.cursor.ts && row.seq === field.control.cursor.seq + 1;
+      for (const record of Records.decode(row.records).records) {
+        if (first && through !== undefined && record.counter <= through) continue;
+        const ops = [...record.ops, ...(record.correction ?? [])];
+        await field.need(ops, own);
+        await field.apply(ops, own, await field.judge(ops, own));
+      }
+    }
     for (const bytes of asked.ops) {
       const ops = Addressed.decode(new Uint8Array(bytes));
       if (!(await field.knows(ops, own))) return { ...recorded.snap, behind: true };
       await field.need(ops, own);
+      const judged = await field.judge(ops, own);
+      if (!judged.held) await field.apply(ops, own, judged);
     }
+    await field.present();
     return recorded.snap;
   }
 }
