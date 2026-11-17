@@ -5,9 +5,10 @@ import { record } from "../lib/record";
 import type { Quota, Staged as StagedRule } from "../../../../docs/spec/storage/stage.yaml";
 
 /**
- * Whom a frame's call runs as, known in its call's task: the issuer and subject of the last token
- * its page handed (unverified, as the core reads a token to start offline), signed out once the
- * page cleared its source, or the store's own identity, by its partition key, before it set any.
+ * Whom a frame's call runs as, written before any frame of its epoch: the issuer and subject of the
+ * token its page handed (unverified, as the core reads a token to start offline), signed out once
+ * the page cleared its source or for a token that is no such JWT, or the store's own identity, by
+ * its partition key, before it set any.
  */
 export type Stamp = { out: true } | { iss: string; sub: string } | { store: string };
 

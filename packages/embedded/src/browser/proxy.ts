@@ -146,8 +146,11 @@ export class WorkerRunner extends PortRunner<Link> {
   private granted = false;
   /** The browser let go of the page's client lock while the page lived ({@link Stranded}). */
   private lapsed = false;
-  /** The frames of calls made before the client's lock was granted, staged in its grant's task. */
-  private readonly early: Array<() => void> = [];
+  /**
+   * The frames of calls made before the client's lock was granted or their epoch stamped, by
+   * mutation id, staged in the task that ends the wait ({@link Stamped}).
+   */
+  private readonly waiting = new Map<string, () => void>();
   private readonly leaving = new AbortController();
   private readonly left = Promise.withResolvers<void>();
   private generation = 0;
@@ -203,8 +206,9 @@ export class WorkerRunner extends PortRunner<Link> {
   }
 
   /**
-   * {@link Stranded}: written in the call's task once the page holds its client's lock, so no page
-   * can take a live page's frames; a call made before is staged in the grant's task.
+   * {@link Stranded}: written in the call's task once the page holds its client's lock and its
+   * epoch is stamped, so no page can take a live page's frames and none is staged unstamped; a
+   * call made before is staged, under the epoch then stamped, in the task that ends the wait.
    */
   protected override stage(
     mutationId: string,
@@ -212,10 +216,15 @@ export class WorkerRunner extends PortRunner<Link> {
     args: Record<string, unknown>,
     refuse: (error: Error) => void,
   ): void {
-    const { epoch } = this;
-    const write = () => this.staging?.write({ mutationId, path, args, epoch });
-    if (this.granted) return write();
-    this.early.push(() => {
+    const { client } = this;
+    const write = () => {
+      const { epoch, stamped } = this;
+      if (client !== this.client && stamped !== undefined)
+        this.staging?.stamp(client, epoch, stamped);
+      this.staging?.write({ mutationId, path, args, epoch });
+    };
+    if (this.granted && this.stamped !== undefined) return write();
+    this.waiting.set(mutationId, () => {
       try {
         write();
       } catch (error) {
@@ -225,7 +234,16 @@ export class WorkerRunner extends PortRunner<Link> {
   }
 
   protected override unstage(mutationId: string): void {
+    this.waiting.delete(mutationId);
     this.staging?.remove(mutationId);
+  }
+
+  /** Stages every waiting frame once the client's lock is held and its epoch stamped. */
+  private unwait(): void {
+    if (!this.granted || this.stamped === undefined) return;
+    const waiting = [...this.waiting.values()];
+    this.waiting.clear();
+    for (const write of waiting) write();
   }
 
   /** {@link Receipt}: every frame the page's client left staged keeps its receipt too. */
@@ -243,10 +261,12 @@ export class WorkerRunner extends PortRunner<Link> {
     if (source === undefined) this.stamp({ out: true });
   }
 
-  /** {@link Stamped}: a token naming another subject than the epoch's begins another epoch. */
+  /**
+   * {@link Stamped}: a token naming another subject than the epoch's begins another epoch; one that
+   * is not a JWT naming an issuer and subject runs signed out, as the deployment refuses it.
+   */
   protected override tokened(token: string | null): void {
-    const stamp = token === null ? { out: true as const } : Stage.bearer(token);
-    if (stamp === undefined) return;
+    const stamp = (token === null ? undefined : Stage.bearer(token)) ?? { out: true as const };
     if (this.stamped !== undefined && Stage.same(this.stamped, stamp)) return;
     if (this.stamped !== undefined) this.epoch += 1;
     this.stamp(stamp);
@@ -257,6 +277,7 @@ export class WorkerRunner extends PortRunner<Link> {
     try {
       this.staging?.stamp(this.client, this.epoch, stamp);
     } catch {}
+    this.unwait();
   }
 
   /** Each other client the stage holds frames of is carried once its page ends ({@link Carried}). */
@@ -711,7 +732,7 @@ export class WorkerRunner extends PortRunner<Link> {
           { signal: this.leaving.signal },
           () => {
             this.granted = true;
-            for (const write of this.early.splice(0)) write();
+            this.unwait();
             resolve();
             return this.left.promise;
           },

@@ -91,9 +91,10 @@ Stranded:
     No write is lost by its page's end, which goes past Convex: Convex's socket delivers the
     frame and the deployment drops what it had not finished when the socket closes
     (principles.Convex), and the owner ruled Principle 5 decides here. A page stages each
-    mutation it calls in its call's own task (storage/stage.yaml, Staged), so the browser's
-    storage process holds every call the page has no answer to whatever ends the page or its
-    browser process (a close, a navigation, a reload, a crash, a quit, the back-forward cache),
+    mutation it calls in its call's own task once its epoch is stamped (storage/stage.yaml,
+    Staged), so the browser's storage process holds every call the page has no answer to whatever
+    ends the page or its browser process (a close, a navigation, a reload, a crash, a quit, the
+    back-forward cache),
     and a page that holds the ended client's lock carries them (Carried); what the browser had
     not yet written to disk when the device lost power or its process was killed outright is
     gone, as the store's unsynced commits are (storage/durability.md). The page still warns of a

@@ -4,12 +4,14 @@
 Staged:
   rule: >-
     A page writes each mutation it calls as one key, `<scope>:stage:<version>:<mutationId>`, in the
-    call's own task once the page holds its client's lock (a call made before is written in the
-    grant's task), holding only what Convex's call holds: the function's path, its arguments as
-    Convex JSON and its page's stamp epoch (Stamped); the key goes once an answer decides the call,
-    a result or the run's own error, never on a refusal as closed, an indeterminate answer or a
-    worker's death. A key a reader cannot decode is reported `EMBEDDED_STORE_INCOMPATIBLE` on the
-    core's trace and removed, and the client's other keys are carried.
+    call's own task once the page holds its client's lock and its epoch is stamped (Stamped); a
+    call made before is written in the task that ends the wait, the lock's grant or the stamp's
+    event. The key holds only what Convex's call holds: the function's path, its arguments as
+    Convex JSON and its page's stamp epoch. The key goes once an answer decides the call, a result
+    or the run's own error, never on a refusal as closed, an indeterminate answer or a worker's
+    death; a call answered while it waited is never written. A key a reader cannot decode is
+    reported `EMBEDDED_STORE_INCOMPATIBLE` on the core's trace and removed, and the client's other
+    keys are carried.
   from: [principles.NoLoss, runtime/tabs.Stranded]
 
 Frozen:
@@ -32,11 +34,18 @@ Quota:
 Stamped:
   rule: >-
     Each key names whom its call runs as through its epoch, the page's count of `identity.set`
-    calls before it, and the page writes one stamp a client and epoch, known in a call's task: the
-    issuer and subject of the last token it handed (unverified, as sync/auth/admit.yaml, Set reads
-    them), signed out once it set none, or before any set the store's own identity by its partition
-    key. A carrier runs a signed-out epoch as signed out, a token's epoch only under its own source
-    naming the same issuer and subject, and the store's epoch only while the store's identity stands
-    in the same partition; a key whose epoch no stamp names, or whose stamp no carrier can run as,
-    stays, never running as anyone else, until the core keeps it as a `rejected` revision.
+    calls before it, and the page writes one stamp a client and epoch before any key of that epoch,
+    so no key is ever unstamped. The stamp is signed out once the page set no source; the issuer
+    and subject of the first token its source yields (unverified, as sync/auth/admit.yaml, Set
+    reads them), signed out for a token that is not a JWT naming both, since the deployment refuses
+    any other and the session runs signed out (sync/auth/switch.yaml, Refused); and, before any set,
+    the store's own identity by its partition key, which the page reads once its worker attaches.
+    A write waits for its epoch's stamp only to be staged, never to post: the wait ends on that
+    identity read or that token, never on a timer. A call made in an epoch the page left before its
+    stamp is staged under the epoch stamped when its wait ends: unrun, it runs behind that epoch's
+    install, as the page's next worker hands the install first (runtime/tabs.yaml, Suspended), and
+    run, its receipt answers it. A carrier runs a signed-out epoch as signed out, a
+    token's epoch only under its own source naming the same issuer and subject, and the store's
+    epoch only while the store's identity stands in the same partition; a key whose stamp no
+    carrier can run as stays, never running as anyone else.
   from: [Staged, principles.Authorization, sync/auth/partitions.Unpushed]

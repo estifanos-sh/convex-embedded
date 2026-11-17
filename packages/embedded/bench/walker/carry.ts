@@ -322,8 +322,9 @@ class Core {
           deposed: () => () => undefined,
         },
         identity: {
-          set: async (provider: number) => {
+          set: async (provider: number, source?: { token(force: boolean): Promise<unknown> }) => {
             this.sources.add(provider);
+            source?.token(false).catch(() => undefined);
           },
           held: () => () => undefined,
         },
@@ -616,9 +617,10 @@ class Tab {
     return this.client.reset();
   }
 
-  async sign(): Promise<void> {
-    this.world.disk.sourced.add(String(Reflect.get(this.runner, "client")));
-    await this.runner.identity.set({ token: async () => null, change: () => undefined });
+  /** Sets a token source; an opaque token, no JWT, runs signed out as the deployment refuses it. */
+  async sign(token: string | null = null): Promise<void> {
+    if (token === null) this.world.disk.sourced.add(String(Reflect.get(this.runner, "client")));
+    await this.runner.identity.set({ token: async () => token, change: () => undefined });
   }
 
   get thread(): Thread {
@@ -707,6 +709,21 @@ class Origin {
     if (!this.items.has(key)) this.keys = undefined;
     this.items.set(key, value);
   }
+
+  /** The frames no stamp of their client and epoch names (docs/spec/storage/stage.yaml, Stamped). */
+  get unstamped(): number {
+    let unstamped = 0;
+    for (const [key, value] of this.items) {
+      const at = key.indexOf(":stage:");
+      if (at < 0 || key.includes(":identity:")) continue;
+      const prefix = key.slice(0, key.indexOf(":", at + ":stage:".length) + 1);
+      const name = key.slice(prefix.length);
+      const epoch = Reflect.get(JSON.parse(value), "epoch");
+      if (!this.items.has(`${prefix}identity:${name.slice(0, name.lastIndexOf(":"))}:${epoch}`))
+        unstamped += 1;
+    }
+    return unstamped;
+  }
 }
 
 class World {
@@ -714,6 +731,7 @@ class World {
   readonly channels = new Channels(this.tasks);
   readonly locks = new Locks(this.tasks);
   readonly disk = new Disk();
+  readonly origin = new Origin();
   readonly threads = new Map<string, Thread>();
   spawning: Tab | undefined;
   erasing: Promise<void> = Promise.resolve();
@@ -722,7 +740,7 @@ class World {
 
   constructor() {
     Reflect.set(globalThis, "Worker", workers(this));
-    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: new Origin() });
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: this.origin });
     Object.defineProperty(navigator, "storage", {
       configurable: true,
       value: {
@@ -750,6 +768,7 @@ class World {
       unwarned: this.left.unwarned,
       unsourced: this.disk.unsourced,
       lingering: 0,
+      unstamped: this.origin.unstamped,
     };
     for (const tab of this.tabs) {
       for (const write of tab.writes) {
@@ -781,6 +800,7 @@ interface Counted {
   unwarned: number;
   unsourced: number;
   lingering: number;
+  unstamped: number;
 }
 
 const suspend = (tab: Tab): void => tab.fire("pagehide");
@@ -797,6 +817,7 @@ const GATED = [
   "unwarned",
   "unsourced",
   "lingering",
+  "unstamped",
 ] as const;
 
 async function carried(tabs: number, n: number, committed: number, unseen: boolean) {
@@ -831,6 +852,21 @@ const STRANDED = {
     const world = new World();
     await world.tab("a");
     const page = await world.tab("b");
+    world.disk.budget = 0;
+    page.call(n);
+    await world.tasks.quiet();
+    await page.leave();
+    world.disk.flow();
+    return world.tally();
+  },
+  "a leader page signed in with an opaque token closes with its writes unrun": async (
+    n: number,
+  ) => {
+    const world = new World();
+    const page = await world.tab("a");
+    await world.tab("b");
+    await page.sign("opaque");
+    await world.tasks.quiet();
     world.disk.budget = 0;
     page.call(n);
     await world.tasks.quiet();
