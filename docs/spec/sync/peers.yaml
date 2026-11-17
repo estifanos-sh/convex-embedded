@@ -1,0 +1,154 @@
+# Peers: how devices that share a session place one another's writes and return them to the deployment.
+
+Effects:
+  rule: >-
+    A session shares effects, never calls: the author runs its mutation once, as it does offline, and
+    sends its members an effect frame (author, counter, stamp, the collaborative field rows the run
+    wrote and the plain values of only the fields it changed); no other member runs a handler, and every
+    subscription stays a local run over the member's own store.
+  from: [principles.OnePath, principles.Authorization, mutations/replay.Admitted]
+  source:
+    - name: Conflict-free replicated data types
+      what: state shared as operations placed by every replica, never recomputed from the call
+      url: https://inria.hal.science/inria-00555588
+
+Stamp:
+  rule: >-
+    A frame's stamp is a Lamport clock, one past the greatest of the member's last and every stamp it
+    has placed, assigned in the commit that marks the frame first sent; the store's clock is never fed
+    a peer's time.
+  from: [Effects, principles.Deterministic, principles.Events]
+  source:
+    - name: Lamport, Time, Clocks, and the Ordering of Events in a Distributed System (1978)
+      what: a logical clock above every stamp seen, so the order is causal with no wall time
+      url: https://lamport.azurewebsites.net/pubs/time-clocks.pdf
+
+Placed:
+  rule: >-
+    A member places a frame in one commit through its write path: each plain field takes the write whose
+    `(stamp, author, counter)` is greatest, a delete is final, an insert creates its row under the
+    author's `_creationTime`, and field rows go into the held field by key; so placement is
+    order-independent and idempotent, and a late frame changes only the fields it wins.
+  from: [Effects, Stamp, fields/ids.Named, principles.Deterministic]
+  source:
+    - name: Conflict-free replicated data types
+      what: a last-writer-wins register per field under a total order, a delete the top of the semilattice
+      url: https://inria.hal.science/inria-00555588
+
+Link:
+  rule: >-
+    Each end sends its version vector at `hello`, a counter an author, and then streams in its own
+    admission order the frames the far end lacks; frames still queued for it coalesce, one whose every
+    cell a later queued frame supersedes being dropped, and the batch ends at the vector it brings the
+    far end to.
+  from: [Effects, Stamp, principles.Events, principles.Cost]
+  source:
+    - name: Parker et al., Detection of Mutual Inconsistency in Distributed Systems (1983)
+      what: version vectors name what each end holds, so only the lack is sent
+      url: https://doi.org/10.1109/TSE.1983.236733
+    - name: iroh
+      what: the QUIC endpoint a link is a connection of, and its tickets
+      url: https://github.com/n0-computer/iroh
+
+Tree:
+  rule: >-
+    A member forwards only along the minimum spanning tree of the session's open links under the weight
+    `fnv(min(a, b), max(a, b))`, recomputed on each link's open or close note, so every end of one link
+    set computes one tree with no messages beyond those notes and a forwarded frame reaches each member
+    once.
+  from: [Link, principles.Cost, principles.Events]
+  source:
+    - name: Kruskal, On the Shortest Spanning Subtree of a Graph (1956)
+      what: the minimum spanning tree of a weighted graph, unique for distinct weights
+      url: https://doi.org/10.2307/2033241
+
+Released:
+  rule: >-
+    A foreign cell stays in a member's overlay until the deployment's row carries its fields (the
+    fingerprint of the row with the cell is the deployment's, sync/pages.yaml, Applied), or the author's
+    verdict frame names the record `rejected`, which takes its fields back to the deployment's last
+    answer (sync/pages.yaml, Rejected).
+  from: [Placed, sync/pages.Applied, sync/pages.Rejected, sync/pages.Fingerprint, principles.NoLoss]
+
+Closed:
+  rule: >-
+    Closing a session drops every foreign cell and leaves the store as the deployment last answered
+    it, the member's own records untouched; it is the session's only end, and a member that vanishes
+    without it leaves its cells placed until each member's own close or its records settle.
+  from: [Released, principles.Events]
+
+Chain:
+  rule: >-
+    Each end keeps a digest of every author's frames, `digest(previous chain, frame)`, and `hello`
+    compares the chains both hold up to the lower counter; two different frames at one `(author,
+    counter)` close the link `EMBEDDED_PEER_REFUSED` with reason `identity`.
+  from: [Link, errors/codes.PeerRefused, principles.Authorization]
+  source:
+    - name: Kleppmann, Making CRDTs Byzantine Fault Tolerant (2022)
+      what: a hash chain over an author's operations makes two operations at one position detectable
+      url: https://martin.kleppmann.com/papers/bft-crdt-papoc22.pdf
+
+Gated:
+  rule: >-
+    `hello` carries the wire contract digest, the schema hash and the deployment's name; one that
+    differs from the member's own is `EMBEDDED_PEER_REFUSED` with reason `contract`, `schema` or
+    `deployment`, both ends staying offline with their records, and the module graph is not compared,
+    since receivers run no module.
+  from: [Link, errors/codes.PeerRefused, sync/contracts.Admit, principles.NoLoss]
+  source:
+    - name: QUIC
+      what: a version and parameters agreed in the handshake, refused by type when they differ
+      url: https://www.rfc-editor.org/rfc/rfc9000
+
+Return:
+  rule: >-
+    The deployment is one more end of the link rule: its vector is its admission rows (`readyThrough` a
+    replica) and a member's pull names the fingerprints it holds; any member with its lane up pushes
+    what the deployment lacks, in causal order, each record carried as its certified author
+    (mutations/admission.yaml, Carried), a creator's batch answered before the batch that read its row.
+  from: [Link, mutations/admission.Carried, mutations/admission.Verdict, principles.NoLoss]
+
+Carried:
+  rule: >-
+    A signed record crosses a link only toward an end that must push it: by custody, the far end no
+    farther from the deployment than a sender whose lane is down (distance 1 with the lane up, else 1
+    plus the nearest neighbour's, infinite with none, re-sent in `hello` on the lane's event); or by
+    need, the far end holding a record whose run read a row this record inserts, named by the insert
+    key on its frame; with every member online no signed record crosses a link.
+  from: [Return, principles.Cost, principles.Events]
+
+Held:
+  rule: >-
+    Placing a row fires the hold the watch makes after every answer, naming the placed row's
+    fingerprint, so the deployment's answer after it carries no body and no tail for that row
+    (sync/pages.yaml, Unchanged).
+  from: [Placed, sync/pages.Unchanged, sync/pages.Cost, principles.Cost]
+
+Ahead:
+  rule: >-
+    A delete of a cell that came from another member's session row marks its span ahead: the
+    deployment's fold strikes what is there and keeps what the span names that is not there, an insert
+    folding into a chunk skips a character an ahead span names and consumes it, and a re-key
+    translates it as any stale key, so the return is independent of arrival order with nothing
+    waiting on its author.
+  from: [Placed, fields/ids.Named, principles.Deterministic, principles.NoLoss]
+
+Disclosed:
+  rule: >-
+    A member sees the rows and fields other members' runs wrote, never their arguments, identity
+    claims or signed records but where Carried sends one; a receiver checks no authorization, which
+    runs on the author and at the deployment, and a foreign write is advisory until the deployment's
+    answer releases it.
+  from: [Effects, Released, principles.Authorization]
+
+Frozen:
+  rule: >-
+    Another version reads `hello` (its envelope, vector, chains, contract digest, schema hash and
+    deployment name), the ticket's encoding, the DNS-SD advertisement and the replica certificate
+    with the deployment's key record, so none moves by a step; every byte after `hello` is the wire
+    contract and moves with it.
+  from: [Gated, principles.NoCompat]
+  source:
+    - name: DNS-Based Service Discovery
+      what: a service type and TXT keys read before any handshake by every version
+      url: https://www.rfc-editor.org/rfc/rfc6763

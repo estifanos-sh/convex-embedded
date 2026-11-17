@@ -18,13 +18,14 @@ Writer:
 
 Bound:
   rule: >-
-    A replica's root is bound to the identity, or signed out, whose push first admitted a record of
+    A replica's root is bound to the identity, or signed out, whose push or `certify` first admitted
     it, and so is every writer a reclaim gives the root, each writer held to the root it was first
     filed under, which owns every id prefix its records insert under (fields/lineage.yaml, Carried);
     a record of it pushed under another identity, or naming another root, is answered `unbound`,
     writing nothing and spending no counter, its run rolled back (mutations/replay.yaml, Admitted), so
-    no identity spends another's counters: its handler runs as the identity that pushed it, reading
-    only what that identity's own authorization allows. A field's hosted writer has no root and is bound to none.
+    no identity spends another's counters: its handler runs as the identity its replica is bound to,
+    the pusher's or a carried batch's certified author, reading only what that identity's own
+    authorization allows. A field's hosted writer has no root and is bound to none.
   from: [Writer, sync/auth/partitions.Partition, sync/reclaim.Rotate, principles.Authorization]
 
 Partitioned:
@@ -34,8 +35,9 @@ Partitioned:
     Durable), and from then on the replica's admission row binds the identity (Bound); one that names
     a partition its caller's identity is not, or names neither, is answered `unbound` for every record
     and takes no pin, so no root is bound to an identity, or to signed out, its device's records were
-    not written under.
-  from: [Bound, sync/push.Durable, sync/auth/partitions.Partition]
+    not written under. A carried batch names none: its identity is its certificate's and its root was
+    bound at `certify` (Certified).
+  from: [Bound, Certified, sync/push.Durable, sync/auth/partitions.Partition]
 
 Unbound:
   rule: >-
@@ -88,8 +90,53 @@ Retired:
   rule: >-
     A push retires at most two receipts its acknowledgement passed, so a replica's backlog drains in
     a bounded transaction each, faster than a push adds one, and a retired counter answers `acked`
-    before and after alike.
-  from: [Resend, principles.Cost]
+    before and after alike; a carried batch names no `acked` and retires none, so the receipts it
+    filed wait for its author's own `acked` or for `replicas:retire`, which voids the replica's
+    certificates.
+  from: [Resend, Carried, principles.Cost]
+
+Certified:
+  rule: >-
+    `certify` is the author's own push under its live token: it binds the root as a first admitted
+    push does (Bound), refuses a signed-out caller or a root bound to another identity, requires a
+    signature over the request by the key it asks the deployment to seal (proof of possession), and
+    answers a certificate of the deployment's own name, epoch, root, the identity as the deployment
+    answers it then and that key, sealed by the deployment's key of the epoch. The newest certificate
+    of a replica supersedes every earlier one, and a replica certifies before its first `hello`, so no
+    peer is shown a root nobody bound.
+  from: [Bound, principles.Authorization, principles.NoLoss]
+  source:
+    - name: Ed25519
+      what: the seal and the signatures, Edwards-curve signatures over a domain-separated message
+      url: https://www.rfc-editor.org/rfc/rfc8032
+    - name: Proof-of-Possession Key Semantics for JWTs
+      what: a key is certified only to the party that proves it holds the private half
+      url: https://www.rfc-editor.org/rfc/rfc7800
+
+Carried:
+  rule: >-
+    A batch of a certified author's records pushed by another member runs as that author, through
+    the transports of every nested replicated call, spending only the author's counters, and is
+    refused `EMBEDDED_PEER_REFUSED` with reason `identity`, writing nothing, unless its seal, its
+    binding, the deployment named in the certificate (compared with the deployment's own name), the
+    signed `contractId` (the current one) and the signature of every record it answers hold,
+    each verified before the record runs. It names no `acked`, answers verdicts only, and is never a
+    record with files or uploads or a signed-out author's, which its author pushes; its run's
+    `ctx.meta.getRequestMetadata()` answers token, `ip` and `userAgent` null (runtime/meta.yaml,
+    Members).
+  from:
+    [
+      Certified,
+      Verdict,
+      Bound,
+      runtime/meta.Members,
+      errors/codes.PeerRefused,
+      principles.Authorization,
+    ]
+  source:
+    - name: Ed25519
+      what: one signature a record by the replica key over the record as pushed
+      url: https://www.rfc-editor.org/rfc/rfc8032
 
 Empty:
   rule: >-

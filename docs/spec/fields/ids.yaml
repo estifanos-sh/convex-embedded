@@ -48,6 +48,15 @@ Prefix:
     and two signed-out replicas never share a writer or owner.
   from: [Root, principles.Authorization, principles.Typed]
 
+Named:
+  rule: >-
+    A key names a writer as `Index(n)`, its field's dictionary index, or `Named(k)`, place `k` of
+    the name table of what carries the key (place 0 the call's own writer, so no second form for
+    one's own), which lists once each writer its rows name that the dictionary has not indexed; a view
+    keeps a name as a name, ordered by its table, and the deployment's fold admits a row's names
+    before the row's writer, so a store keys against writers it never indexed.
+  from: [Owner, Writer]
+
 Expected:
   rule: >-
     A path names a nested container for life (a map key, list item or tree node). Every op carries
