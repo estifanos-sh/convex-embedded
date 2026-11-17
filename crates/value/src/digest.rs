@@ -5,6 +5,7 @@
 use std::ascii;
 
 use sha2::{Digest as _, Sha256};
+use zeroize::Zeroize as _;
 
 use crate::{Value, Writer};
 
@@ -58,7 +59,9 @@ impl Hasher {
         Self { inner, outer: None }
     }
 
-    /// HMAC-SHA256 under `secret` (RFC 2104), its message the domain and the parts.
+    /// HMAC-SHA256 under `secret` (RFC 2104), its message the domain and the parts. The pads are
+    /// built in place and wiped, and the outer one with the hasher, so no copy of `secret` outlives
+    /// it (docs/spec/sync/keys.yaml, Entropy).
     #[must_use]
     pub fn keyed(domain: Keyed, secret: &[u8]) -> Self {
         let mut key = [0; BLOCK];
@@ -67,13 +70,21 @@ impl Hasher {
         } else {
             key[..secret.len()].copy_from_slice(secret);
         }
-        let mut inner = Sha256::new();
-        inner.update(key.map(|byte| byte ^ 0x36));
-        inner.update(domain.0);
-        Self {
-            inner,
-            outer: Some(key.map(|byte| byte ^ 0x5c)),
+        for byte in &mut key {
+            *byte ^= 0x36;
         }
+        let mut inner = Sha256::new();
+        inner.update(key.as_slice());
+        inner.update(domain.0);
+        for byte in &mut key {
+            *byte ^= 0x36 ^ 0x5c;
+        }
+        let hasher = Self {
+            inner,
+            outer: Some(key),
+        };
+        key.zeroize();
+        hasher
     }
 
     /// A variable-length part: its length as a big-endian `u32`, then its bytes. Every part a
@@ -100,17 +111,22 @@ impl Hasher {
     }
 
     #[must_use]
-    pub fn finish(self) -> Digest {
-        let inner: Digest = self.inner.finalize().into();
-        match self.outer {
-            None => inner,
-            Some(outer) => {
-                let mut hash = Sha256::new();
-                hash.update(outer);
-                hash.update(inner);
-                hash.finalize().into()
-            }
-        }
+    pub fn finish(mut self) -> Digest {
+        let mut inner: Digest = std::mem::take(&mut self.inner).finalize().into();
+        let Some(outer) = &self.outer else {
+            return inner;
+        };
+        let mut hash = Sha256::new();
+        hash.update(outer);
+        hash.update(inner);
+        inner.zeroize();
+        hash.finalize().into()
+    }
+}
+
+impl Drop for Hasher {
+    fn drop(&mut self) {
+        self.outer.zeroize();
     }
 }
 

@@ -10,7 +10,9 @@ Keyring:
     its public half, a commitment to the (member, recipient) pairs it is wrapped to and, past the
     first, the previous generation's secret sealed under it, so one wrap of the newest opens the
     whole history. An account's entries are signed by its devices, by its link member once, for the
-    `Add` of a device, and by its recovery member only for `Reset` and its own removal.
+    `Add` of a device, and by its recovery member only for `Reset`, which keeps a device other than
+    itself, and its own removal. A `Key` naming an id or a public half an earlier generation of its
+    log named is refused.
   from: [sync/peers.Chain, principles.Authorization, principles.Deterministic]
   source:
     - name: Keybase, Per-user keys and Sigchain
@@ -28,7 +30,8 @@ Rooted:
     A keyring's root names its principal: an account's the user id, an audience's its (table, row id),
     each bounded by Convex's longest identifier and id and refused `limitExceeded` past them. A device
     seals to a row only under the keyring whose verified root names that row, or whose one `Named`
-    entry names the id it was adopted under, and only while that log admits its own account.
+    entry names the id it was adopted under, only once that log's first `Key` has admitted the
+    entries before it, and only while it admits its own account.
   from: [Keyring, principles.Authorization]
 
 Separated:
@@ -64,10 +67,12 @@ Generation:
     member account I at the account generation the audience's newest `Key` before it wraps I to (for
     entries before the first `Key`, that key), and I is still a member; so a device removed from its
     account acts in an audience exactly until the audience is re-keyed to the account's next
-    generation. A member added after the first `Key` signs under the account generation its `Add`
-    names, `recipient`, signed by the adding device, never one a wrap row names; an audience's `Add`
-    of an account after its first `Key` names one, every other `Add` names none, and an `Add` that
-    breaks this is refused.
+    generation. D's place in I is read from I's own log as the verifier holds it, so a device I adds
+    or keeps at that account generation after the audience's `Key` is admitted by a log kept since
+    as by one verified afresh. A member added after the first `Key` signs under the account
+    generation its `Add` names, `recipient`, signed by the adding device, never one a wrap row names;
+    an audience's `Add` of an account after its first `Key` names one, every other `Add` names none,
+    and an `Add` that breaks this is refused.
   from: [Keyring, principles.Authorization]
 
 Recipient:
@@ -91,13 +96,15 @@ Split:
   rule: >-
     A device keeps every log it verified, and an answer is read only as an extension of the kept tip:
     one that does not hold that tip at the kept length is a split, raised and never replacing the
-    log.
+    log, and an entry the log refuses leaves it as it was, every check made before the entry changes
+    a member, a generation or the tip.
   from: [Keyring, sync/peers.Chain]
 
 Entropy:
   rule: >-
     Every key, nonce and HPKE ephemeral is drawn from the sealing stream, one draw of the core's
     entropy handed it at open, which ratchets: each draw replaces its secret with a keyed hash of it,
-    so a memory image of a running core yields no earlier draw; no seal reads the OS, and none runs
-    inside a replicated run, whose draws are seeded (docs/engineering/shape.yaml, Entropy).
+    and every pad and hash state keyed by a secret is wiped as it drops, so a memory image of a
+    running core yields no earlier draw; no seal reads the OS, and none runs inside a replicated
+    run, whose draws are seeded (docs/engineering/shape.yaml, Entropy).
   from: [principles.Deterministic]

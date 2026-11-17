@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use seal::layout::{Entry, Kind, Member, Name, Op, Sender, Wrap};
+use seal::layout::{Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
 use seal::{Bound, Device, Entropy, Held, KEY_ID, Key, Log, Recipient, SealError};
 use value::{Digest, Value};
 
@@ -502,6 +502,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     )?;
     let root = team.root()?;
     let generation = team.generation()?;
+    let first = (generation, team.recipients.clone());
     let mut senders = Vec::new();
     for writer in &accounts[..writers] {
         senders.push(acts.sender(&writer.devices[0], &root, (&generation.0, &generation.1))?);
@@ -570,7 +571,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     read.aead += 1;
     let mut opened = BTreeMap::new();
     for (key, record) in &senders {
-        let sender = team_log.sender((&team_key, &team_holder), key.id(), record)?;
+        let sender = team_log.sender(&held, (&team_key, &team_holder), key.id(), record)?;
         read.verify += 1;
         read.scalar += 1;
         read.aead += 1;
@@ -648,6 +649,30 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     out.push(("link a device", acts.count));
     Log::verify(&linking.log, &Holdings::default())?;
     let mut refusals = Vec::new();
+    let mut account = Log::verify(&linking.log, &Holdings::default())?;
+    let mut stripped = linking.log.clone();
+    acts.entry(
+        &linking.devices[0],
+        &mut stripped,
+        Op::Remove {
+            member: Member {
+                kind: Kind::Link,
+                key: linking.recovery.key(),
+            },
+        },
+    )?;
+    let stripping = account.extend(&stripped, &Holdings::default());
+    let mut reset = linking.log.clone();
+    let keep = acts.device()?;
+    acts.entry(
+        &linking.recovery,
+        &mut reset,
+        Op::Reset { keep: keep.key() },
+    )?;
+    refusals.push((
+        "a device's removal of the recovery member refused, the recovery member kept",
+        stripping.is_err() && account.extend(&reset, &Holdings::default()).is_ok(),
+    ));
     let mut reused = linking.log.clone();
     for _ in 0..2 {
         let device = acts.device()?;
@@ -709,7 +734,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     let retained = team.retained;
     refusals.push((
         "a removed member's earlier sender record still opening",
-        kept.sender((&team_key, &team_holder), early.0.id(), &early.1)
+        kept.sender(&held, (&team_key, &team_holder), early.0.id(), &early.1)
             .is_ok(),
     ));
     let (team_key, team_holder) = kept.unwrap(
@@ -737,7 +762,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         ),
     ] {
         let (key, record) = acts.sender(device, &root, (&generation.0, &generation.1))?;
-        let verdict = kept.sender((&team_key, &team_holder), key.id(), &record);
+        let verdict = kept.sender(&held, (&team_key, &team_holder), key.id(), &record);
         refusals.push((
             name,
             if admitted {
@@ -795,6 +820,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     refusals.push((
         "a removed sealer's earlier sender record still opening",
         kept.sender(
+            &held,
             (&team_key, &team_holder),
             record_before.0.id(),
             &record_before.1,
@@ -812,7 +838,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     refusals.push((
         "a removed sealer's later sender record",
         matches!(
-            kept.sender((&newest_key, &newest_holder), key.id(), &record),
+            kept.sender(&held, (&newest_key, &newest_holder), key.id(), &record),
             Err(SealError::Forged(_))
         ),
     ));
@@ -855,6 +881,114 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
             Bound::new(&root, &"t".repeat(65), "body"),
             Err(SealError::Limit(_))
         ),
+    ));
+    let mut envelope = Vec::new();
+    let large = vec![0; value::Limits::DOCUMENT_BYTES - 8];
+    refusals.push((
+        "a value whose envelope passes a document's bound",
+        matches!(
+            bound.seal(
+                &mut acts.entropy,
+                None,
+                &senders[0].0,
+                &large,
+                &mut envelope
+            ),
+            Err(SealError::Limit(_))
+        ) && envelope.is_empty(),
+    ));
+
+    let (reused_key, reused) = first;
+    let mut again = team.log.clone();
+    acts.entry(
+        &accounts[0].devices[0],
+        &mut again,
+        Op::Key {
+            id: reused_key.0,
+            recipient: reused_key.1,
+            members: seal::committed(&reused)?,
+            prev: Some(Link {
+                nonce: [0; 24],
+                sealed: [0; 48],
+            }),
+        },
+    )?;
+    refusals.push((
+        "a key naming an earlier generation's id",
+        matches!(Log::verify(&again, &held), Err(SealError::Unadmitted(_))),
+    ));
+
+    let forger = acts.device()?;
+    let row = "k57a2rxtq5ah8sx7cn1n6jd2hd7rprh3";
+    let named = Name::Audience {
+        table: "teams".to_owned(),
+        row: row.to_owned(),
+    };
+    let mut puppet = Vec::new();
+    acts.entry(
+        &forger,
+        &mut puppet,
+        Op::Root {
+            name: named.clone(),
+            member: Member {
+                kind: Kind::Account,
+                key: reader_root,
+            },
+        },
+    )?;
+    let forged_root = puppet[0].digest()?;
+    let mut forged_log = Log::verify(&puppet, &held)?;
+    refusals.push((
+        "a keyring with no key, signed by a non-member, sealed to",
+        forged_log.rooted(&named, &reader_root).is_err(),
+    ));
+    let wrapped = vec![Recipient {
+        member: Member {
+            kind: Kind::Account,
+            key: reader_root,
+        },
+        recipient: accounts[members - 1].public,
+    }];
+    let (forged_key, op) = acts.key(&forged_root, None, &wrapped)?;
+    held.recipients.insert(*forged_key.id(), wrapped);
+    acts.entry(&forger, &mut puppet, op)?;
+    let forging = forged_log.extend(&puppet, &held);
+    refusals.push((
+        "a non-member's first key refused, its keyring left with no key",
+        forging.is_err() && forged_log.key().is_none(),
+    ));
+
+    accounts[1].linked(&mut acts)?;
+    let linked = held
+        .accounts
+        .get_mut(&accounts[1].root()?)
+        .ok_or_else(|| SealError::malformed("a writer's log"))?;
+    linked.extend(&accounts[1].log, &Holdings::default())?;
+    let device = accounts[1]
+        .devices
+        .last()
+        .ok_or_else(|| SealError::malformed("a linked device"))?;
+    let (key, record) = acts.sender(device, &root, (&newest.0, &newest.1))?;
+    refusals.push((
+        "a sender record of a device linked after the audience's key",
+        kept.sender(&held, (&newest_key, &newest_holder), key.id(), &record)
+            .is_ok(),
+    ));
+    let sealer = acts.device()?;
+    acts.entry(
+        device,
+        &mut team.log,
+        Op::Add {
+            member: Member {
+                kind: Kind::Sealer,
+                key: sealer.key(),
+            },
+            recipient: None,
+        },
+    )?;
+    refusals.push((
+        "an entry of a device linked after the audience's key, kept and afresh",
+        kept.extend(&team.log, &held).is_ok() && Log::verify(&team.log, &held).is_ok(),
     ));
     Ok(Sized {
         acts: out,

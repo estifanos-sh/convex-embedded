@@ -63,7 +63,7 @@ impl Key {
 
     pub(crate) fn aead(&self) -> Result<XChaCha20Poly1305, SealError> {
         let mut key = Self::expand(&self.secret, AEAD)?;
-        let cipher = XChaCha20Poly1305::new(&key.into());
+        let cipher = XChaCha20Poly1305::new((&key).into());
         key.zeroize();
         Ok(cipher)
     }

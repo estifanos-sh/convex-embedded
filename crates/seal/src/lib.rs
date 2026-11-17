@@ -18,7 +18,7 @@ mod message;
 mod wrap;
 
 pub use entropy::Entropy;
-pub use envelope::{Bound, NONCE, OVERHEAD, TAG, VERSION, link, padded, sealed_under, unlink};
+pub use envelope::{Bound, NONCE, OVERHEAD, TAG, VERSION, link, sealed_under, unlink};
 pub use error::SealError;
 pub use key::{Device, Holder, KEY_ID, Key, agreement};
 pub use log::{Held, Log, Recipient, committed};

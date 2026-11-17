@@ -55,10 +55,10 @@ impl Bound {
     }
 
     /// Seals `plaintext`, a value in the codec, under `key`: it is padded to its Padmé length
-    /// (docs/spec/fields/sealed.yaml, Padded) and the envelope is appended to `out`.
+    /// (docs/spec/fields/sealed.yaml, Padded) and the envelope is appended to `out`, or nothing is.
     ///
     /// # Errors
-    /// A plaintext past a Convex document's bound, `limitExceeded`.
+    /// An envelope past a Convex document's bound, `limitExceeded`.
     pub fn seal(
         &self,
         entropy: &mut Entropy,
@@ -67,7 +67,8 @@ impl Bound {
         plaintext: &[u8],
         out: &mut Vec<u8>,
     ) -> Result<(), SealError> {
-        if plaintext.len() > Limits::DOCUMENT_BYTES {
+        let padded = padded(plaintext.len());
+        if padded > Limits::DOCUMENT_BYTES - OVERHEAD {
             return Err(SealError::limit("a sealed value"));
         }
         let header = Header {
@@ -82,22 +83,30 @@ impl Bound {
             .filled()
             .map_err(|_| SealError::malformed("an envelope's header"))?;
         let aad = self.aad(row, &spelled[..length])?;
-        let padded = padded(plaintext.len());
         let start = out.len();
         out.reserve(length + padded + TAG);
         out.extend_from_slice(&spelled[..length]);
         out.extend_from_slice(plaintext);
         out.resize(start + length + padded, 0);
-        let tag = key
-            .aead()?
-            .encrypt_inout_detached(
+        let sealed = key.aead().and_then(|aead| {
+            aead.encrypt_inout_detached(
                 &header.nonce.into(),
                 aad.bytes(),
                 (&mut out[start + length..]).into(),
             )
-            .map_err(|_| SealError::limit("a sealed value"))?;
-        out.extend_from_slice(&tag);
-        Ok(())
+            .map_err(|_| SealError::limit("a sealed value"))
+        });
+        match sealed {
+            Ok(tag) => {
+                out.extend_from_slice(&tag);
+                Ok(())
+            }
+            Err(error) => {
+                out[start..].zeroize();
+                out.truncate(start);
+                Err(error)
+            }
+        }
     }
 
     /// Opens `envelope` under `key`, appending its padded plaintext to `out` and answering it; the
@@ -156,9 +165,9 @@ pub fn sealed_under(envelope: &[u8]) -> Option<[u8; KEY_ID]> {
     (header.version == VERSION).then_some(header.key)
 }
 
-/// Padmé's length for `length` bytes (docs/spec/fields/sealed.yaml, Padded).
-#[must_use]
-pub const fn padded(length: usize) -> usize {
+/// Padmé's length for `length` bytes (docs/spec/fields/sealed.yaml, Padded): a slice's length is at
+/// most `isize::MAX`, so the rounding cannot overflow.
+const fn padded(length: usize) -> usize {
     if length < 2 {
         return length;
     }

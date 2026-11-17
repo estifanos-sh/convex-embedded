@@ -7,7 +7,8 @@ Envelope:
     codec value) ‖ tag`, 57 bytes over its padded plaintext: the value in the binary codec, sealed under
     the sender key its id names with a 24-byte nonce from the sealing stream (sync/keys.yaml,
     Entropy); XChaCha20-Poly1305 is the one AEAD, and an envelope that does not authenticate is
-    refused, never shown.
+    refused, never shown. An envelope past a Convex document's bound is refused `limitExceeded` before
+    anything is sealed.
   from: [sync/keys.Sender, principles.OnePath, principles.Typed]
   source:
     - name: XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha)

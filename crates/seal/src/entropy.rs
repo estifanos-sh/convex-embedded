@@ -43,6 +43,12 @@ impl Drop for Entropy {
     }
 }
 
+/// Every SHA-256 state a draw's keyed hashes or a key's HKDF expansion hold is keyed by a secret,
+/// and is wiped when it drops, so no state of an earlier draw outlives it.
+const _: fn() = wiped::<sha2::Sha256>;
+
+const fn wiped<T: zeroize::ZeroizeOnDrop>() {}
+
 /// The stream as the generator HPKE draws its ephemeral key from: every draw is infallible.
 pub(crate) struct Drawn<'a>(pub(crate) &'a mut Entropy);
 
