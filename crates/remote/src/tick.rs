@@ -186,9 +186,10 @@ impl ChangedRow {
 pub enum TickEvent {
     /// A row the turn changed, named so a reader of others is not run again.
     Row(ChangedRow),
-    /// A table a release kept a row of unchanged: only a refused run reading it by a range runs
-    /// again (docs/spec/queries/watches.yaml, `OwnWrites`).
-    Kept(String),
+    /// A row a release kept unchanged: its applied write holds it no longer, so a run that holds
+    /// it withheld runs again, as does a refused run reading its table by a range
+    /// (docs/spec/queries/watches.yaml, `OwnWrites`, Pending).
+    Kept(storage::RowKey),
     /// A retained result's cache key whose entry the turn durably rewrote. These watches are
     /// table-invisible by construction (a scalar, aggregate or transformed result changed
     /// server-side with no member or projection row), so the runtime reruns them by key.
@@ -259,8 +260,8 @@ pub struct RemoteTick {
 }
 
 impl RemoteTick {
-    pub(crate) fn kept(&mut self, table: String) {
-        self.events.push(TickEvent::Kept(table));
+    pub(crate) fn kept(&mut self, row: storage::RowKey) {
+        self.events.push(TickEvent::Kept(row));
     }
 
     /// A row the turn changed.
@@ -280,6 +281,20 @@ impl RemoteTick {
             self.events
                 .extend(ChangedRow::committed(commit, disclosed).map(TickEvent::Row));
         }
+    }
+
+    /// Each row a settled record wrote: its pending write ended, a change whatever value the
+    /// settlement left it, so a watch waiting on that write runs again though no commit moved it
+    /// (docs/spec/queries/watches.yaml, Pending).
+    pub(crate) fn ended(&mut self, rows: &[(String, String)]) {
+        self.events.extend(rows.iter().map(|(table, id)| {
+            TickEvent::Row(ChangedRow {
+                table: table.clone(),
+                id: id.clone(),
+                fields: Vec::new(),
+                paged: false,
+            })
+        }));
     }
 
     /// Every row `commit` wrote or deleted, whole.

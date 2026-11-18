@@ -3254,7 +3254,8 @@ impl Txn<'_> {
 
     /// The landed collaborative fields of the row `id` keep what the device's document holds of
     /// them: the fold renders them, and a page's value of one only trails it
-    /// (docs/spec/fields/log.yaml, Feed).
+    /// (docs/spec/fields/log.yaml, Feed). A held field holding records the deployment has not
+    /// folded keeps its view, those records with it (docs/spec/fields/base.yaml, Device).
     pub(super) fn fields_overlay(
         &self,
         table: &str,
@@ -3271,6 +3272,12 @@ impl Txn<'_> {
         };
         let held = self.doc_before(table, id)?;
         for def in &runtime.def.merge_fields {
+            if def.held() {
+                if let Some(view) = self.held_view(table, id, &def.field)? {
+                    put_path(object, &def.field, Some(Value::String(view)));
+                }
+                continue;
+            }
             let at = Place {
                 identity: &identity,
                 table,

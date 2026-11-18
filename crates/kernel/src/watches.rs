@@ -479,29 +479,34 @@ impl Watches {
 
     /// docs/spec/queries/watches.yaml, `OwnWrites`
     fn kept(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
-        let tables: BTreeSet<&str> = tick
+        let rows: Vec<&RowKey> = tick
             .events
             .iter()
             .filter_map(|event| match event {
-                TickEvent::Kept(table) => Some(table.as_str()),
+                TickEvent::Kept(row) => Some(row),
                 _ => None,
             })
             .collect();
-        if tables.is_empty() {
+        if rows.is_empty() {
             return;
         }
-        let hit: BTreeSet<Reader> = self
-            .watched
-            .iter()
-            .filter(|(_, entry)| {
-                entry
-                    .view
-                    .ranging()
-                    .iter()
-                    .any(|table| tables.contains(table.as_str()))
-            })
-            .map(|(watch, _)| *watch)
-            .collect();
+        let mut hit = self.deliver(
+            rows.iter()
+                .map(|row| (row.table.as_str(), row.document_id.as_str())),
+        );
+        let tables: BTreeSet<&str> = rows.iter().map(|row| row.table.as_str()).collect();
+        hit.extend(
+            self.watched
+                .iter()
+                .filter(|(_, entry)| {
+                    entry
+                        .view
+                        .ranging()
+                        .iter()
+                        .any(|table| tables.contains(table.as_str()))
+                })
+                .map(|(watch, _)| *watch),
+        );
         if !hit.is_empty() {
             self.owe(hit, outbox);
         }
@@ -538,17 +543,19 @@ impl Watches {
         at
     }
 
-    /// docs/spec/queries/watches.yaml, Unreturned
-    fn deliver<'a>(&mut self, rows: impl Iterator<Item = (&'a str, &'a str)>) {
+    /// docs/spec/queries/watches.yaml, Unreturned: answers the watches the rows reached.
+    fn deliver<'a>(&mut self, rows: impl Iterator<Item = (&'a str, &'a str)>) -> BTreeSet<Reader> {
         let Self {
             heard,
             watched,
             store,
             ..
         } = self;
+        let mut reached = BTreeSet::new();
         for (table, id) in rows {
             for watch in heard.row(id) {
                 if let Some(entry) = watched.get_mut(&watch) {
+                    reached.insert(watch);
                     entry.view.inbox.moved.insert(RowKey {
                         table: table.to_owned(),
                         document_id: id.to_owned(),
@@ -564,6 +571,7 @@ impl Watches {
             });
             let mut withhold = |watch: Watch| {
                 if let Some(entry) = watched.get_mut(&watch) {
+                    reached.insert(watch);
                     entry.view.inbox.withheld.insert(id.to_owned());
                 }
             };
@@ -578,6 +586,7 @@ impl Watches {
                 Err(_) => heard.holders().for_each(withhold),
             }
         }
+        reached
     }
 
     /// Adds the row to `change`, its image read back for the readers whose windows it may move.

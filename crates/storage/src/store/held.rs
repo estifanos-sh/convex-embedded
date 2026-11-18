@@ -14,12 +14,13 @@ use value::Value;
 
 use super::Txn;
 use crate::error::StorageError;
+use crate::fields::Kinds;
 use crate::held::{Field, Saved};
 use crate::keyspace::fields::Place;
 use crate::push::HeldRow;
 use crate::types::{
-    CommitChanges, CommitOptions, CommitResult, CommitSource, DocWrite, FieldWrite, RowKey,
-    WriteBatch,
+    CommitChanges, CommitOptions, CommitResult, CommitSource, DocWrite, FieldWrite, MergeFieldDef,
+    RowKey, WriteBatch,
 };
 
 /// Where a held field renders: its row's table and id on this device, and its name there.
@@ -123,6 +124,14 @@ impl Holds {
 #[must_use]
 pub(super) const fn holds(kind: &Kind) -> bool {
     matches!(kind, Kind::Text)
+}
+
+impl MergeFieldDef {
+    /// Whether the held store holds the field rather than its field log.
+    #[must_use]
+    pub(crate) fn held(&self) -> bool {
+        holds(&Kinds::of(self.kind, None))
+    }
 }
 
 impl Txn<'_> {
@@ -411,6 +420,22 @@ impl Txn<'_> {
             self.driver.keys(&mut |keys| keys.held_write(at, &flush))?;
         }
         Ok(())
+    }
+
+    /// The view of the held field `field` of the row `row` of `table` while it holds a record the
+    /// deployment has not folded: with none, its reads are closed and its head trails the page.
+    pub(super) fn held_view(
+        &self,
+        table: &str,
+        row: &str,
+        field: &str,
+    ) -> Result<Option<String>, StorageError> {
+        Ok(self
+            .holds()?
+            .fields
+            .get(&super::reference(table, row, field))
+            .filter(|field| !field.records.is_empty())
+            .map(Field::render))
     }
 
     pub(crate) fn held_floor(&self, floor: Option<u64>) {

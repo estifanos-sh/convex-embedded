@@ -117,6 +117,7 @@ impl Settlement<'_> {
             }
         };
         tick.projected(&settled.projection, false);
+        tick.ended(&self.envelope.local_images);
         let mut retained_revisions = settled.projection.reroots;
         retained_revisions.extend(settled.flipped);
         tick.revisions(retained_revisions.iter().cloned());

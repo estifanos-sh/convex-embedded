@@ -272,8 +272,12 @@ Taken:
 Pending:
   rule: >-
     A row counts as changed while a write of this device to it is pending, whatever value it left, as
-    Convex invalidates a read on any write to the document it read.
-  from: [OwnWrites, principles.Convex]
+    Convex invalidates a read on any write to the document it read, and changes again when that
+    write settles and when the release of its applied rows lets the row go (sync/pages.yaml,
+    Applied), whatever value each leaves it: a watch waiting on the write (OwnWrites, Unreturned)
+    runs again on each, though the deployment's row equals the document the device shows
+    (fields/base.yaml, Device).
+  from: [OwnWrites, fields/base.Device, principles.Convex]
 
 Overlay:
   rule: >-

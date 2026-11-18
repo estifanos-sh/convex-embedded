@@ -3,7 +3,11 @@
 Device:
   rule: >-
     On the device `B` is the overlay: canonical(S) with the replica's pending records folded on in
-    counter order (storage/fields/overlay.md). A write of a value the call names (Declared), to a
+    counter order (storage/fields/overlay.md), and the document shows it: a row a page or a push's
+    answer carries keeps each field holding records the deployment has not folded as the device
+    holds it, those records with it, so no answer hands a client the field short of its own
+    writes; a field holding none takes the row's value. A write of a value the call names
+    (Declared), to a
     field the device holds landed, is diffed against the field as the calling client was handed it,
     `B = F@V ⊔ own`: the field's rows filed at or before the landing `V` the call names (Landed),
     with every row of the device's own writer, so a row a feed filed after the client read the field

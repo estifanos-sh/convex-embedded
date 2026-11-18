@@ -1809,9 +1809,8 @@ impl RemoteDriver {
         for commit in &released.committed {
             tick.committed(commit);
         }
-        let tables: BTreeSet<String> = released.kept.into_iter().map(|row| row.table).collect();
-        for table in tables {
-            tick.kept(table);
+        for row in released.kept {
+            tick.kept(row);
         }
         Ok(())
     }
