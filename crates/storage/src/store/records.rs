@@ -13,13 +13,14 @@ use value::Hex;
 
 use super::migration::copy::ReplicaCursor;
 use super::migration::materialize::DocumentCursor;
+use super::migration::target::Check;
 use crate::driver::Driver;
 use crate::error::StorageError;
 use crate::keyspace::Keys;
 use crate::keyspace::bootstrap::{
-    self, ACTIVE_GENERATION_KEY, CANDIDATE_COPY_CURSOR_KEY, CANDIDATE_COPY_STATE_KEY,
-    CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY, CANDIDATE_GENERATION_KEY,
-    CANDIDATE_MATERIALIZE_CURSOR_KEY, CANDIDATE_MATERIALIZE_STATE_KEY,
+    self, ACTIVE_GENERATION_KEY, CANDIDATE_CHECK_CURSOR_KEY, CANDIDATE_COPY_CURSOR_KEY,
+    CANDIDATE_COPY_STATE_KEY, CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY,
+    CANDIDATE_GENERATION_KEY, CANDIDATE_MATERIALIZE_CURSOR_KEY, CANDIDATE_MATERIALIZE_STATE_KEY,
     CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SOURCE_KEY, COMMIT_TS_FLOOR_KEY, CopyState,
     DELETED_GENERATIONS_KEY, DEPLOYMENT_KEY, DeleteState, EPOCH_KEY, FinalizeState,
     LEADER_FENCE_KEY, MaterializeState, NEXT_GENERATION_KEY, PolicyState,
@@ -32,7 +33,7 @@ use crate::keyspace::remote::Watermark;
 use crate::keyspace::revisions::Base;
 use crate::keyspace::table::{Entry, Table};
 use crate::types::{
-    ColumnDef, FileMetadata, HostedFile, IdMapping, IdMappingContent, IndexDef, Lease,
+    ColValue, ColumnDef, FileMetadata, HostedFile, IdMapping, IdMappingContent, IndexDef, Lease,
     MergeFieldDef, MergeFieldKind, MutationStatus, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
     Origin, OriginCursor, OriginDisposition, OriginKind, OriginRecord, PendingDownload,
     PendingUpload, RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePrint, ResultEntry,
@@ -426,10 +427,32 @@ fn migration() -> Vec<(String, Vec<u8>)> {
         }
         .bytes(),
     ));
+    records.extend(cursors());
+    records
+}
+
+/// A candidate migration's cursors, each branch of their encodings.
+fn cursors() -> Vec<(String, Vec<u8>)> {
+    let mut records = Vec::new();
     let replica = ReplicaCursor {
         identity_key: IDENTITY.to_owned(),
     };
     records.push((CANDIDATE_COPY_CURSOR_KEY.to_owned(), replica.encode()));
+    for full in BRANCHES {
+        let check = Check {
+            table: 3,
+            after: full.then(|| {
+                vec![
+                    ColValue::Real(1_700_000_000_000.0),
+                    ColValue::Text(IDENTITY.to_owned()),
+                ]
+            }),
+        };
+        records.push((
+            format!("{CANDIDATE_CHECK_CURSOR_KEY}:{full}"),
+            check.encode(),
+        ));
+    }
     for full in BRANCHES {
         let device = DocumentCursor {
             table: TABLE.to_owned(),

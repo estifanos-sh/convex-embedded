@@ -1591,11 +1591,58 @@ pub(super) fn carry_failing(dir: &Path, held: usize) -> Result<Failing, StorageE
     Ok(tally)
 }
 
-/// docs/spec/sync/auth/partitions.yaml, Partition: the unsent writes a carry queues after a clear.
-pub(super) fn cleared(dir: &Path, held: usize) -> Result<u64, StorageError> {
-    let (_, store, _) = unanswered(dir, &format!("scale-cleared-{held}"), held)?;
+/// docs/spec/sync/auth/partitions.yaml, Clear: the unsent calls of a cleared partition, each
+/// landing once.
+pub(super) struct Cleared {
+    /// Calls a carry queued again while their pushes stayed queued, each a second send.
+    pub(super) requeued: u64,
+    /// Pushes the clear kept queued, which go under the kept replica.
+    pub(super) queued: u64,
+    /// Calls queued or live in the outbox once their pushes were answered, the store reopened.
+    pub(super) left: u64,
+    /// Calls a carry queued again after a clear of a partition whose queue an emptying took.
+    pub(super) unpushed: u64,
+}
+
+/// What a store reopened at `path` still owes of the `held` calls: their queued pushes and the
+/// calls its carry queues again.
+fn owed(path: &str) -> Result<u64, StorageError> {
+    let store = reopen(path, false)?;
+    let queued = store.remote().pending().queued()?.count as u64;
+    Ok(queued + requeued(&store)?)
+}
+
+/// docs/spec/sync/auth/partitions.yaml, Clear and Unpushed: a clear with `held` pushes queued
+/// keeps them queued and the carry queues none again, they land once answered; a clear of a
+/// partition whose queue an emptying took leaves its calls to the carry.
+pub(super) fn cleared(dir: &Path, held: usize) -> Result<Cleared, StorageError> {
+    let (path, store, seqs) = unanswered(dir, &format!("scale-cleared-{held}"), held)?;
     store.identity().clear()?;
-    requeued(&store)
+    let again = store
+        .outbox()
+        .carry()?
+        .iter()
+        .filter(|call| call.id.starts_with("held"))
+        .count() as u64;
+    let queued = store.remote().pending().queued()?.count as u64;
+    for (at, seq) in seqs.into_iter().enumerate() {
+        applied(&store, &format!("held{at}"), seq)?;
+    }
+    store.close()?;
+    drop(store);
+    let left = owed(&path)?;
+    let (path, store, _) = unanswered(dir, &format!("scale-unpushed-{held}"), held)?;
+    store.close()?;
+    drop(store);
+    let store = reopen(&path, true)?;
+    store.migration().prepare(&notes())?;
+    store.identity().clear()?;
+    Ok(Cleared {
+        requeued: again,
+        queued,
+        left,
+        unpushed: requeued(&store)?,
+    })
 }
 
 fn outboxes(path: &str) -> Result<Vec<Vec<u8>>, StorageError> {
@@ -1609,10 +1656,12 @@ fn outbox_ordered() -> u64 {
     outbox.syncs + outbox.orders
 }
 
-/// docs/spec/storage/outbox.md, Stale: the unsent writes queued after a power cut kept the log
-/// through a clear before its carry, and the outbox only as its last order left it.
-pub(super) fn wiped(dir: &Path, held: usize) -> Result<u64, StorageError> {
-    let (path, store, _) = unanswered(dir, &format!("scale-wiped-{held}"), held)?;
+/// docs/spec/storage/outbox.md, Stale: the unsent writes of a power cut that kept the log through a
+/// clear before its carry, and the outbox only as its last order left it: the calls a carry queued
+/// again, the pushes the clear kept queued (docs/spec/sync/auth/partitions.yaml, Clear), and
+/// what is owed of them once answered.
+pub(super) fn wiped(dir: &Path, held: usize) -> Result<(u64, u64, u64), StorageError> {
+    let (path, store, seqs) = unanswered(dir, &format!("scale-wiped-{held}"), held)?;
     let seq = put(&store, "done", held)?;
     store.wal().fence_write()?;
     let mut kept = outboxes(&path)?;
@@ -1628,7 +1677,21 @@ pub(super) fn wiped(dir: &Path, held: usize) -> Result<u64, StorageError> {
         std::fs::write(format!("{copy}-outbox-{at}"), bytes).map_err(|error| io(&error))?;
     }
     store.close()?;
-    requeued(&reopen(&copy, false)?)
+    drop(store);
+    let store = reopen(&copy, false)?;
+    let again = store
+        .outbox()
+        .carry()?
+        .iter()
+        .filter(|call| call.id.starts_with("held"))
+        .count() as u64;
+    let queued = store.remote().pending().queued()?.count as u64;
+    for (at, seq) in seqs.into_iter().enumerate() {
+        applied(&store, &format!("held{at}"), seq)?;
+    }
+    store.close()?;
+    drop(store);
+    Ok((again, queued, owed(&copy)?))
 }
 
 /// docs/spec/storage/outbox.md, Validator: the replays refused once notes are no longer replicated.
@@ -1679,8 +1742,7 @@ pub(super) fn cut(dir: &Path, held: usize) -> Result<(u64, u64, u64), StorageErr
     migration.finalize(&schema, generation)?;
     migration.bind(&schema, generation)?;
     while !migration.materialize().step(generation)?.done {}
-    let mut at = storage::Check::default();
-    while !migration.check(&target, generation, &mut at)?.done {}
+    while !migration.check(&target, generation)?.done {}
     migration.unbind()?;
     migration.cutover(&schema, generation)?;
     let replayed = requeued(&store)?;
@@ -1820,8 +1882,7 @@ fn cut_over(store: &EmbeddedStore, schema: &StoreSchema) -> Result<(), StorageEr
     migration.finalize(schema, generation)?;
     migration.bind(schema, generation)?;
     while !migration.materialize().step(generation)?.done {}
-    let mut at = storage::Check::default();
-    while !migration.check(&target, generation, &mut at)?.done {}
+    while !migration.check(&target, generation)?.done {}
     migration.unbind()?;
     migration.cutover(schema, generation)
 }

@@ -9,7 +9,7 @@ use crate::keyspace::bootstrap::{
 };
 use crate::store::documents::TableRuntime;
 use crate::store::migration::phases::{ActiveStore, MigrationSource};
-use crate::store::migration::target::{Check, Target};
+use crate::store::migration::target::Target;
 use crate::store::{
     MigrationCandidate, MigrationStep, StorageError, StoreContract, StoreSchema, Txn,
 };
@@ -130,13 +130,8 @@ impl Migration<'_> {
     }
 
     /// One page of the check that every row the bound candidate `generation` hydrates holds
-    /// `target`, resuming where `at` stands.
-    pub fn check(
-        &self,
-        target: &Target,
-        generation: i64,
-        at: &mut Check,
-    ) -> Result<MigrationStep, StorageError> {
+    /// `target`, resuming where the last page left it.
+    pub fn check(&self, target: &Target, generation: i64) -> Result<MigrationStep, StorageError> {
         self.store.read(|txn| {
             txn.ensure_candidate(generation)?;
             if txn.driver.generation() != generation {
@@ -144,7 +139,7 @@ impl Migration<'_> {
                     "a candidate's check requires that generation to be bound".to_owned(),
                 ));
             }
-            txn.migration_check_page(target, generation, at)
+            txn.migration_check_page(target, generation)
         })
     }
 
@@ -398,7 +393,7 @@ impl Txn<'_> {
             ));
         }
         if let Some(candidate_generation) =
-            self.candidate_resume(schema, active_generation, &target_json)?
+            self.candidate_resume(active_generation, &target_json)?
         {
             return Ok(MigrationCandidate {
                 required: true,

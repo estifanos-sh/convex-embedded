@@ -58,7 +58,7 @@ mod upload;
 pub(crate) mod views;
 pub mod walk;
 
-pub use migration::target::{Check, Target};
+pub use migration::target::Target;
 #[cfg(feature = "bench")]
 pub use records::Samples;
 pub(crate) use txn::Txn;

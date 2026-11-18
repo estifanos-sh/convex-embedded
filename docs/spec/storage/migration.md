@@ -32,8 +32,9 @@ view it showed. A migration that fails leaves every call live.
 
 ## Units
 
-Each unit is one bounded transaction behind the maintenance its commits owe; a crash resumes from the
-candidate.
+Each unit is one bounded transaction behind the maintenance its commits owe, where its stage stands
+committed with it; a crash or an instance's end resumes from the candidate where the last unit left
+it, each stage before that one run once more to find it done.
 
 ## Failure
 

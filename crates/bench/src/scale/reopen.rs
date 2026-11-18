@@ -24,7 +24,12 @@
 //! - `install across a reopen`: an install whose pack's schema differs from the one the store
 //!   stands on, the instance ended by a failed durable sync or corrupt bytes after each of the
 //!   migration's units: the host's install answers once, as done or a typed refusal, and a done
-//!   one left the store on the pack's schema, so a later install migrates nothing.
+//!   one left the store on the pack's schema, so a later install migrates nothing; after a
+//!   failed sync, the reopened instance resumes the setup from the candidate, running again only
+//!   a unit for each stage it re-enters (`R10`).
+//! - `refused install across a reopen`: after the host heard an install refused, the instance
+//!   ended by a failed durable sync, `n` mutations are answered by the pack that served before
+//!   it, which the reopened core installs again: never the refused one.
 
 use std::path::Path;
 
@@ -181,9 +186,9 @@ impl End {
 
 /// What the host heard of the install the instance's end interrupted.
 struct Installed {
-    /// The migration's units the core ran, those before the turn that answered the install, and
-    /// whether the end came before it answered.
-    units: usize,
+    /// The phase of each migration unit the core ran, those before the turn that answered the
+    /// install, and whether the end came before it answered.
+    units: Vec<String>,
     answered: usize,
     ended: bool,
     /// The answers to the install, and the refusal's code among them.
@@ -198,7 +203,7 @@ fn installing(
     driven: &mut Driven,
     inputs: Vec<CoreInput>,
     call: u32,
-    units: &mut usize,
+    units: &mut Vec<String>,
     answers: &mut Vec<CoreAnswer>,
 ) -> Result<bool, String> {
     driven.step += 1;
@@ -210,7 +215,7 @@ fn installing(
         }
         while !input.rest().is_empty() {
             match CoreEffect::decode(input)? {
-                CoreEffect::Migrated { .. } => *units += 1,
+                CoreEffect::Migrated { phase, .. } => units.push(phase),
                 CoreEffect::Settle {
                     call: settled,
                     answer,
@@ -260,15 +265,15 @@ fn installs(pack: &str, dir: &Path, after: Option<usize>, end: End) -> Result<In
         cache: None,
     };
     let mut driven = Driven::after(&db, false, 7, 1)?;
-    let (mut units, mut answers, mut ended) = (0, Vec::new(), false);
+    let (mut units, mut answers, mut ended) = (Vec::new(), Vec::new(), false);
     let mut answered = None;
     let mut inputs = vec![install(1)];
     for _ in 0..10_000 {
-        if !ended && after.is_some_and(|after| units >= after) && answers.is_empty() {
+        if !ended && after.is_some_and(|after| units.len() >= after) && answers.is_empty() {
             end.end(&driven.core);
             ended = true;
         }
-        let prior = units;
+        let prior = units.len();
         let busy = installing(
             &mut driven,
             std::mem::take(&mut inputs),
@@ -293,7 +298,7 @@ fn installs(pack: &str, dir: &Path, after: Option<usize>, end: End) -> Result<In
         }
         _ => None,
     });
-    let mut again = 0;
+    let mut again = Vec::new();
     let mut later = Driven::after(&db, false, 8, driven.step + 2)?;
     let mut inputs = vec![install(1)];
     for _ in 0..10_000 {
@@ -312,12 +317,12 @@ fn installs(pack: &str, dir: &Path, after: Option<usize>, end: End) -> Result<In
         .close(now(later.step + 1))
         .map_err(|error| error.to_string())?;
     Ok(Installed {
+        answered: answered.unwrap_or(units.len()),
         units,
-        answered: answered.unwrap_or(units),
         ended,
         answers: answers.len(),
         refused,
-        again,
+        again: again.len(),
     })
 }
 
@@ -330,8 +335,13 @@ fn installs_gate(pack: &str, dir: &Path) -> Result<bool, String> {
     println!(
         "R8 install across a reopen, no end: {} units, {} before its answer, {} answers, refused \
          {:?}, {} units again",
-        whole.units, whole.answered, whole.answers, whole.refused, whole.again
+        whole.units.len(),
+        whole.answered,
+        whole.answers,
+        whole.refused,
+        whole.again
     );
+    let mut rerun = 0;
     for end in [End::Unsynced, End::Corrupt] {
         let (mut unended, mut unanswered, mut twice, mut untyped, mut unmigrated) =
             (0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
@@ -343,11 +353,19 @@ fn installs_gate(pack: &str, dir: &Path) -> Result<bool, String> {
                 end.name(),
                 whole.answered,
                 ran.ended,
-                ran.units,
+                ran.units.len(),
                 ran.answers,
                 ran.refused,
                 ran.again
             );
+            if matches!(end, End::Unsynced) {
+                let again = ran.units.len().saturating_sub(whole.units.len());
+                println!(
+                    "R10 units run again after a failed sync after {after}: {again} ({})",
+                    phases(&ran.units, &whole.units)
+                );
+                rerun = rerun.max(again);
+            }
             unended += u64::from(!ran.ended);
             unanswered += u64::from(ran.answers == 0);
             twice += u64::from(ran.answers > 1);
@@ -392,7 +410,84 @@ fn installs_gate(pack: &str, dir: &Path) -> Result<bool, String> {
             );
         }
     }
+    let resumed = count(rerun) <= RESUMED;
+    println!(
+        "{}",
+        super::gate(
+            "R10",
+            "setup resumed across a reopen",
+            "migration units run again after a failed sync after any unit",
+            (count(whole.answered + 1), count(whole.answered + 1)),
+            (count(rerun), count(rerun)),
+            "<= the stages it re-enters (6)",
+            resumed
+        )
+    );
+    pass &= resumed;
     Ok(pass)
+}
+
+/// The stages a resumed setup re-enters before the one the end interrupted, each with one unit
+/// that finds it done: preparation, copy, queue policy, finalization, materialization and check
+/// (docs/spec/storage/migration.md, Units).
+const RESUMED: u64 = 6;
+
+/// The units `ran` ran beyond `whole`, by phase.
+fn phases(ran: &[String], whole: &[String]) -> String {
+    let mut tally = std::collections::BTreeMap::<&str, i64>::new();
+    for phase in ran {
+        *tally.entry(phase.as_str()).or_default() += 1;
+    }
+    for phase in whole {
+        *tally.entry(phase.as_str()).or_default() -= 1;
+    }
+    tally
+        .into_iter()
+        .filter(|(_, extra)| *extra != 0)
+        .map(|(phase, extra)| format!("{phase} {extra}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// R9: the `n` mutations the pack that served did not answer after an install the host heard
+/// refused and the instance's end, and whether that install was refused (docs/spec/storage/end.md,
+/// Reopen).
+fn refused(pack: &str, dir: &Path, n: u32) -> Result<(u64, bool, String), String> {
+    let path = dir.join(format!("refused-{n}"));
+    let mut driven = Driven::open(pack, &path)?;
+    let absent = path.join("absent").join("manifest");
+    let refused = driven
+        .install(absent.to_string_lossy().into_owned(), None, Vec::new())?
+        .is_some();
+    driven.core.unsynced();
+    let create = |call| CoreInput::Call {
+        call,
+        request: request(
+            CallKind::Mutation,
+            "notes:create",
+            &Value::Object(Object::new()),
+        ),
+    };
+    // The call that meets the end answers as the end does (docs/spec/storage/end.md, Sync).
+    let met = driven.next_call();
+    driven.drive(vec![create(met)])?;
+    let calls: Vec<u32> = (0..n).map(|_| driven.next_call()).collect();
+    driven.drive(calls.iter().map(|call| create(*call)).collect())?;
+    let mut first = String::new();
+    let mut unanswered = 0;
+    for call in calls {
+        match driven.settled(call) {
+            Some(CoreAnswer::Returned { .. }) => {}
+            Some(CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure }) => {
+                unanswered += 1;
+                if first.is_empty() {
+                    first = failure.message;
+                }
+            }
+            _ => unanswered += 1,
+        }
+    }
+    Ok((count(unanswered), refused, first))
 }
 
 /// The publications after the reopen at a sequence below one published before it, `n` commits on.
@@ -874,6 +969,20 @@ pub(super) fn run(pack: &str, dir: &Path) -> Result<bool, String> {
     );
     pass &= held(pack, dir, n)?;
     pass &= installs_gate(pack, dir)?;
+    let (small, large) = (refused(pack, dir, n)?, refused(pack, dir, 10 * n)?);
+    println!(
+        "R9 refused install across a reopen: the install refused {} and {}; first failure '{}'",
+        small.1, large.1, small.2
+    );
+    let served = super::none(
+        "R9",
+        "refused install across a reopen",
+        "mutations after a refused install and a failed sync the serving pack did not answer",
+        u64::from(n),
+        small.0,
+        large.0,
+    );
+    pass &= small.1 && large.1 && served;
     Ok(pass)
 }
 

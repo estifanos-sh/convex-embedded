@@ -17,6 +17,7 @@ pub(crate) const CANDIDATE_MATERIALIZE_STATE_KEY: &str = "candidate_materialize_
 pub(crate) const CANDIDATE_FINALIZE_STATE_KEY: &str = "candidate_finalize_state";
 pub(crate) const CANDIDATE_COPY_CURSOR_KEY: &str = "candidate_copy_cursor";
 pub(crate) const CANDIDATE_MATERIALIZE_CURSOR_KEY: &str = "candidate_materialize_cursor";
+pub(crate) const CANDIDATE_CHECK_CURSOR_KEY: &str = "candidate_check_cursor";
 pub(crate) const CANDIDATE_QUEUE_POLICY_STATE_KEY: &str = "candidate_queue_policy_state";
 pub(crate) const CANDIDATE_QUEUE_POLICY_CURSOR_KEY: &str = "candidate_queue_policy_cursor";
 pub(crate) const CANDIDATE_DELETE_STATE_KEY: &str = "candidate_delete_state";

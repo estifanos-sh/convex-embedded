@@ -10,9 +10,9 @@ calls `EMBEDDED_STORE_ENDED`.
 ## Reopen
 
 The core then reopens the same path on every host: it stops the replication client, opens a new
-instance with the same keys, and gives it what the host asked and has not withdrawn (pack, jobs,
-token providers, replication options, watches, routed once the pack installs), so the host serves on
-with no step of its own; an install the ended instance had not answered, its pack placing or its
+instance with the same keys, and gives it what the host asked and has not withdrawn (the pack last
+installed, never one it heard refused, jobs, token providers, replication options, watches, routed
+once the pack installs), so the host serves on with no step of its own; an install the ended instance had not answered, its pack placing or its
 schema's setup underway, is asked again under the host's call, so the reopened instance answers it
 once; the reopened store decides whether the commit landed.
 

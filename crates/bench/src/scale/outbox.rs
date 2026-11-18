@@ -17,8 +17,9 @@
 //!   compaction it made due or at its own write: a reopen reads none of their calls live
 //!   (`Withdrawn`).
 //! - F6 to F13, `n` and `10n` calls each: `Order`, `Stale`, storage/migration.md Policy,
-//!   sync/auth/partitions.yaml Partition, `Validator`, `Incompatible`, `Stale` across a clear,
-//!   and a store whose disk fills ending and reopening (`Withdrawn`).
+//!   sync/auth/partitions.yaml Clear (pushes the clear keeps queued land once; with none queued
+//!   the carry queues the unsent calls, Unpushed), `Validator`, `Incompatible`, `Stale` across a
+//!   clear, and a store whose disk fills ending and reopening (`Withdrawn`).
 //! - F14: `n` and `10n` local rows, `rejected` revisions and files awaiting upload, each held
 //!   again after an emptying (`Kept`, `Restored`); the carry's cost held linear, its peak flat;
 //!   a name before its write is durable, a failed keep's or a refused row's restore, none.
@@ -317,6 +318,75 @@ fn cut_sent(dir: &std::path::Path, n: usize) -> Result<bool, String> {
     Ok(pass)
 }
 
+/// docs/spec/sync/auth/partitions.yaml, Clear: a clear with pushes queued keeps them, so they go
+/// under the kept replica and land once; a clear of a partition with nothing queued leaves its
+/// unsent calls to the carry (Unpushed).
+fn cleared(dir: &std::path::Path, n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        probe_cleared(dir, n).map_err(fail)?,
+        probe_cleared(dir, 10 * n).map_err(fail)?,
+    );
+    let mut pass = whole(
+        "F9",
+        "outbox partition cleared, pushes queued: pushes kept queued",
+        "calls",
+        n as u64,
+        (small.queued, large.queued),
+    );
+    pass &= super::none(
+        "F9",
+        "outbox partition cleared, pushes queued: calls queued again besides",
+        "calls",
+        n as u64,
+        small.requeued,
+        large.requeued,
+    );
+    pass &= super::none(
+        "F9",
+        "outbox partition cleared, pushes queued, answered, reopened: calls owed again",
+        "calls",
+        n as u64,
+        small.left,
+        large.left,
+    );
+    pass &= whole(
+        "F9",
+        "outbox partition cleared, its queue emptied: unsent calls queued again",
+        "calls",
+        n as u64,
+        (small.unpushed, large.unpushed),
+    );
+    let (small, large) = (
+        probe_wiped(dir, n).map_err(fail)?,
+        probe_wiped(dir, 10 * n).map_err(fail)?,
+    );
+    pass &= whole(
+        "F12",
+        "outbox settled frame lost, clear kept before its carry: pushes kept queued",
+        "calls",
+        n as u64,
+        (small.1, large.1),
+    );
+    pass &= super::none(
+        "F12",
+        "outbox settled frame lost, clear kept before its carry: calls queued again besides",
+        "calls",
+        n as u64,
+        small.0,
+        large.0,
+    );
+    pass &= super::none(
+        "F12",
+        "outbox settled frame lost, clear kept before its carry, answered, reopened: calls owed again",
+        "calls",
+        n as u64,
+        small.2,
+        large.2,
+    );
+    Ok(pass)
+}
+
 fn store(n: usize) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
     let fail = |error: storage::StorageError| error.to_string();
@@ -360,26 +430,7 @@ fn store(n: usize) -> Result<bool, String> {
         large.2,
     );
     pass &= cut_held(&dir, n)?;
-    pass &= whole(
-        "F9",
-        "outbox partition cleared: unsent calls queued again",
-        "calls",
-        n as u64,
-        (
-            probe_cleared(&dir, n).map_err(fail)?,
-            probe_cleared(&dir, 10 * n).map_err(fail)?,
-        ),
-    );
-    pass &= whole(
-        "F12",
-        "outbox settled frame lost, clear kept before its carry: unsent calls queued again",
-        "calls",
-        n as u64,
-        (
-            probe_wiped(&dir, n).map_err(fail)?,
-            probe_wiped(&dir, 10 * n).map_err(fail)?,
-        ),
-    );
+    pass &= cleared(&dir, n)?;
     pass &= whole(
         "F12",
         "outbox settled frame lost, another partition waiting past an emptying: unsent calls queued again",

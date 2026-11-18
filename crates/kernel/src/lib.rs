@@ -1931,6 +1931,9 @@ impl Core {
         let options = self.options().cloned();
         let answer = Handlers::open(root, &mut self.entropy, now, options.as_ref())
             .map(|handlers| self.handlers = Some(handlers));
+        if answer.is_ok() {
+            self.journal.serves(call);
+        }
         self.carry();
         self.outbox.settle(call, done(answer));
     }

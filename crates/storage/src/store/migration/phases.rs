@@ -2,11 +2,12 @@ use crate::keyspace::bootstrap::{
     self, CopyState, DeleteState, FinalizeState, Layout, MaterializeState, PolicyState,
 };
 use crate::keyspace::bootstrap::{
-    ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, CANDIDATE_CONTRACT_KEY, CANDIDATE_COPY_CURSOR_KEY,
-    CANDIDATE_COPY_STATE_KEY, CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY,
-    CANDIDATE_GENERATION_KEY, CANDIDATE_MATERIALIZE_CURSOR_KEY, CANDIDATE_MATERIALIZE_STATE_KEY,
-    CANDIDATE_QUEUE_POLICY_CURSOR_KEY, CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SOURCE_KEY,
-    DELETED_GENERATIONS_KEY, NEXT_GENERATION_KEY,
+    ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, CANDIDATE_CHECK_CURSOR_KEY, CANDIDATE_CONTRACT_KEY,
+    CANDIDATE_COPY_CURSOR_KEY, CANDIDATE_COPY_STATE_KEY, CANDIDATE_DELETE_STATE_KEY,
+    CANDIDATE_FINALIZE_STATE_KEY, CANDIDATE_GENERATION_KEY, CANDIDATE_MATERIALIZE_CURSOR_KEY,
+    CANDIDATE_MATERIALIZE_STATE_KEY, CANDIDATE_QUEUE_POLICY_CURSOR_KEY,
+    CANDIDATE_QUEUE_POLICY_STATE_KEY, CANDIDATE_SOURCE_KEY, DELETED_GENERATIONS_KEY,
+    NEXT_GENERATION_KEY,
 };
 use crate::keyspace::record::Values;
 use crate::store::documents::TableRuntime;
@@ -91,11 +92,11 @@ impl Txn<'_> {
         })
     }
 
-    /// The generation of a candidate already prepared for this exact target, with its projection
-    /// rebuilt when a finalize was interrupted; `None` when no such candidate exists.
+    /// The generation of a candidate already prepared for this exact target, which resumes where
+    /// its units left it, each having committed its progress with its writes
+    /// (docs/spec/storage/migration.md, Units); `None` when no such candidate exists.
     pub(crate) fn candidate_resume(
         &self,
-        schema: &StoreSchema,
         active_generation: i64,
         target_json: &[u8],
     ) -> Result<Option<i64>, StorageError> {
@@ -116,22 +117,7 @@ impl Txn<'_> {
             }
             _ => None,
         };
-        let Some((candidate_generation, _)) = resume else {
-            return Ok(None);
-        };
-        if self
-            .bootstrap_read(CANDIDATE_FINALIZE_STATE_KEY)?
-            .as_deref()
-            == Some(FinalizeState::Running.bytes())
-        {
-            let previous_generation = self.driver.generation();
-            self.driver.generation_write(candidate_generation);
-            let rebuilt = self.reset_candidate_projection(schema, candidate_generation);
-            self.driver.generation_write(previous_generation);
-            rebuilt?;
-            self.write_bootstrap(CANDIDATE_FINALIZE_STATE_KEY, FinalizeState::Pending.bytes())?;
-        }
-        Ok(Some(candidate_generation))
+        Ok(resume.map(|(candidate_generation, _)| candidate_generation))
     }
 
     /// The generation of a candidate prepared for another target, its deletion authorized.
@@ -305,6 +291,7 @@ impl Txn<'_> {
             CANDIDATE_FINALIZE_STATE_KEY,
             CANDIDATE_COPY_CURSOR_KEY,
             CANDIDATE_MATERIALIZE_CURSOR_KEY,
+            CANDIDATE_CHECK_CURSOR_KEY,
             CANDIDATE_QUEUE_POLICY_STATE_KEY,
             CANDIDATE_QUEUE_POLICY_CURSOR_KEY,
             CANDIDATE_DELETE_STATE_KEY,

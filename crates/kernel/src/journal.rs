@@ -25,7 +25,11 @@ struct Install {
 
 #[derive(Default)]
 pub(crate) struct Journal {
+    /// The install the core took last, which a reopen asks again only while it is owed.
     install: Option<Install>,
+    /// The install answered done last, whose pack serves until another is: a refused install
+    /// leaves it serving, on this instance and the reopened one.
+    serving: Option<Install>,
     jobs: Option<bool>,
     /// The providers of the clients that arrived and have not left, numbered in the order they
     /// arrived, with whether each replicates.
@@ -59,7 +63,7 @@ impl Journal {
         }
     }
 
-    /// The install `input` the core took, which replaces any before it.
+    /// The install `input` the core took, which replaces any taken before it.
     pub(crate) fn installed(&mut self, input: &CoreInput<'_>) {
         if let CoreInput::Install {
             call,
@@ -78,6 +82,17 @@ impl Journal {
                 key: key.clone(),
                 cache: cache.clone(),
             });
+        }
+    }
+
+    /// The install `call` answered done: its pack is the one that serves.
+    pub(crate) fn serves(&mut self, call: u32) {
+        if self
+            .install
+            .as_ref()
+            .is_some_and(|install| install.call == call)
+        {
+            self.serving = self.install.take();
         }
     }
 
@@ -119,9 +134,17 @@ impl Journal {
     /// What asks a reopened instance what this one was asked, in the order it set it up: the
     /// providers and their sources, then the pack, its jobs, and replication. The install the
     /// host still waits on, `owed`, is asked under the host's call, so the reopened instance
-    /// answers it once (docs/spec/storage/end.md, Reopen).
+    /// answers it once; else the pack that served is installed again, never one the host heard
+    /// refused (docs/spec/storage/end.md, Reopen).
     pub(crate) fn replay(self, owed: Option<u32>) -> Replay {
         let mut inputs = Vec::new();
+        let install = match self.install {
+            Some(install) if owed == Some(install.call) => Some(install),
+            _ => self.serving.map(|serving| Install {
+                call: REPLAYED,
+                ..serving
+            }),
+        };
         if let Some(Install {
             call,
             root,
@@ -129,10 +152,10 @@ impl Journal {
             icu,
             key,
             cache,
-        }) = self.install
+        }) = install
         {
             inputs.push(CoreInput::Install {
-                call: if owed == Some(call) { call } else { REPLAYED },
+                call,
                 root,
                 files,
                 icu,

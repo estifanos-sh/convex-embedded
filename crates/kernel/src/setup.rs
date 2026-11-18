@@ -7,7 +7,7 @@
 //! generation in place. Once the install is answered, the generations the cutover replaced are
 //! deleted, a unit at a time as well.
 
-use storage::{Check, EmbeddedStore, MigrationStep, StorageError, StoreSchema, Target};
+use storage::{EmbeddedStore, MigrationStep, StorageError, StoreSchema, Target};
 
 use crate::handlers::Root;
 
@@ -29,7 +29,7 @@ enum Stage {
     Policy(i64),
     Finalize(i64),
     Materialize(i64),
-    Check(i64, Check),
+    Check(i64),
     Cutover(i64),
     /// The store stands on the schema: the install is owed its answer.
     Ready,
@@ -72,7 +72,7 @@ impl Setup {
 
     /// The candidate the store holds bound, which a failure must release.
     const fn bound(&self) -> bool {
-        matches!(self.stage, Stage::Materialize(_) | Stage::Check(..))
+        matches!(self.stage, Stage::Materialize(_) | Stage::Check(_))
     }
 
     /// Releases the candidate the store holds bound, if any, so it reads the active generation.
@@ -166,13 +166,13 @@ impl Setup {
                 let generation = *generation;
                 let step = migration.materialize().step(generation)?;
                 if step.done {
-                    self.stage = Stage::Check(generation, Check::default());
+                    self.stage = Stage::Check(generation);
                 }
                 ran("materialize", step)
             }
-            Stage::Check(generation, at) => {
+            Stage::Check(generation) => {
                 let generation = *generation;
-                let step = migration.check(&self.target, generation, at)?;
+                let step = migration.check(&self.target, generation)?;
                 if step.done {
                     migration.unbind()?;
                     self.stage = Stage::Cutover(generation);

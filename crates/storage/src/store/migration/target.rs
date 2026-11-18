@@ -3,6 +3,8 @@ use std::cell::OnceCell;
 use rustc_hash::FxHashMap;
 use value::{Reader, Validator, Value};
 
+use crate::keyspace::bootstrap::CANDIDATE_CHECK_CURSOR_KEY;
+use crate::keyspace::record::{Record, Values};
 use crate::objects::Objects;
 use crate::store::{
     Arc, ColValue, MigrationStep, ReadSpec, StorageError, StoreSchema, TableDef, TablePlacement,
@@ -29,11 +31,41 @@ struct Table {
 }
 
 /// Where a check of a bound candidate stands: the table it reached, in the target's order, and
-/// the key its next page resumes after.
+/// the key its next page resumes after, each column as its order key encodes it.
 #[derive(Default)]
-pub struct Check {
-    table: usize,
-    after: Option<Vec<ColValue>>,
+pub(in crate::store) struct Check {
+    pub(in crate::store) table: usize,
+    pub(in crate::store) after: Option<Vec<ColValue>>,
+}
+
+impl Check {
+    pub(in crate::store) fn encode(&self) -> Vec<u8> {
+        let after = self.after.as_deref().unwrap_or_default();
+        let mut record = Record::default()
+            .int(i64::try_from(self.table).unwrap_or(i64::MAX))
+            .flag(self.after.is_some())
+            .int(i64::try_from(after.len()).unwrap_or(i64::MAX));
+        for column in after {
+            record = record.bytes(&column.encode_key());
+        }
+        record.into_bytes()
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        let mut values = Values::new(bytes);
+        let table = usize::try_from(values.int()?).map_err(|_| cursor_corrupt())?;
+        let resumes = values.flag()?;
+        let columns = usize::try_from(values.int()?).map_err(|_| cursor_corrupt())?;
+        let mut after = Vec::new();
+        for _ in 0..columns {
+            after.push(ColValue::decode_key(values.bytes()?).ok_or_else(cursor_corrupt)?);
+        }
+        values.end()?;
+        Ok(Self {
+            table,
+            after: resumes.then_some(after),
+        })
+    }
 }
 
 impl Target {
@@ -125,12 +157,17 @@ impl Target {
 impl Txn<'_> {
     /// One page of the check that every row the bound candidate `generation` hydrates holds the
     /// target, `done` once every table's rows are read; a row that breaks it refuses the cutover.
+    /// Where it stands commits with each page, so a reopened instance resumes it.
     pub(crate) fn migration_check_page(
         &self,
         target: &Target,
         generation: i64,
-        at: &mut Check,
     ) -> Result<MigrationStep, StorageError> {
+        let mut at = self
+            .bootstrap_read(CANDIDATE_CHECK_CURSOR_KEY)?
+            .map(|bytes| Check::decode(&bytes))
+            .transpose()?
+            .unwrap_or_default();
         let Some(def) = target.schema.tables.get(at.table) else {
             return Ok(MigrationStep {
                 done: true,
@@ -174,11 +211,21 @@ impl Txn<'_> {
             Some(after) => at.after = Some(after),
             None => at.table += 1,
         }
+        self.atomic(|| self.write_bootstrap(CANDIDATE_CHECK_CURSOR_KEY, &at.encode()))?;
         Ok(MigrationStep {
             done: at.table >= target.schema.tables.len(),
             records,
         })
     }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn cursor_corrupt() -> StorageError {
+    StorageError::IncompatibleStore(
+        "candidate check cursor is corrupt; the active store was preserved".to_owned(),
+    )
 }
 
 #[cold]

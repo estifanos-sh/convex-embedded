@@ -739,15 +739,11 @@ impl Txn<'_> {
         self.write_meta(SCHEMA_SIGNATURE_KEY, schema.hash.as_bytes())?;
         self.write_meta(SCHEMA_MANIFEST_KEY, &schema.encode())?;
         self.write_bootstrap(
-            crate::keyspace::bootstrap::CANDIDATE_COPY_STATE_KEY,
-            crate::keyspace::bootstrap::CopyState::Pending.bytes(),
-        )?;
-        self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?;
-        self.write_bootstrap(
             crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
             crate::keyspace::bootstrap::MaterializeState::Pending.bytes(),
         )?;
-        self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)
+        self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?;
+        self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_CHECK_CURSOR_KEY)
     }
 
     pub(super) fn activate_schema(&self, schema: &StoreSchema) -> Result<(), StorageError> {
