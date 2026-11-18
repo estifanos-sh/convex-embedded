@@ -123,9 +123,9 @@ export class Heads {
   }
 
   /** {@link Behind}: every field's `S` in one read on a stale snapshot, trusted when it is at or
-   * past the writer's last answered call and knows every chunk the call's rows name, the call's log
-   * then reading the writer's admission again; otherwise, and for a call sent again whole, read in
-   * the transaction. */
+   * past the writer's last answered call the device names, if it names one, and knows every chunk
+   * the call's rows name, the call's log then reading the writer's admission again; otherwise, and
+   * for a call sent again whole, read in the transaction. */
   async #view(): Promise<Map<string, Checked["fields"][number]>> {
     if (this.#viewed !== undefined) return this.#viewed;
     const asking = {
@@ -141,8 +141,7 @@ export class Heads {
     if (
       !this.call.whole &&
       first !== undefined &&
-      after !== undefined &&
-      checked.at >= after &&
+      (after === undefined || checked.at >= after) &&
       checked.fields.every(({ snap }) => snap.behind !== true)
     )
       this.#trusted = {
