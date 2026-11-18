@@ -4,7 +4,8 @@ A schema change migrates the store in the core, alike on every host (`crates/ker
 
 ## Install
 
-`install` reads its pack's schema and answers once the store stands on it.
+`install` reads its pack's schema and answers once the store stands on it. An instance that ends
+before it answers leaves the answer to the reopened instance (storage/end.md, Reopen).
 
 ## Setup
 

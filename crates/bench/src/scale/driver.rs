@@ -3386,9 +3386,9 @@ fn adds(effects: &[Effect]) -> usize {
         })
         .filter(|frame| frame["type"] == "ModifyQuerySet")
         .map(|frame| {
-            frame["modifications"].as_array().map_or_default(|all| {
-                all.iter().filter(|add| add["type"] == "Add").count()
-            })
+            frame["modifications"]
+                .as_array()
+                .map_or_default(|all| all.iter().filter(|add| add["type"] == "Add").count())
         })
         .sum()
 }

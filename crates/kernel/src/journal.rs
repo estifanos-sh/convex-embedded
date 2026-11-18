@@ -13,8 +13,9 @@ use binding::{CoreInput, PackFile, RemoteOptions};
 /// The call id the core's own replay of an input is answered under, which no host hears.
 pub(crate) const REPLAYED: u32 = u32::MAX - 2;
 
-/// The pack the host installed, as `CoreInput::Install` named it.
+/// The pack the host installed, as `CoreInput::Install` named it, and the call it asked under.
 struct Install {
+    call: u32,
     root: String,
     files: Vec<PackFile>,
     icu: Option<String>,
@@ -47,29 +48,36 @@ pub(crate) type Replay = (
 );
 
 impl Journal {
-    /// Notes what `input` asks of the store that a reopened instance must be asked again.
+    /// Notes what `input` asks of the store that a reopened instance must be asked again. An
+    /// install is noted once the core takes it (`installed`).
     pub(crate) fn note(&mut self, input: &CoreInput<'_>) {
         match input {
-            CoreInput::Install {
-                root,
-                files,
-                icu,
-                key,
-                cache,
-                ..
-            } => {
-                self.install = Some(Install {
-                    root: root.clone(),
-                    files: files.clone(),
-                    icu: icu.clone(),
-                    key: key.clone(),
-                    cache: cache.clone(),
-                });
-            }
             CoreInput::Jobs { local } => self.jobs = Some(*local),
             CoreInput::Start { options, .. } => self.start = Some(options.clone()),
             CoreInput::Stop { .. } => self.start = None,
             _ => {}
+        }
+    }
+
+    /// The install `input` the core took, which replaces any before it.
+    pub(crate) fn installed(&mut self, input: &CoreInput<'_>) {
+        if let CoreInput::Install {
+            call,
+            root,
+            files,
+            icu,
+            key,
+            cache,
+        } = input
+        {
+            self.install = Some(Install {
+                call: *call,
+                root: root.clone(),
+                files: files.clone(),
+                icu: icu.clone(),
+                key: key.clone(),
+                cache: cache.clone(),
+            });
         }
     }
 
@@ -109,10 +117,13 @@ impl Journal {
     }
 
     /// What asks a reopened instance what this one was asked, in the order it set it up: the
-    /// providers and their sources, then the pack, its jobs, and replication.
-    pub(crate) fn replay(self) -> Replay {
+    /// providers and their sources, then the pack, its jobs, and replication. The install the
+    /// host still waits on, `owed`, is asked under the host's call, so the reopened instance
+    /// answers it once (docs/spec/storage/end.md, Reopen).
+    pub(crate) fn replay(self, owed: Option<u32>) -> Replay {
         let mut inputs = Vec::new();
         if let Some(Install {
+            call,
             root,
             files,
             icu,
@@ -121,7 +132,7 @@ impl Journal {
         }) = self.install
         {
             inputs.push(CoreInput::Install {
-                call: REPLAYED,
+                call: if owed == Some(call) { call } else { REPLAYED },
                 root,
                 files,
                 icu,

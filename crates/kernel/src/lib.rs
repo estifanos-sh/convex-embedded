@@ -907,6 +907,12 @@ impl Core {
         self.store.corrupted();
     }
 
+    /// Ends the store instance under the core as a failed durable sync does.
+    #[cfg(feature = "bench")]
+    pub fn unsynced(&self) {
+        self.store.unsynced();
+    }
+
     /// Ends the store instance as `corrupted` does once `commits` more mutations have committed.
     #[cfg(feature = "bench")]
     pub const fn corrupt_after(&mut self, commits: u32) {
@@ -1779,7 +1785,15 @@ impl Core {
         Ok(())
     }
 
+    /// Takes the host's install, refused while another is owed its answer, so the journal holds
+    /// the one the core is setting up.
     fn install_input(&mut self, now: Time, input: CoreInput) {
+        if let CoreInput::Install { call, .. } = input
+            && self.owed_install().is_some()
+        {
+            return self.outbox.settle(call, failed(&installing()));
+        }
+        self.journal.installed(&input);
         if let CoreInput::Install {
             call,
             root,
@@ -1839,9 +1853,6 @@ impl Core {
     /// Sets the store up for the schema the pack at `root` holds, which the install `call` is
     /// answered after; a pack that holds none installs at once.
     pub(crate) fn install(&mut self, now: Time, call: u32, root: Root) {
-        if self.setup.as_ref().is_some_and(|setup| !setup.answered()) {
-            return self.outbox.settle(call, failed(&installing()));
-        }
         match handlers::schema(&root) {
             Ok(Some(schema)) => match Setup::new(call, root, schema) {
                 Ok(setup) => self.setup = Some(setup),
@@ -1850,6 +1861,21 @@ impl Core {
             Ok(None) => self.installed(now, call, &root),
             Err(failure) => self.outbox.settle(call, failed(&failure)),
         }
+    }
+
+    /// The host's install the core still owes its answer: the pack it places, or the setup for
+    /// its schema.
+    fn owed_install(&self) -> Option<u32> {
+        let placing = cfg_select! {
+            unix => self.served.as_ref().map(served::Served::call),
+            _ => None,
+        };
+        placing.or_else(|| {
+            self.setup
+                .as_ref()
+                .filter(|setup| !setup.answered())
+                .map(|setup| setup.call)
+        })
     }
 
     /// Installs the application's functions from the pack whose manifest is `root`.
@@ -1888,6 +1914,9 @@ impl Core {
                 self.installed(now, call, &root);
             }
             Ok(Unit::Done) => self.setup = None,
+            // The reopened instance answers the install the end interrupted
+            // (docs/spec/storage/end.md, Reopen).
+            Err(_) if self.store.ended() => {}
             Err(error) => {
                 let Some(setup) = self.setup.take() else {
                     return Ok(IDLE);
@@ -2043,6 +2072,9 @@ impl Core {
             Ok(fresh) => fresh,
             Err(error) => {
                 self.emptying = false;
+                self.setup_close();
+                #[cfg(unix)]
+                self.pack_close();
                 self.refuse_carried();
                 self.outbox.pay_all(&failed(&indeterminate().into()));
                 self.outbox.end();
@@ -2068,11 +2100,16 @@ impl Core {
         fresh.identity.follow(&self.identity);
         fresh.scope = std::mem::take(&mut self.scope);
         fresh.hosted.carry(&mut self.hosted);
+        let owed = self.owed_install();
+        #[cfg(unix)]
+        if let Some(op) = self.served.take().and_then(|served| served.op()) {
+            operations(&mut fresh.client).release(op);
+        }
         let carried = std::mem::take(&mut self.carried);
         let deferred = std::mem::take(&mut self.deferred);
         let journal = std::mem::take(&mut self.journal);
         *self = fresh;
-        let (providers, sets, inputs) = journal.replay();
+        let (providers, sets, inputs) = journal.replay(owed);
         for (provider, hosted) in providers {
             let mut stage = stage(
                 &self.store,

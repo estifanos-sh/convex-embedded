@@ -4123,7 +4123,7 @@ fn rotations_gate(dir: &Path) -> Result<bool, String> {
     let played = asleep(dir)?;
     let same = played.shown.as_ref() == played.log.as_ref().ok();
     println!(
-        "H1 retired: {before} owed before, {writers} writers, {read} page read once rotated, {owed} owed after it, {later} page reads after its rows landed, {landed} owed once bounded again; asleep: {} feed reads once left, {} calls while its entry waited, {} feed reads through them, fresh writer {}, {} moved, shown {:?}, the log renders {:?}, ended {:?}",
+        "H1 retired: {before} owed before, {writers} writers, {read} page reads once rotated, {owed} owed after it, {later} page reads once bounded again, {landed} owed once bounded again; asleep: {} feed reads once left, {} calls while its entry waited, {} feed reads through them, fresh writer {}, {} moved, shown {:?}, the log renders {:?}, ended {:?}",
         played.left,
         played.calls,
         played.followed,
@@ -4137,9 +4137,9 @@ fn rotations_gate(dir: &Path) -> Result<bool, String> {
     for (name, measured, expected) in [
         ("retired: answered, its rows unbrought: owed", before, 1),
         ("retired: the store rotated", writers, 2),
-        ("retired: its rows unbrought: the page read again", read, 1),
-        ("retired: that one read: its rows landed", owed, 0),
-        ("retired: its rows landed: no page read again", later, 0),
+        ("retired: rotated: no page read again", read, 0),
+        ("retired: rotated, its rows unbrought: still owed", owed, 1),
+        ("retired: bounded again: no page read again", later, 0),
         ("retired: its rows brought: idle", landed, 0),
         ("asleep: left, feeds followed", played.left, 0),
         (

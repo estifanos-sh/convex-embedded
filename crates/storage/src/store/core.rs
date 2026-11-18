@@ -319,6 +319,13 @@ impl EmbeddedStore {
         }));
     }
 
+    /// Ends the instance as a failed durable sync does (docs/spec/storage/end.md, Sync), which
+    /// the reopen gates drive the core's reopen with.
+    #[cfg(feature = "bench")]
+    pub fn unsynced(&self) {
+        drop(self.driver.failed(lsm::Error::Indeterminate));
+    }
+
     pub fn job(&self, work: &mut dyn FnMut(&Self)) -> Result<(), StorageError> {
         if self.driver.ended() {
             return Err(StorageError::Ended);

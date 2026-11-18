@@ -40,6 +40,11 @@ struct Current {
 }
 
 impl Served {
+    /// The install that waits on this placing.
+    pub(crate) const fn call(&self) -> u32 {
+        self.call
+    }
+
     pub(crate) fn op(&self) -> Option<u32> {
         self.current.as_ref().map(|current| current.op)
     }
@@ -49,9 +54,6 @@ impl Core {
     /// Installs the pack whose manifest is `root` once the `files` a development server serves are
     /// placed beside it.
     pub(crate) fn pack(&mut self, now: Time, call: u32, root: Root, files: Vec<PackFile>) {
-        if self.served.is_some() {
-            return self.outbox.settle(call, failed(&busy()));
-        }
         let path = std::path::Path::new(&root.manifest);
         let manifest = path
             .file_name()
@@ -199,13 +201,6 @@ impl Core {
 fn verified(bytes: &[u8], key: Option<&pack::Key>) -> Result<(), pack::Error> {
     let manifest = pack::Manifest::decode(bytes, &runtime::ENGINE)?;
     key.map_or(Ok(()), |key| manifest.verify(key))
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn busy() -> Failure {
-    Failure::coded("EMBEDDED_INVARIANT", "a pack is already being placed")
 }
 
 #[cold]

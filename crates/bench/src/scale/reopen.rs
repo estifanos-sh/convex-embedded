@@ -21,13 +21,17 @@
 //! - `turns while stopping`: the turns from the end until the restored watch publishes, while an
 //!   action sleeps `n` ms: the stopping core idles until the action's wake, its suspended watch
 //!   owing no turn.
+//! - `install across a reopen`: an install whose pack's schema differs from the one the store
+//!   stands on, the instance ended by a failed durable sync or corrupt bytes after each of the
+//!   migration's units: the host's install answers once, as done or a typed refusal, and a done
+//!   one left the store on the pack's schema, so a later install migrates nothing.
 
 use std::path::Path;
 
 use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Replay, Reply, WatchChange};
 use value::{Object, Value};
 
-use super::device::{Driven, Played, id, request, watch_args};
+use super::device::{Driven, Played, id, now, place, request, schema, watch_args};
 use super::scheduled::args;
 
 enum Seen {
@@ -151,6 +155,244 @@ fn rerouted(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
             .filter(|seen| matches!(seen, Seen::Publish { failed: true, .. }))
             .count(),
     ))
+}
+
+#[derive(Clone, Copy)]
+enum End {
+    Unsynced,
+    Corrupt,
+}
+
+impl End {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Unsynced => "a failed sync",
+            Self::Corrupt => "corrupt bytes",
+        }
+    }
+
+    fn end(self, core: &kernel::Core) {
+        match self {
+            Self::Unsynced => core.unsynced(),
+            Self::Corrupt => core.corrupted(),
+        }
+    }
+}
+
+/// What the host heard of the install the instance's end interrupted.
+struct Installed {
+    /// The migration's units the core ran, those before the turn that answered the install, and
+    /// whether the end came before it answered.
+    units: usize,
+    answered: usize,
+    ended: bool,
+    /// The answers to the install, and the refusal's code among them.
+    answers: usize,
+    refused: Option<String>,
+    /// The units a later install over the same store ran.
+    again: usize,
+}
+
+/// The migrated units and the install's answers in one exchange of `driven`'s core.
+fn installing(
+    driven: &mut Driven,
+    inputs: Vec<CoreInput>,
+    call: u32,
+    units: &mut usize,
+    answers: &mut Vec<CoreAnswer>,
+) -> Result<bool, String> {
+    driven.step += 1;
+    let reply = driven.core.run(now(driven.step), inputs);
+    Reply::decode(&reply, &mut |input| {
+        let busy = input.bool()?;
+        if input.bool()? {
+            input.f64()?;
+        }
+        while !input.rest().is_empty() {
+            match CoreEffect::decode(input)? {
+                CoreEffect::Migrated { .. } => *units += 1,
+                CoreEffect::Settle {
+                    call: settled,
+                    answer,
+                } if settled == call => answers.push(answer),
+                _ => {}
+            }
+        }
+        Ok(busy)
+    })
+    .map_err(|failure| failure.message)
+}
+
+/// The pack's install over a store laid out for another schema, its instance ended by `end` once
+/// `after` of the migration's units ran (never, with `None`), then a second core's install over
+/// the store the first left (docs/spec/storage/end.md, Reopen; docs/spec/storage/migration.md,
+/// Install).
+fn installs(pack: &str, dir: &Path, after: Option<usize>, end: End) -> Result<Installed, String> {
+    let path = dir.join(format!(
+        "installs-{}-{}",
+        matches!(end, End::Corrupt),
+        after.map_or(0, |after| after + 1)
+    ));
+    std::fs::remove_dir_all(&path).ok();
+    std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+    let placed = place(pack, &path.join("pack"))?;
+    let db = path.join("device.db").to_string_lossy().into_owned();
+    let target = schema(&placed)?;
+    let laid = storage::StoreSchema {
+        hash: "1".repeat(64),
+        tables: target.tables,
+    };
+    {
+        let store =
+            storage::EmbeddedStore::open(&db, "", super::driver::SIGNED_OUT, [9; 32], now(1))
+                .map_err(|error| error.to_string())?;
+        store
+            .migration()
+            .prepare(&laid)
+            .map_err(|error| error.to_string())?;
+    }
+    let install = |call| CoreInput::Install {
+        call,
+        root: placed.root.clone(),
+        files: Vec::new(),
+        icu: None,
+        key: None,
+        cache: None,
+    };
+    let mut driven = Driven::after(&db, false, 7, 1)?;
+    let (mut units, mut answers, mut ended) = (0, Vec::new(), false);
+    let mut answered = None;
+    let mut inputs = vec![install(1)];
+    for _ in 0..10_000 {
+        if !ended && after.is_some_and(|after| units >= after) && answers.is_empty() {
+            end.end(&driven.core);
+            ended = true;
+        }
+        let prior = units;
+        let busy = installing(
+            &mut driven,
+            std::mem::take(&mut inputs),
+            1,
+            &mut units,
+            &mut answers,
+        )?;
+        if answered.is_none() && !answers.is_empty() {
+            answered = Some(prior);
+        }
+        if !busy {
+            break;
+        }
+    }
+    driven
+        .core
+        .close(now(driven.step + 1))
+        .map_err(|error| error.to_string())?;
+    let refused = answers.iter().find_map(|answer| match answer {
+        CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure } => {
+            Some(failure.code.clone().unwrap_or_default())
+        }
+        _ => None,
+    });
+    let mut again = 0;
+    let mut later = Driven::after(&db, false, 8, driven.step + 2)?;
+    let mut inputs = vec![install(1)];
+    for _ in 0..10_000 {
+        if !installing(
+            &mut later,
+            std::mem::take(&mut inputs),
+            1,
+            &mut again,
+            &mut Vec::new(),
+        )? {
+            break;
+        }
+    }
+    later
+        .core
+        .close(now(later.step + 1))
+        .map_err(|error| error.to_string())?;
+    Ok(Installed {
+        units,
+        answered: answered.unwrap_or(units),
+        ended,
+        answers: answers.len(),
+        refused,
+        again,
+    })
+}
+
+/// R8: the host's install across a reopen, the instance ended after each unit its migration runs
+/// before the install answers; the deletions after it are no setup the host waits on.
+#[expect(clippy::use_debug, reason = "a red gate prints what it compared")]
+fn installs_gate(pack: &str, dir: &Path) -> Result<bool, String> {
+    let whole = installs(pack, dir, None, End::Unsynced)?;
+    let mut pass = whole.answers == 1 && whole.refused.is_none() && whole.again == 0;
+    println!(
+        "R8 install across a reopen, no end: {} units, {} before its answer, {} answers, refused \
+         {:?}, {} units again",
+        whole.units, whole.answered, whole.answers, whole.refused, whole.again
+    );
+    for end in [End::Unsynced, End::Corrupt] {
+        let (mut unended, mut unanswered, mut twice, mut untyped, mut unmigrated) =
+            (0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
+        for after in 0..=whole.answered {
+            let ran = installs(pack, dir, Some(after), end)?;
+            println!(
+                "R8 install across a reopen, {} after {after} of {} units: ended {}, {} units, {} \
+                 answers, refused {:?}, {} units again",
+                end.name(),
+                whole.answered,
+                ran.ended,
+                ran.units,
+                ran.answers,
+                ran.refused,
+                ran.again
+            );
+            unended += u64::from(!ran.ended);
+            unanswered += u64::from(ran.answers == 0);
+            twice += u64::from(ran.answers > 1);
+            untyped += u64::from(
+                ran.refused
+                    .as_deref()
+                    .is_some_and(|code| !code.starts_with("EMBEDDED_")),
+            );
+            unmigrated += u64::from(ran.refused.is_none() && ran.again > 0);
+        }
+        let n = count(whole.answered + 1);
+        for (name, unit, measured) in [
+            (
+                "install across a reopen",
+                "installs answered before their instance ended",
+                unended,
+            ),
+            (
+                "install across a reopen",
+                "installs never answered",
+                unanswered,
+            ),
+            ("install across a reopen", "installs answered twice", twice),
+            (
+                "install across a reopen",
+                "installs refused untyped",
+                untyped,
+            ),
+            (
+                "install across a reopen",
+                "installs answered done whose store a later install migrated",
+                unmigrated,
+            ),
+        ] {
+            pass &= super::none(
+                "R8",
+                &format!("{name}, {}", end.name()),
+                unit,
+                n,
+                measured,
+                measured,
+            );
+        }
+    }
+    Ok(pass)
 }
 
 /// The publications after the reopen at a sequence below one published before it, `n` commits on.
@@ -631,6 +873,7 @@ pub(super) fn run(pack: &str, dir: &Path) -> Result<bool, String> {
         large,
     );
     pass &= held(pack, dir, n)?;
+    pass &= installs_gate(pack, dir)?;
     Ok(pass)
 }
 
