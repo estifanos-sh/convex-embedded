@@ -282,8 +282,6 @@ struct Holding {
     /// landed at or past the transition its status showed it folded, for a page pair an outside
     /// write restored can read as current while the chunks are not (build5.md §2.5).
     chunked: u64,
-    /// The pair each minted record keyed against.
-    pairs: BTreeMap<i64, Pair>,
     pending: BTreeMap<i64, Pending>,
     /// A refusal asked for the chunks again (§2.5).
     ask: bool,
@@ -309,7 +307,6 @@ pub struct Resumed {
     pub name: String,
     pub counter: i64,
     pub writer: Option<Writer>,
-    pub pair: Pair,
     /// Whether its push was answered before the store closed.
     pub answered: bool,
 }
@@ -319,7 +316,6 @@ pub struct Resumed {
 pub struct Kept {
     pub saved: Saved,
     answered: Option<(Option<Version>, Page)>,
-    pairs: BTreeMap<i64, Pair>,
 }
 
 /// The driver's state as its store holds it at a fence.
@@ -404,24 +400,23 @@ impl Held {
         }
     }
 
-    /// The held state of a store that reopened under `writer`: each of `minted`, a record a call
-    /// minted, keyed against the pair it was minted with, so it goes again as it went (Lost); one
-    /// whose push was answered before the store closed and which no fold has yet settled pending
-    /// again under the writer it was minted under, a writer a rotation retired being retired
-    /// again. Its push's commit precedes every transition of the reopened session, so each
+    /// The held state of a store that reopened under `writer`: of `minted`, the records a call
+    /// minted (each goes again with the pair its row keeps, docs/spec/sync/push.yaml, Lost), each
+    /// one whose push was answered before the store closed and which no fold has yet settled
+    /// pending again under the writer it was minted under, a writer a rotation retired being
+    /// retired again. Its push's commit precedes every transition of the reopened session, so each
     /// judges it.
     #[must_use]
     pub fn resume(writer: Writer, minted: &[Resumed]) -> Self {
         let mut held = Self::new(writer);
         for record in minted {
             held.hold(&record.name);
-            let Some(holding) = held.fields.get_mut(&record.name) else {
-                continue;
-            };
-            holding.pairs.insert(record.counter, record.pair);
             if !record.answered {
                 continue;
             }
+            let Some(holding) = held.fields.get_mut(&record.name) else {
+                continue;
+            };
             let under = record.writer.unwrap_or(writer);
             holding.pending.insert(
                 record.counter,
@@ -449,7 +444,6 @@ impl Held {
                 answered: None,
                 page: None,
                 chunked: 0,
-                pairs: BTreeMap::new(),
                 pending: BTreeMap::new(),
                 ask: false,
             },
@@ -652,13 +646,9 @@ impl Held {
         }
         let mut fence = false;
         for (name, count) in &counts {
-            let holding = self.fields.get_mut(name).ok_or_else(|| broken("field"))?;
-            let pair = holding.pair();
+            let pair = self.fields.get(name).ok_or_else(|| broken("field"))?.pair();
             let held = field(fields, name)?;
             let sweep = held.mint(*count)?;
-            for counter in &sweep.minted {
-                holding.pairs.insert(*counter, pair);
-            }
             stamp(held, &sweep.minted, self.writer, pair);
             fence |= !sweep.minted.is_empty();
         }
@@ -704,20 +694,14 @@ impl Held {
             .filter(|record| record.phase != Phase::Sent)
             .take_while(|record| record.counter <= counter)
             .count();
-        let writer = self.writer;
-        let holding = self.holding(name)?;
-        let pair = holding.pair();
+        let pair = self.holding(name)?.pair();
         let sweep = held.mint(limit)?;
-        for minted in &sweep.minted {
-            holding.pairs.insert(*minted, pair);
-        }
-        stamp(held, &sweep.minted, writer, pair);
+        stamp(held, &sweep.minted, self.writer, pair);
         let record = held
             .records
             .get(&counter)
             .ok_or_else(|| broken("a held record a push names"))?;
-        let keyed = holding.pairs.get(&counter).copied().unwrap_or(pair);
-        Ok((record.row.clone(), keyed, !sweep.minted.is_empty()))
+        Ok((record.row.clone(), record.pair, !sweep.minted.is_empty()))
     }
 
     /// The push lane's call goes on the wire carrying `entries`, the held records its records
@@ -782,15 +766,15 @@ impl Held {
         let mut pairs = Vec::new();
         for (name, counters) in &by_field {
             let holding = self.fields.get(name).ok_or_else(|| broken("field"))?;
-            for (counter, row) in send_some(field(fields, name)?, counters) {
+            let held = field(fields, name)?;
+            for (counter, row) in send_some(held, counters) {
                 rows.insert((name.clone(), counter), row);
             }
             let pair = counters
                 .iter()
                 .next_back()
-                .and_then(|last| holding.pairs.get(last))
-                .copied()
-                .unwrap_or_else(|| holding.pair());
+                .and_then(|last| held.records.get(last))
+                .map_or_else(|| holding.pair(), |record| record.pair);
             pairs.push((name.clone(), pair));
         }
         let mut records = Vec::new();
@@ -1197,7 +1181,6 @@ impl Held {
                 Kept {
                     saved: field.save()?,
                     answered: holding.answered,
-                    pairs: holding.pairs.clone(),
                 },
             );
         }
@@ -1244,7 +1227,6 @@ impl Held {
             held.hold(name);
             let holding = held.holding(name)?;
             holding.answered = kept.answered;
-            holding.pairs.clone_from(&kept.pairs);
         }
         let mut order: Vec<(String, i64)> = Vec::new();
         for (name, counter) in &durable.order {

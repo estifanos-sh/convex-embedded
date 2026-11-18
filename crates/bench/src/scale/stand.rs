@@ -2923,6 +2923,11 @@ struct Titled {
     flipped: Option<String>,
     /// The device's `markers` reads, each with the writer it asks of.
     markers: Vec<(u64, String)>,
+    /// The next push holding a `titles:edit` runs, and its answer is lost on the wire.
+    withholding: bool,
+    /// Each `titles:edit` record the deployment ran, by its replica and mutation id: a resend under
+    /// one replica is answered from its receipt, under another it runs again.
+    ran: BTreeSet<(String, String)>,
 }
 
 impl Titled {
@@ -2960,6 +2965,8 @@ impl Titled {
             reclaiming: false,
             flipped: None,
             markers: Vec::new(),
+            withholding: false,
+            ran: BTreeSet::new(),
         }
     }
 
@@ -3114,9 +3121,17 @@ impl Titled {
         let records = request["records"].as_array()?;
         let (at, id) = (self.present, Self::id(self.present));
         let mut answers = Vec::new();
+        let mut edited = false;
         for record in records {
             let counter = record["counter"].as_i64().unwrap_or(-1);
             let edit = record["functionName"].as_str() == Some("titles:edit");
+            if edit {
+                edited = true;
+                self.ran.insert((
+                    request["replicaId"].as_str().unwrap_or_default().to_owned(),
+                    record["randomSeed"].as_str().unwrap_or_default().to_owned(),
+                ));
+            }
             if self.reclaiming && edit {
                 self.reclaiming = false;
                 answers.push(format!(
@@ -3152,6 +3167,10 @@ impl Titled {
             answers.push(format!(
                 r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"op":"put","table":"titles","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"r","n":{at},"title":"{title}"}},"plainHash":"h"}}],"effects":{{"inserts":{inserts},"schedules":[],"uploads":[],"revisions":[]}}}}"#
             ));
+        }
+        if edited && self.withholding {
+            self.withholding = false;
+            return None;
         }
         Some(format!(
             r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192}}}}"#,
@@ -3840,6 +3859,83 @@ fn clears(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     Ok(pass && few.answered && many.answered)
 }
 
+/// docs/spec/sync/auth/partitions.yaml, Clear and Unpushed: a held edit of row 0 whose push the
+/// deployment ran, then a clear: answered before it (`flying` false), or with its answer lost on
+/// the wire when the clear came. Answers how many times the deployment ran the edit, a run under
+/// each replica it reached.
+fn flight(pack: &str, dir: &Path, count: u32, flying: bool) -> Result<usize, String> {
+    let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
+    started(&mut driven, &root, true)?;
+    let mut deployment = Titled::new(count);
+    deployment.flipping = true;
+    deployment.answer(&mut driven)?;
+    let window = object(vec![
+        ("run", Value::String("r".to_owned())),
+        ("lo", Value::Float64(0.0)),
+        ("hi", Value::Float64(f64::from(count))),
+    ]);
+    driven.drive(vec![CoreInput::Watch {
+        watch: WINDOW,
+        provider: 0,
+        request: request(CallKind::Query, "titles:window", &window),
+        hosted: true,
+    }])?;
+    deployment.answer(&mut driven)?;
+    deployment.withholding = flying;
+    driven.call(
+        CallKind::Mutation,
+        "titles:edit",
+        &object(vec![
+            ("id", Value::String(Titled::id(0))),
+            ("pos", Value::Float64(99.0)),
+            ("remove", Value::Float64(0.0)),
+            ("text", Value::String("e".to_owned())),
+        ]),
+    )?;
+    deployment.answer(&mut driven)?;
+    if deployment.ran.is_empty() {
+        return Err("stand: the edit was never pushed".to_owned());
+    }
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Reset { call }])?;
+    if !matches!(driven.settled(call), Some(CoreAnswer::Done)) {
+        return Err("stand: the clear was not answered".to_owned());
+    }
+    deployment.answer(&mut driven)?;
+    let step = driven.step;
+    driven
+        .core
+        .close(super::device::now(step + 1))
+        .map_err(|error| error.to_string())?;
+    Ok(deployment.ran.len())
+}
+
+/// docs/spec/sync/auth/partitions.yaml, Unpushed: a write lands once whatever a clear meets of its
+/// push.
+fn flights(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let mut pass = true;
+    for (flying, venue) in [(false, "answered"), (true, "its answer lost on the wire")] {
+        let (few, many) = (
+            flight(pack, &dir.join(format!("flight-{flying}-n")), n, flying)?,
+            flight(
+                pack,
+                &dir.join(format!("flight-{flying}-10n")),
+                10 * n,
+                flying,
+            )?,
+        );
+        pass &= super::one(
+            "Unpushed",
+            &format!("deployment runs of a held edit pushed before a clear, {venue}"),
+            "runs",
+            u64::from(n),
+            few as u64,
+            many as u64,
+        );
+    }
+    Ok(pass)
+}
+
 /// docs/spec/queries/watches.yaml, Copied
 fn copies(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     let (few, many) = (
@@ -4092,7 +4188,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
-        eprintln!("usage: bench scale stand <pack> [dir] [copied|cleared|rejected]");
+        eprintln!("usage: bench scale stand <pack> [dir] [copied|cleared|rejected|flight]");
         return ExitCode::FAILURE;
     };
     let dir = args.get(1).map_or_else(
@@ -4111,6 +4207,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         }
         Some("cleared") => clears(pack, dir.as_path(), 50),
         Some("rejected") => rejects(pack, dir.as_path(), 50),
+        Some("flight") => flights(pack, dir.as_path(), 50),
         _ => gates(pack, &dir),
     };
     std::fs::remove_dir_all(&dir).ok();

@@ -2140,6 +2140,9 @@ fn resent(kept: bool) -> Out<(Pair, Pair, usize)> {
         for record in &mut saved.records {
             *record = Kept::decode(&record.encode().map_err(|error| held(&error))?)
                 .map_err(|refusal| refusal.to_string())?;
+            if !kept {
+                record.pair = Pair::default();
+            }
         }
         *field = Field::open(&saved).map_err(|error| held(&error))?;
         for record in field.records.values() {
@@ -2148,7 +2151,6 @@ fn resent(kept: bool) -> Out<(Pair, Pair, usize)> {
                     name: name.clone(),
                     counter: record.counter,
                     writer: record.writer,
-                    pair: if kept { record.pair } else { Pair::default() },
                     answered: false,
                 });
             }

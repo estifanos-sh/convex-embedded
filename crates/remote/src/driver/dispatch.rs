@@ -565,7 +565,6 @@ impl PushLane {
                                         name: name.clone(),
                                         counter: record.counter,
                                         writer: record.writer,
-                                        pair: record.pair,
                                         answered: false,
                                     },
                                     record.mutation.id.clone(),

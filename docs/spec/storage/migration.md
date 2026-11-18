@@ -23,8 +23,9 @@ every row against the document validator whole, and cut over in a FULL commit.
 Each identity's queue is cut at the first mutation the schema refuses (by placement, and after-images
 against the validator with collaborative fields optional), with what depends on it; each cut call
 stays a rejected revision and is settled in the outbox by the first reconcile of its partition after
-the cutover (storage/outbox.md, Reconcile), its held records leaving their fields there so no row
-shows its write, and a migration that fails leaves every call live.
+the cutover (storage/outbox.md, Reconcile), its held records leaving there each field the target
+still holds as replicated text, so no such row shows its write (one the cut placed on the device
+keeps it, the device's own row), and a migration that fails leaves every call live.
 
 ## Units
 
