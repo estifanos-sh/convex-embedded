@@ -11,8 +11,8 @@
 //! is a unique scalar, so the oracle reads identities.
 
 use remote::held::{
-    Answer, Call, Chunks, Code, Controls, Durable, Fields, Held, Marker, Page, Settled, Status,
-    Transition, Verdict, Version,
+    Answer, Call, Chunks, Code, Controls, Durable, Fields, Held, Marker, Page, Pair, Resumed,
+    Settled, Status, Transition, Verdict, Version,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Writer;
@@ -24,7 +24,7 @@ use sequence::chunk::mint::{Minted, mint};
 use sequence::chunk::op::Op;
 use sequence::chunk::text::{Span, Text};
 use sequence::chunk::writers::Writers;
-use storage::held::{Cell, Field, State};
+use storage::held::{Cell, Field, Kept, Phase, State};
 
 use super::world::{
     Container, Control, Out, Random, char_id, fault, id_char, ratio, translate, writer,
@@ -2098,6 +2098,116 @@ fn flip() -> Out<()> {
     Ok(())
 }
 
+/// A device's call is lost on the wire, another device's write folds, and the device's store
+/// reopens as the product's does (its held state resumed from the records its store keeps, every
+/// kept row through its bytes) before its push lane takes the record again: it goes with the pair
+/// its row was minted with (docs/spec/sync/push.yaml, Lost). `kept` false resumes with no pair, as a store
+/// that does not keep it. Answers the pair minted, the pair resent, and the restored refusals
+/// the resend met.
+fn resent(kept: bool) -> Out<(Pair, Pair, usize)> {
+    let config = Config {
+        devices: 2,
+        refuse: 0.0,
+        delay: false,
+        handler: Handler::Write,
+        ..Config::BASE
+    };
+    let mut world = World::new(config, 7)?;
+    world.insert(0, 2, 2)?;
+    world.send(0)?;
+    world.fold()?;
+    world.exchange(0)?;
+    world.insert(0, 4, 1)?;
+    let device = world.device(0)?;
+    let lost = device
+        .held
+        .send(&mut device.fields)
+        .map_err(|error| format!("send: {error}"))?
+        .ok_or("resent: a call")?;
+    let minted = lost
+        .pairs
+        .first()
+        .map(|(_, pair)| *pair)
+        .ok_or("resent: a pair")?;
+    world.insert(1, 1, 1)?;
+    world.send(1)?;
+    world.fold()?;
+    let device = world.device(0)?;
+    let writer = device.held.writer;
+    let mut resumed = Vec::new();
+    for (name, field) in &mut device.fields {
+        let mut saved = field.save().map_err(|error| held(&error))?;
+        for record in &mut saved.records {
+            *record = Kept::decode(&record.encode().map_err(|error| held(&error))?)
+                .map_err(|refusal| refusal.to_string())?;
+        }
+        *field = Field::open(&saved).map_err(|error| held(&error))?;
+        for record in field.records.values() {
+            if record.phase != Phase::Local {
+                resumed.push(Resumed {
+                    name: name.clone(),
+                    counter: record.counter,
+                    writer: record.writer,
+                    pair: if kept { record.pair } else { Pair::default() },
+                    answered: false,
+                });
+            }
+        }
+    }
+    device.held = Held::resume(writer, &resumed);
+    device.held.hold(FIELD);
+    device.delivered = 0;
+    world.exchange(0)?;
+    let device = world.device(0)?;
+    let (_, counter, _) = lost.records.first().ok_or("resent: a record")?;
+    let (_, resent, fence) = device
+        .held
+        .minted(&mut device.fields, FIELD, *counter)
+        .map_err(|error| format!("minted: {error}"))?;
+    let call = device
+        .held
+        .fly(&mut device.fields, &[(FIELD.to_owned(), *counter)], fence)
+        .map_err(|error| format!("fly: {error}"))?;
+    let cost = device.cost;
+    let before = world.deployment.restored;
+    let answer = world
+        .deployment
+        .push(&call, &|_| cost, &world.config, &mut world.next_id)?;
+    let refused = world.deployment.restored - before;
+    let device = world.device(0)?;
+    let settled = device
+        .held
+        .answer(&mut device.fields, answer)
+        .map_err(|error| format!("answer: {error}"))?;
+    world.settle(0, &settled);
+    Ok((minted, resent, refused))
+}
+
+/// The resend gate: a lost call goes again after a reopen with its rows' pairs, against a store
+/// that keeps none.
+fn resend() -> Out<()> {
+    let shown = |pair: Pair| {
+        let one = |version: Option<Version>| {
+            version.map_or_else(|| "none".to_owned(), |version| version.counter.to_string())
+        };
+        format!("{}/{}", one(pair.control), one(pair.row))
+    };
+    let (unkept, dropped, unkept_refused) = resent(false)?;
+    let (minted, again, refused) = resent(true)?;
+    println!(
+        "{}",
+        serde_json::json!({"driver": "resend", "minted": shown(minted), "resent": shown(again), "restoredRefusals": refused, "unkeptMinted": shown(unkept), "unkeptResent": shown(dropped), "unkeptRestoredRefusals": unkept_refused})
+    );
+    if minted != again {
+        return Err(format!(
+            "chunk driver resend: minted with {}, resent with {}",
+            shown(minted),
+            shown(again)
+        ));
+    }
+    Ok(())
+}
+
 /// One keystroke of drain-text's typist at `cursor`: it jumps with probability 1/20 and
 /// backspaces with probability 1/10, else types one char.
 fn keystroke(world: &mut World, index: usize, cursor: &mut usize) -> Out<()> {
@@ -2227,6 +2337,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         }
         [case, ..] if case == "stale" => stale(control("digest")),
         [case] if case == "flip" => flip(),
+        [case] if case == "resend" => resend(),
         [case, ..] if case == "order" => order(control("anchor")),
         [case, ..] if case == "drain" => drain(control("unlined")),
         [case, seeds] if case == "reopen" => reopen(
@@ -2234,6 +2345,6 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
                 .parse()
                 .map_err(|_| "chunk driver reopen: seeds".to_owned())?,
         ),
-        _ => Err("usage: chunk driver contract <seeds> [control] | stale [digest] | flip | order [anchor] | drain [unlined] | reopen <seeds> | kernel [open|once]".to_owned()),
+        _ => Err("usage: chunk driver contract <seeds> [control] | stale [digest] | flip | resend | order [anchor] | drain [unlined] | reopen <seeds> | kernel [open|once]".to_owned()),
     }
 }

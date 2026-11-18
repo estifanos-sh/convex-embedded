@@ -11,7 +11,7 @@ use sequence::chunk::op::{Op, Row};
 use sequence::chunk::text::Span;
 
 use super::Field;
-use super::record::Phase;
+use super::record::{Pair, Phase};
 use super::view::{Cell, Handle, State, lost};
 use crate::error::StorageError;
 
@@ -330,6 +330,8 @@ impl Field {
             .ok_or_else(|| lost("record"))?;
         record.phase = Phase::Local;
         record.row.clear();
+        record.writer = None;
+        record.pair = Pair::default();
         for (insert, after) in record.inserts.iter_mut().zip(anchors) {
             insert.after = after;
         }

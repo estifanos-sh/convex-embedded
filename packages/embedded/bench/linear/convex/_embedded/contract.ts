@@ -458,6 +458,7 @@ const entries = {
   },
   structured: {
     add: { kind: "mutation", placement: "replicated", visibility: "public" },
+    append: { kind: "mutation", placement: "replicated", visibility: "public" },
     block: { kind: "query", placement: "replicated", visibility: "public" },
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
     held: { kind: "query", placement: "replicated", visibility: "public" },
@@ -544,7 +545,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);
 
-export const moduleGraphHash = "d720ea0f421d0c68917ad9c95d12a7d2940900f77243f8eb1a33051323d16a57";
+export const moduleGraphHash = "a72c2e521994e4cca32fa0d8a7cfca7684b0cd875cca56e6734c3c3de56b2963";
 
 export const schemaHash = "268c1cf629af0b07380fcdab5b15dbddc23e88f0af6085d9028b679e85369f97";
 

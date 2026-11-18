@@ -15,6 +15,7 @@ import { Verdict } from "./verdict";
 import type { Landing } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Conflicts } from "../../../docs/spec/fields/conflicts.yaml";
 import type { Diff } from "../../../docs/spec/fields/kinds.yaml";
+import type { Runs } from "../../../docs/spec/mutations/replay.yaml";
 
 const reference = (name: string) => makeFunctionReference<"mutation">(`structured:${name}`);
 const create = reference("create");
@@ -80,6 +81,8 @@ export class StructuredCheck {
       ms: number;
       pass: boolean;
     }[] = [];
+    at = "inserted";
+    failures.push(...(await this.inserted()));
     const only = (process.env.EMBEDDED_STRUCTURED_SEEDS ?? "")
       .split(",")
       .filter(Boolean)
@@ -139,6 +142,53 @@ export class StructuredCheck {
       await writeFile(path, JSON.stringify(report, null, 2));
     }
     process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /**
+   * A block placed offline and appended to through its index, both in the device's next push: the
+   * append names, only in its held field, the row an earlier record of the call inserts, so it runs
+   * after that record, and the text lands ({@link Runs}).
+   */
+  private async inserted(): Promise<string[]> {
+    const { url, stores, settleMs } = this.setting;
+    const run = crypto.randomUUID().slice(0, 8);
+    const path = join(stores, `structured-${run}-inserted`, "store.db");
+    const bounded = <T>(waited: Promise<T>): Promise<T | undefined> =>
+      Promise.race([
+        waited,
+        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), settleMs)),
+      ]);
+    const hosted = new ConvexHttpClient(url);
+    await hosted.mutation(create, { run, name: "sheet" });
+    const holding = new Replica(path, url);
+    await holding.open(true);
+    holding.watch(held, { run }, () => undefined);
+    const holds = await bounded(holding.until(snapshot, { run }, (sheet) => sheet !== null));
+    await holding.close();
+    const offline = new Replica(path, url);
+    await offline.open(false);
+    await offline.mutation(reference("place"), { run, content: "b" });
+    await offline.mutation(reference("append"), { run, text: "x" });
+    await offline.close();
+    const device = new Replica(path, url);
+    await device.open(true);
+    const idle = (await bounded(device.idle().then(() => true))) === true;
+    const state = JSON.stringify(device.state()).slice(0, 300);
+    const there = record(await hosted.query(held, { run }));
+    await device.destroy();
+    const blocks = there?.["blocks"];
+    const content = JSON.stringify(
+      Array.isArray(blocks) ? blocks.map((row) => record(row)?.["content"]) : blocks,
+    );
+    console.log(
+      `structured inserted: a block placed and appended to offline, one push: idle ${idle}, the deployment's content ${content}`,
+    );
+    const failures: string[] = [];
+    if (holds === undefined) failures.push("inserted: the device never held the sheet");
+    if (!idle) failures.push(`inserted: the device never went idle: ${state}`);
+    if (content !== JSON.stringify(["bx"]))
+      failures.push(`inserted: the deployment shows ${JSON.stringify(there)}`);
+    return failures;
   }
 
   /** A uniform draw below `bound` from the case's seed (mulberry32). */

@@ -34,10 +34,10 @@ use std::process::ExitCode;
 
 use super::store::{
     Carry, Damage, argued as probe_argued, carry_failing, cleared as probe_cleared,
-    cut as probe_cut, doubled as probe_doubled, doubled_full as probe_doubled_full,
-    elsewhere as probe_elsewhere, emptied as probe_emptied, filed as probe_filed,
-    foreign as probe_foreign, retyping as probe_retyping, revived as probe_revived,
-    rotted as probe_rotted, stale as probe, stranded as probe_stranded,
+    cut as probe_cut, cut_held as probe_cut_held, doubled as probe_doubled,
+    doubled_full as probe_doubled_full, elsewhere as probe_elsewhere, emptied as probe_emptied,
+    filed as probe_filed, foreign as probe_foreign, retyping as probe_retyping,
+    revived as probe_revived, rotted as probe_rotted, stale as probe, stranded as probe_stranded,
     uncarried as probe_uncarried, unkept as probe_unkept, unplaced as probe_unplaced,
     unsettled as probe_unsettled, wiped as probe_wiped,
 };
@@ -264,6 +264,38 @@ fn filled(n: usize) -> Result<bool, String> {
     Ok(pass)
 }
 
+fn cut_held(dir: &std::path::Path, n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        probe_cut_held(dir, n, false).map_err(fail)?,
+        probe_cut_held(dir, 10 * n, false).map_err(fail)?,
+    );
+    let placed = (
+        probe_cut_held(dir, n, true).map_err(fail)?,
+        probe_cut_held(dir, 10 * n, true).map_err(fail)?,
+    );
+    Ok(whole(
+        "F8",
+        "outbox migration cut over, placed on the device: held records the cut calls wrote",
+        "records",
+        n as u64,
+        (placed.0.0, placed.1.0),
+    ) & whole(
+        "F8",
+        "outbox migration cut over: held records the cut calls wrote",
+        "records",
+        n as u64,
+        (small.0, large.0),
+    ) & super::none(
+        "F8",
+        "outbox migration cut over: held records of cut calls left in their fields",
+        "records",
+        n as u64,
+        small.1,
+        large.1,
+    ))
+}
+
 fn store(n: usize) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
     let fail = |error: storage::StorageError| error.to_string();
@@ -306,6 +338,7 @@ fn store(n: usize) -> Result<bool, String> {
         small.2,
         large.2,
     );
+    pass &= cut_held(&dir, n)?;
     pass &= whole(
         "F9",
         "outbox partition cleared: unsent calls queued again",

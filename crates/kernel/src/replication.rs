@@ -201,7 +201,7 @@ impl Core {
     }
 
     /// Ends the running client, which the next turn lets go of and starts again.
-    fn restart(&mut self) {
+    pub(crate) fn restart(&mut self) {
         if matches!(&self.client, ClientState::Active(client) if client.running()) {
             self.stop_client(NOBODY);
         }

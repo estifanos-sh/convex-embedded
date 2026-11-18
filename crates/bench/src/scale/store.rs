@@ -52,8 +52,8 @@ use storage::{
     Value,
 };
 use storage::{
-    SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind, ScheduledJob, ScheduledState,
-    UploadLeaseWrite, UploadPlace,
+    MergeFieldDef, MergeFieldKind, SCHEDULED_JOB_RETENTION_MS, ScheduledFunctionKind, ScheduledJob,
+    ScheduledState, UploadLeaseWrite, UploadPlace,
 };
 use value::Object;
 
@@ -1688,6 +1688,151 @@ pub(super) fn cut(dir: &Path, held: usize) -> Result<(u64, u64, u64), StorageErr
     image(&path, &copy)?;
     let emptied = requeued(&reopen(&copy, true)?)?;
     Ok((failed, replayed, emptied))
+}
+
+/// `notes` with a text field `body`, which the held store holds.
+fn bodied() -> StoreSchema {
+    StoreSchema {
+        hash: "0".repeat(64),
+        tables: vec![std::sync::Arc::new(TableDef {
+            name: NOTES.to_owned(),
+            placement: TablePlacement::Replicated,
+            columns: Vec::new(),
+            merge_fields: vec![MergeFieldDef {
+                field: "body".to_owned(),
+                kind: MergeFieldKind::Text,
+                optional: false,
+                validator: None,
+                shape: None,
+                member: None,
+            }],
+            document: None,
+            indexes: Vec::new(),
+            search_indexes: Vec::new(),
+        })],
+    }
+}
+
+/// The target a migration cuts `bodied`'s calls by: its rows placed on the device, or a
+/// validator that requires a `rank` none of them wrote.
+fn cutting(placed: bool) -> StoreSchema {
+    if placed {
+        return local();
+    }
+    let mut schema = bodied();
+    schema.hash = "1".repeat(64);
+    let rank = Value::Object(Object::from([
+        (
+            "fieldType".to_owned(),
+            Value::Object(Object::from([(
+                "type".to_owned(),
+                Value::String("string".to_owned()),
+            )])),
+        ),
+        ("optional".to_owned(), Value::Boolean(false)),
+    ]));
+    let document = Value::Object(Object::from([
+        ("type".to_owned(), Value::String("object".to_owned())),
+        (
+            "value".to_owned(),
+            Value::Object(Object::from([("rank".to_owned(), rank)])),
+        ),
+    ]));
+    let mut notes = (*schema.tables[0]).clone();
+    notes.document = Some(storage::json::text(&document));
+    schema.tables = vec![std::sync::Arc::new(notes)];
+    schema
+}
+
+/// docs/spec/storage/migration.md, Policy: the held records the calls a migration cut wrote (each
+/// typing into the row the call before it inserted), before the cut and still in their fields once
+/// the cut calls settled, each call kept as a `rejected` revision; `placed`, cut by moving their
+/// table to the device, else by a validator.
+pub(super) fn cut_held(dir: &Path, held: usize, placed: bool) -> Result<(u64, u64), StorageError> {
+    let path = fresh(dir, &format!("scale-cut-held-{held}-{placed}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    store.migration().prepare(&bodied())?;
+    store.outbox().carried()?;
+    for at in 0..held {
+        for (mutation, write, body) in [
+            (
+                format!("seed{at}"),
+                RunWrite::Insert {
+                    table: NOTES.to_owned(),
+                    id: note(at),
+                    root: true,
+                },
+                String::new(),
+            ),
+            (
+                format!("held{at}"),
+                RunWrite::Patch {
+                    table: NOTES.to_owned(),
+                    id: note(at),
+                    unset: Vec::new(),
+                    time: None,
+                    root: true,
+                },
+                format!("typed {at}"),
+            ),
+        ] {
+            store.run().start(RunStart {
+                device: false,
+                args: Some(Value::Object(Object::new())),
+                call: None,
+                push: Some(RunPush {
+                    mutation_id: mutation,
+                    function: "notes:put".to_owned(),
+                    id_paths: Vec::new(),
+                    schema_hash: "0".repeat(64),
+                    module_graph_hash: "0".repeat(64),
+                    handed: None,
+                    declared: Vec::new(),
+                }),
+            })?;
+            let mut row = Object::new();
+            row.insert("body", Value::String(body));
+            store
+                .run()
+                .write(&write, ROOM, &Value::Object(row).encode())?;
+            store.run().finish(RunFinish::Returned {
+                result: None,
+                commit_ts: false,
+                effects: RunEffects::default(),
+                changes: false,
+            })?;
+        }
+    }
+    let shown = |store: &EmbeddedStore| -> Result<u64, StorageError> {
+        let (shown, _) = store.fields().held(&[], |holds| {
+            Ok(holds
+                .fields
+                .values()
+                .flat_map(|field| field.records.values())
+                .filter(|record| record.mutation.id.starts_with("held"))
+                .count() as u64)
+        })?;
+        Ok(shown)
+    };
+    let written = shown(&store)?;
+    let schema = cutting(placed);
+    let target = storage::Target::new(schema.clone())?;
+    let migration = store.migration();
+    let generation = migration.prepare(&schema)?.candidate_generation;
+    while !migration.copy().step(generation)?.done {}
+    while !migration.policy().step(&target, generation)?.done {}
+    migration.finalize(&schema, generation)?;
+    migration.bind(&schema, generation)?;
+    while !migration.materialize().step(generation)?.done {}
+    let mut at = storage::Check::default();
+    while !migration.check(&target, generation, &mut at)?.done {}
+    migration.unbind()?;
+    migration.cutover(&schema, generation)?;
+    store.outbox().carry()?;
+    let left = shown(&store)?;
+    store.close()?;
+    Ok((written, left))
 }
 
 /// docs/spec/storage/outbox.md, Incompatible: whether a later version's outbox refused the open,

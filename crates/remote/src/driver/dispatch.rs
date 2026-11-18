@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     RemoteError, RemoteResult, RemoteTick,
-    held::{Answer, Code, Held, Settled, Verdict},
+    held::{Answer, Code, Held, Resumed, Settled, Verdict},
     json::Json,
     protocol,
     push::{
@@ -560,19 +560,27 @@ impl PushLane {
                             .values()
                             .filter(|record| record.phase != storage::held::Phase::Local)
                             .map(|record| {
-                                (name.clone(), record.counter, record.mutation.id.clone())
+                                (
+                                    Resumed {
+                                        name: name.clone(),
+                                        counter: record.counter,
+                                        writer: record.writer,
+                                        pair: record.pair,
+                                        answered: false,
+                                    },
+                                    record.mutation.id.clone(),
+                                )
                             })
                     })
                     .collect::<Vec<_>>())
             })?;
             let queue = store.remote().envelope();
-            let mut answered = Vec::new();
-            for (name, counter, mutation) in sent {
-                if queue.seq(&mutation)?.is_none() {
-                    answered.push((name, counter));
-                }
+            let mut minted = Vec::with_capacity(sent.len());
+            for (mut record, mutation) in sent {
+                record.answered = queue.seq(&mutation)?.is_none();
+                minted.push(record);
             }
-            Ok(Held::resume(writer, &answered))
+            Ok(Held::resume(writer, &minted))
         })
     }
 

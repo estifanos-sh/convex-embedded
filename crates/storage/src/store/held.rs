@@ -411,6 +411,56 @@ impl Txn<'_> {
 }
 
 impl Txn<'_> {
+    /// The held records the calls `cut` wrote leave their fields, so no row shows them: a
+    /// migration cut each call, which stays a `rejected` revision (docs/spec/storage/migration.md,
+    /// Policy). A field the schema no longer holds shows nothing to leave.
+    pub(crate) fn held_cut(&self, cut: &[String]) -> Result<Written, StorageError> {
+        let cut: rustc_hash::FxHashSet<&str> = cut.iter().map(String::as_str).collect();
+        let holding: Vec<(String, HeldPlace)> = {
+            let holds = self.holds()?;
+            holds
+                .fields
+                .iter()
+                .filter(|(_, field)| {
+                    field
+                        .records
+                        .values()
+                        .any(|record| cut.contains(record.mutation.id.as_str()))
+                })
+                .filter_map(|(name, _)| Some((name.clone(), holds.places.get(name)?.clone())))
+                .collect()
+        };
+        let mut names = Vec::with_capacity(holding.len());
+        for (name, place) in holding {
+            if self
+                .fields_kind(&place.table, &place.name)
+                .is_ok_and(|kind| holds(&kind))
+            {
+                names.push(name);
+            }
+        }
+        if names.is_empty() {
+            return Ok(Written::default());
+        }
+        self.held_with(&names, &mut |holds| {
+            for name in &names {
+                let Some(field) = holds.fields.get_mut(name) else {
+                    continue;
+                };
+                let counters: Vec<i64> = field
+                    .records
+                    .values()
+                    .filter(|record| cut.contains(record.mutation.id.as_str()))
+                    .map(|record| record.counter)
+                    .collect();
+                for counter in counters {
+                    field.refuse(counter)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// The held fields, read in from the store at the first touch after it opened: a reopen
     /// reads each field's chunks and pending records as they were flushed, and folds nothing.
     fn holds(&self) -> Result<MutexGuard<'_, Holds>, StorageError> {

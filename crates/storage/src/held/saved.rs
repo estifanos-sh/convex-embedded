@@ -5,6 +5,7 @@
 //! view held.
 
 use rustc_hash::FxHashSet;
+use sequence::Writer;
 use sequence::chunk::codec::{self, Chunk, Names};
 use sequence::chunk::key::{Run, resolve};
 use sequence::chunk::map::Maps;
@@ -14,7 +15,7 @@ use sequence::chunk::text::{Seg, Span, Text};
 use value::{Reader, Refusal, Writer as Bytes};
 
 use super::Field;
-use super::record::{Anchor, Delete, Insert, Mutation, Phase, Record, Target};
+use super::record::{Anchor, Delete, Insert, Mutation, Pair, Phase, Record, Target, Version};
 use super::view::{Cell, Handle, State, inc_of, lost};
 use crate::error::StorageError;
 
@@ -28,6 +29,10 @@ pub struct Kept {
     pub deletes: Vec<Target>,
     /// Its minted row, sent again byte for byte after a crash past the call's fence.
     pub row: Option<Vec<Op>>,
+    /// The writer its row was minted under.
+    pub writer: Option<Writer>,
+    /// The pair its row keyed against.
+    pub pair: Pair,
     /// The chars of its minted row a folded delete took from the view before the row's own
     /// answer came: its insert was refused (commit order), the answer not yet landed.
     pub gone: Vec<u32>,
@@ -118,12 +123,15 @@ impl Field {
             inserts,
             deletes,
             row: (record.phase != Phase::Local).then(|| record.row.clone()),
+            writer: record.writer.filter(|_| record.phase != Phase::Local),
+            pair: record.pair,
             gone,
         })
     }
 
     /// The bytes of a pending record's row (`kept = zig(counter) lp(mutation id) u64(time bits)
-    /// uv(inserts) (anchor lp(text))* uv(deletes) target* opt(lp(row)) uv(gone) u32*`).
+    /// uv(inserts) (anchor lp(text))* uv(deletes) target* opt(lp(row) opt(writer) pair) uv(gone)
+    /// u32*`, a `pair` being `opt(u64 u64)` for its control's version, then for its row's).
     pub fn encode(&self, record: &Record) -> Result<Vec<u8>, StorageError> {
         self.kept(record)?.encode()
     }
@@ -185,6 +193,8 @@ impl Field {
                     field.place_row(&mut record, row)?;
                     record.phase = Phase::Minted;
                     record.row.clone_from(row);
+                    record.writer = kept.writer;
+                    record.pair = kept.pair;
                     for index in &kept.gone {
                         let handle = record.handle(*index).ok_or_else(|| lost("gone char"))?;
                         field.view.remove(handle, 1)?;
@@ -394,6 +404,23 @@ impl Kept {
                         .encode(Row::OWN)
                         .map_err(crate::fields::engine)?,
                 );
+                match &self.writer {
+                    None => out.bool(false),
+                    Some(writer) => {
+                        out.bool(true);
+                        out.raw(&writer.0);
+                    }
+                }
+                for version in [self.pair.control, self.pair.row] {
+                    match version {
+                        None => out.bool(false),
+                        Some(version) => {
+                            out.bool(true);
+                            out.u64(version.counter);
+                            out.u64(version.nonce);
+                        }
+                    }
+                }
             }
         }
         out.count(self.gone.len());
@@ -440,10 +467,21 @@ impl Kept {
                 _ => return Err(reader.refusal_at(reader.at(), "a kept delete's target")),
             });
         }
-        let row = if reader.bool()? {
-            Some(Row::decode(reader.slice()?, Row::OWN)?.ops)
+        let (row, writer, pair) = if reader.bool()? {
+            let row = Row::decode(reader.slice()?, Row::OWN)?.ops;
+            let writer = if reader.bool()? {
+                Some(Writer(reader.array()?))
+            } else {
+                None
+            };
+            let control = version(&mut reader)?;
+            let pair = Pair {
+                control,
+                row: version(&mut reader)?,
+            };
+            (Some(row), writer, pair)
         } else {
-            None
+            (None, None, Pair::default())
         };
         let n = reader.count()?;
         let mut gone = Vec::with_capacity(n.min(reader.rest().len()));
@@ -457,6 +495,8 @@ impl Kept {
             inserts,
             deletes,
             row,
+            writer,
+            pair,
             gone,
         })
     }
@@ -473,6 +513,17 @@ impl Kept {
         });
         anchors.chain(targets)
     }
+}
+
+fn version(reader: &mut Reader<'_>) -> Result<Option<Version>, Refusal> {
+    if !reader.bool()? {
+        return Ok(None);
+    }
+    let counter = reader.u64()?;
+    Ok(Some(Version {
+        counter,
+        nonce: reader.u64()?,
+    }))
 }
 
 fn read_key(reader: &mut Reader<'_>) -> Result<Span, Refusal> {

@@ -1679,6 +1679,9 @@ impl Core {
                     }
                     .map(|()| {
                         self.schedule.cleared();
+                        let rereads = self.watches.cleared(&mut self.outbox);
+                        self.tally.reread(rereads);
+                        self.restart();
                         self.carry();
                         CoreAnswer::Done
                     }),

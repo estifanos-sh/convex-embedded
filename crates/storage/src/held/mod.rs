@@ -30,7 +30,7 @@ pub use call::Controls;
 pub use call::{ROW_BOUND, Sweep};
 pub use containers::{Containers, Docs, Folds, Head, Pending};
 pub use flush::{Doc, Flush, Stored, Unsaved, Writing, mapped, shape, unmapped, unshape};
-pub use record::{Anchor, Delete, Insert, Mutation, Phase, Record, Target};
+pub use record::{Anchor, Delete, Insert, Mutation, Pair, Phase, Record, Target, Version};
 pub use saved::{Kept, Saved};
 pub use view::{Cell, Count, Handle, Keyed, Piece, State, View};
 

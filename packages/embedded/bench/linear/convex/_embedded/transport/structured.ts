@@ -7,6 +7,7 @@ import * as $app from "../../structured.js";
 
 const $transports = Transport.of($app, "structured", [
   "add",
+  "append",
   "block",
   "create",
   "held",
@@ -24,6 +25,7 @@ const $transports = Transport.of($app, "structured", [
 
 export const {
   add,
+  append,
   block,
   create,
   held,

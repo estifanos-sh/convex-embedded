@@ -84,6 +84,25 @@ export const place = replicated.mutation({
   },
 });
 
+/** Appends `text` to the content of the sheet's first block by its index, the body unread. */
+export const append = replicated.mutation({
+  args: { run: v.string(), text: v.string() },
+  handler: async (ctx, { run, text }) => {
+    const sheet = await ctx.db
+      .query("sheets")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (sheet === null) throw new Error(`no sheet for ${run}`);
+    const block = await ctx.db
+      .query("blocks")
+      .withIndex("by_sheet", (q) => q.eq("sheet", sheet._id))
+      .first();
+    if (block === null) throw new Error(`no block for ${run}`);
+    await ctx.db.patch(block._id, { content: `${block.content}${text}` });
+    return null;
+  },
+});
+
 /** The block `id` names, or null. */
 export const block = replicated.query({
   args: { id: v.id("blocks") },

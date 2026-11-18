@@ -50,8 +50,10 @@ Clear:
   rule: >-
     `clear()` empties the partition the store stands in, the signed-in user's once admitted, as a
     reset does (Partition): its rows, field copies and id mappings go, it takes a new replica, and
-    its unsent writes stay in the outbox and land under their own principal (Unpushed). It is not
-    the client's `reset()`, which erases the whole store and its outbox.
+    its unsent writes stay in the outbox and land under their own principal (Unpushed). No watch
+    keeps what it showed of the emptied partition: each open one runs again and loads, and the
+    running session ends so the next pulls the partition again, which the watch then answers. It
+    is not the client's `reset()`, which erases the whole store and its outbox.
   from: [Partition, Unpushed, principles.NoLoss]
   checked: [principal]
 

@@ -22,6 +22,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
   manifest: {
     structured: {
       add: "mutation",
+      append: "mutation",
       block: "query",
       create: "mutation",
       held: "query",

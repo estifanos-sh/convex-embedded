@@ -365,8 +365,8 @@ export class Push {
               ? "module"
               : Push.#unrun(pushed, through, lineages, manifest);
           if (unrun !== undefined) return { stop: unrun };
-          if (lineages.names([pushed.args, pushed.fields.map(({ rowId }) => rowId)], inserted))
-            return { stop: "inserted" };
+          const rows = [...pushed.fields, ...(pushed.held ?? [])].map(({ rowId }) => rowId);
+          if (lineages.names([pushed.args, rows], inserted)) return { stop: "inserted" };
           const bindings = await lineages.bindFields(pushed.fields);
           let fields: RecordField[];
           try {

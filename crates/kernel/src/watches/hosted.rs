@@ -2282,6 +2282,15 @@ impl Watches {
                 })
     }
 
+    /// A clear emptied the partition every answer was read from: no watch keeps what it showed of
+    /// it, so each runs again from loading (docs/spec/sync/auth/partitions.yaml, Clear).
+    pub(crate) fn cleared(&mut self, outbox: &mut Outbox) -> u64 {
+        for entry in self.watched.values_mut() {
+            entry.view.last = Last::None;
+        }
+        self.reread(None, outbox)
+    }
+
     /// What a run publishes at `at`, unless it is what the watch last published.
     pub(super) fn publication(
         &mut self,

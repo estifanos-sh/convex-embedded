@@ -42,6 +42,22 @@ pub struct Delete {
     pub target: Target,
 }
 
+/// A field's version: the control's fold counter and that fold's own random bits, an identity
+/// compared for equality only (build5.md §2.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Version {
+    pub counter: u64,
+    pub nonce: u64,
+}
+
+/// What a row keyed against: its chunk answer's control version and the row's version that
+/// answer read (build5.md §2.5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pair {
+    pub control: Option<Version>,
+    pub row: Option<Version>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Phase {
     Local,
@@ -69,6 +85,12 @@ pub struct Record {
     pub phase: Phase,
     /// Its row once a call minted it: its deletes, then its insert's spans.
     pub row: Vec<sequence::chunk::op::Op>,
+    /// The writer the call that minted it pushed under, whose status and markers settle it after a
+    /// rotation (docs/spec/sync/reclaim.yaml, Rotate).
+    pub writer: Option<sequence::Writer>,
+    /// The pair its row keyed against, which the row goes with again, byte for byte, after a
+    /// reopen (docs/spec/sync/push.yaml, Lost).
+    pub pair: Pair,
 }
 
 impl Record {
@@ -83,6 +105,11 @@ impl Record {
             deletes: Vec::new(),
             phase: Phase::Local,
             row: Vec::new(),
+            writer: None,
+            pair: Pair {
+                control: None,
+                row: None,
+            },
         }
     }
 

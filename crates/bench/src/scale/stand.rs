@@ -2916,11 +2916,32 @@ struct Titled {
     skipped: Option<u32>,
     /// Each `titles:edit` push is answered `merge`, its held record applied, for a settle to flip.
     flipping: bool,
-    /// The device's `markers` read.
-    markers: Option<u64>,
+    /// The next `titles:edit` push is answered `reclaimed`: a copy of the store pushed under its
+    /// replica (docs/spec/sync/reclaim.yaml, Refused).
+    reclaiming: bool,
+    /// The writer the first `titles:edit` push went under, whose markers a settle flips.
+    flipped: Option<String>,
+    /// The device's `markers` reads, each with the writer it asks of.
+    markers: Vec<(u64, String)>,
 }
 
 impl Titled {
+    /// Whether the device reads the markers of a writer other than the one the flip settles,
+    /// as one a reclaim rotated from does, refused where that is not `rotated`.
+    fn retired(&self, rotated: bool) -> Result<(), String> {
+        let fresh = self
+            .markers
+            .iter()
+            .any(|(_, writer)| self.flipped.as_ref() != Some(writer));
+        if rotated == fresh {
+            return Ok(());
+        }
+        Err(format!(
+            "stand: the device reads markers of {} writers after the reclaim",
+            self.markers.len()
+        ))
+    }
+
     fn new(present: u32) -> Self {
         Self {
             present,
@@ -2936,7 +2957,9 @@ impl Titled {
             landed: 0,
             skipped: None,
             flipping: false,
-            markers: None,
+            reclaiming: false,
+            flipped: None,
+            markers: Vec::new(),
         }
     }
 
@@ -3034,6 +3057,7 @@ impl Titled {
         for add in frame["modifications"].as_array().into_iter().flatten() {
             let query = add["queryId"].as_u64().unwrap_or(0);
             if add["type"] == "Remove" {
+                self.markers.retain(|(open, _)| *open != query);
                 self.windows.retain(|open| *open != query);
                 self.refs.retain(|open| *open != query);
                 self.served.remove(query);
@@ -3053,7 +3077,8 @@ impl Titled {
                     storage::CURRENT_WIRE_CONTRACT_ID
                 ),
                 (Some("markers"), _) => {
-                    self.markers = Some(query);
+                    let writer = request["writer"].as_str().unwrap_or_default();
+                    self.markers.push((query, writer.to_owned()));
                     r#"{"markers":[]}"#.to_owned()
                 }
                 (Some("open"), Some("titles:refs")) => {
@@ -3085,12 +3110,24 @@ impl Titled {
     /// The push of `titles:seed` inserting the absent row, answered under the id the copy names
     /// it by, or of `titles:edit` of that row, which the gates edit only at its end.
     fn mutated(&mut self, frame: &serde_json::Value) -> Option<String> {
-        let records = frame["args"][0]["request"]["records"].as_array()?;
+        let request = &frame["args"][0]["request"];
+        let records = request["records"].as_array()?;
         let (at, id) = (self.present, Self::id(self.present));
         let mut answers = Vec::new();
         for record in records {
             let counter = record["counter"].as_i64().unwrap_or(-1);
-            if self.flipping && record["functionName"].as_str() == Some("titles:edit") {
+            let edit = record["functionName"].as_str() == Some("titles:edit");
+            if self.reclaiming && edit {
+                self.reclaiming = false;
+                answers.push(format!(
+                    r#"{{"outcome":"reclaimed","readyThrough":{counter},"rows":[]}}"#
+                ));
+                continue;
+            }
+            if self.flipping && edit {
+                if self.flipped.is_none() {
+                    self.flipped = request["held"]["writer"].as_str().map(str::to_owned);
+                }
                 answers.push(format!(
                     r#"{{"outcome":"merge","readyThrough":{counter},"stamp":{},"rows":[],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
                     counter + 1
@@ -3133,7 +3170,7 @@ impl Titled {
                         self.seen = 0;
                         self.refs.clear();
                         self.windows.clear();
-                        self.markers = None;
+                        self.markers.clear();
                         self.served.clear();
                         replies.push(CoreInput::Connected {
                             socket,
@@ -3209,21 +3246,23 @@ impl Titled {
     }
 
     /// A settle flips the device's first held record of row 0's title (docs/spec/fields/log.yaml,
-    /// Settled): its markers read names it, and the window shows the row without it.
-    /// A device holding no markers read is told nothing of the flip.
+    /// Settled): the markers read of the writer its push went under names it, and the window shows
+    /// the row without it. A device holding no markers read of that writer is told nothing of the
+    /// flip.
     fn flip(&mut self, driven: &mut Driven) -> Result<(), String> {
         let field = storage::reference("titles", &Self::id(0), "title");
         let mut updates: Vec<String> = self
             .markers
-            .map(|markers| {
+            .iter()
+            .filter(|(_, writer)| self.flipped.as_ref() == Some(writer))
+            .map(|(markers, _)| {
                 Self::updated(
-                    markers,
+                    *markers,
                     &format!(
                         r#"{{"markers":[{{"id":"m1","field":"{field}","flipped":[{{"counter":1,"code":"EMBEDDED_REJECTED"}}]}}]}}"#
                     ),
                 )
             })
-            .into_iter()
             .collect();
         if let Some(request) = self.window.clone() {
             let value = self.window(&request);
@@ -3449,19 +3488,26 @@ struct Rejects {
     archived: Vec<(String, String)>,
 }
 
+/// What stands between a held record's merged push and its flip.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Between {
+    Nothing,
+    /// The store closes and reopens, so only what the store kept names the write's mutation.
+    Reopened,
+    /// A second edit of the row is pending, which the first's revision does not hold.
+    Later,
+    /// A second edit is answered `reclaimed`, the store rotates to a fresh writer, and then
+    /// reopens: the first record waits on the retired writer's fold (docs/spec/sync/reclaim.yaml,
+    /// Rotate).
+    Rotated,
+}
+
 /// docs/spec/mutations/revisions.yaml, Archive: a held row of `count` this device edits, whose push
 /// the deployment answers `merge` and whose held record a settle then flips (docs/spec/fields/log.yaml,
 /// Settled): the row shows the deployment's title again, and the write stays as one `rejected`
-/// revision holding the title as the device rendered it. With `reopened`, the store closes and
-/// reopens between the answer and the flip, so only what the store kept names the write's mutation;
-/// with `later`, a second edit of the row is pending when the first is flipped, which the first's
-/// revision does not hold.
-fn rejected(
-    pack: &str,
-    dir: &Path,
-    count: u32,
-    (reopened, later): (bool, bool),
-) -> Result<Rejects, String> {
+/// revision holding the title as the device rendered it, whatever stands `between` the answer and
+/// the flip.
+fn rejected(pack: &str, dir: &Path, count: u32, between: Between) -> Result<Rejects, String> {
     let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
     started(&mut driven, &root, true)?;
     let mut deployment = Titled::new(count);
@@ -3497,7 +3543,8 @@ fn rejected(
     };
     edit(&mut driven, "e")?;
     deployment.answer(&mut driven)?;
-    if later {
+    deployment.reclaiming = between == Between::Rotated;
+    if matches!(between, Between::Later | Between::Rotated) {
         edit(&mut driven, "f")?;
         deployment.answer(&mut driven)?;
     }
@@ -3509,7 +3556,7 @@ fn rejected(
         _ => "nothing".to_owned(),
     };
     let before = first(&driven);
-    if reopened {
+    if matches!(between, Between::Reopened | Between::Rotated) {
         let step = driven.step;
         driven
             .core
@@ -3524,6 +3571,7 @@ fn rejected(
         watched(&mut driven)?;
         deployment.answer(&mut driven)?;
     }
+    deployment.retired(between == Between::Rotated)?;
     deployment.flip(&mut driven)?;
     let shown = first(&driven);
     driven.drive(vec![CoreInput::Watch {
@@ -3558,23 +3606,40 @@ fn rejected(
 /// docs/spec/mutations/revisions.yaml, Archive
 fn rejects(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     let mut pass = true;
-    for case in [(false, false), (true, false), (false, true)] {
-        pass &= rejecting(pack, dir, n, case)?;
+    for between in [
+        Between::Nothing,
+        Between::Reopened,
+        Between::Later,
+        Between::Rotated,
+    ] {
+        pass &= rejecting(pack, dir, n, between)?;
     }
     Ok(pass)
 }
 
-/// docs/spec/mutations/revisions.yaml, Archive; the store closed and reopened between the push's
-/// answer and the flip, or a later edit of the row pending at the flip.
-fn rejecting(pack: &str, dir: &Path, n: u32, case: (bool, bool)) -> Result<bool, String> {
+/// docs/spec/mutations/revisions.yaml, Archive, whatever stands between the push's answer and the
+/// flip.
+fn rejecting(pack: &str, dir: &Path, n: u32, between: Between) -> Result<bool, String> {
     let (few, many) = (
-        rejected(pack, &dir.join("rejected-n"), n, case)?,
-        rejected(pack, &dir.join("rejected-10n"), 10 * n, case)?,
+        rejected(pack, &dir.join("rejected-n"), n, between)?,
+        rejected(pack, &dir.join("rejected-10n"), 10 * n, between)?,
     );
-    let (venue, reopen, after) = match case {
-        (true, _) => (", the store reopened before the flip", "; reopened", "t0"),
-        (_, true) => (", a later edit pending", "; a later edit pending", "t0f"),
-        _ => ("", "", "t0"),
+    let (venue, reopen, after) = match between {
+        Between::Reopened => (", the store reopened before the flip", "; reopened", "t0"),
+        Between::Later => (", a later edit pending", "; a later edit pending", "t0f"),
+        Between::Rotated => (
+            ", a reclaim rotated its writer and the store reopened before the flip",
+            "; rotated and reopened",
+            "t0",
+        ),
+        Between::Nothing => ("", "", "t0"),
+    };
+    let flipped = |rejects: &Rejects| {
+        rejects
+            .archived
+            .iter()
+            .filter(|(title, code)| title == "t0e" && code == "EMBEDDED_REJECTED")
+            .count() as u64
     };
     let listed = |rejects: &Rejects| {
         rejects
@@ -3616,11 +3681,11 @@ fn rejecting(pack: &str, dir: &Path, n: u32, case: (bool, bool)) -> Result<bool,
     );
     pass &= super::one(
         "Archive",
-        &format!("rejected revisions a refused held write keeps{reopen}"),
+        &format!("rejected revisions the flipped held write keeps{reopen}"),
         "revisions",
         u64::from(n),
-        few.archived.len() as u64,
-        many.archived.len() as u64,
+        flipped(&few),
+        flipped(&many),
     );
     Ok(pass && few.shown == after && many.shown == after)
 }
@@ -3631,6 +3696,8 @@ fn rejecting(pack: &str, dir: &Path, n: u32, case: (bool, bool)) -> Result<bool,
 struct Cleared {
     before: String,
     republished: String,
+    /// What the open watch published after the clear, in order: `loading` or the row's title.
+    trail: Vec<String>,
     watched: String,
     reopened: String,
     answered: bool,
@@ -3687,6 +3754,27 @@ fn cleared(pack: &str, dir: &Path, count: u32) -> Result<Cleared, String> {
     let answered = matches!(driven.settled(call), Some(CoreAnswer::Done));
     deployment.answer(&mut driven)?;
     let republished = first(&driven);
+    let trail = driven
+        .published
+        .iter()
+        .flatten()
+        .filter(|publication| publication.subscribers.contains(&WINDOW))
+        .map(|publication| match &publication.answer {
+            None => "loading".to_owned(),
+            Some(CoreAnswer::Returned { value }) => Value::decode(value)
+                .ok()
+                .and_then(|rows| rows.as_array().and_then(|rows| rows.first().cloned()))
+                .and_then(|row| row.get("title").cloned())
+                .map_or_else(
+                    || "no row".to_owned(),
+                    |title| match title {
+                        Value::String(title) => title,
+                        _ => "untitled".to_owned(),
+                    },
+                ),
+            Some(_) => "refused".to_owned(),
+        })
+        .collect();
     driven.drive(vec![CoreInput::Unwatch { watch: WINDOW }])?;
     watched(&mut driven)?;
     deployment.answer(&mut driven)?;
@@ -3707,6 +3795,7 @@ fn cleared(pack: &str, dir: &Path, count: u32) -> Result<Cleared, String> {
     Ok(Cleared {
         before,
         republished,
+        trail,
         watched: rewatched,
         reopened: first(&driven),
         answered,
@@ -3720,7 +3809,7 @@ fn clears(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         cleared(pack, &dir.join("cleared-10n"), 10 * n)?,
     );
     println!(
-        "stand {n} and {} rows: a held edit of row 0 whose push merged showed {} and {}, then after a clear (answered {} and {}) {} and {}, watched again {} and {}, then reopened {} and {}",
+        "stand {n} and {} rows: a held edit of row 0 whose push merged showed {} and {}, then after a clear (answered {} and {}) {} and {} (the open watch published [{}] and [{}]), watched again {} and {}, then reopened {} and {}",
         10 * n,
         few.before,
         many.before,
@@ -3728,17 +3817,21 @@ fn clears(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         many.answered,
         few.republished,
         many.republished,
+        few.trail.join(", "),
+        many.trail.join(", "),
         few.watched,
         many.watched,
         few.reopened,
         many.reopened
     );
     let shown = |cleared: &Cleared| {
-        u64::from(cleared.watched != "t0") + u64::from(cleared.reopened != "t0")
+        u64::from(cleared.republished != "t0")
+            + u64::from(cleared.watched != "t0")
+            + u64::from(cleared.reopened != "t0")
     };
     let pass = super::none(
         "Clear",
-        "views showing a held write of the partition a clear emptied, watched again and after a reopen",
+        "views not showing the partition a clear emptied, its open watch, watched again and after a reopen",
         "views",
         u64::from(n),
         shown(&few),
@@ -3999,7 +4092,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
-        eprintln!("usage: bench scale stand <pack> [dir] [copied|cleared]");
+        eprintln!("usage: bench scale stand <pack> [dir] [copied|cleared|rejected]");
         return ExitCode::FAILURE;
     };
     let dir = args.get(1).map_or_else(
@@ -4017,6 +4110,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             })
         }
         Some("cleared") => clears(pack, dir.as_path(), 50),
+        Some("rejected") => rejects(pack, dir.as_path(), 50),
         _ => gates(pack, &dir),
     };
     std::fs::remove_dir_all(&dir).ok();

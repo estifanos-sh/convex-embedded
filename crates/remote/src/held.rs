@@ -21,6 +21,7 @@ use sequence::chunk::op::Op;
 use sequence::chunk::router::Router;
 use sequence::chunk::text::Span;
 use storage::held::{Cell, Field, Mutation, Phase, ROW_BOUND, Saved, State};
+pub use storage::held::{Pair, Version};
 
 use crate::error::RemoteError;
 
@@ -33,27 +34,11 @@ fn broken(what: &str) -> RemoteError {
     RemoteError::Protocol(format!("held: {what}"))
 }
 
-/// A field's version: the control's fold counter and that fold's own random bits, an identity
-/// compared for equality only (build5.md §2.1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Version {
-    pub counter: u64,
-    pub nonce: u64,
-}
-
 /// A field as the page answers it: the row's version entry and its value's digest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Page {
     pub row: Option<Version>,
     pub digest: u128,
-}
-
-/// What a row keyed against: its chunk answer's control version and the row's version that
-/// answer read (build5.md §2.5).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Pair {
-    pub control: Option<Version>,
-    pub row: Option<Version>,
 }
 
 /// A chunk answer: "no control", or the adopted chunks that differ from the device's version,
@@ -318,6 +303,17 @@ impl Holding {
     }
 }
 
+/// A minted record of a store that reopened, as its row keeps it.
+#[derive(Clone, Debug)]
+pub struct Resumed {
+    pub name: String,
+    pub counter: i64,
+    pub writer: Option<Writer>,
+    pub pair: Pair,
+    /// Whether its push was answered before the store closed.
+    pub answered: bool,
+}
+
 /// What a holding keeps across a reopen beside its field's store.
 #[derive(Clone, Debug)]
 pub struct Kept {
@@ -408,23 +404,35 @@ impl Held {
         }
     }
 
-    /// The held state of a store that reopened under `writer`: each of `answered`, a record whose
-    /// push was answered before the store closed and which no fold has yet settled, pending again.
-    /// Its push's commit precedes every transition of the reopened session, so each judges it.
+    /// The held state of a store that reopened under `writer`: each of `minted`, a record a call
+    /// minted, keyed against the pair it was minted with, so it goes again as it went (Lost); one
+    /// whose push was answered before the store closed and which no fold has yet settled pending
+    /// again under the writer it was minted under, a writer a rotation retired being retired
+    /// again. Its push's commit precedes every transition of the reopened session, so each
+    /// judges it.
     #[must_use]
-    pub fn resume(writer: Writer, answered: &[(String, i64)]) -> Self {
+    pub fn resume(writer: Writer, minted: &[Resumed]) -> Self {
         let mut held = Self::new(writer);
-        for (name, counter) in answered {
-            held.hold(name);
-            if let Some(holding) = held.fields.get_mut(name) {
-                holding.pending.insert(
-                    *counter,
-                    Pending {
-                        writer,
-                        ts: 0,
-                        folded: None,
-                    },
-                );
+        for record in minted {
+            held.hold(&record.name);
+            let Some(holding) = held.fields.get_mut(&record.name) else {
+                continue;
+            };
+            holding.pairs.insert(record.counter, record.pair);
+            if !record.answered {
+                continue;
+            }
+            let under = record.writer.unwrap_or(writer);
+            holding.pending.insert(
+                record.counter,
+                Pending {
+                    writer: under,
+                    ts: 0,
+                    folded: None,
+                },
+            );
+            if under != writer && !held.retired.contains(&under) {
+                held.retired.push(under);
             }
         }
         held
@@ -646,10 +654,12 @@ impl Held {
         for (name, count) in &counts {
             let holding = self.fields.get_mut(name).ok_or_else(|| broken("field"))?;
             let pair = holding.pair();
-            let sweep = field(fields, name)?.mint(*count)?;
+            let held = field(fields, name)?;
+            let sweep = held.mint(*count)?;
             for counter in &sweep.minted {
                 holding.pairs.insert(*counter, pair);
             }
+            stamp(held, &sweep.minted, self.writer, pair);
             fence |= !sweep.minted.is_empty();
         }
         let mut cut = chosen.len();
@@ -694,12 +704,14 @@ impl Held {
             .filter(|record| record.phase != Phase::Sent)
             .take_while(|record| record.counter <= counter)
             .count();
+        let writer = self.writer;
         let holding = self.holding(name)?;
         let pair = holding.pair();
         let sweep = held.mint(limit)?;
         for minted in &sweep.minted {
             holding.pairs.insert(*minted, pair);
         }
+        stamp(held, &sweep.minted, writer, pair);
         let record = held
             .records
             .get(&counter)
@@ -1260,6 +1272,17 @@ impl Held {
         held.revised.clone_from(&durable.revised);
         held.durable.clone_from(&durable.revised);
         Ok(held)
+    }
+}
+
+/// The records a sweep minted name the writer whose call carries them and the pair they keyed
+/// against.
+fn stamp(field: &mut Field, minted: &[i64], writer: Writer, pair: Pair) {
+    for counter in minted {
+        if let Some(record) = field.records.get_mut(counter) {
+            record.writer = Some(writer);
+            record.pair = pair;
+        }
     }
 }
 

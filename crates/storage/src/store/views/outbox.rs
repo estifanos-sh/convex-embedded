@@ -55,7 +55,8 @@ impl Outbox<'_> {
     }
 
     /// Makes the outbox hold every push the partition's queue holds, settles each live call of
-    /// the partition whose push a migration cut, and answers its other live calls of the
+    /// the partition whose push a migration cut, its held records leaving their fields, and
+    /// answers its other live calls of the
     /// partition the queue does not hold, in the order they were written: the calls a store that
     /// was reset, or a commit that did not reach the store, left to replay.
     pub fn carry(&self) -> Result<Vec<Carried>, StorageError> {
@@ -104,6 +105,7 @@ impl Outbox<'_> {
                     }
                 }
                 if !cut.is_empty() {
+                    txn.held_cut(&cut)?;
                     txn.driver.outbox_stage(Frame::Settled(cut))?;
                 }
                 txn.driver.outbox_read(&mut |outbox| {
