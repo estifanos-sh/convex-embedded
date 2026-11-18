@@ -1482,7 +1482,7 @@ export class Fold {
     const holds = (id: Id): boolean => text?.holds(id) === true;
     const fresh = (first: Id, length: number): boolean => {
       if (held) return true;
-      if (first.clock + Math.max(length, 1) - 1 > Number.MAX_SAFE_INTEGER) return false;
+      if (Math.max(length, 1) - 1 > Number.MAX_SAFE_INTEGER - first.clock) return false;
       for (let offset = 0; offset < length; offset++) {
         const id = first.add(offset);
         if (holds(id) || (list !== undefined && !list.fresh(id))) return false;
@@ -1804,6 +1804,8 @@ export class Fold {
       return node === undefined ? missing() : text.id(node);
     };
     const minted = (length: number): Id => {
+      // A sum past 2^53 rounds, so the bound is checked by a difference that is exact.
+      if (length > Number.MAX_SAFE_INTEGER + 1 - mint.clock) exhausted();
       const first = new Id(minter, mint.clock);
       mint.clock += length;
       return first;

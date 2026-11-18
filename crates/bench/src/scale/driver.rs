@@ -52,6 +52,9 @@
 //!   opens one socket again and leaves the authentication's read waiting, the session kept. A
 //!   mutation of the host's asked for before the new provider's token is in goes only after
 //!   that token's `Authenticate`.
+//! - `fenced`: the store moved to another partition under a session authenticating in place, an
+//!   entry the application waits on scoped after it: no page is asked for on the wire, and the
+//!   driver ends closed (docs/spec/sync/auth/partitions.yaml, Session).
 //! - `remoteloss`: writes lost, misreported, stalled and applied twice (`remoteloss.rs`).
 //! - `hosted`: `n` of the host's subscriptions to one deployment query of a few hundred rows, its
 //!   result arriving once: the allocations, bytes allocated and peak bytes of the transition, and
@@ -3301,6 +3304,95 @@ fn begun(dir: &Path) -> Result<bool, String> {
     Ok(holds)
 }
 
+/// docs/spec/sync/auth/partitions.yaml, Session: a session whose reconcile has begun authenticates
+/// in place (docs/spec/sync/auth/switch.yaml, Paused), its store then moved to another partition by
+/// something other than its own negotiation, and an entry the application waits on scoped after
+/// the move. The driver ends closed at the move, and asks for no page after it.
+fn fenced(dir: &Path) -> Result<bool, String> {
+    let (store, entropy) = store(dir, "fenced")?;
+    (|| {
+        prepare(&store, &schema())?;
+        store.identity().write("unauthenticated", None, None)
+    })()
+    .map_err(|error| error.to_string())?;
+    let (mut driver, _, _) = scoped(Arc::clone(&store), entropy, vec![listed()])?;
+    let now = value::Time::ZERO;
+    driver.input(
+        now,
+        Input::Call {
+            call: 1,
+            command: Command::Pull {
+                local_progress: false,
+            },
+        },
+    );
+    let begun = adds(&driver.effects());
+    driver.input(
+        now,
+        Input::Call {
+            call: 3,
+            command: Command::Authenticate { provider: None },
+        },
+    );
+    driver.effects();
+    store
+        .identity()
+        .write("user|other", None, None)
+        .map_err(|error| error.to_string())?;
+    let other = RemoteSubscription {
+        pull_args: Value::Object(std::iter::once(("n".to_owned(), Value::Float64(1.0))).collect()),
+        result_cache_key: "notes:list:1".to_owned(),
+        ..(*listed()).clone()
+    };
+    driver.input(
+        now,
+        Input::Call {
+            call: 2,
+            command: Command::Scope(RemoteScope {
+                hold: vec![listed(), Arc::new(other)],
+                release: Vec::new(),
+                leave: Vec::new(),
+            }),
+        },
+    );
+    let effects = driver.effects();
+    let asked = adds(&effects);
+    let ended = effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::Ended(Ok(()))));
+    let holds = begun > 0 && asked == 0 && ended;
+    println!(
+        "{}",
+        super::gate(
+            "P6",
+            "fenced: a page asked after the store moved",
+            "queries added",
+            (1, 1),
+            (as_i64(begun), as_i64(asked)),
+            "none after the move, the driver ended closed",
+            holds
+        )
+    );
+    Ok(holds)
+}
+
+/// The queries the `ModifyQuerySet` frames among `effects` add.
+fn adds(effects: &[Effect]) -> usize {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Send { frame, .. } => serde_json::from_str::<serde_json::Value>(frame).ok(),
+            _ => None,
+        })
+        .filter(|frame| frame["type"] == "ModifyQuerySet")
+        .map(|frame| {
+            frame["modifications"].as_array().map_or_default(|all| {
+                all.iter().filter(|add| add["type"] == "Add").count()
+            })
+        })
+        .sum()
+}
+
 fn as_i64(value: usize) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
@@ -3309,7 +3401,7 @@ pub(crate) fn run() -> ExitCode {
     let dir = std::env::temp_dir().join(format!("remote-driver-{}", std::process::id()));
     let ran = held(&dir).and_then(|held| {
         let dispatched = dispatches(&dir)?;
-        let begun = begun(&dir)?;
+        let begun = begun(&dir)? & fenced(&dir)?;
         let reopened = super::reopened::run(&dir)?;
         let unlanded = super::lacked::run(&dir)?;
         let rewatched = super::rewatch::run(&dir)?
