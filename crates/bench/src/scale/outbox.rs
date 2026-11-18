@@ -1473,6 +1473,37 @@ fn argued() -> Result<bool, String> {
 }
 
 /// Every outbox gate, or with `held` the held records a migration's cut leaves (F8) alone.
+/// M1 and M2 (docs/spec/storage/migration.md, Units): a migration of `held` and `10 * held` queued
+/// pushes, ended after each materialization unit and resumed, holds the rows the whole one does;
+/// and what the whole one's check wrote, its cursor committed with each page.
+fn resumes(held: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    let small = super::store::resumed(&dir, held).map_err(fail)?;
+    let large = super::store::resumed(&dir, 10 * held).map_err(fail)?;
+    println!(
+        "M1 materialization units: {} and {}; M2 check: {} and {} pages wrote {} and {} log bytes \
+         in {} and {} writes",
+        small.1,
+        large.1,
+        small.2.pages,
+        large.2.pages,
+        small.2.bytes,
+        large.2.bytes,
+        small.2.writes,
+        large.2.writes
+    );
+    let pass = super::none(
+        "M1",
+        "migration resumed after each materialization unit: stores whose rows differ from the whole",
+        "stores",
+        held as u64,
+        small.0,
+        large.0,
+    );
+    Ok(pass && small.1 > 1)
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let n = 1;
     if args.first().map(String::as_str) == Some("held") {
@@ -1527,6 +1558,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         grown(1_000),
         fenced(),
         stale(n),
+        resumes(1_000),
         corrupt,
     ];
     let mut pass = torn;

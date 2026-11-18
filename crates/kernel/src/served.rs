@@ -60,7 +60,7 @@ impl Core {
             .map_or_else(String::new, |file| file.to_string_lossy().into_owned());
         let install = match pack::Install::open(path.parent().unwrap_or(path)) {
             Ok(install) => install,
-            Err(error) => return self.outbox.settle(call, failed(&refused(&error))),
+            Err(error) => return self.install_refused(now, call, &refused(&error)),
         };
         let named = files.iter().map(|file| file.file.clone()).collect();
         let (mut files, sections): (VecDeque<_>, VecDeque<_>) = files
@@ -178,7 +178,7 @@ impl Core {
         };
         match placed {
             Ok(()) => self.install(now, served.call, served.root),
-            Err(failure) => self.outbox.settle(served.call, failed(&failure)),
+            Err(failure) => self.install_refused(now, served.call, &failure),
         }
     }
 

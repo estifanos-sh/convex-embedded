@@ -14,7 +14,10 @@ instance with the same keys, and gives it what the host asked and has not withdr
 installed, never one it heard refused, jobs, token providers, replication options, watches, routed
 once the pack installs), so the host serves on with no step of its own; an install the ended instance had not answered, its pack placing or its
 schema's setup underway, is asked again under the host's call, so the reopened instance answers it
-once; the reopened store decides whether the commit landed.
+once; the reopened store decides whether the commit landed. A refused install leaves the pack that
+served before it serving, installed again when the end left nothing serving, while the store stands
+on the generation that pack was answered on (an emptied store on none); once the refused install's
+cutover moved the store, the refusal stands and no pack serves, for none may migrate it back.
 
 ## Corrupt
 

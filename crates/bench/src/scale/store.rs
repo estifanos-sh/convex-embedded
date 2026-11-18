@@ -1887,6 +1887,123 @@ fn cut_over(store: &EmbeddedStore, schema: &StoreSchema) -> Result<(), StorageEr
     migration.cutover(schema, generation)
 }
 
+/// What a migration's check pages wrote, besides reading: the store's log bytes and writes, and
+/// the pages.
+#[derive(Default)]
+pub(super) struct Checked {
+    pub(super) pages: u64,
+    pub(super) bytes: u64,
+    pub(super) writes: u64,
+}
+
+/// A migration of `store` to `schema` in the setup's stage order, ended once `stop` of its
+/// materialization's units ran (never, with `None`): the units it ran, and what its check wrote.
+fn migrated(
+    store: &EmbeddedStore,
+    schema: &StoreSchema,
+    stop: Option<u64>,
+) -> Result<(u64, Checked), StorageError> {
+    let target = storage::Target::new(schema.clone())?;
+    let migration = store.migration();
+    let generation = migration.prepare(schema)?.candidate_generation;
+    while !migration.copy().step(generation)?.done {}
+    while !migration.policy().step(&target, generation)?.done {}
+    migration.finalize(schema, generation)?;
+    migration.bind(schema, generation)?;
+    let mut units = 0;
+    loop {
+        if stop == Some(units) {
+            return Ok((units, Checked::default()));
+        }
+        units += 1;
+        if migration.materialize().step(generation)?.done {
+            break;
+        }
+    }
+    let log = lsm::counted::Class::Log as usize;
+    let before = storage::FILES.read()[log];
+    let mut checked = Checked::default();
+    loop {
+        checked.pages += 1;
+        if migration.check(&target, generation)?.done {
+            break;
+        }
+    }
+    let written = storage::FILES.read()[log].since(before);
+    checked.bytes = written.bytes;
+    checked.writes = written.writes;
+    migration.unbind()?;
+    migration.cutover(schema, generation)?;
+    Ok((units, checked))
+}
+
+/// Every row of the `held` notes as the store holds it: its document, its head, whether the
+/// device changed it, and what is queued and carried.
+fn rows(store: &EmbeddedStore, held: usize) -> Result<Vec<String>, StorageError> {
+    let mut rows = Vec::with_capacity(held + 2);
+    for at in 0..held {
+        let id = note(at);
+        rows.push(format!(
+            "{at} {:?} {:?} {}",
+            store.doc().image(NOTES, &id)?,
+            store.remote().doc().read(NOTES, &id)?,
+            store.remote().doc().changed(NOTES, &id)?
+        ));
+    }
+    rows.push(format!(
+        "{:?} {} {}",
+        store.remote().pending().read()?,
+        store.remote().pending().queued()?.count,
+        store.doc().count().read(NOTES)?
+    ));
+    let mut carried: Vec<String> = store
+        .outbox()
+        .carry()?
+        .into_iter()
+        .map(|call| call.id)
+        .collect();
+    carried.sort_unstable();
+    rows.push(carried.join(","));
+    Ok(rows)
+}
+
+/// docs/spec/storage/migration.md, Units: a store of `held` queued pushes, half of them
+/// answered, migrated whole, and migrated again ended after each of its materialization's units,
+/// closed and reopened, then resumed from the candidate as a reopened setup resumes it: the
+/// resumed stores whose rows differ from the whole one's in any row, the materialization's units,
+/// and what the whole migration's check wrote.
+pub(super) fn resumed(dir: &Path, held: usize) -> Result<(u64, u64, Checked), StorageError> {
+    let (path, store, seqs) = unanswered(dir, &format!("scale-resumed-{held}"), held)?;
+    for (at, seq) in seqs.into_iter().enumerate().take(held / 2) {
+        applied(&store, &format!("held{at}"), seq)?;
+    }
+    store.close()?;
+    drop(store);
+    let mut target = notes();
+    target.hash = "2".repeat(64);
+    let whole = fresh(dir, &format!("scale-resumed-{held}-whole"));
+    image(&path, &whole)?;
+    let store = reopen(&whole, false)?;
+    let (units, checked) = migrated(&store, &target, None)?;
+    let expected = rows(&store, held)?;
+    store.close()?;
+    drop(store);
+    let mut differ = 0;
+    for end in 0..units {
+        let copy = fresh(dir, &format!("scale-resumed-{held}-{end}"));
+        image(&path, &copy)?;
+        let store = reopen(&copy, false)?;
+        migrated(&store, &target, Some(end))?;
+        store.close()?;
+        drop(store);
+        let store = reopen(&copy, false)?;
+        migrated(&store, &target, None)?;
+        differ += u64::from(rows(&store, held)? != expected);
+        store.close()?;
+    }
+    Ok((differ, units, checked))
+}
+
 /// A `bodied` store whose `held` calls each type into the row the call before it inserted.
 fn typed(dir: &Path, name: &str, held: usize) -> Result<(String, EmbeddedStore), StorageError> {
     let path = fresh(dir, name);

@@ -59,7 +59,7 @@ use crate::files::Urls;
 use crate::handlers::{Handlers, Root};
 use crate::hosted::Hosted;
 use crate::identity::{Identity, Stage};
-use crate::journal::Journal;
+use crate::journal::{Journal, Refused};
 use crate::outbox::On;
 pub use crate::outbox::Outbox;
 use crate::reads::{Reads, Tally};
@@ -1878,7 +1878,7 @@ impl Core {
     ) {
         let root = match root {
             Ok(root) => root,
-            Err(failure) => return self.outbox.settle(call, failed(&failure)),
+            Err(failure) => return self.install_refused(now, call, &failure),
         };
         self.urls.cache(root.cache.as_deref());
         if files.is_empty() {
@@ -1893,7 +1893,7 @@ impl Core {
                     "EMBEDDED_INVARIANT",
                     "a browser's worker places its pack before it installs it",
                 );
-                self.outbox.settle(call, failed(&worker));
+                self.install_refused(now, call, &worker);
             }
         }
     }
@@ -1904,10 +1904,10 @@ impl Core {
         match handlers::schema(&root) {
             Ok(Some(schema)) => match Setup::new(call, root, schema) {
                 Ok(setup) => self.setup = Some(setup),
-                Err(error) => self.outbox.settle(call, failed(&error.into())),
+                Err(error) => self.install_refused(now, call, &error.into()),
             },
             Ok(None) => self.installed(now, call, &root),
-            Err(failure) => self.outbox.settle(call, failed(&failure)),
+            Err(failure) => self.install_refused(now, call, &failure),
         }
     }
 
@@ -1929,13 +1929,45 @@ impl Core {
     /// Installs the application's functions from the pack whose manifest is `root`.
     fn installed(&mut self, now: Time, call: u32, root: &Root) {
         let options = self.options().cloned();
-        let answer = Handlers::open(root, &mut self.entropy, now, options.as_ref())
-            .map(|handlers| self.handlers = Some(handlers));
-        if answer.is_ok() {
-            self.journal.serves(call);
+        match Handlers::open(root, &mut self.entropy, now, options.as_ref()) {
+            Ok(handlers) => {
+                self.handlers = Some(handlers);
+                let mut active = Ok(None);
+                let read = self
+                    .store
+                    .job(&mut |store| active = store.migration().active());
+                self.journal.serves(call, read.and(active).ok().flatten());
+                self.carry();
+                self.outbox.settle(call, CoreAnswer::Done);
+            }
+            Err(failure) => {
+                self.carry();
+                self.install_refused(now, call, &failure);
+            }
         }
-        self.carry();
-        self.outbox.settle(call, done(answer));
+    }
+
+    /// Refuses the install `call`. While the store stands on the generation the pack that serves
+    /// was answered on, that pack serves on, installed again when an instance's end left nothing
+    /// serving; once a cutover moved the store, the refusal stands and no pack serves, for none
+    /// may migrate it back (docs/spec/storage/end.md, Reopen).
+    fn install_refused(&mut self, now: Time, call: u32, failure: &Failure) {
+        self.outbox.settle(call, failed(failure));
+        let mut active = Ok(None);
+        let read = self
+            .store
+            .job(&mut |store| active = store.migration().active());
+        match self.journal.refused(call, read.and(active)) {
+            Refused::Unserved => {}
+            Refused::Serves => {
+                if self.handlers.is_none()
+                    && let Some(input) = self.journal.again()
+                {
+                    self.install_input(now, input);
+                }
+            }
+            Refused::Moved => self.handlers = None,
+        }
     }
 
     /// One unit of the setup, behind any maintenance the store's commits owe, so the migration's
@@ -1979,7 +2011,7 @@ impl Core {
                         error: error.message(),
                     });
                 } else {
-                    self.outbox.settle(setup.call, failed(&error.into()));
+                    self.install_refused(now, setup.call, &error.into());
                 }
             }
         }
@@ -2110,6 +2142,7 @@ impl Core {
     /// ended.
     fn reopen(&mut self, now: Time) {
         self.reopening = false;
+        let emptied = self.emptying;
         let entropy = self.entropy.read();
         let opened = Self::opened(
             &self.opened.path,
@@ -2158,9 +2191,14 @@ impl Core {
         }
         let carried = std::mem::take(&mut self.carried);
         let deferred = std::mem::take(&mut self.deferred);
-        let journal = std::mem::take(&mut self.journal);
+        let mut journal = std::mem::take(&mut self.journal);
+        let mut active = Ok(None);
+        let read = fresh
+            .store
+            .job(&mut |store| active = store.migration().active());
+        let (providers, sets, inputs) = journal.replay(owed, emptied, read.and(active));
+        fresh.journal = journal;
         *self = fresh;
-        let (providers, sets, inputs) = journal.replay(owed);
         for (provider, hosted) in providers {
             let mut stage = stage(
                 &self.store,

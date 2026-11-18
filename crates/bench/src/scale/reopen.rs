@@ -30,6 +30,13 @@
 //! - `refused install across a reopen`: after the host heard an install refused, the instance
 //!   ended by a failed durable sync, `n` mutations are answered by the pack that served before
 //!   it, which the reopened core installs again: never the refused one.
+//! - `owed install refused across a reopen` (`R11`): an install over another schema the host still
+//!   waits on, the instance ended by a failed sync after each of its migration's units and its
+//!   pack gone, is refused by the reopened core once, typed; and once more with the pack gone and
+//!   no end, so its cutover lands before the refusal. Where the cutover had not landed (the store's
+//!   active generation is the one the serving pack was answered on), the pack that served answers
+//!   the `n` mutations after a second end; where it had, the store stays on the refused schema, no
+//!   pack migrates it back, and the mutations are refused typed.
 
 use std::path::Path;
 
@@ -488,6 +495,304 @@ fn refused(pack: &str, dir: &Path, n: u32) -> Result<(u64, bool, String), String
         }
     }
     Ok((count(unanswered), refused, first))
+}
+
+/// The bench pack placed under `to` with its store schema's hash, in the schema's own item and
+/// nowhere else, swapped for `hash`: the same tables under another schema, which an install over
+/// a store standing on the pack's own migrates to through every stage.
+fn variant(pack: &str, to: &Path, hash: &str) -> Result<kernel::Placed, String> {
+    let io = |error: std::io::Error| error.to_string();
+    let read = std::fs::read(Path::new(pack).join("manifest")).map_err(io)?;
+    let manifest =
+        pack::Manifest::decode(&read, &runtime::ENGINE).map_err(|error| error.to_string())?;
+    let source = to.join("source");
+    std::fs::create_dir_all(&source).map_err(io)?;
+    let mut sections = Vec::new();
+    for section in manifest.sections() {
+        let file = Path::new(pack).join(section.file());
+        if !file.exists() {
+            sections.push(section.clone());
+            continue;
+        }
+        let mut bytes = std::fs::read(&file).map_err(io)?;
+        if section.name() == "app" {
+            swap(&mut bytes, hash)?;
+        }
+        let swapped =
+            pack::Section::new(section.name(), pack::Digest::of(&bytes), bytes.len() as u64)
+                .ok_or("a section the manifest names")?;
+        std::fs::write(source.join(swapped.file()), &bytes).map_err(io)?;
+        sections.push(swapped);
+    }
+    let swapped = pack::Manifest::new(manifest.engine, manifest.graph, manifest.schema, sections)
+        .map_err(|error| error.to_string())?;
+    std::fs::write(source.join("manifest"), swapped.encode()).map_err(io)?;
+    place(&source.to_string_lossy(), &to.join("pack"))
+}
+
+/// Swaps the store schema's hash in the application section `bytes` for `hash`, of its length, so
+/// no offset of the section moves.
+fn swap(bytes: &mut [u8], hash: &str) -> Result<(), String> {
+    let name = pack::Name::decode("app/schema").ok_or("the schema's item name")?;
+    let mut dat = pack::Dat::open("app", pack::Memory::new(bytes.to_vec()))
+        .map_err(|error| error.to_string())?;
+    let item = pack::Pack::read(&mut dat, &name)
+        .map_err(|error| error.to_string())?
+        .to_vec();
+    let own = binding::Schema::decode(&mut value::Reader::new(&item))
+        .map_err(|refusal| binding::Failure::from(refusal).message)?
+        .hash;
+    if own.len() != hash.len() || own == hash {
+        return Err(format!("a schema hash of {} bytes, not {own}", hash.len()));
+    }
+    let at = bytes
+        .windows(item.len())
+        .position(|window| window == item.as_slice())
+        .ok_or("the schema's item in its section")?;
+    let within = item
+        .windows(own.len())
+        .position(|window| window == own.as_bytes())
+        .ok_or("the hash in the schema's item")?;
+    bytes
+        .get_mut(at + within..at + within + own.len())
+        .ok_or("the hash's range")?
+        .copy_from_slice(hash.as_bytes());
+    Ok(())
+}
+
+/// What one owed install's refusal after a reopen left (`owed`).
+struct Owed {
+    /// The migration's units the core ran before the host heard the install answered.
+    units: usize,
+    /// Whether the store's active generation moved: the refused install's cutover landed.
+    landed: bool,
+    /// The answers the host heard to the install, and the refusal's code among them.
+    answers: usize,
+    refused: Option<String>,
+    /// The `n` mutations after a second end that no pack answered, and the code of a refusal
+    /// of one more.
+    unanswered: u64,
+    code: Option<String>,
+    /// Units of a migration, not the deletion of a generation one replaced, the core ran after
+    /// the host heard the refusal, across the second end's reopen.
+    back: usize,
+    /// Whether the store stood on the refused install's schema once its core closed.
+    standing: bool,
+}
+
+/// R11: the bench pack serving, the host installs `variant`'s, another schema; once `after` of its
+/// migration's units ran (never, with `None`) the variant's pack is gone, and the instance `ends`
+/// by a failed durable sync, so the reopened core refuses the install it still owes, or, with no
+/// end, the setup cuts over and the install is refused once its pack is opened. Then a second
+/// failed sync ends the instance under a mutation, and `n` mutations are asked
+/// (docs/spec/storage/end.md, Reopen).
+fn owed(pack: &str, dir: &Path, after: Option<usize>, ends: bool, n: u32) -> Result<Owed, String> {
+    let path = dir.join(format!(
+        "owed-{}-{ends}-{n}",
+        after.map_or(0, |after| after + 1)
+    ));
+    let laid = std::cell::Cell::new(None);
+    let mut driven = Driven::opened(pack, &path, false, &|store| {
+        laid.set(store.migration().active()?);
+        Ok(())
+    })?;
+    let placed = variant(pack, &path.join("variant"), &"1".repeat(64))?;
+    let target = schema(&placed)?;
+    let call = driven.next_call();
+    let mut inputs = vec![CoreInput::Install {
+        call,
+        root: placed.root,
+        files: Vec::new(),
+        icu: None,
+        key: None,
+        cache: None,
+    }];
+    let (mut units, mut answers, mut ended) = (Vec::new(), Vec::new(), false);
+    let mut heard = None;
+    for _ in 0..10_000 {
+        if !ended && after.is_some_and(|after| units.len() >= after) && answers.is_empty() {
+            if ends {
+                driven.core.unsynced();
+            }
+            std::fs::remove_dir_all(path.join("variant").join("pack"))
+                .map_err(|error| error.to_string())?;
+            ended = true;
+        }
+        let prior = units.len();
+        let busy = installing(
+            &mut driven,
+            std::mem::take(&mut inputs),
+            call,
+            &mut units,
+            &mut answers,
+        )?;
+        if heard.is_none() && !answers.is_empty() {
+            heard = Some(prior);
+        }
+        if !busy {
+            break;
+        }
+    }
+    let create = |call| CoreInput::Call {
+        call,
+        request: request(
+            CallKind::Mutation,
+            "notes:create",
+            &Value::Object(Object::new()),
+        ),
+    };
+    driven.core.unsynced();
+    // The call that meets the end answers as the end does (docs/spec/storage/end.md, Sync).
+    let met = driven.next_call();
+    let mut inputs = vec![create(met)];
+    for _ in 0..10_000 {
+        if !installing(
+            &mut driven,
+            std::mem::take(&mut inputs),
+            met,
+            &mut units,
+            &mut Vec::new(),
+        )? {
+            break;
+        }
+    }
+    let (unanswered, code) = mutations(&mut driven, n)?;
+    let db = path.join("device.db").to_string_lossy().into_owned();
+    driven
+        .core
+        .close(now(driven.step + 1))
+        .map_err(|error| error.to_string())?;
+    drop(driven);
+    let (active, standing) = stands(&db, &target)?;
+    let refused = answers.iter().find_map(|answer| match answer {
+        CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure } => {
+            Some(failure.code.clone().unwrap_or_default())
+        }
+        _ => None,
+    });
+    let heard = heard.unwrap_or(units.len());
+    Ok(Owed {
+        units: heard,
+        landed: active != laid.get(),
+        answers: answers.len(),
+        refused,
+        unanswered: count(unanswered),
+        code,
+        back: units
+            .get(heard..)
+            .unwrap_or_default()
+            .iter()
+            .filter(|phase| !matches!(phase.as_str(), "delete" | "clean"))
+            .count(),
+        standing,
+    })
+}
+
+/// The generation the closed store at `db` stands on, and whether it stands on `target`.
+fn stands(db: &str, target: &storage::StoreSchema) -> Result<(Option<i64>, bool), String> {
+    let store = storage::EmbeddedStore::open(db, "", super::driver::SIGNED_OUT, [9; 32], now(1))
+        .map_err(|error| error.to_string())?;
+    let migration = store.migration();
+    let active = migration.active().map_err(|error| error.to_string())?;
+    let prepared = migration
+        .prepare(target)
+        .map_err(|error| error.to_string())?;
+    Ok((active, !prepared.required))
+}
+
+/// The `n` mutations no pack answered, then the code of one more's refusal.
+fn mutations(driven: &mut Driven, n: u32) -> Result<(usize, Option<String>), String> {
+    let create = |call| CoreInput::Call {
+        call,
+        request: request(
+            CallKind::Mutation,
+            "notes:create",
+            &Value::Object(Object::new()),
+        ),
+    };
+    let calls: Vec<u32> = (0..=n).map(|_| driven.next_call()).collect();
+    driven.drive(calls.iter().map(|call| create(*call)).collect())?;
+    let unanswered = calls
+        .iter()
+        .skip(1)
+        .filter(|call| !matches!(driven.settled(**call), Some(CoreAnswer::Returned { .. })))
+        .count();
+    let code = match calls.first().and_then(|call| driven.settled(*call)) {
+        Some(CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure }) => failure.code,
+        _ => None,
+    };
+    Ok((unanswered, code))
+}
+
+/// R11 over the end after each of the variant's migration units, at `n` and `10n` mutations: the
+/// mutations no pack answered where the refused install's cutover had not landed, and where it
+/// had, the runs that migrated back, left the store off the refused schema, or refused untyped.
+fn owed_gate(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let whole = owed(pack, dir, None, true, n)?;
+    println!(
+        "R11 owed install, no end: {} units before its answer, {} answers, refused {}, {} of {n} \
+         mutations unanswered",
+        whole.units,
+        whole.answers,
+        whole.refused.as_deref().unwrap_or("nothing"),
+        whole.unanswered
+    );
+    let mut sizes = [(0_u64, 0_u64, 0_u64, 0_u64); 2];
+    for (slot, size) in sizes.iter_mut().zip([n, 10 * n]) {
+        let ends = (0..=whole.units).map(|after| (after, true));
+        for (after, ends) in ends.chain([(whole.units, false)]) {
+            let ran = owed(pack, dir, Some(after), ends, size)?;
+            let typed =
+                ran.answers == 1 && ran.refused.as_deref().is_some_and(|code| !code.is_empty());
+            if ran.landed {
+                slot.1 += 1;
+                slot.3 += u64::from(
+                    ran.back > 0
+                        || !ran.standing
+                        || !typed
+                        || ran.code.as_deref().is_none_or(str::is_empty),
+                );
+            } else {
+                slot.0 += 1;
+                slot.2 += ran.unanswered + u64::from(!typed || ran.back > 0);
+            }
+            if size == n {
+                println!(
+                    "R11 pack gone after {after}, ended {ends}: landed {}, answers {}, refused \
+                     {}, {} of {size} mutations unanswered, then {}, {} units back, standing {}",
+                    ran.landed,
+                    ran.answers,
+                    ran.refused.as_deref().unwrap_or("nothing"),
+                    ran.unanswered,
+                    ran.code.as_deref().unwrap_or("answered"),
+                    ran.back,
+                    ran.standing
+                );
+            }
+        }
+    }
+    let [small, large] = sizes;
+    println!(
+        "R11 runs: {} and {} not landed, {} and {} landed",
+        small.0, large.0, small.1, large.1
+    );
+    let served = super::none(
+        "R11",
+        "owed install refused across a reopen, not landed",
+        "mutations the pack that served did not answer, or refusals untyped or migrating",
+        u64::from(n),
+        small.2,
+        large.2,
+    );
+    let stands = super::none(
+        "R11",
+        "owed install refused across a reopen, landed",
+        "runs that migrated back, left the store off the refused schema, or refused untyped",
+        u64::from(n),
+        small.3,
+        large.3,
+    );
+    Ok(served && stands && whole.refused.is_none() && small.0 > 0 && small.1 > 0)
 }
 
 /// The publications after the reopen at a sequence below one published before it, `n` commits on.
@@ -983,6 +1288,7 @@ pub(super) fn run(pack: &str, dir: &Path) -> Result<bool, String> {
         large.0,
     );
     pass &= small.1 && large.1 && served;
+    pass &= owed_gate(pack, dir, n)?;
     Ok(pass)
 }
 

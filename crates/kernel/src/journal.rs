@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 
 use binding::{CoreInput, PackFile, RemoteOptions};
+use storage::StorageError;
 
 /// The call id the core's own replay of an input is answered under, which no host hears.
 pub(crate) const REPLAYED: u32 = u32::MAX - 2;
@@ -23,13 +24,30 @@ struct Install {
     cache: Option<String>,
 }
 
+/// What an install's refusal leaves serving.
+pub(crate) enum Refused {
+    /// No pack served before it, or the refused install is not the one the core took.
+    Unserved,
+    /// The pack that served before it serves on.
+    Serves,
+    /// A cutover moved the store off the generation the serving pack was answered on.
+    Moved,
+}
+
+/// The install whose pack serves, and the generation the store stood on when it was answered:
+/// `None` once an emptying took that store.
+struct Serving {
+    install: Install,
+    generation: Option<i64>,
+}
+
 #[derive(Default)]
 pub(crate) struct Journal {
     /// The install the core took last, which a reopen asks again only while it is owed.
     install: Option<Install>,
     /// The install answered done last, whose pack serves until another is: a refused install
     /// leaves it serving, on this instance and the reopened one.
-    serving: Option<Install>,
+    serving: Option<Serving>,
     jobs: Option<bool>,
     /// The providers of the clients that arrived and have not left, numbered in the order they
     /// arrived, with whether each replicates.
@@ -85,15 +103,55 @@ impl Journal {
         }
     }
 
-    /// The install `call` answered done: its pack is the one that serves.
-    pub(crate) fn serves(&mut self, call: u32) {
+    /// The install `call` answered done, the store standing on `generation`: its pack is the one
+    /// that serves.
+    pub(crate) fn serves(&mut self, call: u32, generation: Option<i64>) {
         if self
             .install
             .as_ref()
             .is_some_and(|install| install.call == call)
         {
-            self.serving = self.install.take();
+            self.serving = self.install.take().map(|install| Serving {
+                install,
+                generation,
+            });
         }
+    }
+
+    /// The install `call` the core took was refused, the store standing on `active`: the pack
+    /// that serves serves on while that is the generation it was answered on; once a cutover moved
+    /// the store, no pack serves, for none may migrate it back. A store that cannot answer leaves
+    /// it to the reopened one (`replay`).
+    pub(crate) fn refused(
+        &mut self,
+        call: u32,
+        active: Result<Option<i64>, StorageError>,
+    ) -> Refused {
+        if self
+            .install
+            .as_ref()
+            .is_none_or(|install| install.call != call)
+        {
+            return Refused::Unserved;
+        }
+        self.install = None;
+        let (Some(serving), Ok(active)) = (&self.serving, active) else {
+            return Refused::Unserved;
+        };
+        if active == serving.generation {
+            Refused::Serves
+        } else {
+            self.serving = None;
+            Refused::Moved
+        }
+    }
+
+    /// The pack that serves, installed again under the core's own call; it serves no more until
+    /// that install is answered done.
+    pub(crate) fn again(&mut self) -> Option<CoreInput<'static>> {
+        self.serving
+            .take()
+            .map(|serving| serving.install.input(REPLAYED))
     }
 
     pub(crate) fn arrived(&mut self, provider: u32, hosted: bool) {
@@ -134,48 +192,68 @@ impl Journal {
     /// What asks a reopened instance what this one was asked, in the order it set it up: the
     /// providers and their sources, then the pack, its jobs, and replication. The install the
     /// host still waits on, `owed`, is asked under the host's call, so the reopened instance
-    /// answers it once; else the pack that served is installed again, never one the host heard
-    /// refused (docs/spec/storage/end.md, Reopen).
-    pub(crate) fn replay(self, owed: Option<u32>) -> Replay {
+    /// answers it once, and the pack that served stays the journal's, to serve again should the
+    /// reopened instance refuse that install; else the pack that served is installed again while
+    /// the reopened store stands, `active`, on the generation it was answered on, never one the
+    /// host heard refused (docs/spec/storage/end.md, Reopen). An `emptied` store holds no generation
+    /// the serving pack was answered on.
+    pub(crate) fn replay(
+        &mut self,
+        owed: Option<u32>,
+        emptied: bool,
+        active: Result<Option<i64>, StorageError>,
+    ) -> Replay {
+        let Self {
+            install,
+            serving,
+            jobs,
+            providers,
+            sets,
+            start,
+            ..
+        } = std::mem::take(self);
+        let mut serving = serving.map(|serving| Serving {
+            generation: serving.generation.filter(|_| !emptied),
+            ..serving
+        });
         let mut inputs = Vec::new();
-        let install = match self.install {
-            Some(install) if owed == Some(install.call) => Some(install),
-            _ => self.serving.map(|serving| Install {
-                call: REPLAYED,
-                ..serving
-            }),
-        };
-        if let Some(Install {
-            call,
-            root,
-            files,
-            icu,
-            key,
-            cache,
-        }) = install
-        {
-            inputs.push(CoreInput::Install {
-                call,
-                root,
-                files,
-                icu,
-                key,
-                cache,
-            });
-        }
-        if let Some(local) = self.jobs {
+        inputs.extend(match install {
+            Some(install) if owed == Some(install.call) => {
+                self.serving = serving.take();
+                let call = install.call;
+                Some(install.input(call))
+            }
+            _ => serving
+                .filter(|serving| active.is_ok_and(|active| active == serving.generation))
+                .map(|serving| serving.install.input(REPLAYED)),
+        });
+        if let Some(local) = jobs {
             inputs.push(CoreInput::Jobs { local });
         }
-        if let Some(options) = self.start {
+        if let Some(options) = start {
             inputs.push(CoreInput::Start {
                 call: REPLAYED,
                 options,
             });
         }
         (
-            self.providers.into_iter().collect(),
-            self.sets.into_values().collect(),
+            providers.into_iter().collect(),
+            sets.into_values().collect(),
             inputs,
         )
+    }
+}
+
+impl Install {
+    /// The install asked again under `call`.
+    fn input(self, call: u32) -> CoreInput<'static> {
+        CoreInput::Install {
+            call,
+            root: self.root,
+            files: self.files,
+            icu: self.icu,
+            key: self.key,
+            cache: self.cache,
+        }
     }
 }

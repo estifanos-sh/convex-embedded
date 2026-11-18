@@ -28,6 +28,13 @@ impl Migration<'_> {
         self.store.read(|txn| txn.migration_prepare(schema))
     }
 
+    /// The generation the store stands on, which only a cutover moves; `None` for a store nothing
+    /// laid out.
+    pub fn active(&self) -> Result<Option<i64>, StorageError> {
+        self.store
+            .read(|txn| txn.bootstrap_i64_read(ACTIVE_GENERATION_KEY))
+    }
+
     pub fn bind(&self, schema: &StoreSchema, generation: i64) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.ensure_candidate(generation)?;
