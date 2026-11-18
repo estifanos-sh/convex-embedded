@@ -25,25 +25,35 @@ module starts, and the module's file calls are imports over those handles
 ## Where it sits
 
 - **Depends on:** `kernel`, `binding`, `storage`, `pack`; `napi` and `host` (its `endpoint`) for
-  the addon; `heap` with the `heap` feature.
+  the addon; `endpoint` (relayed over the worker's WebSocket) and `bytes` for the module; `heap`
+  with the `heap` feature.
 - **Used by:** no Rust crate. `packages/embedded/src/storage/artifact.ts` loads the addon;
   `packages/embedded/src/browser` loads the module.
 
 ## Entry points
 
-| Addon (`addon.rs`)                       | Module (`web.rs`)                                     | Role                                      |
-| ---------------------------------------- | ----------------------------------------------------- | ----------------------------------------- |
-| `Store.open`                             | `core_open`                                           | open a store                              |
-| `Store.call(mono, wall, request, tail?)` | `core_call`                                           | a call answered at once                   |
-| `Store.exchange(mono, wall, inputs)`     | `core_exchange`                                       | one turn                                  |
-| `Store.close`, `delete`                  | `core_close`                                          | close (both); delete a store (addon only) |
-| `bindingContractId`, `contractId`        | `binding_contract_id`, `contract_id`                  | the identities the package checks         |
-|                                          | `sync_url`, `pack_verifier_*`, `binding_alloc`/`free` | the dial URL; pack hashing; memory        |
+| Addon (`addon.rs`)                       | Module (`web.rs`)                                      | Role                                      |
+| ---------------------------------------- | ------------------------------------------------------ | ----------------------------------------- |
+| `Store.open`                             | `core_open`                                            | open a store                              |
+| `Store.call(mono, wall, request, tail?)` | `core_call`                                            | a call answered at once                   |
+| `Store.exchange(mono, wall, inputs)`     | `core_exchange`                                        | one turn                                  |
+| `Store.close`, `delete`                  | `core_close`                                           | close (both); delete a store (addon only) |
+| `bindingContractId`, `contractId`        | `binding_contract_id`, `contract_id`                   | the identities the package checks         |
+|                                          | `sync_url`, `pack_verifier_*`, `binding_alloc`/`free`  | the dial URL; pack hashing; memory        |
+| `Endpoint.open` (`endpoint.rs`)          | `endpoint_open`, `endpoint_exchange`, `endpoint_close` | the peer endpoint                         |
 
 Time arrives as monotonic and wall milliseconds on every call; entropy as 32 bytes at open. The
 module's reply is a table of runs over the buffers it was built in, so page text and rows are read
 where they lie in the module's memory rather than copied out. In the browser the module's files are
 the OPFS handles the worker opened (`crates/storage/src/opfs.rs`), and ICU is a second module.
+
+The module's endpoint (`web/endpoint.rs`) is `crates/endpoint` relayed only, its relay riding a
+WebSocket the worker opens (`packages/embedded/src/browser/endpoint.ts`). The module decides and
+the worker performs: each `endpoint_exchange` takes the worker's orders (a dial, a link's bytes,
+the socket's open, message and close, the network and visibility) and answers whether to open or
+let go of the socket, the events, the relay messages owed and the one instant to wake it at, QUIC's
+deadline or the end of Convex's reconnect wait. A browser WebSocket sends no `Authorization`
+header, so a relay that requires a token is not reachable from the browser.
 
 ## Invariants
 

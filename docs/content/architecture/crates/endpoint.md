@@ -1,0 +1,59 @@
+---
+title: endpoint
+description: The iroh-compatible peer endpoint, sans-I/O, which the native loop and the browser's module both run.
+---
+
+`crates/endpoint` is iroh 1.4.1's endpoint, vendored and timer-free, compatible with stock iroh
+networks: n0's relays or a self-hosted `iroh-relay`. `Endpoint` is a step function over
+`noq-proto`, sans-I/O QUIC with multipath, n0's NAT traversal and address discovery, under iroh's
+TLS (raw Ed25519 public keys, `tls.rs`); a link is one connection and one bidirectional stream, a
+reliable ordered stream of bytes. It owns no socket, thread or timer: its host hands it datagrams,
+relay bytes and the time, and performs what it owes. Peers are dialed by an explicit address (key,
+direct addresses, the relay), never through pkarr or DNS.
+
+## The relay's two carriers
+
+`relay.rs` speaks the relay's protocol (`iroh-relay-v2`: the challenge signed under the endpoint's
+key, then datagram, ping and pong frames) over one of two carriers, chosen when the socket opens
+(`Carrier`):
+
+- **A byte stream** (the `stream` feature, `Carrier::Stream`): the native loop's TCP socket, over
+  which the endpoint itself writes the WebSocket upgrade and its frames, with TLS through rustls
+  and the WebPKI roots for `https`, and QUIC address discovery against the relay. `crates/host`
+  enables it.
+- **A WebSocket** (`Carrier::Socket`): the browser worker's own `WebSocket`, which does the upgrade
+  and TLS; one binary message is one relay frame (`relay_message` in, `relay_out` owes the
+  messages and where each ends). The browser's module (`crates/node`, `web/endpoint.rs`) uses it,
+  relayed only: no UDP, no address discovery.
+
+Each of iroh's clocks is an event here: the holepunch interval is a NAT traversal round started by
+a change to the address book (`learned`) or an address the peer advertises (n0's `ADD_ADDRESS`,
+QUIC's `CallMeMaybe`); the relay's ping tracker is its socket's close or error; address
+discovery's refresh is a network change (`network_changed`); QUIC's loss and idle deadline is the
+host's one timer (`deadline`). A relay socket that reached the relay and closes is dialed again
+after Convex's reconnect backoff (`Backoff`, on `value::Clocks`: doubled for each socket in a row
+the relay closed before serving it a frame, jittered by up to half), which a network change or,
+in the browser, the page becoming visible ends.
+
+## Where it sits
+
+- **Depends on:** `value`, `noq-proto`, `rustls` and `ring`, `blake3`, `bytes`, `getrandom`;
+  `webpki-roots` with `stream`.
+- **Used by:** `host` (with `stream`, behind its `endpoint` feature: the UDP and relay sockets on
+  the loop's poll, and DNS-SD), and `node`'s browser module (the relay over the worker's WebSocket,
+  `packages/embedded/src/browser/endpoint.ts`).
+
+## Invariants
+
+- **Every wait ends on its event**: the endpoint names its next deadline and never reads a clock
+  (`docs/spec/principles.yaml`, Events).
+- **A link's key is proven by TLS on both ends** before it opens (`docs/spec/sync/peers.yaml`).
+- **One implementation**: the native and the browser endpoint are this crate; only the relay's
+  carrier differs.
+
+## Where the cost lives
+
+- A relayed frame in the browser crosses the module boundary twice: the worker copies the socket's
+  message in, and the module's reply carries each frame it owes, which the worker sends as a view.
+- The relay's outbound bytes are one buffer and the offsets where each message ends, cleared each
+  exchange.

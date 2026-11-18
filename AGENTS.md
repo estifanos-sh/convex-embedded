@@ -56,7 +56,8 @@ it; never work around the check.
   (the store: keyspaces, views, fields, search, query), `seal` (end-to-end sealing: device keys,
   keyrings and their signed logs, wraps, sender records, envelopes; wired into no shipped crate
   yet), `sequence` (the engine's Rust port),
-  `remote` (the replication driver), `binding` (the generated call table), `node` (the Node and
+  `remote` (the replication driver), `endpoint` (the iroh-compatible peer endpoint, sans-I/O: the
+  native loop carries its relay over a byte stream, the browser module over the worker's WebSocket), `binding` (the generated call table), `node` (the Node and
   Bun addon and the browser module), `host` (the native host loop: the core's serial thread, its
   inbox and its one timer; and the library iOS and Android link, its C ABI (`abi-c`) and JNI
   (`abi-jni`) each a feature-gated module, `abi::c` and `abi::jni`), `kernel` (the core, its handlers), `icu`, `pack` and `runtime` (the QuickJS-ng runtime and its pack compiler; ICU4C and QuickJS-ng are not in the tree: their patches and licenses are, the sources are fetched), `heap` (the counting

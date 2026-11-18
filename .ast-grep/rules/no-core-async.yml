@@ -4,7 +4,7 @@ severity: error
 message: The core crates hold no `async` and no `.await`; a wait is a named state its input ends.
 note: |
   docs/engineering/shape.yaml, Waits: the device's core and the crates it stands on (`kernel`,
-  `remote`, `storage`, `lsm`) have no `async`, no executor and no future. Each wait is a state of
+  `remote`, `storage`, `lsm`) and the sans-I/O peer endpoint (`endpoint`) have no `async`, no executor and no future. Each wait is a state of
   an explicit `enum` holding the id it waits for, advanced by an input
   (`crates/remote/src/driver/mod.rs`). Locks, channels, `park`, `sleep` and threads are refused by
   `crates/remote/clippy.toml`, and executor and channel crates by `deny.toml`.
@@ -13,6 +13,7 @@ files:
   - crates/remote/src/**/*.rs
   - crates/storage/src/**/*.rs
   - crates/lsm/src/**/*.rs
+  - crates/endpoint/src/**/*.rs
 rule:
   any:
     - kind: await_expression

@@ -3,6 +3,7 @@ resolver = "3"
 members = [
   "crates/bench",
   "crates/binding",
+  "crates/endpoint",
   "crates/heap",
   "crates/host",
   "crates/icu",
@@ -115,6 +116,7 @@ missing_panics_doc = "allow"
 # crate names `workspace = true` and adds only its features.
 [workspace.dependencies]
 binding = { path = "crates/binding" }
+endpoint = { path = "crates/endpoint" }
 heap = { path = "crates/heap" }
 # Renamed from its library, `convex_embedded_host`, the name the platforms link.
 host = { path = "crates/host", package = "host" }

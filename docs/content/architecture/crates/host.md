@@ -37,7 +37,7 @@ loop.
 ## Where it sits
 
 - **Depends on:** `kernel`, `binding`, `storage`, `pack`, `mio`; `value` with an ABI; `jni` with
-  `abi-jni`; `noq-proto`, `rustls` and `ring`, `blake3` and `webpki-roots` with `endpoint`.
+  `abi-jni`; `endpoint` (with its byte-stream relay carrier) and `libc` with `endpoint`.
 - **Used by:** `packages/swift` (only `Sources/ConvexMobile/Core.swift` calls the C ABI),
   `packages/kotlin` (through JNI), the React Native module in `packages/embedded` (`cpp/`, `ios/`,
   `android/`), the Node addon (`crates/node`, for the endpoint), and `bench` under its `device`
@@ -112,29 +112,18 @@ late transfer) is refused as closed rather than reaching another store.
 
 ## The endpoint
 
-`endpoint` (the feature both ABIs and the Node addon enable) is iroh 1.4.1's endpoint, vendored
-and timer-free, compatible with stock iroh networks: n0's relays or a self-hosted `iroh-relay`.
-`endpoint::Endpoint` is a step function over `noq-proto`, sans-I/O QUIC with multipath, n0's NAT
-traversal and address discovery, under iroh's TLS (raw Ed25519 public keys, `tls.rs`); a link is
-one connection and one bidirectional stream, a reliable ordered stream of bytes. `relay.rs` speaks
-the relay's protocol over a WebSocket (TLS through rustls for `https`), sans-I/O; `net.rs` holds the
-UDP socket and the relay's TCP socket on the loop's poll. Peers are dialed by an explicit address
-(key, direct addresses, the relay), never through pkarr or DNS.
-
-Each of iroh's clocks is an event here: the holepunch interval is a NAT traversal round started by a change to the
-address book (`learned`) or an address the peer advertises (n0's `ADD_ADDRESS`, QUIC's
-`CallMeMaybe`); the relay's ping tracker is its socket's close or
-error; address discovery's refresh is a network change (`network_changed`), and what it observes
-is advertised to every open link, a dialed one starting a round; QUIC's loss and idle
-deadline is the loop's one timer (`deadline`). The bench's `endpoint gate` counts it against stock
-iroh and `iroh-relay`, run locally.
+`endpoint` (the feature both ABIs and the Node addon enable) runs the sans-I/O endpoint of
+`crates/endpoint` on the loop: `net.rs` holds the UDP socket and the relay's TCP socket on the
+loop's poll, and the endpoint carries the relay's WebSocket over that byte stream itself, with TLS
+through rustls for `https`. QUIC's loss and idle deadline is the loop's one timer. The bench's
+`endpoint gate` counts it against stock iroh and `iroh-relay`, run locally.
 
 A socket's read buffer is sized by what its peer may send: the UDP socket's one datagram of the
 `max_udp_payload_size` the endpoint advertises free before each read, in one buffer that makes
 room for the most one turn has read and that `bytes` reclaims in place once a turn's datagrams
 are dropped; the relay's one largest relay message (a frame type and iroh-relay's 64 KiB
 `MAX_PACKET_SIZE`). A relay socket that reached the relay and closes is dialed again after
-Convex's reconnect backoff (`value::Clocks`, doubled for each socket in a row the relay closed
+Convex's reconnect backoff (`endpoint::Backoff`, doubled for each socket in a row the relay closed
 before serving it a frame), which a network change ends; one whose interface a network change
 removed is let go and dialed again at once. A relayed peer's mapped address is released with the
 last connection holding it. A dial resumed with 0-RTT opens its stream before

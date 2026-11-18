@@ -47,7 +47,9 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             --cloud URL that preview, no device (fields: walker/fieldlog.ts,
                             each function's reads from its log; FIELDLOG_ONLY picks sections),
                             or two Node devices finding each other by DNS-SD and linking by
-                            key, locally and through a local relay (bench/runner/nearby.ts)
+                            key, locally and through a local relay; a Chromium and a WebKit
+                            device, relayed, to Node and to each other, and the browser
+                            module's allocations a relayed frame (bench/runner/nearby.ts)
   --host browser|node|bun   browsers (default), or Node or Bun processes on the addon
   --venue device|backend|cloud
                             with --host node, bun or browser: the store alone (default), or
@@ -1625,13 +1627,17 @@ const main = async (): Promise<void> => {
   if (values.race === "nearby") {
     await workspace.build("native");
     await workspace.cargo("-p", "bench", "--release", "--features", "endpoint");
-    await workspace.must(workspace.vp, ["build", "--config", "bench/nearby.config.ts"], {
-      cwd: workspace.package,
-    });
+    await workspace.build("wasm");
+    await workspace.build("wasm", "--heap");
+    for (const config of ["bench/nearby.config.ts", "bench/relayed.config.ts"])
+      await workspace.must(workspace.vp, ["build", "--config", config], { cwd: workspace.package });
     const passed = await new NearbyCheck(
       join(workspace.target, "release/bench"),
       join(workspace.package, "node_modules/.cache/nearby-node-build/nearby.mjs"),
       join(workspace.package, "dist/native", addonTarget(), "convex-embedded.node"),
+      join(workspace.package, "node_modules/.cache/relayed-build"),
+      join(workspace.package, "dist/wasm"),
+      join(workspace.target, "heap/wasm"),
     ).run();
     if (!passed) process.exitCode = 1;
     return;

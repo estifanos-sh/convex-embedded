@@ -2,6 +2,7 @@
 //! that instantiates it owns every core it opens, on its one thread: their files are reachable
 //! only from that worker, so every call and every exchange answers there, inline.
 
+pub mod endpoint;
 #[cfg(feature = "heap")]
 pub mod heap;
 pub mod memory;

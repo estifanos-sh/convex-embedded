@@ -2,19 +2,23 @@
 //! `http.rs`; MIT OR Apache-2.0), byte-compatible with a stock `iroh-relay` server: an HTTP/1.1
 //! upgrade to a WebSocket at `/relay` naming `iroh-relay-v2`, the challenge handshake, then one
 //! binary WebSocket message a relay frame, a QUIC varint frame type and its body. Over `https`
-//! the bytes pass through rustls first.
+//! the bytes pass through rustls first. A host that opens the WebSocket itself (a browser
+//! worker's) hands over and takes whole messages, and the upgrade and TLS are its.
 //!
 //! No clock: the relay pings and this answers. A dead relay is its socket's close or error
 //! (`docs/spec/principles.yaml`, Events), never a ping of ours left unanswered.
 
 use std::collections::VecDeque;
+#[cfg(feature = "stream")]
 use std::io::{Read as _, Write as _};
 use std::sync::Arc;
 
 use bytes::{Buf as _, BytesMut};
 
+#[cfg(feature = "stream")]
+use super::Url;
 use super::tls::Signer;
-use super::{Down, Key, Url};
+use super::{Down, Key};
 
 const CHALLENGE: u8 = 0;
 const CLIENT_AUTH: u8 = 1;
@@ -35,10 +39,11 @@ const LARGEST: usize = 1 + 64 * 1024;
 
 /// That message on the wire: a relay's frames are unmasked, so its header is at most two bytes
 /// and an eight-byte length.
-pub(crate) const MESSAGE: usize = 10 + LARGEST;
+pub const MESSAGE: usize = 10 + LARGEST;
 
 #[derive(Debug, PartialEq, Eq)]
 enum State {
+    #[cfg(feature = "stream")]
     Upgrading,
     Challenged,
     Ready,
@@ -55,24 +60,47 @@ pub(crate) enum Received {
     Ready,
 }
 
+/// What the relay's socket owes: `bytes`, and over a WebSocket the host opened the end of each
+/// binary message in it, one message a relay frame; both drained by the socket's writer.
+pub struct Outbound<'a> {
+    pub bytes: &'a mut Vec<u8>,
+    pub ends: &'a mut Vec<usize>,
+}
+
+/// How the relay's frames reach its socket.
+enum Carried {
+    /// The endpoint's own WebSocket over the host's byte stream, sealed by TLS over `https`.
+    #[cfg(feature = "stream")]
+    Stream {
+        tls: Option<Box<rustls::ClientConnection>>,
+        /// The WebSocket's bytes before TLS seals them; empty over plain HTTP, where `out` is
+        /// written directly.
+        plain: Vec<u8>,
+        /// What TLS opened, waiting for whole messages.
+        opened: BytesMut,
+    },
+    /// The host's WebSocket.
+    Socket,
+}
+
 pub(crate) struct Relay {
     state: State,
     signer: Arc<Signer>,
-    tls: Option<rustls::ClientConnection>,
-    /// The WebSocket's bytes before TLS seals them; empty over plain HTTP, where `out` is written
-    /// directly.
-    plain: Vec<u8>,
-    /// What TLS opened, waiting for whole messages.
-    opened: BytesMut,
+    carried: Carried,
     /// Bytes for the relay's socket, written by its owner and drained by it.
     out: Vec<u8>,
+    /// Over the host's WebSocket, where each message queued in `out` ends.
+    ends: Vec<usize>,
     pub(crate) copied: u64,
     /// The relay sent a frame past its handshake: it serves this socket, not only admits it.
     served: bool,
 }
 
 impl Relay {
-    pub(crate) fn new(
+    /// The relay over a byte stream the host dialed: the WebSocket's upgrade request is queued at
+    /// once.
+    #[cfg(feature = "stream")]
+    pub(crate) fn stream(
         url: &Url,
         token: Option<&str>,
         signer: Arc<Signer>,
@@ -82,17 +110,22 @@ impl Relay {
         let tls = if url.secure {
             let name = rustls::pki_types::ServerName::try_from(url.host.clone())
                 .map_err(|_| Down::Address)?;
-            Some(rustls::ClientConnection::new(Arc::clone(config), name).map_err(|_| Down::Tls)?)
+            Some(Box::new(
+                rustls::ClientConnection::new(Arc::clone(config), name).map_err(|_| Down::Tls)?,
+            ))
         } else {
             None
         };
         let mut relay = Self {
             state: State::Upgrading,
             signer,
-            tls,
-            plain: Vec::new(),
-            opened: BytesMut::new(),
+            carried: Carried::Stream {
+                tls,
+                plain: Vec::new(),
+                opened: BytesMut::new(),
+            },
             out: Vec::new(),
+            ends: Vec::new(),
             copied: 0,
             served: false,
         };
@@ -112,6 +145,20 @@ impl Relay {
         Ok(relay)
     }
 
+    /// The relay over the host's WebSocket, already upgraded under `iroh-relay-v2`: the relay's
+    /// challenge is its first frame.
+    pub(crate) const fn socket(signer: Arc<Signer>) -> Self {
+        Self {
+            state: State::Challenged,
+            signer,
+            carried: Carried::Socket,
+            out: Vec::new(),
+            ends: Vec::new(),
+            copied: 0,
+            served: false,
+        }
+    }
+
     pub(crate) fn ready(&self) -> bool {
         self.state == State::Ready
     }
@@ -121,17 +168,27 @@ impl Relay {
     }
 
     fn queue(&mut self, bytes: &[u8]) {
-        if self.tls.is_some() {
-            self.plain.extend_from_slice(bytes);
-        } else {
-            self.out.extend_from_slice(bytes);
+        match &mut self.carried {
+            #[cfg(feature = "stream")]
+            Carried::Stream {
+                tls: Some(_),
+                plain,
+                ..
+            } => plain.extend_from_slice(bytes),
+            _ => self.out.extend_from_slice(bytes),
         }
     }
 
     /// Seals what the WebSocket queued into `out`, as few records as rustls cuts it into. What
     /// rustls does not take before its handshake stays queued for the next seal.
+    #[cfg(feature = "stream")]
     fn seal(&mut self) -> Result<(), Down> {
-        let Some(tls) = self.tls.as_mut() else {
+        let Carried::Stream {
+            tls: Some(tls),
+            plain,
+            ..
+        } = &mut self.carried
+        else {
             return Ok(());
         };
         let mut sealed = 0;
@@ -139,7 +196,7 @@ impl Relay {
             while tls.wants_write() {
                 tls.write_tls(&mut self.out).map_err(|_| Down::Tls)?;
             }
-            let rest = &self.plain[sealed..];
+            let rest = &plain[sealed..];
             if rest.is_empty() {
                 break;
             }
@@ -148,19 +205,42 @@ impl Relay {
                 wrote => sealed += wrote,
             }
         }
-        self.plain.drain(..sealed);
+        plain.drain(..sealed);
         Ok(())
     }
 
-    /// The bytes the relay's socket owes, everything queued since sealed.
-    pub(crate) fn sealed(&mut self) -> Result<&mut Vec<u8>, Down> {
-        self.seal()?;
-        Ok(&mut self.out)
+    #[cfg(not(feature = "stream"))]
+    #[expect(
+        clippy::unused_self,
+        clippy::unnecessary_wraps,
+        clippy::missing_const_for_fn,
+        reason = "without a stream carrier nothing is sealed: the host's WebSocket does TLS"
+    )]
+    fn seal(&mut self) -> Result<(), Down> {
+        Ok(())
     }
 
-    /// One binary message, masked with the zero key: RFC 6455 requires a client to mask, and the
-    /// zero key makes masking the identity, so the payload is written once and never masked byte by byte.
+    /// What the relay's socket owes, everything queued since sealed.
+    pub(crate) fn sealed(&mut self) -> Result<Outbound<'_>, Down> {
+        self.seal()?;
+        Ok(Outbound {
+            bytes: &mut self.out,
+            ends: &mut self.ends,
+        })
+    }
+
+    /// One relay frame, `head` then `body`: over a stream a binary WebSocket message masked with
+    /// the zero key (RFC 6455 requires a client to mask, and the zero key makes masking the
+    /// identity, so the payload is written once and never masked byte by byte); over the host's
+    /// WebSocket the message itself, its end noted.
     fn message(&mut self, opcode: u8, head: &[u8], body: &[u8]) {
+        if matches!(self.carried, Carried::Socket) {
+            self.out.extend_from_slice(head);
+            self.out.extend_from_slice(body);
+            self.ends.push(self.out.len());
+            self.copied += body.len() as u64;
+            return;
+        }
         let len = head.len() + body.len();
         let mut frame = [0u8; 14];
         frame[0] = 0x80 | opcode;
@@ -194,25 +274,42 @@ impl Relay {
         self.message(0x2, &head, contents);
     }
 
-    /// Takes what the relay's socket gave: whole WebSocket messages are split off where they lie,
+    /// One binary message of the host's WebSocket: a relay frame, whole.
+    pub(crate) fn take(
+        &mut self,
+        message: BytesMut,
+        received: &mut VecDeque<Received>,
+    ) -> Result<(), Down> {
+        if message.len() > LARGEST {
+            return Err(Down::Framing);
+        }
+        self.frame(message, received)
+    }
+
+    /// Takes what the relay's stream gave: whole WebSocket messages are split off where they lie,
     /// a partial one stays for the next read.
+    #[cfg(feature = "stream")]
     pub(crate) fn feed(
         &mut self,
         inbound: &mut BytesMut,
         received: &mut VecDeque<Received>,
     ) -> Result<(), Down> {
-        let result = match self.tls.as_mut() {
-            Some(tls) => {
+        let result = match &mut self.carried {
+            Carried::Stream {
+                tls: Some(tls),
+                opened,
+                ..
+            } => {
                 let mut sealed = &inbound[..];
                 while !sealed.is_empty() {
                     tls.read_tls(&mut sealed).map_err(|_| Down::Tls)?;
                     let state = tls.process_new_packets().map_err(|_| Down::Tls)?;
                     let plain = state.plaintext_bytes_to_read();
                     if plain > 0 {
-                        let at = self.opened.len();
-                        self.opened.resize(at + plain, 0);
+                        let at = opened.len();
+                        opened.resize(at + plain, 0);
                         tls.reader()
-                            .read_exact(&mut self.opened[at..])
+                            .read_exact(&mut opened[at..])
                             .map_err(|_| Down::Tls)?;
                     }
                     if state.peer_has_closed() {
@@ -220,17 +317,20 @@ impl Relay {
                     }
                 }
                 inbound.clear();
-                let mut opened = std::mem::take(&mut self.opened);
+                let mut opened = std::mem::take(opened);
                 let parsed = self.parse(&mut opened, received);
-                self.opened = opened;
+                if let Carried::Stream { opened: kept, .. } = &mut self.carried {
+                    *kept = opened;
+                }
                 parsed
             }
-            None => self.parse(inbound, received),
+            _ => self.parse(inbound, received),
         };
         self.seal()?;
         result
     }
 
+    #[cfg(feature = "stream")]
     fn parse(
         &mut self,
         inbound: &mut BytesMut,
@@ -359,6 +459,7 @@ impl Relay {
 }
 
 /// RFC 4648 base64 with padding, for the 16 bytes of `Sec-WebSocket-Key`.
+#[cfg(feature = "stream")]
 fn base64(bytes: &[u8; 16]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut text = String::with_capacity(24);

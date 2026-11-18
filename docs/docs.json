@@ -209,6 +209,10 @@
           "slug": "/architecture/crates/host"
         },
         {
+          "title": "endpoint",
+          "slug": "/architecture/crates/endpoint"
+        },
+        {
           "title": "node",
           "slug": "/architecture/crates/node"
         },

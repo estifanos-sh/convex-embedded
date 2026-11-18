@@ -2,13 +2,15 @@
 //! (MIT OR Apache-2.0): TLS 1.3 with raw public keys (RFC 7250), mutual, Ed25519 only, SNI off,
 //! no time or issuer check. The expected key travels as the synthetic server name
 //! `<base32 dnssec of the key>.iroh.invalid`, never on the wire. Signing and verifying are ring's,
-//! the provider QUIC already links. Also the relay's TLS: `WebPKI` roots, for its WebSocket and
-//! its QUIC address discovery.
+//! the provider QUIC already links. Also, over a stream the endpoint dials (`stream`), the relay's
+//! TLS: `WebPKI` roots, for its WebSocket and its QUIC address discovery.
 
 use std::sync::Arc;
 
 use noq_proto::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
+#[cfg(feature = "stream")]
+use rustls::RootCertStore;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, verify_tls13_signature_with_raw_key};
 use rustls::pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime, alg_id};
@@ -16,7 +18,7 @@ use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::sign::CertifiedKey;
 use rustls::{
     CertificateError, DigitallySignedStruct, DistinguishedName, Error, PeerIncompatible,
-    RootCertStore, SignatureScheme,
+    SignatureScheme,
 };
 
 use super::Key;
@@ -26,6 +28,7 @@ const TICKETS: usize = 256;
 
 /// The QUIC address discovery protocol iroh's relays answer on their QUIC port
 /// (iroh-relay 1.4.1 `quic.rs`, `ALPN_QUIC_ADDR_DISC`).
+#[cfg(feature = "stream")]
 pub(crate) const QAD: &[u8] = b"/iroh-qad/0";
 
 /// The synthetic server name a dial to `key` verifies against (iroh 1.4.1 `tls/name.rs`).
@@ -264,12 +267,18 @@ pub(crate) struct Tls {
     pub(crate) signer: Arc<Signer>,
     pub(crate) client: Arc<QuicClientConfig>,
     pub(crate) server: Arc<QuicServerConfig>,
+    #[cfg(feature = "stream")]
     pub(crate) relay: Arc<rustls::ClientConfig>,
+    #[cfg(feature = "stream")]
     pub(crate) qad: Arc<QuicClientConfig>,
 }
 
 impl Tls {
-    pub(crate) fn new(signer: Signer, alpn: &[u8], roots: RootCertStore) -> Result<Self, Error> {
+    pub(crate) fn new(
+        signer: Signer,
+        alpn: &[u8],
+        #[cfg(feature = "stream")] roots: RootCertStore,
+    ) -> Result<Self, Error> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let signer = Arc::new(signer);
         let cert = CertificateDer::from(spki(&signer.key()).as_ref().to_vec());
@@ -295,25 +304,31 @@ impl Tls {
         server.max_early_data_size = u32::MAX;
         server.alpn_protocols = vec![alpn.to_vec()];
 
-        let roots = Arc::new(roots);
-        let relay = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
-            .with_protocol_versions(&[&rustls::version::TLS13])?
-            .with_root_certificates(Arc::clone(&roots))
-            .with_no_client_auth();
-        let mut qad = relay.clone();
-        qad.alpn_protocols = vec![QAD.to_vec()];
+        #[cfg(feature = "stream")]
+        let (relay, qad) = {
+            let relay = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+                .with_protocol_versions(&[&rustls::version::TLS13])?
+                .with_root_certificates(Arc::new(roots))
+                .with_no_client_auth();
+            let mut qad = relay.clone();
+            qad.alpn_protocols = vec![QAD.to_vec()];
+            (relay, qad)
+        };
 
         Ok(Self {
             signer,
             client: Arc::new(QuicClientConfig::try_from(client).map_err(unsuited)?),
             server: Arc::new(QuicServerConfig::try_from(server).map_err(unsuited)?),
+            #[cfg(feature = "stream")]
             relay: Arc::new(relay),
+            #[cfg(feature = "stream")]
             qad: Arc::new(QuicClientConfig::try_from(qad).map_err(unsuited)?),
         })
     }
 }
 
 /// The `WebPKI` roots a relay's certificate is checked against when no others are given.
+#[cfg(feature = "stream")]
 pub(crate) fn roots() -> RootCertStore {
     RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),

@@ -1206,6 +1206,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "endpoint"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "bytes",
+ "getrandom 0.4.3",
+ "noq-proto",
+ "ring",
+ "rustls",
+ "value",
+ "webpki-roots",
+]
+
+[[package]]
 name = "ensure-cov"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1723,22 +1737,18 @@ name = "host"
 version = "0.0.0"
 dependencies = [
  "binding",
- "blake3",
  "bytes",
  "cbindgen",
+ "endpoint",
  "getrandom 0.4.3",
  "jni 0.22.4",
  "kernel",
  "libc",
  "mio",
- "noq-proto",
  "pack",
- "ring",
- "rustls",
  "storage",
  "thiserror 2.0.21",
  "value",
- "webpki-roots",
 ]
 
 [[package]]
@@ -3155,6 +3165,8 @@ name = "node"
 version = "0.0.0"
 dependencies = [
  "binding",
+ "bytes",
+ "endpoint",
  "heap",
  "host",
  "kernel",

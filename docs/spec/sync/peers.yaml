@@ -103,7 +103,9 @@ Dialed:
     address and opens the others as paths once the link is up, or dials through its relay when the book
     holds no address, and TLS with raw Ed25519 keys proves the key, so a wrong or stale address costs a
     failed path, never trust; a key the book holds nothing for and no relay reaches is not dialed, and
-    there is no other discovery path and no discovery server.
+    there is no other discovery path and no discovery server. A browser has no UDP and no local
+    discovery, so its book holds no address and every link it dials or accepts is relayed, the relay's
+    frames each one message of a WebSocket its worker opens, by the same endpoint.
   from: [Book, Link, principles.OnePath]
   checked: [nearby]
   source:

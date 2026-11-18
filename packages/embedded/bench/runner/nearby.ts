@@ -1,8 +1,12 @@
 import { type ChildProcess, execFileSync, fork, spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { createInterface } from "node:readline";
+import { extname, join, normalize } from "node:path";
+import { createInterface, type Interface } from "node:readline";
+
+import { type Browser, chromium, webkit } from "playwright";
 
 import { record } from "./json.ts";
 
@@ -21,6 +25,9 @@ interface Report {
   readonly ended?: string;
   readonly addresses?: number;
   readonly port?: number;
+  readonly frames?: number;
+  readonly blocks?: number;
+  readonly allocated?: number;
 }
 
 function decodeReport(report: unknown): Report | undefined {
@@ -37,32 +44,47 @@ function decodeReport(report: unknown): Report | undefined {
     ended: text(report.ended),
     addresses: number(report.addresses),
     port: number(report.port),
+    frames: number(report.frames),
+    blocks: number(report.blocks),
+    allocated: number(report.allocated),
   };
 }
 
-/** One subject process and the reports it sent that no wait took yet. */
+/** One subject, a Node process or a browser's page, and the reports it sent that no wait took yet. */
 class Device {
   readonly reports: Report[] = [];
   private readonly waiting = new Set<() => void>();
+  private ended = false;
   key = "";
   readonly name: string;
-  readonly process: ChildProcess;
+  private readonly send: (order: Record<string, unknown>) => void;
 
-  constructor(name: string, process: ChildProcess) {
+  constructor(name: string, send: (order: Record<string, unknown>) => void) {
     this.name = name;
-    this.process = process;
-    process.on("message", (message) => {
-      const report = decodeReport(message);
-      if (report === undefined) return;
-      this.reports.push(report);
-      for (const wake of this.waiting) wake();
-    });
-    process.on("exit", () => {
-      for (const wake of this.waiting) wake();
-    });
+    this.send = send;
   }
 
-  /** The first report `wanted` takes, removed; the check fails if the process exits first. */
+  /** A subject process, whose messages are its reports. */
+  static process(name: string, process: ChildProcess): Device {
+    const device = new Device(name, (order) => process.send(order));
+    process.on("message", (message) => device.report(message));
+    process.on("exit", () => device.end());
+    return device;
+  }
+
+  report(message: unknown): void {
+    const report = decodeReport(message);
+    if (report === undefined) return;
+    this.reports.push(report);
+    for (const wake of this.waiting) wake();
+  }
+
+  end(): void {
+    this.ended = true;
+    for (const wake of this.waiting) wake();
+  }
+
+  /** The first report `wanted` takes, removed; the check fails if the subject ends first. */
   take(what: string, wanted: (report: Report) => boolean): Promise<Report> {
     return new Promise((resolve, reject) => {
       const guard = setTimeout(() => {
@@ -77,10 +99,10 @@ class Device {
           clearTimeout(guard);
           this.waiting.delete(look);
           resolve(found);
-        } else if (this.process.exitCode !== null) {
+        } else if (this.ended) {
           clearTimeout(guard);
           this.waiting.delete(look);
-          reject(new Error(`nearby: ${this.name} exited before ${what}`));
+          reject(new Error(`nearby: ${this.name} ended before ${what}`));
         }
       };
       this.waiting.add(look);
@@ -89,7 +111,119 @@ class Device {
   }
 
   order(order: Record<string, unknown>): void {
-    this.process.send(order);
+    this.send(order);
+  }
+}
+
+const TYPES: Record<string, string> = {
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".wasm": "application/wasm",
+};
+
+const INDEX = '<!doctype html><meta charset="utf-8"><script type="module" src="/page.js"></script>';
+
+/**
+ * The browser devices' origin: the built page and its worker, and under `/module/` the browser
+ * module the worker instantiates, from `module`.
+ */
+class Origin {
+  private readonly server: Server;
+  readonly url: string;
+
+  private constructor(server: Server, url: string) {
+    this.server = server;
+    this.url = url;
+  }
+
+  static async open(page: string, module: string): Promise<Origin> {
+    const server = createServer((request, response) => {
+      const path = (request.url ?? "/").split("?")[0] ?? "/";
+      if (path === "/") {
+        response.setHeader("Content-Type", "text/html");
+        response.end(INDEX);
+        return;
+      }
+      const [root, rest] = path.startsWith("/module/")
+        ? [normalize(module), path.slice("/module".length)]
+        : [normalize(page), path];
+      const file = normalize(join(root, rest));
+      if (!file.startsWith(root)) {
+        response.statusCode = 404;
+        response.end();
+        return;
+      }
+      readFile(file).then(
+        (body) => {
+          response.setHeader("Content-Type", TYPES[extname(file)] ?? "application/octet-stream");
+          response.end(body);
+        },
+        () => {
+          response.statusCode = 404;
+          response.end();
+        },
+      );
+    });
+    await new Promise<void>((listening) => server.listen(0, "127.0.0.1", listening));
+    const address = server.address();
+    if (typeof address !== "object" || address === null)
+      throw new Error("nearby: the page server has no port");
+    return new Origin(server, `http://127.0.0.1:${address.port}/`);
+  }
+
+  close(): void {
+    this.server.close();
+  }
+}
+
+/** A browser device: one page of `browser`, its worker running the module's endpoint. */
+async function tab(name: string, browser: Browser, origin: Origin): Promise<Device> {
+  const page = await browser.newPage();
+  const device = new Device(name, (order) => {
+    void page.evaluate((given) => globalThis.relayedOrder(given as never), order);
+  });
+  await page.exposeBinding("relayedTold", (_source, report: unknown) => device.report(report));
+  page.on("close", () => device.end());
+  page.on("console", (message) => {
+    if (message.type() === "error") console.log(`nearby ${name}: ${message.text()}`);
+  });
+  await page.goto(origin.url);
+  return device;
+}
+
+/** A process of the bench's endpoint gate, spoken to a line at a time. */
+class Lines {
+  private readonly lines: Interface;
+  private readonly queued: string[] = [];
+  private readonly waiting = new Set<() => void>();
+  readonly process: ChildProcess;
+
+  constructor(process: ChildProcess) {
+    this.process = process;
+    this.lines = createInterface({ input: process.stdout ?? globalThis.process.stdin });
+    this.lines.on("line", (line) => {
+      this.queued.push(line);
+      for (const wake of this.waiting) wake();
+    });
+  }
+
+  line(): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const guard = setTimeout(() => reject(new Error("nearby: the peers went quiet")), GUARD);
+      const look = (): void => {
+        const line = this.queued.shift();
+        if (line === undefined) return;
+        clearTimeout(guard);
+        this.waiting.delete(look);
+        resolve(line);
+      };
+      this.waiting.add(look);
+      look();
+    });
+  }
+
+  say(line: string): void {
+    this.process.stdin?.write(`${line}\n`);
   }
 }
 
@@ -104,24 +238,103 @@ export class NearbyCheck {
   private readonly bench: string;
   private readonly subject: string;
   private readonly addon: string;
+  private readonly page: string | undefined;
+  private readonly module: string | undefined;
+  private readonly counted: string | undefined;
 
-  constructor(bench: string, subject: string, addon: string) {
+  /**
+   * `page` is the built browser device (`bench/relayed.config.ts`), `module` the browser module's
+   * directory and `counted` its `--heap` build's; without them only the Node subjects run.
+   */
+  constructor(
+    bench: string,
+    subject: string,
+    addon: string,
+    page?: string,
+    module?: string,
+    counted?: string,
+  ) {
     this.bench = bench;
     this.subject = subject;
     this.addon = addon;
+    this.page = page;
+    this.module = module;
+    this.counted = counted;
+  }
+
+  /** `dialer` dials `acceptor`'s key through the relay; both ends prove the other's key. */
+  private async link(dialer: Device, acceptor: Device): Promise<boolean> {
+    dialer.order({ kind: "dial", key: acceptor.key, relayOnly: true });
+    const dialed = await dialer.take(`a link to ${acceptor.name}`, (report) => {
+      return report.kind === "opened" || report.kind === "ended";
+    });
+    const accepted = await acceptor.take(`a link from ${dialer.name}`, (report) => {
+      return report.kind === "opened" && report.dialed === false && report.key === dialer.key;
+    });
+    const opened =
+      dialed.kind === "opened" &&
+      dialed.key === acceptor.key &&
+      dialed.dialed === true &&
+      accepted.key === dialer.key;
+    console.log(
+      `gate nearby ${dialer.name} to ${acceptor.name} (relay): ${opened ? "pass" : "FAIL"} (${dialer.name} ${dialed.kind} ${dialed.ended ?? ""}, ${acceptor.name} proved ${accepted.key === dialer.key ? dialer.name : "another key"})`,
+    );
+    return opened;
+  }
+
+  /**
+   * `links` stock iroh peers dial the browser's endpoint by key through the relay and echo
+   * `frames` 64-byte frames off it in all; the module's allocations a frame relayed, read off its
+   * counting allocator around the echo.
+   */
+  private async relayed(
+    device: Device,
+    key: string,
+    relay: string,
+    links: number,
+    frames: number,
+  ): Promise<void> {
+    const peers = new Lines(
+      spawn(
+        this.bench,
+        ["endpoint", "peer", "relay", `${links}`, `${frames}`, "64", key, "0", relay],
+        { stdio: ["pipe", "pipe", "inherit"] },
+      ),
+    );
+    try {
+      if ((await peers.line()) !== "ready") throw new Error("nearby: the peers were not ready");
+      device.order({ kind: "heap" });
+      const before = await device.take("its heap", (report) => report.kind === "heap");
+      peers.say("go");
+      if ((await peers.line()) !== "done") throw new Error("nearby: the peers did not finish");
+      device.order({ kind: "heap" });
+      const after = await device.take("its heap", (report) => report.kind === "heap");
+      const received = (after.frames ?? 0) - (before.frames ?? 0);
+      const blocks = ((after.blocks ?? 0) - (before.blocks ?? 0)) / frames;
+      const bytes = ((after.allocated ?? 0) - (before.allocated ?? 0)) / frames;
+      console.log(
+        `{"how":"browser-relay","links":${links},"frames":${frames},"chunks":${received},"allocations":${blocks.toFixed(3)},"allocated":${bytes.toFixed(1)}}`,
+      );
+      peers.say("end");
+    } finally {
+      peers.process.stdin?.end();
+    }
   }
 
   async run(): Promise<boolean> {
     const relay = spawn(this.bench, ["endpoint", "relay"], { stdio: ["pipe", "pipe", "inherit"] });
     const devices: Device[] = [];
+    const processes: ChildProcess[] = [];
+    const browsers: Browser[] = [];
+    const origins: Origin[] = [];
     try {
       const url = await this.ready(relay);
       for (const name of ["a", "b"]) {
         const store = join(mkdtempSync(join(tmpdir(), `nearby-${name}-`)), "store.db");
         execFileSync(this.bench, ["book", "lay", store], { stdio: "inherit" });
-        devices.push(
-          new Device(name, fork(this.subject, [this.addon, url, store], { stdio: "inherit" })),
-        );
+        const process = fork(this.subject, [this.addon, url, store], { stdio: "inherit" });
+        processes.push(process);
+        devices.push(Device.process(name, process));
       }
       const [a, b] = devices;
       if (a === undefined || b === undefined) return false;
@@ -164,12 +377,56 @@ export class NearbyCheck {
           `gate nearby ${how}: ${opened ? "pass" : "FAIL"} (dialed at ${dialing.addresses} book addresses; a ${dialed.kind} ${dialed.ended ?? ""}, b proved ${accepted.key === a.key ? "a" : "another key"})`,
         );
       }
+      const page = this.page;
+      const module = this.module;
+      const counted = this.counted;
+      if (page === undefined || module === undefined || counted === undefined) return pass;
+      const origin = await Origin.open(page, module);
+      origins.push(origin);
+      const tabs: Device[] = [];
+      for (const [name, kind] of [
+        ["chromium", chromium],
+        ["webkit", webkit],
+      ] as const) {
+        const browser = await kind.launch({ headless: true });
+        browsers.push(browser);
+        const device = await tab(name, browser, origin);
+        device.order({ kind: "open", relay: url, alpn: "convex-embedded/nearby" });
+        device.key = (await device.take("its key", (report) => report.kind === "key")).key ?? "";
+        await device.take("the relay's handshake", (report) => report.kind === "relayed");
+        console.log(`nearby ${name}: key ${device.key.slice(0, 16)}… relayed`);
+        tabs.push(device);
+      }
+      const [inChromium, inWebkit] = tabs;
+      if (inChromium === undefined || inWebkit === undefined) return false;
+      for (const [dialer, acceptor] of [
+        [inChromium, b],
+        [inWebkit, b],
+        [inChromium, inWebkit],
+      ] as const) {
+        pass &&= await this.link(dialer, acceptor);
+      }
+      const [first] = browsers;
+      if (first === undefined) return false;
+      const heap = await Origin.open(page, counted);
+      origins.push(heap);
+      const counting = await tab("chromium heap", first, heap);
+      counting.order({ kind: "open", relay: url, alpn: "convex-embedded/gate/0" });
+      const key = (await counting.take("its key", (report) => report.kind === "key")).key ?? "";
+      await counting.take("the relay's handshake", (report) => report.kind === "relayed");
+      counting.order({ kind: "echo" });
+      for (const [links, frames] of [
+        [8, 1_000],
+        [8, 10_000],
+        [80, 10_000],
+      ] as const)
+        await this.relayed(counting, key, url, links, frames);
       return pass;
     } finally {
-      for (const device of devices) {
-        device.order({ kind: "close" });
-        device.process.kill();
-      }
+      for (const device of devices) device.order({ kind: "close" });
+      for (const process of processes) process.kill();
+      for (const browser of browsers) await browser.close().catch(() => undefined);
+      for (const origin of origins) origin.close();
       relay.stdin?.end("\n");
     }
   }

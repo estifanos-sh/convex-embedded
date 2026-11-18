@@ -6,16 +6,13 @@
 
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs as _};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use bytes::BytesMut;
 use mio::net::{TcpStream, UdpSocket};
 use mio::{Interest, Registry, Token};
 
-use value::Clocks;
-
-use super::relay::MESSAGE;
-use super::{Down, Endpoint, mapped};
+use super::{Backoff, Carrier, Down, Endpoint, MESSAGE, mapped};
 
 /// A relay host whose addresses the loop's owner resolves, off the loop, and hands back through
 /// [`Net::resolved`].
@@ -55,9 +52,8 @@ pub struct Net {
     /// Whether the current relay socket reached the relay's handshake; such a socket is
     /// reconnected after Convex's reconnect backoff when it closes, a failed attempt is not.
     reached: bool,
-    /// Relay sockets in a row that reached the handshake and closed before the relay served
-    /// them a frame, which double the backoff as Convex's failures do.
-    failures: u32,
+    /// Convex's reconnect wait, for a socket that reached the relay and closed.
+    backoff: Backoff,
     /// The instant the backoff lets the relay be dialed again, while it runs.
     retry: Option<Instant>,
     /// The relay's addresses not yet tried, the next last: an attempt that fails before the
@@ -110,7 +106,7 @@ impl Net {
             socket: Socket::Down,
             down: None,
             reached: false,
-            failures: 0,
+            backoff: Backoff::default(),
             retry: None,
             untried: Vec::new(),
             resolving: None,
@@ -357,7 +353,7 @@ impl Net {
                 return;
             };
             self.socket = Socket::Open { stream };
-            if let Err(down) = self.endpoint.relay_opened(now, addr) {
+            if let Err(down) = self.endpoint.relay_opened(now, Carrier::Stream(addr)) {
                 self.drop_relay(registry, down, now);
                 return;
             }
@@ -388,7 +384,7 @@ impl Net {
                         self.reached = true;
                     }
                     if self.endpoint.relay_served() {
-                        self.failures = 0;
+                        self.backoff.served();
                     }
                 }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {
@@ -417,7 +413,7 @@ impl Net {
             return;
         };
         let out = match self.endpoint.relay_out() {
-            Ok(Some(out)) => out,
+            Ok(Some(out)) => out.bytes,
             Ok(None) => return,
             Err(down) => {
                 self.drop_relay(registry, down, now);
@@ -453,23 +449,10 @@ impl Net {
     /// through the relay.
     fn drop_relay(&mut self, registry: &Registry, down: Down, now: Instant) {
         if self.release(registry, down) {
-            self.retry = Some(now + self.backoff());
+            self.retry = Some(now + self.backoff.wait());
         } else {
             self.next(registry);
         }
-    }
-
-    /// Convex's reconnect wait (convex-js `WebSocketManager`, `nextBackoff`): the first wait
-    /// doubled for each failure in a row up to the longest, jittered by up to half either way.
-    fn backoff(&mut self) -> Duration {
-        let doubled = Clocks::FIRST_MS.saturating_mul(1_u64 << self.failures.min(30));
-        self.failures = self.failures.saturating_add(1);
-        let wait = doubled.min(Clocks::LONGEST_MS);
-        let mut bits = [0u8; 8];
-        let draw = getrandom04::fill(&mut bits).map_or(wait / 2, |()| {
-            u64::from_le_bytes(bits) % wait.saturating_add(1)
-        });
-        Duration::from_millis(wait / 2 + draw)
     }
 
     /// Lets the relay's socket go, `down` saying why: whether it had reached the relay.
