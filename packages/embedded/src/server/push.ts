@@ -601,6 +601,7 @@ export class Push {
             rows: Partial<Usage>;
             record: Batch["records"][number];
             refs: ReadonlySet<string>;
+            names: ReadonlySet<string>;
             bytes: number;
           }[] = [];
           const shown = new Set<string>();
@@ -634,11 +635,18 @@ export class Push {
               ...(heads === undefined ? {} : { heads }),
             };
             records.push(entry);
+            const refs = Push.#refs(bound_);
             held.push({
               pushed: record,
               rows: used_,
               record: holdingRecord,
-              refs: Push.#refs(bound_),
+              refs,
+              names: new Set([
+                ...refs,
+                ...[...bound_, ...(record.held ?? [])].map(
+                  ({ table, rowId }) => `${table}\u0000${rowId}`,
+                ),
+              ]),
               bytes: DocumentSize.value(entry),
             });
           }
@@ -654,6 +662,11 @@ export class Push {
               const tail = tails.get(field);
               return tail === undefined ? [] : [{ field, tail: tail.wire }];
             });
+          const uses = new Map<string, number>();
+          for (const { names } of held)
+            for (const name of names) uses.set(name, (uses.get(name) ?? 0) + 1);
+          const named = (): RunRequest["rows"] =>
+            gathered.filter(({ table, rowId }) => uses.has(`${table}\u0000${rowId}`));
           const run: RunRequest = {
             deployment,
             replicaId,
@@ -669,19 +682,35 @@ export class Push {
             unmetered,
             room,
             bytes: LIMITS.functionResultBytes - result.bytes - result.largest,
-            rows: gathered,
+            rows: named(),
             tails: tailed(),
             records: [],
           };
+          const sizes = new Map([
+            ...run.rows.map(
+              (row) => [`${row.table}\u0000${row.rowId}`, DocumentSize.value(row)] as const,
+            ),
+            ...run.tails.map((tail) => [tail.field, DocumentSize.value(tail)] as const),
+          ]);
           let over =
             DocumentSize.value([{ [Transport.FIELD]: run }]) +
             held.reduce((sum, { bytes }) => sum + bytes, 0) -
             LIMITS.functionArgumentBytes;
           while (over > 0 && records.length > 1) {
-            over -= held.pop()?.bytes ?? 0;
+            const popped = held.pop();
             records.pop();
+            over -= popped?.bytes ?? 0;
+            for (const name of popped?.names ?? []) {
+              const left = (uses.get(name) ?? 0) - 1;
+              if (left > 0) uses.set(name, left);
+              else {
+                uses.delete(name);
+                over -= sizes.get(name) ?? 0;
+              }
+            }
           }
           run.records = records;
+          run.rows = named();
           run.tails = tailed();
           formed += 1;
           const running = marks.now();

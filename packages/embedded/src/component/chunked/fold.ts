@@ -54,7 +54,8 @@ export interface Asked {
   /** The row's collaborative value as the application row holds it; absent when the row is
    * gone. */
   readonly value?: Value;
-  /** The UTF-8 bytes of the row's other fields: the document bound is the value plus them. */
+  /** The bytes the row holds beside its value's, as Convex measures a document: the document bound
+   * is the value plus them. */
   readonly rest: number;
   /** The row's `embedded` entry for the field. */
   readonly entry?: Version;

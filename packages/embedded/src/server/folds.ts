@@ -26,6 +26,7 @@ import { type Version, digest, versionValidator } from "../component/chunked/ver
 import type { Doc } from "../component/server";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { errorMessage, hostedError } from "../lib/error";
+import { DocumentSize } from "../lib/size";
 import { Schema } from "../sequence/schema";
 import type { Kind } from "../sequence/schema";
 import type { Installation } from "./installation";
@@ -40,8 +41,8 @@ const MODULE = `${Transport.MODULE}/_settle`;
 /** This deployment's wedge pair: a fold that failed past one record wedges the field under it,
  * and a later deploy's contract retries it ({@link Wedged}). */
 const CODE = { code: "fold", digest: CURRENT_WIRE_CONTRACT_ID };
-/** The records past the first a fold takes at most beside its first row. */
-const REST = 64;
+/** A version entry as the fold writes one, by its size: a counter and 8 random bytes in hex. */
+const ENTRY: Version = { counter: 0, nonce: "0".repeat(16) };
 
 export const placeArgs = {
   field: v.string(),
@@ -149,7 +150,8 @@ export class Folds {
           rows.push({ value, entry: entryOf(row, name) });
           asked.push({ field, kind, digest: digest(value), ops });
         }
-        const before = await ctx.meta.getTransactionMetrics();
+        const why = Transport.flag("EMBEDDED_BENCH_WHY");
+        const before = why ? await ctx.meta.getTransactionMetrics() : undefined;
         const { snaps, stamp }: { snaps: Snap[]; stamp: string } = await ctx.runQuery(
           component.chunks.view,
           {
@@ -158,14 +160,16 @@ export class Folds {
             fields: asked,
           },
         );
-        const after = await ctx.meta.getTransactionMetrics();
-        Transport.why(
-          "check",
-          fields.length,
-          after.documentsRead.used - before.documentsRead.used,
-          after.bytesRead.used - before.bytesRead.used,
-          snaps.reduce((bodies, snap) => bodies + snap.bodies.length, 0),
-        );
+        if (before !== undefined) {
+          const after = await ctx.meta.getTransactionMetrics();
+          Transport.why(
+            "check",
+            fields.length,
+            after.documentsRead.used - before.documentsRead.used,
+            after.bytesRead.used - before.bytesRead.used,
+            snaps.reduce((bodies, snap) => bodies + snap.bodies.length, 0),
+          );
+        }
         return {
           fields: rows.map(({ value, entry }, at) => ({
             value,
@@ -211,7 +215,7 @@ export class Folds {
           ...place,
           kind,
           ...(row === null ? {} : { value: valueOf(row, place.name, kind) }),
-          rest: REST,
+          rest: Folds.#rest(row, place.name),
           ...(entry === undefined ? {} : { entry }),
         };
         const answer = await ctx
@@ -237,6 +241,21 @@ export class Folds {
 
   static #unviewed(this: void): never {
     throw hostedError("EMBEDDED_INVARIANT", "a call's view answered fewer fields");
+  }
+
+  /** The bytes of `row` beside its value of `name` once {@link Folds.#shown} writes it: every
+   * other field, the field's key and its version entry, as Convex measures a document. */
+  static #rest(this: void, row: GenericDocument | null, name: string): number {
+    if (row === null) return 0;
+    const entries: unknown = row.embedded;
+    return DocumentSize.value({
+      ...row,
+      [name]: "",
+      embedded: {
+        ...(typeof entries === "object" && entries !== null ? entries : {}),
+        [name]: ENTRY,
+      },
+    });
   }
 
   static async #shown(
@@ -279,7 +298,7 @@ export class Folds {
             ...place,
             kind,
             value: valueOf(row, place.name, kind),
-            rest: REST,
+            rest: Folds.#rest(row, place.name),
             ...(entry === undefined ? {} : { entry }),
             own: [own],
           };

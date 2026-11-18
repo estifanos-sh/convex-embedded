@@ -1079,14 +1079,17 @@ impl Held {
     /// The subscriptions this state holds open: a field's chunks until its first answer, then
     /// while its page's pair is not its answer's, a folded record waits on an answer past its
     /// fold, or a refusal asked; a
-    /// (writer, field)'s status while it has pending records of that writer; each writer's
-    /// markers while it has any.
+    /// (writer, field)'s status while it has pending records of that writer; the markers of its
+    /// writer once it holds a field, for only a held record of that writer is ever marked, and
+    /// of each writer it has pending records of.
     #[must_use]
     pub fn wanted(&self) -> Wanted {
         let digest = self.digest_only();
         let mut wanted = Wanted::default();
         let mut writers = BTreeSet::new();
-        writers.insert(self.writer);
+        if !self.fields.is_empty() {
+            writers.insert(self.writer);
+        }
         for (name, holding) in &self.fields {
             let behind = holding.answered.is_some() && !Self::agrees(digest, holding);
             let first = holding.answered.is_none();
