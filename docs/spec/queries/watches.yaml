@@ -44,9 +44,11 @@ Copied:
     met the row absent or withheld, by an id whose table the store has no number for, or in a window
     of the store that held none of the page's rows, read nothing a later change of the row reaches.
     So a write of this device to the row, or a feed that lands one of those fields, answers the
-    watch again, as it does a run that read the row. Only the rows the copy splices in are filed
-    under those fields, each by its id: never their tables, nor another row the run read, a change
-    to whose fields the answer does not show.
+    watch again, as it does a run that read the row. A write of this device to such a row the store
+    holds absent runs the watch twice: its local commit reruns it, and the row being absent, that
+    run's answer holds the copy's; the settle's run, on the deployment's answer to the write, shows
+    it. Only the rows the copy splices in are filed under those fields, each by its id: never their
+    tables, nor another row the run read, a change to whose fields the answer does not show.
   from: [Kept, Paged, fields/disclosure.Accessors, principles.Deterministic, principles.Cost]
 
 Rewritten:

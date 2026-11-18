@@ -3634,11 +3634,6 @@ fn copies(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
             many.landed,
         ),
         (
-            "watch runs of a copy-answered watch when this device edits its absent row",
-            few.absent,
-            many.absent,
-        ),
-        (
             "watch runs of a copy-answered window when a page rewrites a row in it",
             few.window,
             many.window,
@@ -3646,6 +3641,20 @@ fn copies(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     ] {
         pass &= super::one(item, name, "runs", u64::from(n), few, many);
     }
+    let edited = few.absent == 2 && many.absent == 2;
+    println!(
+        "{}",
+        super::gate(
+            item,
+            "watch runs of a copy-answered watch when this device edits its absent row",
+            "runs",
+            (u64::from(n), 10 * u64::from(n)),
+            (few.absent, many.absent),
+            "= 2",
+            edited,
+        )
+    );
+    pass &= edited;
     let shown = "sx t0x";
     Ok(pass && few.shown == shown && many.shown == shown)
 }
