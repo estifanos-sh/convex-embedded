@@ -6,9 +6,6 @@ import { reply } from "../storage/call";
 import type { WasmInstance } from "./instance";
 import type { Dialed } from "../../../../docs/spec/sync/peers.yaml";
 
-/** The WebSocket subprotocol an iroh relay answers its clients under. */
-const PROTOCOL = "iroh-relay-v2";
-
 /** What the endpoint reported, in order. */
 export type Heard =
   /** A link's handshake completed and the peer's key is proven. */
@@ -156,12 +153,12 @@ export class Endpoint {
     const state = this.state;
     if (state.kind === "closed") return;
     const drop = input.bool();
-    const dial = input.bool() ? input.str() : undefined;
+    const dial = input.bool() ? { url: input.str(), protocol: input.str() } : undefined;
     if (drop && state.socket !== undefined) {
       Endpoint.release(state.socket);
       state.socket = undefined;
     }
-    if (dial !== undefined) state.socket = this.connect(dial);
+    if (dial !== undefined) state.socket = this.connect(dial.url, dial.protocol);
     const heard: Heard[] = [];
     for (let events = input.count(); events > 0; events--) heard.push(Endpoint.event(input));
     for (let messages = input.count(); messages > 0; messages--) {
@@ -216,14 +213,15 @@ export class Endpoint {
   }
 
   /**
-   * The relay's WebSocket at `url`, each of whose events reaches the module at once. A socket the
+   * The relay's WebSocket at `url` under the subprotocol the module names, each of whose events
+   * reaches the module at once. A socket the
    * browser refuses to open (a blocked port, an insecure URL under a secure page) is closed at
    * once, so the module never waits on its open.
    */
-  private connect(url: string): WebSocket | undefined {
+  private connect(url: string, protocol: string): WebSocket | undefined {
     let socket: WebSocket;
     try {
-      socket = new WebSocket(url, PROTOCOL);
+      socket = new WebSocket(url, protocol);
     } catch {
       this.orders.byte(5);
       return undefined;

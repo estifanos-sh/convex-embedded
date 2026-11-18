@@ -15,10 +15,10 @@ use std::sync::Arc;
 
 use bytes::{Buf as _, BytesMut};
 
-#[cfg(feature = "stream")]
-use super::Url;
 use super::tls::Signer;
 use super::{Down, Key};
+#[cfg(feature = "stream")]
+use super::{PROTOCOL, Url};
 
 const CHALLENGE: u8 = 0;
 const CLIENT_AUTH: u8 = 1;
@@ -130,7 +130,7 @@ impl Relay {
             served: false,
         };
         let mut request = format!(
-            "GET /relay HTTP/1.1\r\nHost: {}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {}\r\nSec-WebSocket-Protocol: iroh-relay-v2\r\n",
+            "GET /relay HTTP/1.1\r\nHost: {}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {}\r\nSec-WebSocket-Protocol: {PROTOCOL}\r\n",
             url.authority(),
             base64(&nonce),
         );
@@ -349,10 +349,12 @@ impl Relay {
                 if !head.starts_with("HTTP/1.1 101") {
                     return Err(Down::Upgrade);
                 }
-                if !head
-                    .to_ascii_lowercase()
-                    .contains("sec-websocket-protocol: iroh-relay-v2")
-                {
+                if !head.lines().any(|line| {
+                    line.split_once(':').is_some_and(|(name, value)| {
+                        name.eq_ignore_ascii_case("sec-websocket-protocol")
+                            && value.trim() == PROTOCOL
+                    })
+                }) {
                     return Err(Down::Version);
                 }
                 inbound.advance(end + 4);

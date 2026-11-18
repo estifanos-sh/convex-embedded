@@ -1,18 +1,20 @@
-//! The relay's WebSocket as a host that opens it itself holds it ([`Carrier::Socket`], a browser
-//! worker's): when to open one, when to let it go, and Convex's reconnect wait between. Every wait
-//! ends on its event (`docs/spec/principles.yaml`, Events): the socket's open, message and close,
-//! the network coming up or going down, the page becoming visible, a dial through the relay; and
-//! one clock, the reconnect wait after a socket that reached the relay closed ([`Backoff`]).
+//! The relay's socket as every host holds it, a WebSocket a browser worker opens itself
+//! ([`Carrier::Socket`]) or a byte stream the native loop dials ([`Carrier::Stream`]): when to open
+//! one, when to let it go, and Convex's reconnect wait between. Every wait ends on its event
+//! (`docs/spec/principles.yaml`, Events): the socket's open, message and close, the network coming
+//! up or going down, the page becoming visible, a dial through the relay; and one clock, the
+//! reconnect wait after a socket that reached the relay closed ([`Backoff`]).
 //!
 //! The host performs what each event tells it ([`Told`]), letting go of its socket before opening
 //! the next, so it holds at most one, and this holds a socket in [`Held::Dialing`] or
 //! [`Held::Open`] exactly while the host does.
 
+use std::net::SocketAddr;
 use std::time::Instant;
 
 use bytes::BytesMut;
 
-use super::{Addr, Backoff, Carrier, Down, Endpoint, Key, Link};
+use super::{Addr, Backoff, Carrier, Down, Endpoint, Link};
 
 /// The WebSocket subprotocol a relay answers its clients under (iroh-relay 1.4.1 `http.rs`).
 pub const PROTOCOL: &str = "iroh-relay-v2";
@@ -93,35 +95,56 @@ impl Socket {
         self.ended(endpoint, now);
     }
 
-    /// Dials `key` through the relay, asking for the relay's socket when it is down; a reconnect
-    /// wait is waited out, as Convex's start waits for its backoff.
+    /// Dials `addr`, asking for the relay's socket when the dial goes through the relay and the
+    /// socket is down; a reconnect wait is waited out, as Convex's start waits for its backoff.
     pub fn dial(
         &mut self,
         endpoint: &mut Endpoint,
         now: Instant,
-        key: Key,
+        addr: &Addr,
         told: &mut Told,
     ) -> Option<Link> {
-        let link = endpoint.dial(
-            now,
-            &Addr {
-                key,
-                direct: Vec::new(),
-                relay: true,
-            },
-        );
-        if self.held == Held::Down {
+        let link = endpoint.dial(now, addr);
+        if self.held == Held::Down && addr.relay && addr.direct.is_empty() {
             self.connect(endpoint, told);
         }
         link
     }
 
-    /// The host's socket opened under `protocol`. A socket this did not ask for is let go.
+    /// The host's WebSocket opened under `protocol`. A socket this did not ask for is let go.
     pub fn opened(
         &mut self,
         endpoint: &mut Endpoint,
         now: Instant,
         protocol: &str,
+        told: &mut Told,
+    ) {
+        let carrier = if protocol == PROTOCOL {
+            Ok(Carrier::Socket)
+        } else {
+            Err(Down::Version)
+        };
+        self.open(endpoint, now, carrier, told);
+    }
+
+    /// The host's byte stream to the relay connected, at `addr`. A stream this did not ask for is
+    /// let go.
+    #[cfg(feature = "stream")]
+    pub fn connected(
+        &mut self,
+        endpoint: &mut Endpoint,
+        now: Instant,
+        addr: SocketAddr,
+        told: &mut Told,
+    ) {
+        self.open(endpoint, now, Ok(Carrier::Stream(addr)), told);
+    }
+
+    fn open(
+        &mut self,
+        endpoint: &mut Endpoint,
+        now: Instant,
+        carrier: Result<Carrier, Down>,
         told: &mut Told,
     ) {
         match self.held {
@@ -133,17 +156,12 @@ impl Socket {
             }
         }
         self.held = Held::Open { reached: false };
-        let opened = if protocol == PROTOCOL {
-            endpoint.relay_opened(now, Carrier::Socket)
-        } else {
-            Err(Down::Version)
-        };
-        if let Err(down) = opened {
+        if let Err(down) = carrier.and_then(|carrier| endpoint.relay_opened(now, carrier)) {
             self.fail(endpoint, now, down, told);
         }
     }
 
-    /// One binary message of the host's socket, a relay frame; taken only while it is open.
+    /// One binary message of the host's WebSocket, a relay frame; taken only while it is open.
     pub fn message(
         &mut self,
         endpoint: &mut Endpoint,
@@ -151,10 +169,39 @@ impl Socket {
         message: BytesMut,
         told: &mut Told,
     ) {
+        if matches!(self.held, Held::Open { .. }) {
+            let taken = endpoint.relay_message(now, message);
+            self.took(endpoint, now, taken, told);
+        }
+    }
+
+    /// Bytes read from the host's stream, those of a message cut short left in `bytes` for the
+    /// next read; taken only while it is open.
+    #[cfg(feature = "stream")]
+    pub fn bytes(
+        &mut self,
+        endpoint: &mut Endpoint,
+        now: Instant,
+        bytes: &mut BytesMut,
+        told: &mut Told,
+    ) {
+        if matches!(self.held, Held::Open { .. }) {
+            let fed = endpoint.relay_bytes(now, bytes);
+            self.took(endpoint, now, fed, told);
+        }
+    }
+
+    fn took(
+        &mut self,
+        endpoint: &mut Endpoint,
+        now: Instant,
+        taken: Result<(), Down>,
+        told: &mut Told,
+    ) {
         let Held::Open { reached } = self.held else {
             return;
         };
-        match endpoint.relay_message(now, message) {
+        match taken {
             Ok(()) => {
                 self.held = Held::Open {
                     reached: reached || endpoint.relayed(),
@@ -193,15 +240,21 @@ impl Socket {
         self.connect(endpoint, told);
     }
 
-    /// Ends a reconnect wait that is due, drives the endpoint, and checks the relay can seal what
-    /// it owes; answers whether the relay's handshake newly completed.
-    pub fn turn(&mut self, endpoint: &mut Endpoint, now: Instant, told: &mut Told) -> bool {
+    /// Ends a reconnect wait that is due, drives the endpoint, its datagrams to `udp`, and checks
+    /// the relay can seal what it owes; answers whether the relay's handshake newly completed.
+    pub fn turn(
+        &mut self,
+        endpoint: &mut Endpoint,
+        now: Instant,
+        udp: &mut dyn FnMut(SocketAddr, &[u8]),
+        told: &mut Told,
+    ) -> bool {
         if let Held::Waiting(at) = self.held
             && at <= now
         {
             self.connect(endpoint, told);
         }
-        endpoint.drive(now, &mut |_, _| {});
+        endpoint.drive(now, udp);
         if let Err(down) = endpoint.relay_out() {
             self.fail(endpoint, now, down, told);
         }

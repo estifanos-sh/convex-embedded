@@ -1,7 +1,7 @@
 //! The browser module's endpoint: the one sans-IO endpoint (`crates/endpoint`) with its relay over
 //! the worker's WebSocket (`endpoint::Carrier::Socket`), relayed only, since a page has no UDP
 //! socket. The worker performs what each exchange answers: it lets go of the relay's WebSocket and
-//! opens one at the URL it is told, hands over its open, its binary messages and its close, sends
+//! opens one at the URL and under the subprotocol it is told, hands over its open, its binary messages and its close, sends
 //! the messages the endpoint owes, and wakes the module at the one instant it names. When to open
 //! and let go of the socket is `endpoint::Socket`'s, every wait ending on its event.
 
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use binding::{Failure, Reader, Refusal, Reply, Writer};
 use bytes::{Bytes, BytesMut};
-use endpoint::{Config, Endpoint, Event, Key, Link, Socket, Told, Url};
+use endpoint::{Addr, Config, Endpoint, Event, Key, Link, PROTOCOL, Socket, Told, Url};
 
 use super::memory;
 
@@ -62,7 +62,12 @@ impl Peer {
         match tag {
             0 => {
                 let key = Key(input.array()?);
-                let link = socket.dial(endpoint, now, key, told);
+                let addr = Addr {
+                    key,
+                    direct: Vec::new(),
+                    relay: true,
+                };
+                let link = socket.dial(endpoint, now, &addr, told);
                 exchanged.dialed.push((key, link));
             }
             1 => {
@@ -94,15 +99,20 @@ impl Peer {
     }
 
     /// Drives the endpoint and writes what the worker performs: whether to let go of the relay's
-    /// socket and where to open the next, the events in order, the messages the socket owes, and
+    /// socket and where and under which subprotocol to open the next, the events in order, the messages the socket owes, and
     /// the instant to wake the module at.
     fn answer(&mut self, now: Instant, mut exchanged: Exchanged) -> Writer<'static> {
         let told = &mut exchanged.told;
-        let newly = self.socket.turn(&mut self.endpoint, now, told);
+        let newly = self
+            .socket
+            .turn(&mut self.endpoint, now, &mut |_, _| {}, told);
         let mut events = std::mem::take(&mut self.events);
         events.extend(self.endpoint.events());
         let mut size = 32
-            + told.dial.as_ref().map_or_default(String::len)
+            + told
+                .dial
+                .as_ref()
+                .map_or_default(|url| url.len() + PROTOCOL.len())
             + 40 * (events.len() + exchanged.dialed.len())
             + 12 * told.downs.len();
         for event in &events {
@@ -115,7 +125,10 @@ impl Peer {
         }
         let mut out = Reply::ok(size);
         out.bool(told.drop);
-        out.option(told.dial.as_ref(), &mut |out, url| out.str(url));
+        out.option(told.dial.as_ref(), &mut |out, url| {
+            out.str(url);
+            out.str(PROTOCOL);
+        });
         out.count(events.len() + exchanged.dialed.len() + told.downs.len() + usize::from(newly));
         for (key, link) in &exchanged.dialed {
             out.byte(4);

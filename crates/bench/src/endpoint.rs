@@ -300,10 +300,7 @@ fn serve(mut poll: Poll, mut net: Net, inbox: &Receiver<Order>) {
         while let Ok(order) = inbox.try_recv() {
             match order {
                 Order::Dial { addr, done } => {
-                    if addr.direct.is_empty() {
-                        net.connect(poll.registry());
-                    }
-                    done.send(net.endpoint().dial(now, &addr)).ok();
+                    done.send(net.dial(poll.registry(), now, &addr)).ok();
                 }
                 Order::Send { link, bytes } => {
                     net.endpoint().send(link, &bytes);
@@ -315,7 +312,7 @@ fn serve(mut poll: Poll, mut net: Net, inbox: &Receiver<Order>) {
         }
         if let Some(resolve) = net.resolving() {
             let resolved = resolve.run();
-            net.resolved(poll.registry(), resolved);
+            net.resolved(poll.registry(), now, resolved);
         }
         net.turn(poll.registry(), now);
         taken.extend(net.endpoint().events());

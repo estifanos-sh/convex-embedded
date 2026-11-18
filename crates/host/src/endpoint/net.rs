@@ -12,7 +12,7 @@ use bytes::BytesMut;
 use mio::net::{TcpStream, UdpSocket};
 use mio::{Interest, Registry, Token};
 
-use super::{Backoff, Carrier, Down, Endpoint, MESSAGE, mapped};
+use super::{Addr, Down, Endpoint, Held, Link, MESSAGE, Socket, Told, mapped};
 
 /// A relay host whose addresses the loop's owner resolves, off the loop, and hands back through
 /// [`Net::resolved`].
@@ -28,36 +28,25 @@ impl Resolve {
     }
 }
 
-enum Socket {
-    /// No relay, or the last attempt failed before its handshake: down until a network change
-    /// or a dial wants it.
-    Down,
+/// The relay's TCP stream, which [`Socket`] holds dialing from the resolve through the connect,
+/// and open once it connected.
+enum Stream {
+    None,
     Resolving,
-    Connecting {
-        stream: TcpStream,
-        addr: SocketAddr,
-    },
-    Open {
-        stream: TcpStream,
-    },
+    Connecting { stream: TcpStream, addr: SocketAddr },
+    Open { stream: TcpStream },
 }
 
 pub struct Net {
     endpoint: Endpoint,
     udp: UdpSocket,
     bound: SocketAddr,
+    /// When to dial the relay's stream and let it go, shared with the browser module.
     socket: Socket,
+    stream: Stream,
     /// Why the relay's socket last ended.
     down: Option<Down>,
-    /// Whether the current relay socket reached the relay's handshake; such a socket is
-    /// reconnected after Convex's reconnect backoff when it closes, a failed attempt is not.
-    reached: bool,
-    /// Convex's reconnect wait, for a socket that reached the relay and closed.
-    backoff: Backoff,
-    /// The instant the backoff lets the relay be dialed again, while it runs.
-    retry: Option<Instant>,
-    /// The relay's addresses not yet tried, the next last: an attempt that fails before the
-    /// relay's handshake moves to the next.
+    /// The relay's addresses not yet tried, the next last: a connect that fails moves to the next.
     untried: Vec<SocketAddr>,
     resolving: Option<Resolve>,
     udp_token: Token,
@@ -103,11 +92,9 @@ impl Net {
             endpoint,
             udp,
             bound,
-            socket: Socket::Down,
+            socket: Socket::new(),
+            stream: Stream::None,
             down: None,
-            reached: false,
-            backoff: Backoff::default(),
-            retry: None,
             untried: Vec::new(),
             resolving: None,
             udp_token: base,
@@ -122,7 +109,9 @@ impl Net {
         let now = Instant::now();
         let local = net.local(&addresses());
         net.endpoint.network_changed(now, local);
-        net.connect(registry);
+        let mut told = Told::default();
+        net.socket.network(&mut net.endpoint, true, &mut told);
+        net.perform(registry, now, &told);
         Ok(net)
     }
 
@@ -160,49 +149,69 @@ impl Net {
     }
 
     /// The relay host's addresses, or why there are none.
-    pub fn resolved(&mut self, registry: &Registry, addrs: io::Result<Vec<SocketAddr>>) {
-        if !matches!(self.socket, Socket::Resolving) {
+    pub fn resolved(
+        &mut self,
+        registry: &Registry,
+        now: Instant,
+        addrs: io::Result<Vec<SocketAddr>>,
+    ) {
+        if !matches!(self.stream, Stream::Resolving) {
             return;
         }
         self.untried = addrs.unwrap_or_default();
         self.untried.reverse();
-        self.next(registry);
+        self.next(registry, now);
     }
 
-    /// Asks for the relay's socket when it is down: a dial through the relay, or a network
-    /// change. While the reconnect backoff runs, the dial waits for it, as Convex's start does.
-    pub fn connect(&mut self, registry: &Registry) {
-        if !matches!(self.socket, Socket::Down) || self.retry.is_some() {
+    /// Dials `addr`, and the relay's stream when the dial goes through it ([`Socket::dial`]).
+    pub fn dial(&mut self, registry: &Registry, now: Instant, addr: &Addr) -> Option<Link> {
+        let mut told = Told::default();
+        let link = self.socket.dial(&mut self.endpoint, now, addr, &mut told);
+        self.perform(registry, now, &told);
+        link
+    }
+
+    /// Performs what the relay's socket was told: lets go of its stream, then dials the relay.
+    fn perform(&mut self, registry: &Registry, now: Instant, told: &Told) {
+        if let Some(down) = told.downs.last() {
+            self.down = Some(*down);
+        }
+        if told.drop {
+            self.release(registry);
+        }
+        if told.dial.is_none() {
             return;
         }
+        self.release(registry);
         let Some(url) = self.endpoint.relay() else {
-            return;
+            return self.socket.closed(&mut self.endpoint, now);
         };
         if let Ok(ip) = url.host.parse::<IpAddr>() {
             self.untried = vec![SocketAddr::new(ip, url.port)];
-            self.next(registry);
+            self.next(registry, now);
         } else {
             self.resolving = Some(Resolve {
                 host: url.host.clone(),
                 port: url.port,
             });
-            self.socket = Socket::Resolving;
+            self.stream = Stream::Resolving;
         }
     }
 
-    fn next(&mut self, registry: &Registry) {
-        while matches!(self.socket, Socket::Down | Socket::Resolving) {
+    /// Connects to the next address the relay has, or tells the socket the dial ended when none
+    /// is left.
+    fn next(&mut self, registry: &Registry, now: Instant) {
+        while matches!(self.stream, Stream::None | Stream::Resolving) {
             let Some(addr) = self.untried.pop() else {
-                self.socket = Socket::Down;
-                return;
+                self.stream = Stream::None;
+                return self.socket.closed(&mut self.endpoint, now);
             };
-            self.dial(registry, addr);
+            self.connect(registry, addr);
         }
     }
 
-    fn dial(&mut self, registry: &Registry, addr: SocketAddr) {
-        self.reached = false;
-        self.socket = match TcpStream::connect(addr) {
+    fn connect(&mut self, registry: &Registry, addr: SocketAddr) {
+        self.stream = match TcpStream::connect(addr) {
             Ok(mut stream) => {
                 #[expect(
                     clippy::unused_result_ok,
@@ -214,36 +223,38 @@ impl Net {
                     self.relay_token,
                     Interest::READABLE | Interest::WRITABLE,
                 ) {
-                    Ok(()) => Socket::Connecting { stream, addr },
-                    Err(_) => Socket::Down,
+                    Ok(()) => Stream::Connecting { stream, addr },
+                    Err(_) => Stream::None,
                 }
             }
-            Err(_) => Socket::Down,
+            Err(_) => Stream::None,
         };
     }
 
     /// The network changed: the endpoint learns where its socket is reachable now, a relay
-    /// socket whose interface is gone is let go, and the relay is dialed again at once, the
-    /// backoff ended as Convex's is by the network.
+    /// stream whose interface is gone is let go, and the relay is dialed again at once, the
+    /// reconnect wait ended as Convex's is by the network.
     pub fn network_changed(&mut self, registry: &Registry, now: Instant) {
         let addresses = addresses();
         let local = self.local(&addresses);
         self.endpoint.network_changed(now, local);
-        let vanished = match &self.socket {
-            Socket::Connecting { stream, .. } | Socket::Open { stream } => {
+        let vanished = match &self.stream {
+            Stream::Connecting { stream, .. } | Stream::Open { stream } => {
                 !addresses.is_empty()
                     && stream.local_addr().is_ok_and(|addr| {
                         let ip = addr.ip().to_canonical();
                         !ip.is_unspecified() && !addresses.contains(&ip)
                     })
             }
-            Socket::Down | Socket::Resolving => false,
+            Stream::None | Stream::Resolving => false,
         };
+        let mut told = Told::default();
         if vanished {
-            self.release(registry, Down::Socket);
+            self.down = Some(Down::Socket);
+            self.socket.network(&mut self.endpoint, false, &mut told);
         }
-        self.retry = None;
-        self.connect(registry);
+        self.socket.network(&mut self.endpoint, true, &mut told);
+        self.perform(registry, now, &told);
     }
 
     /// Where this socket is reachable among the host's `addresses`: its own address when bound
@@ -267,39 +278,41 @@ impl Net {
             .collect()
     }
 
-    /// The earliest instant the endpoint asks to be driven at, or the relay's backoff ends.
+    /// The earliest instant the endpoint asks to be driven at, or the relay's reconnect wait
+    /// ends.
     #[must_use]
     pub fn deadline(&self) -> Option<Instant> {
-        match (self.endpoint.deadline(), self.retry) {
-            (Some(due), Some(retry)) => Some(due.min(retry)),
-            (due, retry) => due.or(retry),
-        }
+        self.socket.deadline(&self.endpoint)
     }
 
     /// One turn: reads every ready socket until it would block, drives the endpoint, and writes
-    /// what it owes.
-    pub fn turn(&mut self, registry: &Registry, now: Instant) {
-        if self.retry.is_some_and(|retry| retry <= now) {
-            self.retry = None;
-            self.connect(registry);
-        }
+    /// what it owes; answers whether the relay's handshake newly completed.
+    pub fn turn(&mut self, registry: &Registry, now: Instant) -> bool {
+        let mut told = Told::default();
         if self.udp_ready {
             self.read_udp(now);
         }
         if self.relay_ready {
             self.relay_ready = false;
-            self.relay(registry, now);
+            self.relay(registry, now, &mut told);
         }
         let udp = &self.udp;
         let v6 = self.bound.is_ipv6();
-        self.endpoint.drive(now, &mut |to, bytes| {
-            let to = if v6 { mapped(to) } else { to };
-            if to.is_ipv4() != v6 {
-                #[expect(clippy::unused_result_ok, reason = "a datagram the socket refuses is a lost packet, which QUIC's loss recovery resends")]
-                udp.send_to(bytes, to).ok();
-            }
-        });
+        let newly = self.socket.turn(
+            &mut self.endpoint,
+            now,
+            &mut |to, bytes| {
+                let to = if v6 { mapped(to) } else { to };
+                if to.is_ipv4() != v6 {
+                    #[expect(clippy::unused_result_ok, reason = "a datagram the socket refuses is a lost packet, which QUIC's loss recovery resends")]
+                    udp.send_to(bytes, to).ok();
+                }
+            },
+            &mut told,
+        );
+        self.perform(registry, now, &told);
         self.flush(registry, now);
+        newly
     }
 
     /// Reads datagrams until the socket would block, each split off the one buffer where it
@@ -332,37 +345,30 @@ impl Net {
         }
     }
 
-    fn relay(&mut self, registry: &Registry, now: Instant) {
-        if let Socket::Connecting { stream, addr } = &mut self.socket {
+    fn relay(&mut self, registry: &Registry, now: Instant, told: &mut Told) {
+        if let Stream::Connecting { stream, addr } = &mut self.stream {
             if !matches!(stream.take_error(), Ok(None)) {
-                self.drop_relay(registry, Down::Socket, now);
-                return;
+                return self.failed(registry, now);
             }
             match stream.peer_addr() {
                 Ok(_) => {}
                 Err(error) if error.kind() == ErrorKind::NotConnected => return,
-                Err(_) => {
-                    self.drop_relay(registry, Down::Socket, now);
-                    return;
-                }
+                Err(_) => return self.failed(registry, now),
             }
             let addr = *addr;
-            let Socket::Connecting { stream, .. } =
-                std::mem::replace(&mut self.socket, Socket::Down)
+            let Stream::Connecting { stream, .. } =
+                std::mem::replace(&mut self.stream, Stream::None)
             else {
                 return;
             };
-            self.socket = Socket::Open { stream };
-            if let Err(down) = self.endpoint.relay_opened(now, Carrier::Stream(addr)) {
-                self.drop_relay(registry, down, now);
-                return;
-            }
+            self.stream = Stream::Open { stream };
+            self.socket.connected(&mut self.endpoint, now, addr, told);
         }
-        let Socket::Open { stream, .. } = &mut self.socket else {
+        let Stream::Open { stream } = &mut self.stream else {
             return;
         };
-        let mut down = None;
-        loop {
+        let mut lost = None;
+        while matches!(self.socket.held(), Held::Open { .. }) {
             let had = self.relay_in.len();
             if self.relay_in.capacity() == had {
                 self.relay_in.reserve(MESSAGE);
@@ -371,21 +377,13 @@ impl Net {
             match stream.read(&mut self.relay_in[had..]) {
                 Ok(0) => {
                     self.relay_in.truncate(had);
-                    down = Some(Down::Closed);
+                    lost = Some(Down::Closed);
                     break;
                 }
                 Ok(read) => {
                     self.relay_in.truncate(had + read);
-                    if let Err(refused) = self.endpoint.relay_bytes(now, &mut self.relay_in) {
-                        down = Some(refused);
-                        break;
-                    }
-                    if self.endpoint.relayed() {
-                        self.reached = true;
-                    }
-                    if self.endpoint.relay_served() {
-                        self.backoff.served();
-                    }
+                    self.socket
+                        .bytes(&mut self.endpoint, now, &mut self.relay_in, told);
                 }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {
                     self.relay_in.truncate(had);
@@ -396,30 +394,26 @@ impl Net {
                 }
                 Err(_) => {
                     self.relay_in.truncate(had);
-                    down = Some(Down::Socket);
+                    lost = Some(Down::Socket);
                     break;
                 }
             }
         }
-        if let Some(down) = down {
-            self.drop_relay(registry, down, now);
+        if let Some(down) = lost {
+            self.lost(registry, now, down);
         }
     }
 
-    /// Writes what the relay owes until its socket would block; the rest waits for its writable
-    /// event.
+    /// Writes what the relay owes until its stream would block; the rest waits for its writable
+    /// event. A failure to seal it is the next turn's ([`Socket::turn`]).
     fn flush(&mut self, registry: &Registry, now: Instant) {
-        let Socket::Open { stream, .. } = &mut self.socket else {
+        let Stream::Open { stream } = &mut self.stream else {
             return;
         };
-        let out = match self.endpoint.relay_out() {
-            Ok(Some(out)) => out.bytes,
-            Ok(None) => return,
-            Err(down) => {
-                self.drop_relay(registry, down, now);
-                return;
-            }
+        let Ok(Some(out)) = self.endpoint.relay_out() else {
+            return;
         };
+        let out = out.bytes;
         let mut written = 0;
         let mut failed = false;
         while written < out.len() {
@@ -439,38 +433,37 @@ impl Net {
         }
         out.drain(..written);
         if failed {
-            self.drop_relay(registry, Down::Socket, now);
+            self.lost(registry, now, Down::Socket);
         }
     }
 
-    /// The relay's socket ended, `down` saying why: one that reached the relay is dialed again
-    /// once Convex's reconnect backoff has passed (the network up, the relay out of reach), a
-    /// failed attempt moves to the next address, then waits for a network change or a dial
-    /// through the relay.
-    fn drop_relay(&mut self, registry: &Registry, down: Down, now: Instant) {
-        if self.release(registry, down) {
-            self.retry = Some(now + self.backoff.wait());
-        } else {
-            self.next(registry);
-        }
+    /// The relay's stream failed to connect: the next address is tried.
+    fn failed(&mut self, registry: &Registry, now: Instant) {
+        self.release(registry);
+        self.down = Some(Down::Socket);
+        self.next(registry, now);
     }
 
-    /// Lets the relay's socket go, `down` saying why: whether it had reached the relay.
-    fn release(&mut self, registry: &Registry, down: Down) -> bool {
+    /// The relay's open stream ended, `down` saying why.
+    fn lost(&mut self, registry: &Registry, now: Instant, down: Down) {
+        self.release(registry);
         self.down = Some(down);
-        match std::mem::replace(&mut self.socket, Socket::Down) {
-            Socket::Connecting { mut stream, .. } | Socket::Open { mut stream } => {
+        self.socket.closed(&mut self.endpoint, now);
+    }
+
+    /// Lets the relay's stream go.
+    fn release(&mut self, registry: &Registry) {
+        match std::mem::replace(&mut self.stream, Stream::None) {
+            Stream::Connecting { mut stream, .. } | Stream::Open { mut stream } => {
                 #[expect(
                     clippy::unused_result_ok,
                     reason = "dropping the stream next closes it, which leaves the poll either way"
                 )]
                 registry.deregister(&mut stream).ok();
             }
-            Socket::Down | Socket::Resolving => {}
+            Stream::None | Stream::Resolving => {}
         }
-        self.endpoint.relay_closed();
         self.relay_in.clear();
-        std::mem::take(&mut self.reached)
     }
 }
 

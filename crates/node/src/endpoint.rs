@@ -129,7 +129,6 @@ impl Endpoint {
             orders: orders.clone(),
             waker: Arc::clone(&waker),
             reports,
-            relayed: false,
         };
         std::thread::Builder::new()
             .name("convex-embedded-endpoint".to_owned())
@@ -210,7 +209,6 @@ struct Thread {
     orders: Sender<Order>,
     waker: Arc<mio::Waker>,
     reports: Reports,
-    relayed: bool,
 }
 
 impl Thread {
@@ -245,7 +243,7 @@ impl Thread {
                 match order {
                     Order::Dial { key, direct, relay } => {
                         let addr = Addr { key, direct, relay };
-                        if self.net.endpoint().dial(now, &addr).is_none() {
+                        if self.net.dial(self.poll.registry(), now, &addr).is_none() {
                             let mut heard = Heard::new("ended");
                             heard.key = Some(Uint8Array::from(key.0.to_vec()));
                             heard.ended = Some("undialable".to_owned());
@@ -257,7 +255,9 @@ impl Thread {
                     }
                     Order::Close { link } => self.net.endpoint().close(now, Link(link)),
                     Order::Network => network = true,
-                    Order::Resolved(addrs) => self.net.resolved(self.poll.registry(), addrs),
+                    Order::Resolved(addrs) => {
+                        self.net.resolved(self.poll.registry(), now, addrs);
+                    }
                     Order::Stop => return,
                 }
             }
@@ -281,7 +281,9 @@ impl Thread {
                     }
                 });
             }
-            self.net.turn(self.poll.registry(), now);
+            if self.net.turn(self.poll.registry(), now) {
+                self.report(Heard::new("relayed"));
+            }
             #[cfg(any(target_vendor = "apple", target_os = "linux"))]
             if let Some(discovery) = &mut discovery {
                 discovery.turn(self.poll.registry());
@@ -309,11 +311,6 @@ impl Thread {
     }
 
     fn events(&mut self) {
-        let relayed = self.net.endpoint().relayed();
-        if relayed && !self.relayed {
-            self.report(Heard::new("relayed"));
-        }
-        self.relayed = relayed;
         let events: Vec<Event> = self.net.endpoint().events().collect();
         for event in events {
             let heard = match event {
