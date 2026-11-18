@@ -15,7 +15,7 @@ use value::Value;
 use super::Txn;
 use crate::error::StorageError;
 use crate::fields::Kinds;
-use crate::held::{Field, Saved};
+use crate::held::{Field, Mutation, Saved};
 use crate::keyspace::fields::Place;
 use crate::push::HeldRow;
 use crate::types::{
@@ -203,7 +203,7 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// A pushed mutation's writes of held fields: a record of each against its base, the field
+    /// A pushed `mutation`'s writes of held fields: a record of each against its base, the field
     /// as its client was handed it at `handed` with this device's own calls when the write is a
     /// declared argument's, its document showing the view after it. A row the batch inserts
     /// writes its value plainly: its field's first state is the seed of that value on both sides,
@@ -212,6 +212,7 @@ impl Txn<'_> {
         &self,
         batch: &mut WriteBatch<'_>,
         writes: Vec<FieldWrite>,
+        mutation: &Mutation,
         handed: Option<u64>,
         args: &Value,
         declared: &[(String, String)],
@@ -266,7 +267,7 @@ impl Txn<'_> {
             let Some(held) = holds.fields.get_mut(&name) else {
                 return Err(unheld());
             };
-            let counter = held.write(&value, version, 0)?;
+            let counter = held.write(&value, version, 0, mutation.clone())?;
             let shown = held.render();
             if shown != *written {
                 rendered.push((

@@ -20,7 +20,7 @@ use sequence::chunk::map::Map;
 use sequence::chunk::op::Op;
 use sequence::chunk::router::Router;
 use sequence::chunk::text::Span;
-use storage::held::{Cell, Field, Phase, ROW_BOUND, Saved, State};
+use storage::held::{Cell, Field, Mutation, Phase, ROW_BOUND, Saved, State};
 
 use crate::error::RemoteError;
 
@@ -180,25 +180,17 @@ pub enum Answer {
     Kept,
 }
 
-/// The mutation whose push carried a held record: its id and time, which a `rejected` revision
-/// of its write names (docs/spec/mutations/revisions.yaml, Origin).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Mutation {
-    pub id: String,
-    pub time: f64,
-}
-
 /// A record that left pending.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Settled {
-    /// Refused: the field's view while it held the record, and the mutation that carried it,
-    /// which keep it as a `rejected` revision (docs/spec/fields/log.yaml, Settled).
+    /// Refused: the field's view once it held the record, and the mutation that carried it, which
+    /// keep it as a `rejected` revision (docs/spec/fields/log.yaml, Settled).
     Refused {
         field: String,
         counter: i64,
         code: Code,
-        shown: Option<String>,
-        mutation: Option<Mutation>,
+        shown: String,
+        mutation: Mutation,
     },
     Folded {
         field: String,
@@ -274,24 +266,26 @@ fn field<'f>(fields: &'f mut Fields, name: &str) -> Out<&'f mut Field> {
     fields.get_mut(name).ok_or_else(|| broken("a held field"))
 }
 
-/// `name`'s record `counter` refused with `code`: it leaves the view, which shows it until then.
-fn refused(
-    fields: &mut Fields,
-    mutations: &mut BTreeMap<(String, i64), Mutation>,
-    name: &str,
-    counter: i64,
-    code: Code,
-) -> Out<Settled> {
+/// `name`'s record `counter` refused with `code`: it leaves the view, which shows it until then;
+/// none when the field holds it no more.
+fn refused(fields: &mut Fields, name: &str, counter: i64, code: Code) -> Out<Option<Settled>> {
     let held = field(fields, name)?;
-    let shown = held.render();
-    let shown = held.refuse(counter)?.map(|_| shown);
-    Ok(Settled::Refused {
+    let Some(mutation) = held
+        .records
+        .get(&counter)
+        .map(|record| record.mutation.clone())
+    else {
+        return Ok(None);
+    };
+    let shown = held.image(counter);
+    held.refuse(counter)?;
+    Ok(Some(Settled::Refused {
         field: name.to_owned(),
         counter,
         code,
         shown,
-        mutation: mutations.remove(&(name.to_owned(), counter)),
-    })
+        mutation,
+    }))
 }
 
 /// What this writer holds of a field beside the field itself.
@@ -379,8 +373,6 @@ pub struct Held {
     /// Markers whose revisions are kept, and those a returned fence made durable.
     revised: BTreeSet<u64>,
     durable: BTreeSet<u64>,
-    /// The mutation each record on the wire or pending rode in, by field and counter.
-    mutations: BTreeMap<(String, i64), Mutation>,
     seen: u64,
     pub lines: Lines,
     pub counts: Counts,
@@ -403,13 +395,34 @@ impl Held {
             whole: false,
             revised: BTreeSet::new(),
             durable: BTreeSet::new(),
-            mutations: BTreeMap::new(),
             seen: 0,
             lines: Lines::default(),
             counts: Counts::default(),
             #[cfg(feature = "bench")]
             controls: Controls::default(),
         }
+    }
+
+    /// The held state of a store that reopened under `writer`: each of `answered`, a record whose
+    /// push was answered before the store closed and which no fold has yet settled, pending again.
+    /// Its push's commit precedes every transition of the reopened session, so each judges it.
+    #[must_use]
+    pub fn resume(writer: Writer, answered: &[(String, i64)]) -> Self {
+        let mut held = Self::new(writer);
+        for (name, counter) in answered {
+            held.hold(name);
+            if let Some(holding) = held.fields.get_mut(name) {
+                holding.pending.insert(
+                    *counter,
+                    Pending {
+                        writer,
+                        ts: 0,
+                        folded: None,
+                    },
+                );
+            }
+        }
+        held
     }
 
     /// A field the device holds: its seed before any chunk answer, which keys nothing.
@@ -680,23 +693,19 @@ impl Held {
     }
 
     /// The push lane's call goes on the wire carrying `entries`, the held records its records
-    /// name, in the call's order, minted by [`Self::minted`], each with the mutation it rides in.
+    /// name, in the call's order, minted by [`Self::minted`].
     pub fn fly(
         &mut self,
         fields: &mut Fields,
-        entries: &[(String, i64, Mutation)],
+        entries: &[(String, i64)],
         fence: bool,
     ) -> Out<Call> {
         if self.flight.is_some() {
             return Err(broken("a second call on the wire"));
         }
-        for (name, counter, mutation) in entries {
-            self.mutations
-                .insert((name.clone(), *counter), mutation.clone());
-        }
         let chosen = entries
             .iter()
-            .map(|(name, counter, _)| (0, name.clone(), *counter))
+            .map(|(name, counter)| (0, name.clone(), *counter))
             .collect();
         self.carry(fields, chosen, fence)
     }
@@ -802,13 +811,7 @@ impl Held {
                 if flight.len() == 1 {
                     if let Some((seq, name, counter)) = flight.first() {
                         self.order.remove(seq);
-                        settled.push(refused(
-                            fields,
-                            &mut self.mutations,
-                            name,
-                            *counter,
-                            Code::Rejected,
-                        )?);
+                        settled.extend(refused(fields, name, *counter, Code::Rejected)?);
                     }
                     return Ok(settled);
                 }
@@ -862,13 +865,7 @@ impl Held {
                         }
                         Verdict::Refused(code) => {
                             self.order.remove(seq);
-                            settled.push(refused(
-                                fields,
-                                &mut self.mutations,
-                                name,
-                                *counter,
-                                code,
-                            )?);
+                            settled.extend(refused(fields, name, *counter, code)?);
                             if code == Code::Rejected {
                                 self.holding(name)?.ask = true;
                             }
@@ -970,13 +967,7 @@ impl Held {
                     continue;
                 }
                 holding.pending.remove(counter);
-                settled.push(refused(
-                    fields,
-                    &mut self.mutations,
-                    &marker.field,
-                    *counter,
-                    *code,
-                )?);
+                settled.extend(refused(fields, &marker.field, *counter, *code)?);
             }
             self.revised.insert(marker.id);
         }
@@ -1037,7 +1028,6 @@ impl Held {
             }
             for counter in done {
                 holding.pending.remove(&counter);
-                self.mutations.remove(&(name.clone(), counter));
                 held.forget(counter)?;
                 settled.push(Settled::Folded {
                     field: name.clone(),
@@ -1151,7 +1141,6 @@ impl Held {
                 .collect();
             if !resend {
                 for counter in minted {
-                    self.mutations.remove(&(name.clone(), counter));
                     held.release(counter)?;
                 }
             }

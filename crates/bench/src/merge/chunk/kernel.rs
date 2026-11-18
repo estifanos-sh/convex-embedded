@@ -8,7 +8,7 @@ use sequence::chunk::key::{Author, Key, Run, Who};
 use sequence::chunk::mint::{Minted, mint};
 use sequence::chunk::op::Op;
 use sequence::chunk::text::Span;
-use storage::held::{Cell, Field};
+use storage::held::{Cell, Field, Mutation};
 
 use super::world::Out;
 
@@ -124,11 +124,19 @@ fn capped(second: bool) -> Out<(String, Ran)> {
     };
     let argument = value::Value::String("abcd".to_owned());
     let ran = if second {
-        run(&mut field, &argument, version, client, &mut handler).map_err(|Failed(error)| error)?
+        run(
+            &mut field,
+            &argument,
+            version,
+            client,
+            &Mutation::default(),
+            &mut handler,
+        )
+        .map_err(|Failed(error)| error)?
     } else {
         let written = value::Value::String("abcd".chars().take(4).collect());
         let record = field
-            .write(&written, version, client)
+            .write(&written, version, client, Mutation::default())
             .map_err(|error| held(&error))?;
         Ran { record, runs: 1 }
     };
@@ -149,8 +157,15 @@ fn handed() -> Out<(String, Ran)> {
     land(&mut field, &mut counter, Some("X"))?;
     let mut handler = |value: &value::Value| -> Result<value::Value, Failed> { Ok(value.clone()) };
     let argument = value::Value::String("a".to_owned());
-    let ran =
-        run(&mut field, &argument, version, client, &mut handler).map_err(|Failed(error)| error)?;
+    let ran = run(
+        &mut field,
+        &argument,
+        version,
+        client,
+        &Mutation::default(),
+        &mut handler,
+    )
+    .map_err(|Failed(error)| error)?;
     Ok((field.render(), ran))
 }
 

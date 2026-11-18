@@ -14,7 +14,7 @@ use sequence::chunk::text::{Seg, Span, Text};
 use value::{Reader, Refusal, Writer as Bytes};
 
 use super::Field;
-use super::record::{Anchor, Delete, Insert, Phase, Record, Target};
+use super::record::{Anchor, Delete, Insert, Mutation, Phase, Record, Target};
 use super::view::{Cell, Handle, State, inc_of, lost};
 use crate::error::StorageError;
 
@@ -23,6 +23,7 @@ use crate::error::StorageError;
 #[derive(Clone, Debug)]
 pub struct Kept {
     pub counter: i64,
+    pub mutation: Mutation,
     pub inserts: Vec<(Anchor, String)>,
     pub deletes: Vec<Target>,
     /// Its minted row, sent again byte for byte after a crash past the call's fence.
@@ -113,6 +114,7 @@ impl Field {
         }
         Ok(Kept {
             counter: record.counter,
+            mutation: record.mutation.clone(),
             inserts,
             deletes,
             row: (record.phase != Phase::Local).then(|| record.row.clone()),
@@ -120,8 +122,8 @@ impl Field {
         })
     }
 
-    /// The bytes of a pending record's row (`kept = zig(counter) uv(inserts) (anchor lp(text))*
-    /// uv(deletes) target* opt(lp(row)) uv(gone) u32*`).
+    /// The bytes of a pending record's row (`kept = zig(counter) lp(mutation id) u64(time bits)
+    /// uv(inserts) (anchor lp(text))* uv(deletes) target* opt(lp(row)) uv(gone) u32*`).
     pub fn encode(&self, record: &Record) -> Result<Vec<u8>, StorageError> {
         self.kept(record)?.encode()
     }
@@ -177,7 +179,7 @@ impl Field {
         field.counter = saved.counter;
         field.own = saved.own;
         for kept in &saved.records {
-            let mut record = Record::new(kept.counter);
+            let mut record = Record::new(kept.counter, kept.mutation.clone());
             match &kept.row {
                 Some(row) => {
                     field.place_row(&mut record, row)?;
@@ -350,6 +352,8 @@ impl Kept {
     pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
         let mut out = Bytes::new();
         out.i64(self.counter);
+        out.str(&self.mutation.id);
+        out.u64(self.mutation.time.to_bits());
         out.count(self.inserts.len());
         for (anchor, text) in &self.inserts {
             match anchor {
@@ -402,6 +406,10 @@ impl Kept {
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
         let counter = reader.i64()?;
+        let mutation = Mutation {
+            id: reader.str()?,
+            time: f64::from_bits(reader.u64()?),
+        };
         let n = reader.count()?;
         let mut inserts = Vec::with_capacity(n.min(reader.rest().len()));
         for _ in 0..n {
@@ -445,6 +453,7 @@ impl Kept {
         reader.finish()?;
         Ok(Self {
             counter,
+            mutation,
             inserts,
             deletes,
             row,

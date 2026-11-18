@@ -26,15 +26,15 @@ use crate::{
 /// it moved, and the `rejected` revisions it kept.
 pub(crate) type Taken = (Vec<Settled>, storage::Written);
 
-/// Each refused record of `settled` its push named is kept as a `rejected` revision of its row,
-/// in the transaction that refused it (docs/spec/fields/log.yaml, Settled).
+/// Each refused record of `settled` is kept as a `rejected` revision of its row, in the
+/// transaction that refused it (docs/spec/fields/log.yaml, Settled).
 pub(crate) fn reject(holds: &mut storage::Holds, settled: &[Settled]) {
     for settled in settled {
         let Settled::Refused {
             field,
             code,
-            shown: Some(shown),
-            mutation: Some(mutation),
+            shown,
+            mutation,
             ..
         } = settled
         else {

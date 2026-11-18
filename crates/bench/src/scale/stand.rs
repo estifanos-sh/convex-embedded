@@ -3131,6 +3131,10 @@ impl Titled {
                     CoreEffect::Connect { socket, .. } => {
                         self.socket = socket;
                         self.seen = 0;
+                        self.refs.clear();
+                        self.windows.clear();
+                        self.markers = None;
+                        self.served.clear();
                         replies.push(CoreInput::Connected {
                             socket,
                             failure: None,
@@ -3206,17 +3210,21 @@ impl Titled {
 
     /// A settle flips the device's first held record of row 0's title (docs/spec/fields/log.yaml,
     /// Settled): its markers read names it, and the window shows the row without it.
+    /// A device holding no markers read is told nothing of the flip.
     fn flip(&mut self, driven: &mut Driven) -> Result<(), String> {
-        let Some(markers) = self.markers else {
-            return Err("the device holds no markers read".to_owned());
-        };
         let field = storage::reference("titles", &Self::id(0), "title");
-        let mut updates = vec![Self::updated(
-            markers,
-            &format!(
-                r#"{{"markers":[{{"id":"m1","field":"{field}","flipped":[{{"counter":1,"code":"EMBEDDED_REJECTED"}}]}}]}}"#
-            ),
-        )];
+        let mut updates: Vec<String> = self
+            .markers
+            .map(|markers| {
+                Self::updated(
+                    markers,
+                    &format!(
+                        r#"{{"markers":[{{"id":"m1","field":"{field}","flipped":[{{"counter":1,"code":"EMBEDDED_REJECTED"}}]}}]}}"#
+                    ),
+                )
+            })
+            .into_iter()
+            .collect();
         if let Some(request) = self.window.clone() {
             let value = self.window(&request);
             updates.extend(self.updates(&value, "titles:window", &self.windows.clone())?);
@@ -3444,8 +3452,16 @@ struct Rejects {
 /// docs/spec/mutations/revisions.yaml, Archive: a held row of `count` this device edits, whose push
 /// the deployment answers `merge` and whose held record a settle then flips (docs/spec/fields/log.yaml,
 /// Settled): the row shows the deployment's title again, and the write stays as one `rejected`
-/// revision holding the title as the device rendered it.
-fn rejected(pack: &str, dir: &Path, count: u32) -> Result<Rejects, String> {
+/// revision holding the title as the device rendered it. With `reopened`, the store closes and
+/// reopens between the answer and the flip, so only what the store kept names the write's mutation;
+/// with `later`, a second edit of the row is pending when the first is flipped, which the first's
+/// revision does not hold.
+fn rejected(
+    pack: &str,
+    dir: &Path,
+    count: u32,
+    (reopened, later): (bool, bool),
+) -> Result<Rejects, String> {
     let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
     started(&mut driven, &root, true)?;
     let mut deployment = Titled::new(count);
@@ -3457,24 +3473,34 @@ fn rejected(pack: &str, dir: &Path, count: u32) -> Result<Rejects, String> {
         ("lo", Value::Float64(0.0)),
         ("hi", Value::Float64(f64::from(count))),
     ]);
-    driven.drive(vec![CoreInput::Watch {
-        watch: WINDOW,
-        provider: 0,
-        request: request(CallKind::Query, "titles:window", &window),
-        hosted: true,
-    }])?;
+    let watched = |driven: &mut Driven| {
+        driven.drive(vec![CoreInput::Watch {
+            watch: WINDOW,
+            provider: 0,
+            request: request(CallKind::Query, "titles:window", &window),
+            hosted: true,
+        }])
+    };
+    watched(&mut driven)?;
     deployment.answer(&mut driven)?;
-    driven.call(
-        CallKind::Mutation,
-        "titles:edit",
-        &object(vec![
-            ("id", Value::String(Titled::id(0))),
-            ("pos", Value::Float64(99.0)),
-            ("remove", Value::Float64(0.0)),
-            ("text", Value::String("e".to_owned())),
-        ]),
-    )?;
+    let edit = |driven: &mut Driven, text: &str| {
+        driven.call(
+            CallKind::Mutation,
+            "titles:edit",
+            &object(vec![
+                ("id", Value::String(Titled::id(0))),
+                ("pos", Value::Float64(99.0)),
+                ("remove", Value::Float64(0.0)),
+                ("text", Value::String(text.to_owned())),
+            ]),
+        )
+    };
+    edit(&mut driven, "e")?;
     deployment.answer(&mut driven)?;
+    if later {
+        edit(&mut driven, "f")?;
+        deployment.answer(&mut driven)?;
+    }
     let first = |driven: &Driven| match answered(driven, WINDOW)
         .and_then(|rows| rows.as_array().and_then(|rows| rows.first().cloned()))
         .and_then(|row| row.get("title").cloned())
@@ -3483,6 +3509,21 @@ fn rejected(pack: &str, dir: &Path, count: u32) -> Result<Rejects, String> {
         _ => "nothing".to_owned(),
     };
     let before = first(&driven);
+    if reopened {
+        let step = driven.step;
+        driven
+            .core
+            .close(super::device::now(step + 1))
+            .map_err(|error| error.to_string())?;
+        drop(driven);
+        let db = dir.join("device.db").to_string_lossy().into_owned();
+        driven = Driven::after(&db, true, 8, step + 2)?;
+        started(&mut driven, &root, true)?;
+        deployment.answer(&mut driven)?;
+        driven.published = Some(Vec::new());
+        watched(&mut driven)?;
+        deployment.answer(&mut driven)?;
+    }
     deployment.flip(&mut driven)?;
     let shown = first(&driven);
     driven.drive(vec![CoreInput::Watch {
@@ -3516,10 +3557,25 @@ fn rejected(pack: &str, dir: &Path, count: u32) -> Result<Rejects, String> {
 
 /// docs/spec/mutations/revisions.yaml, Archive
 fn rejects(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let mut pass = true;
+    for case in [(false, false), (true, false), (false, true)] {
+        pass &= rejecting(pack, dir, n, case)?;
+    }
+    Ok(pass)
+}
+
+/// docs/spec/mutations/revisions.yaml, Archive; the store closed and reopened between the push's
+/// answer and the flip, or a later edit of the row pending at the flip.
+fn rejecting(pack: &str, dir: &Path, n: u32, case: (bool, bool)) -> Result<bool, String> {
     let (few, many) = (
-        rejected(pack, &dir.join("rejected-n"), n)?,
-        rejected(pack, &dir.join("rejected-10n"), 10 * n)?,
+        rejected(pack, &dir.join("rejected-n"), n, case)?,
+        rejected(pack, &dir.join("rejected-10n"), 10 * n, case)?,
     );
+    let (venue, reopen, after) = match case {
+        (true, _) => (", the store reopened before the flip", "; reopened", "t0"),
+        (_, true) => (", a later edit pending", "; a later edit pending", "t0f"),
+        _ => ("", "", "t0"),
+    };
     let listed = |rejects: &Rejects| {
         rejects
             .archived
@@ -3529,7 +3585,7 @@ fn rejects(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
             .join(", ")
     };
     println!(
-        "stand {n} and {} rows: a held edit of row 0 a settle flipped after its push merged showed {} and {}, then {} and {}, kept as {} and {} rejected revisions ({}; {})",
+        "stand {n} and {} rows: a held edit of row 0 a settle flipped after its push merged{venue} showed {} and {}, then {} and {}, kept as {} and {} rejected revisions ({}; {})",
         10 * n,
         few.before,
         many.before,
@@ -3550,7 +3606,9 @@ fn rejects(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     };
     let mut pass = super::none(
         "Archive",
-        "refused held writes no rejected revision keeps, a held record a settle flipped after its push merged",
+        &format!(
+            "refused held writes no rejected revision keeps, a held record a settle flipped after its push merged{venue}"
+        ),
         "writes",
         u64::from(n),
         lost(&few),
@@ -3558,13 +3616,13 @@ fn rejects(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     );
     pass &= super::one(
         "Archive",
-        "rejected revisions a refused held write keeps",
+        &format!("rejected revisions a refused held write keeps{reopen}"),
         "revisions",
         u64::from(n),
         few.archived.len() as u64,
         many.archived.len() as u64,
     );
-    Ok(pass && few.shown == "t0" && many.shown == "t0")
+    Ok(pass && few.shown == after && many.shown == after)
 }
 
 /// docs/spec/queries/watches.yaml, Copied

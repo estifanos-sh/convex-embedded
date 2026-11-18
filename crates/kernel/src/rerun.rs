@@ -5,7 +5,7 @@
 //! Nothing in the product reaches it yet: the cutover runs mutations through it.
 
 use storage::StorageError;
-use storage::held::Field;
+use storage::held::{Field, Mutation};
 use value::Value;
 
 /// What a local run wrote.
@@ -18,21 +18,22 @@ pub struct Ran {
 }
 
 /// Runs `handler` on `argument`, the value `client` sent against its base at `version`, and
-/// writes what it returns.
+/// writes what it returns as `mutation`'s record.
 pub fn run<E: From<StorageError>>(
     field: &mut Field,
     argument: &Value,
     version: u64,
     client: u32,
+    mutation: &Mutation,
     handler: &mut dyn FnMut(&Value) -> Result<Value, E>,
 ) -> Result<Ran, E> {
     let written = handler(argument)?;
     if field.window(version, client) == 0 {
-        let record = field.write(&written, version, client)?;
+        let record = field.write(&written, version, client, mutation.clone())?;
         return Ok(Ran { record, runs: 1 });
     }
     let rebased = field.rebase(argument, version, client)?;
     let written = handler(&rebased)?;
-    let record = field.write(&written, field.sequence, client)?;
+    let record = field.write(&written, field.sequence, client, mutation.clone())?;
     Ok(Ran { record, runs: 2 })
 }

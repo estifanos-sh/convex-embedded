@@ -49,9 +49,18 @@ pub enum Phase {
     Sent,
 }
 
+/// The pushed mutation whose commit made a record: its id and time, which a `rejected` revision of
+/// its write names (docs/spec/mutations/revisions.yaml, Origin).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mutation {
+    pub id: String,
+    pub time: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct Record {
     pub counter: i64,
+    pub mutation: Mutation,
     /// The client whose call authored it, and the landing sequence its local commit took.
     pub client: u32,
     pub sequence: u64,
@@ -64,9 +73,10 @@ pub struct Record {
 
 impl Record {
     #[must_use]
-    pub const fn new(counter: i64) -> Self {
+    pub const fn new(counter: i64, mutation: Mutation) -> Self {
         Self {
             counter,
+            mutation,
             client: 0,
             sequence: 0,
             inserts: Vec::new(),

@@ -14,7 +14,7 @@ use sequence::chunk::key::Run;
 use value::Value;
 
 use super::Field;
-use super::record::{Delete, Insert, Record, Target};
+use super::record::{Delete, Insert, Mutation, Record, Target};
 use super::view::{Cell, Handle, lost};
 use crate::error::StorageError;
 
@@ -189,19 +189,20 @@ impl Field {
         Ok(edit)
     }
 
-    /// Writes the whole value `argument` as `client`'s call, against its base at `version`: a
-    /// record of the edit, or none when the argument is the base.
+    /// Writes the whole value `argument` as `client`'s call in `mutation`, against its base at
+    /// `version`: a record of the edit, or none when the argument is the base.
     pub fn write(
         &mut self,
         argument: &Value,
         version: u64,
         client: u32,
+        mutation: Mutation,
     ) -> Result<Option<i64>, StorageError> {
         let edit = self.edit(text(argument)?, version, client)?;
         if edit.from == edit.to && edit.text.is_empty() {
             return Ok(None);
         }
-        let mut record = self.commit(client);
+        let mut record = self.commit(client, mutation);
         for handle in edit.cells.get(edit.from..edit.to).unwrap_or_default() {
             self.strike_cell(&mut record, *handle)?;
         }

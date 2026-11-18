@@ -14,7 +14,7 @@ mod record;
 mod saved;
 mod view;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -30,7 +30,7 @@ pub use call::Controls;
 pub use call::{ROW_BOUND, Sweep};
 pub use containers::{Containers, Docs, Folds, Head, Pending};
 pub use flush::{Doc, Flush, Stored, Unsaved, Writing, mapped, shape, unmapped, unshape};
-pub use record::{Anchor, Delete, Insert, Phase, Record, Target};
+pub use record::{Anchor, Delete, Insert, Mutation, Phase, Record, Target};
 pub use saved::{Kept, Saved};
 pub use view::{Cell, Count, Handle, Keyed, Piece, State, View};
 
@@ -135,11 +135,48 @@ impl Field {
         self.view.render()
     }
 
-    /// A record for a local commit of `client`'s call: the next counter, and the landing it takes.
-    fn commit(&mut self, client: u32) -> Record {
+    /// The view as it showed once the record `counter` was written: every later record taken off,
+    /// its chars and its deletes' hides. Landings since stay, for no image is kept at commit.
+    // docs/spec/mutations/revisions.yaml, AfterImage
+    #[must_use]
+    pub fn image(&self, counter: i64) -> String {
+        let mut chars: BTreeSet<Handle> = BTreeSet::new();
+        let mut hides: BTreeMap<Handle, u32> = BTreeMap::new();
+        for record in self.records.range(counter + 1..).map(|(_, record)| record) {
+            for insert in &record.inserts {
+                chars.extend(insert.handle..insert.handle + insert.len);
+            }
+            for delete in &record.deletes {
+                for handle in delete.handle..delete.handle + delete.len {
+                    *hides.entry(handle).or_default() += 1;
+                }
+            }
+        }
+        let mut out = String::new();
+        for piece in self.view.tree.spans() {
+            let cells = piece.first..piece.first + piece.len;
+            if chars.range(cells.clone()).next().is_none() && hides.range(cells).next().is_none() {
+                if piece.hidden == 0 {
+                    out.push_str(&piece.text);
+                }
+                continue;
+            }
+            for (handle, c) in (piece.first..).zip(piece.text.chars()) {
+                let later = hides.get(&handle).copied().unwrap_or(0);
+                if !chars.contains(&handle) && piece.hidden.saturating_sub(later) == 0 {
+                    out.push(c);
+                }
+            }
+        }
+        out
+    }
+
+    /// A record for a local commit of `client`'s call in `mutation`: the next counter, and the
+    /// landing it takes.
+    fn commit(&mut self, client: u32, mutation: Mutation) -> Record {
         self.counter += 1;
         self.sequence += 1;
-        let mut record = Record::new(self.counter);
+        let mut record = Record::new(self.counter, mutation);
         record.client = client;
         record.sequence = self.sequence;
         self.unsaved.record(record.counter);
@@ -147,9 +184,9 @@ impl Field {
     }
 
     /// Inserts `text` before the shown char at `at`: a record whose chars are local, anchored at
-    /// the cell before them.
+    /// the cell before them, that no pushed mutation carries.
     pub fn insert(&mut self, at: u64, text: &str) -> Result<i64, StorageError> {
-        let mut record = self.commit(0);
+        let mut record = self.commit(0, Mutation::default());
         let counter = record.counter;
         self.put(&mut record, at, text)?;
         self.records.insert(counter, record);
@@ -174,9 +211,10 @@ impl Field {
         Ok(())
     }
 
-    /// Deletes the `len` shown chars from `at`: a record that hides each cell it names.
+    /// Deletes the `len` shown chars from `at`: a record that hides each cell it names, that no
+    /// pushed mutation carries.
     pub fn delete(&mut self, at: u64, len: u64) -> Result<i64, StorageError> {
-        let mut record = self.commit(0);
+        let mut record = self.commit(0, Mutation::default());
         let counter = record.counter;
         self.strike(&mut record, at, len)?;
         self.records.insert(counter, record);

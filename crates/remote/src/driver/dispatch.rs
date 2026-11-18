@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     RemoteError, RemoteResult, RemoteTick,
-    held::{Answer, Code, Held, Mutation, Settled, Verdict},
+    held::{Answer, Code, Held, Settled, Verdict},
     json::Json,
     protocol,
     push::{
@@ -118,7 +118,7 @@ struct Ready {
 /// entries in order, and whether a mint fenced the call.
 #[derive(Default)]
 struct Minting {
-    entries: Vec<(String, i64, Mutation)>,
+    entries: Vec<(String, i64)>,
     fence: bool,
 }
 
@@ -130,13 +130,9 @@ impl Minting {
         store: &EmbeddedStore,
         held: &mut Held,
         envelope: &mut PushEnvelope,
-    ) -> RemoteResult<Vec<(String, i64, Mutation)>> {
+    ) -> RemoteResult<Vec<(String, i64)>> {
         let fields = store.fields();
         let mut entries = Vec::with_capacity(envelope.held.len());
-        let mutation = Mutation {
-            id: envelope.mutation_id.clone(),
-            time: envelope.mutation_time_hlc,
-        };
         for entry in &mut envelope.held {
             if let Some(hosted) = hosted_id_of(store, &entry.table, &entry.row_id)? {
                 entry.row_id = hosted;
@@ -150,7 +146,7 @@ impl Minting {
                 .encode(sequence::chunk::op::Row::OWN)
                 .map_err(|error| storage::StorageError::Invariant(error.to_string()))?;
             entry.minted = Some((row, pair));
-            entries.push((entry.held.clone(), entry.counter, mutation.clone()));
+            entries.push((entry.held.clone(), entry.counter));
         }
         Ok(entries)
     }
@@ -538,7 +534,7 @@ impl PushLane {
                 held
             }
             Some(held) => held,
-            None => Held::new(writer),
+            None => Self::resumed(session, writer)?,
         };
         let bound = HeldCall::new(
             value::Hex::encode(&writer.0),
@@ -548,9 +544,46 @@ impl PushLane {
         Ok((slot.insert(held), bound))
     }
 
-    /// Takes up what the held fields' reads answered and holds open what their state names.
+    /// The held state the store holds under `writer` as it opened: each held record whose push
+    /// the outbox holds no more was answered before it closed, and waits on its fold again.
+    fn resumed(session: &Session, writer: Writer) -> RemoteResult<Held> {
+        session.store.read(|store| {
+            let (sent, _) = store.fields().held(&[], |holds| {
+                Ok(holds
+                    .fields
+                    .iter()
+                    .flat_map(|(name, field)| {
+                        field
+                            .records
+                            .values()
+                            .filter(|record| record.phase != storage::held::Phase::Local)
+                            .map(|record| {
+                                (name.clone(), record.counter, record.mutation.id.clone())
+                            })
+                    })
+                    .collect::<Vec<_>>())
+            })?;
+            let queue = store.remote().envelope();
+            let mut answered = Vec::new();
+            for (name, counter, mutation) in sent {
+                if queue.seq(&mutation)?.is_none() {
+                    answered.push((name, counter));
+                }
+            }
+            Ok(Held::resume(writer, &answered))
+        })
+    }
+
+    /// Takes up what the held fields' reads answered and holds open what their state names, the
+    /// held state resumed from the store at the first turn its replica stands.
     pub(crate) fn held_turn(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
+        if self.held.is_none() {
+            let Some(replica) = ReplicaId::decode(session.store.replica()?) else {
+                return Ok(tick);
+            };
+            self.held = Some(Self::resumed(session, Writer::replica(replica.as_str()))?);
+        }
         let Some(held) = self.held.as_mut() else {
             return Ok(tick);
         };

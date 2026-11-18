@@ -608,6 +608,10 @@ impl Txn<'_> {
             Some(push) => self.held_commit(
                 &mut batch,
                 held,
+                &crate::held::Mutation {
+                    id: push.record.mutation_id.clone(),
+                    time: push.record.mutation_time,
+                },
                 push.handed,
                 &push.record.args,
                 &push.declared,

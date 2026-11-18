@@ -292,7 +292,12 @@ impl World {
             }
             let authored = device
                 .field
-                .write(&value::Value::String(written.clone()), version, id)
+                .write(
+                    &value::Value::String(written.clone()),
+                    version,
+                    id,
+                    storage::held::Mutation::default(),
+                )
                 .map_err(|error| held(&error))?;
             if rebased.is_some_and(|rebased| rebased != device.field.render()) {
                 self.counts.rebased += 1;
