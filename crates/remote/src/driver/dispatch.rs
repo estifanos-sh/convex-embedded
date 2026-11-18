@@ -122,6 +122,40 @@ struct Minting {
     fence: bool,
 }
 
+impl Minting {
+    /// The held entries of `envelope` minted, each under its row's hosted id: what the call
+    /// takes in once the record fits it.
+    fn mint(
+        &mut self,
+        store: &EmbeddedStore,
+        held: &mut Held,
+        envelope: &mut PushEnvelope,
+    ) -> RemoteResult<Vec<(String, i64, Mutation)>> {
+        let fields = store.fields();
+        let mut entries = Vec::with_capacity(envelope.held.len());
+        let mutation = Mutation {
+            id: envelope.mutation_id.clone(),
+            time: envelope.mutation_time_hlc,
+        };
+        for entry in &mut envelope.held {
+            if let Some(hosted) = hosted_id_of(store, &entry.table, &entry.row_id)? {
+                entry.row_id = hosted;
+            }
+            let (ops, pair, fence) = fields.minted(&entry.held, |holds| {
+                held.minted(&mut holds.fields, &entry.held, entry.counter)
+                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))
+            })?;
+            self.fence |= fence;
+            let row = sequence::chunk::op::Row { ops }
+                .encode(sequence::chunk::op::Row::OWN)
+                .map_err(|error| storage::StorageError::Invariant(error.to_string()))?;
+            entry.minted = Some((row, pair));
+            entries.push((entry.held.clone(), entry.counter, mutation.clone()));
+        }
+        Ok(entries)
+    }
+}
+
 /// docs/spec/sync/reclaim.yaml, Settled; docs/spec/sync/push.yaml, Untyped
 #[derive(Clone, Copy)]
 struct Limit {
@@ -1034,26 +1068,7 @@ impl PushLane {
             {
                 break;
             }
-            let mut entries = Vec::with_capacity(envelope.held.len());
-            let mutation = Mutation {
-                id: envelope.mutation_id.clone(),
-                time: envelope.mutation_time_hlc,
-            };
-            for entry in &mut envelope.held {
-                if let Some(hosted) = hosted_id_of(store, &entry.table, &entry.row_id)? {
-                    entry.row_id = hosted;
-                }
-                let (ops, pair, fence) = fields.minted(&entry.held, |holds| {
-                    held.minted(&mut holds.fields, &entry.held, entry.counter)
-                        .map_err(|error| storage::StorageError::Invariant(error.to_string()))
-                })?;
-                minting.fence |= fence;
-                let row = sequence::chunk::op::Row { ops }
-                    .encode(sequence::chunk::op::Row::OWN)
-                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))?;
-                entry.minted = Some((row, pair));
-                entries.push((entry.held.clone(), entry.counter, mutation.clone()));
-            }
+            let entries = minting.mint(store, held, &mut envelope)?;
             let entry = failed.entry(&envelope);
             let mut bytes = entry.measure();
             let entry = if used + bytes > room {

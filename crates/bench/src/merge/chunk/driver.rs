@@ -2105,9 +2105,7 @@ fn keystroke(world: &mut World, index: usize, cursor: &mut usize) -> Out<()> {
         .devices
         .get(index)
         .and_then(|device| device.fields.get(FIELD))
-        .map_or(0, |field| {
-            usize::try_from(field.view.total().shown).unwrap_or(0)
-        });
+        .map_or_default(|field| usize::try_from(field.view.total().shown).unwrap_or(0));
     if world.random.next() < 0.05 {
         *cursor = world.random.below(shown + 1);
     }
