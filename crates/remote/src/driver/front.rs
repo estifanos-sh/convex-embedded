@@ -25,13 +25,6 @@ impl Front {
         self.queue.push_back((Arc::clone(key), self.arrivals));
     }
 
-    /// `key`, taken out but not opened, waits at the front again.
-    pub(crate) fn again(&mut self, key: &Arc<str>) {
-        self.arrivals += 1;
-        self.waiting.insert(Arc::clone(key), self.arrivals);
-        self.queue.push_front((Arc::clone(key), self.arrivals));
-    }
-
     pub(crate) fn remove(&mut self, key: &str) {
         self.waiting.remove(key);
     }

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::fold::{Fold, Frontier, Op, PENDING, Row};
-use sequence::{Kind, Step, Writer};
+use sequence::{Kind, SAFE, Step, Writer};
 use value::{Domain, Hasher, Hex, Object, Value};
 
 use super::Txn;
@@ -211,6 +211,26 @@ fn crowded() -> StorageError {
     )
 }
 
+/// docs/spec/runtime/limits/fields.yaml, Counter
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn exhausted() -> StorageError {
+    StorageError::Inadmissible(
+        crate::types::Refusal::LimitExceeded,
+        "a record whose counter or clock passes 2^53 - 1".to_owned(),
+    )
+}
+
+/// The counter and clock a replica stands at after a record at `dot` that names `first` and
+/// mints up to `clock`, each of which crosses as a JavaScript number.
+fn minted(dot: u64, first: u64, clock: u64) -> Result<(u64, u64), StorageError> {
+    if dot > SAFE || first.max(clock.saturating_sub(1)) > SAFE {
+        return Err(exhausted());
+    }
+    Ok((dot, clock))
+}
+
 fn counted(commands: usize, ops: usize) -> Result<usize, StorageError> {
     let commands = commands + ops;
     if commands > value::Limits::RECORD_COMMANDS {
@@ -285,11 +305,6 @@ impl Txn<'_> {
         counter: u64,
         deferred: &Deferred,
     ) -> Result<(), StorageError> {
-        if self.fields_replica()?.writer != Some(*writer) {
-            return Err(corrupt(
-                "a deferred row's writer is not the store's replica",
-            ));
-        }
         let replica = Hex::encode(&self.replica_id()?);
         let changed = self.driver.keys(&mut |keys| {
             keys.field_deferred_write(at, writer, counter, deferred)?;
@@ -698,8 +713,7 @@ impl Txn<'_> {
                 digest,
             });
         }
-        replica.next = dot;
-        replica.clock = clock;
+        (replica.next, replica.clock) = minted(dot, first, clock)?;
         self.fields_replica_write(&replica)?;
         self.fields_wrote();
         Ok(Authored {
@@ -845,6 +859,22 @@ impl Txn<'_> {
             };
             Ok((row, handed.filter(|_| positioned)))
         })
+    }
+
+    /// The counter the partition's last record took and the clock its next one mints from.
+    #[cfg(feature = "bench")]
+    pub(crate) fn fields_counters(&self) -> Result<(u64, u64), StorageError> {
+        let (replica, _) = self.fields_writer()?;
+        Ok((replica.next, replica.clock))
+    }
+
+    /// Stands the partition's replica at `next` and `clock`, as one that minted that many holds it.
+    #[cfg(feature = "bench")]
+    pub(crate) fn fields_seed(&self, next: u64, clock: u64) -> Result<(), StorageError> {
+        let (mut replica, _) = self.fields_writer()?;
+        replica.next = next;
+        replica.clock = clock;
+        self.fields_replica_write(&replica)
     }
 
     #[cfg(feature = "bench")]
@@ -3530,7 +3560,12 @@ impl Txn<'_> {
                             follow.row.clone(),
                             follow.field.clone(),
                         );
-                        moved.extend(self.fields_written(&place, answer, &deferred, flips)?);
+                        moved.extend(self.fields_written(
+                            &place,
+                            answer,
+                            (&writer, &deferred),
+                            flips,
+                        )?);
                     }
                 }
             }
@@ -3655,12 +3690,13 @@ impl Txn<'_> {
     }
 
     /// docs/spec/fields/log.yaml, Written: the row a record's run wrote at head in a followed
-    /// field the record carried no row of; one not yet ready comes by the feed.
+    /// field the record carried no row of; one not yet ready comes by the feed. It stands under
+    /// the record's dot, the store's `replica` (docs/spec/fields/log.yaml, Owed).
     fn fields_written(
         &self,
         place: &FieldPlace,
         answer: &crate::types::FieldAnswer,
-        deferred: &Deferred,
+        (replica, deferred): (&Writer, &Deferred),
         flipped: &mut Vec<RetainedRevision>,
     ) -> Result<Vec<CommitResult>, StorageError> {
         let identity = self.fields_identity();
@@ -3677,6 +3713,11 @@ impl Txn<'_> {
         let (writer, counter) = (head.writer, head.counter);
         let holds = self.fields_fold(place, &kind, &mut |fold| Ok(fold.holds(&writer, counter)))?;
         if !holds && known_covers(&meta.known, &head) {
+            if writer != *replica {
+                return Err(corrupt(
+                    "a deferred row's writer is not the store's replica",
+                ));
+            }
             self.fields_deferred(at, &writer, counter, deferred)?;
             self.fields_below(
                 place,

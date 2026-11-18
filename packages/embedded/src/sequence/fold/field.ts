@@ -40,7 +40,7 @@ import type {
   Withheld,
 } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Mismatch } from "../../../../../docs/spec/fields/ids.yaml";
-import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
+import type { Counter, Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 import type {
   Diff as DiffLaw,
   Omitted,
@@ -102,6 +102,13 @@ const sum = (ops: readonly Op[]): number => {
   let hash = 0x811c9dc5;
   for (const byte of Ops.bytes(ops)) hash = Math.imul(hash ^ byte, 0x01000193);
   return hash >>> 0;
+};
+
+/** {@link Counter} */
+const exhausted = (): never => {
+  throw new EmbeddedInadmissibleError("limitExceeded", {
+    message: "a record whose counter or clock passes 2^53 - 1",
+  });
 };
 
 const deep = (): never => {
@@ -663,6 +670,7 @@ export class Fold {
     try {
       for (const edit of edits) {
         const op = this.#resolve(edit, [seen, lens], minter, mint);
+        if (mint.clock > Number.MAX_SAFE_INTEGER + 1) exhausted();
         this.#check(op);
         this.#put(op, seen, at, ops.length, true);
         ops.push(op);

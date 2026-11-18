@@ -1593,7 +1593,7 @@ impl RemoteDriver {
                     .advance(&mut self.session, &mut self.pulls, true)?,
             );
             if !self.fenced && !self.unaccepted {
-                tick.merge(self.dispatch()?);
+                tick.merge(self.pushes.dispatch(&mut self.session)?);
             }
             return Ok(());
         }
@@ -1799,15 +1799,6 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// The push lane's next batch, the replica a reclaim rotated it to taken up by the rows lane.
-    fn dispatch(&mut self) -> RemoteResult<RemoteTick> {
-        let tick = self.pushes.dispatch(&mut self.session);
-        if let Some((left, fresh)) = self.pushes.rotation() {
-            self.rows.rotated(&left, fresh);
-        }
-        tick
-    }
-
     /// Settle what the socket delivered, take up the feeds' answers and install what they could
     /// not continue, then let the push lane send its next batch.
     fn settle_and_dispatch(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
@@ -1818,7 +1809,7 @@ impl RemoteDriver {
             self.rows.unpark(&mut self.session)?;
         }
         if !self.fenced {
-            tick.merge(self.dispatch()?);
+            tick.merge(self.pushes.dispatch(&mut self.session)?);
         }
         let reached = self.rows.reaches(&self.session);
         self.owed.turn(&mut self.session, reached)

@@ -20,7 +20,6 @@ use crate::{
     QueryRefusal, RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
     page::{Open, PageAnswer, PageRead, PageRequest, Span, Spanned},
     protocol, pull,
-    push::ReplicaId,
     sync::{FunctionResult, QueryId, SubscriberId, SyncClient, Timestamp, Value},
 };
 
@@ -472,7 +471,6 @@ enum Start {
 }
 
 struct Asking {
-    rebases: u64,
     then: Then,
     subscriber: Option<SubscriberId>,
 }
@@ -511,8 +509,8 @@ impl Pass {
     }
 }
 
-/// A reconcile's stages, in order: the store's replica taken up, entries without a page opened,
-/// and the watches taken up, until nothing rebased or reopened.
+/// A reconcile's stages, in order: the pass taken up, entries without a page opened, and the
+/// watches taken up, until nothing reopened.
 enum Stage {
     Begin,
     Open(Opening),
@@ -596,7 +594,7 @@ enum Mark {
     /// A later page whose cursor continues no held page.
     Orphaned,
     /// docs/spec/sync/pages.yaml, Withheld: its open's read refused it typed, reported once, and
-    /// opened again only on a reconnect or a rebase.
+    /// opened again only on a reconnect.
     Withheld,
     /// Withheld, and asked for again by a reconnect: its refusal stands until a page is held, and
     /// a read refused again is reported once more, as a new session's first.
@@ -624,9 +622,6 @@ pub(crate) struct RowsLane {
     tailing: BTreeMap<String, Vec<storage::PageTail>>,
     /// Each entry's pages by `scope \0 position`, so an entry's pages are one ordered range.
     entries: BTreeMap<(Arc<str>, String), Arc<str>>,
-    /// How many times the lane let go of every page it held: a request asked before the last
-    /// answers nothing.
-    rebases: u64,
     restored: bool,
     /// The pages whose rows the store holds: restored, or written since.
     landed: BTreeSet<Arc<str>>,
@@ -745,19 +740,15 @@ pub(crate) struct RowsLane {
     seen: u64,
     /// The store subscriptions of pages held by a replica the store left, dropped for history
     /// that went stale, or closed. Their rows stay until every scope entry holds a page
-    /// again, whose writes are staged ahead of the release, so neither a rebase, a restart nor a
-    /// query swapped for another in one scope write takes a row out from under the page that
+    /// again, whose writes are staged ahead of the release, so neither a restart nor a query
+    /// swapped for another in one scope write takes a row out from under the page that
     /// discloses it next.
     superseded: Vec<String>,
     /// Superseded pages whose records still stand: each is forgotten (`RemoteWrite::Supersede`)
     /// before any page write staged after it, so a restart restores only the live pages.
     superseding: Vec<String>,
-    /// The replica the lane's pages were taken up under. The store standing on another the lane
-    /// was not told of (`rotated`) was cleared under the running driver: every page record went
-    /// with it, so the pages held are rebased, and the answers read before it land nothing.
-    replica: Option<String>,
-    /// Whether a rebase superseded the pages since the turn last opened what the scope holds.
-    rebased: bool,
+    /// Whether a reconcile has begun, which the entries an application waits on open behind.
+    begun: bool,
     /// The pin each entry's pages were opened at, by entry, as `pin` renders it. An entry restored
     /// from the store is absent until its pages are checked against its pin.
     pins: BTreeMap<Arc<str>, String>,
@@ -1652,8 +1643,8 @@ impl RowsLane {
     }
 
     /// Holds `scope`'s entry back on a refused open (docs/spec/sync/pages.yaml, Withheld): its
-    /// refusal reported once, and nothing asked for it again until the session connects again or
-    /// the deployment rebases, never on a clock.
+    /// refusal reported once, and nothing asked for it again until the session connects again,
+    /// never on a clock.
     fn withhold(&mut self, scope: Arc<str>, why: Refused) {
         if self.mark(&scope, Mark::Withheld, true) {
             self.refusals.insert(scope, Some(why));
@@ -1801,16 +1792,6 @@ impl RowsLane {
             + self.pass.owed()
             + self.resetting.len()
             + usize::from(self.pushed > Some(session.base.version().ts))
-    }
-
-    /// The push lane rotated the store's replica from `left` to `fresh`
-    /// (docs/spec/sync/reclaim.yaml, Rotate). The rotation keeps every row and page record, and
-    /// no open names a replica (docs/spec/sync/pages.yaml, Stateless), so the pages held stand
-    /// under `fresh` as they are: only a replica the lane did not see rotated, a clear's, rebases.
-    pub(crate) fn rotated(&mut self, left: &ReplicaId, fresh: &ReplicaId) {
-        if self.replica.as_deref() == Some(left.as_str()) {
-            self.replica = Some(fresh.as_str().to_owned());
-        }
     }
 
     /// Whether a watch or a refused open holds a result, or a page waits on a re-run, that this
@@ -1962,65 +1943,9 @@ impl RowsLane {
             && self.orphans.is_empty()
             && self.pendings.is_empty()
             && !self.reopening
-            && !self.rebased
             && self.repinning.is_empty()
             && self.landed.len() == self.pages.len()
             && !self.unobserved(session)
-    }
-
-    /// The store's replica moved: every page held is superseded, and each scope entry opens a page
-    /// again under the new one (docs/spec/sync/pages.yaml, Stateless).
-    fn rebase(&mut self, session: &mut Session) {
-        self.rebases += 1;
-        let pages = std::mem::take(&mut self.pages);
-        let keys = pages
-            .values()
-            .map(|page| page.result_key().to_owned())
-            .collect::<Vec<_>>();
-        for key in keys {
-            self.unfile(&key);
-        }
-        let pages = pages
-            .into_keys()
-            .map(|page_id| Self::key(&page_id))
-            .collect::<Vec<_>>();
-        self.superseding.extend(pages.iter().cloned());
-        self.superseded.extend(pages);
-        self.entries.clear();
-        self.ends.clear();
-        self.lasts.clear();
-        self.pendings.clear();
-        self.landed.clear();
-        self.dormant.clear();
-        self.dropping.clear();
-        self.lingering.clear();
-        self.unsettled.clear();
-        self.unprinted.clear();
-        self.orphans.clear();
-        self.rereading.clear();
-        self.opening.clear();
-        self.waiting = 0;
-        self.refused = 0;
-        for (key, standing) in &mut self.standings {
-            let before = *standing;
-            *standing = Standing {
-                landed: false,
-                pending: 0,
-                back: standing.back.filter(|back| *back == Mark::Invalid),
-            };
-            if before.refuses() && !standing.refuses() {
-                self.said.remove(key);
-                self.refusals.insert(Arc::clone(key), None);
-            }
-            if standing.opens() {
-                self.waiting += 1;
-                self.opening.insert(Arc::clone(key));
-            } else {
-                self.refused += 1;
-            }
-        }
-        self.rebased = true;
-        self.clear(session);
     }
 
     /// docs/spec/sync/pages.yaml, Swap: an entry whose first page is read ahead of the pass is not
@@ -2060,7 +1985,6 @@ impl RowsLane {
 
     /// Takes up the next batch the watches answered, one at a time: a page is re-run only once every
     /// page write the lane staged has landed, so no answer is ever written over one still queued.
-    /// A rebase it meets opens the scope's pages again.
     pub(crate) fn advance(
         &mut self,
         session: &mut Session,
@@ -2087,7 +2011,7 @@ impl RowsLane {
             self.recover(session, pulls, &mut tick)?;
         }
         loop {
-            // A pass owed begins first: it takes up the store and the replica the opens go under.
+            // A pass owed begins first: it takes up the store the opens go under.
             if !(matches!(self.pass, Pass::Idle) && self.owed) {
                 self.front(session, pulls)?;
             }
@@ -2103,14 +2027,6 @@ impl RowsLane {
                     self.repin(pulls);
                     self.supersede(pulls);
                     self.reopening = false;
-                    let replica = session.replica()?;
-                    if self
-                        .replica
-                        .as_deref()
-                        .is_some_and(|held| held != replica.as_str())
-                    {
-                        self.rebase(session);
-                    }
                     self.pass = Pass::Reconcile(Stage::Begin);
                 }
                 Pass::Reconcile(stage) => {
@@ -2142,10 +2058,11 @@ impl RowsLane {
         Ok(tick)
     }
 
-    /// A take outside a reconcile ended: a rebase it met opens the scope's pages again, and every
-    /// page its re-runs held is watched, as a reconcile's are (docs/spec/sync/pages.yaml, Watch).
+    /// A take outside a reconcile ended: history that went stale opens the scope's pages again, and
+    /// every page its re-runs held is watched, as a reconcile's are
+    /// (docs/spec/sync/pages.yaml, Watch).
     fn advanced(&mut self, session: &mut Session) -> RemoteResult<()> {
-        if self.rebased || self.reopening {
+        if self.reopening {
             self.owed = true;
         } else {
             self.watched(session)?;
@@ -2153,8 +2070,8 @@ impl RowsLane {
         Ok(())
     }
 
-    /// One step of a reconcile: the store's replica is taken up, entries without a page open one,
-    /// and the watches are taken up, until nothing rebased or reopened. Whether the pass goes on.
+    /// One step of a reconcile: entries without a page open one, and the watches are taken up,
+    /// until nothing reopened. Whether the pass goes on.
     fn reconcile(
         &mut self,
         session: &mut Session,
@@ -2165,7 +2082,7 @@ impl RowsLane {
     ) -> RemoteResult<bool> {
         match stage {
             Stage::Begin => {
-                self.replica = Some(session.replica()?.as_str().to_owned());
+                self.begun = true;
                 if self.pages.is_empty() && pulls.scope.is_empty() {
                     self.settle(pulls);
                     return Ok(true);
@@ -2191,11 +2108,10 @@ impl RowsLane {
         Ok(true)
     }
 
-    /// A reconcile's take ended: one that rebased or reopened opens again, and one that did not
-    /// ends with the scope's pages watched and the superseded ones released.
+    /// A reconcile's take ended: one that reopened opens again, and one that did not ends with the
+    /// scope's pages watched and the superseded ones released.
     fn looped(&mut self, session: &mut Session, pulls: &mut PullLane) -> RemoteResult<()> {
-        let rebased = std::mem::take(&mut self.rebased);
-        if !rebased && !std::mem::take(&mut self.reopening) {
+        if !std::mem::take(&mut self.reopening) {
             // Nothing on the deployment reaches a page but its watch, so every page this pass
             // opened or re-ran is watched before the pass settles.
             self.watched(session)?;
@@ -2285,7 +2201,7 @@ impl RowsLane {
     }
 
     fn front(&mut self, session: &mut Session, pulls: &PullLane) -> RemoteResult<()> {
-        if !self.front.waits() || self.replica.as_deref() != Some(session.replica()?.as_str()) {
+        if !self.front.waits() || !self.begun {
             return Ok(());
         }
         while let Some(key) = self.front.next() {
@@ -2458,14 +2374,7 @@ impl RowsLane {
             self.rereads.insert(subscriber.query(), Arc::clone(page_id));
         }
         let subscriber = Some(subscriber);
-        self.slot(
-            front,
-            Asking {
-                rebases: self.rebases,
-                then,
-                subscriber,
-            },
-        );
+        self.slot(front, Asking { then, subscriber });
         Ok(())
     }
 
@@ -2508,25 +2417,23 @@ impl RowsLane {
         result: FunctionResult,
         front: Option<u64>,
     ) -> RemoteResult<RemoteTick> {
-        let Some(Asking {
-            rebases,
-            then,
-            subscriber,
-        }) = self.unslot(front)
-        else {
+        let Some(Asking { then, subscriber }) = self.unslot(front) else {
             session.ops.stale = session.ops.stale.saturating_add(1);
             return Ok(RemoteTick::default());
         };
         self.unask(&then);
         let subscriber = subscriber.filter(|_| matches!(then, Then::Open { .. }));
-        if !matches!(result, FunctionResult::Value(_)) {
-            let standing = subscriber.map(|subscriber| {
-                let stamp = session.base.latest_results().stamp(&subscriber);
-                (subscriber, stamp.unwrap_or_default())
-            });
-            return self.read_refused(session, pulls, &result, rebases, then, standing);
-        }
-        let tick = self.then(session, pulls, then, result, rebases);
+        let value = match result {
+            FunctionResult::Value(value) => value,
+            result => {
+                let standing = subscriber.map(|subscriber| {
+                    let stamp = session.base.latest_results().stamp(&subscriber);
+                    (subscriber, stamp.unwrap_or_default())
+                });
+                return self.read_refused(session, pulls, &result, then, standing);
+            }
+        };
+        let tick = self.read(session, pulls, then, value);
         if let Some(subscriber) = subscriber {
             self.stand(session, subscriber)?;
         }
@@ -2544,26 +2451,6 @@ impl RowsLane {
         if interactive || !self.repinning.is_empty() {
             self.owed = true;
         }
-    }
-
-    fn then(
-        &mut self,
-        session: &mut Session,
-        pulls: &mut PullLane,
-        then: Then,
-        result: FunctionResult,
-        rebases: u64,
-    ) -> RemoteResult<RemoteTick> {
-        // The lane let go of its pages since this request went: what it answers holds nothing
-        // now (docs/spec/sync/pages.yaml, Order).
-        if rebases != self.rebases {
-            self.left(then);
-            return Ok(RemoteTick::default());
-        }
-        let FunctionResult::Value(value) = result else {
-            return Ok(RemoteTick::default());
-        };
-        self.read(session, pulls, then, value)
     }
 
     /// docs/spec/sync/pages.yaml, Watch; docs/spec/fields/feeds.yaml, Tail
@@ -2621,13 +2508,13 @@ impl RowsLane {
         front: Option<u64>,
         standing: (SubscriberId, u64),
     ) -> RemoteResult<RemoteTick> {
-        let Some(Asking { rebases, then, .. }) = self.unslot(front) else {
+        let Some(Asking { then, .. }) = self.unslot(front) else {
             session.ops.stale = session.ops.stale.saturating_add(1);
             self.unstand(session, Some(standing));
             return Ok(RemoteTick::default());
         };
         self.unask(&then);
-        self.read_refused(session, pulls, result, rebases, then, Some(standing))
+        self.read_refused(session, pulls, result, then, Some(standing))
     }
 
     fn read_refused(
@@ -2635,7 +2522,6 @@ impl RowsLane {
         session: &mut Session,
         pulls: &mut PullLane,
         result: &FunctionResult,
-        rebases: u64,
         then: Then,
         standing: Option<(SubscriberId, u64)>,
     ) -> RemoteResult<RemoteTick> {
@@ -2643,11 +2529,6 @@ impl RowsLane {
             return Err(error);
         }
         let tick = RemoteTick::default();
-        if rebases != self.rebases {
-            self.unstand(session, standing);
-            self.left(then);
-            return Ok(tick);
-        }
         let (refused, code, refusal, data) = failure_parts(result);
         match then {
             Then::Rerun { page_id } => {
@@ -2807,17 +2688,6 @@ impl RowsLane {
         }
     }
 
-    fn left(&mut self, then: Then) {
-        let Then::Open { open, own } = then else {
-            return;
-        };
-        if own {
-            self.reopen(open.scope);
-        } else {
-            self.front.again(&open.scope);
-        }
-    }
-
     fn opened(
         &mut self,
         held: HeldPage,
@@ -2955,8 +2825,7 @@ impl RowsLane {
     /// end at the pin keep it in place: the deployment holds each page's end as the open tiled it,
     /// a done page's at the end of the range and any other's past its last row, which is where a
     /// first complete answer pins it. The pages it leaves stay in the store until the new ones
-    /// are staged, as a rebase's do, so no row or field the reopened pages still hold leaves the
-    /// device.
+    /// are staged, so no row or field the reopened pages still hold leaves the device.
     fn repin(&mut self, pulls: &PullLane) {
         let mut opening = Vec::new();
         for key in std::mem::take(&mut self.repinning) {

@@ -800,7 +800,12 @@ impl Fold {
         for edit in edits {
             let resolved = self
                 .resolve(edit, (&seen, lens), minter, &mut clock)
-                .and_then(|op| self.check(&op).map(|()| op));
+                .and_then(|op| {
+                    if clock > SAFE + 1 {
+                        return Err(Self::exhausted());
+                    }
+                    self.check(&op).map(|()| op)
+                });
             match resolved {
                 Ok(op) => {
                     self.put(&op, &seen, at, ordinal(ops.len()), true)?;
@@ -1983,6 +1988,14 @@ impl Fold {
             }
         }
         nesting
+    }
+
+    /// docs/spec/runtime/limits/fields.yaml, Counter
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn exhausted() -> Error {
+        Error::limit("a record whose counter or clock passes 2^53 - 1")
     }
 
     #[cold]

@@ -31,7 +31,7 @@ pub use diff::{Base, Diff, Prose};
 pub use digest::{Digest, Grammar};
 pub use error::{Error, Miss};
 pub use fits::Fits;
-pub use id::{ID, Id, WRITER, Writer};
+pub use id::{ID, Id, SAFE, WRITER, Writer};
 pub use key::Key;
 pub use op::{
     Answer, Capability, Change, Edit, Edits, Entry, Failure, Fix, Own, Path, Record, Step, Write,

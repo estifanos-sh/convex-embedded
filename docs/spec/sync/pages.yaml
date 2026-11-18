@@ -283,7 +283,7 @@ Withheld:
   rule: >-
     An open its read refuses typed (an Embedded code: `limitExceeded`, an argument or definition
     refusal) holds nothing. Its query reports the refusal once, and it is
-    asked again only on a reconnect or a rebase; while its open stands, Convex runs it again when
+    asked again only on a reconnect; while its open stands, Convex runs it again when
     what it read changes, and the query reports only a reason other than its last (Owed), except
     that a new session reports its first refusal again, as Convex's deployment sends a failing query's
     error again to a client that connected anew.

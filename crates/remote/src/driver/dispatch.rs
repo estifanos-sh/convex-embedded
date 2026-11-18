@@ -404,8 +404,6 @@ pub(crate) struct PushLane {
     committed_at: Option<Timestamp>,
     /// The replica the lane's counters and acknowledgements are of.
     replica: Option<ReplicaId>,
-    /// The replica a reclaim rotated the store from, until the driver hands it to the rows lane.
-    left: Option<ReplicaId>,
     /// docs/spec/mutations/admission.yaml, Unbound
     unbound: bool,
     /// The calls let go while their socket can still answer them, released from the client once
@@ -456,13 +454,6 @@ impl PushLane {
     /// What a failed settle settled before it failed.
     pub(crate) fn carried(&mut self) -> RemoteTick {
         std::mem::take(&mut self.carried)
-    }
-
-    /// The replica a reclaim rotated the store from since this was last asked, and the one it
-    /// took.
-    pub(crate) fn rotation(&mut self) -> Option<(ReplicaId, &ReplicaId)> {
-        let left = self.left.take()?;
-        Some((left, self.replica.as_ref()?))
     }
 
     /// docs/spec/sync/push.yaml, Closed
@@ -915,12 +906,12 @@ impl PushLane {
             self.acked = None;
             self.answers = Answers::default();
             self.remainder = false;
-            self.left = self.replica.take();
+            self.replica = None;
         }
         Ok(rotated.is_some())
     }
 
-    /// The store's replica, taken up afresh when a cleared store stands on another.
+    /// The store's replica, taken up by the lane's first batch and again by one after a rotation.
     fn load(&mut self, session: &Session) -> RemoteResult<()> {
         let replica = session.replica()?;
         if self.replica.as_ref() == Some(&replica) {

@@ -210,6 +210,24 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_work(place))
     }
 
+    /// The counter this partition's last record took and the clock its next one mints from.
+    #[cfg(feature = "bench")]
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
+    )]
+    pub fn counters(&self) -> Result<(u64, u64), StorageError> {
+        self.store.read(|txn| txn.fields_counters())
+    }
+
+    /// Stands this partition's replica at `next` and `clock`
+    /// (docs/spec/runtime/limits/fields.yaml, Counter).
+    #[cfg(feature = "bench")]
+    pub fn seed(&self, next: u64, clock: u64) -> Result<(), StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.fields_seed(next, clock)))
+    }
+
     /// The writer this partition's records are named by, when it has authored one.
     pub fn writer(&self) -> Result<Option<Writer>, StorageError> {
         self.store.read(|txn| Ok(txn.fields_replica()?.writer))
