@@ -287,6 +287,7 @@ export class Performer {
     switch (effect.kind) {
       case "landed":
       case "took":
+      case "browse":
         return;
       case "settle": {
         const answer = this.answers.get(effect.call);

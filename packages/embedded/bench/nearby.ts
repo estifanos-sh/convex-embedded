@@ -5,7 +5,14 @@ import { Hex } from "../src/lib/digest";
 import { record } from "../src/lib/record";
 import { getTimerTime, getWallTime } from "../src/lib/time";
 import { Writer } from "../src/lib/writer";
-import { CallBinding, type CoreInput, type Transport, writeInput } from "../src/storage/call";
+import {
+  CallBinding,
+  type CoreInput,
+  readEffect,
+  reply,
+  type Transport,
+  writeInput,
+} from "../src/storage/call";
 import type { Book, Dialed } from "../../../docs/spec/sync/peers.yaml";
 
 /** One report of the addon's endpoint thread. */
@@ -22,6 +29,7 @@ interface NativeEndpoint {
   readonly key: Uint8Array;
   readonly port: number;
   dial(key: Uint8Array, addresses: Uint8Array, relay: boolean): void;
+  browse(keys: Uint8Array): void;
   close(): void;
 }
 
@@ -87,15 +95,17 @@ function decodeCore(value: unknown): NativeCore | undefined {
 
 function decodeEndpoint(value: unknown): NativeEndpoint | undefined {
   const dial = method(value, "dial");
+  const browse = method(value, "browse");
   const close = method(value, "close");
   const key: unknown = record(value)?.key;
   const port: unknown = record(value)?.port;
-  if (dial === undefined || close === undefined) return undefined;
+  if (dial === undefined || browse === undefined || close === undefined) return undefined;
   if (!(key instanceof Uint8Array) || typeof port !== "number") return undefined;
   return {
     key,
     port,
     dial: (peer, addresses, relay) => void dial(peer, addresses, relay),
+    browse: (keys) => void browse(keys),
     close: () => void close(),
   };
 }
@@ -156,9 +166,11 @@ class Direct implements Transport {
 
 /**
  * One device of the `nearby` check: a store over the addon and the addon's endpoint, which
- * advertises on the local network and browses it. What DNS-SD reports goes to the core as
- * `found` and `browsed` ({@link Book}); a dial reads the core's book for the key alone
- * ({@link Dialed}). It reports to the check over the process's channel.
+ * advertises on the local network and browses it. The key it is told to find is the core's
+ * wanted set, as a joined ticket's would be, and the core's `browse` effect goes to the
+ * endpoint; what DNS-SD reports goes to the core as `found` and `browsed` ({@link Book}); a dial
+ * reads the core's book for the key alone ({@link Dialed}). It reports to the check over the
+ * process's channel.
  */
 class Subject {
   state: { kind: "open"; seeking?: string } | { kind: "closed" } = { kind: "open" };
@@ -181,12 +193,24 @@ class Subject {
     process.send?.(report);
   }
 
+  /** Hands the core `input`, and the endpoint each `browse` its turn released. */
   private give(input: CoreInput): void {
-    this.core.exchange(
+    const answer = this.core.exchange(
       getTimerTime(),
       getWallTime(),
       Writer.encode((out) => writeInput(out, input)),
     );
+    const browses = reply(answer, (read) => {
+      read.bool();
+      if (read.bool()) read.f64();
+      const keys: Uint8Array[] = [];
+      while (!read.done) {
+        const effect = readEffect(read);
+        if (effect.kind === "browse") keys.push(effect.keys);
+      }
+      return keys;
+    });
+    for (const keys of browses) this.endpoint.browse(keys);
   }
 
   private heard(heard: Heard): void {
@@ -233,10 +257,14 @@ class Subject {
   async order(order: Order): Promise<void> {
     if (this.state.kind !== "open") return;
     switch (order.kind) {
-      case "find":
+      case "find": {
+        const key = Hex.decode(order.key);
+        if (key === undefined) return;
         this.state = { kind: "open", seeking: order.key };
+        this.give({ kind: "wanted", keys: key });
         await this.seek();
         return;
+      }
       case "dial": {
         const key = Hex.decode(order.key);
         if (key === undefined) return;

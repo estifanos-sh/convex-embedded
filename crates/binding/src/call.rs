@@ -2385,6 +2385,9 @@ pub enum CoreInput<'a> {
         addresses: Vec<u8>,
     },
     Browsed,
+    Wanted {
+        keys: Vec<u8>,
+    },
 }
 
 impl<'a> CoreInput<'a> {
@@ -2663,11 +2666,15 @@ impl<'a> CoreInput<'a> {
             Self::Browsed => {
                 out.u64(36);
             }
+            Self::Wanted { keys } => {
+                out.u64(37);
+                out.bytes(keys);
+            }
         }
     }
 
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(match input.tag(37)? {
+        Ok(match input.tag(38)? {
             0 => Self::Start {
                 call: input.u32()?,
                 options: RemoteOptions::decode(input)?,
@@ -2808,7 +2815,10 @@ impl<'a> CoreInput<'a> {
                 key: input.bytes()?,
                 addresses: input.bytes()?,
             },
-            _ => Self::Browsed,
+            36 => Self::Browsed,
+            _ => Self::Wanted {
+                keys: input.bytes()?,
+            },
         })
     }
 
@@ -2944,6 +2954,7 @@ impl<'a> CoreInput<'a> {
             Self::Network { online } => CoreInput::Network { online },
             Self::Found { key, addresses } => CoreInput::Found { key, addresses },
             Self::Browsed => CoreInput::Browsed,
+            Self::Wanted { keys } => CoreInput::Wanted { keys },
         }
     }
 }
@@ -3151,6 +3162,9 @@ pub enum CoreEffect {
     Took {
         writes: u32,
     },
+    Browse {
+        keys: Vec<u8>,
+    },
 }
 
 impl CoreEffect {
@@ -3303,11 +3317,15 @@ impl CoreEffect {
                 out.u64(23);
                 out.u32(*writes);
             }
+            Self::Browse { keys } => {
+                out.u64(24);
+                out.bytes(keys);
+            }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(24)? {
+        Ok(match input.tag(25)? {
             0 => Self::Settle {
                 call: input.u32()?,
                 answer: CoreAnswer::decode(input)?,
@@ -3391,8 +3409,11 @@ impl CoreEffect {
             22 => Self::Ended {
                 failure: Failure::decode(input)?,
             },
-            _ => Self::Took {
+            23 => Self::Took {
                 writes: input.u32()?,
+            },
+            _ => Self::Browse {
+                keys: input.bytes()?,
             },
         })
     }
@@ -3413,7 +3434,7 @@ impl CoreEffect {
     /// Reads one effect, deciding from its tag how much of it to decode: an effect the loop
     /// answers is decoded, any other left unread.
     pub fn peek(input: &mut Reader<'_>) -> Result<Result<CoreEffect, Unread>, Refusal> {
-        Ok(match input.tag(24)? {
+        Ok(match input.tag(25)? {
             0 => Err(Unread::Settle { call: input.u32()? }),
             1 => {
                 input.u32()?;
@@ -3459,10 +3480,6 @@ impl CoreEffect {
                 if input.bool()? {
                     input.u32()?;
                 }
-                Err(Unread::Passed)
-            }
-            11 | 13 => {
-                input.slice()?;
                 Err(Unread::Passed)
             }
             12 | 22 => {
@@ -3522,8 +3539,12 @@ impl CoreEffect {
                 input.u32()?;
                 Err(Unread::Passed)
             }
-            _ => {
+            23 => {
                 input.u32()?;
+                Err(Unread::Passed)
+            }
+            _ => {
+                input.slice()?;
                 Err(Unread::Passed)
             }
         })

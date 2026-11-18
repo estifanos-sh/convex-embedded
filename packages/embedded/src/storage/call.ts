@@ -415,7 +415,8 @@ export type CoreInput =
   | { kind: "downloaded"; op: number; status?: number; failure?: HostFailure }
   | { kind: "network"; online: boolean }
   | { kind: "found"; key: Uint8Array; addresses: Uint8Array }
-  | { kind: "browsed" };
+  | { kind: "browsed" }
+  | { kind: "wanted"; keys: Uint8Array };
 export type CoreAnswer =
   | { kind: "done" }
   | { kind: "fenced"; fence: string }
@@ -461,7 +462,8 @@ export type CoreEffect =
   | { kind: "status"; status: Status }
   | { kind: "migrated"; phase: string; records: number }
   | { kind: "ended"; failure: Failure }
-  | { kind: "took"; writes: number };
+  | { kind: "took"; writes: number }
+  | { kind: "browse"; keys: Uint8Array };
 
 function writeScalar(out: Writer, value: Scalar): void {
   switch (value.kind) {
@@ -1792,6 +1794,10 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(36);
 
       return;
+    case "wanted":
+      out.u32(37);
+      out.bytes(value.keys);
+      return;
   }
 }
 function readCoreAnswer(input: Reader): CoreAnswer {
@@ -1869,7 +1875,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(24)) {
+  switch (input.tag(25)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -2060,9 +2066,14 @@ function readCoreEffect(input: Reader): CoreEffect {
       const result: Extract<CoreEffect, { kind: "ended" }> = { kind: "ended", failure: $failure };
       return result;
     }
-    default: {
+    case 23: {
       const $writes = input.u32();
       const result: Extract<CoreEffect, { kind: "took" }> = { kind: "took", writes: $writes };
+      return result;
+    }
+    default: {
+      const $keys = input.bytes();
+      const result: Extract<CoreEffect, { kind: "browse" }> = { kind: "browse", keys: $keys };
       return result;
     }
   }

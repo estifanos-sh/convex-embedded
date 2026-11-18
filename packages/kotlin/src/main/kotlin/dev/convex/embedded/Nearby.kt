@@ -24,6 +24,10 @@ import kotlinx.coroutines.launch
  * Advertised and Book). What the browse finds reaches the core as the `found` and `browsed` inputs
  * Apple's `dns_sd` reports (`crates/host/src/endpoint/discovery.rs`).
  *
+ * Only keys this device wants to dial are held: an instance whose TXT names any other key ends
+ * its callback and is forgotten, however many instances the network names, and the core's
+ * `browse` effect, the wanted set changing, starts the browse again ([browse]).
+ *
  * Nothing here waits on time, and the responder's clocks are the system's. A browse starts when a
  * Wi-Fi or Ethernet network appears, goes, or the set of its addresses changes: a change to an
  * address's flags or lifetimes (a router's advertisement refreshes them) is no change, since
@@ -62,6 +66,12 @@ internal class Nearby(private val device: Device, context: Context, key: ByteArr
     browsing?.open()
   }
 
+  /** The core's `browse` effect: [keys], 32 bytes each, are the keys wanted, and the browse starts over. */
+  fun browse(keys: ByteArray) {
+    if (!open) return
+    browsing?.want((0 until keys.size / 32).mapTo(HashSet()) { Label.encode(keys.copyOfRange(it * 32, it * 32 + 32)) })
+  }
+
   /** Ends the advertisement and the browse, on the device's thread. */
   fun close() {
     if (!open) return
@@ -81,6 +91,8 @@ internal class Nearby(private val device: Device, context: Context, key: ByteArr
     /** The instances naming each key, by its label. */
     private val keys = HashMap<String, MutableSet<Instance>>()
     private val reported = HashMap<String, List<Pair<InetAddress, Int>>>()
+    /** The labels of the keys this device wants to dial, the only ones held. */
+    private var wanted: Set<String> = emptySet()
 
     private val networks = object : ConnectivityManager.NetworkCallback() {
       override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
@@ -109,6 +121,11 @@ internal class Nearby(private val device: Device, context: Context, key: ByteArr
     fun close() {
       ended { connectivity.unregisterNetworkCallback(networks) }
       stop()
+    }
+
+    fun want(labels: Set<String>) {
+      wanted = labels
+      if (links.isNotEmpty()) restart()
     }
 
     /** Ends the browse and every instance's callback, then browses again: `browsed` first. */
@@ -184,9 +201,19 @@ internal class Nearby(private val device: Device, context: Context, key: ByteArr
           .firstOrNull { it.key.equals("k", ignoreCase = true) }
           ?.value
           ?.decodeToString()
+          ?.lowercase()
           ?.takeIf { Label.decode(it) != null && it != own }
-        addresses = info.hostAddresses.filter(::usable).map { it to info.port }
         val was = this.label
+        if (label == null || label !in wanted) {
+          instances.remove(named)
+          ended { nsd.unregisterServiceInfoCallback(this) }
+          was?.let {
+            keys[it]?.remove(this)
+            report(it)
+          }
+          return
+        }
+        addresses = info.hostAddresses.filter(::usable).map { it to info.port }
         if (was != label) {
           was?.let { keys[it]?.remove(this) }
           label?.let { keys.getOrPut(it) { HashSet() }.add(this) }

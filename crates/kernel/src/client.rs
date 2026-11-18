@@ -353,6 +353,7 @@ impl Client {
             CoreInput::Network { online } => Input::Network(online),
             CoreInput::Found { .. }
             | CoreInput::Browsed
+            | CoreInput::Wanted { .. }
             | CoreInput::Frame { .. }
             | CoreInput::Start { .. }
             | CoreInput::Stop { .. }

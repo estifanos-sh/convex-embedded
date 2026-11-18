@@ -9,6 +9,10 @@
 //! - `flood`: packets of new names with no SRV or TXT, against what the responder sends and holds;
 //! - `addresses`: packets of new addresses for one peer's host, against what it holds;
 //! - `family`: a cache-flush AAAA, which replaces the host's IPv6 addresses and not its IPv4;
+//! - `split`: a host's addresses arriving on two interfaces, each packet that interface's;
+//! - `invented`: 10,000 made-up keys, against what is held of keys wanted and not;
+//! - `wanted`: a key held nothing for until it is wanted, then found by the browse it restarts;
+//! - `instances`: 1 and 100 instance names claiming one wanted key, against what a report costs;
 //! - `pingpong`: two responders, and a third answering every question with its own key's TXT;
 //! - `mutated`: thousands of packets mutated from real ones: no panic, and what one allocates.
 #![expect(
@@ -153,10 +157,11 @@ fn found(responder: &mut Responder, peer: &Key) -> Option<Vec<SocketAddr>> {
         .next_back()
 }
 
-/// The responder under probe, its browse started and its own packets drained.
-fn fresh() -> Responder {
+/// The responder under probe, wanting `wanted`, its browse started and its own packets drained.
+fn fresh(wanted: &[Key]) -> Responder {
     let mut responder = Responder::new(key(1), 4000);
     responder.start(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]);
+    responder.browse(wanted.iter().copied().collect());
     responder.sent().for_each(drop);
     responder.seen().for_each(drop);
     responder
@@ -171,6 +176,10 @@ fn probe() -> bool {
     held &= flood();
     held &= addresses();
     held &= family();
+    held &= split();
+    held &= invented();
+    held &= wanted();
+    held &= instances();
     held &= pingpong();
     held &= mutated();
     println!("mdns probe: {}", if held { "pass" } else { "FAIL" });
@@ -201,9 +210,9 @@ fn chain() -> bool {
         questions += 1;
     }
     wire.0[4..6].copy_from_slice(&questions.to_be_bytes());
-    let mut responder = fresh();
+    let mut responder = fresh(&[]);
     let before = responder.walked();
-    responder.packet(&wire.0);
+    responder.packet(&wire.0, 1);
     let after = responder.walked();
     let names = after[0] - before[0];
     let steps = after[1] - before[1];
@@ -223,9 +232,9 @@ fn read(prefix: &[&[u8]]) -> u64 {
     let mut wire = Wire::new(0, [1, 0, 0, 0]);
     wire.name(&[prefix, &SERVICE].concat());
     wire.question(PTR);
-    let mut responder = fresh();
+    let mut responder = fresh(&[]);
     let before = responder.walked()[0];
-    responder.packet(&wire.0);
+    responder.packet(&wire.0, 1);
     responder.walked()[0] - before
 }
 
@@ -251,8 +260,8 @@ fn long() -> bool {
         wire.0.extend_from_slice(&[b'a'; 64]);
         wire.name(&SERVICE);
         wire.question(PTR);
-        let mut responder = fresh();
-        responder.packet(&wire.0);
+        let mut responder = fresh(&[]);
+        responder.packet(&wire.0, 1);
         responder.walked()[0]
     };
     let label63 = read(&[&a63]);
@@ -272,8 +281,8 @@ fn empty() -> bool {
     wire.record(PTR, false, 4500, &[]);
     wire.name(&labels(b"ghost", &SERVICE));
     wire.record(A, true, 120, &[10, 0, 0, 9]);
-    let mut responder = fresh();
-    responder.packet(&wire.0);
+    let mut responder = fresh(&[]);
+    responder.packet(&wire.0, 1);
     let (sent, bytes) = drained(&mut responder);
     let [instances, _, _] = responder.held();
     verdict(
@@ -291,8 +300,8 @@ fn foreign() -> bool {
     let mut wire = Wire::new(RESPONSE, [0, 1, 0, 0]);
     wire.name(&SERVICE);
     wire.record(PTR, false, 4500, &wire_name(&[b"evil", b"example", b"com"]));
-    let mut responder = fresh();
-    responder.packet(&wire.0);
+    let mut responder = fresh(&[]);
+    responder.packet(&wire.0, 1);
     let (sent, bytes) = drained(&mut responder);
     let [instances, _, _] = responder.held();
     verdict(
@@ -308,7 +317,7 @@ fn foreign() -> bool {
 /// 100 packets of 100 new instance names each, their PTRs alone, each name a pointer to the
 /// service's: what the responder sends back and holds after.
 fn flood() -> bool {
-    let mut responder = fresh();
+    let mut responder = fresh(&[]);
     let mut received = 0;
     let mut sent_packets = 0;
     let mut sent_bytes = 0;
@@ -329,7 +338,7 @@ fn flood() -> bool {
             wire.record(PTR, false, 4500, &data);
         }
         received += wire.0.len();
-        responder.packet(&wire.0);
+        responder.packet(&wire.0, 1);
         let (sent, bytes) = drained(&mut responder);
         sent_packets += sent.len();
         sent_bytes += bytes;
@@ -350,12 +359,11 @@ fn flood() -> bool {
 /// without the cache-flush bit: what the responder holds and reports after.
 fn addresses() -> bool {
     let peer = key(2);
-    let mut responder = fresh();
-    responder.packet(&announced(
-        &peer,
-        5000,
-        &[IpAddr::V4(Ipv4Addr::new(10, 1, 0, 1))],
-    ));
+    let mut responder = fresh(&[peer]);
+    responder.packet(
+        &announced(&peer, 5000, &[IpAddr::V4(Ipv4Addr::new(10, 1, 0, 1))]),
+        1,
+    );
     responder.seen().for_each(drop);
     let host = peer.label();
     for round in 0..100u8 {
@@ -364,7 +372,7 @@ fn addresses() -> bool {
             wire.name(&[host.as_bytes(), b"local"]);
             wire.record(A, false, 120, &[10, 2, round, at]);
         }
-        responder.packet(&wire.0);
+        responder.packet(&wire.0, 1);
     }
     let reported = found(&mut responder, &peer).map_or_default(|addresses| addresses.len());
     let [_, _, held] = responder.held();
@@ -381,10 +389,10 @@ fn addresses() -> bool {
 /// link-local address, which a dial cannot use: its IPv6 address goes, its IPv4 stays.
 fn family() -> bool {
     let peer = key(3);
-    let mut responder = fresh();
+    let mut responder = fresh(&[peer]);
     let v4 = IpAddr::V4(Ipv4Addr::new(10, 3, 0, 1));
     let v6 = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1));
-    responder.packet(&announced(&peer, 5000, &[v4, v6]));
+    responder.packet(&announced(&peer, 5000, &[v4, v6]), 1);
     let before = found(&mut responder, &peer).unwrap_or_default();
     let host = peer.label();
     let mut wire = Wire::new(RESPONSE, [0, 1, 0, 0]);
@@ -395,7 +403,7 @@ fn family() -> bool {
         120,
         &Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1).octets(),
     );
-    responder.packet(&wire.0);
+    responder.packet(&wire.0, 1);
     let after = found(&mut responder, &peer).unwrap_or_else(|| before.clone());
     let kept: Vec<IpAddr> = after.iter().map(SocketAddr::ip).collect();
     verdict(
@@ -408,6 +416,172 @@ fn family() -> bool {
     )
 }
 
+/// A peer whose host answers on two interfaces, each packet naming with the cache-flush bit the
+/// address valid on its own (RFC 6762 14): both are held, and a later packet on one interface
+/// replaces that interface's alone.
+fn split() -> bool {
+    let peer = key(8);
+    let mut responder = fresh(&[peer]);
+    let first = IpAddr::V4(Ipv4Addr::new(10, 8, 0, 1));
+    let second = IpAddr::V4(Ipv4Addr::new(10, 9, 0, 1));
+    let moved = IpAddr::V4(Ipv4Addr::new(10, 8, 0, 2));
+    responder.packet(&announced(&peer, 5000, &[first]), 1);
+    responder.packet(&announced(&peer, 5000, &[second]), 2);
+    let both = found(&mut responder, &peer).unwrap_or_default();
+    responder.packet(&announced(&peer, 5000, &[moved]), 1);
+    let after = found(&mut responder, &peer).unwrap_or_default();
+    let ips = |found: &[SocketAddr]| found.iter().map(SocketAddr::ip).collect::<Vec<_>>();
+    verdict(
+        "split",
+        ips(&both) == [first, second] && ips(&after) == [moved, second],
+        &format!(
+            "a host on two interfaces, a packet each: {:?} held; a new address on the first: {:?}",
+            ips(&both),
+            ips(&after)
+        ),
+    )
+}
+
+/// The key a made-up instance names: `n`'s bytes after a prefix no probe key has.
+fn made(n: u32) -> Key {
+    let mut key = [0x7e; 32];
+    key[1..5].copy_from_slice(&n.to_be_bytes());
+    Key(key)
+}
+
+/// A PTR, SRV and TXT of `peer`, as a responder that leaves its host's addresses for a second
+/// packet sends them: the SRV and TXT of an instance under its own label.
+fn described(peer: &Key) -> Vec<u8> {
+    let label = peer.label();
+    let instance = labels(label.as_bytes(), &SERVICE);
+    let mut wire = Wire::new(RESPONSE, [0, 2, 0, 0]);
+    wire.name(&SERVICE);
+    wire.record(PTR, false, 4500, &wire_name(&instance));
+    wire.name(&instance);
+    wire.record(TXT, true, 4500, &txt(&format!("k={label}")));
+    wire.0
+}
+
+/// 10,000 made-up keys, half announced whole and half as a PTR and TXT alone, to a responder
+/// that wants one key none of them is; then that key's announcement.
+fn invented() -> bool {
+    let wanted = key(9);
+    let mut responder = fresh(&[wanted]);
+    let mut received = 0;
+    let mut packets = 0;
+    let mut sent_bytes = 0;
+    for n in 0..10_000u32 {
+        let packet = if n % 2 == 0 {
+            announced(&made(n), 5000, &[IpAddr::V4(Ipv4Addr::new(10, 10, 0, 1))])
+        } else {
+            described(&made(n))
+        };
+        received += packet.len();
+        packets += 1;
+        responder.packet(&packet, 1);
+        sent_bytes += drained(&mut responder).1;
+    }
+    let reports = responder
+        .seen()
+        .filter(|seen| matches!(seen, Seen::Found { .. }))
+        .count();
+    let [unwanted, hosts, addresses] = responder.held();
+    responder.packet(
+        &announced(&wanted, 5000, &[IpAddr::V4(Ipv4Addr::new(10, 9, 0, 9))]),
+        1,
+    );
+    let [held, _, _] = responder.held();
+    let reported = found(&mut responder, &wanted).is_some();
+    verdict(
+        "invented",
+        unwanted == 0 && reports == 0 && held == 1 && reported,
+        &format!(
+            "{packets} packets of 10000 made-up keys, {received} bytes in: {unwanted} instances, {hosts} hosts and {addresses} addresses held, {reports} reported; {sent_bytes} bytes sent ({:.3} a packet); then the wanted key's announcement: {held} held, reported {reported}",
+            sent_bytes as f64 / f64::from(packets)
+        ),
+    )
+}
+
+/// A peer announces itself to a responder that does not want its key, which holds nothing; then
+/// the key is wanted, the browse starts over, and the peer's answer to its question is held.
+fn wanted() -> bool {
+    let key = key(10);
+    let mut peer = Responder::new(key, 5010);
+    peer.start(vec![IpAddr::V4(Ipv4Addr::new(10, 10, 1, 1))]);
+    let announcement = peer.sent().next().unwrap_or_default();
+    let mut responder = fresh(&[]);
+    responder.packet(&announcement, 1);
+    let [before, _, _] = responder.held();
+    let unwanted = found(&mut responder, &key).is_some();
+    responder.browse([key].into());
+    let browsed = responder.seen().any(|seen| matches!(seen, Seen::Browsed));
+    let (asked, _) = drained(&mut responder);
+    for question in &asked {
+        peer.packet(question, 1);
+    }
+    let answers: Vec<Vec<u8>> = peer.sent().collect();
+    for answer in &answers {
+        responder.packet(answer, 1);
+    }
+    let [after, _, _] = responder.held();
+    let addresses = found(&mut responder, &key).map_or_default(|found| found.len());
+    verdict(
+        "wanted",
+        before == 0 && !unwanted && browsed && after == 1 && addresses == 1,
+        &format!(
+            "not wanted: {before} instances held, reported {unwanted}; wanted: browsed {browsed}, {} questions asked, {} answers, {after} instances held, {addresses} addresses reported",
+            asked.len(),
+            answers.len()
+        ),
+    )
+}
+
+/// `count` instance names claiming one wanted key, each with its own host and address, then one
+/// packet moving one host's address: what that packet costs, its report walking every instance
+/// of the key.
+fn claimed(count: u8) -> (u64, u64, usize, usize) {
+    let peer = key(11);
+    let mut responder = fresh(&[peer]);
+    let label = peer.label();
+    for n in 0..count {
+        let name = format!("claim{n}");
+        let host = format!("host{n}");
+        let instance = labels(name.as_bytes(), &SERVICE);
+        let mut wire = Wire::new(RESPONSE, [0, 4, 0, 0]);
+        wire.name(&SERVICE);
+        wire.record(PTR, false, 4500, &wire_name(&instance));
+        wire.name(&instance);
+        wire.record(SRV, true, 120, &srv(5000, &[host.as_bytes(), b"local"]));
+        wire.name(&instance);
+        wire.record(TXT, true, 4500, &txt(&format!("k={label}")));
+        wire.name(&[host.as_bytes(), b"local"]);
+        wire.record(A, true, 120, &[10, 11, 0, n]);
+        responder.packet(&wire.0, 1);
+    }
+    responder.seen().for_each(drop);
+    responder.sent().for_each(drop);
+    let mut wire = Wire::new(RESPONSE, [0, 1, 0, 0]);
+    wire.name(&[b"host0", b"local"]);
+    wire.record(A, true, 120, &[10, 12, 0, 1]);
+    let (usage, ()) = HEAP.measure(|| responder.packet(&wire.0, 1));
+    let reported = found(&mut responder, &peer).map_or_default(|found| found.len());
+    let [instances, _, _] = responder.held();
+    (usage.blocks, usage.allocated, instances, reported)
+}
+
+fn instances() -> bool {
+    let (one_blocks, one_bytes, one_held, one_reported) = claimed(1);
+    let (many_blocks, many_bytes, many_held, many_reported) = claimed(100);
+    verdict(
+        "instances",
+        one_held == 1 && many_held == 100 && one_reported == 1 && many_reported == 100,
+        &format!(
+            "a packet moving one host's address: 1 instance of the key, {one_blocks} blocks, {one_bytes} bytes, {one_reported} reported; 100 instances, {many_blocks} blocks, {many_bytes} bytes ({:.2}x), {many_reported} reported",
+            many_bytes as f64 / one_bytes.max(1) as f64
+        ),
+    )
+}
+
 /// Two responders hearing each other and themselves, as the group loops a packet back, until
 /// neither sends; then a third that answers every question with an SRV and the TXT of the
 /// prober's own key, as a responder that renamed a stale copy of it would.
@@ -416,6 +590,8 @@ fn pingpong() -> bool {
     let mut b = Responder::new(key(5), 4005);
     a.start(vec![IpAddr::V4(Ipv4Addr::new(10, 4, 0, 1))]);
     b.start(vec![IpAddr::V4(Ipv4Addr::new(10, 5, 0, 1))]);
+    a.browse([key(5)].into());
+    b.browse([key(4)].into());
     let mut queue: Vec<Vec<u8>> = a.sent().chain(b.sent()).collect();
     let mut packets = queue.len();
     let mut rounds = 0;
@@ -423,8 +599,8 @@ fn pingpong() -> bool {
         rounds += 1;
         let mut next = Vec::new();
         for packet in &queue {
-            a.packet(packet);
-            b.packet(packet);
+            a.packet(packet, 1);
+            b.packet(packet, 1);
             next.extend(a.sent());
             next.extend(b.sent());
         }
@@ -456,7 +632,7 @@ fn pingpong() -> bool {
     };
     let mut asked = 0;
     let mut rounds = 0;
-    prober.packet(&answer);
+    prober.packet(&answer, 1);
     loop {
         let sent: Vec<Vec<u8>> = prober.sent().collect();
         if sent.is_empty() || rounds == 1000 {
@@ -464,7 +640,7 @@ fn pingpong() -> bool {
         }
         rounds += 1;
         asked += sent.len();
-        prober.packet(&answer);
+        prober.packet(&answer, 1);
     }
     held &= verdict(
         "own",
@@ -544,8 +720,8 @@ fn whole(seeds: &[Vec<u8>; 3]) {
     let whole: Vec<String> = seeds
         .iter()
         .map(|seed| {
-            let mut responder = fresh();
-            let (usage, ()) = HEAP.measure(|| responder.packet(seed));
+            let mut responder = fresh(&[key(7)]);
+            let (usage, ()) = HEAP.measure(|| responder.packet(seed, 1));
             let (sent, _) = drained(&mut responder);
             format!(
                 "{} bytes: {} blocks, {} bytes, {} sent",
@@ -569,7 +745,7 @@ fn mutated() -> bool {
     let seeds = seeds();
     whole(&seeds);
     let mut random = Random(0x9e37_79b9_7f4a_7c15);
-    let mut responder = fresh();
+    let mut responder = fresh(&[key(7)]);
     let mut most = (0, 0);
     let mut total = (0, 0);
     let mut largest_sent = 0;
@@ -598,7 +774,9 @@ fn mutated() -> bool {
             }
         }
         let (usage, outcome) = HEAP.measure(|| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| responder.packet(&packet)))
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                responder.packet(&packet, 1);
+            }))
         });
         if outcome.is_err() {
             crashed += 1;

@@ -15,9 +15,12 @@
 //! RFC 6762's clocks are not kept: no probing, since the instance and host names are the key's
 //! own label and so unique; no repeated announcement or query; and no record lifetime, so a peer
 //! that leaves without its goodbye stays in the book, where a stale address costs a failed path
-//! (Dialed). IPv4 carries the queries, and the records name every address, IPv6 among them. What
-//! a packet from anyone on the link may cost is `responder.rs`'s.
+//! (Dialed). IPv4 carries the queries, and the records name every address, IPv6 among them. A
+//! packet is read only from the link (RFC 6762 11): sent to the group, which no router forwards,
+//! or with IP TTL 255, which a router's hop would have lowered. What a packet from anyone on the
+//! link may cost is `responder.rs`'s.
 
+use std::collections::BTreeSet;
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
@@ -115,10 +118,10 @@ impl Discovery {
         let mut buffer = std::mem::take(&mut self.buffer);
         let mut failed = false;
         while let Some(socket) = &self.socket {
-            match socket.recv_from(&mut buffer) {
-                Ok((read, from)) if from.port() == PORT => {
-                    if let Some(packet) = buffer.get(..read) {
-                        self.responder.packet(packet);
+            match receive(socket, &mut buffer) {
+                Ok(received) if received.port == PORT && received.linked => {
+                    if let Some(packet) = buffer.get(..received.read) {
+                        self.responder.packet(packet, received.interface);
                         self.flush();
                     }
                 }
@@ -135,6 +138,16 @@ impl Discovery {
         if failed {
             self.restart(registry);
         }
+    }
+
+    /// The keys this device wants to dial are `wanted`: the browse starts over for them, the
+    /// advertisement untouched; a socket that is down opens again.
+    pub fn browse(&mut self, registry: &Registry, wanted: BTreeSet<Key>) {
+        self.responder.browse(wanted);
+        if self.socket.is_none() {
+            return self.restart(registry);
+        }
+        self.flush();
     }
 
     /// The network changed: the socket joins the new network's interfaces, and the browse starts
@@ -202,6 +215,8 @@ fn joined(interfaces: &[Ipv4Addr]) -> io::Result<UdpSocket> {
     let on: libc::c_int = 1;
     option(&fd, libc::SOL_SOCKET, libc::SO_REUSEADDR, &on)?;
     option(&fd, libc::SOL_SOCKET, libc::SO_REUSEPORT, &on)?;
+    option(&fd, libc::IPPROTO_IP, libc::IP_PKTINFO, &on)?;
+    option(&fd, libc::IPPROTO_IP, libc::IP_RECVTTL, &on)?;
     let bind = libc::sockaddr_in {
         sin_family: libc::sa_family_t::try_from(libc::AF_INET).map_err(io::Error::other)?,
         sin_port: PORT.to_be(),
@@ -231,6 +246,67 @@ fn joined(interfaces: &[Ipv4Addr]) -> io::Result<UdpSocket> {
         socket.join_multicast_v4(&GROUP, interface).ok();
     }
     Ok(UdpSocket::from_std(socket))
+}
+
+/// One packet the socket held: its length, its source's port, the interface it arrived on, and
+/// whether it came from the link, sent to the group or at IP TTL 255 (RFC 6762 11).
+struct Received {
+    read: usize,
+    port: u16,
+    interface: u32,
+    linked: bool,
+}
+
+/// Reads one packet into `buffer`, with what `IP_PKTINFO` and `IP_RECVTTL` say of it.
+fn receive(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<Received> {
+    let mut from = sockaddr_in();
+    let mut iov = libc::iovec {
+        iov_base: buffer.as_mut_ptr().cast(),
+        iov_len: buffer.len(),
+    };
+    let mut control = [0_u64; 16];
+    // SAFETY: a `msghdr` is integers and pointers, for which all zeros is a value: no name, no
+    // vector and no control buffer until they are set below.
+    let mut header: libc::msghdr = unsafe { std::mem::zeroed() };
+    header.msg_name = (&raw mut from).cast();
+    header.msg_namelen =
+        libc::socklen_t::try_from(size_of::<libc::sockaddr_in>()).map_err(io::Error::other)?;
+    header.msg_iov = &raw mut iov;
+    header.msg_iovlen = 1;
+    header.msg_control = control.as_mut_ptr().cast();
+    header.msg_controllen = size_of_val(&control);
+    // SAFETY: `header` points at `from`, `iov` (over `buffer`) and `control`, each live and of
+    // its stated length through the call, which writes only within them.
+    let read = unsafe { libc::recvmsg(socket.as_raw_fd(), &raw mut header, 0) };
+    let read = usize::try_from(read).map_err(|_| io::Error::last_os_error())?;
+    let mut received = Received {
+        read,
+        port: u16::from_be(from.sin_port),
+        interface: 0,
+        linked: false,
+    };
+    // SAFETY: `header` is the one `recvmsg` filled, its control buffer still live.
+    let mut message = unsafe { libc::CMSG_FIRSTHDR(&raw const header) };
+    while !message.is_null() {
+        // SAFETY: a control message `CMSG_FIRSTHDR` or `CMSG_NXTHDR` answered lies whole inside
+        // `control`, its data of the size its level and type give, read unaligned.
+        unsafe {
+            let data = libc::CMSG_DATA(message);
+            match ((*message).cmsg_level, (*message).cmsg_type) {
+                (libc::IPPROTO_IP, libc::IP_TTL) => {
+                    received.linked |= data.cast::<libc::c_int>().read_unaligned() == 255;
+                }
+                (libc::IPPROTO_IP, libc::IP_PKTINFO) => {
+                    let info = data.cast::<libc::in_pktinfo>().read_unaligned();
+                    received.interface = u32::try_from(info.ipi_ifindex).unwrap_or(0);
+                    received.linked |= info.ipi_addr.s_addr == u32::from(GROUP).to_be();
+                }
+                _ => {}
+            }
+            message = libc::CMSG_NXTHDR(&raw const header, message);
+        }
+    }
+    Ok(received)
 }
 
 /// A `sockaddr_in` of zeros, which every field but those `joined` sets keeps.

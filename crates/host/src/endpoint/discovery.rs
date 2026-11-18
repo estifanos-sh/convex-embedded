@@ -7,7 +7,9 @@
 //! poll; its callbacks run only inside `DNSServiceProcessResult`, which the loop calls when that
 //! socket is readable. Nothing here waits on time: a browse's add starts a resolve, the resolve
 //! starts an address lookup that stays open for the addresses' changes, a browse's removal ends
-//! them, and a network change, or the connection failing, starts the browse again.
+//! them, and a network change, the wanted set changing, or the connection failing, starts the
+//! browse again. A resolve whose TXT names no key this device wants to dial ends holding nothing
+//! of its instance, however many instances the network names.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -120,9 +122,13 @@ struct Instance {
 /// What the callbacks write, reached through the context pointer every operation carries.
 struct Shared {
     own: Key,
+    /// The keys this device wants to dial, the only ones whose instances are held.
+    wanted: BTreeSet<Key>,
     /// This `Shared`'s own address, the context every operation is started with.
     context: *mut c_void,
     conn: Ref,
+    /// The browse, null while none is open.
+    browse: Ref,
     next: u64,
     instances: BTreeMap<u64, Instance>,
     named: BTreeMap<Named, u64>,
@@ -207,16 +213,18 @@ impl Shared {
             return;
         };
         self.drop_op(op);
-        let own = self.own;
+        let Some(key) = key(txt).filter(|key| *key != self.own && self.wanted.contains(key)) else {
+            if let Some(instance) = self.instances.remove(&id) {
+                self.named.remove(&instance.named);
+            }
+            return;
+        };
         let conn = self.conn;
         let context = self.context;
         let Some(instance) = self.instances.get_mut(&id) else {
             return;
         };
         instance.op = std::ptr::null_mut();
-        let Some(key) = key(txt).filter(|key| *key != own) else {
-            return;
-        };
         let mut lookup = conn;
         // SAFETY: as for the resolve: the shared connection, a host name that lives through the
         // call, and this `Shared` as the context.
@@ -404,8 +412,10 @@ impl Discovery {
     pub fn open(registry: &Registry, token: Token, key: Key, port: u16) -> io::Result<Self> {
         let shared = Box::into_raw(Box::new(Shared {
             own: key,
+            wanted: BTreeSet::new(),
             context: std::ptr::null_mut(),
             conn: std::ptr::null_mut(),
+            browse: std::ptr::null_mut(),
             next: 0,
             instances: BTreeMap::new(),
             named: BTreeMap::new(),
@@ -479,6 +489,7 @@ impl Discovery {
                     context,
                 ) == 0
         };
+        self.shared().browse = browse;
         // SAFETY: `conn` is the live connection just created.
         self.fd = unsafe { DNSServiceRefSockFD(conn) };
         if !started || self.fd < 0 {
@@ -511,6 +522,7 @@ impl Discovery {
             // SAFETY: the connection, deallocated once; its subordinate references go with it.
             unsafe { DNSServiceRefDeallocate(conn) };
         }
+        shared.browse = std::ptr::null_mut();
         shared.instances.clear();
         shared.named.clear();
         shared.ops.clear();
@@ -555,6 +567,50 @@ impl Discovery {
         if self.shared().failed {
             self.restart(registry);
         }
+    }
+
+    /// The keys this device wants to dial are `wanted`: the browse starts over on the same
+    /// connection, the advertisement untouched, and every instance it reports is resolved again.
+    pub fn browse(&mut self, registry: &Registry, wanted: BTreeSet<Key>) {
+        let context = self.shared.cast::<c_void>();
+        let shared = self.shared();
+        shared.wanted = wanted;
+        if shared.conn.is_null() {
+            return self.restart(registry);
+        }
+        let browse = std::mem::replace(&mut shared.browse, std::ptr::null_mut());
+        shared.drop_op(browse);
+        for instance in std::mem::take(&mut shared.instances).into_values() {
+            shared.drop_op(instance.op);
+        }
+        shared.named.clear();
+        shared.ops.clear();
+        shared.keys.clear();
+        shared.dirty.clear();
+        for doomed in shared.doomed.drain(..) {
+            // SAFETY: a subordinate reference of the live connection, outside any callback,
+            // deallocated once.
+            unsafe { DNSServiceRefDeallocate(doomed) };
+        }
+        let mut browse = shared.conn;
+        // SAFETY: as in `start`: the shared connection, a service type that lives through the
+        // call, and this discovery's `Shared` as the context.
+        let started = unsafe {
+            DNSServiceBrowse(
+                &raw mut browse,
+                SHARE_CONNECTION,
+                0,
+                SERVICE.as_ptr(),
+                std::ptr::null(),
+                browsed,
+                context,
+            ) == 0
+        };
+        if !started {
+            return self.restart(registry);
+        }
+        shared.browse = browse;
+        shared.seen.push(Seen::Browsed);
     }
 
     /// The network changed: the browse starts over, so what it finds is the new network's.

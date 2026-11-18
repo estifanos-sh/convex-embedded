@@ -56,14 +56,21 @@ Book:
     last found: its home relay, read from the deployment's directory (a component table holding each
     replica's key and home relay, written by the device while online, never its direct addresses, read
     by a query and kept by the book for when the deployment is out of reach), and the addresses the
-    local network's DNS-SD resolved for it. Only events write it: a resolve sets the key's local
+    local network's DNS-SD resolved for it. A device learns a peer's key from a ticket it joined or
+    from the directory (its sessions' members), and DNS-SD only supplies addresses for a key, so the
+    book, and every host's DNS-SD beneath it, holds addresses only for the keys this device wants to
+    dial, the keys of the tickets joined and of the sessions' members: a resolve of any other key is
+    ignored and holds nothing, so what anyone on the link can make a device hold is bounded by the
+    keys it wants and not by the packets it hears, with no cap on either. The wanted set changing is
+    an event: the book drops each key that left it, and the browse starts over, so the addresses of
+    a key that joined it are asked for again. Only events write it: a resolve sets the key's local
     addresses to those it reported, a browse's removal drops them, and a browse's start (the endpoint
     opening, or the network changing) drops every local address the book held, which the browse
     reports again from what answers; an entry left with nothing is deleted, nothing in the book expires
     by time and nothing is browsed again on an interval. The book is a cache that browsing and the
     directory rebuild, so it is a table of the store's generation like any other: a schema change
     carries it, and a layout's rotation empties it with the rest of the store.
-  from: [Link, principles.Events, principles.OnePath, principles.NoCompat]
+  from: [Link, principles.Events, principles.OnePath, principles.Cost, principles.NoCompat]
   checked: [nearby]
   source:
     - name: iroh
@@ -82,8 +89,14 @@ Advertised:
     characters in `local.`, a name no other responder holds), whose A and AAAA records are its
     addresses, and its TXT record is the one string `k=` and the same 52 characters. A reader takes the key from `k` alone, since a resolver renames an instance
     that collides; it matches TXT keys without regard to case and the first `k` decides, it ignores a
-    TXT key it does not know, a service whose `k` has no value or does not decode, and its own key,
-    and it uses no address that is IPv6 link-local. Android below API 34 advertises and does not
+    TXT key it does not know, a service whose `k` has no value or does not decode, its own key and
+    every key it does not want (Book), and it uses no address that is IPv6 link-local. On Linux a
+    packet is read only from the link (RFC 6762 11): sent to the group, which no router forwards,
+    or at IP TTL 255, which a router's hop would have lowered; and a host's A and AAAA records are
+    unique records, so of each host and family the addresses of the last packet that named that
+    family on an interface replace those held from that interface, at once rather than a second
+    later, which would need a clock: a responder sends a record set whole, and on each interface
+    the addresses valid there (RFC 6762 10.2 and 14), which each interface keeps. Android below API 34 advertises and does not
     browse: following an instance's addresses needs `registerServiceInfoCallback` (API 34), and a
     second path through `resolveService` would be a second implementation of the browse, so such a
     device is found by its peers and joins by ticket through the relay.

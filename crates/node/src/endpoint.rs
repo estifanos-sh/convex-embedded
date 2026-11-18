@@ -2,8 +2,9 @@
 //! and the local network's DNS-SD on a thread of the addon's own that waits in one poll, as the
 //! native host loop does; what they report reaches JavaScript through a thread-safe function,
 //! and JavaScript's orders reach the thread through its waker. JavaScript hands the core what
-//! DNS-SD found (`found`, `browsed`) and dials by the key the core's book resolves
-//! (docs/spec/sync/peers.yaml, Book and Dialed).
+//! DNS-SD found (`found`, `browsed`), hands the endpoint the keys the core's `browse` effect
+//! names, and dials by the key the core's book resolves (docs/spec/sync/peers.yaml, Book and
+//! Dialed).
 #![expect(
     clippy::needless_pass_by_value,
     reason = "a #[napi] export receives each argument as an owned value converted from JS"
@@ -68,6 +69,7 @@ enum Order {
         link: u32,
     },
     Network,
+    Browse(Vec<Key>),
     Resolved(std::io::Result<Vec<SocketAddr>>),
     Stop,
 }
@@ -181,6 +183,17 @@ impl Endpoint {
         self.order(Order::Close { link })
     }
 
+    /// The core's `browse` effect: the keys this device wants to dial, each 32 bytes in turn,
+    /// for which alone DNS-SD holds what it finds, its browse starting over.
+    #[napi]
+    pub fn browse(&self, keys: Uint8Array) -> napi::Result<()> {
+        let (keys, rest) = keys.as_ref().as_chunks::<32>();
+        if !rest.is_empty() {
+            return Err(refused("a key is 32 bytes"));
+        }
+        self.order(Order::Browse(keys.iter().copied().map(Key).collect()))
+    }
+
     /// The host's network changed: the endpoint learns its addresses again and the browse starts
     /// over.
     #[napi]
@@ -255,6 +268,14 @@ impl Thread {
                     }
                     Order::Close { link } => self.net.endpoint().close(now, Link(link)),
                     Order::Network => network = true,
+                    Order::Browse(keys) => {
+                        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+                        if let Some(discovery) = &mut discovery {
+                            discovery.browse(self.poll.registry(), keys.into_iter().collect());
+                        }
+                        #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+                        drop(keys);
+                    }
                     Order::Resolved(addrs) => {
                         self.net.resolved(self.poll.registry(), now, addrs);
                     }

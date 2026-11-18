@@ -571,6 +571,11 @@ export const BINDING_DECLARATION = {
         // \`browsed\`, a browse started, so every local address the book holds is from before it.
         found: { key: "bytes", addresses: "bytes" },
         browsed: {},
+        // The peers this device wants to dial, each key's 32 bytes in turn: the keys of the
+        // tickets it joined and of its sessions' members. The book holds addresses for these
+        // alone, so a \`found\` of any other key is ignored; a set that changed is answered with
+        // \`browse\`.
+        wanted: { keys: "bytes" },
       },
     },
     CoreAnswer: {
@@ -662,6 +667,10 @@ export const BINDING_DECLARATION = {
         // native host loop, whose application lands a turn's answers on a thread of its own
         // (docs/spec/queries/watches.yaml, Taken).
         took: { writes: "u32" },
+        // The wanted set changed: the host's DNS-SD holds nothing of a key outside \`keys\` (each
+        // 32 bytes in turn), and its browse starts over, \`browsed\` first, so the addresses of
+        // every key in it are asked for again (docs/spec/sync/peers.yaml, Book).
+        browse: { keys: "bytes" },
       },
     },
   },

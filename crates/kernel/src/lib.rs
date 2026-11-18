@@ -43,7 +43,7 @@ use std::{cell::Cell, marker::PhantomData};
 
 use binding::{CoreAnswer, CoreCall, CoreInput, Failure, Message, Mode, Reader, Reply};
 use remote::{Cause, Operations, Wake};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use storage::{EmbeddedStore, StorageError};
 use value::Entropy;
 
@@ -226,6 +226,9 @@ pub struct Core {
     /// The watches taken while the pack an install names is placed or set up, routed once it is
     /// installed: only its functions tell the deployment's queries from the device's.
     unrouted: Vec<CoreInput<'static>>,
+    /// The peers this device wants to dial, the only keys the book holds addresses for
+    /// (docs/spec/sync/peers.yaml, Book).
+    wanted: BTreeSet<[u8; 32]>,
     #[cfg(feature = "bench")]
     corrupting: Option<u32>,
 }
@@ -412,6 +415,7 @@ impl Core {
             deferred: Vec::new(),
             closed: false,
             unrouted: Vec::new(),
+            wanted: BTreeSet::new(),
         })
     }
 
@@ -480,9 +484,10 @@ impl Core {
         }
     }
 
-    /// A DNS-SD resolve or browse the host reported, written to the book (docs/spec/sync/peers.yaml,
-    /// Book). A resolve naming a key that is not 32 bytes, or addresses that end inside one, is
-    /// not the host's to send: it fails the store as any input that does not decode.
+    /// A DNS-SD resolve or browse the host reported, written to the book, or the wanted set
+    /// (docs/spec/sync/peers.yaml, Book). A resolve of a key not wanted is ignored. A key that is
+    /// not 32 bytes, or addresses that end inside one, is not the host's to send: it fails the
+    /// store as any input that does not decode.
     fn found(&mut self, input: &CoreInput<'_>) {
         let written = match input {
             CoreInput::Found { key, addresses } => {
@@ -490,22 +495,43 @@ impl Core {
                     <&[u8; 32]>::try_from(key.as_slice()),
                     storage::Addresses::decode(addresses),
                 ) {
+                    (Ok(key), Some(_)) if !self.wanted.contains(key) => Ok(()),
                     (Ok(key), Some(mut addresses)) => {
                         addresses.sort_unstable();
                         addresses.dedup();
                         self.store.book().found(key, &addresses).map(|_| ())
                     }
-                    _ => Err(StorageError::InvalidArgument(
-                        "a found peer names no 32-byte key or a partial address".to_owned(),
-                    )),
+                    _ => Err(partial()),
                 }
             }
             CoreInput::Browsed => self.store.book().browsed(),
+            CoreInput::Wanted { keys } => self.want(keys),
             _ => Ok(()),
         };
         if let Err(error) = written {
             self.failure.get_or_insert_with(|| error.into());
         }
+    }
+
+    /// Takes `keys` as the wanted set: the book drops each key that left it, and a set that
+    /// changed has the host browse again for it.
+    fn want(&mut self, keys: &[u8]) -> Result<(), StorageError> {
+        let (keys, rest) = keys.as_chunks::<32>();
+        if !rest.is_empty() {
+            return Err(partial());
+        }
+        let wanted: BTreeSet<[u8; 32]> = keys.iter().copied().collect();
+        if wanted == self.wanted {
+            return Ok(());
+        }
+        for left in self.wanted.difference(&wanted) {
+            self.store.book().found(left, &[])?;
+        }
+        self.wanted = wanted;
+        self.outbox.effect(&binding::CoreEffect::Browse {
+            keys: self.wanted.iter().flatten().copied().collect(),
+        });
+        Ok(())
     }
 
     /// The reads a call encodes, answered in order as one store job.
@@ -611,7 +637,9 @@ impl Core {
         for input in decoded {
             match input {
                 CoreInput::Frame { socket, text } => self.frame(socket, text, &mut frames),
-                input @ (CoreInput::Found { .. } | CoreInput::Browsed) => self.found(&input),
+                input @ (CoreInput::Found { .. }
+                | CoreInput::Browsed
+                | CoreInput::Wanted { .. }) => self.found(&input),
                 input => self.take(now, input),
             }
         }
@@ -2284,6 +2312,15 @@ fn indeterminate() -> StorageError {
 #[inline(never)]
 fn installing() -> Failure {
     Failure::coded("EMBEDDED_INVARIANT", "a pack is already being installed")
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn partial() -> StorageError {
+    StorageError::InvalidArgument(
+        "a peer's key is not 32 bytes, or an address is partial".to_owned(),
+    )
 }
 
 #[cold]

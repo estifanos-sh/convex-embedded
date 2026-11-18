@@ -274,15 +274,18 @@ seed may take more parts than one past the page keys it meets, and pages must sp
 of `crates/bench`, which oxlint `no-restricted-imports` and the `engines` task refuse anywhere else.
 `run.ts --race nearby` is the `nearby` product check: two Node devices on the addon, each with a
 store of its own (laid out by `bench book lay`) and an endpoint that advertises itself by DNS-SD and
-browses the local network, find each other's key in their stores' books; one dials the other by key
+browses the local network, each told the other's key as its core's wanted set, whose `browse`
+effect starts the endpoint's browse over, find each other's key in their stores' books; one dials the other by key
 alone, at the addresses its book holds and then through a local `iroh-relay` with none, and each
 link opens on both ends with the other's key proven by TLS (docs/spec/sync/peers.yaml, Book,
 Advertised and Dialed, `bench/runner/nearby.ts`, `bench/nearby.ts`). `bench book gate` counts the
 allocations and bytes a DNS-SD report costs the core's turn and the store's write, with 8 and 80
 peers in the book (`crates/bench/src/book.rs`). `bench mdns probe` drives the Linux endpoint's
 Multicast DNS responder with packets anyone on the link can send: pointer chains, names past 255
-octets, empty and foreign PTRs, floods of new names and addresses, a cache flush, two responders
-and a peer answering with the prober's own key, and 4000 mutated packets; it counts what each walks,
+octets, empty and foreign PTRs, floods of new names and addresses, a cache flush, a host's
+addresses on two interfaces, 10,000 made-up keys against the one it wants, a key found once it is
+wanted, 1 and 100 instance names claiming one wanted key, two responders and a peer answering with
+the prober's own key, and 4000 mutated packets; it counts what each walks,
 sends, holds and allocates, and fails on a panic or a bound broken (`crates/bench/src/mdns.rs`).
 `--host node --venue backend` (or `--host bun`) races the replication workloads (`remote-edits`, `catch-up`, `push`)
 against a private local backend, and writes beside its report what the backend ran over each timed

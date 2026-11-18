@@ -324,6 +324,7 @@ sealed interface CoreInput {
   data class Network(val online: Boolean) : CoreInput
   data class Found(val key: ByteArray, val addresses: ByteArray) : CoreInput
   data object Browsed : CoreInput
+  data class Wanted(val keys: ByteArray) : CoreInput
 }
 
 sealed interface CoreAnswer {
@@ -366,6 +367,7 @@ sealed interface CoreEffect {
   data class Migrated(val phase: String, val records: Long) : CoreEffect
   data class Ended(val failure: dev.convex.embedded.wire.Failure) : CoreEffect
   data class Took(val writes: Long) : CoreEffect
+  data class Browse(val keys: ByteArray) : CoreEffect
 }
 
 internal fun writeScalar(out: Writer, value: Scalar) {
@@ -1872,11 +1874,15 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
     is CoreInput.Browsed -> {
       out.u32(36L)
     }
+    is CoreInput.Wanted -> {
+      out.u32(37L)
+      out.bytes(value.keys)
+    }
   }
 }
 
 internal fun readCoreInput(input: Reader): CoreInput {
-  return when (input.tag(37)) {
+  return when (input.tag(38)) {
     0 -> {
       val f_call = input.u32()
       val f_options = readRemoteOptions(input)
@@ -2065,8 +2071,12 @@ internal fun readCoreInput(input: Reader): CoreInput {
       val f_addresses = input.bytes()
       CoreInput.Found(key = f_key, addresses = f_addresses)
     }
-    else -> {
+    36 -> {
       CoreInput.Browsed
+    }
+    else -> {
+      val f_keys = input.bytes()
+      CoreInput.Wanted(keys = f_keys)
     }
   }
 }
@@ -2292,11 +2302,15 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
       out.u32(23L)
       out.u32(value.writes)
     }
+    is CoreEffect.Browse -> {
+      out.u32(24L)
+      out.bytes(value.keys)
+    }
   }
 }
 
 internal fun readCoreEffect(input: Reader): CoreEffect {
-  return when (input.tag(24)) {
+  return when (input.tag(25)) {
     0 -> {
       val f_call = input.u32()
       val f_answer = readCoreAnswer(input)
@@ -2408,9 +2422,13 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       val f_failure = readFailure(input)
       CoreEffect.Ended(failure = f_failure)
     }
-    else -> {
+    23 -> {
       val f_writes = input.u32()
       CoreEffect.Took(writes = f_writes)
+    }
+    else -> {
+      val f_keys = input.bytes()
+      CoreEffect.Browse(keys = f_keys)
     }
   }
 }

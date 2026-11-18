@@ -4,8 +4,10 @@
 //!
 //! Every packet comes from anyone on the link, so what one costs is bounded by the packet alone:
 //! reading a name walks at most 255 labels and pointers, a packet sends at most one packet of at
-//! most 9000 bytes, and what is held is the instances whose TXT names a key, the hosts they name,
-//! and of each host the addresses of the last packet that named any of its family.
+//! most 9000 bytes, and what is held is the instances whose TXT names a key this device wants to
+//! dial, the hosts they name, and of each host, family and interface the addresses of the last
+//! packet that named that family on that interface. A key no ticket or session names holds
+//! nothing, however many a packet names.
 //!
 //! A question is asked only for a record the packet that named it did not carry: the TXT and SRV
 //! of an instance a PTR named alone, the SRV of a held instance with none, the addresses of a host
@@ -91,9 +93,12 @@ pub struct Responder {
     port: u16,
     /// The host's addresses, which its A and AAAA records name.
     addresses: Vec<IpAddr>,
+    /// The keys this device wants to dial, the only ones held.
+    wanted: BTreeSet<Key>,
     instances: BTreeMap<Name, Instance>,
-    /// The addresses of each host an instance names.
-    hosts: BTreeMap<Name, Vec<IpAddr>>,
+    /// The addresses of each host an instance names, each beside the interface the packet that
+    /// named it arrived on.
+    hosts: BTreeMap<Name, Vec<(u32, IpAddr)>>,
     /// The instances naming each key, and each host.
     keys: BTreeMap<Key, BTreeSet<Name>>,
     targets: BTreeMap<Name, BTreeSet<Name>>,
@@ -118,6 +123,7 @@ impl Responder {
             host: encoded(&format!("{label}.local")),
             port,
             addresses: Vec::new(),
+            wanted: BTreeSet::new(),
             instances: BTreeMap::new(),
             hosts: BTreeMap::new(),
             keys: BTreeMap::new(),
@@ -134,22 +140,39 @@ impl Responder {
     /// service's instances asked for.
     pub fn start(&mut self, addresses: Vec<IpAddr>) {
         self.addresses = addresses;
-        self.seen.push(Seen::Browsed);
         self.announce(false);
-        let mut packet = Packet::new(0);
-        packet.question(&self.service, PTR);
-        let packet = packet.finish(4);
-        self.sent.push(packet);
+        self.query();
+    }
+
+    /// The keys this device wants to dial are `wanted`: the browse starts over, holding nothing
+    /// of any other key, and asks for the service's instances again.
+    pub fn browse(&mut self, wanted: BTreeSet<Key>) {
+        self.wanted = wanted;
+        self.forget();
+        self.query();
     }
 
     /// Says goodbye to the advertisement and forgets every instance.
     pub fn stop(&mut self) {
         self.announce(true);
+        self.forget();
+    }
+
+    fn forget(&mut self) {
         self.instances.clear();
         self.hosts.clear();
         self.keys.clear();
         self.targets.clear();
         self.reported.clear();
+    }
+
+    /// Starts the browse: every address learned before it is stale.
+    fn query(&mut self) {
+        self.seen.push(Seen::Browsed);
+        let mut packet = Packet::new(0);
+        packet.question(&self.service, PTR);
+        let packet = packet.finish(4);
+        self.sent.push(packet);
     }
 
     /// What the last packets found, in order.
@@ -180,18 +203,19 @@ impl Responder {
         ]
     }
 
-    /// Answers a question about the advertisement, or learns from a response; any other packet
-    /// (another service's, one that does not parse) is dropped where it stops parsing.
-    pub fn packet(&mut self, packet: &[u8]) {
+    /// Answers a question about the advertisement, or learns from a response that arrived on the
+    /// interface `interface`; any other packet (another service's, one that does not parse) is
+    /// dropped where it stops parsing.
+    pub fn packet(&mut self, packet: &[u8], interface: u32) {
         let mut reader = Reader::new(packet);
-        self.read(&mut reader);
+        self.read(&mut reader, interface);
         #[cfg(feature = "bench")]
         for (sum, walked) in self.walked.iter_mut().zip(reader.walked) {
             *sum += walked;
         }
     }
 
-    fn read(&mut self, reader: &mut Reader<'_>) {
+    fn read(&mut self, reader: &mut Reader<'_>, interface: u32) {
         let Some([_, flags, questions, answers, authorities, additional]) = reader.header() else {
             return;
         };
@@ -224,7 +248,7 @@ impl Responder {
             };
             records.push(record);
         }
-        self.learned(&records);
+        self.learned(&records, interface);
     }
 
     /// Whether a question names a record of the advertisement.
@@ -244,7 +268,7 @@ impl Responder {
 
     /// Learns a response's instances, then the addresses of the hosts they name; asks for what
     /// the response left out; reports every key whose addresses moved.
-    fn learned(&mut self, records: &[Record<'_>]) {
+    fn learned(&mut self, records: &[Record<'_>], interface: u32) {
         let mut dirty = BTreeSet::new();
         let mut asks: Vec<(&[u8], u16)> = Vec::new();
         let mut targeted: BTreeSet<&[u8]> = BTreeSet::new();
@@ -254,7 +278,7 @@ impl Responder {
                 continue;
             }
             if let Some(txt) = seen.txt {
-                match key(txt).filter(|key| *key != self.own) {
+                match key(txt).filter(|key| *key != self.own && self.wanted.contains(key)) {
                     Some(key) => self.key(instance, key, &mut dirty),
                     None => self.remove(instance, &mut dirty),
                 }
@@ -275,7 +299,7 @@ impl Responder {
                 asks.push((instance, SRV));
             }
         }
-        let addressed = self.addressed(records, &mut dirty);
+        let addressed = self.addressed(records, interface, &mut dirty);
         for target in targeted {
             if !addressed.contains(target) && self.hosts.get(target).is_some_and(Vec::is_empty) {
                 asks.push((target, A));
@@ -323,11 +347,17 @@ impl Responder {
         carried
     }
 
-    /// Learns a response's addresses of the hosts held: of each host and family, those of this
-    /// response replace those held. Answers the hosts it named, whose keys are `dirty`.
+    /// Learns a response's addresses of the hosts held, as it arrived on `interface`: a host's A
+    /// and AAAA records are unique records, so of each host and family those of this response
+    /// replace those held from that interface, and a record at TTL 0 removes its address there
+    /// (RFC 6762 10.2). The flush is per packet, not a second after the first packet of a set,
+    /// which needs a clock; a responder sends a set whole (10.2), and on each interface the
+    /// addresses of that interface's link (14), which each interface keeps. Answers the hosts it
+    /// named, whose keys are `dirty`.
     fn addressed<'r>(
         &mut self,
         records: &'r [Record<'_>],
+        interface: u32,
         dirty: &mut BTreeSet<Key>,
     ) -> BTreeSet<&'r [u8]> {
         let mut replaced = BTreeSet::new();
@@ -342,15 +372,15 @@ impl Responder {
             addressed.insert(&record.name);
             if record.ttl == 0 {
                 if let Some(ip) = usable(ip) {
-                    held.retain(|at| *at != ip);
+                    held.retain(|at| *at != (interface, ip));
                 }
                 continue;
             }
             if replaced.insert((record.name.as_slice(), ip.is_ipv4())) {
-                held.retain(|at| at.is_ipv4() != ip.is_ipv4());
+                held.retain(|(on, at)| *on != interface || at.is_ipv4() != ip.is_ipv4());
             }
             if let Some(ip) = usable(ip) {
-                held.push(ip);
+                held.push((interface, ip));
             }
         }
         for host in &addressed {
@@ -447,7 +477,7 @@ impl Responder {
                 .target
                 .as_ref()
                 .and_then(|target| self.hosts.get(target));
-            for ip in ips.into_iter().flatten() {
+            for (_, ip) in ips.into_iter().flatten() {
                 addresses.push(SocketAddr::new(*ip, held.port));
             }
         }

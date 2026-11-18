@@ -366,6 +366,7 @@ internal class Device private constructor(
       is CoreEffect.Ended -> Log.e("ConvexEmbedded", effect.failure.message)
       is CoreEffect.Landed -> stamp = effect.at
       is CoreEffect.Took -> turn.took += effect.writes.toInt()
+      is CoreEffect.Browse -> Unit
     }
   }
 

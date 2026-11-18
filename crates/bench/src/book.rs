@@ -2,8 +2,8 @@
 //! 80 peers in its address book.
 //!
 //! - `gate`: allocations and bytes allocated a report, on the loop thread, two ways: the core's
-//!   turn as a host's `CoreInput::Found` or `Browsed` reaches it (`Core::run`), and the store's
-//!   write alone (`store.book()`). Each report kind is averaged over every peer of the book, so
+//!   turn as a host's `CoreInput::Found` or `Browsed` reaches it (`Core::run`), every peer
+//!   wanted, and the store's write alone (`store.book()`). Each report kind is averaged over every peer of the book, so
 //!   no number is one key's.
 //! - `lay <path>`: a store laid out with no tables, which the `nearby` check's devices open, since
 //!   a store nothing laid out writes nothing.
@@ -141,6 +141,12 @@ fn measure(peers: u32, kind: &'static str) -> Result<Row, String> {
         let (usage, _) = HEAP.measure(|| core.run(now(step), vec![input]));
         (usage.blocks, usage.allocated)
     };
+    give(
+        &mut core,
+        CoreInput::Wanted {
+            keys: (0..peers).flat_map(key).collect(),
+        },
+    );
     for peer in 0..peers {
         give(
             &mut core,
