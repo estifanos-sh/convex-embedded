@@ -28,6 +28,7 @@ use value::{Limits, Reader, Refusal, Value, Writer as Bytes};
 use super::flush::{Doc, Flush, Stored, Writing, mapped, shape, unmapped, unshape};
 use super::record::{Mutation, Pair, Phase, Version};
 
+use super::undo::undone;
 use super::view::lost;
 use crate::error::StorageError;
 
@@ -192,12 +193,29 @@ pub struct Pending {
     pub pair: Pair,
 }
 
-/// A head's landing, kept while a live client can still name a version before it: each doc it
-/// replaced as it stood before, and the records of this device it folded.
+/// A head's landing, kept while a live client can still name a version before it: each keyed
+/// container's docs it replaced as they stood before, the ops that take each sequence container
+/// back over it ([`undone`]), and the records of this device it folded.
 #[derive(Clone, Debug, Default)]
 struct Landing {
     replaced: Vec<(usize, Docs)>,
+    undo: Vec<(usize, Vec<Op>)>,
     folded: Vec<Pending>,
+}
+
+impl Landing {
+    /// What takes container `at` back over this landing: `was`, the docs it replaced, for a keyed
+    /// one, else the ops that take `now` back to them over the chunks it wrote, `touched`.
+    fn keep(&mut self, at: usize, content: Content, was: Docs, now: &Docs, touched: &[Inc]) {
+        if content == Content::Keyed {
+            self.replaced.push((at, was));
+            return;
+        }
+        let ops = undone(content, &was, now, touched);
+        if !ops.is_empty() {
+            self.undo.push((at, ops));
+        }
+    }
 }
 
 /// Work the view did, counted: what the gates read in place of time.
@@ -862,18 +880,37 @@ impl Containers {
         sequence <= version || of == client
     }
 
-    /// B(`version`, `client`) (build5.md §9.1), as an overlay of the head: each doc a later
-    /// landing replaced as it stood before the first of them, and over it every pending record,
-    /// and every record of this device a later landing folded, that the client saw.
+    /// B(`version`, `client`) (build5.md §9.1) in the head's own incarnations: each later
+    /// landing taken back, newest first, a sequence container's by the ops that undo it and a
+    /// keyed one's by the docs it replaced, and over that every pending record, and every record
+    /// of this device a later landing folded, that the client saw (docs/spec/fields/base.yaml,
+    /// Device).
     fn base(&self, version: u64, client: u32) -> Result<Vec<Docs>, StorageError> {
         let mut over = vec![Docs::default(); self.head.len()];
+        let mut undo: Vec<Vec<Op>> = vec![Vec::new(); self.head.len()];
         for (_, landing) in self.retained.range(version + 1..).rev() {
             for (at, docs) in &landing.replaced {
                 if let Some(slot) = over.get_mut(*at) {
                     merge(slot, docs);
                 }
             }
+            for (at, ops) in &landing.undo {
+                if let Some(slot) = undo.get_mut(*at) {
+                    slot.extend(ops.iter().cloned());
+                }
+            }
         }
+        let edits: Vec<Edited> = self
+            .addresses
+            .iter()
+            .zip(undo)
+            .filter(|(_, ops)| !ops.is_empty())
+            .map(|(address, ops)| Edited {
+                address: address.clone(),
+                ops,
+            })
+            .collect();
+        let undone = Pending::new(0, Mutation::default(), client, 0, edits);
         let mut seen: Vec<&Pending> = self
             .retained
             .range(version + 1..)
@@ -882,6 +919,7 @@ impl Containers {
             .filter(|record| Self::sees(version, client, record.client, record.sequence))
             .collect();
         seen.sort_by_key(|record| record.counter);
+        seen.insert(0, &undone);
         self.fold_into(&[], &mut over, &seen, &mut Vec::new())?;
         Ok(over)
     }
@@ -1050,6 +1088,7 @@ impl Containers {
                 });
             self.unsaved_shapes.insert(at);
             self.reshaped.insert(at);
+            let touched: Vec<Inc> = head.chunks.iter().map(|chunk| chunk.inc).collect();
             for chunk in head.chunks {
                 self.replaced.insert((at, Read::Chunk(chunk.inc)));
                 self.unsaved_docs.insert((at, Doc::Chunk, chunk.inc));
@@ -1085,14 +1124,15 @@ impl Containers {
                 self.unsaved_maps.push((at, map.clone()));
                 if let Some(old) = docs.chunks.remove(&map.inc) {
                     before.chunks.entry(old.inc).or_insert_with(|| old.clone());
-                    was.chunks.insert(old.inc, old);
+                    was.chunks.entry(old.inc).or_insert(old);
                 }
                 docs.maps.insert(map);
             }
             docs.router = head.router;
             docs.index = head.index;
             docs.directory = head.directory;
-            landing.replaced.push((at, was));
+            let content = *self.contents.get(at).ok_or_else(|| lost("container"))?;
+            landing.keep(at, content, was, docs, &touched);
         }
         self.retained.insert(self.sequence, landing);
         self.collect();
@@ -1256,8 +1296,8 @@ impl Containers {
     /// `record` folded into the head as a fold of the deployment's would: each document it moved
     /// replaced in the head, the view folding again over it. Answers each container it moved as
     /// it stood before, for a base before it.
-    fn headed(&mut self, record: &Pending) -> Result<Vec<(usize, Docs)>, StorageError> {
-        let mut replaced = Vec::new();
+    fn headed(&mut self, record: &Pending) -> Result<Landing, StorageError> {
+        let mut landing = Landing::default();
         let mut over = vec![Docs::default(); self.head.len()];
         if let Some(refused) = self.fold_into(&[], &mut over, &[record], &mut Vec::new())? {
             return Err(refused);
@@ -1277,6 +1317,7 @@ impl Containers {
                 directory: head.directory.clone(),
                 ..Docs::default()
             };
+            let touched: Vec<Inc> = folded.chunks.keys().copied().collect();
             for (inc, chunk) in folded.chunks {
                 self.unsaved_docs.insert((at, Doc::Chunk, inc));
                 if let Some(old) = head.chunks.insert(inc, chunk) {
@@ -1299,10 +1340,11 @@ impl Containers {
             head.index = folded.index;
             head.directory = folded.directory;
             self.unsaved_shapes.insert(at);
-            replaced.push((at, was));
+            let content = *self.contents.get(at).ok_or_else(|| lost("container"))?;
+            landing.keep(at, content, was, head, &touched);
         }
         self.stale = true;
-        Ok(replaced)
+        Ok(landing)
     }
 
     /// docs/spec/mutations/scheduler.yaml, Unreplicated: the local record `counter` folds into
@@ -1316,15 +1358,9 @@ impl Containers {
             .ok_or_else(|| lost("record"))?;
         self.unsaved_records.insert(counter);
         self.unnote(counter);
-        let replaced = self.headed(&record)?;
+        let landing = self.headed(&record)?;
         self.sequence += 1;
-        self.retained.insert(
-            self.sequence,
-            Landing {
-                replaced,
-                folded: Vec::new(),
-            },
-        );
+        self.retained.insert(self.sequence, landing);
         self.collect();
         Ok(())
     }

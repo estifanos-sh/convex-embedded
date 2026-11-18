@@ -70,23 +70,27 @@ interface Held {
 const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
 
 export class Heads {
-  /** Whether a device holds a field of `kind` as chunks ({@link Holds}): a text, or a kind whose
-   * every container is keyed. */
+  /** Whether a device holds a field of `kind` as chunks ({@link Holds}). */
   static #holds(this: void, kind: Kind): boolean {
-    return kind.kind === "text" || Heads.#entries(kind);
+    return kind.kind !== "cell" && kind.kind !== "value" && Heads.#keyed(kind);
   }
 
-  static #entries(this: void, kind: Kind): boolean {
+  /** Whether the held store takes every container of `kind`: a list's or a tree's item a plain
+   * value or an object of plain fields, a map's fields cells, values or such kinds, and no rich
+   * text. */
+  static #keyed(this: void, kind: Kind): boolean {
     switch (kind.kind) {
-      case "set":
-      case "count":
-        return true;
-      case "map":
-        return kind.fields.every(
-          ([, inner]) => inner.kind === "cell" || inner.kind === "value" || Heads.#entries(inner),
-        );
-      default:
+      case "rich":
         return false;
+      case "list":
+      case "tree":
+        return (
+          kind.item.kind === "value" || (kind.item.kind === "map" && kind.item.fields.length === 0)
+        );
+      case "map":
+        return kind.fields.every(([, inner]) => Heads.#keyed(inner));
+      default:
+        return true;
     }
   }
   readonly #fields = new Map<string, Held>();

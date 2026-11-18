@@ -165,18 +165,22 @@ impl Holds {
 /// Whether the held store holds a field of `kind` (docs/spec/fields/merge.yaml, Holds).
 #[must_use]
 pub(super) fn holds(kind: &Kind) -> bool {
-    matches!(kind, Kind::Text) || entries(kind)
+    !matches!(kind, Kind::Cell | Kind::Value) && keyed(kind)
 }
 
-/// Whether every container a field of `kind` declares is a keyed one: a set, a count, or a map
-/// whose fields are cells, values or such kinds.
-fn entries(kind: &Kind) -> bool {
+/// Whether the held store takes every container of `kind`: a list's or a tree's item a plain
+/// value or an object of plain fields, a map's fields cells, values or such kinds, and no rich
+/// text.
+fn keyed(kind: &Kind) -> bool {
     match kind {
-        Kind::Set | Kind::Count => true,
-        Kind::Map(fields) => fields
-            .iter()
-            .all(|(_, inner)| matches!(inner, Kind::Cell | Kind::Value) || entries(inner)),
-        Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_) | Kind::Cell | Kind::Value => false,
+        Kind::List(item) | Kind::Tree(item) => match &**item {
+            Kind::Value => true,
+            Kind::Map(fields) => fields.is_empty(),
+            _ => false,
+        },
+        Kind::Map(fields) => fields.iter().all(|(_, inner)| keyed(inner)),
+        Kind::Rich => false,
+        Kind::Text | Kind::Set | Kind::Count | Kind::Cell | Kind::Value => true,
     }
 }
 

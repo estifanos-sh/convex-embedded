@@ -388,10 +388,18 @@ Unlogged:
 
 Holds:
   rule: >-
-    A field is held when its kind is a text, or a set, count or map whose every container is keyed
-    (a map's fields cells, values, sets, counts or such maps), on both sides by one test of the
-    kind. A rich text, list or tree, or a map holding one, stays the field log's: its containers
-    re-key incarnations, and the base a device diffs a write against at the version its client was
-    handed (fields/base.yaml, Device) folds the device's own later records, keyed against an
-    incarnation a landing after that version made, onto containers that hold none of it.
+    A field is held when the chunk core keys every container its kind declares: a text, a set, a
+    count, a list or tree whose item is a plain value or an object of plain fields, or a map whose
+    fields are cells, values or such kinds, on both sides by one test of the kind; a list or tree
+    whose items nest a collaborative kind, or a map holding one, stays the field log's, for the
+    chunk core keys no kind inside an item (fields/kinds.yaml, Values). A rich text, or a map
+    holding one, stays the field log's until the held transport's pulls cost no more than the log's:
+    a held device pulls chunks at its own version at every landing, a new query run each time. The
+    base a device diffs a write against at the version its client was handed (fields/base.yaml,
+    Device) stands in the head's current incarnations: each landing after that version is taken back
+    by ops in the keys it stood in, its sequence containers' chars, items and nodes it added dropped
+    and those it replaced put back where they stood, every key a later re-key moved going through
+    the maps the fold reads; a keyed container's docs are the ones it replaced. The device's own
+    later records then fold over it, so a record keyed against an incarnation a landing after that
+    version made finds it.
   from: [Unlogged, fields/base.Device, principles.OnePath]

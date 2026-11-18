@@ -422,24 +422,331 @@ fn row(name: &str, writes: usize) -> Out<Value> {
 }
 
 /// A text of kind `name` as its plain chars.
-fn texted(name: &str, value: &value::Value) -> Vec<char> {
-    let text = match (name, value) {
-        ("rich", value::Value::Object(fields)) => fields.get("text"),
-        _ => Some(value),
-    };
-    match text {
-        Some(value::Value::String(text)) => text.chars().collect(),
+/// A typist's field as it reads it: each char, and for a list's or a tree's the item that holds it
+/// as the read gave it (a node with its `_id`).
+type Typed = Vec<(char, Option<value::Value>)>;
+
+fn texted(name: &str, value: &value::Value) -> Typed {
+    let first = |text: &str| text.chars().next();
+    match (name, value) {
+        ("rich", value::Value::Object(fields)) => match fields.get("text") {
+            Some(value::Value::String(text)) => text.chars().map(|c| (c, None)).collect(),
+            _ => Vec::new(),
+        },
+        ("list", value::Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| match item {
+                value::Value::String(text) => first(text).map(|c| (c, Some(item.clone()))),
+                _ => None,
+            })
+            .collect(),
+        ("tree", value::Value::Array(nodes)) => nodes
+            .iter()
+            .filter_map(|node| match node {
+                value::Value::Object(fields) => match fields.get("c") {
+                    Some(value::Value::String(text)) => {
+                        first(text).map(|c| (c, Some(node.clone())))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect(),
+        (_, value::Value::String(text)) => text.chars().map(|c| (c, None)).collect(),
         _ => Vec::new(),
     }
 }
 
-/// Two devices, each a writer of its own, typing one text field of kind `name` through
-/// `keystrokes` whole-value writes, each diffed against the version its typist was last handed
-/// with its own keystrokes since (build5.md §9.1); every 16 both send, the deployment folds them
-/// in commit order (`late`: the records sent a round before, the round's own still in flight), and
-/// both land the answer as a clean jump and take its view. Every char typed
-/// is unique, so the final value reads identities: red on a duplicated, resurrected or lost char,
-/// or devices that end apart.
+/// A tree typist's nodes under the `_id`s its device's view gives them now, which a node takes at
+/// its write and again once the field's dictionary indexes its writer; the typist's chars stay
+/// as it last read and typed them.
+fn named(typed: &mut Typed, view: &Typed) {
+    let nodes: rustc_hash::FxHashMap<char, &Option<value::Value>> =
+        view.iter().map(|(c, node)| (*c, node)).collect();
+    for (c, node) in typed.iter_mut() {
+        if let Some(read) = nodes.get(c) {
+            node.clone_from(read);
+        }
+    }
+}
+
+/// The whole value a typist writes: its chars as a text, a rich text, a list's items or a tree's
+/// roots, a new one without an `_id`.
+fn written(name: &str, typed: &Typed) -> value::Value {
+    let text = || typed.iter().map(|(c, _)| *c).collect::<String>();
+    match name {
+        "rich" => {
+            let mut object = Object::with_capacity(2);
+            object.insert("marks", value::Value::Array(Vec::new()));
+            object.insert("text", value::Value::String(text()));
+            value::Value::Object(object)
+        }
+        "list" => value::Value::Array(
+            typed
+                .iter()
+                .map(|(c, _)| value::Value::String(c.to_string()))
+                .collect(),
+        ),
+        "tree" => value::Value::Array(
+            typed
+                .iter()
+                .map(|(c, read)| {
+                    read.clone().unwrap_or_else(|| {
+                        let mut node = Object::with_capacity(2);
+                        node.insert("c", value::Value::String(c.to_string()));
+                        node.insert("children", value::Value::Array(Vec::new()));
+                        value::Value::Object(node)
+                    })
+                })
+                .collect(),
+        ),
+        _ => value::Value::String(text()),
+    }
+}
+
+/// The heads a device that landed none of `backlog` lands at once, as a chunks answer at a later
+/// version carries them: each container's latest router, index and directory, each chunk its
+/// router still routes to, and each index and slots doc, at its latest, and every map.
+fn merged(backlog: Vec<Vec<(Vec<String>, Head)>>) -> Vec<(Vec<String>, Head)> {
+    let mut out: Vec<(Vec<String>, Head)> = Vec::new();
+    for heads in backlog {
+        for (address, head) in heads {
+            let Some((_, into)) = out.iter_mut().find(|(held, _)| *held == address) else {
+                out.push((address, head));
+                continue;
+            };
+            for chunk in head.chunks {
+                into.chunks.retain(|held| held.inc != chunk.inc);
+                into.chunks.push(chunk);
+            }
+            for ids in head.ids {
+                into.ids.retain(|held| held.number != ids.number);
+                into.ids.push(ids);
+            }
+            for slots in head.slots {
+                into.slots.retain(|held| held.number != slots.number);
+                into.slots.push(slots);
+            }
+            into.chunks
+                .retain(|held| head.maps.iter().all(|map| map.inc != held.inc));
+            into.maps.extend(head.maps);
+            into.router = head.router;
+            into.index = head.index;
+            into.directory = head.directory;
+        }
+    }
+    out
+}
+
+/// One typist of [`crowd`]: its device, its writer's index, the chars it last read and typed
+/// since, the version it was handed, the heads it has yet to land, its records the deployment
+/// committed that it has yet to land, and its call on the wire with the rounds before it commits.
+struct Typist {
+    device: Containers,
+    writer: u32,
+    typed: Typed,
+    handed: u64,
+    backlog: Vec<Vec<(Vec<String>, Head)>>,
+    committed: Vec<i64>,
+    flight: Option<Flight>,
+}
+
+/// A call on the wire: the rounds before it commits, and its records by writer and counter.
+type Flight = (usize, Vec<(u32, i64, Vec<Edited>)>);
+
+/// What [`crowd`] has typed: the next char's number, every char made, and every char removed.
+#[derive(Default)]
+struct Typing {
+    next: u32,
+    made: std::collections::BTreeSet<char>,
+    removed: std::collections::BTreeSet<char>,
+}
+
+impl Typist {
+    /// Lands every head it has yet to, forgets its records they hold, and (`take`) is handed the
+    /// version and reads the view.
+    fn land(&mut self, name: &str, take: bool) -> Out<()> {
+        if !self.backlog.is_empty() {
+            let heads = merged(std::mem::take(&mut self.backlog));
+            self.device.jump(heads, Some(self.writer)).map_err(held)?;
+
+            for counter in self.committed.drain(..) {
+                self.device.forget(counter);
+            }
+        }
+        if take {
+            self.handed = self.device.sequence;
+            self.device.ack(0, self.handed);
+            self.typed = texted(name, &self.device.read().map_err(held)?);
+        } else if name == "tree" {
+            named(
+                &mut self.typed,
+                &texted(name, &self.device.read().map_err(held)?),
+            );
+        }
+        Ok(())
+    }
+
+    /// One keystroke at random: a removal of a char one time in five, else a new char, written
+    /// whole against the version it was handed.
+    fn keystroke(&mut self, name: &str, random: &mut Random, typing: &mut Typing) -> Out<()> {
+        let text = &mut self.typed;
+        if random.below(5) == 0 && !text.is_empty() {
+            typing
+                .removed
+                .insert(text.remove(random.below(text.len())).0);
+        } else {
+            let typed_char = char::from_u32(0x1_0000 + typing.next).ok_or("a char")?;
+            typing.next += 1;
+            typing.made.insert(typed_char);
+            text.insert(random.below(text.len() + 1), (typed_char, None));
+        }
+        self.device
+            .write(&written(name, text), self.handed, 0, Mutation::default())
+            .map_err(held)?;
+        if name == "tree" {
+            named(text, &texted(name, &self.device.read().map_err(held)?));
+        }
+        Ok(())
+    }
+
+    /// Mints and sends every record it holds when it has no call on the wire.
+    fn send(&mut self, random: &mut Random, draining: bool) {
+        if self.flight.is_some() {
+            return;
+        }
+        self.device.mint(usize::MAX);
+        let writer = self.writer;
+        let sent: Vec<(u32, i64, Vec<Edited>)> = self
+            .device
+            .send(usize::MAX)
+            .into_iter()
+            .map(|(counter, edits)| (writer, counter, edits))
+            .collect();
+        if !sent.is_empty() {
+            let delay = if draining { 0 } else { random.below(3) };
+            self.flight = Some((delay, sent));
+        }
+    }
+}
+
+/// `writers` devices typing one field of kind `name` as the product's devices do: each call
+/// commits zero to two rounds after it was sent, one call on the wire a device, in a random order
+/// among the round's; the device that sent it lands every head up to its commit with the answer
+/// (its chunks in the push's answer), the others each round at random, a lagging one landing
+/// every head it missed at once; and a typist is handed the version only at two landings in
+/// three, writing against the older one meanwhile. Every char typed is unique: red on a
+/// duplicated, resurrected or lost char, or devices that end apart.
+fn crowd(name: &str, writers: usize, keystrokes: usize) -> Out<Value> {
+    let mut random = Random::new(31);
+    let mut typists = Vec::with_capacity(writers);
+    for writer in (1_u32..).take(writers) {
+        let mut device = Containers::empty(kind_of(name)).map_err(held)?;
+        device.ack(0, 0);
+        typists.push(Typist {
+            device,
+            writer,
+            typed: Vec::new(),
+            handed: 0,
+            backlog: Vec::new(),
+            committed: Vec::new(),
+            flight: None,
+        });
+    }
+    let mut hosted = Hosted::new(&typists.first().ok_or("a typist")?.device);
+    let mut typing = Typing::default();
+    let mut rounds = 0_usize;
+    let mut step = 0_usize;
+    loop {
+        if step < keystrokes {
+            let typist = typists.get_mut(random.below(writers)).ok_or("a typist")?;
+            typist.keystroke(name, &mut random, &mut typing)?;
+        }
+        step += 1;
+        if step % 16 != 0 {
+            continue;
+        }
+        rounds += 1;
+        let draining = step > keystrokes;
+        for typist in &mut typists {
+            typist.send(&mut random, draining);
+        }
+        let mut order: Vec<usize> = (0..writers).collect();
+        for at in (1..order.len()).rev() {
+            order.swap(at, random.below(at + 1));
+        }
+        for at in order {
+            let typist = typists.get_mut(at).ok_or("a typist")?;
+            let Some((delay, _)) = typist.flight.as_mut() else {
+                continue;
+            };
+            if *delay > 0 {
+                *delay -= 1;
+                continue;
+            }
+            let Some((_, records)) = typist.flight.take() else {
+                continue;
+            };
+            let heads = hosted.fold(&records)?;
+            typist
+                .committed
+                .extend(records.iter().map(|(_, counter, _)| *counter));
+            for each in &mut typists {
+                each.backlog.push(heads.clone());
+            }
+            let take = random.below(3) != 0;
+            typists.get_mut(at).ok_or("a typist")?.land(name, take)?;
+        }
+        for typist in &mut typists {
+            if draining || random.below(2) == 0 {
+                let take = draining || random.below(3) != 0;
+                typist.land(name, take)?;
+            }
+        }
+        let idle = typists
+            .iter()
+            .all(|typist| typist.flight.is_none() && typist.device.records.is_empty());
+        if draining && idle {
+            break;
+        }
+        if rounds > keystrokes {
+            return Err("the typists never went idle".to_owned());
+        }
+    }
+    let mut views = Vec::with_capacity(writers);
+    for typist in &mut typists {
+        views.push(texted(name, &typist.device.read().map_err(held)?));
+    }
+    let first = views.first().ok_or("a view")?;
+    let mut counts: rustc_hash::FxHashMap<char, usize> = rustc_hash::FxHashMap::default();
+    for (held_char, _) in first {
+        *counts.entry(*held_char).or_default() += 1;
+    }
+    let chars = |view: &Typed| view.iter().map(|(c, _)| *c).collect::<Vec<_>>();
+    Ok(json!({
+        "held": "kinds",
+        "kind": name,
+        "writers": writers,
+        "crowd": true,
+        "keystrokes": keystrokes,
+        "rounds": rounds,
+        "rekeys": hosted.rekeys,
+        "duplicated": counts.values().map(|count| count - 1).sum::<usize>(),
+        "resurrected": typing.removed.iter().filter(|c| counts.contains_key(c)).count(),
+        "lost": typing.made.iter().filter(|c| !typing.removed.contains(c) && !counts.contains_key(c)).count(),
+        "apart": views.iter().any(|view| chars(view) != chars(first)),
+        "chars": first.len(),
+    }))
+}
+
+/// Two devices, each a writer of its own, typing one field of kind `name` (a text, a rich text, or
+/// a list's or a tree's one-char items) through `keystrokes` whole-value writes, each diffed
+/// against the version its typist was last handed, and acked, with its own keystrokes since
+/// (build5.md §9.1); every 16 both send, the deployment folds them in commit order (`late`: the
+/// records sent a round before, the round's own still in flight), and both land the answer as a
+/// clean jump and take its view, or (`lazy`) only every third round. Every char typed is unique,
+/// so the final value reads identities: red on a duplicated, resurrected or lost char, or devices
+/// that end apart.
 #[expect(
     clippy::too_many_lines,
     reason = "one row of the gate, its typists, rounds and oracle"
@@ -451,7 +758,10 @@ fn shared(name: &str, keystrokes: usize, late: bool, lazy: bool) -> Out<Value> {
         Containers::empty(kind_of(name)).map_err(held)?,
     ];
     let mut hosted = Hosted::new(&devices[0]);
-    let mut typed: [Vec<char>; 2] = [Vec::new(), Vec::new()];
+    for device in &mut devices {
+        device.ack(0, 0);
+    }
+    let mut typed: [Typed; 2] = [Vec::new(), Vec::new()];
     let mut handed = [0_u64; 2];
     let mut removed = std::collections::BTreeSet::new();
     let mut made = std::collections::BTreeSet::new();
@@ -467,28 +777,27 @@ fn shared(name: &str, keystrokes: usize, late: bool, lazy: bool) -> Out<Value> {
                 return Err("a device".to_owned());
             };
             if random.below(5) == 0 && !text.is_empty() {
-                removed.insert(text.remove(random.below(text.len())));
+                removed.insert(text.remove(random.below(text.len())).0);
             } else {
                 let typed_char = char::from_u32(0x1_0000 + next).ok_or("a char")?;
                 next += 1;
                 made.insert(typed_char);
-                text.insert(random.below(text.len() + 1), typed_char);
+                text.insert(random.below(text.len() + 1), (typed_char, None));
             }
             if *version != device.sequence {
                 stale += 1;
             }
-            let written = match name {
-                "rich" => {
-                    let mut object = Object::with_capacity(2);
-                    object.insert("marks", value::Value::Array(Vec::new()));
-                    object.insert("text", value::Value::String(text.iter().collect()));
-                    value::Value::Object(object)
-                }
-                _ => value::Value::String(text.iter().collect()),
-            };
             device
-                .write(&written, *version, 0, storage::held::Mutation::default())
+                .write(
+                    &written(name, text),
+                    *version,
+                    0,
+                    storage::held::Mutation::default(),
+                )
                 .map_err(held)?;
+            if name == "tree" {
+                named(text, &texted(name, &device.read().map_err(held)?));
+            }
         }
         if step % 16 != 15 {
             continue;
@@ -526,6 +835,11 @@ fn shared(name: &str, keystrokes: usize, late: bool, lazy: bool) -> Out<Value> {
             device.ack(0, *version);
             *text = texted(name, &device.read().map_err(held)?);
         }
+        if name == "tree" {
+            for (device, text) in devices.iter_mut().zip(typed.iter_mut()) {
+                named(text, &texted(name, &device.read().map_err(held)?));
+            }
+        }
     }
     let [first, second] = &mut devices;
     let (one, two) = (
@@ -533,7 +847,7 @@ fn shared(name: &str, keystrokes: usize, late: bool, lazy: bool) -> Out<Value> {
         texted(name, &second.read().map_err(held)?),
     );
     let mut counts: rustc_hash::FxHashMap<char, usize> = rustc_hash::FxHashMap::default();
-    for held_char in &one {
+    for (held_char, _) in &one {
         *counts.entry(*held_char).or_default() += 1;
     }
     let duplicated: usize = counts.values().map(|count| count - 1).sum();
@@ -740,6 +1054,27 @@ fn counted(landing: Landing) -> Out<Value> {
     }))
 }
 
+/// The [`crowd`] rows: ten typists of each kind at 1k and 10k keystrokes.
+fn crowded(red: &mut Vec<String>) {
+    for name in ["text", "rich", "list", "tree"] {
+        for keystrokes in [1000, 10_000] {
+            let line = crowd(name, 10, keystrokes).unwrap_or_else(
+                |refused| json!({ "held": "kinds", "kind": name, "writers": 10, "crowd": true, "keystrokes": keystrokes, "refused": refused }),
+            );
+            println!("{line}");
+            let clean = ["duplicated", "resurrected", "lost"]
+                .iter()
+                .all(|key| line.get(*key) == Some(&json!(0)))
+                && line.get("apart") == Some(&Value::Bool(false));
+            if !clean {
+                red.push(format!(
+                    "kinds {name} ten typists: a char lost, duplicated or resurrected, devices apart, or a refusal"
+                ));
+            }
+        }
+    }
+}
+
 /// Each kind's rows at N and 10N; a kind the engine does not fold yet answers its refusal.
 pub(super) fn run(red: &mut Vec<String>) {
     for landing in [
@@ -759,14 +1094,16 @@ pub(super) fn run(red: &mut Vec<String>) {
             ));
         }
     }
-    // A typist handed a version a re-key landed after (`lazy`) writes against a base that cannot
-    // fold its own later records (docs/spec/fields/merge.yaml, Holds): the row reports it, red
-    // never, while no held kind re-keys.
+    crowded(red);
     for (name, late, lazy) in [
         ("text", false, false),
         ("rich", false, false),
         ("rich", true, false),
         ("rich", true, true),
+        ("list", true, false),
+        ("list", true, true),
+        ("tree", true, false),
+        ("tree", true, true),
     ] {
         for keystrokes in [1000, 10_000] {
             let line = shared(name, keystrokes, late, lazy).unwrap_or_else(
@@ -777,7 +1114,7 @@ pub(super) fn run(red: &mut Vec<String>) {
                 .iter()
                 .all(|key| line.get(*key) == Some(&json!(0)))
                 && line.get("apart") == Some(&Value::Bool(false));
-            if !clean && !lazy {
+            if !clean {
                 red.push(format!(
                     "kinds {name} two writers: a char lost, duplicated or resurrected, devices apart, or a refusal"
                 ));

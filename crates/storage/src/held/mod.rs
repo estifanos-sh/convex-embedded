@@ -13,6 +13,7 @@ mod field;
 mod flush;
 mod record;
 mod saved;
+mod undo;
 mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
