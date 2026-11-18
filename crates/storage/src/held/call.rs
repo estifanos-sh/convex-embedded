@@ -10,7 +10,7 @@ use sequence::chunk::mint::mint;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::text::Span;
 
-use super::Field;
+use super::Chars;
 use super::record::{Pair, Phase};
 use super::view::{Cell, Handle, State, lost};
 use crate::error::StorageError;
@@ -53,7 +53,7 @@ pub const ROW_BOUND: usize = 1 << 20;
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn oversized(bytes: usize, bound: usize) -> StorageError {
+pub(super) fn oversized(bytes: usize, bound: usize) -> StorageError {
     StorageError::Inadmissible(
         crate::types::Refusal::LimitExceeded,
         format!(
@@ -62,7 +62,7 @@ fn oversized(bytes: usize, bound: usize) -> StorageError {
     )
 }
 
-impl Field {
+impl Chars {
     fn author(&self) -> Author {
         Author::device(self.own.map_or(Who::OWN, Who::Index))
     }

@@ -15,7 +15,7 @@ use sequence::chunk::router::Router;
 use sequence::chunk::text::{Seg, Text, count};
 use value::{Reader, Refusal, Writer as Bytes};
 
-use super::Field;
+use super::Chars;
 use super::saved::{Kept, Saved};
 use super::view::{Handle, State, lost};
 use crate::error::StorageError;
@@ -149,6 +149,8 @@ pub struct Unsaved {
     /// Each chunk to write: as an answer carried it, or none to write again from the view.
     chunks: BTreeMap<Inc, Option<Chunk>>,
     maps: Vec<Map>,
+    /// Whether the router changed: a flush of records alone writes no container document.
+    routed: bool,
     records: BTreeSet<i64>,
     /// The records whose stored row names a local char of each record.
     refs: FxHashMap<i64, Vec<i64>>,
@@ -157,6 +159,10 @@ pub struct Unsaved {
 }
 
 impl Unsaved {
+    pub(super) const fn routed(&mut self) {
+        self.routed = true;
+    }
+
     pub(super) fn received(&mut self, chunk: &Chunk) {
         self.chunks.insert(chunk.inc, Some(chunk.clone()));
     }
@@ -211,18 +217,19 @@ impl Unsaved {
 
     /// Whether nothing changed since the last flush or open.
     pub(super) fn clean(&self) -> bool {
-        self.chunks.is_empty() && self.maps.is_empty() && self.records.is_empty()
+        self.chunks.is_empty() && self.maps.is_empty() && self.records.is_empty() && !self.routed
     }
 
     /// Everything stands as stored: what an open from the store leaves.
     pub(super) fn stored(&mut self) {
         self.chunks.clear();
         self.maps.clear();
+        self.routed = false;
         self.records.clear();
     }
 }
 
-impl Field {
+impl Chars {
     fn head_bytes(&self) -> Vec<u8> {
         Writing {
             containers: false,
@@ -263,7 +270,10 @@ impl Field {
     pub fn flush(&mut self) -> Result<Flush, StorageError> {
         let mut flush = Flush {
             head: self.head_bytes(),
-            docs: vec![(
+            ..Flush::default()
+        };
+        if std::mem::take(&mut self.unsaved.routed) {
+            flush.docs.push((
                 0,
                 Doc::Container,
                 0,
@@ -272,9 +282,8 @@ impl Field {
                     &Index::default(),
                     &Directory::default(),
                 )?),
-            )],
-            ..Flush::default()
-        };
+            ));
+        }
         let chunks = std::mem::take(&mut self.unsaved.chunks);
         for (inc, chunk) in chunks {
             let bytes = if self.view.router.holds(inc) {

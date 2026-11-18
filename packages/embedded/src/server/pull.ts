@@ -15,7 +15,7 @@ import {
 import { digest, versionValidator } from "../component/chunked/version";
 import { Lineage } from "../component/sequenced/lineage";
 import { hostedError } from "../lib/error";
-import { runtimeRequestValidator } from "./batch";
+import { runtimeRequestValidator, startedValidator } from "./batch";
 import { entryOf, placeArgs, valueOf } from "./folds";
 import { Heads } from "./heads";
 import type { Installation } from "./installation";
@@ -114,23 +114,7 @@ const pullReturnsValidator = v.union(
   rowsAnsweredValidator,
   readValidator,
   v.object({ kind: v.literal("unstarted"), row: rowVersionValidator }),
-  v.object({
-    kind: v.literal("started"),
-    control: versionValidator,
-    row: rowVersionValidator,
-    router: v.bytes(),
-    directory: v.optional(v.bytes()),
-    nested: v.array(
-      v.object({
-        address: v.array(v.string()),
-        router: v.bytes(),
-        directory: v.optional(v.bytes()),
-      }),
-    ),
-    chunks: v.array(v.object({ inc: v.number(), chunk: v.bytes() })),
-    maps: v.array(v.bytes()),
-    own: v.optional(v.number()),
-  }),
+  startedValidator,
   v.object({
     status: v.union(v.null(), v.object({ counter: v.number(), through: v.optional(v.number()) })),
   }),
@@ -266,6 +250,7 @@ export class Pull {
       chunks: answer.chunks,
       maps: answer.maps,
       ...(answer.own === undefined ? {} : { own: answer.own }),
+      status: answer.status,
     };
   }
 

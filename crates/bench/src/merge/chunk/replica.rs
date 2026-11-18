@@ -15,7 +15,7 @@ use sequence::chunk::map::Map;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::Router;
 use sequence::chunk::writers::Writers;
-use storage::held::{Cell, Field, Saved, State};
+use storage::held::{Cell, Chars, Saved, State};
 
 use super::world::{Container, Control, Out, Random, char_id, fault, id_char, writer};
 
@@ -263,7 +263,7 @@ impl Deployment {
 }
 
 pub(super) struct Device {
-    pub(super) field: Field,
+    pub(super) field: Chars,
     pub(super) writer: Writer,
     pub(super) offline: bool,
     /// The folds of the deployment's log it has applied.
@@ -364,7 +364,7 @@ type Shown = (char, Option<(Run, i64)>, bool);
 
 /// Every cell in order but a gap's key, which a reopen places only where an unsent record's
 /// anchor names it: its char, its key when keyed, and whether it is shown.
-fn cells(field: &Field) -> Vec<Shown> {
+fn cells(field: &Chars) -> Vec<Shown> {
     let mut out = Vec::new();
     for piece in field
         .view
@@ -411,7 +411,7 @@ impl Contract {
         deployment.lag = config.lag;
         let mut devices = Vec::new();
         for index in 0..config.devices {
-            let mut field = Field::seed(&text).map_err(|error| held(&error))?;
+            let mut field = Chars::seed(&text).map_err(|error| held(&error))?;
             field.controls = config.controls;
             let durable = field.save().map_err(|error| held(&error))?;
             devices.push(Device {
@@ -474,7 +474,7 @@ impl Contract {
     fn crash(&mut self, index: usize) -> Out<()> {
         let controls = self.config.controls;
         let device = self.devices.get_mut(index).ok_or("device")?;
-        device.field = Field::open(&device.durable).map_err(|error| held(&error))?;
+        device.field = Chars::open(&device.durable).map_err(|error| held(&error))?;
         device.field.controls = controls;
         device.landed = device.durable_landed;
         device.wire.clear();
@@ -582,7 +582,7 @@ impl Contract {
         if fences {
             self.counts.fenced += 1;
             if crash > 0.0 {
-                let opened = Field::open(&device.durable).map_err(|error| held(&error))?;
+                let opened = Chars::open(&device.durable).map_err(|error| held(&error))?;
                 let same = cells(&opened) == cells(&device.field);
                 self.counts.reopened += usize::from(!same);
             }

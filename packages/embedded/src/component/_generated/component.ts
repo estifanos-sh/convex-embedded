@@ -100,6 +100,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               digest: string;
               version?: { counter: number; nonce: string };
             };
+            status: null | { counter: number; through?: number };
           },
         Name
       >;
@@ -155,6 +156,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           fields: Array<{
+            answer?: {
+              cap?: string;
+              identity?: string;
+              upTo?: bigint;
+              version?: { counter: number; nonce: string };
+              writer: string;
+            };
             entry?: { counter: number; nonce: string };
             field: string;
             job?: string;
@@ -167,19 +175,39 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             value?: any;
           }>;
         },
-        Array<
-          | { kind: "idle" }
-          | {
-              flipped: number;
-              kind: "folded";
-              more: boolean;
-              records: number;
-              shown: boolean;
-              value: any;
-              version: { counter: number; nonce: string };
-            }
-          | { flipped: number; kind: "collected"; more: boolean }
-        >,
+        Array<{
+          chunks?: {
+            chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
+            control: { counter: number; nonce: string };
+            directory?: ArrayBuffer;
+            kind: "started";
+            maps: Array<ArrayBuffer>;
+            nested: Array<{
+              address: Array<string>;
+              directory?: ArrayBuffer;
+              router: ArrayBuffer;
+            }>;
+            own?: number;
+            router: ArrayBuffer;
+            row: {
+              digest: string;
+              version?: { counter: number; nonce: string };
+            };
+            status: null | { counter: number; through?: number };
+          };
+          folded:
+            | { kind: "idle" }
+            | {
+                flipped: number;
+                kind: "folded";
+                more: boolean;
+                records: number;
+                shown: boolean;
+                value: any;
+                version: { counter: number; nonce: string };
+              }
+            | { flipped: number; kind: "collected"; more: boolean };
+        }>,
         Name
       >;
       hosted: FunctionReference<

@@ -1,10 +1,11 @@
 /**
- * The settle of a field held as chunks (hybrid H): a push's wake, or a fold's link, decides on a
- * stale read whether a live job will fold what it would, and otherwise folds the field in the
- * component, writing its value and version entry into the application row only when the fold moved
- * the value or found the entry other than the control's row version ({@link Versioned}). Each run is
- * one stale query and, unless it exits, one component mutation. The push's stale `check`
- * is here too, since it reads the row's value beside the component's `S` on one snapshot.
+ * The settle of a row's fields held as chunks (hybrid H): a push's wake, or a fold's link, decides
+ * for each field on a stale read whether a live job will fold what it would, and otherwise folds
+ * the field in the component, writing the values and version entries into the application row once,
+ * each only when its fold moved the value or found the entry other than the control's row version
+ * ({@link Versioned}, {@link Woken}). Each run is one stale query and, for each field that does not
+ * exit, one component mutation. The push's stale `check` is here too, since it reads the row's
+ * value beside the component's `S` on one snapshot.
  */
 import {
   type GenericDataModel,
@@ -29,12 +30,23 @@ import { errorMessage, hostedError } from "../lib/error";
 import { DocumentSize } from "../lib/size";
 import { Schema } from "../sequence/schema";
 import type { Kind } from "../sequence/schema";
+import type { Landed } from "./batch";
 import type { Installation } from "./installation";
 import { Transport } from "./transport";
-import type { Exit, Holding, Snapshot, Wedged } from "../../../../docs/spec/fields/log.yaml";
+import type { Exit, Holding, Snapshot, Wedged, Woken } from "../../../../docs/spec/fields/log.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 
 type Mutation = GenericMutationCtx<GenericDataModel>;
+
+/** What a push asks of a field it folds: its chunks since the call's version, as its writer, under
+ * the capability its record carried. */
+export interface Asked {
+  readonly version?: Version;
+  readonly writer: string;
+  readonly identity?: string;
+  readonly upTo?: bigint;
+  readonly cap?: string;
+}
 type Query = GenericQueryCtx<GenericDataModel>;
 
 const MODULE = `${Transport.MODULE}/_settle`;
@@ -51,6 +63,14 @@ export const placeArgs = {
   name: v.string(),
 };
 export type Place = ObjectType<typeof placeArgs>;
+
+/** A settle's job: a row and the held fields of it the job folds, each its ref and its name. */
+const rowArgs = {
+  table: v.string(),
+  rowId: v.string(),
+  fields: v.array(v.object({ field: v.string(), name: v.string() })),
+};
+export type Wake = ObjectType<typeof rowArgs>;
 
 const checkArgs = {
   writer: v.string(),
@@ -101,7 +121,7 @@ export class Folds {
   static readonly CHECK = makeFunctionReference<"query", ObjectType<typeof checkArgs>, Checked>(
     `${MODULE}:checking`,
   );
-  static readonly SETTLE = makeFunctionReference<"mutation", Place, null>(`${MODULE}:settle`);
+  static readonly SETTLE = makeFunctionReference<"mutation", Wake, null>(`${MODULE}:settle`);
   static readonly FURTHER = makeFunctionReference<
     "query",
     { field: string; incs: number[]; version: Version },
@@ -109,8 +129,8 @@ export class Folds {
   >(`${MODULE}:further`);
   static readonly DECIDE = makeFunctionReference<
     "query",
-    { field: string; job: string },
-    { exit?: string; behind?: true }
+    { fields: string[]; job: string },
+    { exit?: string; behind?: true }[]
   >(`${MODULE}:deciding`);
 
   /** The push's `S` for each field of its call, with each row's value and entry, on one snapshot
@@ -122,14 +142,15 @@ export class Folds {
     { field: string; incs: number[]; version: Version },
     Promise<Doc<"chunkBodies">[] | null>
   >;
-  /** {@link Exit} */
+  /** {@link Exit}, for each field a job names. */
   readonly deciding: RegisteredQuery<
     "internal",
-    { field: string; job: string },
-    Promise<{ exit?: string; behind?: true }>
+    { fields: string[]; job: string },
+    Promise<{ exit?: string; behind?: true }[]>
   >;
-  /** A wake or a link of a field: its stale decision, then its fold unless it exits. */
-  readonly settle: RegisteredMutation<"internal", Place, Promise<null>>;
+  /** A wake or a link of a row's held fields: each one's stale decision, then the fold of each
+   * that does not exit, and the row written once ({@link Woken}). */
+  readonly settle: RegisteredMutation<"internal", Wake, Promise<null>>;
 
   constructor(installation: Pick<Installation, "component" | "kinds">) {
     const { component } = installation;
@@ -186,54 +207,91 @@ export class Folds {
       handler: async (ctx: Query, args) => await ctx.runQuery(component.chunks.bodies, args),
     });
     this.deciding = internalQueryGeneric({
-      args: { field: v.string(), job: v.string() },
-      handler: async (ctx: Query, { field, job }) => {
-        const read: Driving = await ctx.runQuery(component.chunks.driving, { field });
+      args: { fields: v.array(v.string()), job: v.string() },
+      handler: async (ctx: Query, { fields, job }) => {
         const held = new Map<string, boolean>();
-        for (const id of [job, read.control?.job, read.oldest?.wake])
-          if (id !== undefined) held.set(id, await live(ctx, id));
-        const decision = new Chain(CODE).decide(read, job, (id) => held.get(id) === true);
-        if (decision.kind === "exit") return { exit: decision.why };
-        return decision.kind === "behind" ? { behind: true } : {};
+        const out: { exit?: string; behind?: true }[] = [];
+        for (const field of fields) {
+          const read: Driving = await ctx.runQuery(component.chunks.driving, { field });
+          for (const id of [job, read.control?.job, read.oldest?.wake])
+            if (id !== undefined && !held.has(id)) held.set(id, await live(ctx, id));
+          const decision = new Chain(CODE).decide(read, job, (id) => held.get(id) === true);
+          if (decision.kind === "exit") out.push({ exit: decision.why });
+          else out.push(decision.kind === "behind" ? { behind: true } : {});
+        }
+        return out;
       },
     });
     this.settle = internalMutationGeneric({
-      args: placeArgs,
-      handler: async (ctx: Mutation, place) => {
+      args: rowArgs,
+      handler: async (ctx: Mutation, { table, rowId, fields }) => {
         const job = (await ctx.meta.getRequestMetadata()).scheduledFunctionId;
         if (job === null) return null;
-        const asking = { field: place.field, job };
-        let decided = await ctx.runQuery(Folds.DECIDE, asking, { useStaleSnapshot: true });
-        if (decided.behind === true) decided = await ctx.runQuery(Folds.DECIDE, asking);
-        if (decided.exit !== undefined) return null;
-        const id = ctx.db.normalizeId(place.table, place.rowId);
-        const row = id === null ? null : await ctx.db.get(place.table, id);
-        const entry = entryOf(row, place.name);
-        const link = await ctx.scheduler.runAfter(0, Folds.SETTLE, place);
-        const kind = kindOf(place);
-        const asked = {
-          ...place,
-          kind,
-          ...(row === null ? {} : { value: valueOf(row, place.name, kind) }),
-          rest: Folds.#rest(row, place.name),
-          ...(entry === undefined ? {} : { entry }),
-        };
-        const answer = await ctx
-          .runMutation(component.chunks.fold, { ...asked, job: link })
-          .catch(async (error: unknown) => {
-            await ctx.runMutation(component.chunks.narrow, { ...asked, ...CODE });
-            return { kind: "failed" as const, why: errorMessage(error) };
-          });
-        Transport.why(
-          "fold",
-          `${place.table}.${place.name}`,
-          answer.kind,
-          answer.kind === "folded" && answer.shown ? "shown" : "unshown",
+        const refs = fields.map(({ field }) => field);
+        const stale = await ctx.runQuery(
+          Folds.DECIDE,
+          { fields: refs, job },
+          { useStaleSnapshot: true },
         );
-        if (answer.kind === "folded" && answer.shown && id !== null && row !== null)
-          await Folds.#shown(ctx, place, id, row, answer);
-        else if (answer.kind === "idle" || (answer.kind === "collected" && !answer.more))
-          await ctx.scheduler.cancel(link);
+        const behind = refs.filter((_, at) => stale[at]?.behind === true);
+        const again =
+          behind.length === 0 ? [] : await ctx.runQuery(Folds.DECIDE, { fields: behind, job });
+        const folding = fields.filter((_, at) => {
+          const decided =
+            stale[at]?.behind === true ? again[behind.indexOf(refs[at] ?? "")] : stale[at];
+          return decided !== undefined && decided.exit === undefined;
+        });
+        if (folding.length === 0) return null;
+        const id = ctx.db.normalizeId(table, rowId);
+        const row = id === null ? null : await ctx.db.get(table, id);
+        const link = await ctx.scheduler.runAfter(0, Folds.SETTLE, {
+          table,
+          rowId,
+          fields: folding,
+        });
+        const patch: Record<string, Value> = {};
+        const entries: unknown = row?.embedded;
+        const versions: Record<string, Version> = {};
+        let ended = true;
+        for (const { field, name } of folding) {
+          const place = { field, table, rowId, name };
+          const entry = entryOf(row, name);
+          const kind = kindOf(place);
+          const asked = {
+            ...place,
+            kind,
+            ...(row === null ? {} : { value: valueOf(row, name, kind) }),
+            rest: Folds.#rest(row, name),
+            ...(entry === undefined ? {} : { entry }),
+          };
+          const answer = await ctx
+            .runMutation(component.chunks.fold, { ...asked, job: link })
+            .catch(async (error: unknown) => {
+              await ctx.runMutation(component.chunks.narrow, { ...asked, ...CODE });
+              return { kind: "failed" as const, why: errorMessage(error) };
+            });
+          Transport.why(
+            "fold",
+            `${table}.${name}`,
+            answer.kind,
+            answer.kind === "folded" && answer.shown ? "shown" : "unshown",
+          );
+          if (answer.kind === "folded" && answer.shown) {
+            patch[name] = answer.value;
+            versions[name] = answer.version;
+          }
+          if (!(answer.kind === "idle" || (answer.kind === "collected" && !answer.more)))
+            ended = false;
+        }
+        if (Object.keys(patch).length > 0 && id !== null && row !== null)
+          await ctx.db.patch(table, id, {
+            ...patch,
+            embedded: {
+              ...(typeof entries === "object" && entries !== null ? entries : {}),
+              ...versions,
+            },
+          });
+        if (ended) await ctx.scheduler.cancel(link);
         return null;
       },
     });
@@ -258,41 +316,42 @@ export class Folds {
     });
   }
 
+  /** The row's field and its version entry patched over the row's `entries`; answers the entries
+   * the row now holds, which a later patch of another field of the row starts from. */
   static async #shown(
     ctx: Mutation,
     place: Place,
     id: GenericId<string>,
-    row: GenericDocument,
+    entries: unknown,
     { value, version }: { value: Value; version: Version },
-  ): Promise<void> {
-    const entries: unknown = row.embedded;
-    await ctx.db.patch(place.table, id, {
-      [place.name]: value,
-      embedded: {
-        ...(typeof entries === "object" && entries !== null ? entries : {}),
-        [place.name]: version,
-      },
-    });
+  ): Promise<Record<string, unknown>> {
+    const embedded = {
+      ...(typeof entries === "object" && entries !== null ? entries : {}),
+      [place.name]: version,
+    };
+    await ctx.db.patch(place.table, id, { [place.name]: value, embedded });
+    return embedded;
   }
 
   /** {@link Holding}: a push that writes the rows of `fields` folds each in that write, its call's
    * logged row `own` after the slice. A fold that throws rolls all of them back, leaving each row
-   * to the settle the call woke. */
+   * to the settle the call woke. Answers the chunks of each field it showed that `answer` asks. */
   static async hold(
     ctx: Mutation,
     installation: Pick<Installation, "component">,
-    fields: readonly { place: Place; kind: Kind; own: string }[],
-  ): Promise<void> {
+    fields: readonly { place: Place; kind: Kind; own: string; answer?: Asked }[],
+  ): Promise<Landed[]> {
     const held = [];
-    for (const { place, kind, own } of fields) {
+    for (const { place, kind, own, answer } of fields) {
       const id = ctx.db.normalizeId(place.table, place.rowId);
       const row = id === null ? null : await ctx.db.get(place.table, id);
-      if (id !== null && row !== null) held.push({ place, kind, own, id, row });
+      if (id !== null && row !== null) held.push({ place, kind, own, answer, id, row });
     }
-    if (held.length === 0) return;
+    if (held.length === 0) return [];
+    const entries = new Map<string, unknown>();
     const answers = await ctx
       .runMutation(installation.component.chunks.hold, {
-        fields: held.map(({ place, kind, own, row }) => {
+        fields: held.map(({ place, kind, own, answer, row }) => {
           const entry = entryOf(row, place.name);
           return {
             ...place,
@@ -301,6 +360,7 @@ export class Folds {
             rest: Folds.#rest(row, place.name),
             ...(entry === undefined ? {} : { entry }),
             own: [own],
+            ...(answer === undefined ? {} : { answer }),
           };
         }),
       })
@@ -308,22 +368,29 @@ export class Folds {
         Transport.why("hold", "rolled");
         return [];
       });
-    for (const [at, answer] of answers.entries()) {
+    const landed: Landed[] = [];
+    for (const [at, { folded, chunks }] of answers.entries()) {
       const holding = held[at];
       if (holding === undefined) break;
       const { place, id, row } = holding;
       Transport.why(
         "hold",
         `${place.table}.${place.name}`,
-        answer.kind,
-        answer.kind === "folded" && answer.shown ? "shown" : "unshown",
+        folded.kind,
+        folded.kind === "folded" && folded.shown ? "shown" : "unshown",
       );
-      if (answer.kind === "folded" && answer.shown) await Folds.#shown(ctx, place, id, row, answer);
+      if (folded.kind === "folded" && folded.shown)
+        entries.set(
+          id,
+          await Folds.#shown(ctx, place, id, entries.get(id) ?? row.embedded, folded),
+        );
+      if (chunks !== undefined) landed.push({ field: place.field, chunks });
     }
+    return landed;
   }
 
-  /** One wake of `place`'s field, scheduled by the call that logged its row. */
-  static async wake(ctx: Mutation, place: Place): Promise<string> {
-    return await ctx.scheduler.runAfter(0, Folds.SETTLE, place);
+  /** One wake of a row's held fields, scheduled by the call that logged their rows ({@link Woken}). */
+  static async wake(ctx: Mutation, wake: Wake): Promise<string> {
+    return await ctx.scheduler.runAfter(0, Folds.SETTLE, wake);
   }
 }

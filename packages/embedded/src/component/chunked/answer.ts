@@ -39,6 +39,9 @@ export type Chunks =
       readonly maps: readonly Uint8Array[];
       /** The asking writer's index in the field's dictionary, once a fold gave it one. */
       readonly own?: number;
+      /** The asking writer's status on the chunks' own snapshot, null where every row of its is
+       * folded into them: the device forgets a pending record by it on landing the chunks. */
+      readonly status?: Status | null;
       /** Whether the answer adopted an outside write. */
       readonly adopted: boolean;
     };
@@ -132,11 +135,13 @@ export class Answers {
           .filter(({ inc }) => !routed.has(inc))
           .map(({ map }) => new Uint8Array(map));
     const own = writer === undefined ? undefined : (await this.reads.name(field, writer))?.index;
+    const status = writer === undefined ? undefined : ((await this.status(writer, field)) ?? null);
     return {
       kind: "started",
       control: control.version,
       maps,
       ...(own === undefined ? {} : { own }),
+      ...(status === undefined ? {} : { status }),
       row: { ...(entry === undefined ? {} : { version: entry }), digest: digest(value) },
       router: Field.router(held.router),
       ...(directory === undefined ? {} : { directory }),

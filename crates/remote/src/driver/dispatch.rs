@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use sequence::Writer;
 use storage::{EmbeddedStore, Filing, WIRE_ENDPOINT_PUSH};
-use value::Limits;
+use value::{Limits, Value};
 
 use super::{
     held::Taken,
@@ -20,7 +20,7 @@ use crate::{
     json::Json,
     protocol,
     push::{
-        Batch, HeldCall, Outcome, PushEnvelope, RecordAnswer, RejectionCode, ReplicaId,
+        Batch, Batched, HeldCall, Outcome, PushEnvelope, RecordAnswer, RejectionCode, ReplicaId,
         RuntimeWireIdentity,
     },
     sync::{FunctionResult, SessionRequestSeqNumber, Timestamp},
@@ -42,9 +42,31 @@ struct Call {
     /// The verdicts of the held records the call carries, as its records' answers settle; none
     /// for a call that carries none (`arch/writers/wcutover-wire.md`, Push).
     held: Option<Vec<Verdict>>,
+    /// The chunks of each held field the call folded in its write, by wire reference.
+    landed: Vec<(String, Value)>,
 }
 
 impl Call {
+    fn new(
+        request: SessionRequestSeqNumber,
+        sent: VecDeque<Arc<PushEnvelope>>,
+        sent_at: u64,
+        held: bool,
+    ) -> Self {
+        Self {
+            born: Born::of(&sent),
+            request,
+            carried: sent.len(),
+            room: 0,
+            sent,
+            result: None,
+            sent_at,
+            answers: None,
+            held: held.then(Vec::new),
+            landed: Vec::new(),
+        }
+    }
+
     /// docs/spec/sync/pages.yaml, Echo
     fn bearing(&self) -> Option<&Born> {
         self.born.as_ref().filter(|born| {
@@ -142,10 +164,14 @@ impl Minting {
                     .map_err(|error| storage::StorageError::Invariant(error.to_string()))
             })?;
             self.fence |= fence;
-            let row = sequence::chunk::op::Row { ops }
-                .encode(sequence::chunk::op::Row::OWN)
-                .map_err(|error| storage::StorageError::Invariant(error.to_string()))?;
-            entry.minted = Some((row, pair));
+            let mut rows = Vec::with_capacity(ops.len());
+            for edited in ops {
+                let row = sequence::chunk::op::Row { ops: edited.ops }
+                    .encode(sequence::chunk::op::Row::OWN)
+                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))?;
+                rows.push((edited.address, row));
+            }
+            entry.minted = Some((rows, pair));
             entries.push((entry.held.clone(), entry.counter));
         }
         Ok(entries)
@@ -551,8 +577,7 @@ impl PushLane {
                     .iter()
                     .flat_map(|(name, field)| {
                         field
-                            .records
-                            .values()
+                            .recorded()
                             .filter(|record| record.phase != storage::held::Phase::Local)
                             .map(|record| {
                                 (
@@ -757,8 +782,8 @@ impl PushLane {
         tick: &mut RemoteTick,
         reclaimed: Option<u64>,
     ) -> RemoteResult<()> {
-        let call = self.call.take();
-        if let Some(call) = &call
+        let mut call = self.call.take();
+        if let Some(call) = &mut call
             && let Some(verdicts) = &call.held
         {
             let mut verdicts = verdicts.clone();
@@ -768,9 +793,22 @@ impl PushLane {
             let ts = self
                 .committed_at
                 .map_or_default(|at| u64::try_from(at.nanos()).unwrap_or(0));
+            let landed = std::mem::take(&mut call.landed);
+            let chunks = match self.held.as_ref() {
+                Some(held) => self.watch.landed(held, landed)?,
+                None => Vec::new(),
+            };
             told(
                 tick,
-                self.held_answer(session, true, Answer::Ran { ts, verdicts })?,
+                self.held_answer(
+                    session,
+                    true,
+                    Answer::Ran {
+                        ts,
+                        verdicts,
+                        chunks,
+                    },
+                )?,
             );
         }
         let (carried, sent, room) =
@@ -854,8 +892,13 @@ impl PushLane {
             failed => return self.rolled(session, tick, failed),
         };
         self.committed_at = committed_at;
-        let (answers, room) = RecordAnswer::decode_batch(value)?;
+        let Batched {
+            answers,
+            room,
+            landed,
+        } = RecordAnswer::decode_batch(value)?;
         call.room = room;
+        call.landed = landed;
         if answers.len() > call.sent.len() {
             return Err(RemoteError::protocol(
                 "embedded:push answered more records than its batch carried",
@@ -1050,17 +1093,12 @@ impl PushLane {
             .into_iter()
             .map(|ready| ready.envelope)
             .collect::<VecDeque<_>>();
-        self.call = Some(Call {
-            born: Born::of(&sent),
+        self.call = Some(Call::new(
             request,
-            carried: sent.len(),
-            room: 0,
             sent,
-            result: None,
-            sent_at: session.clock.monotonic_ms(),
-            answers: None,
-            held: member.map(|_| Vec::new()),
-        });
+            session.clock.monotonic_ms(),
+            member.is_some(),
+        ));
         Ok(tick)
     }
 

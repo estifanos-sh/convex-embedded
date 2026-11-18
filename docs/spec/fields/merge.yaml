@@ -385,3 +385,13 @@ Unlogged:
     A held field has no field log: a device never opens or seeds it through one, and an open naming
     it seeds nothing. Its chunks, their answers and its own records are its one path.
   from: [principles.OnePath]
+
+Holds:
+  rule: >-
+    A field is held when its kind is a text, or a set, count or map whose every container is keyed
+    (a map's fields cells, values, sets, counts or such maps), on both sides by one test of the
+    kind. A rich text, list or tree, or a map holding one, stays the field log's: its containers
+    re-key incarnations, and the base a device diffs a write against at the version its client was
+    handed (fields/base.yaml, Device) folds the device's own later records, keyed against an
+    incarnation a landing after that version made, onto containers that hold none of it.
+  from: [Unlogged, fields/base.Device, principles.OnePath]

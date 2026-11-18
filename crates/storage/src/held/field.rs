@@ -1,0 +1,388 @@
+//! A held field of any kind: a text as its keyed chars ([`Chars`]), whose records are keyed by a
+//! call's sweep, and every other kind as its containers ([`Containers`]), whose records are keyed
+//! when written. Each answers the same calls of the store and the replication driver, so nothing
+//! outside the kind's own code tells them apart.
+
+use sequence::chunk::fold::Edited;
+use sequence::{Kind, Writer};
+use value::Value;
+
+use super::flush::{Flush, Stored, Writing};
+use super::record::{Mutation, Pair, Phase};
+use super::{Chars, Containers, Saved};
+use crate::error::StorageError;
+
+pub enum Field {
+    Text(Chars),
+    Kinds(Containers),
+}
+
+/// A pending record as the driver reads it, of either representation.
+#[derive(Clone, Copy, Debug)]
+pub struct Recorded<'a> {
+    pub counter: i64,
+    pub mutation: &'a Mutation,
+    pub phase: Phase,
+    pub writer: Option<Writer>,
+    pub pair: Pair,
+}
+
+impl Field {
+    /// The field of `kind` as its seed, the row's `value` before any answer (none for a row
+    /// without it): a text's one
+    /// incarnation, every other kind's containers with the value adopted (build4.md §8,
+    /// build5.md §2.2), as the deployment's first state builds it.
+    pub fn seed(kind: &Kind, value: Option<&Value>) -> Result<Self, StorageError> {
+        match (kind, value) {
+            (Kind::Text, Some(Value::String(text))) => Ok(Self::Text(Chars::seed(text)?)),
+            (Kind::Text, _) => Ok(Self::Text(Chars::seed("")?)),
+            (_, Some(value)) => Ok(Self::Kinds(Containers::seed(kind.clone(), value)?)),
+            (_, None) => Ok(Self::Kinds(Containers::empty(kind.clone())?)),
+        }
+    }
+
+    /// The field of `kind` its store's entries hold.
+    pub fn open(kind: &Kind, stored: &Stored) -> Result<Self, StorageError> {
+        if Writing::decode(&stored.head)?.containers {
+            return Ok(Self::Kinds(Containers::open(kind.clone(), stored)?));
+        }
+        Ok(Self::Text(Chars::open(&Saved::decode(stored)?)?))
+    }
+
+    #[must_use]
+    pub const fn chars(&self) -> Option<&Chars> {
+        match self {
+            Self::Text(chars) => Some(chars),
+            Self::Kinds(_) => None,
+        }
+    }
+
+    pub const fn chars_mut(&mut self) -> Option<&mut Chars> {
+        match self {
+            Self::Text(chars) => Some(chars),
+            Self::Kinds(_) => None,
+        }
+    }
+
+    pub const fn containers_mut(&mut self) -> Option<&mut Containers> {
+        match self {
+            Self::Kinds(containers) => Some(containers),
+            Self::Text(_) => None,
+        }
+    }
+
+    /// The store's landing sequence: one a local commit, one an applied fold.
+    #[must_use]
+    pub const fn sequence(&self) -> u64 {
+        match self {
+            Self::Text(chars) => chars.sequence,
+            Self::Kinds(containers) => containers.sequence,
+        }
+    }
+
+    /// The writer index the field's dictionary gave this device, once an answer named it.
+    #[must_use]
+    pub const fn own(&self) -> Option<u32> {
+        match self {
+            Self::Text(chars) => chars.own,
+            Self::Kinds(containers) => containers.own,
+        }
+    }
+
+    /// The writer changed (docs/spec/sync/reclaim.yaml, Rotate): the dictionary names the fresh
+    /// one apart.
+    pub const fn disown(&mut self) {
+        match self {
+            Self::Text(chars) => chars.own = None,
+            Self::Kinds(containers) => containers.own = None,
+        }
+    }
+
+    /// The field's plain value as the device shows it: head ⊕ pending.
+    pub fn read(&mut self) -> Result<Value, StorageError> {
+        match self {
+            Self::Text(chars) => Ok(chars.read()),
+            Self::Kinds(containers) => containers.read(),
+        }
+    }
+
+    /// Whether it holds a record the deployment has not folded.
+    #[must_use]
+    pub fn pending(&self) -> bool {
+        match self {
+            Self::Text(chars) => !chars.records.is_empty(),
+            Self::Kinds(containers) => !containers.records.is_empty(),
+        }
+    }
+
+    /// Its pending records, in counter order.
+    pub fn recorded(&self) -> Box<dyn Iterator<Item = Recorded<'_>> + '_> {
+        match self {
+            Self::Text(chars) => Box::new(chars.records.values().map(|record| Recorded {
+                counter: record.counter,
+                mutation: &record.mutation,
+                phase: record.phase,
+                writer: record.writer,
+                pair: record.pair,
+            })),
+            Self::Kinds(containers) => {
+                Box::new(containers.records.values().map(|record| Recorded {
+                    counter: record.counter,
+                    mutation: &record.mutation,
+                    phase: record.phase,
+                    writer: record.writer,
+                    pair: record.pair,
+                }))
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn record(&self, counter: i64) -> Option<Recorded<'_>> {
+        match self {
+            Self::Text(chars) => chars.records.get(&counter).map(|record| Recorded {
+                counter,
+                mutation: &record.mutation,
+                phase: record.phase,
+                writer: record.writer,
+                pair: record.pair,
+            }),
+            Self::Kinds(containers) => containers.records.get(&counter).map(|record| Recorded {
+                counter,
+                mutation: &record.mutation,
+                phase: record.phase,
+                writer: record.writer,
+                pair: record.pair,
+            }),
+        }
+    }
+
+    /// The commands the pending record `counter` holds (docs/spec/fields/kinds.yaml, Commands).
+    #[must_use]
+    pub fn commands(&self, counter: i64) -> usize {
+        match self {
+            Self::Text(chars) => chars
+                .records
+                .get(&counter)
+                .map_or_default(|record| record.inserts.len() + record.deletes.len()),
+            Self::Kinds(containers) => containers
+                .records
+                .get(&counter)
+                .map_or_default(|record| record.edits.iter().map(|edited| edited.ops.len()).sum()),
+        }
+    }
+
+    /// The landings past `version` and the other clients' calls committed past it.
+    #[must_use]
+    pub fn window(&self, version: u64, client: u32) -> usize {
+        match self {
+            Self::Text(chars) => chars.window(version, client),
+            Self::Kinds(containers) => containers.window(version, client),
+        }
+    }
+
+    /// render(head ⊕ diff(B, `argument`)): the argument the handler runs on again when the
+    /// window is not empty (build5.md §9.3).
+    pub fn rebase(
+        &mut self,
+        argument: &Value,
+        version: u64,
+        client: u32,
+    ) -> Result<Value, StorageError> {
+        match self {
+            Self::Text(chars) => chars.rebase(argument, version, client),
+            Self::Kinds(containers) => containers.rebase(argument, version, client),
+        }
+    }
+
+    /// Writes the whole value `written` as `client`'s call in `mutation`, against its base at
+    /// `version`: a record of the edit, or none when it changes nothing.
+    pub fn write(
+        &mut self,
+        written: &Value,
+        version: u64,
+        client: u32,
+        mutation: Mutation,
+    ) -> Result<Option<i64>, StorageError> {
+        match self {
+            Self::Text(chars) => chars.write(written, version, client, mutation),
+            Self::Kinds(containers) => containers.write(written, version, client, mutation),
+        }
+    }
+
+    /// docs/spec/mutations/scheduler.yaml, Unreplicated
+    pub fn fold(&mut self, counter: i64) -> Result<(), StorageError> {
+        match self {
+            Self::Text(chars) => chars.fold(counter),
+            Self::Kinds(containers) => containers.fold(counter),
+        }
+    }
+
+    /// A folded record leaves pending: the head holds it now.
+    pub fn forget(&mut self, counter: i64) -> Result<(), StorageError> {
+        match self {
+            Self::Text(chars) => chars.forget(counter),
+            Self::Kinds(containers) => {
+                containers.forget(counter);
+                Ok(())
+            }
+        }
+    }
+
+    /// A record the deployment refused leaves the view; its revision is the caller's to keep
+    /// (docs/spec/mutations/revisions.yaml).
+    pub fn refuse(&mut self, counter: i64) -> Result<(), StorageError> {
+        match self {
+            Self::Text(chars) => chars.refuse(counter).map(drop),
+            Self::Kinds(containers) => {
+                containers.refuse(counter);
+                Ok(())
+            }
+        }
+    }
+
+    /// The view as it showed once the record `counter` was written.
+    // docs/spec/mutations/revisions.yaml, AfterImage
+    pub fn image(&mut self, counter: i64) -> Result<Value, StorageError> {
+        match self {
+            Self::Text(chars) => Ok(Value::String(chars.image(counter))),
+            Self::Kinds(containers) => containers.image(counter),
+        }
+    }
+
+    /// C2: the first `limit` unsent records minted under the writer whose call carries them and
+    /// the pair they keyed against; answers those minted now.
+    pub fn mint(
+        &mut self,
+        limit: usize,
+        writer: Writer,
+        pair: Pair,
+    ) -> Result<Vec<i64>, StorageError> {
+        let minted = match self {
+            Self::Text(chars) => chars.mint(limit)?.minted,
+            Self::Kinds(containers) => containers.mint(limit),
+        };
+        match self {
+            Self::Text(chars) => {
+                for counter in &minted {
+                    if let Some(record) = chars.records.get_mut(counter) {
+                        record.writer = Some(writer);
+                        record.pair = pair;
+                    }
+                }
+            }
+            Self::Kinds(containers) => containers.stamp(&minted, writer, pair),
+        }
+        Ok(minted)
+    }
+
+    /// C3: how many of the minted unsent records one call carries within `bound` bytes.
+    pub fn size(&self, bound: usize) -> Result<usize, StorageError> {
+        match self {
+            Self::Text(chars) => chars.size(bound),
+            Self::Kinds(containers) => containers.size(bound),
+        }
+    }
+
+    /// The minted record `counter`'s rows, each container's at its address; none when it is not
+    /// minted.
+    #[must_use]
+    pub fn rows(&self, counter: i64) -> Option<Vec<Edited>> {
+        match self {
+            Self::Text(chars) => chars
+                .records
+                .get(&counter)
+                .filter(|record| record.phase != Phase::Local)
+                .map(|record| {
+                    vec![Edited {
+                        address: Vec::new(),
+                        ops: record.row.clone(),
+                    }]
+                }),
+            Self::Kinds(containers) => containers
+                .records
+                .get(&counter)
+                .filter(|record| record.phase != Phase::Local)
+                .map(|record| record.edits.clone()),
+        }
+    }
+
+    /// The minted record `counter` goes on the wire.
+    pub fn sent(&mut self, counter: i64) {
+        match self {
+            Self::Text(chars) => {
+                if let Some(record) = chars.records.get_mut(&counter)
+                    && record.phase == Phase::Minted
+                {
+                    record.phase = Phase::Sent;
+                }
+            }
+            Self::Kinds(containers) => {
+                if let Some(record) = containers.records.get_mut(&counter)
+                    && record.phase == Phase::Minted
+                {
+                    record.phase = Phase::Sent;
+                }
+            }
+        }
+    }
+
+    /// A record on the wire the deployment answered not run, or whose call closed: it leads the
+    /// next call byte for byte.
+    pub fn keep(&mut self, counter: i64) {
+        match self {
+            Self::Text(chars) => chars.keep(counter),
+            Self::Kinds(containers) => containers.keep(counter),
+        }
+    }
+
+    /// C6: a minted record the deployment never logged goes back to local.
+    pub fn release(&mut self, counter: i64) -> Result<(), StorageError> {
+        match self {
+            Self::Text(chars) => chars.release(counter),
+            Self::Kinds(containers) => {
+                containers.release(counter);
+                Ok(())
+            }
+        }
+    }
+
+    /// `client` applied the transition at `sequence` (build5.md §9.2).
+    pub fn ack(&mut self, client: u32, sequence: u64) -> Result<(), StorageError> {
+        match self {
+            Self::Text(chars) => chars.ack(client, sequence),
+            Self::Kinds(containers) => {
+                containers.ack(client, sequence);
+                Ok(())
+            }
+        }
+    }
+
+    /// `client`'s port closed: it names no version any more.
+    pub fn leave(&mut self, client: u32) -> Result<(), StorageError> {
+        match self {
+            Self::Text(chars) => chars.leave(client),
+            Self::Kinds(containers) => {
+                containers.leave(client);
+                Ok(())
+            }
+        }
+    }
+
+    /// Whether its store holds it as it stands.
+    #[must_use]
+    pub fn flushed(&self) -> bool {
+        match self {
+            Self::Text(chars) => chars.flushed(),
+            Self::Kinds(containers) => containers.flushed(),
+        }
+    }
+
+    /// What changed since the last flush, for its store to write.
+    pub fn flush(&mut self) -> Result<Flush, StorageError> {
+        match self {
+            Self::Text(chars) => chars.flush(),
+            Self::Kinds(containers) => containers.flush(),
+        }
+    }
+}

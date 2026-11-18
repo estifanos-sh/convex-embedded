@@ -337,8 +337,11 @@ pub struct HeldEntry {
     pub counter: i64,
     pub argument: Option<String>,
     pub grant: Option<(String, i64)>,
-    pub minted: Option<(Vec<u8>, crate::held::Pair)>,
+    pub minted: Option<(Vec<Addressed>, crate::held::Pair)>,
 }
+
+/// One container's row of a minted record: the container's address and its row's bytes.
+pub type Addressed = (Vec<String>, Vec<u8>);
 
 impl HeldEntry {
     fn json(&self) -> Json<'_> {
@@ -362,9 +365,9 @@ impl HeldEntry {
             ))),
         ));
         entry.push(("name", Json::Text(&self.name)));
-        let (row, pair) = match &self.minted {
-            Some((row, pair)) => (row.clone(), *pair),
-            None => (Vec::new(), crate::held::Pair::default()),
+        let (rows, pair) = match &self.minted {
+            Some((rows, pair)) => (rows.as_slice(), *pair),
+            None => (&[][..], crate::held::Pair::default()),
         };
         let mut keyed = Vec::with_capacity(2);
         if let Some(control) = pair.control {
@@ -377,10 +380,19 @@ impl HeldEntry {
         entry.push(("rowId", Json::Text(&self.row_id)));
         entry.push((
             "rows",
-            Json::List(vec![Json::Object(vec![
-                ("address", Json::List(Vec::new())),
-                ("row", Json::Owned(Value::Bytes(row))),
-            ])]),
+            Json::List(
+                rows.iter()
+                    .map(|(address, row)| {
+                        Json::Object(vec![
+                            (
+                                "address",
+                                Json::List(address.iter().map(|key| Json::Text(key)).collect()),
+                            ),
+                            ("row", Json::Owned(Value::Bytes(row.clone()))),
+                        ])
+                    })
+                    .collect(),
+            ),
         ));
         entry.push(("table", Json::Text(&self.table)));
         if let Some((_, up_to)) = &self.grant {
@@ -728,6 +740,14 @@ pub enum AuthoritativeChange {
 /// Longest rejection reason accepted from the deployment; the rest is dropped on decode.
 pub(crate) const PUSH_REASON_MAX: usize = storage::WIRE_REASON_CHARS;
 
+/// A batch call's answer, decoded: its records' answers, its room, and the chunks of each held
+/// field it folded in its write, by wire reference, undecoded until the held driver names them.
+pub(crate) struct Batched {
+    pub(crate) answers: Vec<RecordAnswer>,
+    pub(crate) room: usize,
+    pub(crate) landed: Vec<(String, Value)>,
+}
+
 /// One record's answer, decoded.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordAnswer {
@@ -755,17 +775,29 @@ pub struct RecordAnswer {
 }
 
 impl RecordAnswer {
-    /// A batch call's answers, one per record it ran, in order, and the room its transaction held
-    /// past them (docs/spec/sync/push.yaml, Carried).
-    pub(crate) fn decode_batch(value: Value) -> RemoteResult<(Vec<Self>, usize)> {
-        let mut batch = Fields::exact(value, "batch answer", &["answers", "room"])?;
+    /// A batch call's answers, one per record it ran, in order, the room its transaction held
+    /// past them (docs/spec/sync/push.yaml, Carried), and the chunks of each held field it folded
+    /// in its write, by the field's wire reference (docs/spec/fields/log.yaml, Holding).
+    pub(crate) fn decode_batch(value: Value) -> RemoteResult<Batched> {
+        let mut batch = Fields::exact(value, "batch answer", &["answers", "room", "chunks"])?;
         let room = batch.index("room")?;
         let answers = batch
             .array("answers")?
             .into_iter()
             .map(Self::decode)
             .collect::<RemoteResult<_>>()?;
-        Ok((answers, room))
+        let mut landed = Vec::new();
+        if batch.peek("chunks").is_some() {
+            for each in batch.array("chunks")? {
+                let mut each = Fields::exact(each, "landed chunks", &["field", "chunks"])?;
+                landed.push((each.string("field")?, each.required("chunks")?));
+            }
+        }
+        Ok(Batched {
+            answers,
+            room,
+            landed,
+        })
     }
 
     pub fn decode(value: Value) -> RemoteResult<Self> {
@@ -1027,20 +1059,13 @@ fn held_verdict(value: Value) -> RemoteResult<crate::held::Verdict> {
         "applied" => crate::held::Verdict::Applied,
         "replaced" => {
             let bytes = entry.bytes("correction")?;
-            let mut addressed = sequence::chunk::op::Addressed::decode(&bytes)
-                .map_err(|_| RemoteError::protocol("embedded:push held correction is unaddressed"))?
-                .edits
-                .into_iter();
-            match (addressed.next(), addressed.next()) {
-                (Some(root), None) if root.address.is_empty() => {
-                    crate::held::Verdict::Replaced(root.ops)
-                }
-                _ => {
-                    return Err(RemoteError::protocol(
-                        "embedded:push held correction of a text is its root's",
-                    ));
-                }
-            }
+            crate::held::Verdict::Replaced(
+                sequence::chunk::op::Addressed::decode(&bytes)
+                    .map_err(|_| {
+                        RemoteError::protocol("embedded:push held correction is unaddressed")
+                    })?
+                    .edits,
+            )
         }
         "refused" => crate::held::Verdict::Refused(
             entry

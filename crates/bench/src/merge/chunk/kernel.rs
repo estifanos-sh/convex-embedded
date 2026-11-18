@@ -8,7 +8,7 @@ use sequence::chunk::key::{Author, Key, Run, Who};
 use sequence::chunk::mint::{Minted, mint};
 use sequence::chunk::op::Op;
 use sequence::chunk::text::Span;
-use storage::held::{Cell, Field, Mutation};
+use storage::held::{Cell, Chars, Field, Mutation};
 
 use super::world::Out;
 
@@ -26,7 +26,7 @@ impl From<storage::StorageError> for Failed {
 }
 
 /// Another writer's landing: `text` after the field's last shown char, or that char deleted.
-fn land(field: &mut Field, counter: &mut i64, text: Option<&str>) -> Out<()> {
+fn land(field: &mut Chars, counter: &mut i64, text: Option<&str>) -> Out<()> {
     let router = field.view.router.clone();
     let mut keys: Vec<(Run, i64)> = Vec::new();
     for piece in field.view.pieces() {
@@ -70,7 +70,7 @@ fn land(field: &mut Field, counter: &mut i64, text: Option<&str>) -> Out<()> {
 /// the first one's port closes. Answers the landings retained before and after, and its token's
 /// path afterwards.
 fn floor(n: usize, close: bool) -> Out<(usize, usize, Token)> {
-    let mut field = Field::seed("ab").map_err(|error| held(&error))?;
+    let mut field = Chars::seed("ab").map_err(|error| held(&error))?;
     let mut acks = Acks::default();
     let mut counter = 1;
     let (stuck, live) = (1, 2);
@@ -98,7 +98,7 @@ fn floor(n: usize, close: bool) -> Out<(usize, usize, Token)> {
 /// A client acknowledges the landing `n` and then, out of order, an older one: the floor stays at
 /// the newer.
 fn replayed(n: usize) -> Out<(u64, u64)> {
-    let mut field = Field::seed("ab").map_err(|error| held(&error))?;
+    let mut field = Chars::seed("ab").map_err(|error| held(&error))?;
     let mut counter = 1;
     let client = 3;
     for _ in 0..n {
@@ -113,12 +113,13 @@ fn replayed(n: usize) -> Out<(u64, u64)> {
 /// Runs `argument` as `client`'s call against its base at the seed after `landings` passed,
 /// under a handler capping the value at `cap` chars, with or without the second run.
 fn capped(second: bool) -> Out<(String, Ran)> {
-    let mut field = Field::seed("abc").map_err(|error| held(&error))?;
+    let mut seeded = Chars::seed("abc").map_err(|error| held(&error))?;
     let client = 7;
-    let version = field.sequence;
-    field.ack(client, version).map_err(|error| held(&error))?;
+    let version = seeded.sequence;
+    seeded.ack(client, version).map_err(|error| held(&error))?;
     let mut counter = 1;
-    land(&mut field, &mut counter, Some("XY"))?;
+    land(&mut seeded, &mut counter, Some("XY"))?;
+    let mut field = Field::Text(seeded);
     let mut handler = |value: &value::Value| -> Result<value::Value, Failed> {
         Ok(value::Value::String(text(value).chars().take(4).collect()))
     };
@@ -140,7 +141,7 @@ fn capped(second: bool) -> Out<(String, Ran)> {
             .map_err(|error| held(&error))?;
         Ran { record, runs: 1 }
     };
-    Ok((field.render(), ran))
+    Ok((field.chars().map_or_else(String::new, Chars::render), ran))
 }
 
 /// wbase.md's feed point between hand-out and local run on "ax": after the client is handed it,
@@ -148,13 +149,14 @@ fn capped(second: bool) -> Out<(String, Ran)> {
 /// was handed. By wbase's ground truth the value is "aX": the x handed gone, the one never
 /// handed kept.
 fn handed() -> Out<(String, Ran)> {
-    let mut field = Field::seed("ax").map_err(|error| held(&error))?;
+    let mut seeded = Chars::seed("ax").map_err(|error| held(&error))?;
     let client = 7;
-    let version = field.sequence;
-    field.ack(client, version).map_err(|error| held(&error))?;
+    let version = seeded.sequence;
+    seeded.ack(client, version).map_err(|error| held(&error))?;
     let mut counter = 1;
-    land(&mut field, &mut counter, None)?;
-    land(&mut field, &mut counter, Some("X"))?;
+    land(&mut seeded, &mut counter, None)?;
+    land(&mut seeded, &mut counter, Some("X"))?;
+    let mut field = Field::Text(seeded);
     let mut handler = |value: &value::Value| -> Result<value::Value, Failed> { Ok(value.clone()) };
     let argument = value::Value::String("a".to_owned());
     let ran = run(
@@ -166,7 +168,7 @@ fn handed() -> Out<(String, Ran)> {
         &mut handler,
     )
     .map_err(|Failed(error)| error)?;
-    Ok((field.render(), ran))
+    Ok((field.chars().map_or_else(String::new, Chars::render), ran))
 }
 
 /// The kernel gates; `control` is `open` (the port's close not reaching the floor) or `once` (no

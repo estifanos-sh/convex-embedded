@@ -5,11 +5,11 @@
  * Each is one call of its application function: the push calls `check` then `log`, the settle
  * `driving` then `fold`.
  */
-import { v } from "convex/values";
+import { type Infer, v } from "convex/values";
 
 import { internal } from "./_generated/api";
 import { type Id, internalQuery, mutation, query } from "./server";
-import { Answers } from "./chunked/answer";
+import { Answers, type Chunks } from "./chunked/answer";
 import { Check } from "./chunked/check";
 import { FurtherReads } from "./chunked/further";
 import { Folding } from "./chunked/fold";
@@ -48,6 +48,46 @@ const askedValidator = {
   job: v.optional(v.string()),
   own: v.optional(v.array(v.id("chunkRows"))),
 };
+
+const statusValidator = v.object({ counter: v.number(), through: v.optional(v.number()) });
+
+/** A held field's chunks as a device lands them (`Answers.chunks`). */
+const shippedValidator = v.object({
+  kind: v.literal("started"),
+  control: versionValidator,
+  row: v.object({ version: v.optional(versionValidator), digest: v.string() }),
+  router: v.bytes(),
+  directory: v.optional(v.bytes()),
+  nested: v.array(
+    v.object({
+      address: v.array(v.string()),
+      router: v.bytes(),
+      directory: v.optional(v.bytes()),
+    }),
+  ),
+  chunks: v.array(v.object({ inc: v.number(), chunk: v.bytes() })),
+  maps: v.array(v.bytes()),
+  own: v.optional(v.number()),
+  status: v.union(v.null(), statusValidator),
+});
+
+/** An answer's documents as the wire carries them. */
+const shipped = (answer: Extract<Chunks, { kind: "started" }>): Infer<typeof shippedValidator> => ({
+  kind: "started",
+  control: answer.control,
+  row: answer.row,
+  router: stored(answer.router),
+  ...(answer.directory === undefined ? {} : { directory: stored(answer.directory) }),
+  nested: answer.nested.map((each) => ({
+    address: [...each.address],
+    router: stored(each.router),
+    ...(each.directory === undefined ? {} : { directory: stored(each.directory) }),
+  })),
+  chunks: answer.chunks.map((each) => ({ inc: each.inc, chunk: stored(each.chunk) })),
+  maps: answer.maps.map(stored),
+  ...(answer.own === undefined ? {} : { own: answer.own }),
+  status: answer.status ?? null,
+});
 
 const cursorValidator = v.object({
   ts: v.int64(),
@@ -179,16 +219,54 @@ export const fold = mutation({
     new Folding(new ConvexStore(ctx)).run({ ...args, kind: ensureKind(args.kind) }),
 });
 
-/** {@link Holding}: every field a push holds in its write, folded in one transaction, in order. */
+/** {@link Holding}: every field a push holds in its write, folded in one transaction, in order,
+ * and, for a field it showed and the pusher's capability reaches, its chunks at the call's
+ * version for it, which the push answers so the device lands its own write without a chunks
+ * read. */
 export const hold = mutation({
-  args: { fields: v.array(v.object(askedValidator)) },
-  returns: v.array(foldedValidator),
+  args: {
+    fields: v.array(
+      v.object({
+        ...askedValidator,
+        answer: v.optional(
+          v.object({
+            version: v.optional(versionValidator),
+            writer: v.string(),
+            identity: v.optional(v.string()),
+            upTo: v.optional(v.int64()),
+            cap: v.optional(v.string()),
+          }),
+        ),
+      }),
+    ),
+  },
+  returns: v.array(v.object({ folded: foldedValidator, chunks: v.optional(shippedValidator) })),
   handler: async (ctx, { fields }) => {
     const answers = [];
-    for (const asked of fields)
-      answers.push(
-        await new Folding(new ConvexStore(ctx)).run({ ...asked, kind: ensureKind(asked.kind) }),
-      );
+    const capabilities = await Capabilities.open(ctx.db);
+    for (const { answer, ...asked } of fields) {
+      const kind = ensureKind(asked.kind);
+      const folded = await new Folding(new ConvexStore(ctx)).run({ ...asked, kind });
+      const reached =
+        answer !== undefined &&
+        folded.kind === "folded" &&
+        folded.shown &&
+        capabilities.refusal(answer.identity, asked.field, answer.upTo, answer.cap) === undefined;
+      const chunks = reached
+        ? await new Answers(new ConvexReads(ctx)).chunks(
+            asked.field,
+            kind,
+            folded.value,
+            folded.version,
+            answer.version,
+            answer.writer,
+          )
+        : undefined;
+      answers.push({
+        folded,
+        ...(chunks?.kind === "started" ? { chunks: shipped(chunks) } : {}),
+      });
+    }
     return answers;
   },
 });
@@ -263,24 +341,7 @@ export const chunks = query({
   },
   returns: v.union(
     v.object({ kind: v.literal("unstarted") }),
-    v.object({
-      kind: v.literal("started"),
-      control: versionValidator,
-      row: v.object({ version: v.optional(versionValidator), digest: v.string() }),
-      router: v.bytes(),
-      directory: v.optional(v.bytes()),
-      nested: v.array(
-        v.object({
-          address: v.array(v.string()),
-          router: v.bytes(),
-          directory: v.optional(v.bytes()),
-        }),
-      ),
-      chunks: v.array(v.object({ inc: v.number(), chunk: v.bytes() })),
-      maps: v.array(v.bytes()),
-      own: v.optional(v.number()),
-      adopted: v.boolean(),
-    }),
+    shippedValidator.extend({ adopted: v.boolean() }),
   ),
   handler: async (ctx, args) => {
     (await Capabilities.open(ctx.db)).check(args.identity, args.field, args.upTo, args.cap);
@@ -292,26 +353,13 @@ export const chunks = query({
       args.version,
       args.writer,
     );
-    if (answer.kind === "unstarted") return answer;
-    const directory = answer.directory;
-    return {
-      ...answer,
-      maps: answer.maps.map(stored),
-      router: stored(answer.router),
-      directory: directory === undefined ? undefined : stored(directory),
-      nested: answer.nested.map((each) => ({
-        address: [...each.address],
-        router: stored(each.router),
-        ...(each.directory === undefined ? {} : { directory: stored(each.directory) }),
-      })),
-      chunks: answer.chunks.map((each) => ({ inc: each.inc, chunk: stored(each.chunk) })),
-    };
+    return answer.kind === "unstarted" ? answer : { ...shipped(answer), adopted: answer.adopted };
   },
 });
 
 export const status = query({
   args: { writer: v.string(), field: v.string() },
-  returns: v.union(v.null(), v.object({ counter: v.number(), through: v.optional(v.number()) })),
+  returns: v.union(v.null(), statusValidator),
   handler: async (ctx, args) =>
     (await new Answers(new ConvexReads(ctx)).status(args.writer, args.field)) ?? null,
 });

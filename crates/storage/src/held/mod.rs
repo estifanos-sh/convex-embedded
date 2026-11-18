@@ -9,6 +9,7 @@
 mod base;
 mod call;
 mod containers;
+mod field;
 mod flush;
 mod record;
 mod saved;
@@ -29,6 +30,7 @@ use sequence::chunk::text::{Seg, Span, Text};
 pub use call::Controls;
 pub use call::{ROW_BOUND, Sweep};
 pub use containers::{Containers, Docs, Folds, Head, Pending};
+pub use field::{Field, Recorded};
 pub use flush::{Doc, Flush, Stored, Unsaved, Writing, mapped, shape, unmapped, unshape};
 pub use record::{Anchor, Delete, Insert, Mutation, Pair, Phase, Record, Target, Version};
 pub use saved::{Kept, Saved};
@@ -56,7 +58,7 @@ pub struct Landing {
     pub inserted: Vec<(Handle, u32)>,
 }
 
-pub struct Field {
+pub struct Chars {
     pub view: View,
     pub maps: Maps,
     /// The writer index the field's dictionary gave this device, once an answer named it.
@@ -82,7 +84,7 @@ pub struct Field {
     pub controls: Controls,
 }
 
-impl Field {
+impl Chars {
     /// The field as its seed: one incarnation holding the value at offsets `0..n` of run
     /// `[Inc(1)]`, which every device and the deployment build alike when no chunk is stored
     /// (build4.md §8).
@@ -121,6 +123,7 @@ impl Field {
             #[cfg(feature = "bench")]
             controls: Controls::default(),
         };
+        field.unsaved.routed();
         for chunk in chunks {
             field.unsaved.received(chunk);
             for seg in &chunk.text.segs {
@@ -269,7 +272,7 @@ impl Field {
         self.land(records, made, router, &|index| writer == Some(index))
     }
 
-    /// [`Field::apply`], with `mine` naming the writer indexes whose records are this device's
+    /// [`Chars::apply`], with `mine` naming the writer indexes whose records are this device's
     /// writer's rows: one whose record has gone lands seen by every base, at sequence 0, and
     /// keeps no landing (docs/spec/fields/base.yaml, Device).
     fn land(
@@ -756,6 +759,7 @@ impl Field {
         #[cfg(feature = "bench")]
         if self.controls.unadopted {
             self.view.router = router;
+            self.unsaved.routed();
             for map in made {
                 self.unsaved.mapped(&map);
                 self.maps.insert(map);
@@ -790,6 +794,7 @@ impl Field {
             }
         }
         self.view.router = router;
+        self.unsaved.routed();
         for (handle, spans) in moved {
             let mut at = handle;
             for span in spans {

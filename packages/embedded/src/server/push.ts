@@ -835,7 +835,9 @@ export class Push {
         );
       }
     }
-    await heads?.log(({ table, rowId }) => written.has(`${table}\u0000${rowId}`));
+    const landed =
+      (await heads?.log(({ table, rowId }) => written.has(`${table}\u0000${rowId}`), identity)) ??
+      [];
     if (born.size > 0) {
       if (ran !== undefined) most = Meter.most(most, ran, await meter.used());
       ran = undefined;
@@ -863,7 +865,7 @@ export class Push {
       room,
       cut ? "cut" : "end",
     );
-    return { answers, room };
+    return { answers, room, ...(landed.length === 0 ? {} : { chunks: landed }) };
   }
 
   /** {@link Verdicts}: the held verdicts up to the last one not applied, for a device reads an

@@ -34,6 +34,7 @@ pub fn run<E: From<StorageError>>(
     }
     let rebased = field.rebase(argument, version, client)?;
     let written = handler(&rebased)?;
-    let record = field.write(&written, field.sequence, client, mutation.clone())?;
+    let sequence = field.sequence();
+    let record = field.write(&written, sequence, client, mutation.clone())?;
     Ok(Ran { record, runs: 2 })
 }

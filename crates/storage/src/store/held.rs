@@ -15,7 +15,7 @@ use value::Value;
 use super::Txn;
 use crate::error::StorageError;
 use crate::fields::Kinds;
-use crate::held::{Field, Mutation, Saved};
+use crate::held::{Field, Mutation};
 use crate::keyspace::fields::Place;
 use crate::push::HeldRow;
 use crate::types::{
@@ -32,11 +32,11 @@ pub struct HeldPlace {
 }
 
 /// A held field a change moved: its reference, where it renders, and its view now.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Moved {
     pub field: String,
     pub place: HeldPlace,
-    pub view: String,
+    pub view: Value,
 }
 
 /// A held record the deployment refused, which its transaction keeps as a `rejected` revision of
@@ -45,7 +45,7 @@ pub struct Moved {
 #[derive(Clone, Debug)]
 pub struct Rejected {
     pub field: String,
-    pub shown: String,
+    pub shown: Value,
     pub mutation_id: String,
     pub time: f64,
     pub rejection: Rejection,
@@ -98,7 +98,7 @@ impl Holds {
             return 0;
         };
         let Some(handed) = handed else {
-            return field.sequence;
+            return field.sequence();
         };
         self.landings
             .get(name)
@@ -127,47 +127,69 @@ impl Holds {
     }
 
     /// The sequence and view of each of the fields `names` the store holds.
-    fn states(&self, names: &[String]) -> BTreeMap<String, (u64, String)> {
-        names
-            .iter()
-            .filter_map(|name| {
-                let field = self.fields.get(name)?;
-                Some((name.clone(), (field.sequence, field.render())))
-            })
-            .collect()
+    fn states(&mut self, names: &[String]) -> Result<BTreeMap<String, (u64, Value)>, StorageError> {
+        let mut states = BTreeMap::new();
+        for name in names {
+            if let Some(field) = self.fields.get_mut(name) {
+                states.insert(name.clone(), (field.sequence(), field.read()?));
+            }
+        }
+        Ok(states)
     }
 
     /// Each of the fields `before` names whose view moved since, with where it renders and its
     /// view now.
-    fn moved(&self, before: &BTreeMap<String, (u64, String)>) -> Vec<Moved> {
-        before
-            .iter()
-            .filter_map(|(name, (_, view))| {
-                let field = self.fields.get(name)?;
-                let place = self.places.get(name)?;
-                let now = field.render();
-                (now != *view).then(|| Moved {
+    fn moved(
+        &mut self,
+        before: &BTreeMap<String, (u64, Value)>,
+    ) -> Result<Vec<Moved>, StorageError> {
+        let mut moved = Vec::new();
+        for (name, (_, view)) in before {
+            let (Some(field), Some(place)) = (self.fields.get_mut(name), self.places.get(name))
+            else {
+                continue;
+            };
+            let now = field.read()?;
+            if now != *view {
+                moved.push(Moved {
                     field: name.clone(),
                     place: place.clone(),
                     view: now,
-                })
-            })
-            .collect()
+                });
+            }
+        }
+        Ok(moved)
     }
 }
 
-/// Whether the held store holds a field of `kind`: text today, every kind once the held store is
-/// generic over them.
+/// Whether the held store holds a field of `kind` (docs/spec/fields/merge.yaml, Holds).
 #[must_use]
-pub(super) const fn holds(kind: &Kind) -> bool {
-    matches!(kind, Kind::Text)
+pub(super) fn holds(kind: &Kind) -> bool {
+    matches!(kind, Kind::Text) || entries(kind)
+}
+
+/// Whether every container a field of `kind` declares is a keyed one: a set, a count, or a map
+/// whose fields are cells, values or such kinds.
+fn entries(kind: &Kind) -> bool {
+    match kind {
+        Kind::Set | Kind::Count => true,
+        Kind::Map(fields) => fields
+            .iter()
+            .all(|(_, inner)| matches!(inner, Kind::Cell | Kind::Value) || entries(inner)),
+        Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_) | Kind::Cell | Kind::Value => false,
+    }
 }
 
 impl MergeFieldDef {
     /// Whether the held store holds the field rather than its field log.
-    #[must_use]
-    pub(crate) fn held(&self) -> bool {
-        holds(&Kinds::of(self.kind, None))
+    pub(crate) fn held(&self) -> Result<bool, StorageError> {
+        let shape = self
+            .shape
+            .as_ref()
+            .map(value::Encoded::value)
+            .transpose()
+            .map_err(|refusal| StorageError::Invariant(format!("a held validator: {refusal}")))?;
+        Ok(holds(&Kinds::of(self.kind, shape.as_ref())))
     }
 }
 
@@ -193,13 +215,13 @@ impl Txn<'_> {
     fn held_landed(
         &self,
         holds: &mut Holds,
-        before: &BTreeMap<String, (u64, String)>,
+        before: &BTreeMap<String, (u64, Value)>,
     ) -> Result<(), StorageError> {
         let moved: Vec<(String, u64)> = before
             .iter()
             .filter_map(|(name, (sequence, _))| {
                 let field = holds.fields.get(name)?;
-                (field.sequence != *sequence).then(|| (name.clone(), field.sequence))
+                (field.sequence() != *sequence).then(|| (name.clone(), field.sequence()))
             })
             .collect();
         for (name, sequence) in moved {
@@ -233,6 +255,8 @@ impl Txn<'_> {
         let mut rendered = Vec::new();
         let mut holds = self.holds()?;
         let mut before = BTreeMap::new();
+        let mut commands = 0;
+        let mut written = Vec::new();
         for write in writes {
             let FieldWrite { row, field, value } = write;
             let RowKey { table, document_id } = row;
@@ -243,19 +267,15 @@ impl Txn<'_> {
             {
                 continue;
             }
-            let Value::String(written) = &value else {
-                return Err(untext(&table, &field));
-            };
             let name = super::reference(&table, &document_id, &field);
             if !holds.fields.contains_key(&name) {
+                let kind = self.fields_kind(&table, &field)?;
                 let seed = self
                     .doc_before(&table, &document_id)?
-                    .and_then(|mut doc| match doc.remove(&field) {
-                        Some(Value::String(text)) => Some(text),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                holds.fields.insert(name.clone(), Field::seed(&seed)?);
+                    .and_then(|mut doc| doc.remove(&field));
+                holds
+                    .fields
+                    .insert(name.clone(), Field::seed(&kind, seed.as_ref())?);
                 holds.places.insert(
                     name.clone(),
                     HeldPlace {
@@ -267,37 +287,52 @@ impl Txn<'_> {
             }
             before.entry(name.clone()).or_insert_with(|| {
                 (
-                    holds
-                        .fields
-                        .get(&name)
-                        .map_or_default(|field| field.sequence),
-                    String::new(),
+                    holds.fields.get(&name).map_or_default(Field::sequence),
+                    Value::Null,
                 )
             });
-            let argument = argument(args, declared, written);
+            let argument = argument(args, declared, &value);
             let version = holds.version(&name, argument.and(handed));
             let Some(held) = holds.fields.get_mut(&name) else {
                 return Err(unheld());
             };
             let counter = held.write(&value, version, 0, mutation.cloned().unwrap_or_default())?;
-            let shown = held.render();
-            if shown != *written {
-                rendered.push((
-                    (table.clone(), document_id.clone(), field.clone()),
-                    Value::String(shown),
-                ));
+            if let Some(counter) = counter {
+                commands += held.commands(counter);
+                written.push((name.clone(), counter));
             }
-            match (counter, mutation) {
-                (Some(counter), None) => held.fold(counter)?,
-                (Some(counter), Some(_)) => rows.push(HeldRow {
+            // docs/spec/fields/kinds.yaml, Commands
+            if commands > value::Limits::RECORD_COMMANDS {
+                for (name, counter) in &written {
+                    if let Some(field) = holds.fields.get_mut(name) {
+                        field.refuse(*counter)?;
+                    }
+                }
+                return Err(super::fields::crowded());
+            }
+            let Some(held) = holds.fields.get_mut(&name) else {
+                return Err(unheld());
+            };
+            let shown = held.read()?;
+            if shown != value {
+                rendered.push(((table.clone(), document_id.clone(), field.clone()), shown));
+            }
+            if let (Some(counter), Some(_)) = (counter, mutation) {
+                rows.push(HeldRow {
                     table,
                     row_id: document_id,
                     name: field,
                     field: name,
                     counter,
                     argument: argument.map(str::to_owned),
-                }),
-                (None, _) => {}
+                });
+            }
+        }
+        if mutation.is_none() {
+            for (name, counter) in written {
+                if let Some(held) = holds.fields.get_mut(&name) {
+                    held.fold(counter)?;
+                }
             }
         }
         self.held_landed(&mut holds, &before)?;
@@ -310,33 +345,25 @@ impl Txn<'_> {
 }
 
 /// The declared argument a write of `written` took as its whole value: the function's one
-/// declared text argument, or among several the one whose value the handler wrote, else none.
-fn argument<'a>(args: &Value, declared: &'a [(String, String)], written: &str) -> Option<&'a str> {
-    let mut texts = declared
+/// declared collaborative argument, or among several the one whose value the handler wrote, else
+/// none.
+fn argument<'a>(
+    args: &Value,
+    declared: &'a [(String, String)],
+    written: &Value,
+) -> Option<&'a str> {
+    let mut values = declared
         .iter()
-        .filter(|(_, kind)| kind == "text")
-        .filter_map(|(arg, _)| match args.get(arg) {
-            Some(Value::String(text)) => Some((arg.as_str(), text.as_str())),
-            _ => None,
-        });
-    let (first, value) = texts.next()?;
-    let mut rest = texts.peekable();
+        .filter_map(|(arg, _)| Some((arg.as_str(), args.get(arg)?)));
+    let (first, value) = values.next()?;
+    let mut rest = values.peekable();
     if rest.peek().is_none() {
         return Some(first);
     }
     std::iter::once((first, value))
         .chain(rest)
-        .find(|(_, text)| *text == written)
+        .find(|(_, value)| *value == written)
         .map(|(arg, _)| arg)
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn untext(table: &str, field: &str) -> StorageError {
-    StorageError::InvalidArgument(format!(
-        "{table}.{field}: a collaborative text that is not a string"
-    ))
 }
 
 #[cold]
@@ -356,13 +383,13 @@ impl Txn<'_> {
         work: &mut dyn FnMut(&mut Holds) -> Result<(), StorageError>,
     ) -> Result<Written, StorageError> {
         let mut holds = self.holds()?;
-        let before = holds.states(names);
+        let before = holds.states(names)?;
         holds.rejected.clear();
         work(&mut holds)?;
         self.held_landed(&mut holds, &before)?;
         holds.collect(&before.keys().collect::<Vec<_>>())?;
         self.held_flush(&mut holds, names)?;
-        let moved = holds.moved(&before);
+        let moved = holds.moved(&before)?;
         let rejected = std::mem::take(&mut holds.rejected);
         let places: Vec<Option<HeldPlace>> = rejected
             .iter()
@@ -380,7 +407,7 @@ impl Txn<'_> {
             };
             written.committed.extend(self.fields_refused_archive(
                 &(table, row, name),
-                Some(Value::String(rejected.shown)),
+                Some(rejected.shown),
                 &deferred,
                 rejected.rejection,
                 &mut written.kept,
@@ -392,7 +419,7 @@ impl Txn<'_> {
                 continue;
             };
             let runtime = self.store().runtime(&place.table)?;
-            doc.insert(place.name, Value::String(view));
+            doc.insert(place.name, view);
             committed.push(self.commit(
                 WriteBatch {
                     doc_writes: vec![DocWrite::listed(
@@ -427,8 +454,7 @@ impl Txn<'_> {
                 .iter()
                 .filter(|(_, field)| {
                     field
-                        .records
-                        .values()
+                        .recorded()
                         .any(|record| cut.contains(record.mutation.id.as_str()))
                 })
                 .filter_map(|(name, _)| Some((name.clone(), holds.places.get(name)?.clone())))
@@ -452,8 +478,7 @@ impl Txn<'_> {
                     continue;
                 };
                 let counters: Vec<i64> = field
-                    .records
-                    .values()
+                    .recorded()
                     .filter(|record| cut.contains(record.mutation.id.as_str()))
                     .map(|record| record.counter)
                     .collect();
@@ -484,7 +509,7 @@ impl Txn<'_> {
             let Some(stored) = self.driver.keys(&mut |keys| keys.held_read(at))? else {
                 continue;
             };
-            let field = Field::open(&Saved::decode(&stored)?)?;
+            let field = Field::open(&self.fields_kind(&table, &name)?, &stored)?;
             let reference = super::reference(&table, &row, &name);
             holds.fields.insert(reference.clone(), field);
             holds
@@ -544,13 +569,13 @@ impl Txn<'_> {
         table: &str,
         row: &str,
         field: &str,
-    ) -> Result<Option<String>, StorageError> {
-        Ok(self
-            .holds()?
+    ) -> Result<Option<Value>, StorageError> {
+        self.holds()?
             .fields
-            .get(&super::reference(table, row, field))
-            .filter(|field| !field.records.is_empty())
-            .map(Field::render))
+            .get_mut(&super::reference(table, row, field))
+            .filter(|field| field.pending())
+            .map(Field::read)
+            .transpose()
     }
 
     pub(crate) fn held_floor(&self, floor: Option<u64>) {

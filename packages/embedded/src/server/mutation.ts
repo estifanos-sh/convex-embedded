@@ -57,7 +57,7 @@ import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
 import { Settle } from "./settle";
 import { Schema } from "../sequence/schema";
-import { entryOf, Folds, valueOf } from "./folds";
+import { entryOf, Folds, valueOf, type Wake } from "./folds";
 import { Heads } from "./heads";
 import { Values } from "../sequence/values";
 import { Transport } from "./transport";
@@ -225,6 +225,7 @@ export class Mutation {
         ({ inserted, kind }) => !inserted && Heads.decode(kind) === undefined,
       );
       const renders: { table: string; rowId: string; field: string; value: unknown }[] = [];
+      const wakes = new Map<string, Wake>();
       for (const { table, rowId, field, ref, value, inserted, kind: declared } of writes) {
         const kind = Heads.decode(declared);
         if (inserted || kind === undefined) continue;
@@ -242,8 +243,14 @@ export class Mutation {
           written,
         });
         if (hosted === null) renders.push({ table, rowId, field, value: written });
-        else await Folds.wake(ctx, { field: ref, table, rowId, name: field });
+        else {
+          const key = `${table}\u0000${rowId}`;
+          const wake = wakes.get(key) ?? { table, rowId, fields: [] };
+          wake.fields.push({ field: ref, name: field });
+          wakes.set(key, wake);
+        }
       }
+      for (const wake of wakes.values()) await Folds.wake(ctx, wake);
       const appended =
         logged.length === 0 && bump.length === 0
           ? { logged: [], named: [], woken: [] }

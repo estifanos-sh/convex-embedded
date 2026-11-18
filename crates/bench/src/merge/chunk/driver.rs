@@ -12,19 +12,19 @@
 
 use remote::held::{
     Answer, Call, Chunks, Code, Controls, Durable, Fields, Held, Marker, Page, Pair, Resumed,
-    Settled, Status, Transition, Verdict, Version,
+    Settled, Shape, Status, Transition, Verdict, Version,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Writer;
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::fold::{Bound, Content, Fold};
+use sequence::chunk::fold::{Bound, Content, Edited, Fold};
 use sequence::chunk::key::{Author, Key, Run, Who, author};
 use sequence::chunk::map::Map;
 use sequence::chunk::mint::{Minted, mint};
 use sequence::chunk::op::Op;
 use sequence::chunk::text::{Span, Text};
 use sequence::chunk::writers::Writers;
-use storage::held::{Cell, Doc, Field, Kept, Phase, State};
+use storage::held::{Cell, Chars, Doc, Field, Kept, Phase, State};
 
 use super::world::{
     Container, Control, Out, Random, char_id, fault, id_char, ratio, translate, writer,
@@ -550,7 +550,8 @@ impl Deployment {
         let mut logged = Vec::new();
         let mut ran = false;
         let mut cut = false;
-        for (_, counter, ops) in &call.records {
+        for (_, counter, rows) in &call.records {
+            let ops = &root(rows)?;
             if let Some(receipt) = self.receipts.get(&(call.writer, *counter)).cloned() {
                 self.resent += 1;
                 if self.cells(&receipt.ops, own)? != self.cells(ops, own)? {
@@ -616,7 +617,10 @@ impl Deployment {
                         ops: ops.clone(),
                         correction: Some(correction.clone()),
                     });
-                    Verdict::Replaced(correction)
+                    Verdict::Replaced(vec![Edited {
+                        address: Vec::new(),
+                        ops: correction,
+                    }])
                 }
             };
             self.receipts.insert(
@@ -640,6 +644,7 @@ impl Deployment {
         Ok(Answer::Ran {
             ts: self.ts,
             verdicts,
+            chunks: Vec::new(),
         })
     }
 
@@ -803,6 +808,18 @@ impl Deployment {
         }
     }
 
+    /// The writer's first unfolded row.
+    fn status(&self, writer: Writer) -> Option<Status> {
+        self.rows
+            .iter()
+            .find(|row| row.writer == writer)
+            .and_then(|row| row.records.first())
+            .map(|logged| Status {
+                counter: logged.counter,
+                through: None,
+            })
+    }
+
     /// A chunk answer for a device whose control version is `held`.
     fn chunks(&self, held: Option<Version>, writer: Writer) -> Chunks {
         let since = held.filter(|held| {
@@ -833,8 +850,16 @@ impl Deployment {
             page: self.page(),
             writer,
             own: self.writers.get(&writer),
-            router: self.field.router.clone(),
-            chunks,
+            status: self.status(writer),
+            containers: vec![Shape {
+                address: Vec::new(),
+                router: self.field.router.clone(),
+                shelves: None,
+            }],
+            docs: chunks
+                .iter()
+                .filter_map(|chunk| Some((chunk.inc, chunk.encode().ok()?)))
+                .collect(),
             maps,
         }
     }
@@ -853,16 +878,9 @@ impl Deployment {
                 .push((name.clone(), self.chunks(*version, device.held.writer)));
         }
         for (writer, name) in &wanted.status {
-            let first = self
-                .rows
-                .iter()
-                .find(|row| row.writer == *writer)
-                .and_then(|row| row.records.first())
-                .map(|logged| Status {
-                    counter: logged.counter,
-                    through: None,
-                });
-            transition.status.push((*writer, name.clone(), first));
+            transition
+                .status
+                .push((*writer, name.clone(), self.status(*writer)));
         }
         for marker in &self.markers {
             if wanted.markers.contains(&marker.writer) {
@@ -996,7 +1014,7 @@ impl World {
         let mut devices = Vec::new();
         let mut ledger = Ledger::default();
         for index in 0..config.devices {
-            let field = Field::seed(&text).map_err(|error| held(&error))?;
+            let field = Field::Text(Chars::seed(&text).map_err(|error| held(&error))?);
             let mut driver = Held::new(writer(index + 1));
             driver.controls = config.controls;
             driver.hold(FIELD);
@@ -1088,7 +1106,7 @@ impl World {
         if device.deleted.is_empty() {
             return Ok(());
         }
-        let Some(field) = device.fields.get(FIELD) else {
+        let Some(field) = device.fields.get(FIELD).and_then(Field::chars) else {
             return Ok(());
         };
         let shown = field
@@ -1107,6 +1125,7 @@ impl World {
             .devices
             .get(index)
             .and_then(|device| device.fields.get(FIELD))
+            .and_then(Field::chars)
             .map_or_default(|field| usize::try_from(field.view.total().shown).unwrap_or(0));
         if roll < self.config.deletes && shown > 0 {
             let at = self.random.below(shown);
@@ -1130,7 +1149,8 @@ impl World {
         let render = device
             .fields
             .get(FIELD)
-            .map_or_else(String::new, Field::render);
+            .and_then(Field::chars)
+            .map_or_else(String::new, Chars::render);
         device.snapshots.push(ids(&render));
         device.durable = device
             .held
@@ -1141,7 +1161,11 @@ impl World {
 
     pub(super) fn delete(&mut self, index: usize, at: usize, len: usize) -> Out<()> {
         let device = self.devices.get_mut(index).ok_or("device")?;
-        let field = device.fields.get_mut(FIELD).ok_or("field")?;
+        let field = device
+            .fields
+            .get_mut(FIELD)
+            .and_then(Field::chars_mut)
+            .ok_or("field")?;
         let before = field.render();
         let counter = field
             .delete(
@@ -1168,7 +1192,11 @@ impl World {
         let text: String = typed.iter().map(|id| id_char(*id)).collect();
         let light = self.config.light;
         let device = self.devices.get_mut(index).ok_or("device")?;
-        let field = device.fields.get_mut(FIELD).ok_or("field")?;
+        let field = device
+            .fields
+            .get_mut(FIELD)
+            .and_then(Field::chars_mut)
+            .ok_or("field")?;
         let anchor = if light {
             None
         } else {
@@ -1430,7 +1458,7 @@ impl World {
             })
             .collect();
         for device in &self.devices {
-            let Some(field) = device.fields.get(FIELD) else {
+            let Some(field) = device.fields.get(FIELD).and_then(Field::chars) else {
                 failures.views += 1;
                 continue;
             };
@@ -1840,12 +1868,16 @@ fn drained(n: usize, micros: u64, every: usize, unlined: bool) -> Out<serde_json
 
 /// Whether the device holds records no call has carried yet.
 fn device_unanswered(device: &Device) -> bool {
-    device.fields.get(FIELD).is_some_and(|field| {
-        field
-            .records
-            .values()
-            .any(|record| record.phase != storage::held::Phase::Sent)
-    })
+    device
+        .fields
+        .get(FIELD)
+        .and_then(Field::chars)
+        .is_some_and(|field| {
+            field
+                .records
+                .values()
+                .any(|record| record.phase != storage::held::Phase::Sent)
+        })
 }
 
 /// The drain gate: 0 halvings, no send gated on a fold, every record answered, with runs at
@@ -2071,6 +2103,7 @@ fn flip() -> Out<()> {
         .devices
         .first()
         .and_then(|device| device.fields.get(FIELD))
+        .and_then(Field::chars)
         .and_then(|field| field.records.keys().nth(1).copied())
         .ok_or("flip: a second record")?;
     let writer = world.devices.first().ok_or("device")?.held.writer;
@@ -2135,7 +2168,8 @@ fn resent(kept: bool) -> Out<(Pair, Pair, usize)> {
     let device = world.device(0)?;
     let writer = device.held.writer;
     let mut resumed = Vec::new();
-    for (name, field) in &mut device.fields {
+    for (name, held_field) in &mut device.fields {
+        let field = held_field.chars_mut().ok_or("a held text")?;
         let mut saved = field.save().map_err(|error| held(&error))?;
         for record in &mut saved.records {
             *record = Kept::decode(&record.encode().map_err(|error| held(&error))?)
@@ -2144,7 +2178,7 @@ fn resent(kept: bool) -> Out<(Pair, Pair, usize)> {
                 record.pair = Pair::default();
             }
         }
-        *field = Field::open(&saved).map_err(|error| held(&error))?;
+        *field = Chars::open(&saved).map_err(|error| held(&error))?;
         for record in field.records.values() {
             if record.phase != Phase::Local {
                 resumed.push(Resumed {
@@ -2244,7 +2278,11 @@ fn jobbed(deletes: bool) -> Out<Jobbed> {
     let job = world.next_id;
     world.next_id += 1;
     let device = world.device(0)?;
-    let field = device.fields.get_mut(FIELD).ok_or("field")?;
+    let field = device
+        .fields
+        .get_mut(FIELD)
+        .and_then(Field::chars_mut)
+        .ok_or("field")?;
     let counter = if deletes {
         field.delete(3, 1)
     } else {
@@ -2278,7 +2316,8 @@ fn jobbed(deletes: bool) -> Out<Jobbed> {
             .devices
             .get(index)
             .and_then(|device| device.fields.get(FIELD))
-            .map_or_else(String::new, Field::render)
+            .and_then(Field::chars)
+            .map_or_else(String::new, Chars::render)
     };
     let settled = shown(&world, 0);
     if deletes {
@@ -2291,6 +2330,7 @@ fn jobbed(deletes: bool) -> Out<Jobbed> {
         .devices
         .first()
         .and_then(|device| device.fields.get(FIELD))
+        .and_then(Field::chars)
         .is_some_and(|field| field.own.is_some());
     Ok(Jobbed {
         indexed: (indexed, known),
@@ -2362,13 +2402,13 @@ fn folded(n: u32, paged: bool) -> Out<serde_json::Value> {
                 chars,
             });
         }
-        Field::install(
+        Chars::install(
             sequence::chunk::router::Router::new(entries),
             &chunks,
             sequence::chunk::map::Maps::default(),
         )
     } else {
-        Field::seed(&text)
+        Chars::seed(&text)
     }
     .map_err(|error| held(&error))?;
     field.flush().map_err(|error| held(&error))?;
@@ -2422,6 +2462,7 @@ fn keystroke(world: &mut World, index: usize, cursor: &mut usize) -> Out<()> {
         .devices
         .get(index)
         .and_then(|device| device.fields.get(FIELD))
+        .and_then(Field::chars)
         .map_or_default(|field| usize::try_from(field.view.total().shown).unwrap_or(0));
     if world.random.next() < 0.05 {
         *cursor = world.random.below(shown + 1);
@@ -2463,7 +2504,7 @@ fn reopened(n: usize, seed: u32) -> Out<(Failures, Option<usize>)> {
     device.held.hold(FIELD);
     device.fields.insert(
         FIELD.to_owned(),
-        Field::seed(&unseen).map_err(|error| held(&error))?,
+        Field::Text(Chars::seed(&unseen).map_err(|error| held(&error))?),
     );
     device.offline = true;
     device.delivered = 0;
@@ -2491,6 +2532,7 @@ fn reopened(n: usize, seed: u32) -> Out<(Failures, Option<usize>)> {
         .devices
         .get(1)
         .and_then(|device| device.fields.get(FIELD))
+        .and_then(Field::chars)
         .and_then(|field| {
             field
                 .render()
@@ -2555,5 +2597,13 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
                 .map_err(|_| "chunk driver reopen: seeds".to_owned())?,
         ),
         _ => Err("usage: chunk driver contract <seeds> [control] | stale [digest] | flip | resend | job | fold <n> | order [anchor] | drain [unlined] | reopen <seeds> | kernel [open|once]".to_owned()),
+    }
+}
+
+/// A text record's root ops: its rows are one, at the root.
+fn root(rows: &[Edited]) -> Out<Vec<Op>> {
+    match rows {
+        [only] if only.address.is_empty() => Ok(only.ops.clone()),
+        _ => Err("a text record's rows are its root's".to_owned()),
     }
 }

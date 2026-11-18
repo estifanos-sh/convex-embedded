@@ -28,6 +28,7 @@ import {
 } from "../../sequence/chunk/fold";
 import { ItemId } from "../../sequence/chunk/items";
 import { Keyeds } from "../../sequence/chunk/keyed";
+import { Tree } from "../../sequence/chunk/tree";
 import { Author, type El, type Inc, Key, OWN, type Run, Runs } from "../../sequence/chunk/key";
 import { KeyMap, KeyMaps } from "../../sequence/chunk/map";
 import { Marks, type Shown } from "../../sequence/chunk/marks";
@@ -42,6 +43,7 @@ import { Container, type Holding } from "./container";
 import type { Further } from "./further";
 import { Part } from "./part";
 import { type Fields, type Reads, stored } from "./store";
+import { Subtrees } from "./subtrees";
 import { UNFOLDED, digest } from "./version";
 import type { Nesting, Plain } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
@@ -736,13 +738,6 @@ export class Field {
     const container = part.container;
     const kind = container.kind;
     const levels = LEVELS - part.address.length;
-    if (container.content === "tree") {
-      const wanted = new Map<Inc, Holding>();
-      for (const entry of container.router.entries) wanted.set(entry.inc, "chunk");
-      for (const shelf of container.index.shelves) wanted.set(shelf.number, "ids");
-      if (!(await this.#read(container, wanted, further))) return undefined;
-      return Fold.ops(kind, part.view, now, author, counter, levels);
-    }
     const loaded = await this.#loading(
       () => (this.#adopted ? Fold.value(kind, part.view) : part.spliced(row)),
       further,
@@ -751,6 +746,15 @@ export class Field {
     const old = loaded.value;
     if (old === undefined) throw new EmbeddedInvariantError("chunked: a container unspliced");
     if (container.content === "keyed") return new Keyeds(kind).diff(old, now);
+    if (container.content === "tree") {
+      const subtrees = new Subtrees(old, now);
+      const standing = await this.#loading(() => subtrees.standing(part.fold), further);
+      if (standing === undefined) return undefined;
+      const wanted = new Map<Inc, Holding>();
+      for (const node of standing.value) wanted.set(incOf(node.key.run), "chunk");
+      if (!(await this.#read(container, wanted, further))) return undefined;
+      return Tree.diff(standing.value, subtrees.written, author, counter, part.fold.router, levels);
+    }
     if (Values.equal(old, now)) return [];
     const units = Field.#units(container.content, old, now);
     let prefix = 0;

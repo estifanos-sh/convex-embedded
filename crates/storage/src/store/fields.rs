@@ -201,7 +201,7 @@ fn too_large() -> StorageError {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn crowded() -> StorageError {
+pub(super) fn crowded() -> StorageError {
     StorageError::Inadmissible(
         crate::types::Refusal::LimitExceeded,
         format!(
@@ -3318,10 +3318,10 @@ impl Txn<'_> {
             return Ok(());
         };
         let held = self.doc_before(table, id)?;
-        for def in &runtime.def.merge_fields {
-            if def.held() {
+        for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
+            if super::held::holds(kind) {
                 if let Some(view) = self.held_view(table, id, &def.field)? {
-                    put_path(object, &def.field, Some(Value::String(view)));
+                    put_path(object, &def.field, Some(view));
                 }
                 continue;
             }

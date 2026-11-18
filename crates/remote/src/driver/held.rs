@@ -7,7 +7,6 @@
 use std::collections::BTreeMap;
 
 use sequence::Writer;
-use sequence::chunk::codec::Chunk;
 use sequence::chunk::map::Map;
 use sequence::chunk::router::Router;
 use value::{Hex, Reader};
@@ -17,7 +16,7 @@ use crate::{
     RemoteError, RemoteResult,
     codec::Object,
     fields::Fields,
-    held::{Chunks, Code, Held, Marker, Page, Settled, Status, Transition, Version},
+    held::{Chunks, Code, Held, Marker, Page, Settled, Shape, Status, Transition, Version},
     protocol,
     sync::{FunctionResult, SubscriberId, Value},
 };
@@ -87,6 +86,23 @@ impl Watch {
         ids.iter()
             .filter_map(|id| self.named.get(id).cloned())
             .collect()
+    }
+
+    /// The chunks a push answered for the held fields it folded in its write, each by the held
+    /// name its wire reference was asked under; a reference no read named is no field held here.
+    pub(crate) fn landed(
+        &self,
+        held: &Held,
+        landed: Vec<(String, Value)>,
+    ) -> RemoteResult<Vec<(String, Chunks)>> {
+        let mut out = Vec::with_capacity(landed.len());
+        for (field, value) in landed {
+            let Some((name, _)) = self.wired.iter().find(|(_, wired)| **wired == field) else {
+                continue;
+            };
+            out.push((name.clone(), chunks(value, held.writer)?));
+        }
+        Ok(out)
     }
 
     /// Takes up every answer that moved since the last turn as one transition, then holds open
@@ -292,6 +308,7 @@ fn chunks(value: Value, writer: Writer) -> RemoteResult<Chunks> {
             "chunks",
             "maps",
             "own",
+            "status",
         ],
     )?;
     let page = page(wire.required("row")?)?;
@@ -299,25 +316,40 @@ fn chunks(value: Value, writer: Writer) -> RemoteResult<Chunks> {
         "unstarted" => Ok(Chunks::Unstarted { page }),
         "started" => {
             let control = version(wire.required("control")?)?;
-            if wire.peek("directory").is_some()
-                || wire.peek("nested").is_some_and(|nested| match nested {
-                    Value::Array(nested) => !nested.is_empty(),
-                    _ => true,
-                })
-            {
-                return Err(RemoteError::protocol(
-                    "embedded:pull chunks of a text answered containers",
-                ));
-            }
             let router = wire.bytes("router")?;
-            let router =
-                Router::read(&mut Reader::new(&router)).map_err(|_| undecoded("router"))?;
-            let mut held = Vec::new();
+            let mut containers = vec![Shape {
+                address: Vec::new(),
+                router: Router::read(&mut Reader::new(&router)).map_err(|_| undecoded("router"))?,
+                shelves: wire.present("directory").map(shelves).transpose()?,
+            }];
+            if wire.peek("nested").is_some() {
+                for nested in wire.array("nested")? {
+                    let mut nested = Fields::exact(
+                        nested,
+                        "nested container",
+                        &["address", "router", "directory"],
+                    )?;
+                    let mut address = Vec::new();
+                    for key in nested.array("address")? {
+                        let Value::String(key) = key else {
+                            return Err(undecoded("address"));
+                        };
+                        address.push(key);
+                    }
+                    let router = nested.bytes("router")?;
+                    containers.push(Shape {
+                        address,
+                        router: Router::read(&mut Reader::new(&router))
+                            .map_err(|_| undecoded("router"))?,
+                        shelves: nested.present("directory").map(shelves).transpose()?,
+                    });
+                }
+            }
+            let mut docs = Vec::new();
             for chunk in wire.array("chunks")? {
                 let mut chunk = Fields::exact(chunk, "chunk", &["inc", "chunk"])?;
                 let inc = u32::try_from(chunk.count("inc")?).map_err(|_| undecoded("inc"))?;
-                let bytes = chunk.bytes("chunk")?;
-                held.push(Chunk::decode(&bytes, inc).map_err(|_| undecoded("chunk"))?);
+                docs.push((inc, chunk.bytes("chunk")?));
             }
             let mut maps = Vec::new();
             if wire.peek("maps").is_some() {
@@ -332,13 +364,15 @@ fn chunks(value: Value, writer: Writer) -> RemoteResult<Chunks> {
                 .optional_count("own")?
                 .map(|own| u32::try_from(own).map_err(|_| undecoded("own")))
                 .transpose()?;
+            let status = counted(wire.required("status")?)?;
             Ok(Chunks::Started {
                 control,
                 page,
                 writer,
                 own,
-                router,
-                chunks: held,
+                status,
+                containers,
+                docs,
                 maps,
             })
         }
@@ -348,14 +382,23 @@ fn chunks(value: Value, writer: Writer) -> RemoteResult<Chunks> {
     }
 }
 
+fn shelves(value: Value) -> RemoteResult<Vec<u8>> {
+    match value {
+        Value::Bytes(bytes) => Ok(bytes),
+        _ => Err(undecoded("shelves")),
+    }
+}
+
 fn status(value: Value) -> RemoteResult<Option<Status>> {
     let mut wire = Fields::exact(value, "status answer", &["status"])?;
-    let Some(status) = wire
-        .present("status")
-        .filter(|status| *status != Value::Null)
-    else {
+    Ok(wire.present("status").map(counted).transpose()?.flatten())
+}
+
+/// A writer's first unfolded row of a field, none where it has none.
+fn counted(status: Value) -> RemoteResult<Option<Status>> {
+    if status == Value::Null {
         return Ok(None);
-    };
+    }
     let mut status = Fields::exact(status, "status", &["counter", "through"])?;
     let through = if status.peek("through").is_some() {
         Some(status.integer("through")?)

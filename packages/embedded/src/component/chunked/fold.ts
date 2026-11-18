@@ -17,6 +17,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { Writer as Bytes } from "../../lib/writer";
 import type { Edited } from "../../sequence/chunk/fold";
+import type { Op } from "../../sequence/chunk/op";
 import type { Kind } from "../../sequence/schema";
 import type { Doc, Id } from "../server";
 import { Field, type Judged, type Written } from "./field";
@@ -24,7 +25,7 @@ import { Records } from "./records";
 import { type Store, stored } from "./store";
 import { type Cursor, UNFOLDED, type Version, sameVersion, digest } from "./version";
 import type { Collected, Holding, Settled, Wedged } from "../../../../../docs/spec/fields/log.yaml";
-import type { Versioned } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Last, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 
 /** Why a fold flips a record, and the code its marker carries (build4.md §4, build5.md §4.3). */
 export const FLIPS = {
@@ -43,6 +44,10 @@ export type Flip = keyof typeof FLIPS;
 
 /** {@link Settled}: the most rows one slice reads. */
 export const ROWS = 1024;
+
+/** The last commit timestamp a row can carry: a row the transaction itself inserted holds the
+ * commit placeholder, which sorts at the int64 maximum, past it. */
+const END = 2n ** 63n - 2n;
 
 export interface Asked {
   readonly field: string;
@@ -190,7 +195,18 @@ export class Folding {
     }
     const narrowed = control.narrowed;
     const limit = narrowed ?? Number.MAX_SAFE_INTEGER;
-    const rows = await this.store.rows(asked.field, control.cursor, this.store.snapshot, ROWS);
+    const own: Doc<"chunkRows">[] = [];
+    for (const id of asked.own ?? []) {
+      const row = await this.store.row(id);
+      if (row !== null) own.push(row);
+    }
+    const ordered = own.some((row) => !Folding.#commutes(field.kind, row));
+    const rows = await this.store.rows(
+      asked.field,
+      control.cursor,
+      ordered ? END : this.store.snapshot,
+      ROWS,
+    );
     await this.#read(
       asked.field,
       rows.map((row) => row.writer),
@@ -241,10 +257,8 @@ export class Folding {
         break;
       }
     }
-    if (asked.own !== undefined && !more && narrowed === undefined)
-      for (const id of asked.own) {
-        const row = await this.store.row(id);
-        if (row === null) continue;
+    if (!more && narrowed === undefined)
+      for (const row of own) {
         await this.#own(field, row, given, bound, control.seed);
         changed = true;
       }
@@ -301,8 +315,9 @@ export class Folding {
     seed: string | undefined,
   ): Promise<void> {
     if (row.seed !== undefined && row.seed !== seed) throw new ConvexError({ code: FLIPS.seed });
+    const records = Records.decode(row.records).records;
     const own = await this.#index(field, row.writer, given);
-    for (const record of Records.decode(row.records).records) {
+    for (const record of records) {
       const ops: Edited[] = [...record.ops, ...(record.correction ?? [])];
       await field.need(ops, own);
       const judged = await field.judge(ops, own);
@@ -312,6 +327,41 @@ export class Folding {
         throw new ConvexError({ code: FLIPS.limit });
     }
     await this.store.delete("chunkRows", row._id);
+  }
+
+  /** Whether every op of `row` folds to one state whatever rows fold before or after it. A row
+   * holding another folds after every row committed before it ({@link Last}): its slice reads
+   * the log past the snapshot, so a row a concurrent push commits there conflicts this one. */
+  static #commutes(this: void, kind: Kind, row: Doc<"chunkRows">): boolean {
+    return Records.decode(row.records).records.every((record) =>
+      [...record.ops, ...(record.correction ?? [])].every((edited) =>
+        edited.ops.every((op) => Folding.#commuting(kind, op)),
+      ),
+    );
+  }
+
+  /** Whether `op` of a field of `kind` folds to one state whatever rows fold before or after it:
+   * a text's insert or delete, an item or node put or dropped, and a count field's difference. A
+   * move, a hang, an item's set, a mark and every other keyed op leave what the last folded wrote,
+   * a difference under a map's key included, which an unset of the key takes. */
+  static #commuting(this: void, kind: Kind, op: Op): boolean {
+    switch (op.kind) {
+      case "insert":
+      case "delete":
+      case "put":
+      case "drop":
+      case "nest":
+        return true;
+      case "keyed":
+        return kind.kind === "count" && op.edit.kind === "count";
+      case "ahead":
+        return Folding.#commuting(kind, op.op);
+      case "mark":
+      case "move":
+      case "set":
+      case "hang":
+        return false;
+    }
   }
 
   /** {@link Asked}'s slice narrowed after a failed fold: half the records the last one tried, or,

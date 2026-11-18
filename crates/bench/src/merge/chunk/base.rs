@@ -1,6 +1,6 @@
 //! wbase's oracle under hybrid H, in process (arch/writers build5.md §9): typists each on a
 //! device of its own, a client each, every write a whole value diffed against `B(V, client)`, the
-//! keyed view at the version the client last applied plus its own calls (`Field::write`).
+//! keyed view at the version the client last applied plus its own calls (`Chars::write`).
 //!
 //! - `await`: a typist reads the value it was handed, writes, and waits for its own read-back;
 //! - `editor`: a typist keeps typing on its own value, calling on every keystroke, and applies
@@ -24,7 +24,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Writer;
 use sequence::chunk::op::Op;
 use serde_json::{Value, json};
-use storage::held::Field;
+use storage::held::Chars;
 
 use super::replica::{Deployment, Folded, held};
 use super::world::{Out, Random, char_id, id_char, ratio, writer};
@@ -69,7 +69,7 @@ struct Client {
 }
 
 struct Device {
-    field: Field,
+    field: Chars,
     writer: Writer,
     clients: Vec<Client>,
     wire: FxHashSet<i64>,
@@ -127,7 +127,7 @@ impl World {
         let text: String = (0..SEED).map(id_char).collect();
         let mut devices = Vec::new();
         for index in 0..config.writers {
-            let mut field = Field::seed(&text).map_err(|error| held(&error))?;
+            let mut field = Chars::seed(&text).map_err(|error| held(&error))?;
             field.controls.writer = config.writer;
             let mut clients: Vec<Client> = (1..=config.typists)
                 .map(|id| Client::new(id, true, &text))

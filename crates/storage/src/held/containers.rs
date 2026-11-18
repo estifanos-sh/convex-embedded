@@ -12,7 +12,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use sequence::Kind;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self, Bound, Chunks, Content, Doc as Read, Edited, Fold, View, Views};
 use sequence::chunk::items::{Ids, Index, ItemId, Items, Placed};
@@ -23,9 +22,11 @@ use sequence::chunk::map::{Map, Maps};
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Span, Text};
+use sequence::{Kind, Writer};
 use value::{Limits, Reader, Refusal, Value, Writer as Bytes};
 
 use super::flush::{Doc, Flush, Stored, Writing, mapped, shape, unmapped, unshape};
+use super::record::{Mutation, Pair, Phase, Version};
 
 use super::view::lost;
 use crate::error::StorageError;
@@ -174,15 +175,21 @@ impl Docs {
     }
 }
 
-/// A pending record: the call that authored it, the landing its commit took, and its ops on each
-/// container it changed.
+/// A pending record: the call that authored it, the mutation whose commit made it, the landing
+/// its commit took, its ops on each container it changed, and where it stands on the wire: keyed
+/// when written, it is minted by naming the writer whose call carries it and the pair it keyed
+/// against, which it goes with again, byte for byte, after a reopen (docs/spec/sync/push.yaml,
+/// Lost).
 #[derive(Clone, Debug)]
 pub struct Pending {
     pub counter: i64,
+    pub mutation: Mutation,
     pub client: u32,
     pub sequence: u64,
     pub edits: Vec<Edited>,
-    pub sent: bool,
+    pub phase: Phase,
+    pub writer: Option<Writer>,
+    pub pair: Pair,
 }
 
 /// A head's landing, kept while a live client can still name a version before it: each doc it
@@ -933,13 +940,15 @@ impl Containers {
         Ok(edits)
     }
 
-    /// Writes the whole value `written` as `client`'s call, against its base at `version`: a
-    /// record of the diff, or none when it changes nothing. Its keys and ids are minted now.
+    /// Writes the whole value `written` as `client`'s call in `mutation`, against its base at
+    /// `version`: a record of the diff, or none when it changes nothing. Its keys and ids are
+    /// minted now.
     pub fn write(
         &mut self,
         written: &Value,
         version: u64,
         client: u32,
+        mutation: Mutation,
     ) -> Result<Option<i64>, StorageError> {
         let edits = self.edits(written, version, client)?;
         if edits.is_empty() {
@@ -947,13 +956,7 @@ impl Containers {
         }
         self.counter += 1;
         self.sequence += 1;
-        let record = Pending {
-            counter: self.counter,
-            client,
-            sequence: self.sequence,
-            edits,
-            sent: false,
-        };
+        let record = Pending::new(self.counter, mutation, client, self.sequence, edits);
         self.fresh()?;
         let mut view = std::mem::take(&mut self.view);
         let mut traced = Vec::new();
@@ -994,13 +997,13 @@ impl Containers {
         .map_err(crate::fields::engine)?;
         self.fresh()?;
         let mut view = self.view.clone();
-        let record = Pending {
-            counter: self.counter + 1,
+        let record = Pending::new(
+            self.counter + 1,
+            Mutation::default(),
             client,
-            sequence: self.sequence + 1,
+            self.sequence + 1,
             edits,
-            sent: false,
-        };
+        );
         self.fold_into(&[], &mut view, &[&record], &mut Vec::new())?;
         fold::render(&self.kind, &self.shown(&view)).map_err(crate::fields::engine)
     }
@@ -1075,7 +1078,9 @@ impl Containers {
                 }
             }
             for map in head.maps {
-                self.replaced.insert((at, Read::Chunk(map.inc)));
+                // A retired incarnation's readers fold again over the ones it moved into, whatever
+                // the landed records explain: the head's router no longer names it.
+                self.dirty.insert((at, Read::Chunk(map.inc)));
                 self.unsaved_docs.insert((at, Doc::Chunk, map.inc));
                 self.unsaved_maps.push((at, map.clone()));
                 if let Some(old) = docs.chunks.remove(&map.inc) {
@@ -1118,17 +1123,72 @@ impl Containers {
         Some(record)
     }
 
-    /// The first `count` unsent records go on the wire: their ops, in counter order.
+    /// C2 for a field whose records are keyed when written: the first `limit` unsent records,
+    /// in counter order, are minted, each local one now; answers those it minted now.
+    pub fn mint(&mut self, limit: usize) -> Vec<i64> {
+        let mut minted = Vec::new();
+        for record in self
+            .records
+            .values_mut()
+            .filter(|record| record.phase != Phase::Sent)
+            .take(limit)
+        {
+            if record.phase == Phase::Local {
+                record.phase = Phase::Minted;
+                minted.push(record.counter);
+            }
+        }
+        self.unsaved_records.extend(minted.iter().copied());
+        minted
+    }
+
+    /// The records `minted` name the writer whose call carries them and the pair they keyed
+    /// against.
+    pub fn stamp(&mut self, minted: &[i64], writer: Writer, pair: Pair) {
+        for counter in minted {
+            if let Some(record) = self.records.get_mut(counter) {
+                record.writer = Some(writer);
+                record.pair = pair;
+                self.unsaved_records.insert(*counter);
+            }
+        }
+    }
+
+    /// C3: how many of the minted unsent records, in counter order, one call carries: the longest
+    /// prefix whose rows fit `bound` bytes. A record alone past it is refused.
+    pub fn size(&self, bound: usize) -> Result<usize, StorageError> {
+        let mut bytes = 0;
+        let mut taken = 0;
+        for record in self.records.values() {
+            match record.phase {
+                Phase::Sent => continue,
+                Phase::Local => break,
+                Phase::Minted => {}
+            }
+            let row = record.row()?.len();
+            if bytes + row > bound {
+                if taken == 0 {
+                    return Err(super::call::oversized(row, bound));
+                }
+                break;
+            }
+            bytes += row;
+            taken += 1;
+        }
+        Ok(taken)
+    }
+
+    /// The first `count` minted records go on the wire: their ops, in counter order.
     pub fn send(&mut self, count: usize) -> Vec<(i64, Vec<Edited>)> {
         let mut out = Vec::new();
         for record in self.records.values_mut() {
-            if out.len() == count {
+            if out.len() == count || record.phase == Phase::Local {
                 break;
             }
-            if record.sent {
+            if record.phase == Phase::Sent {
                 continue;
             }
-            record.sent = true;
+            record.phase = Phase::Sent;
             out.push((record.counter, record.edits.clone()));
         }
         out
@@ -1137,9 +1197,136 @@ impl Containers {
     /// A record on the wire the deployment answered not run, or whose call closed: it leads the
     /// next call byte for byte.
     pub fn keep(&mut self, counter: i64) {
-        if let Some(record) = self.records.get_mut(&counter) {
-            record.sent = false;
+        if let Some(record) = self.records.get_mut(&counter)
+            && record.phase == Phase::Sent
+        {
+            record.phase = Phase::Minted;
         }
+    }
+
+    /// C6: a minted record the deployment never logged goes back to local, for the next call to
+    /// mint under the writer it carries. Its ops were keyed when written, under the keys and ids
+    /// its fold holds in the view, so they stay.
+    pub fn release(&mut self, counter: i64) {
+        if let Some(record) = self.records.get_mut(&counter)
+            && record.phase != Phase::Local
+        {
+            record.phase = Phase::Local;
+            record.writer = None;
+            record.pair = Pair::default();
+            self.unsaved_records.insert(counter);
+        }
+    }
+
+    /// The view as it showed once the record `counter` was written: head ⊕ the pending records
+    /// through it.
+    // docs/spec/mutations/revisions.yaml, AfterImage
+    pub fn image(&mut self, counter: i64) -> Result<Value, StorageError> {
+        if self.records.range(counter + 1..).next().is_none() {
+            return self.read();
+        }
+        let mut over = vec![Docs::default(); self.head.len()];
+        let records: Vec<&Pending> = self.records.range(..=counter).map(|(_, r)| r).collect();
+        self.fold_into(&[], &mut over, &records, &mut Vec::new())?;
+        fold::render(&self.kind, &self.shown(&over)).map_err(crate::fields::engine)
+    }
+
+    /// The first state of a field no answer holds yet: each container empty, the row's `value`
+    /// then adopted into them as an outside write, as the deployment's first state adopts it
+    /// (build5.md §2.2), under the outside writer's author at the dictionary's first index.
+    pub fn seed(kind: Kind, value: &Value) -> Result<Self, StorageError> {
+        let mut field = Self::empty(kind)?;
+        let mut next = 0;
+        let edits = fold::diff(
+            &field.kind,
+            &field.shown(&[]),
+            value,
+            Author::device(Who::Index(0)),
+            &mut next,
+            levels(&[]),
+        )
+        .map_err(crate::fields::engine)?;
+        if !edits.is_empty() {
+            field.headed(&Pending::new(0, Mutation::default(), 0, 0, edits))?;
+        }
+        field.unsaved_shapes = (0..field.head.len()).collect();
+        Ok(field)
+    }
+
+    /// `record` folded into the head as a fold of the deployment's would: each document it moved
+    /// replaced in the head, the view folding again over it. Answers each container it moved as
+    /// it stood before, for a base before it.
+    fn headed(&mut self, record: &Pending) -> Result<Vec<(usize, Docs)>, StorageError> {
+        let mut replaced = Vec::new();
+        let mut over = vec![Docs::default(); self.head.len()];
+        if let Some(refused) = self.fold_into(&[], &mut over, &[record], &mut Vec::new())? {
+            return Err(refused);
+        }
+        for (at, folded) in over.into_iter().enumerate() {
+            if folded.chunks.is_empty()
+                && folded.ids.is_empty()
+                && folded.slots.is_empty()
+                && folded.router.entries().is_empty()
+            {
+                continue;
+            }
+            let head = self.head.get_mut(at).ok_or_else(|| lost("container"))?;
+            let mut was = Docs {
+                router: head.router.clone(),
+                index: head.index.clone(),
+                directory: head.directory.clone(),
+                ..Docs::default()
+            };
+            for (inc, chunk) in folded.chunks {
+                self.unsaved_docs.insert((at, Doc::Chunk, inc));
+                if let Some(old) = head.chunks.insert(inc, chunk) {
+                    was.chunks.insert(inc, old);
+                }
+            }
+            for (number, ids) in folded.ids {
+                self.unsaved_docs.insert((at, Doc::Ids, number));
+                if let Some(old) = head.ids.insert(number, ids) {
+                    was.ids.insert(number, old);
+                }
+            }
+            for (number, slots) in folded.slots {
+                self.unsaved_docs.insert((at, Doc::Slots, number));
+                if let Some(old) = head.slots.insert(number, slots) {
+                    was.slots.insert(number, old);
+                }
+            }
+            head.router = folded.router;
+            head.index = folded.index;
+            head.directory = folded.directory;
+            self.unsaved_shapes.insert(at);
+            replaced.push((at, was));
+        }
+        self.stale = true;
+        Ok(replaced)
+    }
+
+    /// docs/spec/mutations/scheduler.yaml, Unreplicated: the local record `counter` folds into
+    /// the head as the deployment folds one, the device its own folder. It lands as no client's
+    /// call, so a base handed before it lacks it, and nothing of it stays pending or goes on the
+    /// wire.
+    pub fn fold(&mut self, counter: i64) -> Result<(), StorageError> {
+        let record = self
+            .records
+            .remove(&counter)
+            .ok_or_else(|| lost("record"))?;
+        self.unsaved_records.insert(counter);
+        self.unnote(counter);
+        let replaced = self.headed(&record)?;
+        self.sequence += 1;
+        self.retained.insert(
+            self.sequence,
+            Landing {
+                replaced,
+                folded: Vec::new(),
+            },
+        );
+        self.collect();
+        Ok(())
     }
 
     #[must_use]
@@ -1160,7 +1347,16 @@ impl Containers {
         self.collect();
     }
 
-    /// What changed since the last flush, for its store to write ([`crate::held::Field::flush`]'s
+    /// Whether its store holds it as it stands.
+    #[must_use]
+    pub fn flushed(&self) -> bool {
+        self.unsaved_docs.is_empty()
+            && self.unsaved_shapes.is_empty()
+            && self.unsaved_records.is_empty()
+            && self.unsaved_maps.is_empty()
+    }
+
+    /// What changed since the last flush, for its store to write ([`crate::held::Chars::flush`]'s
     /// layout, a doc of each container by its place among the field's).
     pub fn flush(&mut self) -> Result<Flush, StorageError> {
         let mut flush = Flush {
@@ -1358,10 +1554,46 @@ fn ordinal(at: usize) -> Result<u32, StorageError> {
 }
 
 impl Pending {
-    /// Its bytes in its store: `zig(counter) uv(edits) (uv(address) str* lp(row))*`.
+    #[must_use]
+    pub const fn new(
+        counter: i64,
+        mutation: Mutation,
+        client: u32,
+        sequence: u64,
+        edits: Vec<Edited>,
+    ) -> Self {
+        Self {
+            counter,
+            mutation,
+            client,
+            sequence,
+            edits,
+            phase: Phase::Local,
+            writer: None,
+            pair: Pair {
+                control: None,
+                row: None,
+            },
+        }
+    }
+
+    /// Its ops as the call's row carries them, each container's at its address.
+    pub fn row(&self) -> Result<Vec<u8>, StorageError> {
+        sequence::chunk::op::Addressed {
+            edits: self.edits.clone(),
+        }
+        .encode()
+        .map_err(crate::fields::engine)
+    }
+
+    /// Its bytes in its store: `zig(counter) lp(mutation id) u64(time bits) uv(edits) (uv(address)
+    /// str* lp(row))* opt(opt(writer) pair)`, the last present once minted, a `pair` being
+    /// `opt(u64 u64)` for its control's version, then for its row's.
     pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
         let mut out = Bytes::new();
         out.i64(self.counter);
+        out.str(&self.mutation.id);
+        out.u64(self.mutation.time.to_bits());
         out.count(self.edits.len());
         for edited in &self.edits {
             out.count(edited.address.len());
@@ -1376,12 +1608,28 @@ impl Pending {
                 .map_err(crate::fields::engine)?,
             );
         }
+        if self.phase == Phase::Local {
+            out.bool(false);
+        } else {
+            out.bool(true);
+            out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));
+            for version in [self.pair.control, self.pair.row] {
+                out.option(version.as_ref(), &mut |out, version| {
+                    out.u64(version.counter);
+                    out.u64(version.nonce);
+                });
+            }
+        }
         Ok(out.finish())
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
         let counter = reader.i64()?;
+        let mutation = Mutation {
+            id: reader.str()?,
+            time: f64::from_bits(reader.u64()?),
+        };
         let n = reader.count()?;
         let mut edits = Vec::with_capacity(n.min(reader.rest().len()));
         for _ in 0..n {
@@ -1393,14 +1641,25 @@ impl Pending {
             let ops = Row::decode(reader.slice()?, Row::OWN)?.ops;
             edits.push(Edited { address, ops });
         }
+        let mut record = Self::new(counter, mutation, 0, 0, edits);
+        if reader.bool()? {
+            record.phase = Phase::Minted;
+            record.writer = reader.option(&mut |reader| reader.array().map(Writer))?;
+            let version = |reader: &mut Reader<'_>| {
+                reader.option(&mut |reader| {
+                    Ok(Version {
+                        counter: reader.u64()?,
+                        nonce: reader.u64()?,
+                    })
+                })
+            };
+            record.pair = Pair {
+                control: version(&mut reader)?,
+                row: version(&mut reader)?,
+            };
+        }
         reader.finish()?;
-        Ok(Self {
-            counter,
-            client: 0,
-            sequence: 0,
-            edits,
-            sent: false,
-        })
+        Ok(record)
     }
 }
 

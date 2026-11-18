@@ -19,13 +19,16 @@ import type { Edited } from "../sequence/chunk/fold";
 import { Row } from "../sequence/chunk/op";
 import type { Kind } from "../sequence/schema";
 import { hostedError } from "../lib/error";
+import { LIMITS } from "../lib/limits";
 import type { Refused } from "../component/sequenced/answers";
 import type { HeldAnswer, HeldCall, HeldField, Pushed } from "./batch";
-import { type Checked, Folds, type Place } from "./folds";
+import type { Landed } from "./batch";
+import { type Checked, Folds, type Place, type Wake } from "./folds";
 import { Transport } from "./transport";
 import type { Installation } from "./installation";
 import type { Behind, Holding, Unlanded } from "../../../../docs/spec/fields/log.yaml";
-import type { Turn } from "../../../../docs/spec/fields/merge.yaml";
+import type { Holds, Turn } from "../../../../docs/spec/fields/merge.yaml";
+import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
@@ -59,13 +62,33 @@ interface Held {
   /** Records prepared and not judged yet, in the call's order. */
   readonly pending: { readonly counter: number; readonly ops: readonly Edited[] }[];
   pair?: Pair;
+  /** The capability the call's record carried for the field, under which its push answers the
+   * field's chunks. */
+  grant?: { readonly upTo: bigint; readonly cap: string };
 }
 
 const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
 
 export class Heads {
-  /** The kinds a device holds as chunks; every other kind is the frontier log's. */
-  static readonly KINDS: ReadonlySet<string> = new Set(["text"]);
+  /** Whether a device holds a field of `kind` as chunks ({@link Holds}): a text, or a kind whose
+   * every container is keyed. */
+  static #holds(this: void, kind: Kind): boolean {
+    return kind.kind === "text" || Heads.#entries(kind);
+  }
+
+  static #entries(this: void, kind: Kind): boolean {
+    switch (kind.kind) {
+      case "set":
+      case "count":
+        return true;
+      case "map":
+        return kind.fields.every(
+          ([, inner]) => inner.kind === "cell" || inner.kind === "value" || Heads.#entries(inner),
+        );
+      default:
+        return false;
+    }
+  }
   readonly #fields = new Map<string, Held>();
   /** Each record's rows of a field, decoded once, by field and record counter. */
   readonly #edits = new Map<string, Edited[]>();
@@ -103,7 +126,7 @@ export class Heads {
 
   /** `kind` when the device holds a field of it as chunks. */
   static decode(this: void, kind: Kind | undefined): Kind | undefined {
-    return kind !== undefined && Heads.KINDS.has(kind.kind) ? kind : undefined;
+    return kind !== undefined && Heads.#holds(kind) ? kind : undefined;
   }
 
   async #further(): Promise<Further> {
@@ -209,7 +232,7 @@ export class Heads {
   }
 
   /** A record before its handler runs. `value`: a row's field as the call's earlier records left
-   * it, for a row the call inserted. {@link Unlanded} */
+   * it, for a row the call inserted; a record past {@link Commands} is refused. {@link Unlanded} */
   async prepare(
     record: Pushed,
     value: (place: Place) => Promise<Value | undefined>,
@@ -217,6 +240,12 @@ export class Heads {
     const out: Prepared[] = [];
     const touched: Held[] = [];
     const pending: [Held, Held["pending"][number]][] = [];
+    let commands = 0;
+    for (const held of record.held ?? [])
+      for (const edited of this.#edits.get(Heads.#key(held.field, held.counter)) ?? [])
+        commands += edited.ops.length;
+    if (commands > LIMITS.recordCommands)
+      return await this.#refuse(record, touched, "EMBEDDED_INADMISSIBLE", "commands");
     for (const held of record.held ?? []) {
       const kind = Heads.decode(this.installation.kinds.get(held.table)?.get(held.name));
       const edits = this.#edits.get(Heads.#key(held.field, held.counter));
@@ -239,6 +268,8 @@ export class Heads {
       if (held.edit !== undefined)
         throw hostedError("EMBEDDED_INVARIANT", "a declared argument's edit apart from its row");
       holding.pair = held.pair;
+      if (held.cap !== undefined && held.upTo !== undefined)
+        holding.grant = { upTo: held.upTo, cap: held.cap };
       pending.push([holding, { counter: held.counter, ops: edits }]);
       out.push({
         table: held.table,
@@ -330,15 +361,27 @@ export class Heads {
   /** The call's rows, one a field it logged, each with its settle's wake; and the markers its
    * fence made durable. A call that trusted its view and refused a held record logs with no row,
    * so its view is checked again ({@link Behind}). A field whose row the call's transaction writes
-   * (`holds`) folds in it ({@link Holding}). */
-  async log(holds: (place: Place) => boolean): Promise<void> {
+   * (`holds`) folds in it ({@link Holding}), and answers the chunks of each it showed. */
+  async log(holds: (place: Place) => boolean, identity?: string): Promise<Landed[]> {
     const rows = [];
     const logged: Held[] = [];
     let deployed: number | undefined;
+    const woken = new Map<string, Wake>();
+    for (const holding of this.#fields.values()) {
+      if (holding.logged.length === 0) continue;
+      const { table, rowId, field, name } = holding.place;
+      const key = `${table}\u0000${rowId}`;
+      const wake = woken.get(key) ?? { table, rowId, fields: [] };
+      wake.fields.push({ field, name });
+      woken.set(key, wake);
+    }
+    const wakes = new Map<string, string>();
+    for (const [key, wake] of woken) wakes.set(key, await Folds.wake(this.ctx, wake));
     for (const holding of this.#fields.values()) {
       const last = holding.logged[holding.logged.length - 1];
       if (last === undefined) continue;
-      const wake = await Folds.wake(this.ctx, holding.place);
+      const wake = wakes.get(`${holding.place.table}\u0000${holding.place.rowId}`);
+      if (wake === undefined) throw hostedError("EMBEDDED_INVARIANT", "a logged field unwoken");
       deployed = Math.max(deployed ?? 0, holding.head.counter);
       logged.push(holding);
       rows.push({
@@ -355,7 +398,7 @@ export class Heads {
       this.call.forget.length === 0 &&
       !(this.#refused && this.#trusted !== undefined)
     )
-      return;
+      return [];
     const ids = await this.ctx.runMutation(this.installation.component.chunks.log, {
       writer: this.call.writer,
       rows,
@@ -364,12 +407,19 @@ export class Heads {
       ...(this.#trusted === undefined ? {} : { trusted: this.#trusted }),
       verdicts: this.#verdicts,
     });
-    await Folds.hold(
+    return await Folds.hold(
       this.ctx,
       this.installation,
-      logged.flatMap(({ place, kind }, at) => {
+      logged.flatMap(({ place, kind, pair, grant }, at) => {
         const own = ids[at];
-        return own === undefined || !holds(place) ? [] : [{ place, kind, own }];
+        if (own === undefined || !holds(place)) return [];
+        const answer = {
+          writer: this.call.writer,
+          ...(pair?.control === undefined ? {} : { version: pair.control }),
+          ...(identity === undefined ? {} : { identity }),
+          ...grant,
+        };
+        return [{ place, kind, own, answer }];
       }),
     );
   }

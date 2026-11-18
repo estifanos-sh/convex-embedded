@@ -14,7 +14,7 @@ use sequence::chunk::router::Router;
 use sequence::chunk::text::{Seg, Span, Text};
 use value::{Reader, Refusal, Writer as Bytes};
 
-use super::Field;
+use super::Chars;
 use super::record::{Anchor, Delete, Insert, Mutation, Pair, Phase, Record, Target, Version};
 use super::view::{Cell, Handle, State, inc_of, lost};
 use crate::error::StorageError;
@@ -49,7 +49,7 @@ pub struct Saved {
     pub own: Option<u32>,
 }
 
-impl Field {
+impl Chars {
     /// The anchor an insert's first char follows, as that cell stands.
     fn anchor(&self, after: Option<Handle>) -> Result<Anchor, StorageError> {
         let Some(handle) = after else {

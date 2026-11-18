@@ -9,12 +9,12 @@ import { checkpointValidator, frameValidator } from "../component/viewed";
 import { tailValidator } from "../component/sequenced/tail";
 import { pushedValidator as loggingValidator, tailsValidator } from "../component/pushed";
 import { carriedValidator } from "../component/uploads";
-import { pairValidator } from "../component/chunked/version";
+import { pairValidator, versionValidator } from "../component/chunked/version";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
 import type { Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Carried, Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
-import type { Unlanded, Written } from "../../../../docs/spec/fields/log.yaml";
+import type { Holding, Unlanded, Written } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
 
@@ -203,10 +203,36 @@ const preparedValidator = v.object({
   from: v.optional(v.array(v.object({ field: v.string(), value: v.optional(v.any()) }))),
 });
 
+/** A held field's chunks as `embedded:pull` answers them once its control started. */
+export const startedValidator = v.object({
+  kind: v.literal("started"),
+  control: versionValidator,
+  row: v.object({ version: v.optional(versionValidator), digest: v.string() }),
+  router: v.bytes(),
+  directory: v.optional(v.bytes()),
+  nested: v.array(
+    v.object({
+      address: v.array(v.string()),
+      router: v.bytes(),
+      directory: v.optional(v.bytes()),
+    }),
+  ),
+  chunks: v.array(v.object({ inc: v.number(), chunk: v.bytes() })),
+  maps: v.array(v.bytes()),
+  own: v.optional(v.number()),
+  status: v.union(v.null(), v.object({ counter: v.number(), through: v.optional(v.number()) })),
+});
+
+/** A held field the call folded in its write, and its chunks at the call's commit
+ * ({@link Holding}). */
+export const landedValidator = v.object({ field: v.string(), chunks: startedValidator });
+export type Landed = Infer<typeof landedValidator>;
+
 /** {@link Carried} */
 export const batchAnswerValidator = v.object({
   answers: v.array(recordAnswerValidator),
   room: v.number(),
+  chunks: v.optional(v.array(landedValidator)),
 });
 export type BatchAnswer = Infer<typeof batchAnswerValidator>;
 

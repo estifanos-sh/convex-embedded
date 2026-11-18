@@ -33,7 +33,10 @@
  *   the red controls reading `S` or the row in its transaction (Behind);
  * - `updated`: `updatedAt` patches × folds, against a plain control (§6);
  * - `kinds-cost`: one push and its fold on a field of each kind at N and 10N items, the documents
- *   each reads, text the control (Principle 7), its handler as sent and correcting.
+ *   each reads, text the control (Principle 7), its handler as sent and correcting;
+ * - `last`: a deferred call committed between a holding push's snapshot and its commit, per kind:
+ *   the settled value is commit order's and the push folds its own row, running again past the
+ *   call where order can tell (Last).
  */
 import { CommitTsPlaceholder, type GenericId } from "convex/values";
 
@@ -2366,6 +2369,222 @@ const kindCost = async (
   };
 };
 
+/** One kind the `last` gate races: its declared kind, its first value, the edit device A makes and
+ * the one device B makes of the value both read, and what commit order leaves, B's call
+ * committing between A's snapshot and A's commit. */
+interface Raced {
+  readonly kind: Declared;
+  readonly seed: Value;
+  a(value: Value): Value;
+  b(value: Value): Value;
+  last(value: Value): boolean;
+}
+
+const node = (v: string, children: Value[] = []): Value => ({ v, children });
+
+const named = (value: Value | undefined, v: string): Record<string, Value> => {
+  const found = arrayed(value)
+    .map(fielded)
+    .find((each) => each.v === v);
+  if (found === undefined) throw new EmbeddedInvariantError(`gate: no item ${v}`);
+  return found;
+};
+
+const RACED: Readonly<Record<string, Raced>> = {
+  text: {
+    kind: TEXT,
+    seed: "abc",
+    a: (value) => `${textual(value)}A`,
+    b: (value) => `B${textual(value)}`,
+    last: (value) => textual(value) === "BabcA",
+  },
+  rich: {
+    kind: { kind: "rich" },
+    seed: { marks: [], text: "abcdef" },
+    a: (value) => ({ ...fielded(value), marks: [{ from: 0, key: "c", to: 4, value: "A" }] }),
+    b: (value) => ({ ...fielded(value), marks: [{ from: 0, key: "c", to: 4, value: "B" }] }),
+    last: (value) => {
+      const marks = arrayed(fielded(value).marks);
+      return marks.length === 1 && fielded(marks[0]).value === "A";
+    },
+  },
+  list: {
+    kind: LISTED,
+    seed: [{ v: "x" }, { v: "y" }, { v: "z" }, { v: "w" }],
+    a: (value) => {
+      const [x, ...rest] = arrayed(value);
+      return x === undefined ? rest : [...rest, x];
+    },
+    b: (value) => {
+      const [x, y, z, ...rest] = arrayed(value);
+      return x === undefined || y === undefined || z === undefined
+        ? arrayed(value)
+        : [y, z, x, ...rest];
+    },
+    last: (value) => fielded(arrayed(value)[3]).v === "x",
+  },
+  tree: {
+    kind: { kind: "tree", item: { kind: "map", fields: [] } },
+    seed: [node("p", [node("x")]), node("q")],
+    a: (value) => {
+      const [p, q] = arrayed(value).map(fielded);
+      const x = arrayed(p?.children)[0];
+      if (p === undefined || q === undefined || x === undefined) return value;
+      return [
+        { ...p, children: [] },
+        { ...q, children: [x] },
+      ];
+    },
+    b: (value) => {
+      const [p, q] = arrayed(value).map(fielded);
+      const x = arrayed(p?.children)[0];
+      if (p === undefined || q === undefined || x === undefined) return value;
+      return [{ ...p, children: [] }, q, x];
+    },
+    last: (value) => arrayed(named(value, "q").children).length === 1,
+  },
+  map: {
+    kind: { kind: "map", fields: [["tally", { kind: "count" }]] },
+    seed: { k: "seed", tally: 0 },
+    a: (value) => ({ ...fielded(value), k: "A" }),
+    b: (value) => ({ ...fielded(value), k: "B" }),
+    last: (value) => fielded(value).k === "A",
+  },
+  count: {
+    kind: { kind: "count" },
+    seed: 0,
+    a: (value) => (typeof value === "number" ? value : 0) + 1,
+    b: (value) => (typeof value === "number" ? value : 0) + 2,
+    last: (value) => value === 3,
+  },
+};
+
+/** fields/merge.yaml, Last, under fields/log.yaml, Holding: device B's deferred call commits
+ * between device A's push's snapshot and its commit, and A's push folds the field in its write.
+ * The value once every row settled is what commit order leaves (B's then A's), and A's own row
+ * folds in its push: where its ops fold alike in either order (text, a count) beside B's row,
+ * and otherwise after it, A's push conflicting with B's commit and running again past it. */
+const last = async (name: string): Promise<Line> => {
+  const raced = RACED[name];
+  if (raced === undefined) throw new EmbeddedInvariantError(`gate: no kind ${name}`);
+  const kind = raced.kind;
+  const db = new Db();
+  const field = "k";
+  let value: Value = raced.seed;
+  let entry: Version | undefined;
+  const asked = (writer: Writer) => ({
+    field,
+    kind,
+    writer: writer.hex,
+    digest: digest(value),
+    ops: [],
+  });
+  const fold = async (own?: readonly Id<"chunkRows">[], txn = db.open("settle")) => {
+    const answer = await new Folding(new ModelStore(db, txn)).run({
+      field,
+      table: "notes",
+      rowId: field,
+      name: "body",
+      kind,
+      value,
+      rest: 64,
+      ...(entry === undefined ? {} : { entry }),
+      ...(own === undefined ? {} : { own: [...own] }),
+    });
+    return { answer, txn };
+  };
+  const settle = async () => {
+    for (let round = 0; round < 8; round++) {
+      const { answer, txn } = await fold();
+      if (!db.commit(txn)) throw new EmbeddedInvariantError("gate: a fold conflicted");
+      if (answer.kind !== "folded") return;
+      value = answer.value;
+      entry = answer.version;
+    }
+  };
+  await settle();
+  const authored = async (writer: Writer, edit: (value: Value) => Value) => {
+    const whole = await new Check(new ModelStore(db, db.open("query"))).read({
+      ...asked(writer),
+      whole: true,
+    });
+    const seen = await Head.open(whole, asked(writer), kind, value);
+    await seen.field.all();
+    const edits = Field.spell(
+      seen.field.diff(edit(await rendered(seen)), Author.device(seen.own), { next: 0 }),
+      seen.own,
+    );
+    return { edits, ops: [Addressed.encode(edits).slice().buffer] };
+  };
+  const logged = async (
+    writer: Writer,
+    txn: ReturnType<Db["open"]>,
+    edits: Edited[],
+    ops: ArrayBuffer[],
+  ) => {
+    const stale = db.open("query");
+    const snap = await new Check(new ModelStore(db, stale)).read({ ...asked(writer), ops });
+    const head = await Head.open(
+      snap,
+      { ...asked(writer), ops },
+      kind,
+      value,
+      new FurtherReads(new ModelStore(db, stale)),
+    );
+    const verdict = await head.verdict(0, edits, (argument) => argument);
+    if (verdict.kind !== "applied")
+      throw new EmbeddedInvariantError(`gate: a ${name} record ${verdict.kind}`);
+    return await new Log(new ModelStore(db, txn)).write({
+      writer: writer.hex,
+      rows: [
+        {
+          field,
+          records: new Records([verdict.logged]).encode().slice().buffer,
+          last: 0,
+          wake: db.schedule(txn, "wake", field),
+        },
+      ],
+      forget: [],
+      deployed: head.counter,
+    });
+  };
+  const a = Writer.replica(`last ${name} A`);
+  const b = Writer.replica(`last ${name} B`);
+  const byA = await authored(a, raced.a);
+  const byB = await authored(b, raced.b);
+  const holding = async (txn: ReturnType<Db["open"]>) => {
+    const ids = await logged(a, txn, byA.edits, byA.ops);
+    const held = await fold(ids, txn);
+    const store = new ModelStore(db, txn);
+    let own = true;
+    for (const id of ids) if ((await store.row(id)) !== null) own = false;
+    return { held, own, committed: db.commit(txn) };
+  };
+  const txnA = db.open("push");
+  const txnB = db.open("push");
+  await logged(b, txnB, byB.edits, byB.ops);
+  if (!db.commit(txnB)) throw new EmbeddedInvariantError("gate: B's push conflicted");
+  const first = await holding(txnA);
+  const pushed = first.committed ? first : await holding(db.open("push"));
+  if (!pushed.committed) throw new EmbeddedInvariantError("gate: A's push conflicted again");
+  if (pushed.held.answer.kind === "folded") {
+    value = pushed.held.answer.value;
+    entry = pushed.held.answer.version;
+  }
+  await settle();
+  const commutes = name === "text" || name === "count";
+  const ordered = raced.last(value);
+  return {
+    gate: "last",
+    kind: name,
+    "own folded in its push": pushed.own,
+    "ran again past B": !first.committed,
+    "commit order": ordered,
+    value,
+    pass: ordered && pushed.own && first.committed === commutes,
+  };
+};
+
 /** Each kind's {@link kindCost} at `n` and `10n`: flat when what it reads at `10n` is at most twice
  * what it reads at `n`, text the control. */
 const kindsCost = async (n: number): Promise<Line[]> => {
@@ -2450,6 +2669,7 @@ export class ComponentGate {
     }
     if (want("updated")) lines.push(await updated(4, 400, 12));
     if (want("kinds-cost")) lines.push(...(await kindsCost(400)));
+    if (want("last")) for (const name of Object.keys(RACED)) lines.push(await last(name));
     let ok = true;
     for (const line of lines) {
       process.stdout.write(

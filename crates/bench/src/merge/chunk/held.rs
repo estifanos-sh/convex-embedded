@@ -22,7 +22,7 @@ use sequence::chunk::op::{Op, Row};
 use sequence::chunk::text::Span;
 use sequence::chunk::writers::Writers;
 use serde_json::{Value, json};
-use storage::held::{Cell, Field, ROW_BOUND, State};
+use storage::held::{Cell, Chars, ROW_BOUND, State};
 use storage::{EmbeddedStore, FieldAt, StoreSchema};
 
 use super::replica::Deployment;
@@ -93,7 +93,7 @@ fn typed(chars: usize, random: &mut Random) -> Out<Container> {
     Ok(field)
 }
 
-fn steps(field: &Field) -> u64 {
+fn steps(field: &Chars) -> u64 {
     field.view.tree.steps()
 }
 
@@ -102,7 +102,7 @@ fn per(n: u64, d: usize) -> f64 {
     (n as f64 / d.max(1) as f64 * 100.0).round() / 100.0
 }
 
-fn install(chars: usize) -> Out<(Value, Field)> {
+fn install(chars: usize) -> Out<(Value, Chars)> {
     let mut random = Random::new(7);
     let deployment = typed(chars, &mut random)?;
     let head = deployment.head().text;
@@ -117,7 +117,7 @@ fn install(chars: usize) -> Out<(Value, Field)> {
     }
     let router = deployment.router.clone();
     let maps = sequence::chunk::map::Maps::default();
-    let (usage, field) = HEAP.measure(|| Field::install(router, &chunks, maps));
+    let (usage, field) = HEAP.measure(|| Chars::install(router, &chunks, maps));
     let field = field.map_err(held)?;
     if field.render() != head.render() {
         return Err(format!("install at {chars}: the view is not the head"));
@@ -141,7 +141,7 @@ fn install(chars: usize) -> Out<(Value, Field)> {
     Ok((line, field))
 }
 
-fn view(field: &mut Field, ops: usize) -> Out<Value> {
+fn view(field: &mut Chars, ops: usize) -> Out<Value> {
     let mut random = Random::new(11);
     let (compared, steps0) = (field.view.compared, steps(field));
     for index in 0..ops {
@@ -164,7 +164,7 @@ fn view(field: &mut Field, ops: usize) -> Out<Value> {
     }))
 }
 
-fn read(field: &Field) -> Value {
+fn read(field: &Chars) -> Value {
     let before = steps(field);
     let (usage, rendered) = HEAP.measure(|| field.render());
     let chars = rendered.chars().count();
@@ -179,7 +179,7 @@ fn read(field: &Field) -> Value {
 
 fn pending(records: usize) -> Out<Value> {
     let mut random = Random::new(13);
-    let mut field = Field::seed(&".".repeat(2000)).map_err(held)?;
+    let mut field = Chars::seed(&".".repeat(2000)).map_err(held)?;
     let (compared, steps0) = (field.view.compared, steps(&field));
     let tree0 = field.view.tree.heap();
     let (usage, done) = HEAP.measure(|| -> Out<()> {
@@ -238,7 +238,7 @@ fn pending(records: usize) -> Out<Value> {
 /// each refusal leaves the view what its record touched.
 fn refused(records: usize) -> Out<Value> {
     let mut random = Random::new(23);
-    let mut field = Field::seed(&".".repeat(2000)).map_err(held)?;
+    let mut field = Chars::seed(&".".repeat(2000)).map_err(held)?;
     for index in 0..records {
         let n = usize::try_from(field.view.total().shown).unwrap_or(0);
         let at = u64::try_from(random.below(n + 1)).unwrap_or(0);
@@ -267,7 +267,7 @@ fn refused(records: usize) -> Out<Value> {
 }
 
 /// Each cell of the view in order, shown or hidden: its key or its record's char, and its hides.
-fn cells(field: &Field) -> Vec<(Cell, u32)> {
+fn cells(field: &Chars) -> Vec<(Cell, u32)> {
     let mut out = Vec::new();
     for piece in field.view.pieces() {
         if piece.state == State::Gap {
@@ -300,7 +300,7 @@ struct Written {
 }
 
 impl Written {
-    fn flush(&mut self, store: &EmbeddedStore, field: &mut Field) -> Out<()> {
+    fn flush(&mut self, store: &EmbeddedStore, field: &mut Chars) -> Out<()> {
         let flush = field.flush().map_err(held)?;
         self.flushes += 1;
         self.records += flush.records.len();
@@ -354,7 +354,7 @@ fn reopen(records: usize) -> Out<Value> {
     let db = dir.join("device.db").to_string_lossy().into_owned();
     let store = opened(&db)?;
     let mut written = Written::default();
-    let mut field = Field::seed(&seed).map_err(held)?;
+    let mut field = Chars::seed(&seed).map_err(held)?;
     let mut deployment = Deployment::new(&seed, BOUND);
     let me = writer(1);
     let mut folded_records = 0;
@@ -416,9 +416,9 @@ fn reopen(records: usize) -> Out<Value> {
         .map_err(held)?
         .ok_or("no held field stored")?;
     let saved = storage::held::Saved::decode(&stored).map_err(held)?;
-    let (usage, opened) = HEAP.measure(|| Field::open(&saved));
+    let (usage, opened) = HEAP.measure(|| Chars::open(&saved));
     let opened = opened.map_err(held)?;
-    let pending = |field: &Field| -> Vec<(i64, storage::held::Phase, Vec<Op>)> {
+    let pending = |field: &Chars| -> Vec<(i64, storage::held::Phase, Vec<Op>)> {
         field
             .records
             .values()
@@ -465,7 +465,7 @@ fn reopen(records: usize) -> Out<Value> {
 fn feed(chars: usize) -> Out<Value> {
     let mut random = Random::new(19);
     let seed = ".".repeat(chars);
-    let mut field = Field::seed(&seed).map_err(held)?;
+    let mut field = Chars::seed(&seed).map_err(held)?;
     let mut deployment = Deployment::new(&seed, BOUND);
     let other = writer(2);
     let mut counter = 0i64;
@@ -524,7 +524,7 @@ fn feed(chars: usize) -> Out<Value> {
 /// calls. `authoring` is the control that mints each write as it is made: its keys deepen a level
 /// a write, so the bytes it holds grow with the nest.
 fn nest(writes: usize, authoring: bool) -> Out<Value> {
-    let mut field = Field::seed("ab").map_err(held)?;
+    let mut field = Chars::seed("ab").map_err(held)?;
     let steps0 = steps(&field);
     let mut at = 1u64;
     for _ in 0..writes {
@@ -610,7 +610,7 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
 /// `count` is the control that sizes a call by its records alone.
 fn drain(writes: usize, count: bool) -> Out<Value> {
     const SCALED: usize = 64 << 10;
-    let mut field = Field::seed("ab").map_err(held)?;
+    let mut field = Chars::seed("ab").map_err(held)?;
     let mut at = 1u64;
     for _ in 0..writes {
         field.insert(at, "nest").map_err(held)?;

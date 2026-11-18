@@ -22,8 +22,13 @@ Slice:
     writer's first unfolded row of the field by `["field", "writer", "ts", "seq"]`, its first
     counter and its `through`, read by a `first()` that records its range only up to that row, so a
     later row of the field re-runs no status query and the fold's delete of the row, or its
-    `through`, re-runs it once. The fold deletes a folded row by the id its slice's range read
-    holds, so the delete reads nothing more. A fold that takes all of a narrowed slice doubles the
+    `through`, re-runs it once. A chunk answer carries the asking writer's status read on its own
+    snapshot, so a device holding its own pending records asks the field's chunks, one query, and
+    no status query but a retired writer's; it forgets each record that status shows folded as it
+    lands those chunks, and judges by it a record whose push answer arrives after them, committed
+    at or below their snapshot: a record is never both in the chunks it shows and pending over
+    them, which a count's difference would show twice. The fold deletes a folded row by the id its slice's range
+    read holds, so the delete reads nothing more. A fold that takes all of a narrowed slice doubles the
     next, and one whose rows ran out inside it ends the narrowing, so a failure no later record
     repeats narrows no fold after it.
   from: [Cursor, Bounded]
@@ -518,7 +523,12 @@ Holding:
     row its call wrote in that write, as a settle would, so a write updates the row once. It runs the
     settle's fold of the field's rows at or below its snapshot (Control), and when that fold reaches
     the log's end there and stops at no row not yet shown (Slice), it applies the call's own records
-    after them, which no other transaction can read before the call commits (Born). The cursor stays
+    after them, which no other transaction can read before the call commits (Born). Where one holds
+    an op whose outcome hangs on the order rows fold in (a move, a hang, an item's set, a mark, any
+    keyed op but a count field's difference), that fold reads the field's log past its snapshot to
+    its end, which holds only the call's own rows: a row another push commits there before this one
+    conflicts it, and the push runs again past that row, so the call's records fold after every row
+    committed before them, in commit order (fields/merge.yaml, Last). The cursor stays
     at the last row at or below the snapshot, so a row committed after the snapshot stays ahead of
     it for its wake (Woken); the call's own rows are folded and deleted in the same transaction. A
     fold that does not reach the end leaves the call's records logged for the settle, and the row
@@ -526,8 +536,15 @@ Holding:
     every field, one transaction for them all, their rows left logged for the settle to flip
     (Settled). The push writes the row's value and version
     entry and the control in one commit, so the row is a render of the control (fields/merge.yaml,
-    Versioned), and its read set gains only the control and rows at or below its snapshot: a
-    deferred push reads neither, so no push that leaves the row alone meets it.
+    Versioned), and its read set gains only the control, the rows at or below its snapshot and,
+    for an order-dependent record, the log's range past it: a deferred push reads none of them, so
+    a push that leaves the row alone meets it only by logging a row of an order-dependent field's
+    log while it runs, which commit order needs. For each field it so showed whose capability the
+    call's record carried, the push answers the field's chunks at its commit since the call's
+    version, with the writer's status (Slice): the device lands them with the answer, and asks no
+    chunks of its own write; a chunk answer it reads at an earlier `ts` lands nothing after them.
+    The read set gains the field's maps and the writer's status range, which only a fold or this
+    writer writes.
   from:
     [
       Deferred,
@@ -537,6 +554,7 @@ Holding:
       Woken,
       Settled,
       fields/merge.Versioned,
+      fields/merge.Last,
       principles.Cost,
       principles.Deterministic,
     ]
@@ -1058,16 +1076,18 @@ Behind:
 
 Woken:
   rule: >-
-    A record schedules a wake for each field it names that its call has not woken yet, before it
-    logs, and each row it logs names that wake's job, as the rows of later records of the call that
-    name the field do, alone or in a run (mutations/replay.yaml, Runs), so a call wakes a field
-    once; scheduled in the record, the wake rolls back with it and its rows. A field the
-    call folds itself (Born) is woken the same way, and its wake finds its rows folded. A run no device
-    made wakes each field it started or logged a row to (Hosted), and an open each field it seeded
-    (Seeded); their rows name no wake. The job names the field's ref alone, and the control document,
-    which names the row and field its value renders into from the field's start, gives the settle the
-    rest. A wake is never skipped: no push's row enters a settle's read set (Control), so only its own
-    wake, or a link whose bound covers it, folds it.
+    A record schedules one wake for each application row whose fields it names that its call has not
+    woken yet, before it logs, and each row it logs names that wake's job, as the rows of later
+    records of the call that name the field do, alone or in a run (mutations/replay.yaml, Runs), so a
+    call wakes a field once; scheduled in the record, the wake rolls back with it and its rows. A
+    field the call folds itself (Born) is woken the same way, and its wake finds its rows folded. A
+    run no device made wakes each row whose fields it started or logged a row to (Hosted), and an
+    open each field it seeded (Seeded); their rows name no wake. The job names the row and the refs
+    and names of the fields it wakes; a settle decides each field apart (Exit), folds each that does
+    not exit, and writes the row once, so one fold a row renders every field it folds, and the
+    fields of one row never settle against each other. Its link names the fields it folded. A wake
+    is never skipped: no push's row enters a settle's read set (Control), so only its own wake, or a
+    link whose bound covers it, folds it.
   from: [Control, Started, Hosted, Seeded]
 
 Settled:

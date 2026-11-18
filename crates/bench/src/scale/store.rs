@@ -1817,7 +1817,7 @@ pub(super) fn cut_held(dir: &Path, held: usize, placed: bool) -> Result<(u64, u6
             Ok(holds
                 .fields
                 .values()
-                .flat_map(|field| field.records.values())
+                .flat_map(storage::held::Field::recorded)
                 .filter(|record| record.mutation.id.starts_with("held"))
                 .count() as u64)
         })?;
@@ -1843,8 +1843,14 @@ pub(super) fn cut_sent(dir: &Path, held: usize, placed: bool) -> Result<u64, Sto
     })?;
     store.fields().held(&names, |holds| {
         for field in holds.fields.values_mut() {
-            field.mint(usize::MAX)?;
-            field.send(usize::MAX);
+            let minted = field.mint(
+                usize::MAX,
+                sequence::Writer([0; sequence::WRITER]),
+                storage::held::Pair::default(),
+            )?;
+            for counter in minted {
+                field.sent(counter);
+            }
         }
         Ok(())
     })?;
@@ -1865,7 +1871,7 @@ pub(super) fn cut_sent(dir: &Path, held: usize, placed: bool) -> Result<u64, Sto
         Ok(holds
             .fields
             .values()
-            .map(|field| field.records.len() as u64)
+            .map(|field| field.recorded().count() as u64)
             .sum::<u64>())
     })?;
     store.close()?;

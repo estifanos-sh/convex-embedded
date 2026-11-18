@@ -6,15 +6,18 @@
 //! place or a leaf dropped, a map one key's count moved, a set one member added or removed and
 //! a count the sum of the items.
 
+use remote::held::{
+    Answer, Chunks, Fields, Held, Page, Shape, Status, Transition, Verdict, Version,
+};
 use sequence::Kind;
 use sequence::chunk::fold::{Bound, Content, Edited, Fold};
 use sequence::chunk::key::Inc;
 use serde_json::{Value, json};
-use storage::held::{Containers, Docs, Head};
+use storage::held::{Containers, Docs, Field, Head, Mutation};
 use storage::{EmbeddedStore, FieldAt};
-use value::{Limits, Object};
+use value::{Limits, Object, Writer as Bytes};
 
-use super::world::{Out, Random, ratio};
+use super::world::{Out, Random, ratio, writer};
 
 const BOUND: Bound = Bound {
     bytes: 4096,
@@ -59,15 +62,16 @@ impl Hosted {
         }
     }
 
-    /// Folds `records` of writer `OWN` and answers what each container replaced.
-    fn fold(&mut self, records: &[(i64, Vec<Edited>)]) -> Out<Vec<(Vec<String>, Head)>> {
+    /// Folds `records`, each by its writer's index in commit order, and answers what each
+    /// container replaced.
+    fn fold(&mut self, records: &[(u32, i64, Vec<Edited>)]) -> Out<Vec<(Vec<String>, Head)>> {
         self.version += 1;
         let mut heads = Vec::new();
         for (at, address) in self.addresses.iter().enumerate() {
-            let ops: Vec<&Edited> = records
+            let ops: Vec<(u32, &Edited)> = records
                 .iter()
-                .flat_map(|(_, edits)| edits.iter())
-                .filter(|edited| edited.address == *address)
+                .flat_map(|(writer, _, edits)| edits.iter().map(move |edited| (*writer, edited)))
+                .filter(|(_, edited)| edited.address == *address)
                 .collect();
             if ops.is_empty() {
                 continue;
@@ -91,9 +95,9 @@ impl Hosted {
                 Content::Tree => fold.indexed(index).levels(LEVELS),
                 Content::Text | Content::Marks => fold,
             };
-            for edited in ops {
+            for (writer, edited) in ops {
                 if let Some(refused) = fold
-                    .record(&edited.ops, &[OWN])
+                    .record(&edited.ops, &[writer])
                     .map_err(|e| e.to_string())?
                 {
                     return Err(format!("an honest record refused: {refused}"));
@@ -303,6 +307,10 @@ fn next(
 /// store closed and opened again. Red unless every jump left the value the device wrote (a tree's
 /// as the device read it back, its new nodes' `_id`s minted), and the reopened field reads the
 /// same value with the same records.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one row of the gate, its writes, jumps and reopen"
+)]
 fn row(name: &str, writes: usize) -> Out<Value> {
     let mut random = Random::new(23);
     let dir = std::env::temp_dir().join(format!("bench-held-kinds-{name}-{writes}"));
@@ -337,15 +345,22 @@ fn row(name: &str, writes: usize) -> Out<Value> {
     for index in 0..writes {
         let written = next(name, &mut random, &mut items, &last, index);
         let version = field.sequence;
-        field.write(&written, version, 0).map_err(held)?;
+        field
+            .write(&written, version, 0, storage::held::Mutation::default())
+            .map_err(held)?;
         last = if name == "tree" {
             field.read().map_err(held)?
         } else {
             written
         };
         if index % 512 == 511 {
+            field.mint(64);
             let sent = field.send(64);
-            let heads = hosted.fold(&sent)?;
+            let records: Vec<(u32, i64, Vec<Edited>)> = sent
+                .iter()
+                .map(|(counter, edits)| (OWN, *counter, edits.clone()))
+                .collect();
+            let heads = hosted.fold(&records)?;
             field.jump(heads, Some(OWN)).map_err(held)?;
             for (counter, _) in &sent {
                 field.forget(*counter);
@@ -406,8 +421,369 @@ fn row(name: &str, writes: usize) -> Out<Value> {
     }))
 }
 
+/// A text of kind `name` as its plain chars.
+fn texted(name: &str, value: &value::Value) -> Vec<char> {
+    let text = match (name, value) {
+        ("rich", value::Value::Object(fields)) => fields.get("text"),
+        _ => Some(value),
+    };
+    match text {
+        Some(value::Value::String(text)) => text.chars().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Two devices, each a writer of its own, typing one text field of kind `name` through
+/// `keystrokes` whole-value writes, each diffed against the version its typist was last handed
+/// with its own keystrokes since (build5.md §9.1); every 16 both send, the deployment folds them
+/// in commit order (`late`: the records sent a round before, the round's own still in flight), and
+/// both land the answer as a clean jump and take its view. Every char typed
+/// is unique, so the final value reads identities: red on a duplicated, resurrected or lost char,
+/// or devices that end apart.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one row of the gate, its typists, rounds and oracle"
+)]
+fn shared(name: &str, keystrokes: usize, late: bool, lazy: bool) -> Out<Value> {
+    let mut random = Random::new(29);
+    let mut devices = [
+        Containers::empty(kind_of(name)).map_err(held)?,
+        Containers::empty(kind_of(name)).map_err(held)?,
+    ];
+    let mut hosted = Hosted::new(&devices[0]);
+    let mut typed: [Vec<char>; 2] = [Vec::new(), Vec::new()];
+    let mut handed = [0_u64; 2];
+    let mut removed = std::collections::BTreeSet::new();
+    let mut made = std::collections::BTreeSet::new();
+    let mut next = 0_u32;
+    let (mut rounds, mut stale) = (0_usize, 0_usize);
+    let mut flight = Vec::new();
+    for step in 0..keystrokes + 32 {
+        if step < keystrokes {
+            let at = random.below(2);
+            let (Some(text), Some(device), Some(version)) =
+                (typed.get_mut(at), devices.get_mut(at), handed.get(at))
+            else {
+                return Err("a device".to_owned());
+            };
+            if random.below(5) == 0 && !text.is_empty() {
+                removed.insert(text.remove(random.below(text.len())));
+            } else {
+                let typed_char = char::from_u32(0x1_0000 + next).ok_or("a char")?;
+                next += 1;
+                made.insert(typed_char);
+                text.insert(random.below(text.len() + 1), typed_char);
+            }
+            if *version != device.sequence {
+                stale += 1;
+            }
+            let written = match name {
+                "rich" => {
+                    let mut object = Object::with_capacity(2);
+                    object.insert("marks", value::Value::Array(Vec::new()));
+                    object.insert("text", value::Value::String(text.iter().collect()));
+                    value::Value::Object(object)
+                }
+                _ => value::Value::String(text.iter().collect()),
+            };
+            device
+                .write(&written, *version, 0, storage::held::Mutation::default())
+                .map_err(held)?;
+        }
+        if step % 16 != 15 {
+            continue;
+        }
+        rounds += 1;
+        let mut sent = Vec::new();
+        for (writer, device) in (1_u32..).zip(devices.iter_mut()) {
+            device.mint(usize::MAX);
+            for (counter, edits) in device.send(usize::MAX) {
+                sent.push((writer, counter, edits));
+            }
+        }
+        let records = if late {
+            std::mem::replace(&mut flight, sent)
+        } else {
+            sent
+        };
+        let heads = hosted.fold(&records)?;
+        for (writer, ((device, text), version)) in (1_u32..).zip(
+            devices
+                .iter_mut()
+                .zip(typed.iter_mut())
+                .zip(handed.iter_mut()),
+        ) {
+            device.jump(heads.clone(), Some(writer)).map_err(held)?;
+            for (who, counter, _) in &records {
+                if *who == writer {
+                    device.forget(*counter);
+                }
+            }
+            if lazy && rounds % 3 != 0 {
+                continue;
+            }
+            *version = device.sequence;
+            device.ack(0, *version);
+            *text = texted(name, &device.read().map_err(held)?);
+        }
+    }
+    let [first, second] = &mut devices;
+    let (one, two) = (
+        texted(name, &first.read().map_err(held)?),
+        texted(name, &second.read().map_err(held)?),
+    );
+    let mut counts: rustc_hash::FxHashMap<char, usize> = rustc_hash::FxHashMap::default();
+    for held_char in &one {
+        *counts.entry(*held_char).or_default() += 1;
+    }
+    let duplicated: usize = counts.values().map(|count| count - 1).sum();
+    let resurrected = removed.iter().filter(|c| counts.contains_key(c)).count();
+    let lost = made
+        .iter()
+        .filter(|c| !removed.contains(c) && !counts.contains_key(c))
+        .count();
+    Ok(json!({
+        "held": "kinds",
+        "kind": name,
+        "writers": 2,
+        "late": late,
+        "lazy": lazy,
+        "keystrokes": keystrokes,
+        "rounds": rounds,
+        "staleWrites": stale,
+        "rekeys": hosted.rekeys,
+        "duplicated": duplicated,
+        "resurrected": resurrected,
+        "lost": lost,
+        "apart": one != two,
+        "chars": one.len(),
+    }))
+}
+
+/// A count's chunks as an answer carries them: its one keyed container, its directory and every
+/// keyed chunk the deployment holds.
+fn answered(hosted: &Hosted, status: Option<Status>, counter: u64) -> Out<Chunks> {
+    let docs = hosted.docs.first().ok_or("a container")?;
+    let mut shelves = Bytes::new();
+    docs.directory
+        .write(&mut shelves)
+        .map_err(|e| e.to_string())?;
+    Ok(Chunks::Started {
+        control: Version {
+            counter,
+            nonce: counter + 1,
+        },
+        page: Page {
+            row: None,
+            digest: u128::from(counter),
+        },
+        writer: writer(0),
+        own: Some(OWN),
+        status,
+        containers: vec![Shape {
+            address: Vec::new(),
+            router: docs.router.clone(),
+            shelves: Some(shelves.finish()),
+        }],
+        docs: docs
+            .slots
+            .values()
+            .map(|slots| (slots.number, slots.encode()))
+            .collect(),
+        maps: Vec::new(),
+    })
+}
+
+/// Where a held count's chunks land against its own record's answer and status.
+#[derive(Clone, Copy)]
+enum Landing {
+    /// In the status's transition, after the answer.
+    WithStatus,
+    /// A transition before the status, after the answer.
+    BeforeStatus,
+    /// Before the answer, the record still on the wire.
+    BeforeAnswer,
+    /// In the answer, at the push's commit, which folded the record in its write.
+    InAnswer,
+}
+
+impl Landing {
+    /// The push's answer and the transition after it, the record's chunks in the one `self`
+    /// names.
+    fn placed(self, hosted: &Hosted, name: &str) -> Out<(Answer, Transition)> {
+        let ran = Answer::Ran {
+            ts: 2,
+            verdicts: vec![Verdict::Applied],
+            chunks: match self {
+                Self::InAnswer => vec![(name.to_owned(), answered(hosted, None, 1)?)],
+                Self::WithStatus | Self::BeforeStatus | Self::BeforeAnswer => Vec::new(),
+            },
+        };
+        let landed = Transition {
+            ts: 3,
+            chunks: match self {
+                Self::InAnswer => Vec::new(),
+                Self::WithStatus | Self::BeforeStatus | Self::BeforeAnswer => {
+                    vec![(name.to_owned(), answered(hosted, None, 1)?)]
+                }
+            },
+            status: match self {
+                Self::WithStatus => vec![(writer(0), name.to_owned(), None)],
+                Self::BeforeStatus | Self::BeforeAnswer | Self::InAnswer => Vec::new(),
+            },
+            ..Transition::default()
+        };
+        Ok((ran, landed))
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::WithStatus => "status with chunks",
+            Self::BeforeStatus => "status after chunks",
+            Self::BeforeAnswer => "answer after chunks",
+            Self::InAnswer => "chunks in the answer",
+        }
+    }
+}
+
+/// A device's count, one pending `+1` its push folded, its chunks landing as `landing` places
+/// them: the count it shows after the answer at each transition. The chunks hold the record's
+/// difference and the device's status on their snapshot (docs/spec/fields/log.yaml, Slice), so
+/// the device shows 1 once it has both the answer and the chunks, never 2.
+fn counted(landing: Landing) -> Out<Value> {
+    const NAME: &str = "c";
+    let field = Containers::empty(Kind::Count).map_err(held)?;
+    let mut hosted = Hosted::new(&field);
+    let mut fields = Fields::new();
+    fields.insert(NAME.to_owned(), Field::Kinds(field));
+    let mut device = Held::new(writer(0));
+    device.hold(NAME);
+    let first = Transition {
+        ts: 1,
+        chunks: vec![(
+            NAME.to_owned(),
+            Chunks::Unstarted {
+                page: Page {
+                    row: None,
+                    digest: 0,
+                },
+            },
+        )],
+        ..Transition::default()
+    };
+    device
+        .transition(&mut fields, first)
+        .map_err(|e| e.to_string())?;
+    let containers = fields
+        .get_mut(NAME)
+        .and_then(Field::containers_mut)
+        .ok_or("a count")?;
+    let version = containers.sequence;
+    let counter = containers
+        .write(&value::Value::Float64(1.0), version, 0, Mutation::default())
+        .map_err(held)?
+        .ok_or("a record")?;
+    device.author(NAME, counter, 1);
+    let call = device
+        .send(&mut fields)
+        .map_err(|e| e.to_string())?
+        .ok_or("a call")?;
+    let records: Vec<(u32, i64, Vec<Edited>)> = call
+        .records
+        .iter()
+        .map(|(_, counter, edits)| (OWN, *counter, edits.clone()))
+        .collect();
+    hosted.fold(&records)?;
+    let read = |fields: &mut Fields| -> Out<value::Value> {
+        fields.get_mut(NAME).ok_or("a count")?.read().map_err(held)
+    };
+    let (ran, landed) = landing.placed(&hosted, NAME)?;
+    let mut shown = Vec::new();
+    let mut flying = None;
+    if let Landing::BeforeAnswer = landing {
+        device
+            .transition(&mut fields, landed)
+            .map_err(|e| e.to_string())?;
+        flying = Some(read(&mut fields)?);
+        device.answer(&mut fields, ran).map_err(|e| e.to_string())?;
+        shown.push(read(&mut fields)?);
+    } else {
+        device.answer(&mut fields, ran).map_err(|e| e.to_string())?;
+        device
+            .transition(&mut fields, landed)
+            .map_err(|e| e.to_string())?;
+        shown.push(read(&mut fields)?);
+    }
+    if let Landing::BeforeStatus = landing {
+        let after = Transition {
+            ts: 4,
+            status: vec![(writer(0), NAME.to_owned(), None)],
+            ..Transition::default()
+        };
+        device
+            .transition(&mut fields, after)
+            .map_err(|e| e.to_string())?;
+        shown.push(read(&mut fields)?);
+    }
+    let doubled = shown
+        .iter()
+        .filter(|value| **value != value::Value::Float64(1.0))
+        .count();
+    Ok(json!({
+        "held": "kinds",
+        "kind": "count",
+        "case": landing.name(),
+        "shown": shown.iter().map(|value| format!("{value:?}")).collect::<Vec<_>>(),
+        "inFlight": flying.map(|value| format!("{value:?}")),
+        "pending": fields.get(NAME).is_some_and(Field::pending),
+        "doubled": doubled,
+    }))
+}
+
 /// Each kind's rows at N and 10N; a kind the engine does not fold yet answers its refusal.
 pub(super) fn run(red: &mut Vec<String>) {
+    for landing in [
+        Landing::WithStatus,
+        Landing::BeforeStatus,
+        Landing::BeforeAnswer,
+        Landing::InAnswer,
+    ] {
+        let line = counted(landing).unwrap_or_else(|refused| {
+            json!({ "held": "kinds", "kind": "count", "case": landing.name(), "refused": refused })
+        });
+        println!("{line}");
+        if line.get("doubled") != Some(&json!(0)) || line.get("pending") != Some(&json!(false)) {
+            red.push(format!(
+                "kinds count: a folded difference shown twice or kept pending, {}",
+                landing.name()
+            ));
+        }
+    }
+    // A typist handed a version a re-key landed after (`lazy`) writes against a base that cannot
+    // fold its own later records (docs/spec/fields/merge.yaml, Holds): the row reports it, red
+    // never, while no held kind re-keys.
+    for (name, late, lazy) in [
+        ("text", false, false),
+        ("rich", false, false),
+        ("rich", true, false),
+        ("rich", true, true),
+    ] {
+        for keystrokes in [1000, 10_000] {
+            let line = shared(name, keystrokes, late, lazy).unwrap_or_else(
+                |refused| json!({ "held": "kinds", "kind": name, "writers": 2, "late": late, "lazy": lazy, "keystrokes": keystrokes, "refused": refused }),
+            );
+            println!("{line}");
+            let clean = ["duplicated", "resurrected", "lost"]
+                .iter()
+                .all(|key| line.get(*key) == Some(&json!(0)))
+                && line.get("apart") == Some(&Value::Bool(false));
+            if !clean && !lazy {
+                red.push(format!(
+                    "kinds {name} two writers: a char lost, duplicated or resurrected, devices apart, or a refusal"
+                ));
+            }
+        }
+    }
     for name in ["text", "rich", "list", "tree", "map", "set", "count"] {
         let rows = row(name, 1000).and_then(|small| Ok((small, row(name, 10_000)?)));
         let (small, large) = match rows {

@@ -1173,7 +1173,7 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     use sequence::chunk::map::{Map, Moved};
     use std::rc::Rc;
 
-    let mut field = crate::held::Field::seed("abc")?;
+    let mut field = crate::held::Chars::seed("abc")?;
     field.insert(0, "x")?;
     field.insert(3, "y")?;
     field.insert(1, "z")?;
@@ -1235,19 +1235,20 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     ));
     flush.records.push((
         9,
-        Some(
-            crate::held::Pending {
-                counter: 9,
-                client: 0,
-                sequence: 0,
-                edits: vec![sequence::chunk::fold::Edited {
+        Some({
+            let mut record = crate::held::Pending::new(
+                9,
+                crate::held::Mutation::default(),
+                0,
+                0,
+                vec![sequence::chunk::fold::Edited {
                     address: vec!["body".to_owned()],
                     ops: Vec::new(),
                 }],
-                sent: false,
-            }
-            .encode()?,
-        ),
+            );
+            record.phase = crate::held::Phase::Minted;
+            record.encode()?
+        }),
     ));
     keys.held_write(
         crate::keyspace::fields::Place {

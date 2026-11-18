@@ -13,7 +13,7 @@ use sequence::Diff;
 use sequence::chunk::key::Run;
 use value::Value;
 
-use super::Field;
+use super::Chars;
 use super::record::{Delete, Insert, Mutation, Record, Target};
 use super::view::{Cell, Handle, lost};
 use crate::error::StorageError;
@@ -35,7 +35,7 @@ impl Edit {
     }
 }
 
-impl Field {
+impl Chars {
     cfg_select! {
         feature = "bench" => {
             /// Own by writer under the bench's control, by call otherwise.
@@ -132,7 +132,7 @@ impl Field {
     }
 
     /// The landings past `version` other than `client`'s own (build5.md §9.3): when there are
-    /// any, the kernel runs the handler again on [`Field::rebase`].
+    /// any, the kernel runs the handler again on [`Chars::rebase`].
     #[must_use]
     pub fn window(&self, version: u64, client: u32) -> usize {
         let writer = self.writer();

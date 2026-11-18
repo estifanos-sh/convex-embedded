@@ -323,16 +323,16 @@ impl Txn<'_> {
     }
 
     /// Whether an entry of a held field's table, keyed `rest` past the table's prefix, is one of
-    /// a field the candidate still holds as replicated text: one it no longer holds is left with
+    /// a field the candidate still holds as chunks: one it no longer holds is left with
     /// its records, so no reopen resumes a record a field nobody holds would wait on
-    /// (docs/spec/storage/migration.md, Policy). `texts` is the candidate's such fields, read
+    /// (docs/spec/storage/migration.md, Policy). `held` is the candidate's such fields, read
     /// once a step meets the first held entry.
     fn candidate_held_carried(
         &self,
         table: Table,
         rest: &[u8],
         candidate_generation: i64,
-        texts: &mut Option<FxHashSet<(String, String)>>,
+        held: &mut Option<FxHashSet<(String, String)>>,
     ) -> Result<bool, StorageError> {
         if !matches!(
             table,
@@ -340,9 +340,9 @@ impl Txn<'_> {
         ) {
             return Ok(true);
         }
-        let texts = match texts {
-            Some(texts) => texts,
-            None => texts.insert(self.candidate_texts(candidate_generation)?),
+        let held = match held {
+            Some(held) => held,
+            None => held.insert(self.candidate_held(candidate_generation)?),
         };
         let named = self.driver.keys(&mut |keys| {
             let mut fields = Fields::new(rest, 0);
@@ -351,11 +351,11 @@ impl Txn<'_> {
             read_id(&mut fields, &table)?;
             Ok((table, keys.named(Kind::Field, fields.ordinal()?)?))
         })?;
-        Ok(texts.contains(&named))
+        Ok(held.contains(&named))
     }
 
-    /// The fields the candidate's schema holds as replicated text, by table and field.
-    fn candidate_texts(
+    /// The fields the candidate's schema holds as chunks, by table and field.
+    fn candidate_held(
         &self,
         candidate_generation: i64,
     ) -> Result<FxHashSet<(String, String)>, StorageError> {
@@ -368,18 +368,18 @@ impl Txn<'_> {
                 "the candidate generation has no stored schema manifest".to_owned(),
             )
         })?;
-        Ok(schema
-            .tables
-            .iter()
-            .filter(|table| table.placement == TablePlacement::Replicated)
-            .flat_map(|table| {
-                table
-                    .merge_fields
-                    .iter()
-                    .filter(|field| field.held())
-                    .map(|field| (table.name.clone(), field.field.clone()))
-            })
-            .collect())
+        let mut held = FxHashSet::default();
+        for table in &schema.tables {
+            if table.placement != TablePlacement::Replicated {
+                continue;
+            }
+            for field in &table.merge_fields {
+                if field.held()? {
+                    held.insert((table.name.clone(), field.field.clone()));
+                }
+            }
+        }
+        Ok(held)
     }
 
     fn candidate_replica_cursor_read(&self) -> Result<ReplicaCursor, StorageError> {

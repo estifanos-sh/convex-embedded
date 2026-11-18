@@ -25,9 +25,9 @@ Each identity's queue is cut at the first mutation the schema refuses (by placem
 against the validator with collaborative fields optional), with what depends on it; each cut call
 stays a rejected revision and is settled in the outbox by the first reconcile of its partition after
 the cutover (storage/outbox.md, Reconcile), its held records leaving there each field the target
-still holds as replicated text, so no such row shows its write (one the cut placed on the device
+still holds as chunks, so no such row shows its write (one the cut placed on the device
 keeps it, the device's own row). The copy carries no held state of a field the target holds no
-more as replicated text, so no record a call sent waits on a field nobody holds; its row keeps the
+more as chunks, so no record a call sent waits on a field nobody holds; its row keeps the
 view it showed. A migration that fails leaves every call live.
 
 ## Units
