@@ -50,6 +50,62 @@ Link:
       what: the QUIC endpoint a link is a connection of, and its tickets
       url: https://github.com/n0-computer/iroh
 
+Book:
+  rule: >-
+    Each device keeps one address book in its store, an entry a peer's key holding where that key was
+    last found: its home relay, read from the deployment's directory (a component table holding each
+    replica's key and home relay, written by the device while online, never its direct addresses, read
+    by a query and kept by the book for when the deployment is out of reach), and the addresses the
+    local network's DNS-SD resolved for it. Only events write it: a resolve sets the key's local
+    addresses to those it reported, a browse's removal drops them, and a browse's start (the endpoint
+    opening, or the network changing) drops every local address the book held, which the browse
+    reports again from what answers; an entry left with nothing is deleted, nothing in the book expires
+    by time and nothing is browsed again on an interval.
+  from: [Link, principles.Events, principles.OnePath]
+  checked: [nearby]
+  source:
+    - name: iroh
+      what: an endpoint named by its Ed25519 key alone, which an address lookup turns into a relay and direct addresses
+      url: https://github.com/n0-computer/iroh
+
+Advertised:
+  rule: >-
+    A device advertises its endpoint on the local network by DNS-SD through the platform's own resolver
+    (mDNSResponder's `dns_sd` on Apple, the Node and Bun addon's on macOS included, `NsdManager` on
+    Android, and a DNS-SD socket in the addon on Linux) as one service of type `_convex-embedded._udp` in `local.`: its instance name is its key in
+    lowercase base32 with the DNSSEC alphabet (`0` to `9`, then `a` to `v`, 52 characters, iroh's
+    endpoint name label), its SRV port is the endpoint's UDP port and its SRV target the host's own
+    name, whose A and AAAA records are its addresses, and its TXT record is the one string `k=` and the
+    same 52 characters. A reader takes the key from `k` alone, since a resolver renames an instance
+    that collides; it ignores a TXT key it does not know, a service whose `k` does not decode, and its
+    own key, and it uses no address that is IPv6 link-local.
+  from: [Book, principles.Events]
+  checked: [nearby]
+  source:
+    - name: RFC 6763, DNS-Based Service Discovery
+      what: a service type, an instance's SRV and TXT records, and TXT keys a reader ignores when it does not know them
+      url: https://www.rfc-editor.org/rfc/rfc6763
+    - name: RFC 6762, Multicast DNS
+      what: the `local.` domain the platforms' resolvers answer on the link with no server
+      url: https://www.rfc-editor.org/rfc/rfc6762
+    - name: RFC 4648, base32 with the extended hex alphabet
+      what: 32 bytes as 52 characters a DNS label holds, the alphabet iroh's endpoint names use
+      url: https://www.rfc-editor.org/rfc/rfc4648#section-7
+
+Dialed:
+  rule: >-
+    A link is dialed by key alone: the endpoint looks the key up in the book, dials its first local
+    address and opens the others as paths once the link is up, or dials through its relay when the book
+    holds no address, and TLS with raw Ed25519 keys proves the key, so a wrong or stale address costs a
+    failed path, never trust; a key the book holds nothing for and no relay reaches is not dialed, and
+    there is no other discovery path and no discovery server.
+  from: [Book, Link, principles.OnePath]
+  checked: [nearby]
+  source:
+    - name: RFC 7250, Raw Public Keys in TLS
+      what: the peer's key itself is what the handshake authenticates, so an address carries no trust
+      url: https://www.rfc-editor.org/rfc/rfc7250
+
 Tree:
   rule: >-
     A member forwards only along the minimum spanning tree of the session's open links under the weight
@@ -148,10 +204,10 @@ Disclosed:
 Frozen:
   rule: >-
     Another version reads `hello` (its envelope, vector, chains, contract digest, schema hash and
-    deployment name), the ticket's encoding, the DNS-SD advertisement and the replica certificate
+    deployment name), the ticket's encoding, the DNS-SD advertisement (Advertised) and the replica certificate
     with the deployment's key record, so none moves by a step; every byte after `hello` is the wire
     contract and moves with it.
-  from: [Gated, principles.NoCompat]
+  from: [Gated, Advertised, principles.NoCompat]
   source:
     - name: DNS-Based Service Discovery
       what: a service type and TXT keys read before any handshake by every version

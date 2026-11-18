@@ -17,6 +17,8 @@
 //! - the relay is dead when its socket closes or errs, not when a ping of ours goes unanswered;
 //! - no keep-alive: an idle link ends at QUIC's idle deadline, and a peer's keep-alive keeps it.
 
+#[cfg(target_vendor = "apple")]
+mod discovery;
 mod net;
 mod relay;
 mod tls;
@@ -34,6 +36,8 @@ use noq_proto::{
     StreamEvent, StreamId, TransportConfig, TransportErrorCode, VarInt,
 };
 
+#[cfg(target_vendor = "apple")]
+pub use discovery::{Discovery, Seen};
 pub use net::{Net, Resolve};
 
 use relay::{Received, Relay};
@@ -53,6 +57,55 @@ const QAD_REASON: &[u8] = b"finished";
 /// An endpoint's id: its Ed25519 public key.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Key(pub [u8; 32]);
+
+/// RFC 4648's extended hex alphabet, lowercase: the DNSSEC base32 iroh names an endpoint by.
+const DNSSEC: &[u8; 32] = b"0123456789abcdefghijklmnopqrstuv";
+
+impl Key {
+    /// The key as one DNS label, 52 characters of [`DNSSEC`]: the name a TLS dial verifies and
+    /// the DNS-SD advertisement's (docs/spec/sync/peers.yaml, Advertised).
+    #[must_use]
+    pub fn label(&self) -> String {
+        let mut label = String::with_capacity(52 + 13);
+        let mut bits = 0u32;
+        let mut held = 0u32;
+        for byte in self.0 {
+            bits = (bits << 8) | u32::from(byte);
+            held += 8;
+            while held >= 5 {
+                held -= 5;
+                label.push(char::from(DNSSEC[((bits >> held) & 31) as usize]));
+            }
+        }
+        if held > 0 {
+            label.push(char::from(DNSSEC[((bits << (5 - held)) & 31) as usize]));
+        }
+        label
+    }
+
+    /// The key `label` spells, `None` for any other text.
+    #[must_use]
+    pub fn decode(label: &str) -> Option<Self> {
+        if label.len() != 52 {
+            return None;
+        }
+        let mut key = [0u8; 32];
+        let mut bits = 0u64;
+        let mut held = 0u32;
+        let mut at = 0;
+        for symbol in label.bytes() {
+            let value = DNSSEC.iter().position(|known| *known == symbol)?;
+            bits = (bits << 5) | value as u64;
+            held += 5;
+            if held >= 8 {
+                held -= 8;
+                *key.get_mut(at)? = (bits >> held).to_be_bytes()[7];
+                at += 1;
+            }
+        }
+        (at == 32 && bits & ((1 << held) - 1) == 0).then_some(Self(key))
+    }
+}
 
 /// A relay, as iroh names one: `https://host[:port]`, or `http://host:port` for a local one.
 #[derive(Clone, PartialEq, Eq, Debug)]

@@ -413,7 +413,9 @@ export type CoreInput =
   | { kind: "token"; op: number; token?: string; failure?: HostFailure }
   | { kind: "uploaded"; op: number; reply?: UploadReply; failure?: HostFailure }
   | { kind: "downloaded"; op: number; status?: number; failure?: HostFailure }
-  | { kind: "network"; online: boolean };
+  | { kind: "network"; online: boolean }
+  | { kind: "found"; key: Uint8Array; addresses: Uint8Array }
+  | { kind: "browsed" };
 export type CoreAnswer =
   | { kind: "done" }
   | { kind: "fenced"; fence: string }
@@ -1781,6 +1783,15 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(34);
       out.bool(value.online);
       return;
+    case "found":
+      out.u32(35);
+      out.bytes(value.key);
+      out.bytes(value.addresses);
+      return;
+    case "browsed":
+      out.u32(36);
+
+      return;
   }
 }
 function readCoreAnswer(input: Reader): CoreAnswer {
@@ -2097,13 +2108,17 @@ function requestIdList(out: Writer, table: string, after: string | undefined, li
   }
   out.u32(limit);
 }
-function requestTransferChunk(out: Writer, op: number, index: number): void {
+function requestBookRead(out: Writer, key: Uint8Array): void {
   out.u32(5);
+  out.count(key.length);
+}
+function requestTransferChunk(out: Writer, op: number, index: number): void {
+  out.u32(6);
   out.u32(op);
   out.u32(index);
 }
 function requestTransferAppend(out: Writer, op: number, piece: Uint8Array): void {
-  out.u32(6);
+  out.u32(7);
   out.u32(op);
   out.count(piece.length);
 }
@@ -2159,6 +2174,19 @@ class IdCalls implements NativeId {
   }
 }
 
+export interface NativeBook {
+  read(key: Uint8Array): Promise<Uint8Array>;
+}
+
+class BookCalls implements NativeBook {
+  constructor(private readonly transport: Transport) {}
+  async read(key: Uint8Array): Promise<Uint8Array> {
+    const out = new Writer();
+    requestBookRead(out, key);
+    return reply(await this.transport.call(out.finish(), key), (input) => input.bytes());
+  }
+}
+
 export interface NativeTransfer {
   chunk(op: number, index: number): Promise<Uint8Array | null>;
   append(op: number, piece: Uint8Array): Promise<void>;
@@ -2186,6 +2214,7 @@ export interface NativeBinding {
   close(): Promise<void>;
   identity(): NativeIdentity;
   id(): NativeId;
+  book(): NativeBook;
   transfer(): NativeTransfer;
 }
 
@@ -2207,6 +2236,9 @@ export class CallBinding implements NativeBinding {
   }
   id(): NativeId {
     return new IdCalls(this.transport);
+  }
+  book(): NativeBook {
+    return new BookCalls(this.transport);
   }
   transfer(): NativeTransfer {
     return new TransferCalls(this.transport);

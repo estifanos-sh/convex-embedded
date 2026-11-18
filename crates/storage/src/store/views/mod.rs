@@ -1,5 +1,6 @@
 use super::EmbeddedStore;
 
+pub(crate) mod book;
 pub(crate) mod clock;
 pub(crate) mod deployment;
 pub(crate) mod doc;
@@ -58,6 +59,7 @@ macro_rules! receivers {
 }
 
 receivers! {
+    book: book::Book,
     remote: remote::Remote,
     schedule: schedule::Schedule,
     upload: upload::Upload,

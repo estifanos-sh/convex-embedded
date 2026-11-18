@@ -15,6 +15,22 @@ exclude = [
   "AAsset_close",
   "AAssetManager",
   "AAsset",
+  # mDNSResponder's functions and callback types the endpoint's DNS-SD links against
+  # (`src/endpoint/discovery.rs`): Apple's `dns_sd.h` declares them.
+  "DNSServiceCreateConnection",
+  "DNSServiceRefSockFD",
+  "DNSServiceProcessResult",
+  "DNSServiceRefDeallocate",
+  "DNSServiceRegister",
+  "DNSServiceBrowse",
+  "DNSServiceResolve",
+  "DNSServiceGetAddrInfo",
+  "Service",
+  "Ref",
+  "Registered",
+  "Browsed",
+  "Resolved",
+  "Addressed",
 ]
 
 # The C ABI is the whole header; React Native Android's platform (`src/abi/jni/android.rs`) is

@@ -13,10 +13,7 @@
 pub mod addon;
 #[cfg(all(feature = "heap", not(target_arch = "wasm32")))]
 pub mod counted;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod endpoint;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
-
-// The native host's endpoint is built into the addon as into both mobile libraries; nothing here
-// calls it yet, and LTO drops what nothing calls.
-#[cfg(not(target_arch = "wasm32"))]
-use host as _;

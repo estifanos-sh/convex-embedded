@@ -28,11 +28,13 @@ device = [
 # The vendored iroh endpoint against stock iroh and stock `iroh-relay`, run locally
 # (`src/endpoint.rs`); only this gate links them.
 endpoint = [
+  "dep:binding",
   "dep:getrandom04",
   "dep:host",
   "host/endpoint",
   "dep:iroh",
   "dep:iroh-relay",
+  "dep:kernel",
   "dep:libc",
   "dep:mio",
   "dep:noq-proto",

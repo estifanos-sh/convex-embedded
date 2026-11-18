@@ -44,6 +44,7 @@ pub(crate) type Entry = (String, Vec<u8>, Vec<u8>);
 pub(crate) enum Table {
     Bootstrap = 0,
     Origin = 1,
+    Book = 2,
     FileContents = 4,
     FileBodies = 5,
     FileHolds = 7,
@@ -109,9 +110,10 @@ pub(crate) enum Table {
 
 impl Table {
     /// Every table outside the generations.
-    pub(crate) const FROZEN: [Self; 5] = [
+    pub(crate) const FROZEN: [Self; 6] = [
         Self::Bootstrap,
         Self::Origin,
+        Self::Book,
         Self::FileContents,
         Self::FileBodies,
         Self::FileHolds,

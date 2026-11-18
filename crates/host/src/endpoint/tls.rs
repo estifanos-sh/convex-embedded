@@ -28,49 +28,16 @@ const TICKETS: usize = 256;
 /// (iroh-relay 1.4.1 `quic.rs`, `ALPN_QUIC_ADDR_DISC`).
 pub(crate) const QAD: &[u8] = b"/iroh-qad/0";
 
-const DNSSEC: &[u8; 32] = b"0123456789abcdefghijklmnopqrstuv";
-
 /// The synthetic server name a dial to `key` verifies against (iroh 1.4.1 `tls/name.rs`).
 pub(crate) fn name(key: &Key) -> String {
-    let mut name = String::with_capacity(52 + 13);
-    let mut bits = 0u32;
-    let mut held = 0u32;
-    for byte in key.0 {
-        bits = (bits << 8) | u32::from(byte);
-        held += 8;
-        while held >= 5 {
-            held -= 5;
-            name.push(char::from(DNSSEC[((bits >> held) & 31) as usize]));
-        }
-    }
-    if held > 0 {
-        name.push(char::from(DNSSEC[((bits << (5 - held)) & 31) as usize]));
-    }
+    let mut name = key.label();
     name.push_str(".iroh.invalid");
     name
 }
 
 /// The key `name` spells, `None` for any other name.
 fn named(name: &str) -> Option<Key> {
-    let label = name.strip_suffix(".iroh.invalid")?;
-    if label.len() != 52 {
-        return None;
-    }
-    let mut key = [0u8; 32];
-    let mut bits = 0u64;
-    let mut held = 0u32;
-    let mut at = 0;
-    for symbol in label.bytes() {
-        let value = DNSSEC.iter().position(|known| *known == symbol)?;
-        bits = (bits << 5) | value as u64;
-        held += 5;
-        if held >= 8 {
-            held -= 8;
-            *key.get_mut(at)? = (bits >> held).to_be_bytes()[7];
-            at += 1;
-        }
-    }
-    (at == 32 && bits & ((1 << held) - 1) == 0).then_some(Key(key))
+    Key::decode(name.strip_suffix(".iroh.invalid")?)
 }
 
 fn spki(key: &Key) -> SubjectPublicKeyInfoDer<'static> {

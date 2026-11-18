@@ -351,7 +351,9 @@ impl Client {
                 },
             },
             CoreInput::Network { online } => Input::Network(online),
-            CoreInput::Frame { .. }
+            CoreInput::Found { .. }
+            | CoreInput::Browsed
+            | CoreInput::Frame { .. }
             | CoreInput::Start { .. }
             | CoreInput::Stop { .. }
             | CoreInput::Flush { .. }

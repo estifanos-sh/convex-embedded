@@ -791,6 +791,8 @@ extension Wire {
     case uploaded(op: UInt32, reply: UploadReply? = nil, failure: HostFailure? = nil)
     case downloaded(op: UInt32, status: UInt32? = nil, failure: HostFailure? = nil)
     case network(online: Bool)
+    case found(key: [UInt8], addresses: [UInt8])
+    case browsed
   }
 
   enum CoreAnswer {
@@ -2256,11 +2258,17 @@ extension Wire {
       case .network(let f_online):
       out.u32(34)
       out.bool(f_online)
+      case .found(let f_key, let f_addresses):
+      out.u32(35)
+      out.bytes(f_key)
+      out.bytes(f_addresses)
+      case .browsed:
+      out.u32(36)
     }
   }
 
   static func readCoreInput(_ input: Reader) throws -> CoreInput {
-    switch try input.tag(35) {
+    switch try input.tag(37) {
       case 0:
       let f_call = try input.u32()
       let f_options = try Wire.readRemoteOptions(input)
@@ -2406,9 +2414,15 @@ extension Wire {
       let f_status = try input.option { try input.u32() }
       let f_failure = try input.option { try Wire.readHostFailure(input) }
       return .downloaded(op: f_op, status: f_status, failure: f_failure)
-      default:
+      case 34:
       let f_online = try input.bool()
       return .network(online: f_online)
+      case 35:
+      let f_key = try input.bytes()
+      let f_addresses = try input.bytes()
+      return .found(key: f_key, addresses: f_addresses)
+      default:
+      return .browsed
     }
   }
 
@@ -2722,14 +2736,19 @@ extension Wire {
     out.u32(limit)
   }
 
-  static func requestTransferChunk(_ out: Writer, op: UInt32, index: UInt32) throws {
+  static func requestBookRead(_ out: Writer, key: [UInt8]) throws {
     out.u32(5)
+    out.bytes(key)
+  }
+
+  static func requestTransferChunk(_ out: Writer, op: UInt32, index: UInt32) throws {
+    out.u32(6)
     out.u32(op)
     out.u32(index)
   }
 
   static func requestTransferAppend(_ out: Writer, op: UInt32, piece: [UInt8]) throws {
-    out.u32(6)
+    out.u32(7)
     out.u32(op)
     out.bytes(piece)
   }
@@ -2766,6 +2785,16 @@ extension Wire {
     }
   }
 
+  struct BookCalls {
+    let transport: Transport
+
+    func read(key: [UInt8]) async throws -> [UInt8] {
+      let out = Writer()
+      try Wire.requestBookRead(out, key: key)
+      return try Reply.read(try await transport.call(out.finish()), { input in try input.bytes() })
+    }
+  }
+
   struct TransferCalls {
     let transport: Transport
 
@@ -2788,6 +2817,7 @@ extension Wire {
 
     var identity: IdentityCalls { IdentityCalls(transport: transport) }
     var id: IdCalls { IdCalls(transport: transport) }
+    var book: BookCalls { BookCalls(transport: transport) }
     var transfer: TransferCalls { TransferCalls(transport: transport) }
 
     func read(reads: [Read]) async throws -> [ReadAnswer] {

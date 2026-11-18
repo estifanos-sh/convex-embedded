@@ -148,7 +148,7 @@ getrandom04 = { version = "0.4", package = "getrandom" }
 jni = { version = "0.22", default-features = false }
 libc = "0.2"
 # The native host loop's one wait: the inbox's waker and the endpoint's sockets in one poll.
-mio = { version = "1.2", features = ["os-poll", "net"] }
+mio = { version = "1.2", features = ["os-poll", "os-ext", "net"] }
 # The store's segment blocks (`crates/lsm/src/block.rs`): the block format alone, in safe code.
 lz4_flex = { version = "0.14", default-features = false, features = [
   "std",

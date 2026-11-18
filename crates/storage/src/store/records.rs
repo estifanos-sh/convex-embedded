@@ -671,6 +671,15 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 keys.bootstrap_write(&key, &bytes);
             }
         }
+        Table::Book => {
+            keys.book_write(
+                &[9; 32],
+                &[
+                    std::net::SocketAddr::from(([192, 168, 1, 20], 51_820)),
+                    std::net::SocketAddr::from(([0xfd00, 0, 0, 0, 0, 0, 0, 0x20], 51_820)),
+                ],
+            )?;
+        }
         Table::Origin => {
             let mut at = 0_u8;
             let mut origin_write = |kind: OriginKind, flags: i64, payload: Vec<u8>| {

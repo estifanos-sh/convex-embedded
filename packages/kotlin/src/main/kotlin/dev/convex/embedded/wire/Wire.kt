@@ -322,6 +322,8 @@ sealed interface CoreInput {
   data class Uploaded(val op: Long, val reply: dev.convex.embedded.wire.UploadReply? = null, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
   data class Downloaded(val op: Long, val status: Long? = null, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
   data class Network(val online: Boolean) : CoreInput
+  data class Found(val key: ByteArray, val addresses: ByteArray) : CoreInput
+  data object Browsed : CoreInput
 }
 
 sealed interface CoreAnswer {
@@ -1862,11 +1864,19 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
       out.u32(34L)
       out.bool(value.online)
     }
+    is CoreInput.Found -> {
+      out.u32(35L)
+      out.bytes(value.key)
+      out.bytes(value.addresses)
+    }
+    is CoreInput.Browsed -> {
+      out.u32(36L)
+    }
   }
 }
 
 internal fun readCoreInput(input: Reader): CoreInput {
-  return when (input.tag(35)) {
+  return when (input.tag(37)) {
     0 -> {
       val f_call = input.u32()
       val f_options = readRemoteOptions(input)
@@ -2046,9 +2056,17 @@ internal fun readCoreInput(input: Reader): CoreInput {
       val f_failure = input.option { readHostFailure(input) }
       CoreInput.Downloaded(op = f_op, status = f_status, failure = f_failure)
     }
-    else -> {
+    34 -> {
       val f_online = input.bool()
       CoreInput.Network(online = f_online)
+    }
+    35 -> {
+      val f_key = input.bytes()
+      val f_addresses = input.bytes()
+      CoreInput.Found(key = f_key, addresses = f_addresses)
+    }
+    else -> {
+      CoreInput.Browsed
     }
   }
 }
@@ -2435,14 +2453,19 @@ internal fun requestIdList(out: Writer, table: String, after: String?, limit: Lo
   out.u32(limit)
 }
 
-internal fun requestTransferChunk(out: Writer, op: Long, index: Long) {
+internal fun requestBookRead(out: Writer, key: ByteArray) {
   out.u32(5L)
+  out.bytes(key)
+}
+
+internal fun requestTransferChunk(out: Writer, op: Long, index: Long) {
+  out.u32(6L)
   out.u32(op)
   out.u32(index)
 }
 
 internal fun requestTransferAppend(out: Writer, op: Long, piece: ByteArray) {
-  out.u32(6L)
+  out.u32(7L)
   out.u32(op)
   out.bytes(piece)
 }
@@ -2475,6 +2498,14 @@ class IdCalls internal constructor(private val transport: Transport) {
   }
 }
 
+class BookCalls internal constructor(private val transport: Transport) {
+  suspend fun read(key: ByteArray): ByteArray {
+    val out = Writer()
+    requestBookRead(out, key)
+    return Reply.read(transport.call(out.finish()), { input -> input.bytes() })
+  }
+}
+
 class TransferCalls internal constructor(private val transport: Transport) {
   suspend fun chunk(op: Long, index: Long): ByteArray? {
     val out = Writer()
@@ -2493,6 +2524,7 @@ class TransferCalls internal constructor(private val transport: Transport) {
 class Calls(private val transport: Transport) {
   val identity = IdentityCalls(transport)
   val id = IdCalls(transport)
+  val book = BookCalls(transport)
   val transfer = TransferCalls(transport)
 
   suspend fun read(reads: List<dev.convex.embedded.wire.Read>): List<dev.convex.embedded.wire.ReadAnswer> {

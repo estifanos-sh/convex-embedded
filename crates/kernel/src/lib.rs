@@ -454,10 +454,57 @@ impl Core {
                     Err(error) => Reply::failed(&error.into()).into(),
                 }
             }
+            Ok(CoreCall::BookRead { key }) => self.book(key),
             Ok(CoreCall::TransferAppend { op, piece }) => {
                 Reply::done(self.append(now, op, piece).map_err(Failure::from)).into()
             }
             Err(refusal) => Reply::refused(refusal).into(),
+        }
+    }
+
+    /// Where the book last found the peer `key`, for a dial by key: none for a key it never
+    /// found, or one that is not 32 bytes (docs/spec/sync/peers.yaml, Dialed).
+    fn book(&self, key: &[u8]) -> Message {
+        let found = match <&[u8; 32]>::try_from(key) {
+            Ok(key) => self.store.book().read(key),
+            Err(_) => Ok(Vec::new()),
+        };
+        match found {
+            Ok(addresses) => {
+                let packed = storage::Addresses::encode(&addresses);
+                let mut reply = Reply::ok(packed.len() + 10);
+                reply.bytes(&packed);
+                reply.finish().into()
+            }
+            Err(error) => Reply::failed(&error.into()).into(),
+        }
+    }
+
+    /// A DNS-SD resolve or browse the host reported, written to the book (docs/spec/sync/peers.yaml,
+    /// Book). A resolve naming a key that is not 32 bytes, or addresses that end inside one, is
+    /// not the host's to send: it fails the store as any input that does not decode.
+    fn found(&mut self, input: &CoreInput<'_>) {
+        let written = match input {
+            CoreInput::Found { key, addresses } => {
+                match (
+                    <&[u8; 32]>::try_from(key.as_slice()),
+                    storage::Addresses::decode(addresses),
+                ) {
+                    (Ok(key), Some(mut addresses)) => {
+                        addresses.sort_unstable();
+                        addresses.dedup();
+                        self.store.book().found(key, &addresses).map(|_| ())
+                    }
+                    _ => Err(StorageError::InvalidArgument(
+                        "a found peer names no 32-byte key or a partial address".to_owned(),
+                    )),
+                }
+            }
+            CoreInput::Browsed => self.store.book().browsed(),
+            _ => Ok(()),
+        };
+        if let Err(error) = written {
+            self.failure.get_or_insert_with(|| error.into());
         }
     }
 
@@ -564,6 +611,7 @@ impl Core {
         for input in decoded {
             match input {
                 CoreInput::Frame { socket, text } => self.frame(socket, text, &mut frames),
+                input @ (CoreInput::Found { .. } | CoreInput::Browsed) => self.found(&input),
                 input => self.take(now, input),
             }
         }

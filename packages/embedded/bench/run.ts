@@ -28,6 +28,7 @@ import { type Json, load, record, records } from "./runner/json.ts";
 import { Linear } from "./runner/linear.ts";
 import { Engine, Folds, Kinds, Origin, TRACES, mergeTable, traces } from "./runner/merge.ts";
 import { Monitor, type Verdict } from "./runner/monitor.ts";
+import { NearbyCheck } from "./runner/nearby.ts";
 import { gaps, profile, provenance, revisions, schedule, type Span } from "./runner/machine.ts";
 import { Scale } from "./runner/scale.ts";
 import { Workspace } from "./runner/workspace.ts";
@@ -35,7 +36,7 @@ import { Table } from "./ab/table.ts";
 
 const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-separated)
 
-  --race linear|merge|scale|memory|ab|fields
+  --race linear|merge|scale|memory|ab|fields|nearby
                             stores on Linear data (default), merge engines on editing traces,
                             every scale gate (the quadratics audit's and the G-series cost
                             laws), one table, failing on any red, a device's resident and peak
@@ -44,7 +45,9 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             (bench/ab; iOS and Android: native/diagnose.ts --ab)
                             or the field log's gates against a private backend, or with
                             --cloud URL that preview, no device (fields: walker/fieldlog.ts,
-                            each function's reads from its log; FIELDLOG_ONLY picks sections)
+                            each function's reads from its log; FIELDLOG_ONLY picks sections),
+                            or two Node devices finding each other by DNS-SD and linking by
+                            key, locally and through a local relay (bench/runner/nearby.ts)
   --host browser|node|bun   browsers (default), or Node or Bun processes on the addon
   --venue device|backend|cloud
                             with --host node, bun or browser: the store alone (default), or
@@ -1619,6 +1622,20 @@ const main = async (): Promise<void> => {
     await abRace(out("ab"));
     return;
   }
+  if (values.race === "nearby") {
+    await workspace.build("native");
+    await workspace.cargo("-p", "bench", "--release", "--features", "endpoint");
+    await workspace.must(workspace.vp, ["build", "--config", "bench/nearby.config.ts"], {
+      cwd: workspace.package,
+    });
+    const passed = await new NearbyCheck(
+      join(workspace.target, "release/bench"),
+      join(workspace.package, "node_modules/.cache/nearby-node-build/nearby.mjs"),
+      join(workspace.package, "dist/native", addonTarget(), "convex-embedded.node"),
+    ).run();
+    if (!passed) process.exitCode = 1;
+    return;
+  }
   if (values.race === "fields") {
     const [preview, ...rest] = (list(values.cloud) ?? []).map(Cloud.decode);
     if (rest.length > 0 || (values.cloud !== undefined && preview === undefined))
@@ -1627,7 +1644,9 @@ const main = async (): Promise<void> => {
     return;
   }
   if (values.race !== "linear")
-    throw new Error(`--race is linear, merge, scale, memory, ab or fields, not ${values.race}`);
+    throw new Error(
+      `--race is linear, merge, scale, memory, ab, fields or nearby, not ${values.race}`,
+    );
   const heap = list(values.subjects)?.includes("embedded-heap") ?? false;
   if (values.host === "node" || values.host === "bun") {
     if (values.trace !== undefined)

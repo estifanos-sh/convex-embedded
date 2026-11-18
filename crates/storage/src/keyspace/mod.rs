@@ -4,6 +4,7 @@
 
 pub(crate) mod assets;
 pub(crate) mod bases;
+pub(crate) mod book;
 pub(crate) mod bootstrap;
 pub(crate) mod content;
 pub(crate) mod counts;

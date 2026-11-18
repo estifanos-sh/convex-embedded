@@ -2380,6 +2380,11 @@ pub enum CoreInput<'a> {
     Network {
         online: bool,
     },
+    Found {
+        key: Vec<u8>,
+        addresses: Vec<u8>,
+    },
+    Browsed,
 }
 
 impl<'a> CoreInput<'a> {
@@ -2650,11 +2655,19 @@ impl<'a> CoreInput<'a> {
                 out.u64(34);
                 out.bool(*online);
             }
+            Self::Found { key, addresses } => {
+                out.u64(35);
+                out.bytes(key);
+                out.bytes(addresses);
+            }
+            Self::Browsed => {
+                out.u64(36);
+            }
         }
     }
 
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(match input.tag(35)? {
+        Ok(match input.tag(37)? {
             0 => Self::Start {
                 call: input.u32()?,
                 options: RemoteOptions::decode(input)?,
@@ -2788,9 +2801,14 @@ impl<'a> CoreInput<'a> {
                 status: input.option(&mut |input| input.u32())?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
             },
-            _ => Self::Network {
+            34 => Self::Network {
                 online: input.bool()?,
             },
+            35 => Self::Found {
+                key: input.bytes()?,
+                addresses: input.bytes()?,
+            },
+            _ => Self::Browsed,
         })
     }
 
@@ -2924,6 +2942,8 @@ impl<'a> CoreInput<'a> {
                 failure,
             },
             Self::Network { online } => CoreInput::Network { online },
+            Self::Found { key, addresses } => CoreInput::Found { key, addresses },
+            Self::Browsed => CoreInput::Browsed,
         }
     }
 }
@@ -3851,7 +3871,7 @@ pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
         0 | 2..=4 => Mode::Store,
         1 => Mode::Read,
-        5..=6 => Mode::Core,
+        5..=7 => Mode::Core,
         _ => return None,
     })
 }
@@ -4022,6 +4042,7 @@ fn answer_read<H: Readings>(
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CoreCall<'a> {
+    BookRead { key: &'a [u8] },
     TransferChunk { op: u32, index: u32 },
     TransferAppend { op: u32, piece: &'a [u8] },
 }
@@ -4031,11 +4052,14 @@ impl<'a> CoreCall<'a> {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            5 => Self::TransferChunk {
+            5 => Self::BookRead {
+                key: input.slice()?,
+            },
+            6 => Self::TransferChunk {
                 op: input.u32()?,
                 index: input.u32()?,
             },
-            6 => Self::TransferAppend {
+            7 => Self::TransferAppend {
                 op: input.u32()?,
                 piece: input.slice()?,
             },
@@ -4073,7 +4097,7 @@ pub fn read_store_read(reply: &[u8]) -> Result<Vec<ReadAnswer>, Failure> {
 #[must_use]
 pub fn store_transfer_chunk(op: u32, index: u32) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(5);
+        out.u64(6);
         out.u32(op);
         out.u32(index);
     };
@@ -4093,7 +4117,7 @@ pub fn read_store_transfer_chunk(reply: &[u8]) -> Result<Option<Vec<u8>>, Failur
 #[must_use]
 pub fn store_transfer_append(op: u32, piece: &[u8]) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(6);
+        out.u64(7);
         out.u32(op);
         out.bytes(piece);
     };

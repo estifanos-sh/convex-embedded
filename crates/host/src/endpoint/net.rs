@@ -506,39 +506,48 @@ fn addresses() -> Vec<IpAddr> {
         // SAFETY: `at` is a node of the list `getifaddrs` returned, which stays valid until
         // `freeifaddrs`.
         let node = unsafe { &*at };
-        if !node.ifa_addr.is_null() {
-            // SAFETY: `ifa_addr` points at a socket address whose family field leads it.
-            let family = i32::from(unsafe { (*node.ifa_addr).sa_family });
-            let ip = match family {
-                libc::AF_INET => {
-                    // SAFETY: an `AF_INET` address is a whole `sockaddr_in`; it is read unaligned,
-                    // since `getifaddrs` promises no alignment beyond a `sockaddr`'s.
-                    let addr =
-                        unsafe { node.ifa_addr.cast::<libc::sockaddr_in>().read_unaligned() };
-                    Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(
-                        addr.sin_addr.s_addr,
-                    ))))
-                }
-                libc::AF_INET6 => {
-                    // SAFETY: an `AF_INET6` address is a whole `sockaddr_in6`, read unaligned as
-                    // above.
-                    let addr =
-                        unsafe { node.ifa_addr.cast::<libc::sockaddr_in6>().read_unaligned() };
-                    Some(IpAddr::V6(Ipv6Addr::from(addr.sin6_addr.s6_addr)))
-                }
-                _ => None,
-            };
-            if let Some(ip) = ip.map(|ip| ip.to_canonical())
-                && !found.contains(&ip)
-            {
-                found.push(ip);
-            }
+        // SAFETY: `ifa_addr`, when set, points at a whole socket address of its family.
+        if let Some(ip) = unsafe { ip(node.ifa_addr) }.map(|ip| ip.to_canonical())
+            && !found.contains(&ip)
+        {
+            found.push(ip);
         }
         at = node.ifa_next;
     }
     // SAFETY: `list` came from `getifaddrs` and is released once.
     unsafe { libc::freeifaddrs(list) };
     found
+}
+
+/// The address `addr` holds, `None` for a null one or a family other than IPv4 and IPv6.
+///
+/// # Safety
+///
+/// `addr` is null or points at a whole socket address of the family its first field names, at
+/// any alignment.
+#[cfg(unix)]
+pub(super) unsafe fn ip(addr: *const libc::sockaddr) -> Option<IpAddr> {
+    if addr.is_null() {
+        return None;
+    }
+    // SAFETY: the caller's: the family field leads every socket address.
+    let family = i32::from(unsafe { addr.read_unaligned() }.sa_family);
+    match family {
+        libc::AF_INET => {
+            // SAFETY: an `AF_INET` address is a whole `sockaddr_in`; it is read unaligned, since a
+            // socket address is promised no alignment beyond a `sockaddr`'s.
+            let addr = unsafe { addr.cast::<libc::sockaddr_in>().read_unaligned() };
+            Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(
+                addr.sin_addr.s_addr,
+            ))))
+        }
+        libc::AF_INET6 => {
+            // SAFETY: an `AF_INET6` address is a whole `sockaddr_in6`, read unaligned as above.
+            let addr = unsafe { addr.cast::<libc::sockaddr_in6>().read_unaligned() };
+            Some(IpAddr::V6(Ipv6Addr::from(addr.sin6_addr.s6_addr)))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(not(unix))]

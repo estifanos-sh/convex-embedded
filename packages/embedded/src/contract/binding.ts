@@ -565,6 +565,12 @@ export const BINDING_DECLARATION = {
         uploaded: { op: "u32", reply: "UploadReply?", failure: "HostFailure?" },
         downloaded: { op: "u32", status: "u32?", failure: "HostFailure?" },
         network: { online: "bool" },
+        // The local network's DNS-SD, as the host's resolver reports it (docs/spec/sync/peers.yaml,
+        // Book): \`found\`, a resolve of the peer \`key\` (its 32 bytes) at \`addresses\`, each 16
+        // bytes of IPv6 (an IPv4 address mapped) and a big-endian port, none being its removal;
+        // \`browsed\`, a browse started, so every local address the book holds is from before it.
+        found: { key: "bytes", addresses: "bytes" },
+        browsed: {},
       },
     },
     CoreAnswer: {
@@ -672,6 +678,8 @@ export const BINDING_DECLARATION = {
     "id.read": { args: { table: "str", localId: "str" }, returns: "IdMapping?" },
     "id.pending": { args: { table: "str", localId: "str" }, returns: "bool" },
     "id.list": { args: { table: "str", after: "str?", limit: "u32" }, returns: "IdMapping[]" },
+    // Where the book last found the peer \`key\`, in \`found\`'s encoding: what a dial by key reads.
+    "book.read": { mode: "core", args: { key: "bytes" }, returns: "bytes" },
     // A transfer reads and writes by its operation, which names the content a POST sends or a host
     // reads and the stage a download or a host's write appends to while the operation is
     // outstanding.

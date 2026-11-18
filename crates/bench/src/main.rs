@@ -8,7 +8,9 @@
 //! - `gate <pack> <icu>`: the compatibility gate's engine runner (`gate.rs`, the `runtime` feature);
 //! - `derive`: the contract derivations `tools/generate.ts` digests (`derive.rs`);
 //! - `endpoint gate`: the vendored iroh endpoint against stock iroh and `iroh-relay`
-//!   (`endpoint.rs`, the `endpoint` feature).
+//!   (`endpoint.rs`, the `endpoint` feature);
+//! - `book gate`: what one DNS-SD report costs the address book (`book.rs`, the `endpoint`
+//!   feature).
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -22,6 +24,8 @@
     )
 )]
 
+#[cfg(all(feature = "endpoint", not(target_arch = "wasm32")))]
+mod book;
 mod derive;
 #[cfg(all(feature = "endpoint", not(target_arch = "wasm32")))]
 mod endpoint;
@@ -63,6 +67,8 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "derive" => derive::run(rest),
         #[cfg(all(feature = "endpoint", not(target_arch = "wasm32")))]
         Some((measure, rest)) if measure == "endpoint" => endpoint::run(rest),
+        #[cfg(all(feature = "endpoint", not(target_arch = "wasm32")))]
+        Some((measure, rest)) if measure == "book" => book::run(rest),
         #[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
         Some((measure, [pack, icu])) if measure == "gate" => {
             gate::serve(std::path::Path::new(pack), icu);

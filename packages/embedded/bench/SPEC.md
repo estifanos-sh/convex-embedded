@@ -272,6 +272,14 @@ and no other part may, no part may read more than its allowance's pages and its 
 seed may take more parts than one past the page keys it meets, and pages must split between parts in every scene
 (docs/spec/fields/log.yaml, Sown, Paged and Root, `bench/walker/parts.ts`). The engines it races are its dependencies alone: npm devDependencies of the bench and the `rivals` feature
 of `crates/bench`, which oxlint `no-restricted-imports` and the `engines` task refuse anywhere else.
+`run.ts --race nearby` is the `nearby` product check: two Node devices on the addon, each with a
+store of its own (laid out by `bench book lay`) and an endpoint that advertises itself by DNS-SD and
+browses the local network, find each other's key in their stores' books; one dials the other by key
+alone, at the addresses its book holds and then through a local `iroh-relay` with none, and each
+link opens on both ends with the other's key proven by TLS (docs/spec/sync/peers.yaml, Book,
+Advertised and Dialed, `bench/runner/nearby.ts`, `bench/nearby.ts`). `bench book gate` counts the
+allocations and bytes a DNS-SD report costs the core's turn and the store's write, with 8 and 80
+peers in the book (`crates/bench/src/book.rs`).
 `--host node --venue backend` (or `--host bun`) races the replication workloads (`remote-edits`, `catch-up`, `push`)
 against a private local backend, and writes beside its report what the backend ran over each timed
 part: every function's executions, time and documents read and written, from `convex logs --jsonl`
