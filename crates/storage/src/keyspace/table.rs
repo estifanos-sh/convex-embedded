@@ -33,6 +33,9 @@ pub(crate) type Visit<'v> = dyn FnMut(Fields<'_>, &[u8]) -> Result<bool, Storage
 /// the value the entry moves with.
 pub(crate) type Move<'m> = dyn FnMut(&[u8], Vec<u8>) -> Result<Vec<u8>, StorageError> + 'm;
 
+/// Entries by their whole keys, with their values.
+pub(crate) type Entries = Vec<(Vec<u8>, Vec<u8>)>;
+
 /// One entry as the layout samples read it: its label, key and value.
 #[cfg(feature = "bench")]
 pub(crate) type Entry = (String, Vec<u8>, Vec<u8>);
@@ -543,6 +546,26 @@ impl Keys<'_> {
     /// Deletes every entry under `prefix`.
     pub(crate) fn clear(&mut self, prefix: &Key) {
         self.delete_range(prefix.as_bytes().to_vec(), prefix.end());
+    }
+
+    /// Every entry under `prefix`, by its whole key.
+    pub(crate) fn entries_under(&self, prefix: &Key) -> Result<Entries, StorageError> {
+        let head = prefix.as_bytes();
+        let mut out = Vec::new();
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |fields, value| {
+                let mut key = Vec::with_capacity(head.len() + fields.rest().len());
+                key.extend_from_slice(head);
+                key.extend_from_slice(fields.rest());
+                out.push((key, value.to_vec()));
+                Ok(true)
+            },
+        )?;
+        Ok(out)
     }
 
     /// Deletes every table of `generation`.

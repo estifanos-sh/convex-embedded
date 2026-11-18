@@ -242,7 +242,8 @@ the recorded end, one damaged in the middle) settles each live call whose push t
 hold (a push a migration cut is not held), since the sync that made the position durable made that call's commit or settlement durable
 too; only a partition whose carry has run holds its calls, the store recording that in its bootstrap table once the carry's replays commit, so any other partition's calls are left to its carry; a store emptied (Recovery) records none, so a store emptied while its outbox reads behind
 replays what the older file holds live (Twice). A clear, whose partition's live calls the store then
-holds none of until its carry replays them, fences first, so no recorded position lies past what
+holds none of but those its queue keeps (sync/auth/partitions.yaml, Clear) until its carry replays
+them, fences first, so no recorded position lies past what
 the outbox holds durably while they wait, and takes the record of its carry
 (sync/auth/partitions.yaml, Partition).
 

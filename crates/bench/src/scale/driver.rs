@@ -142,7 +142,7 @@ pub(super) fn open(
 
 /// Connects the socket `driver` opened for: the socket, and the frame that answers its opening
 /// identity read signed out.
-fn connecting(driver: &mut RemoteDriver) -> Result<(u32, String, Vec<Effect>), String> {
+pub(super) fn connecting(driver: &mut RemoteDriver) -> Result<(u32, String, Vec<Effect>), String> {
     let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
     driver.input(
         value::Time::ZERO,
@@ -434,7 +434,7 @@ pub(super) fn disclosing(holding: &storage::Holding) -> storage::AuthoritativeRo
 }
 
 /// The id of the mutation the driver last put on the wire.
-fn requested(effects: &[Effect]) -> Option<u64> {
+pub(super) fn requested(effects: &[Effect]) -> Option<u64> {
     effects.iter().rev().find_map(|effect| {
         let Effect::Send { frame, .. } = effect else {
             return None;
@@ -2043,7 +2043,7 @@ fn resent(dir: &Path, moves: bool) -> Result<(usize, usize, usize), String> {
 
 /// The identity read's query in the last query set among `effects` that adds it, and that set's
 /// version.
-fn identity_read(effects: &[Effect]) -> Option<(u64, u64)> {
+pub(super) fn identity_read(effects: &[Effect]) -> Option<(u64, u64)> {
     effects
         .iter()
         .rev()
@@ -2525,13 +2525,13 @@ fn crowded(
     Ok((store, entropy))
 }
 
-fn response(request: u64, answers: &str) -> String {
+pub(super) fn response(request: u64, answers: &str) -> String {
     format!(
         r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{answers}],"room":8192}}}}"#
     )
 }
 
-const NONE: &str = r#"{"outcome":"none","readyThrough":0,"rows":[],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#;
+pub(super) const NONE: &str = r#"{"outcome":"none","readyThrough":0,"rows":[],"effects":{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}"#;
 
 fn accepted(driver: &mut RemoteDriver) -> Result<(), String> {
     driver
@@ -2541,7 +2541,7 @@ fn accepted(driver: &mut RemoteDriver) -> Result<(), String> {
         .ok_or_else(|| "the push did not settle".to_owned())
 }
 
-fn granted(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageError> {
+pub(super) fn granted(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageError> {
     let ids: Vec<String> = (1..=n).map(super::store::convex_id).collect();
     store.remote().page().write(storage::RemotePageWrite {
         withheld: Vec::new(),

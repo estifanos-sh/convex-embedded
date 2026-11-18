@@ -124,6 +124,19 @@ impl Keys<'_> {
         self.delete_held(key)
     }
 
+    /// Every record of `kind` `identity` holds in `generation`, by its whole key.
+    pub(crate) fn origin_entries(
+        &self,
+        generation: i64,
+        identity: &str,
+        kind: i64,
+    ) -> Result<super::table::Entries, StorageError> {
+        let prefix = self
+            .origin_identity(generation, identity)?
+            .ordinal(kind.cast_unsigned());
+        self.entries_under(&prefix)
+    }
+
     /// Deletes every record of `kind` `identity` holds in `generation`.
     pub(crate) fn origin_clear(
         &mut self,

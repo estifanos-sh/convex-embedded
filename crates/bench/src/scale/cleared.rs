@@ -1,0 +1,335 @@
+//! `cleared [dir]`: a clear of a partition whose push is on the wire, its answer lost
+//! (docs/spec/sync/auth/partitions.yaml, Clear, Unpushed), on a store holding `n` and `10n` rows:
+//!
+//! - `switched`: the clear, then another identity's session, then the cleared one's again. The
+//!   other's frames never name the cleared partition's replica, and the cleared push goes again
+//!   under its own replica alone, so the deployment runs it once;
+//! - `reopened`: the session ended with the answer lost, the clear with no session, the store
+//!   closed and opened again, then a session. The kept queue goes again under its replica and
+//!   settles once.
+//!
+//! In both, once the push is answered the partition takes a new replica, the one it left retired.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use remote::{Command, Effect, Input};
+use storage::EmbeddedStore;
+use value::{Hex, Object, Value};
+
+use super::driver::{
+    NONE, SIGNED_OUT, connecting, granted, identity_read, linked, moved_identity, prepare, queue,
+    requested, response, store,
+};
+use crate::fixture::device::schema;
+
+const OTHER: &str = "user|moved";
+
+/// What a clear with a push on the wire came to.
+struct Cleared {
+    /// The replicas the cleared partition's push went under, each one run on the deployment.
+    runs: u64,
+    /// The other identity's frames that named the cleared partition's replica.
+    foreign: u64,
+    /// The queue the clear kept, and the counter its replica is reclaimed through.
+    kept: usize,
+    reclaimed: Option<u64>,
+    /// Whether the partition stood on a new replica once its push was answered, and its queue.
+    rotated: bool,
+    left: usize,
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "a `map_err` hands each error over by value"
+)]
+fn failed(error: impl ToString) -> String {
+    error.to_string()
+}
+
+/// The replica and mutation id of each push record among `effects`.
+fn pushed(effects: &[Effect]) -> Vec<(String, String)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Send { frame, .. } => serde_json::from_str::<serde_json::Value>(frame).ok(),
+            _ => None,
+        })
+        .filter(|frame| frame["type"] == "Mutation")
+        .flat_map(|frame| {
+            let request = &frame["args"][0]["request"];
+            let replica = request["replicaId"].as_str().unwrap_or_default().to_owned();
+            request["records"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |record| {
+                    (
+                        replica.clone(),
+                        record["randomSeed"].as_str().unwrap_or_default().to_owned(),
+                    )
+                })
+        })
+        .collect()
+}
+
+fn frames_naming(effects: &[Effect], replica: &str) -> u64 {
+    let named = effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::Send { frame, .. } if frame.contains(replica)))
+        .count();
+    u64::try_from(named).unwrap_or(u64::MAX)
+}
+
+fn replica(store: &EmbeddedStore) -> Result<String, String> {
+    Ok(Hex::encode(&store.replica().id().map_err(failed)?))
+}
+
+/// A session of the store's signed-out partition: its push answered applied, then a turn, which
+/// takes the partition's next replica once nothing it reclaimed is unanswered. Every push it
+/// sent before the answer.
+fn settled(
+    store: Arc<EmbeddedStore>,
+    entropy: value::Entropy,
+) -> Result<Vec<(String, String)>, String> {
+    let (mut driver, socket, flight) = linked(store, entropy)?;
+    let sent = pushed(&flight);
+    let request = requested(&flight).ok_or("the cleared partition's push was not sent again")?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Frame {
+            socket,
+            text: &response(request, NONE),
+        },
+    );
+    if !driver
+        .effects()
+        .iter()
+        .any(|effect| matches!(effect, Effect::Tick(tick) if tick.push_accepted == 1))
+    {
+        return Err("the cleared partition's push did not settle".to_owned());
+    }
+    driver.input(
+        value::Time::ZERO,
+        Input::Call {
+            call: 1,
+            command: Command::Pull {
+                local_progress: true,
+            },
+        },
+    );
+    driver.effects();
+    Ok(sent)
+}
+
+/// The store `n` rows and one queued push in its signed-out partition, a session that sent the
+/// push, and the clear with its answer lost, while the session runs or once it ended.
+struct Flying {
+    store: Arc<EmbeddedStore>,
+    entropy: value::Entropy,
+    /// The replica the push went under.
+    left: String,
+    /// The queue and reclaimed counter the clear left.
+    kept: usize,
+    reclaimed: Option<u64>,
+}
+
+fn flying(dir: &Path, name: &str, n: usize, during: bool) -> Result<Flying, String> {
+    let (store, mut entropy) = store(dir, name)?;
+    (|| {
+        prepare(&store, &schema())?;
+        granted(&store, n)?;
+        queue(&store, "cleared", None)
+    })()
+    .map_err(failed)?;
+    let left = replica(&store)?;
+    let (driver, _, flight) = linked(Arc::clone(&store), value::Entropy::new(entropy.read()))?;
+    if !pushed(&flight).iter().any(|(by, _)| *by == left) {
+        return Err("the push did not go before the clear".to_owned());
+    }
+    if during {
+        store.identity().clear().map_err(failed)?;
+        drop(driver);
+    } else {
+        drop(driver);
+        store.identity().clear().map_err(failed)?;
+    }
+    Ok(Flying {
+        kept: store.remote().pending().read().map_err(failed)?.mutations,
+        reclaimed: store.fields().reclaim().map_err(failed)?,
+        store,
+        entropy,
+        left,
+    })
+}
+
+/// The clear, another identity's session with a push of its own, then the cleared partition's.
+fn switched(dir: &Path, n: usize) -> Result<Cleared, String> {
+    let Flying {
+        store,
+        mut entropy,
+        left,
+        kept,
+        reclaimed,
+    } = flying(dir, &format!("switched-{n}"), n, true)?;
+    let mut tokened = Object::new();
+    tokened.insert("tokenIdentifier", Value::String("moved".to_owned()));
+    store
+        .identity()
+        .write(OTHER, Some(&Value::Object(tokened)), None)
+        .map_err(failed)?;
+    queue(&store, "other", None).map_err(failed)?;
+    let mut driver = super::driver::open(
+        Arc::clone(&store),
+        value::Entropy::new(entropy.read()),
+        remote::Operations::default(),
+    )?;
+    let (socket, _, mut effects) = connecting(&mut driver)?;
+    let (query, version) = identity_read(&effects).ok_or("the other session read no identity")?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Frame {
+            socket,
+            text: &moved_identity(query, version, true),
+        },
+    );
+    effects.extend(driver.effects());
+    let other = pushed(&effects);
+    if !other.iter().any(|(_, id)| id == "other") {
+        return Err("the other identity's push was not sent".to_owned());
+    }
+    let foreign = frames_naming(&effects, &left);
+    drop(driver);
+    store
+        .identity()
+        .write(SIGNED_OUT, None, None)
+        .map_err(failed)?;
+    let mut runs = BTreeSet::new();
+    runs.insert(left.clone());
+    for (by, id) in settled(Arc::clone(&store), entropy)? {
+        if id == "cleared" {
+            runs.insert(by);
+        }
+    }
+    Ok(Cleared {
+        runs: u64::try_from(runs.len()).unwrap_or(u64::MAX),
+        foreign,
+        kept,
+        reclaimed,
+        rotated: replica(&store)? != left,
+        left: store.remote().pending().read().map_err(failed)?.mutations,
+    })
+}
+
+/// The session ended with the push's answer lost, the clear with no session, the store closed and
+/// opened again as a host opens it, then a session.
+#[expect(
+    clippy::arc_with_non_send_sync,
+    reason = "the store's held fields share their runs by `Rc`; a gate reaches its store on one thread"
+)]
+fn reopened(dir: &Path, n: usize) -> Result<Cleared, String> {
+    let name = format!("reopened-{n}");
+    let Flying {
+        store,
+        mut entropy,
+        left,
+        kept,
+        reclaimed,
+    } = flying(dir, &name, n, false)?;
+    drop(store);
+    let path = dir.join(&name).join("store").to_string_lossy().into_owned();
+    let store = Arc::new(
+        EmbeddedStore::open(&path, "", SIGNED_OUT, entropy.read(), value::Time::ZERO)
+            .map_err(failed)?,
+    );
+    store.migration().prepare(&schema()).map_err(failed)?;
+    let mut runs = BTreeSet::new();
+    for (by, id) in settled(Arc::clone(&store), entropy)? {
+        if id == "cleared" {
+            runs.insert(by);
+        }
+    }
+    Ok(Cleared {
+        runs: u64::try_from(runs.len()).unwrap_or(u64::MAX),
+        foreign: 0,
+        kept,
+        reclaimed,
+        rotated: replica(&store)? != left,
+        left: store.remote().pending().read().map_err(failed)?.mutations,
+    })
+}
+
+fn reclaimed(through: Option<u64>) -> String {
+    through.map_or_else(|| "nothing".to_owned(), |through| through.to_string())
+}
+
+fn report(case: &str, n: usize, few: &Cleared, many: &Cleared) -> bool {
+    println!(
+        "cleared {case} {n} and {} rows: the clear kept {} and {} queued, reclaimed through {} and {}; the push went under {} and {} replicas; {} and {} other frames named the cleared replica; rotated {} and {}, {} and {} left queued",
+        10 * n,
+        few.kept,
+        many.kept,
+        reclaimed(few.reclaimed),
+        reclaimed(many.reclaimed),
+        few.runs,
+        many.runs,
+        few.foreign,
+        many.foreign,
+        few.rotated,
+        many.rotated,
+        few.left,
+        many.left
+    );
+    let n = u64::try_from(n).unwrap_or(u64::MAX);
+    let mut pass = super::one(
+        "Unpushed",
+        &format!("replicas a push on the wire at a clear went under, {case}"),
+        "replicas",
+        n,
+        few.runs,
+        many.runs,
+    );
+    pass &= super::none(
+        "Unpushed",
+        &format!("another identity's frames naming the cleared replica, {case}"),
+        "frames",
+        n,
+        few.foreign,
+        many.foreign,
+    );
+    pass &= super::none(
+        "Clear",
+        &format!("pushes left queued once the kept push was answered, {case}"),
+        "pushes",
+        n,
+        u64::try_from(few.left).unwrap_or(u64::MAX),
+        u64::try_from(many.left).unwrap_or(u64::MAX),
+    );
+    pass && few.rotated && many.rotated && few.kept == 1 && many.kept == 1
+}
+
+pub(super) fn gates(dir: &Path, n: usize) -> Result<bool, String> {
+    let mut pass = report("switched", n, &switched(dir, n)?, &switched(dir, 10 * n)?);
+    pass &= report("reopened", n, &reopened(dir, n)?, &reopened(dir, 10 * n)?);
+    Ok(pass)
+}
+
+pub(crate) fn run(args: &[String]) -> ExitCode {
+    let dir = args.first().map_or_else(
+        || std::env::temp_dir().join("cleared-harness"),
+        std::path::PathBuf::from,
+    );
+    let gated = gates(&dir, 50);
+    std::fs::remove_dir_all(&dir).ok();
+    match gated {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}

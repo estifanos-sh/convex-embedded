@@ -49,12 +49,18 @@ Unpushed:
 Clear:
   rule: >-
     `clear()` empties the partition the store stands in, the signed-in user's once admitted, as a
-    reset does (Partition): its rows, field copies and id mappings go, it takes a new replica, and
-    its unsent writes stay in the outbox and land under their own principal (Unpushed). No watch
-    keeps what it showed of the emptied partition: each open one runs again and loads, and the
-    running session ends so the next pulls the partition again, which the watch then answers. It
-    is not the client's `reset()`, which erases the whole store and its outbox.
-  from: [Partition, Unpushed, principles.NoLoss]
+    reset does (Partition): its rows, field copies and id mappings go, but for what its queue is
+    sent and settled from (its queued pushes, the field replica their counters run in, the held
+    state of each field a queued record writes, and the mappings of the minted ids the queue
+    names), and its unsent writes stay in the outbox and land under their own principal
+    (Unpushed). With nothing queued it takes a new replica at once; else its replica is reclaimed
+    through the queue's last counter, so the queued records go under it until answered, a push
+    the clear met on the wire landing once, and it then takes a new replica (sync/reclaim.yaml,
+    Settled, Rotate). It returns at once, online or offline. No watch keeps what it showed of the
+    emptied partition: each open one runs again and loads, and the running session ends so the
+    next pulls the partition again, which the watch then answers. It is not the client's
+    `reset()`, which erases the whole store and its outbox.
+  from: [Partition, Unpushed, sync/reclaim.Settled, sync/reclaim.Rotate, principles.NoLoss]
   checked: [principal]
 
 Answered:

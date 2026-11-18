@@ -2928,6 +2928,8 @@ struct Titled {
     /// Each `titles:edit` record the deployment ran, by its replica and mutation id: a resend under
     /// one replica is answered from its receipt, under another it runs again.
     ran: BTreeSet<(String, String)>,
+    /// The `titles:window` opens the device sent.
+    opened: usize,
 }
 
 impl Titled {
@@ -2967,6 +2969,7 @@ impl Titled {
             markers: Vec::new(),
             withholding: false,
             ran: BTreeSet::new(),
+            opened: 0,
         }
     }
 
@@ -3075,6 +3078,7 @@ impl Titled {
             let request = &add["args"][0]["request"];
             let value = match (request["kind"].as_str(), request["functionName"].as_str()) {
                 (Some("open"), Some("titles:window")) => {
+                    self.opened += 1;
                     self.windows.push(query);
                     self.window = Some(request.clone());
                     self.window(request)
@@ -3859,16 +3863,36 @@ fn clears(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     Ok(pass && few.answered && many.answered)
 }
 
+/// What a clear left of a held edit of row 0 whose push the deployment ran.
+struct Flown {
+    /// The replicas the deployment ran the edit under, each a run.
+    runs: usize,
+    /// Row 0's title once the session after the clear settled the edit, then once the
+    /// deployment's settle flipped it, the `rejected` revisions that kept it, and the times the
+    /// open window loaded since the clear.
+    shown: String,
+    loads: usize,
+    /// The window's opens the device sent since the clear.
+    opens: usize,
+    flipped: String,
+    archived: usize,
+    /// Whether a later edit went under another replica than the first.
+    rotated: bool,
+}
+
 /// docs/spec/sync/auth/partitions.yaml, Clear and Unpushed: a held edit of row 0 whose push the
 /// deployment ran, then a clear: answered before it (`flying` false), or with its answer lost on
-/// the wire when the clear came. Answers how many times the deployment ran the edit, a run under
-/// each replica it reached.
-fn flight(pack: &str, dir: &Path, count: u32, flying: bool) -> Result<usize, String> {
+/// the wire when the clear came. The partition's pages are pulled again while a kept record stays
+/// held, and the deployment's settle then flips it (docs/spec/sync/reclaim.yaml, Rotate: an
+/// answered record waits on its retired writer's markers), and a later edit goes under the
+/// partition's next replica.
+fn flight(pack: &str, dir: &Path, count: u32, flying: bool) -> Result<Flown, String> {
     let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
     started(&mut driven, &root, true)?;
     let mut deployment = Titled::new(count);
     deployment.flipping = true;
     deployment.answer(&mut driven)?;
+    driven.published = Some(Vec::new());
     let window = object(vec![
         ("run", Value::String("r".to_owned())),
         ("lo", Value::Float64(0.0)),
@@ -3882,36 +3906,90 @@ fn flight(pack: &str, dir: &Path, count: u32, flying: bool) -> Result<usize, Str
     }])?;
     deployment.answer(&mut driven)?;
     deployment.withholding = flying;
-    driven.call(
-        CallKind::Mutation,
-        "titles:edit",
-        &object(vec![
-            ("id", Value::String(Titled::id(0))),
-            ("pos", Value::Float64(99.0)),
-            ("remove", Value::Float64(0.0)),
-            ("text", Value::String("e".to_owned())),
-        ]),
-    )?;
+    let edit = |driven: &mut Driven, text: &str| {
+        driven.call(
+            CallKind::Mutation,
+            "titles:edit",
+            &object(vec![
+                ("id", Value::String(Titled::id(0))),
+                ("pos", Value::Float64(99.0)),
+                ("remove", Value::Float64(0.0)),
+                ("text", Value::String(text.to_owned())),
+            ]),
+        )
+    };
+    edit(&mut driven, "e")?;
     deployment.answer(&mut driven)?;
     if deployment.ran.is_empty() {
         return Err("stand: the edit was never pushed".to_owned());
     }
+    driven.published = Some(Vec::new());
+    let opened = deployment.opened;
     let call = driven.next_call();
     driven.drive(vec![CoreInput::Reset { call }])?;
     if !matches!(driven.settled(call), Some(CoreAnswer::Done)) {
         return Err("stand: the clear was not answered".to_owned());
     }
     deployment.answer(&mut driven)?;
+    let first = |driven: &Driven| match answered(driven, WINDOW)
+        .and_then(|rows| rows.as_array().and_then(|rows| rows.first().cloned()))
+        .and_then(|row| row.get("title").cloned())
+    {
+        Some(Value::String(title)) => title,
+        _ => "nothing".to_owned(),
+    };
+    let shown = first(&driven);
+    let runs = deployment.ran.len();
+    deployment.flip(&mut driven)?;
+    let flipped = first(&driven);
+    driven.drive(vec![CoreInput::Watch {
+        watch: REFS,
+        provider: 0,
+        request: request(
+            CallKind::Query,
+            "titles:archive",
+            &object(vec![("id", Value::String(Titled::id(0)))]),
+        ),
+        hosted: false,
+    }])?;
+    let archived = answered(&driven, REFS)
+        .and_then(|listed| listed.as_array().map(<[Value]>::len))
+        .unwrap_or_default();
+    let loads = driven
+        .published
+        .iter()
+        .flatten()
+        .filter(|publication| {
+            publication.subscribers.contains(&WINDOW) && publication.answer.is_none()
+        })
+        .count();
+    let opens = deployment.opened - opened;
+    edit(&mut driven, "f")?;
+    deployment.answer(&mut driven)?;
+    let replicas: BTreeSet<&str> = deployment
+        .ran
+        .iter()
+        .map(|(replica, _)| replica.as_str())
+        .collect();
     let step = driven.step;
     driven
         .core
         .close(super::device::now(step + 1))
         .map_err(|error| error.to_string())?;
-    Ok(deployment.ran.len())
+    Ok(Flown {
+        runs,
+        shown,
+        loads,
+        opens,
+        flipped,
+        archived,
+        rotated: replicas.len() == 2 && deployment.ran.len() == runs + 1,
+    })
 }
 
 /// docs/spec/sync/auth/partitions.yaml, Unpushed: a write lands once whatever a clear meets of its
-/// push.
+/// push, its held record settles once the deployment's settle names it, and the partition then
+/// stands on its next replica.
 fn flights(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     let mut pass = true;
     for (flying, venue) in [(false, "answered"), (true, "its answer lost on the wire")] {
@@ -3924,14 +4002,44 @@ fn flights(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
                 flying,
             )?,
         );
+        println!(
+            "stand {n} and {} rows, a held edit of row 0 pushed before a clear, {venue}: ran {} and {}, showed {} and {} after the clear, {} and {} once flipped, kept as {} and {} rejected revisions, the window loading {} and {} times and opened {} and {} times; a later edit under the next replica {} and {}",
+            10 * n,
+            few.runs,
+            many.runs,
+            few.shown,
+            many.shown,
+            few.flipped,
+            many.flipped,
+            few.archived,
+            many.archived,
+            few.loads,
+            many.loads,
+            few.opens,
+            many.opens,
+            few.rotated,
+            many.rotated
+        );
         pass &= super::one(
             "Unpushed",
             &format!("deployment runs of a held edit pushed before a clear, {venue}"),
             "runs",
             u64::from(n),
-            few as u64,
-            many as u64,
+            few.runs as u64,
+            many.runs as u64,
         );
+        // An edit answered before the clear left with the field copies it took; one whose answer
+        // the clear met is kept for its replica to settle, and a flip of it is archived.
+        let archive = if flying { super::one } else { super::none };
+        pass &= archive(
+            "Archive",
+            &format!("rejected revisions a flipped held edit pushed before a clear keeps, {venue}"),
+            "revisions",
+            u64::from(n),
+            few.archived as u64,
+            many.archived as u64,
+        );
+        pass &= few.flipped == "t0" && many.flipped == "t0" && few.rotated && many.rotated;
     }
     Ok(pass)
 }
@@ -4175,6 +4283,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     pass &= rekeys(pack, dir, 50)?;
     pass &= rejects(pack, dir, 50)?;
     pass &= clears(pack, dir, 50)?;
+    pass &= flights(pack, dir, 50)?;
     pass &= listing(
         "Taken",
         "pages reloaded offline over a split's half",

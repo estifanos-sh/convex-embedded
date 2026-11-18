@@ -111,7 +111,9 @@ impl Identity<'_> {
     /// Deletes everything under the active identity partition and mints it a new replica, but
     /// for its unsent writes, which its outbox keeps for a carry to replay. The replica it left
     /// is kept as retired, so the deployment can be told to remove its pages.
-    /// docs/spec/storage/outbox.md, Stale.
+    /// docs/spec/storage/outbox.md, Stale. A partition whose queue holds pushes keeps the queue
+    /// and its replica instead, which takes a new one once they are answered
+    /// (docs/spec/sync/auth/partitions.yaml, Clear).
     pub fn clear(&self) -> Result<(), StorageError> {
         self.store.read(|txn| {
             let identity_key = txn.identity_key.read();
@@ -123,15 +125,29 @@ impl Identity<'_> {
                 ));
             }
             txn.driver.fence(false)?;
-            let replica_id = txn.store().entropy.lock().uuid();
             let left = txn.read_replica_for_identity(&identity_key)?;
-            // The partition keeps its root, so the prefixes its runtime mints under stay its own.
-            let root = left.map_or(replica_id, |left| left.root);
+            let deferred = txn.replica_deferred(&identity_key)?;
+            let replica = match (left, &deferred) {
+                (Some(left), Some(_)) => left,
+                (left, _) => {
+                    let id = txn.store().entropy.lock().uuid();
+                    // The partition keeps its root, so the prefixes its runtime mints under stay
+                    // its own.
+                    ReplicaRecord {
+                        id,
+                        root: left.map_or(id, |left| left.root),
+                    }
+                }
+            };
+            let kept = deferred.is_some();
             txn.atomic(|| {
                 let mut retired = txn
                     .driver
                     .keys(&mut |keys| keys.retired(&identity_key, usize::MAX))?;
-                retired.extend(left.map(|left| left.id.to_vec()));
+                retired.extend(
+                    left.filter(|left| left.id != replica.id)
+                        .map(|left| left.id.to_vec()),
+                );
                 let tables: Vec<_> = txn.store().tables.lock().values().cloned().collect();
                 for table in tables {
                     #[expect(
@@ -149,19 +165,17 @@ impl Identity<'_> {
                     keys.origin_identity_clear(&identity_key)
                 })?;
                 txn.holds_release_identity(&identity_key)?;
-                txn.commit_seq_high_delete()?;
-                txn.write_replica_for_identity(
-                    &identity_key,
-                    ReplicaRecord {
-                        id: replica_id,
-                        root,
-                    },
-                )?;
-                Ok(())
+                txn.write_replica_for_identity(&identity_key, replica)?;
+                match deferred {
+                    Some(deferred) => txn.replica_defer(&identity_key, deferred),
+                    None => txn.commit_seq_high_delete(),
+                }
             })?;
-            *txn.store().replica_id.lock() = Some(replica_id);
+            *txn.store().replica_id.lock() = Some(replica.id);
             txn.store().partition_forget();
-            txn.store().reset_commit_seq_cache(0);
+            if !kept {
+                txn.store().reset_commit_seq_cache(0);
+            }
             Ok(())
         })
     }
