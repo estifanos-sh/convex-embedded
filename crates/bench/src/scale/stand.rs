@@ -4228,6 +4228,88 @@ fn foreign(pack: &str, dir: &Path, count: u32) -> Result<Foreign, String> {
     })
 }
 
+/// A device that does not replicate, answering calls under the provider its arrival numbered.
+struct Alone {
+    driven: Driven,
+    provider: u32,
+}
+
+impl Alone {
+    /// A core over `pack` at `dir` that runs its jobs itself, and the options its session would
+    /// start with.
+    fn open(pack: &str, dir: &Path, plays: bool) -> Result<(Self, binding::RemoteOptions), String> {
+        let (mut driven, root) = Driven::prepared(pack, None, dir, plays, &|_| Ok(()))?;
+        let options = super::device::remote_options(&root)?;
+        if let Some(failure) = driven.install(root, None, Vec::new())? {
+            return Err(format!("install: {}", failure.message));
+        }
+        let arrive = driven.next_call();
+        driven.drive(vec![
+            CoreInput::Jobs { local: false },
+            CoreInput::Arrive {
+                call: arrive,
+                hosted: false,
+            },
+        ])?;
+        let Some(CoreAnswer::Provider { provider }) = driven.settled(arrive) else {
+            return Err("stand: arrive numbered no provider".to_owned());
+        };
+        Ok((Self { driven, provider }, options))
+    }
+
+    fn call(&mut self, kind: CallKind, name: &str, args: &Value) -> Result<Value, String> {
+        let mut asked = request(kind, name, args);
+        asked.stand = Stand::Provider {
+            provider: self.provider,
+        };
+        let call = self.driven.next_call();
+        self.driven.drive(vec![CoreInput::Call {
+            call,
+            request: asked,
+        }])?;
+        match self.driven.settled(call) {
+            Some(CoreAnswer::Returned { value }) => Value::decode(&value)
+                .map_err(|_| format!("stand: {name} returned bytes that are not a value")),
+            Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
+                Err(format!("stand: {name} failed: {}", failure.message))
+            }
+            _ => Err(format!("stand: {name} did not return")),
+        }
+    }
+
+    /// Runs the jobs due, then answers the first job's failure that did not succeed, if one did not.
+    fn ran(&mut self) -> Result<Option<String>, String> {
+        for _ in 0..4 {
+            self.driven.drive(Vec::new())?;
+        }
+        Ok(
+            match self.call(CallKind::Query, "later:jobs", &object(Vec::new()))? {
+                Value::Array(jobs) => jobs.iter().find_map(|job| match job.get("state") {
+                    Some(Value::Object(state)) => match state.get("kind") {
+                        Some(Value::String(kind)) if kind != "success" => {
+                            Some(match state.get("error") {
+                                Some(Value::String(error)) => format!("{kind}: {error}"),
+                                _ => kind.clone(),
+                            })
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                }),
+                _ => None,
+            },
+        )
+    }
+
+    fn close(mut self) -> Result<(), String> {
+        let step = self.driven.step;
+        self.driven
+            .core
+            .close(super::device::now(step + 1))
+            .map_err(|error| error.to_string())
+    }
+}
+
 /// What a device that does not replicate left of a scheduled append to row 0's title.
 struct Unreplicated {
     /// Row 0's title after the job ran, and the job's failure, if it failed.
@@ -4247,47 +4329,10 @@ struct Unreplicated {
 /// of `count` writes it as a call would: no push holds its record. `beside`, an edit appending `g`
 /// to the same title is called before the job, its pushed record held, and the device then
 /// replicates: it starts its session against a deployment that answers every record applied.
-#[expect(clippy::too_many_lines, reason = "one scenario, a step after another")]
 fn scheduled(pack: &str, dir: &Path, count: u32, beside: bool) -> Result<Unreplicated, String> {
-    let (mut driven, root) = Driven::prepared(pack, None, dir, beside, &|_| Ok(()))?;
-    let options = super::device::remote_options(&root)?;
-    if let Some(failure) = driven.install(root, None, Vec::new())? {
-        return Err(format!("install: {}", failure.message));
-    }
-    let arrive = driven.next_call();
-    driven.drive(vec![
-        CoreInput::Jobs { local: false },
-        CoreInput::Arrive {
-            call: arrive,
-            hosted: false,
-        },
-    ])?;
-    let Some(CoreAnswer::Provider { provider }) = driven.settled(arrive) else {
-        return Err("stand: arrive numbered no provider".to_owned());
-    };
-    let asked = |kind: CallKind, name: &str, args: &Value| {
-        let mut asked = request(kind, name, args);
-        asked.stand = Stand::Provider { provider };
-        asked
-    };
-    let call = |driven: &mut Driven, kind: CallKind, name: &str, args: &Value| {
-        let call = driven.next_call();
-        driven.drive(vec![CoreInput::Call {
-            call,
-            request: asked(kind, name, args),
-        }])?;
-        match driven.settled(call) {
-            Some(CoreAnswer::Returned { value }) => Value::decode(&value)
-                .map_err(|_| format!("stand: {name} returned bytes that are not a value")),
-            Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
-                Err(format!("stand: {name} failed: {}", failure.message))
-            }
-            _ => Err(format!("stand: {name} did not return")),
-        }
-    };
+    let (mut alone, options) = Alone::open(pack, dir, beside)?;
     for at in 0..count {
-        call(
-            &mut driven,
+        alone.call(
             CallKind::Mutation,
             "titles:seed",
             &object(vec![
@@ -4297,24 +4342,22 @@ fn scheduled(pack: &str, dir: &Path, count: u32, beside: bool) -> Result<Unrepli
             ]),
         )?;
     }
+    let titled = |row: &Value| match row.get("title") {
+        Some(Value::String(title)) => title.clone(),
+        _ => "untitled".to_owned(),
+    };
     let first = |listed: Value| {
         listed
             .as_array()
             .and_then(|rows| rows.first().cloned())
             .ok_or_else(|| "stand: the titles were not listed".to_owned())
     };
-    let row = first(call(
-        &mut driven,
-        CallKind::Query,
-        "titles:list",
-        &object(Vec::new()),
-    )?)?;
+    let row = first(alone.call(CallKind::Query, "titles:list", &object(Vec::new()))?)?;
     let Some(id) = row.get("_id").cloned() else {
         return Err("stand: a title has no id".to_owned());
     };
     if beside {
-        call(
-            &mut driven,
+        alone.call(
             CallKind::Mutation,
             "titles:edit",
             &object(vec![
@@ -4325,45 +4368,20 @@ fn scheduled(pack: &str, dir: &Path, count: u32, beside: bool) -> Result<Unrepli
             ]),
         )?;
     }
-    call(
-        &mut driven,
+    alone.call(
         CallKind::Mutation,
         "later:edit",
         &object(vec![("id", id), ("text", Value::String("e".to_owned()))]),
     )?;
-    for _ in 0..4 {
-        driven.drive(Vec::new())?;
-    }
-    let titled = |row: &Value| match row.get("title") {
-        Some(Value::String(title)) => title.clone(),
-        _ => "untitled".to_owned(),
-    };
-    let title = titled(&first(call(
-        &mut driven,
+    let failure = alone.ran()?;
+    let title = titled(&first(alone.call(
         CallKind::Query,
         "titles:list",
         &object(Vec::new()),
     )?)?);
-    let failure = match call(
-        &mut driven,
-        CallKind::Query,
-        "later:jobs",
-        &object(Vec::new()),
-    )? {
-        Value::Array(jobs) => jobs.iter().find_map(|job| match job.get("state") {
-            Some(Value::Object(state)) => match state.get("kind") {
-                Some(Value::String(kind)) if kind != "success" => Some(match state.get("error") {
-                    Some(Value::String(error)) => format!("{kind}: {error}"),
-                    _ => kind.clone(),
-                }),
-                _ => None,
-            },
-            _ => None,
-        }),
-        _ => None,
-    };
     let mut played = super::scheduled::Played::default();
     let answered = if beside {
+        let driven = &mut alone.driven;
         let start = driven.next_call();
         let hosted = driven.next_call();
         driven.drive(vec![
@@ -4377,14 +4395,9 @@ fn scheduled(pack: &str, dir: &Path, count: u32, beside: bool) -> Result<Unrepli
                 hosted: true,
             },
         ])?;
-        played.exchange(&mut driven)?;
-        let listed = call(
-            &mut driven,
-            CallKind::Query,
-            "titles:list",
-            &object(Vec::new()),
-        )?;
-        played.exchange(&mut driven)?;
+        played.exchange(driven)?;
+        let listed = alone.call(CallKind::Query, "titles:list", &object(Vec::new()))?;
+        played.exchange(&mut alone.driven)?;
         listed
             .as_array()
             .and_then(|rows| {
@@ -4396,11 +4409,7 @@ fn scheduled(pack: &str, dir: &Path, count: u32, beside: bool) -> Result<Unrepli
     } else {
         String::new()
     };
-    let step = driven.step;
-    driven
-        .core
-        .close(super::device::now(step + 1))
-        .map_err(|error| error.to_string())?;
+    alone.close()?;
     Ok(Unreplicated {
         title,
         failure,
@@ -4474,6 +4483,137 @@ fn schedules(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         pushed(&few),
         pushed(&many),
     );
+    Ok(pass)
+}
+
+/// A scheduled `kinds:put` of `value` to the field `field` of the first of `count` rows, run by a
+/// device that does not replicate: the field as the row shows it after, and the job's failure.
+fn kinded(
+    pack: &str,
+    dir: &Path,
+    count: u32,
+    field: &str,
+    value: &Value,
+) -> Result<(Value, Option<String>), String> {
+    let (mut alone, _) = Alone::open(pack, dir, false)?;
+    let seed = |at: u32| object(vec![("run", Value::String(format!("r{at}")))]);
+    let id = alone.call(CallKind::Mutation, "kinds:seed", &seed(0))?;
+    for at in 1..count {
+        alone.call(CallKind::Mutation, "kinds:seed", &seed(at))?;
+    }
+    alone.call(
+        CallKind::Mutation,
+        "later:put",
+        &object(vec![
+            ("id", id),
+            ("field", Value::String(field.to_owned())),
+            ("value", value.clone()),
+        ]),
+    )?;
+    let failure = alone.ran()?;
+    let row = alone.call(CallKind::Query, "kinds:get", &seed(0))?;
+    alone.close()?;
+    Ok((row.get(field).cloned().unwrap_or(Value::Null), failure))
+}
+
+/// Whether a field as the row shows it holds what a case wrote.
+type Probe = Box<dyn Fn(&Value) -> bool>;
+
+/// docs/spec/mutations/scheduler.yaml, Unreplicated: a job's write of each kind the schema
+/// offers but text, which `schedules` gates, a field of the `kinds` row.
+fn kinds_scheduled(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let number = |n: f64| Value::Float64(n);
+    let item = |path: &str, at: &str| {
+        let path = path.to_owned();
+        let at = at.to_owned();
+        move |shown: &Value| {
+            shown
+                .get(&path)
+                .and_then(Value::as_array)
+                .and_then(|items| items.first())
+                .and_then(|item| item.get(&at))
+                == Some(&Value::Float64(1.0))
+        }
+    };
+    let rich = object(vec![
+        ("text", Value::String("x".to_owned())),
+        ("marks", Value::Array(Vec::new())),
+    ]);
+    let set = Value::Array(vec![number(1.0), number(2.0)]);
+    let map = object(vec![("a", number(1.0))]);
+    let listed = object(vec![(
+        "list",
+        Value::Array(vec![object(vec![("n", number(1.0)), ("v", number(1.0))])]),
+    )]);
+    let tree = object(vec![(
+        "tree",
+        Value::Array(vec![object(vec![
+            ("v", number(1.0)),
+            ("children", Value::Array(Vec::new())),
+        ])]),
+    )]);
+    let cases: [(&str, &str, Value, Probe); 6] = [
+        (
+            "rich",
+            "rich",
+            rich.clone(),
+            Box::new(move |shown| *shown == rich),
+        ),
+        (
+            "count",
+            "count",
+            number(3.0),
+            Box::new(|shown| *shown == Value::Float64(3.0)),
+        ),
+        (
+            "set",
+            "set",
+            set.clone(),
+            Box::new(move |shown| *shown == set),
+        ),
+        (
+            "map",
+            "map",
+            map.clone(),
+            Box::new(move |shown| *shown == map),
+        ),
+        ("list", "nested", listed, Box::new(item("list", "n"))),
+        ("tree", "nested", tree, Box::new(item("tree", "v"))),
+    ];
+    let mut pass = true;
+    for (kind, field, value, shown) in cases {
+        let (few, many) = (
+            kinded(pack, &dir.join(format!("kind-{kind}-n")), n, field, &value)?,
+            kinded(
+                pack,
+                &dir.join(format!("kind-{kind}-10n")),
+                10 * n,
+                field,
+                &value,
+            )?,
+        );
+        let told = |(row, failure): &(Value, Option<String>)| {
+            failure
+                .clone()
+                .unwrap_or_else(|| if shown(row) { "shown" } else { "not shown" }.to_owned())
+        };
+        println!(
+            "stand {n} and {} rows, a device that does not replicate running a scheduled write of the {kind} field {field}: {} and {}",
+            10 * n,
+            told(&few),
+            told(&many)
+        );
+        let lost =
+            |(row, failure): &(Value, Option<String>)| u64::from(failure.is_some() || !shown(row));
+        pass &= super::none(
+            "Unreplicated",
+            &format!("scheduled {kind} writes a device that does not replicate lost"),
+            "writes",
+            u64::from(n),
+            lost(&few),
+            lost(&many),
+        );
+    }
     Ok(pass)
 }
 
@@ -4984,6 +5124,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     pass &= clears(pack, dir, 50)?;
     pass &= flights(pack, dir, 50)?;
     pass &= schedules(pack, dir, 5)?;
+    pass &= kinds_scheduled(pack, dir, 5)?;
     pass &= listing(
         "Taken",
         "pages reloaded offline over a split's half",
@@ -5019,7 +5160,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("cleared") => clears(pack, dir.as_path(), 50),
         Some("rejected") => rejects(pack, dir.as_path(), 50),
         Some("flight") => flights(pack, dir.as_path(), 50),
-        Some("scheduled") => schedules(pack, dir.as_path(), 5),
+        Some("scheduled") => schedules(pack, dir.as_path(), 5)
+            .and_then(|pass| Ok(pass & kinds_scheduled(pack, dir.as_path(), 5)?)),
         _ => gates(pack, &dir),
     };
     std::fs::remove_dir_all(&dir).ok();

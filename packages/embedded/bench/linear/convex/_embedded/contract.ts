@@ -227,6 +227,7 @@ const entries = {
   later: {
     edit: { kind: "mutation", placement: "replicated", visibility: "public" },
     jobs: { kind: "query", placement: "replicated", visibility: "public" },
+    put: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   lates: {
     held: { kind: "query", placement: "replicated", visibility: "public" },
@@ -549,7 +550,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);
 
-export const moduleGraphHash = "1ea227dbe191f50814de9bde13412929ec4c11595514755baa7ee5eceb5d8af3";
+export const moduleGraphHash = "93e768674f0ab7db53e8d47ca417316a182b61d952c5c1cd6587e69b069aee2d";
 
 export const schemaHash = "268c1cf629af0b07380fcdab5b15dbddc23e88f0af6085d9028b679e85369f97";
 

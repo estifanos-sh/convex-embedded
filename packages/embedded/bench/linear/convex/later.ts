@@ -8,11 +8,25 @@ const edited = makeFunctionReference<
   { id: GenericId<"titles">; pos: number; remove: number; text: string }
 >("titles:edit");
 
+const putted = makeFunctionReference<
+  "mutation",
+  { id: GenericId<"kinds">; field: string; value: unknown }
+>("kinds:put");
+
 /** `titles:edit` appending `text` to title `id`, scheduled at once: a device that does not replicate runs it itself. */
 export const edit = replicated.mutation({
   args: { id: v.id("titles"), text: v.string() },
   handler: async (ctx, { id, text }) => {
     await ctx.scheduler.runAfter(0, edited, { id, pos: Number.MAX_SAFE_INTEGER, remove: 0, text });
+    return null;
+  },
+});
+
+/** `kinds:put` writing `value` to the field `field` of row `id`, scheduled at once. */
+export const put = replicated.mutation({
+  args: { id: v.id("kinds"), field: v.string(), value: v.any() },
+  handler: async (ctx, args) => {
+    await ctx.scheduler.runAfter(0, putted, args);
     return null;
   },
 });

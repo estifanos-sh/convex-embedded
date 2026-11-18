@@ -24,7 +24,7 @@ use sequence::chunk::mint::{Minted, mint};
 use sequence::chunk::op::Op;
 use sequence::chunk::text::{Span, Text};
 use sequence::chunk::writers::Writers;
-use storage::held::{Cell, Field, Kept, Phase, State};
+use storage::held::{Cell, Doc, Field, Kept, Phase, State};
 
 use super::world::{
     Container, Control, Out, Random, char_id, fault, id_char, ratio, translate, writer,
@@ -2210,6 +2210,211 @@ fn resend() -> Out<()> {
     Ok(())
 }
 
+/// What one job run left: device 0's view as the job left it, once its push settled, and at the
+/// end, beside the head at the end.
+struct Jobbed {
+    /// Whether the field's dictionary had indexed device 0's writer when the job ran, and once it
+    /// ended.
+    indexed: (bool, bool),
+    ran: String,
+    settled: String,
+    ended: String,
+    head: String,
+}
+
+/// docs/spec/mutations/scheduler.yaml, Unreplicated: device 0, offline before the field's
+/// dictionary indexed its writer, types a char `x` (a pending record) at the end of the seed, then
+/// runs a job itself, folded into its head: an append `e`, or `deletes` a delete of `x`. Its store
+/// reopens as the product's does (chunks through `Chunk::store` and `Chunk::stored`, records
+/// through their bytes), then it replicates; once its push settled, device 1 runs the job's write
+/// as the deployment's own run of it, and every device drains.
+fn jobbed(deletes: bool) -> Out<Jobbed> {
+    let config = Config {
+        devices: 2,
+        refuse: 0.0,
+        delay: false,
+        handler: Handler::Write,
+        seed: 3,
+        light: true,
+        ..Config::BASE
+    };
+    let mut world = World::new(config, 7)?;
+    world.device(0)?.offline = true;
+    world.insert(0, 3, 1)?;
+    let job = world.next_id;
+    world.next_id += 1;
+    let device = world.device(0)?;
+    let field = device.fields.get_mut(FIELD).ok_or("field")?;
+    let counter = if deletes {
+        field.delete(3, 1)
+    } else {
+        field.insert(4, &id_char(job).to_string())
+    }
+    .map_err(|error| held(&error))?;
+    field.fold(counter).map_err(|error| held(&error))?;
+    let indexed = field.own.is_some();
+    let ran = field.render();
+    let mut durable = device
+        .held
+        .save(&device.fields)
+        .map_err(|error| held(&error))?;
+    for kept in durable.fields.values_mut() {
+        for chunk in &mut kept.saved.chunks {
+            *chunk = Chunk::stored(&chunk.store().map_err(|error| held(&error))?, chunk.inc)
+                .map_err(|refusal| refusal.to_string())?;
+        }
+        for record in &mut kept.saved.records {
+            *record = Kept::decode(&record.encode().map_err(|error| held(&error))?)
+                .map_err(|refusal| refusal.to_string())?;
+        }
+    }
+    device.fields.clear();
+    device.held = Held::open(&durable, &mut device.fields).map_err(|error| held(&error))?;
+    device.delivered = 0;
+    device.offline = false;
+    world.finish()?;
+    let shown = |world: &World, index: usize| {
+        world
+            .devices
+            .get(index)
+            .and_then(|device| device.fields.get(FIELD))
+            .map_or_else(String::new, Field::render)
+    };
+    let settled = shown(&world, 0);
+    if deletes {
+        world.delete(1, 3, 1)?;
+    } else {
+        world.type_ids(1, 4, &[job])?;
+    }
+    world.finish()?;
+    let known = world
+        .devices
+        .first()
+        .and_then(|device| device.fields.get(FIELD))
+        .is_some_and(|field| field.own.is_some());
+    Ok(Jobbed {
+        indexed: (indexed, known),
+        ran,
+        settled,
+        ended: shown(&world, 0),
+        head: world.deployment.render(),
+    })
+}
+
+/// The job gate: a job a device ran while it did not replicate leaves its view the head's once
+/// the deployment ran it and nothing is pending, and a pending char the job deleted shows the
+/// same before and after its push settles. An appended char the device shows before the
+/// deployment ran the job is its offline truth, and its view once the push settled is reported.
+fn job() -> Out<()> {
+    let mut red = Vec::new();
+    for deletes in [false, true] {
+        let ran = jobbed(deletes)?;
+        let case = if deletes { "delete" } else { "append" };
+        let ids = |text: &str| {
+            ids(text)
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(".")
+        };
+        println!(
+            "{}",
+            serde_json::json!({"driver": "job", "case": case, "indexedAtJob": ran.indexed.0, "indexedAtEnd": ran.indexed.1, "ran": ids(&ran.ran), "settled": ids(&ran.settled), "ended": ids(&ran.ended), "head": ids(&ran.head)})
+        );
+        if ran.ended != ran.head {
+            red.push(format!("{case}: the device ends apart from the head"));
+        }
+        if deletes && ran.ran != ran.settled {
+            red.push(format!(
+                "{case}: the device's view swapped as its push settled"
+            ));
+        }
+    }
+    if red.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("chunk driver job: {}", red.join("; ")))
+    }
+}
+
+/// What one job's fold costs a field of `n` chars, its seed's one incarnation or, `paged`, a head
+/// of incarnations of `PAGE` chars each as the deployment's fold pages one: an append and a delete
+/// of a head char at its middle, each folded (docs/spec/mutations/scheduler.yaml, Unreplicated),
+/// then the flush that writes them.
+fn folded(n: u32, paged: bool) -> Out<serde_json::Value> {
+    const PAGE: u32 = 64;
+    let text: String = (0..n).map(id_char).collect();
+    let mut field = if paged {
+        let mut entries = Vec::new();
+        let mut chunks = Vec::new();
+        for (at, first) in (0..n).step_by(PAGE as usize).enumerate() {
+            let inc = u32::try_from(at).map_err(|_| "fold: incarnation")? + 1;
+            let chars = PAGE.min(n - first);
+            let run: Run = std::rc::Rc::from([sequence::chunk::key::El::Inc(inc)].as_slice());
+            let page: String = (first..first + chars).map(id_char).collect();
+            chunks.push(Chunk::new(
+                inc,
+                Text::new(vec![sequence::chunk::text::Seg::new(run, 0, page)]),
+            ));
+            entries.push(sequence::chunk::router::Entry {
+                inc,
+                version: 0,
+                chars,
+            });
+        }
+        Field::install(
+            sequence::chunk::router::Router::new(entries),
+            &chunks,
+            sequence::chunk::map::Maps::default(),
+        )
+    } else {
+        Field::seed(&text)
+    }
+    .map_err(|error| held(&error))?;
+    field.flush().map_err(|error| held(&error))?;
+    let before = field.work;
+    let middle = u64::from(n / 2);
+    let appended = field
+        .insert(middle, &id_char(n).to_string())
+        .map_err(|error| held(&error))?;
+    field.fold(appended).map_err(|error| held(&error))?;
+    let deleted = field.delete(middle + 1, 1).map_err(|error| held(&error))?;
+    field.fold(deleted).map_err(|error| held(&error))?;
+    let flush = field.flush().map_err(|error| held(&error))?;
+    let chunks: Vec<usize> = flush
+        .docs
+        .iter()
+        .filter(|(_, doc, _, _)| matches!(doc, Doc::Chunk))
+        .filter_map(|(_, _, _, bytes)| bytes.as_ref().map(Vec::len))
+        .collect();
+    Ok(serde_json::json!({
+        "chars": n,
+        "placed": field.work.placed - before.placed,
+        "hidden": field.work.hidden - before.hidden,
+        "removed": field.work.removed - before.removed,
+        "dead": field.dead.len(),
+        "retained": field.retained.len(),
+        "records": field.records.len(),
+        "chunks": chunks.len(),
+        "chunkBytes": chunks.iter().sum::<usize>(),
+        "flushedRecords": flush.records.len(),
+        "shown": field.view.total().shown,
+    }))
+}
+
+/// The fold's cost row: one job's fold at `n` and `10n` seed chars (Principle 7).
+fn fold(n: u32) -> Out<()> {
+    for paged in [false, true] {
+        let few = folded(n, paged)?;
+        let many = folded(10 * n, paged)?;
+        println!(
+            "{}",
+            serde_json::json!({"driver": "fold", "paged": paged, "n": few, "10n": many})
+        );
+    }
+    Ok(())
+}
+
 /// One keystroke of drain-text's typist at `cursor`: it jumps with probability 1/20 and
 /// backspaces with probability 1/10, else types one char.
 fn keystroke(world: &mut World, index: usize, cursor: &mut usize) -> Out<()> {
@@ -2340,6 +2545,8 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         [case, ..] if case == "stale" => stale(control("digest")),
         [case] if case == "flip" => flip(),
         [case] if case == "resend" => resend(),
+        [case] if case == "job" => job(),
+        [case, n] if case == "fold" => fold(n.parse().map_err(|_| "chunk driver fold: n".to_owned())?),
         [case, ..] if case == "order" => order(control("anchor")),
         [case, ..] if case == "drain" => drain(control("unlined")),
         [case, seeds] if case == "reopen" => reopen(
@@ -2347,6 +2554,6 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
                 .parse()
                 .map_err(|_| "chunk driver reopen: seeds".to_owned())?,
         ),
-        _ => Err("usage: chunk driver contract <seeds> [control] | stale [digest] | flip | resend | order [anchor] | drain [unlined] | reopen <seeds> | kernel [open|once]".to_owned()),
+        _ => Err("usage: chunk driver contract <seeds> [control] | stale [digest] | flip | resend | job | fold <n> | order [anchor] | drain [unlined] | reopen <seeds> | kernel [open|once]".to_owned()),
     }
 }

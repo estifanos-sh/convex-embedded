@@ -47,13 +47,25 @@ Unreplicated:
     function. It runs a replicated mutation's job as its own deployment: no push carries the run,
     and its write of a held field folds into the field's head as the deployment folds a record,
     keyed under the device's writer and landed as no client's call, so nothing of it is pending or
-    goes on the wire once the device replicates, a held record pending beside it renders with it
-    in commit order, and a client handed the field before it lands writes around it
-    (fields/base.yaml, Device). Once the device replicates, the deployment runs the job from the
-    scheduling record's replay (Once), the device's job taking the deployment's id and keeping
-    the outcome its own run reached (Mapped), and the field's head trails the deployment's pages
-    again.
-  from: [principles.Convex, principles.NoLoss, fields/base.Device, Once, Mapped]
+    goes on the wire, a held record pending beside it renders over it in commit order (a char of
+    that record the job deletes is no work, as a key the head does not hold is to a fold), and a
+    client handed the field before it lands writes around it (fields/base.yaml, Device). A device
+    that ran a job while not replicating and replicates later lets the deployment run the job
+    once, from the scheduling record's replay (Once). The device's own run never reaches the
+    deployment: it is the device's offline truth (principles.Deterministic: offline, the store is
+    the device's whole truth). Once nothing is pending, the device follows the deployment's single
+    run. The deployment runs every job once, as Convex does, and the frozen outbox stays as it is
+    (storage/outbox.md). The device's job takes the deployment's id and keeps the outcome its own
+    run reached (Mapped).
+  from:
+    [
+      principles.Convex,
+      principles.Deterministic,
+      principles.NoLoss,
+      fields/base.Device,
+      Once,
+      Mapped,
+    ]
 
 Placement:
   rule: >-

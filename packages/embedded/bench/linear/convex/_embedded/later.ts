@@ -20,7 +20,8 @@ export const { replicated, revisions } = new Module<typeof schema>({
   component: components.embedded,
   analysis,
   manifest: {
-    later: { edit: "mutation", jobs: "query" },
+    kinds: { put: "mutation" },
+    later: { edit: "mutation", jobs: "query", put: "mutation" },
     titles: { edit: "mutation" },
   },
 });

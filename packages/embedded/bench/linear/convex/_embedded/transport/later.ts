@@ -5,8 +5,8 @@ import { Runs, Transport } from "@estifanos-sh/convex-embedded/internal/replicat
 
 import * as $app from "../../later.js";
 
-const $transports = Transport.of($app, "later", ["edit", "jobs"]);
+const $transports = Transport.of($app, "later", ["edit", "jobs", "put"]);
 
-export const { edit, jobs } = $transports;
+export const { edit, jobs, put } = $transports;
 
 export const embeddedRun = Runs.of($app, "later");

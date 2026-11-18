@@ -625,9 +625,10 @@ impl Field {
     /// docs/spec/mutations/scheduler.yaml, Unreplicated: the local record `counter` folds into
     /// the head as the deployment folds one, the device its own folder. Its chars, keyed under
     /// this device's writer, are the head's; each head cell it deletes leaves the head as a
-    /// landing's delete does, and a pending record's char it deletes stays hidden by it. It lands
-    /// as no client's call, so a base handed before it lacks it, and nothing of it stays pending
-    /// or goes on the wire.
+    /// landing's delete does, and a pending record's char it deletes is no work, as a key the head
+    /// does not hold is to a fold, so that record shows it over the head
+    /// (docs/spec/fields/base.yaml, Device). It lands as no client's call, so a base handed before
+    /// it lacks it, and nothing of it stays pending or goes on the wire.
     pub fn fold(&mut self, counter: i64) -> Result<(), StorageError> {
         self.key(&[counter], &mut Sweep::default())?;
         let record = self
@@ -649,6 +650,10 @@ impl Field {
             for handle in delete.handle..delete.handle + delete.len {
                 if self.headed(handle, State::Head, State::Gap)? {
                     self.dead.insert(handle, vec![(record.sequence, None)]);
+                } else {
+                    self.view.change(handle, 1, &mut |piece| {
+                        piece.hidden = piece.hidden.saturating_sub(1);
+                    })?;
                 }
             }
         }
