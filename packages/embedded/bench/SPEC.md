@@ -284,7 +284,8 @@ peers in the book (`crates/bench/src/book.rs`). `bench mdns probe` drives the Li
 Multicast DNS responder with packets anyone on the link can send: pointer chains, names past 255
 octets, empty and foreign PTRs, floods of new names and addresses, a cache flush, a host's
 addresses on two interfaces, 10,000 made-up keys against the one it wants, a key found once it is
-wanted, 1 and 100 instance names claiming one wanted key, two responders and a peer answering with
+wanted, 1 and 100 forged instance names claiming one wanted key before its real announcement, a
+device wanting no key, two responders and a peer answering with
 the prober's own key, and 4000 mutated packets; it counts what each walks,
 sends, holds and allocates, and fails on a panic or a bound broken (`crates/bench/src/mdns.rs`).
 `--host node --venue backend` (or `--host bun`) races the replication workloads (`remote-edits`, `catch-up`, `push`)

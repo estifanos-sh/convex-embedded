@@ -25,8 +25,11 @@ import kotlinx.coroutines.launch
  * Apple's `dns_sd` reports (`crates/host/src/endpoint/discovery.rs`).
  *
  * Only keys this device wants to dial are held: an instance whose TXT names any other key ends
- * its callback and is forgotten, however many instances the network names, and the core's
- * `browse` effect, the wanted set changing, starts the browse again ([browse]).
+ * its callback and is forgotten, however many instances the network names; one that names a
+ * wanted key ends the callback of the instance held for that key on its network, so each wanted
+ * key holds one instance a network (docs/spec/sync/peers.yaml, Advertised); and the core's
+ * `browse` effect, the wanted set changing, starts the browse again ([browse]), which browses
+ * nothing when no key is wanted.
  *
  * Nothing here waits on time, and the responder's clocks are the system's. A browse starts when a
  * Wi-Fi or Ethernet network appears, goes, or the set of its addresses changes: a change to an
@@ -132,6 +135,7 @@ internal class Nearby(private val device: Device, context: Context, key: ByteArr
     private fun restart() {
       stop()
       device.give(CoreInput.Browsed)
+      if (wanted.isEmpty()) return
       val made = Listener()
       listener = made
       nsd.discoverServices(SERVICE, NsdManager.PROTOCOL_DNS_SD, made)
@@ -170,7 +174,7 @@ internal class Nearby(private val device: Device, context: Context, key: ByteArr
     private fun found(info: NsdServiceInfo) {
       val named = name(info)
       if (named in instances) return
-      val instance = Instance(named)
+      val instance = Instance(named, info.network)
       instances[named] = instance
       try {
         nsd.registerServiceInfoCallback(info, executor, instance)
@@ -180,16 +184,20 @@ internal class Nearby(private val device: Device, context: Context, key: ByteArr
     }
 
     private fun lost(info: NsdServiceInfo) {
-      val instance = instances.remove(name(info)) ?: return
+      val instance = instances[name(info)] ?: return
+      forget(instance)
+      instance.label?.let(::report)
+    }
+
+    /** Ends [instance]'s callback and forgets it, its key's addresses reported by the caller. */
+    private fun forget(instance: Instance) {
+      instances.remove(instance.named)
       ended { nsd.unregisterServiceInfoCallback(instance) }
-      instance.label?.let { label ->
-        keys[label]?.remove(instance)
-        report(label)
-      }
+      instance.label?.let { keys[it]?.remove(instance) }
     }
 
     /** One instance the browse found on one network, and what its service-info callback last said. */
-    private inner class Instance(val named: String) : NsdManager.ServiceInfoCallback {
+    private inner class Instance(val named: String, val network: Network?) : NsdManager.ServiceInfoCallback {
       var label: String? = null
       var addresses: List<Pair<InetAddress, Int>> = emptyList()
 
@@ -205,22 +213,20 @@ internal class Nearby(private val device: Device, context: Context, key: ByteArr
           ?.takeIf { Label.decode(it) != null && it != own }
         val was = this.label
         if (label == null || label !in wanted) {
-          instances.remove(named)
-          ended { nsd.unregisterServiceInfoCallback(this) }
-          was?.let {
-            keys[it]?.remove(this)
-            report(it)
-          }
+          forget(this)
+          was?.let(::report)
           return
         }
         addresses = info.hostAddresses.filter(::usable).map { it to info.port }
         if (was != label) {
           was?.let { keys[it]?.remove(this) }
-          label?.let { keys.getOrPut(it) { HashSet() }.add(this) }
+          val held = keys.getOrPut(label) { HashSet() }
+          held.firstOrNull { it.network == network }?.let(::forget)
+          held.add(this)
           this.label = label
           was?.let(::report)
         }
-        label?.let(::report)
+        report(label)
       }
 
       override fun onServiceLost() {

@@ -4,10 +4,11 @@
 //!
 //! Every packet comes from anyone on the link, so what one costs is bounded by the packet alone:
 //! reading a name walks at most 255 labels and pointers, a packet sends at most one packet of at
-//! most 9000 bytes, and what is held is the instances whose TXT names a key this device wants to
-//! dial, the hosts they name, and of each host, family and interface the addresses of the last
-//! packet that named that family on that interface. A key no ticket or session names holds
-//! nothing, however many a packet names.
+//! most 9000 bytes, and what is held is, of each key this device wants to dial and each interface,
+//! the one instance last announced there whose TXT names that key, the hosts they name, and of
+//! each host, family and interface the addresses of the last packet that named that family on
+//! that interface. A key no ticket or session names holds nothing, however many a packet names,
+//! and a device that wants no key asks nothing and reads no response.
 //!
 //! A question is asked only for a record the packet that named it did not carry: the TXT and SRV
 //! of an instance a PTR named alone, the SRV of a held instance with none, the addresses of a host
@@ -53,7 +54,8 @@ const POINTER: u16 = 0x3FFF;
 /// then the root's zero.
 type Name = Vec<u8>;
 
-/// One service instance whose TXT named a key: the key, its SRV's host and port.
+/// One service instance whose TXT named a wanted key on one interface: the key, its SRV's host
+/// and port, as that interface's packets told them.
 struct Instance {
     key: Key,
     target: Option<Name>,
@@ -95,13 +97,17 @@ pub struct Responder {
     addresses: Vec<IpAddr>,
     /// The keys this device wants to dial, the only ones held.
     wanted: BTreeSet<Key>,
-    instances: BTreeMap<Name, Instance>,
+    /// Each interface's instances, by name.
+    instances: BTreeMap<u32, BTreeMap<Name, Instance>>,
     /// The addresses of each host an instance names, each beside the interface the packet that
     /// named it arrived on.
     hosts: BTreeMap<Name, Vec<(u32, IpAddr)>>,
-    /// The instances naming each key, and each host.
-    keys: BTreeMap<Key, BTreeSet<Name>>,
-    targets: BTreeMap<Name, BTreeSet<Name>>,
+    /// The one instance naming each key on each interface: the key is the identity, which TLS
+    /// proves, so an announcement of a key on an interface replaces the instance held for it there
+    /// (docs/spec/sync/peers.yaml, Advertised).
+    keys: BTreeMap<(Key, u32), Name>,
+    /// The instances naming each host, each beside its interface.
+    targets: BTreeMap<Name, BTreeSet<(u32, Name)>>,
     /// Where each key was last reported, so a packet that changes nothing reports nothing.
     reported: BTreeMap<Key, Vec<SocketAddr>>,
     seen: Vec<Seen>,
@@ -166,9 +172,13 @@ impl Responder {
         self.reported.clear();
     }
 
-    /// Starts the browse: every address learned before it is stale.
+    /// Starts the browse: every address learned before it is stale. A browse for no key asks
+    /// nothing.
     fn query(&mut self) {
         self.seen.push(Seen::Browsed);
+        if self.wanted.is_empty() {
+            return;
+        }
         let mut packet = Packet::new(0);
         packet.question(&self.service, PTR);
         let packet = packet.finish(4);
@@ -197,15 +207,15 @@ impl Responder {
     #[must_use]
     pub fn held(&self) -> [usize; 3] {
         [
-            self.instances.len(),
+            self.instances.values().map(BTreeMap::len).sum(),
             self.hosts.len(),
             self.hosts.values().map(Vec::len).sum(),
         ]
     }
 
     /// Answers a question about the advertisement, or learns from a response that arrived on the
-    /// interface `interface`; any other packet (another service's, one that does not parse) is
-    /// dropped where it stops parsing.
+    /// interface `interface` while some key is wanted; any other packet (another service's, one
+    /// that does not parse) is dropped where it stops parsing.
     pub fn packet(&mut self, packet: &[u8], interface: u32) {
         let mut reader = Reader::new(packet);
         self.read(&mut reader, interface);
@@ -234,6 +244,9 @@ impl Responder {
             if asked {
                 self.announce(false);
             }
+            return;
+        }
+        if self.wanted.is_empty() {
             return;
         }
         for _ in 0..questions {
@@ -274,25 +287,26 @@ impl Responder {
         let mut targeted: BTreeSet<&[u8]> = BTreeSet::new();
         for (instance, seen) in self.carried(records) {
             if seen.gone {
-                self.remove(instance, &mut dirty);
+                self.remove(interface, instance, &mut dirty);
                 continue;
             }
             if let Some(txt) = seen.txt {
                 match key(txt).filter(|key| *key != self.own && self.wanted.contains(key)) {
-                    Some(key) => self.key(instance, key, &mut dirty),
-                    None => self.remove(instance, &mut dirty),
+                    Some(key) => self.key(interface, instance, key, &mut dirty),
+                    None => self.remove(interface, instance, &mut dirty),
                 }
             }
             let held = self
                 .instances
-                .get(instance)
+                .get(&interface)
+                .and_then(|held| held.get(instance))
                 .map(|held| held.target.is_some());
             if held.is_none() && seen.txt.is_none() {
                 asks.push((instance, TXT));
             }
             if let Some((port, target)) = seen.srv {
                 if held.is_some() {
-                    self.target(instance, target, port, &mut dirty);
+                    self.target(interface, instance, target, port, &mut dirty);
                     targeted.insert(target);
                 }
             } else if held == Some(false) || (held.is_none() && seen.txt.is_none()) {
@@ -301,7 +315,11 @@ impl Responder {
         }
         let addressed = self.addressed(records, interface, &mut dirty);
         for target in targeted {
-            if !addressed.contains(target) && self.hosts.get(target).is_some_and(Vec::is_empty) {
+            let unaddressed = self
+                .hosts
+                .get(target)
+                .is_some_and(|held| held.iter().all(|(on, _)| *on != interface));
+            if !addressed.contains(target) && unaddressed {
                 asks.push((target, A));
                 asks.push((target, AAAA));
             }
@@ -388,8 +406,8 @@ impl Responder {
                 held.sort_unstable();
                 held.dedup();
             }
-            for instance in self.targets.get(*host).into_iter().flatten() {
-                if let Some(held) = self.instances.get(instance) {
+            for (on, instance) in self.targets.get(*host).into_iter().flatten() {
+                if let Some(held) = self.instances.get(on).and_then(|held| held.get(instance)) {
                     dirty.insert(held.key);
                 }
             }
@@ -397,9 +415,20 @@ impl Responder {
         addressed
     }
 
-    /// Sets a held `instance`'s host and port from its SRV.
-    fn target(&mut self, instance: &[u8], target: &[u8], port: u16, dirty: &mut BTreeSet<Key>) {
-        let Some(held) = self.instances.get_mut(instance) else {
+    /// Sets a held `instance`'s host and port from its SRV on `interface`.
+    fn target(
+        &mut self,
+        interface: u32,
+        instance: &[u8],
+        target: &[u8],
+        port: u16,
+        dirty: &mut BTreeSet<Key>,
+    ) {
+        let Some(held) = self
+            .instances
+            .get_mut(&interface)
+            .and_then(|held| held.get_mut(instance))
+        else {
             return;
         };
         held.port = port;
@@ -409,55 +438,71 @@ impl Responder {
         }
         let old = held.target.replace(target.to_vec());
         if let Some(old) = old {
-            self.untarget(&old, instance);
+            self.untarget(&old, interface, instance);
         }
         self.targets
             .entry(target.to_vec())
             .or_default()
-            .insert(instance.to_vec());
+            .insert((interface, instance.to_vec()));
         self.hosts.entry(target.to_vec()).or_default();
     }
 
-    /// Holds `instance` as naming `key`, from its TXT.
-    fn key(&mut self, instance: &[u8], key: Key, dirty: &mut BTreeSet<Key>) {
-        let held = self.instances.entry(instance.to_vec()).or_insert(Instance {
-            key,
-            target: None,
-            port: 0,
-        });
+    /// Holds `instance` as naming `key` on `interface`, from its TXT, in place of any other
+    /// instance held for `key` there.
+    fn key(&mut self, interface: u32, instance: &[u8], key: Key, dirty: &mut BTreeSet<Key>) {
+        let replaced = self.keys.insert((key, interface), instance.to_vec());
+        if let Some(replaced) = replaced.filter(|replaced| *replaced != instance) {
+            self.remove(interface, &replaced, dirty);
+        }
+        let held = self
+            .instances
+            .entry(interface)
+            .or_default()
+            .entry(instance.to_vec())
+            .or_insert(Instance {
+                key,
+                target: None,
+                port: 0,
+            });
         let old = std::mem::replace(&mut held.key, key);
         if old != key {
-            self.unkey(&old, instance);
+            self.unkey(old, interface, instance);
             dirty.insert(old);
         }
-        self.keys.entry(key).or_default().insert(instance.to_vec());
         dirty.insert(key);
     }
 
-    /// `instance` left, or its TXT names no key.
-    fn remove(&mut self, instance: &[u8], dirty: &mut BTreeSet<Key>) {
-        let Some(held) = self.instances.remove(instance) else {
+    /// `instance` left `interface`, or its TXT there names no key wanted.
+    fn remove(&mut self, interface: u32, instance: &[u8], dirty: &mut BTreeSet<Key>) {
+        let Some(instances) = self.instances.get_mut(&interface) else {
             return;
         };
-        self.unkey(&held.key, instance);
+        let Some(held) = instances.remove(instance) else {
+            return;
+        };
+        if instances.is_empty() {
+            self.instances.remove(&interface);
+        }
+        self.unkey(held.key, interface, instance);
         dirty.insert(held.key);
         if let Some(target) = held.target {
-            self.untarget(&target, instance);
+            self.untarget(&target, interface, instance);
         }
     }
 
-    fn unkey(&mut self, key: &Key, instance: &[u8]) {
-        if let Some(instances) = self.keys.get_mut(key) {
-            instances.remove(instance);
-            if instances.is_empty() {
-                self.keys.remove(key);
-            }
+    fn unkey(&mut self, key: Key, interface: u32, instance: &[u8]) {
+        if self
+            .keys
+            .get(&(key, interface))
+            .is_some_and(|held| *held == instance)
+        {
+            self.keys.remove(&(key, interface));
         }
     }
 
-    fn untarget(&mut self, target: &[u8], instance: &[u8]) {
+    fn untarget(&mut self, target: &[u8], interface: u32, instance: &[u8]) {
         if let Some(instances) = self.targets.get_mut(target) {
-            instances.remove(instance);
+            instances.remove(&(interface, instance.to_vec()));
             if instances.is_empty() {
                 self.targets.remove(target);
                 self.hosts.remove(target);
@@ -465,19 +510,23 @@ impl Responder {
         }
     }
 
-    /// Reports where `key` answers now when that moved: every address of every host its
-    /// instances name, at each instance's port, sorted.
+    /// Reports where `key` answers now when that moved: of each interface's instance, every
+    /// address its host holds from that interface, at the instance's port, sorted.
     fn report(&mut self, key: Key) {
         let mut addresses = Vec::new();
-        for instance in self.keys.get(&key).into_iter().flatten() {
-            let Some(held) = self.instances.get(instance) else {
+        for (&(_, interface), instance) in self.keys.range((key, 0)..=(key, u32::MAX)) {
+            let Some(held) = self
+                .instances
+                .get(&interface)
+                .and_then(|held| held.get(instance))
+            else {
                 continue;
             };
             let ips = held
                 .target
                 .as_ref()
                 .and_then(|target| self.hosts.get(target));
-            for (_, ip) in ips.into_iter().flatten() {
+            for (_, ip) in ips.into_iter().flatten().filter(|(on, _)| *on == interface) {
                 addresses.push(SocketAddr::new(*ip, held.port));
             }
         }

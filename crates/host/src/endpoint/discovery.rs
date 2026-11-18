@@ -8,8 +8,11 @@
 //! socket is readable. Nothing here waits on time: a browse's add starts a resolve, the resolve
 //! starts an address lookup that stays open for the addresses' changes, a browse's removal ends
 //! them, and a network change, the wanted set changing, or the connection failing, starts the
-//! browse again. A resolve whose TXT names no key this device wants to dial ends holding nothing
-//! of its instance, however many instances the network names.
+//! browse again. A resolve whose TXT names no key this device wants to dial, or that fails, ends
+//! holding nothing of its instance, however many instances the network names; one that names a
+//! wanted key replaces the instance held for that key on its interface, so each wanted key holds
+//! one instance an interface (docs/spec/sync/peers.yaml, Advertised); and a device that wants no
+//! key browses nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -134,7 +137,7 @@ struct Shared {
     named: BTreeMap<Named, u64>,
     /// The instance each open resolve or address lookup answers for, by its reference.
     ops: BTreeMap<usize, u64>,
-    /// The instances of each key.
+    /// The instances of each key, one an interface.
     keys: BTreeMap<Key, Vec<u64>>,
     /// Keys whose addresses changed in this turn.
     dirty: BTreeSet<Key>,
@@ -152,21 +155,54 @@ impl Shared {
         }
     }
 
+    /// Ends instance `id`'s operation and forgets it, its key's addresses reported again.
+    fn forget(&mut self, id: u64) {
+        let Some(instance) = self.instances.remove(&id) else {
+            return;
+        };
+        self.named.remove(&instance.named);
+        self.drop_op(instance.op);
+        if let Some(key) = instance.key {
+            if let Some(ids) = self.keys.get_mut(&key) {
+                ids.retain(|held| *held != id);
+            }
+            self.dirty.insert(key);
+        }
+    }
+
+    /// Starts the browse for the wanted keys, none when no key is wanted; answers whether
+    /// mDNSResponder took it.
+    fn browse(&mut self) -> bool {
+        if !self.wanted.is_empty() {
+            let mut browse = self.conn;
+            // SAFETY: the browse starts from the shared connection, as `SHARE_CONNECTION`
+            // requires; the service type is static, and the context is this `Shared`, which
+            // outlives every operation on the connection.
+            let started = unsafe {
+                DNSServiceBrowse(
+                    &raw mut browse,
+                    SHARE_CONNECTION,
+                    0,
+                    SERVICE.as_ptr(),
+                    std::ptr::null(),
+                    browsed,
+                    self.context,
+                )
+            };
+            if started != 0 {
+                return false;
+            }
+            self.browse = browse;
+        }
+        self.seen.push(Seen::Browsed);
+        true
+    }
+
     fn browsed(&mut self, flags: u32, interface: u32, name: &CStr, domain: &CStr) {
         let named = (name.to_owned(), interface, domain.to_owned());
         if flags & ADD == 0 {
-            let Some(id) = self.named.remove(&named) else {
-                return;
-            };
-            let Some(instance) = self.instances.remove(&id) else {
-                return;
-            };
-            self.drop_op(instance.op);
-            if let Some(key) = instance.key {
-                if let Some(ids) = self.keys.get_mut(&key) {
-                    ids.retain(|held| *held != id);
-                }
-                self.dirty.insert(key);
+            if let Some(id) = self.named.get(&named).copied() {
+                self.forget(id);
             }
             return;
         }
@@ -208,44 +244,56 @@ impl Shared {
         );
     }
 
-    fn resolved(&mut self, op: Ref, host: &CStr, port: u16, txt: &[u8]) {
+    /// A resolve answered `host`, none when it failed: an instance whose TXT names a wanted key
+    /// looks its host's addresses up in place of the instance held for that key on its interface,
+    /// and any other is forgotten.
+    fn resolved(&mut self, op: Ref, host: Option<&CStr>, port: u16, txt: &[u8]) {
         let Some(id) = self.ops.get(&(op as usize)).copied() else {
             return;
         };
         self.drop_op(op);
-        let Some(key) = key(txt).filter(|key| *key != self.own && self.wanted.contains(key)) else {
-            if let Some(instance) = self.instances.remove(&id) {
-                self.named.remove(&instance.named);
-            }
-            return;
-        };
-        let conn = self.conn;
-        let context = self.context;
+        let wanted = key(txt).filter(|key| *key != self.own && self.wanted.contains(key));
         let Some(instance) = self.instances.get_mut(&id) else {
             return;
         };
         instance.op = std::ptr::null_mut();
-        let mut lookup = conn;
+        let interface = instance.named.1;
+        let (Some(key), Some(host)) = (wanted, host) else {
+            return self.forget(id);
+        };
+        let mut lookup = self.conn;
         // SAFETY: as for the resolve: the shared connection, a host name that lives through the
         // call, and this `Shared` as the context.
         let started = unsafe {
             DNSServiceGetAddrInfo(
                 &raw mut lookup,
                 SHARE_CONNECTION,
-                instance.named.1,
+                interface,
                 IPV4 | IPV6,
                 host.as_ptr(),
                 addressed,
-                context,
+                self.context,
             )
         };
         if started != 0 {
-            return;
+            return self.forget(id);
         }
-        instance.op = lookup;
-        instance.key = Some(key);
-        instance.port = u16::from_be(port);
+        if let Some(instance) = self.instances.get_mut(&id) {
+            instance.op = lookup;
+            instance.key = Some(key);
+            instance.port = u16::from_be(port);
+        }
         self.ops.insert(lookup as usize, id);
+        let replaced = self.keys.get(&key).and_then(|ids| {
+            ids.iter().copied().find(|held| {
+                self.instances
+                    .get(held)
+                    .is_some_and(|held| held.named.1 == interface)
+            })
+        });
+        if let Some(replaced) = replaced {
+            self.forget(replaced);
+        }
         self.keys.entry(key).or_default().push(id);
     }
 
@@ -365,17 +413,8 @@ extern "C" fn resolved(
         // the callback.
         unsafe { std::slice::from_raw_parts(txt, usize::from(txt_len)) }
     };
-    match text(host) {
-        Some(host) if error == 0 => shared.resolved(op, host, port, txt),
-        _ => {
-            if let Some(id) = shared.ops.get(&(op as usize)).copied()
-                && let Some(instance) = shared.instances.get_mut(&id)
-            {
-                instance.op = std::ptr::null_mut();
-            }
-            shared.drop_op(op);
-        }
-    }
+    let host = if error == 0 { text(host) } else { None };
+    shared.resolved(op, host, port, txt);
 }
 
 extern "C" fn addressed(
@@ -461,10 +500,9 @@ impl Discovery {
         }
         self.shared().conn = conn;
         let mut advertised = conn;
-        let mut browse = conn;
-        // SAFETY: both start from the shared connection, the strings and the record live through
-        // the calls, and the context is this discovery's `Shared`.
-        let started = unsafe {
+        // SAFETY: the registration starts from the shared connection, the strings and the record
+        // live through the call, and the context is this discovery's `Shared`.
+        let registered = unsafe {
             DNSServiceRegister(
                 &raw mut advertised,
                 SHARE_CONNECTION,
@@ -479,26 +517,15 @@ impl Discovery {
                 registered,
                 context,
             ) == 0
-                && DNSServiceBrowse(
-                    &raw mut browse,
-                    SHARE_CONNECTION,
-                    0,
-                    SERVICE.as_ptr(),
-                    std::ptr::null(),
-                    browsed,
-                    context,
-                ) == 0
         };
-        self.shared().browse = browse;
         // SAFETY: `conn` is the live connection just created.
         self.fd = unsafe { DNSServiceRefSockFD(conn) };
-        if !started || self.fd < 0 {
+        if !registered || self.fd < 0 || !self.shared().browse() {
             self.stop(registry);
             return Err(io::Error::other("mDNSResponder refused the browse"));
         }
         registry.register(&mut SourceFd(&self.fd), self.token, Interest::READABLE)?;
         self.ready = true;
-        self.shared().seen.push(Seen::Browsed);
         Ok(())
     }
 
@@ -570,9 +597,9 @@ impl Discovery {
     }
 
     /// The keys this device wants to dial are `wanted`: the browse starts over on the same
-    /// connection, the advertisement untouched, and every instance it reports is resolved again.
+    /// connection, the advertisement untouched, and every instance it reports is resolved again;
+    /// no key wanted, no browse.
     pub fn browse(&mut self, registry: &Registry, wanted: BTreeSet<Key>) {
-        let context = self.shared.cast::<c_void>();
         let shared = self.shared();
         shared.wanted = wanted;
         if shared.conn.is_null() {
@@ -592,25 +619,9 @@ impl Discovery {
             // deallocated once.
             unsafe { DNSServiceRefDeallocate(doomed) };
         }
-        let mut browse = shared.conn;
-        // SAFETY: as in `start`: the shared connection, a service type that lives through the
-        // call, and this discovery's `Shared` as the context.
-        let started = unsafe {
-            DNSServiceBrowse(
-                &raw mut browse,
-                SHARE_CONNECTION,
-                0,
-                SERVICE.as_ptr(),
-                std::ptr::null(),
-                browsed,
-                context,
-            ) == 0
-        };
-        if !started {
-            return self.restart(registry);
+        if !shared.browse() {
+            self.restart(registry);
         }
-        shared.browse = browse;
-        shared.seen.push(Seen::Browsed);
     }
 
     /// The network changed: the browse starts over, so what it finds is the new network's.

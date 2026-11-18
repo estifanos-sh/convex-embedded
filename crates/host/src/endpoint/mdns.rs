@@ -257,7 +257,10 @@ struct Received {
     linked: bool,
 }
 
-/// Reads one packet into `buffer`, with what `IP_PKTINFO` and `IP_RECVTTL` say of it.
+/// Reads one packet into `buffer`, with what `IP_PKTINFO` and `IP_RECVTTL` say of it. A packet
+/// cut short is read as off the link, and so dropped: one past the buffer (`MSG_TRUNC`) is past
+/// [`LARGEST`] and no mDNS packet (RFC 6762 17), and one whose control messages were cut
+/// (`MSG_CTRUNC`) has no interface or source check to trust.
 fn receive(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<Received> {
     let mut from = sockaddr_in();
     let mut iov = libc::iovec {
@@ -285,28 +288,52 @@ fn receive(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<Received> {
         interface: 0,
         linked: false,
     };
+    if header.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0 {
+        return Ok(received);
+    }
     // SAFETY: `header` is the one `recvmsg` filled, its control buffer still live.
     let mut message = unsafe { libc::CMSG_FIRSTHDR(&raw const header) };
     while !message.is_null() {
-        // SAFETY: a control message `CMSG_FIRSTHDR` or `CMSG_NXTHDR` answered lies whole inside
-        // `control`, its data of the size its level and type give, read unaligned.
-        unsafe {
-            let data = libc::CMSG_DATA(message);
-            match ((*message).cmsg_level, (*message).cmsg_type) {
-                (libc::IPPROTO_IP, libc::IP_TTL) => {
-                    received.linked |= data.cast::<libc::c_int>().read_unaligned() == 255;
-                }
-                (libc::IPPROTO_IP, libc::IP_PKTINFO) => {
-                    let info = data.cast::<libc::in_pktinfo>().read_unaligned();
+        // SAFETY: `CMSG_FIRSTHDR` and `CMSG_NXTHDR` answer null or a header that lies whole
+        // inside `control`, which is aligned for it.
+        let (level, kind) = unsafe { ((*message).cmsg_level, (*message).cmsg_type) };
+        match (level, kind) {
+            (libc::IPPROTO_IP, libc::IP_TTL) => {
+                received.linked |= carried::<libc::c_int>(&header, message) == Some(255);
+            }
+            (libc::IPPROTO_IP, libc::IP_PKTINFO) => {
+                if let Some(info) = carried::<libc::in_pktinfo>(&header, message) {
                     received.interface = u32::try_from(info.ipi_ifindex).unwrap_or(0);
                     received.linked |= info.ipi_addr.s_addr == u32::from(GROUP).to_be();
                 }
-                _ => {}
             }
-            message = libc::CMSG_NXTHDR(&raw const header, message);
+            _ => {}
         }
+        // SAFETY: `message` is a header of `header`'s control buffer, as above; `CMSG_NXTHDR`
+        // answers the next only when it and its stated length lie inside that buffer.
+        message = unsafe { libc::CMSG_NXTHDR(&raw const header, message) };
     }
     Ok(received)
+}
+
+/// The `T` that control message `message` of `header` carries, `None` when the length the
+/// kernel wrote for it holds no whole `T`, or reaches past the control buffer: `CMSG_FIRSTHDR`
+/// checks only that the first header fits.
+fn carried<T>(header: &libc::msghdr, message: *const libc::cmsghdr) -> Option<T> {
+    // SAFETY: `message` is a header `CMSG_FIRSTHDR` or `CMSG_NXTHDR` answered for `header`,
+    // which lies whole inside its control buffer.
+    let length = unsafe { (*message).cmsg_len };
+    // SAFETY: `CMSG_LEN` is arithmetic on its argument alone.
+    let whole = unsafe { libc::CMSG_LEN(u32::try_from(size_of::<T>()).ok()?) };
+    let end = (message as usize)
+        .checked_sub(header.msg_control as usize)?
+        .checked_add(length)?;
+    if length < usize::try_from(whole).ok()? || end > header.msg_controllen {
+        return None;
+    }
+    // SAFETY: the message's data starts after its header and, as checked, its `T` ends within
+    // the message's length, inside the control buffer; it is read unaligned.
+    Some(unsafe { libc::CMSG_DATA(message).cast::<T>().read_unaligned() })
 }
 
 /// A `sockaddr_in` of zeros, which every field but those `joined` sets keeps.

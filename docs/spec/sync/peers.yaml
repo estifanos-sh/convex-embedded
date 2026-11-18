@@ -96,11 +96,25 @@ Advertised:
     unique records, so of each host and family the addresses of the last packet that named that
     family on an interface replace those held from that interface, at once rather than a second
     later, which would need a clock: a responder sends a record set whole, and on each interface
-    the addresses valid there (RFC 6762 10.2 and 14), which each interface keeps. Android below API 34 advertises and does not
+    the addresses valid there (RFC 6762 10.2 and 14), which each interface keeps. A packet cut short
+    is dropped: one past 9000 bytes is no mDNS packet (RFC 6762 17), and one whose control messages
+    were cut has no source check to trust. IPv4 alone is read on Linux: its socket receives no IPv6
+    packet, and so has no IPv6 hop-limit check (255, as IP TTL is), which reading IPv6 needs first.
+    Of each wanted key a host holds one instance on each interface (on Android each network): the
+    key is the identity, which TLS proves (Dialed), so an announcement of that key on that
+    interface replaces the instance held for it there, as a packet replaces its family's addresses
+    (RFC 6762 10.2, unique records). One is the identity's own count, not a tuned number: anyone on
+    the link may invent instance names whose TXT names a real key, and each costs at most one failed
+    path until the next real announcement replaces it, never trust, and a report costs the same
+    however many were invented. Where the platform's resolver reports an instance once until it
+    leaves (Apple and Android), the next real announcement is the next one it reports: the peer
+    advertising again, or this device's browse starting over. A device that wants no key browses
+    nothing: it asks no question and keeps nothing of what it hears, and still answers for its own
+    advertisement. Android below API 34 advertises and does not
     browse: following an instance's addresses needs `registerServiceInfoCallback` (API 34), and a
     second path through `resolveService` would be a second implementation of the browse, so such a
     device is found by its peers and joins by ticket through the relay.
-  from: [Book, principles.Events, principles.OnePath]
+  from: [Book, principles.Events, principles.OnePath, principles.Cost]
   checked: [nearby]
   source:
     - name: RFC 6763, DNS-Based Service Discovery

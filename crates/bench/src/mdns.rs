@@ -12,7 +12,9 @@
 //! - `split`: a host's addresses arriving on two interfaces, each packet that interface's;
 //! - `invented`: 10,000 made-up keys, against what is held of keys wanted and not;
 //! - `wanted`: a key held nothing for until it is wanted, then found by the browse it restarts;
-//! - `instances`: 1 and 100 instance names claiming one wanted key, against what a report costs;
+//! - `instances`: 1 and 100 forged instance names claiming one wanted key on one interface, then
+//!   its real announcement: one instance held, the real address reported, a report's cost the same;
+//! - `idle`: an empty wanted set, whose browse asks nothing and which asks nothing of what it hears;
 //! - `pingpong`: two responders, and a third answering every question with its own key's TXT;
 //! - `mutated`: thousands of packets mutated from real ones: no panic, and what one allocates.
 #![expect(
@@ -180,6 +182,7 @@ fn probe() -> bool {
     held &= invented();
     held &= wanted();
     held &= instances();
+    held &= idle();
     held &= pingpong();
     held &= mutated();
     println!("mdns probe: {}", if held { "pass" } else { "FAIL" });
@@ -281,7 +284,7 @@ fn empty() -> bool {
     wire.record(PTR, false, 4500, &[]);
     wire.name(&labels(b"ghost", &SERVICE));
     wire.record(A, true, 120, &[10, 0, 0, 9]);
-    let mut responder = fresh(&[]);
+    let mut responder = fresh(&[key(99)]);
     responder.packet(&wire.0, 1);
     let (sent, bytes) = drained(&mut responder);
     let [instances, _, _] = responder.held();
@@ -300,7 +303,7 @@ fn foreign() -> bool {
     let mut wire = Wire::new(RESPONSE, [0, 1, 0, 0]);
     wire.name(&SERVICE);
     wire.record(PTR, false, 4500, &wire_name(&[b"evil", b"example", b"com"]));
-    let mut responder = fresh(&[]);
+    let mut responder = fresh(&[key(99)]);
     responder.packet(&wire.0, 1);
     let (sent, bytes) = drained(&mut responder);
     let [instances, _, _] = responder.held();
@@ -315,9 +318,10 @@ fn foreign() -> bool {
 }
 
 /// 100 packets of 100 new instance names each, their PTRs alone, each name a pointer to the
-/// service's: what the responder sends back and holds after.
+/// service's, to a responder wanting a key none of them names: what it sends back and holds
+/// after.
 fn flood() -> bool {
-    let mut responder = fresh(&[]);
+    let mut responder = fresh(&[key(99)]);
     let mut received = 0;
     let mut sent_packets = 0;
     let mut sent_bytes = 0;
@@ -536,10 +540,19 @@ fn wanted() -> bool {
     )
 }
 
-/// `count` instance names claiming one wanted key, each with its own host and address, then one
-/// packet moving one host's address: what that packet costs, its report walking every instance
-/// of the key.
-fn claimed(count: u8) -> (u64, u64, usize, usize) {
+/// What `claimed` counted: the blocks and bytes a report allocated, the instances held, and the
+/// key's last report.
+struct Claimed {
+    blocks: u64,
+    bytes: u64,
+    held: usize,
+    reported: Vec<SocketAddr>,
+}
+
+/// `count` forged instance names claiming one wanted key on one interface, each with its own host
+/// and address, then the key's real announcement, then one packet moving the real host's
+/// address: what that packet costs, and what is held and reported after.
+fn claimed(count: u8) -> Claimed {
     let peer = key(11);
     let mut responder = fresh(&[peer]);
     let label = peer.label();
@@ -558,26 +571,95 @@ fn claimed(count: u8) -> (u64, u64, usize, usize) {
         wire.record(A, true, 120, &[10, 11, 0, n]);
         responder.packet(&wire.0, 1);
     }
+    responder.packet(
+        &announced(&peer, 5011, &[IpAddr::V4(Ipv4Addr::new(10, 11, 1, 1))]),
+        1,
+    );
     responder.seen().for_each(drop);
     responder.sent().for_each(drop);
     let mut wire = Wire::new(RESPONSE, [0, 1, 0, 0]);
-    wire.name(&[b"host0", b"local"]);
+    wire.name(&[label.as_bytes(), b"local"]);
     wire.record(A, true, 120, &[10, 12, 0, 1]);
     let (usage, ()) = HEAP.measure(|| responder.packet(&wire.0, 1));
-    let reported = found(&mut responder, &peer).map_or_default(|found| found.len());
-    let [instances, _, _] = responder.held();
-    (usage.blocks, usage.allocated, instances, reported)
+    let [held, _, _] = responder.held();
+    Claimed {
+        blocks: usage.blocks,
+        bytes: usage.allocated,
+        held,
+        reported: found(&mut responder, &peer).unwrap_or_default(),
+    }
 }
 
 fn instances() -> bool {
-    let (one_blocks, one_bytes, one_held, one_reported) = claimed(1);
-    let (many_blocks, many_bytes, many_held, many_reported) = claimed(100);
+    let (one, many) = (claimed(1), claimed(100));
+    let real = [SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::new(10, 12, 0, 1)),
+        5011,
+    )];
     verdict(
         "instances",
-        one_held == 1 && many_held == 100 && one_reported == 1 && many_reported == 100,
+        one.held == 1
+            && many.held == 1
+            && one.reported == real
+            && many.reported == real
+            && many.blocks <= one.blocks
+            && many.bytes <= one.bytes,
         &format!(
-            "a packet moving one host's address: 1 instance of the key, {one_blocks} blocks, {one_bytes} bytes, {one_reported} reported; 100 instances, {many_blocks} blocks, {many_bytes} bytes ({:.2}x), {many_reported} reported",
-            many_bytes as f64 / one_bytes.max(1) as f64
+            "1 forged instance of the key, then its announcement: {} held, a report {} blocks, {} bytes, {} addresses, the real one alone {}; 100 forged: {} held, {} blocks, {} bytes ({:.2}x), {} addresses, the real one alone {}",
+            one.held,
+            one.blocks,
+            one.bytes,
+            one.reported.len(),
+            one.reported == real,
+            many.held,
+            many.blocks,
+            many.bytes,
+            many.bytes as f64 / one.bytes.max(1) as f64,
+            many.reported.len(),
+            many.reported == real
+        ),
+    )
+}
+
+/// A responder wanting no key: its start sends the advertisement alone, its browse asks
+/// nothing, 100 PTRs of new instances alone are asked nothing of, and a question about its own
+/// advertisement is still answered.
+fn idle() -> bool {
+    let mut responder = Responder::new(key(1), 4000);
+    responder.start(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]);
+    let (started, _) = drained(&mut responder);
+    responder.browse(std::collections::BTreeSet::new());
+    let (browsed, _) = drained(&mut responder);
+    let mut wire = Wire::new(RESPONSE, [0, 100, 0, 0]);
+    let service = wire.at();
+    for name in 0..100u32 {
+        if name == 0 {
+            wire.name(&SERVICE);
+        } else {
+            wire.pointer(service);
+        }
+        let label = format!("idle{name}");
+        let mut data = vec![label.len() as u8];
+        data.extend_from_slice(label.as_bytes());
+        data.extend_from_slice(&(0xC000 | service).to_be_bytes());
+        wire.record(PTR, false, 4500, &data);
+    }
+    responder.packet(&wire.0, 1);
+    let (asked, asked_bytes) = drained(&mut responder);
+    let mut question = Wire::new(0, [1, 0, 0, 0]);
+    question.name(&SERVICE);
+    question.question(PTR);
+    responder.packet(&question.0, 1);
+    let (answered, _) = drained(&mut responder);
+    verdict(
+        "idle",
+        started.len() == 1 && browsed.is_empty() && asked.is_empty() && answered.len() == 1,
+        &format!(
+            "no key wanted: {} packets sent at start, {} at its browse, {} ({asked_bytes} bytes) for 100 PTRs alone; a question about its advertisement answered with {}",
+            started.len(),
+            browsed.len(),
+            asked.len(),
+            answered.len()
         ),
     )
 }
