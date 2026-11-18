@@ -24,6 +24,7 @@ import { pairValidator, versionValidator } from "./chunked/version";
 import { heldAnswerValidator } from "./sequenced/answers";
 import { Capabilities } from "./sequenced/capabilities";
 import { Replicas } from "./sequenced/replicas";
+import { Stamp } from "./stamp";
 import type { Holding } from "../../../../docs/spec/fields/log.yaml";
 
 const rowValidator = v.object({
@@ -70,7 +71,7 @@ export const check = query({
 });
 
 /** A call's `S` for each field it carries, on the caller's (stale) snapshot, in one read: each
- * field's documents as `check` reads them. */
+ * field's documents as `check` reads them, and the state's stamp they were read under. */
 export const view = query({
   args: {
     writer: v.string(),
@@ -84,13 +85,13 @@ export const view = query({
       }),
     ),
   },
-  returns: v.array(snapValidator),
+  returns: v.object({ snaps: v.array(snapValidator), stamp: v.string() }),
   handler: async (ctx, { writer, whole, fields }) => {
     const check = new Check(new ConvexReads(ctx));
     const snaps: Snap[] = [];
     for (const asked of fields)
       snaps.push(await check.read({ ...asked, kind: ensureKind(asked.kind), writer, whole }));
-    return snaps;
+    return { snaps, stamp: await new Stamp(ctx.db).version() };
   },
 });
 
@@ -123,7 +124,7 @@ export const log = mutation({
     rows: v.array(rowValidator),
     forget: v.array(v.id("chunkMarkers")),
     deployed: v.optional(v.number()),
-    trusted: v.optional(v.object({ logged: v.union(v.null(), v.number()) })),
+    trusted: v.optional(v.object({ logged: v.union(v.null(), v.number()), stamp: v.string() })),
     /** Each record's held verdicts, kept on its receipt so a resend is answered them. */
     verdicts: v.optional(
       v.array(v.object({ counter: v.number(), held: v.array(heldAnswerValidator) })),
@@ -132,7 +133,8 @@ export const log = mutation({
   returns: v.array(v.id("chunkRows")),
   handler: async (ctx, { verdicts, ...args }) => {
     await Replicas.hold(ctx.db, args.writer, verdicts ?? []);
-    return await new Log(new ConvexStore(ctx)).write(args);
+    const stamp = args.trusted === undefined ? undefined : await new Stamp(ctx.db).version();
+    return await new Log(new ConvexStore(ctx)).write(args, stamp);
   },
 });
 

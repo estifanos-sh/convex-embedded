@@ -73,7 +73,8 @@ export class Heads {
   readonly #ops = new Map<string, ArrayBuffer[]>();
   readonly #verdicts: { counter: number; held: HeldAnswer[] }[] = [];
   #viewed: Map<string, Checked["fields"][number]> | undefined;
-  #trusted: { logged: number | null } | undefined;
+  #trusted: { logged: number | null; stamp: string } | undefined;
+  #refused = false;
 
   /** `places`: every held field the call's records carry; `held`: each record's entries. */
   constructor(
@@ -140,6 +141,7 @@ export class Heads {
     )
       this.#trusted = {
         logged: (await new Snapshot(first).admission(this.call.writer))?.logged ?? null,
+        stamp: checked.stamp,
       };
     else if (!this.call.whole) checked = await this.ctx.runQuery(Folds.CHECK, asking);
     this.#viewed = new Map(
@@ -264,6 +266,7 @@ export class Heads {
     cause: string,
   ): Promise<Preparing> {
     Transport.why("held", "refused", record.counter, code, cause);
+    this.#refused = true;
     for (const holding of new Set(touched)) await this.#rebuild(holding, [...holding.pending]);
     return {
       kind: "refused",
@@ -325,8 +328,9 @@ export class Heads {
   }
 
   /** The call's rows, one a field it logged, each with its settle's wake; and the markers its
-   * fence made durable. A field whose row the call's transaction writes (`holds`) folds in it
-   * ({@link Holding}). */
+   * fence made durable. A call that trusted its view and refused a held record logs with no row,
+   * so its view is checked again ({@link Behind}). A field whose row the call's transaction writes
+   * (`holds`) folds in it ({@link Holding}). */
   async log(holds: (place: Place) => boolean): Promise<void> {
     const rows = [];
     const logged: Held[] = [];
@@ -346,7 +350,12 @@ export class Heads {
         ...(holding.started ? {} : { seed: digest(holding.checked.value) }),
       });
     }
-    if (rows.length === 0 && this.call.forget.length === 0) return;
+    if (
+      rows.length === 0 &&
+      this.call.forget.length === 0 &&
+      !(this.#refused && this.#trusted !== undefined)
+    )
+      return;
     const ids = await this.ctx.runMutation(this.installation.component.chunks.log, {
       writer: this.call.writer,
       rows,

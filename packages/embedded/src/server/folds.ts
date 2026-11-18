@@ -64,6 +64,8 @@ export interface Checked {
     readonly snap: Snap;
   }[];
   readonly at: bigint;
+  /** The state's stamp on the snapshot (`Stamp.version`). */
+  readonly stamp: string;
 }
 
 /** A row's version entry for `name`, as the fold wrote it beside the field. */
@@ -148,11 +150,14 @@ export class Folds {
           asked.push({ field, kind, digest: digest(value), ops });
         }
         const before = await ctx.meta.getTransactionMetrics();
-        const snaps: Snap[] = await ctx.runQuery(component.chunks.view, {
-          writer,
-          whole,
-          fields: asked,
-        });
+        const { snaps, stamp }: { snaps: Snap[]; stamp: string } = await ctx.runQuery(
+          component.chunks.view,
+          {
+            writer,
+            whole,
+            fields: asked,
+          },
+        );
         const after = await ctx.meta.getTransactionMetrics();
         Transport.why(
           "check",
@@ -168,6 +173,7 @@ export class Folds {
             snap: snaps[at] ?? Folds.#unviewed(),
           })),
           at: ctx.meta.getSnapshotTs(),
+          stamp,
         };
       },
     });

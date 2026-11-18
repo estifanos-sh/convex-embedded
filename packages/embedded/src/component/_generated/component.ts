@@ -215,7 +215,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             seed?: string;
             wake: string;
           }>;
-          trusted?: { logged: null | number };
+          trusted?: { logged: null | number; stamp: string };
           verdicts?: Array<{
             counter: number;
             held: Array<{
@@ -287,18 +287,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           whole: boolean;
           writer: string;
         },
-        Array<{
-          admissions: Array<any>;
-          behind?: true;
-          bodies: Array<any>;
-          counters?: Array<any>;
-          heads: Array<any>;
-          maps: Array<any>;
-          markers: Array<any>;
-          names: Array<any>;
-          rows: Array<any>;
-          snapshot: bigint;
-        }>,
+        {
+          snaps: Array<{
+            admissions: Array<any>;
+            behind?: true;
+            bodies: Array<any>;
+            counters?: Array<any>;
+            heads: Array<any>;
+            maps: Array<any>;
+            markers: Array<any>;
+            names: Array<any>;
+            rows: Array<any>;
+            snapshot: bigint;
+          }>;
+          stamp: string;
+        },
         Name
       >;
     };

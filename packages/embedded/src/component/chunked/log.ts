@@ -30,18 +30,21 @@ export interface Logging {
   /** The deployment's counter after the call's corrections. */
   readonly deployed?: number;
   /** The newest counter the writer's admission row named on the stale snapshot the call's view
-   * trusted, `null` for none: the transaction reads it again here, and a call whose view predated
-   * its writer's last call rolls back whole ({@link Behind}). */
-  readonly trusted?: { readonly logged: number | null };
+   * trusted, `null` for none, and the state's stamp there: the transaction reads both again here,
+   * and a call whose view predated its writer's last call, or a reset, rolls back whole
+   * ({@link Behind}). */
+  readonly trusted?: { readonly logged: number | null; readonly stamp: string };
 }
 
 export class Log {
   constructor(private readonly store: Store) {}
 
-  async write(logging: Logging): Promise<Id<"chunkRows">[]> {
+  /** `stamp`: the state's stamp in the transaction, read where the call trusted a view. */
+  async write(logging: Logging, stamp?: string): Promise<Id<"chunkRows">[]> {
     if (
       logging.trusted !== undefined &&
-      ((await this.store.admission(logging.writer))?.logged ?? null) !== logging.trusted.logged
+      (logging.trusted.stamp !== stamp ||
+        ((await this.store.admission(logging.writer))?.logged ?? null) !== logging.trusted.logged)
     )
       throw new ConvexError({ embeddedUnread: true });
     const ids: Id<"chunkRows">[] = [];

@@ -67,6 +67,16 @@ export class Stamp {
     return (await Stamp.empty(this.db)) ? "current" : "stale";
   }
 
+  /** The stamp and the latest epoch as one value: two reads answer it alike only when no reset or
+   * rotation came between them. */
+  async version(): Promise<string> {
+    const row = await this.db.query("contracts").first();
+    const epoch = await this.db.query("epochs").order("desc").first();
+    return [row?.wire ?? "", row?.resetting === true ? "resetting" : "", epoch?._id ?? ""].join(
+      "\u0000",
+    );
+  }
+
   /** Refuses a call unless the state is current: nothing is read across contracts. */
   async ensure(): Promise<void> {
     if ((await this.read()) !== "current") throw stateRefused();

@@ -1037,9 +1037,16 @@ Behind:
     it writes, and trusts `S` only when both name the same counter and the snapshot's router holds
     every chunk the call's ops reach: a snapshot that predates the writer's last call holds neither
     that call's rows nor the head they folded into, and one that predates the state the device keyed
-    against holds no chunk its ops name. A call naming the commit of its writer's last call answered
-    since its device connected trusts no snapshot older than it, which its log would roll back whole;
-    a call naming none is judged by the counters alone. Otherwise it reads `S` again in its
+    against holds no chunk its ops name. The counters suffice because every call that changes `S`
+    for its writer logs a row, and so raises `logged` past every counter that writer logged before:
+    a change that writes `S` for a writer without logging breaks this rule. A reset clears the
+    counters with what they count (sync/reset.md), so the check also reads the state's stamp and
+    epoch on its snapshot, and the log reads them again beside the counter, rolling the call back
+    whole when either moved; a call that trusted its snapshot and refused a held record logs, with
+    no row, so its counter and stamp are read again too. A call naming the commit of its writer's
+    last call answered since its driver opened trusts no snapshot older than it, which its log
+    would roll back whole; a call naming none is judged by the counters and the stamp alone.
+    Otherwise it reads `S` again in its
     transaction, whose reads a fold then meets. A correction spanning chunks the check did not read reads them with
     `useStaleSnapshot` on a control at `S`'s version, or, the control moved there, reads `S` whole
     and judges the call again. A hosted run reads the hosted writer's `S` the same way, every chunk,
