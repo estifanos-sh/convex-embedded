@@ -21,7 +21,7 @@ import { Signal } from "../lib/signal";
 import { Transition } from "../lib/transition";
 import { Trace } from "../client/trace";
 import { Patch, type WatchPatch } from "../client/patch";
-import type { Unheld } from "../../../../docs/spec/queries/watches.yaml";
+import type { Taken, Unheld } from "../../../../docs/spec/queries/watches.yaml";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
 import type {
   Carried,
@@ -40,6 +40,9 @@ import {
   type WorkerRequest,
   type WorkerResponse,
 } from "./protocol";
+
+/** What the worker posts that the page lands in its watches and names in its mutations. */
+type Heard = Extract<WorkerResponse, { op: "landed" | "watches" }>;
 
 /** Where a page posts its frames: the worker it runs over. */
 export interface Port {
@@ -110,6 +113,10 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   private nextWatchId = 1;
   protected observed = false;
   private readonly pending = new Map<number, PendingRequest>();
+  /** {@link Taken}: the page's posted mutations no turn of the core is known to have taken. */
+  private readonly untaken = new Set<PendingRequest>();
+  /** {@link Taken}: what the worker posted while one of them was untaken, in order. */
+  private behind: { link: L; message: Heard }[] = [];
   protected readonly watches = new Map<number, Watch>();
   /** The landing of the last answers this page was handed, which its mutations name ({@link Device}). */
   private landed: number | undefined;
@@ -382,10 +389,12 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
 
   private post(pending: PendingRequest): void {
     pending.posted = true;
+    if (pending.mutationId !== undefined) this.untaken.add(pending);
     try {
       pending.link?.port.postMessage(pending.request);
     } catch (error) {
       this.pending.delete(pending.request.id);
+      this.untaken.delete(pending);
       pending.reject(error);
     }
   }
@@ -421,6 +430,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
    */
   protected dispose(link: L, error: Error): void {
     link.ended = error;
+    this.behind = this.behind.filter((each) => each.link !== link);
     this.release(link, error);
     const carries = !this.ending && this.carries(error);
     for (const pending of this.pending.values()) {
@@ -435,6 +445,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
    */
   private reject(pending: PendingRequest, error: Error): void {
     this.pending.delete(pending.request.id);
+    this.untaken.delete(pending);
+    if (pending.link !== undefined) this.catchUp(pending.link);
     if (
       pending.mutationId !== undefined &&
       !pending.posted &&
@@ -469,6 +481,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       if (pending.link !== link || !(pending.kept || pending.request.op === "reset")) continue;
       held.push({ request: pending.request, sent: pending.posted });
       pending.posted = true;
+      if (pending.mutationId !== undefined) this.untaken.add(pending);
     }
     return held;
   }
@@ -545,6 +558,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     for (const [id, pending] of this.pending) {
       if (pending.mutationId?.startsWith(old) !== true) continue;
       this.pending.delete(id);
+      this.untaken.delete(pending);
       orphans.set(pending.mutationId, pending);
     }
     return orphans;
@@ -601,11 +615,15 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       case "result":
         return this.settle(link, message.id, message.error, message.result);
       case "landed":
-        this.landed = message.landed;
-        return;
       case "watches":
-        if (message.landed !== undefined) this.landed = message.landed;
-        return this.land(message.answers);
+        if (this.awaits(link)) this.behind.push({ link, message });
+        else this.heard([message]);
+        return;
+      case "taken": {
+        const pending = this.pending.get(message.id);
+        if (pending !== undefined) this.untaken.delete(pending);
+        return this.catchUp(link);
+      }
       case "span":
         return this.trace.publish(message.span);
       case "connection":
@@ -637,6 +655,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     const pending = this.pending.get(id);
     if (!pending) return;
     this.pending.delete(id);
+    this.untaken.delete(pending);
+    this.catchUp(link);
     const failure = error === undefined ? undefined : deserializeError(error);
     const decided = pending.mutationId !== undefined && PortRunner.decides(failure);
     if (decided && pending.mutationId !== undefined) this.unstage(pending.mutationId);
@@ -674,21 +694,51 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     link.port.postMessage({ id: this.nextId++, mutationIds: this.awaited(), op: "keep" });
   }
 
-  /** Lands a transition's answers in their watches, which hear them once all have landed. */
+  /** {@link Taken}: whether a mutation `link` carries may be missing from what it posts now. */
+  private awaits(link: Link): boolean {
+    for (const pending of this.untaken) if (pending.link === link) return true;
+    return false;
+  }
+
+  /** {@link Taken}: hands the page what `link` posted while it held, once nothing it carries is untaken. */
+  private catchUp(link: Link): void {
+    if (this.behind.length === 0 || this.awaits(link)) return;
+    const caught = this.behind.filter((each) => each.link === link);
+    this.behind = this.behind.filter((each) => each.link !== link);
+    this.heard(caught.map(({ message }) => message));
+  }
+
+  /** Lands what the worker posted: the landing the page names next, and its watches' answers. */
+  private heard(messages: readonly Heard[]): void {
+    const answers: WatchAnswer[] = [];
+    for (const message of messages) {
+      if (message.landed !== undefined) this.landed = message.landed;
+      if (message.op === "watches") answers.push(...message.answers);
+    }
+    if (answers.length > 0) this.land(answers);
+  }
+
+  /**
+   * Lands transitions' answers in their watches, which hear them once all have landed, each its
+   * last: held transitions land together, and a watch hears none of the answers before its last.
+   */
   private land(answers: readonly WatchAnswer[]): void {
     const transition = new Transition();
     const info: WatchUpdateInfo = { transition };
+    const heard = new Map<Watch, Error | undefined>();
     for (const answer of answers) {
       const watch = this.watches.get(answer.watchId);
       if (watch === undefined || watch.stopped) continue;
-      if ("error" in answer) {
-        const error = deserializeError(answer.error);
-        callSafely(() => watch.onError(error, info));
-      } else if ("patch" in answer) this.patch(answer.watchId, watch, answer.patch, info);
-      else {
+      if ("error" in answer) heard.set(watch, deserializeError(answer.error));
+      else if ("value" in answer) {
         watch.lastValue = answer.value;
-        callSafely(() => watch.callback(answer.value, info));
-      }
+        heard.set(watch, undefined);
+      } else if (this.patch(answer.watchId, watch, answer.patch)) heard.set(watch, undefined);
+    }
+    for (const [watch, error] of heard) {
+      if (watch.stopped) continue;
+      if (error === undefined) callSafely(() => watch.callback(watch.lastValue, info));
+      else callSafely(() => watch.onError(error, info));
     }
     transition.end(undefined);
   }
@@ -698,18 +748,19 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     this.watches.delete(watchId);
   }
 
-  /** A patch that misses its path keeps the last answer and opens the watch again for a whole one ({@link Unheld}). */
-  private patch(watchId: number, watch: Watch, patch: WatchPatch, info: WatchUpdateInfo): void {
-    let value: unknown;
+  /**
+   * A patch that misses its path keeps the last answer and opens the watch again for a whole one
+   * ({@link Unheld}), answering whether it landed.
+   */
+  private patch(watchId: number, watch: Watch, patch: WatchPatch): boolean {
     try {
-      value = Patch.apply(watch.lastValue, patch);
+      watch.lastValue = Patch.apply(watch.lastValue, patch);
+      return true;
     } catch {
       if (watch.lastValue !== undefined && this.link && this.state === "active")
         this.startWatch(this.link, watchId, watch);
-      return;
+      return false;
     }
-    watch.lastValue = value;
-    callSafely(() => watch.callback(value, info));
   }
 
   /**

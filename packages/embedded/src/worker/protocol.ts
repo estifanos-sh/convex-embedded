@@ -147,6 +147,11 @@ export type WorkerResponse =
    * landing in the mutations it makes after.
    */
   | { answers: WatchAnswer[]; landed?: number; op: "watches" }
+  /**
+   * A turn of the core took the page's mutation `id`, posted after that turn's answers: the
+   * answers posted before it may lack the write (docs/spec/queries/watches.yaml, Taken).
+   */
+  | { id: number; op: "taken" }
   | { op: "span"; span: Span }
   | { frame: WorkerFrame; op: "connection" }
   /** `runner`'s page's provider holds the replication session of `leader`'s term, if any does. */

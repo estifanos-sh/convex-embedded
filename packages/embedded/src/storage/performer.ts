@@ -20,7 +20,7 @@ import { Transition } from "../lib/transition";
 import { decodeTick } from "./shape";
 import type { Turn, Unknown } from "../../../../docs/spec/storage/end.md";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
-import type { Landed } from "../../../../docs/spec/queries/watches.yaml";
+import type { Landed, Taken } from "../../../../docs/spec/queries/watches.yaml";
 
 type State = { kind: "open" } | { kind: "closed"; error: Error };
 
@@ -62,6 +62,10 @@ export class Performer {
   private delivering: Promise<void> | undefined;
   private readonly ordered = new Set<number>();
   private readonly writes = new Set<number>();
+  /** {@link Taken}: each call's `taken`, in call order, until a turn that took it released. */
+  private readonly taking = new Map<number, () => void>();
+  /** The last call given before the turn whose reply comes next began. */
+  private took = 0;
   /** The landing the core's last `landed` effect named. */
   private stamp: number | undefined;
   /**
@@ -83,11 +87,13 @@ export class Performer {
   /**
    * Gives the core `request` and answers its number with its answer. `told` hears the landing of
    * the turn that tells the answer, as it is told, so before any later turn's publication
-   * ({@link Device}).
+   * ({@link Device}); `taken` hears that a turn took it, after that turn's publications
+   * ({@link Taken}).
    */
   open(
     request: Request,
     told?: (landed: number) => void,
+    taken?: () => void,
   ): { call: number; answered: Promise<CoreAnswer> } {
     if (this.state.kind === "closed")
       return { call: 0, answered: Promise.reject(this.state.error) };
@@ -105,9 +111,18 @@ export class Performer {
       this.writes.add(call);
     const answered = new Promise<CoreAnswer>((resolve, reject) => {
       this.answers.set(call, { resolve, reject, told });
+      if (taken !== undefined) this.taking.set(call, taken);
       this.inputs.give(given);
     });
     return { call, answered };
+  }
+
+  /**
+   * {@link Taken}: a turn begins, taking every call given before it. A transport whose turn
+   * reads its inputs as it begins says so here; one that never does tells no call `taken`.
+   */
+  exchanging(): void {
+    this.took = this.calls;
   }
 
   /**
@@ -148,6 +163,7 @@ export class Performer {
       this.fail(error);
       return { busy: false };
     }
+    const took = this.took;
     let transition = new Transition(this.stamp);
     let hand = this.hand(transition);
     let thrown: { error: unknown } | undefined;
@@ -163,6 +179,7 @@ export class Performer {
     } catch (error) {
       thrown = { error };
     }
+    transition.defer(() => this.taken(took));
     transition.end(this.delivering);
     if (thrown === undefined) return step;
     this.fail(thrown.error);
@@ -196,9 +213,19 @@ export class Performer {
     this.answers.clear();
     this.ordered.clear();
     this.writes.clear();
+    this.taking.clear();
     const frames = this.frames;
     this.frames = new Map();
     for (const held of frames.values()) for (const unread of held) unread(error.message);
+  }
+
+  /** {@link Taken}: tells each call through `took` that a turn took it. */
+  private taken(took: number): void {
+    for (const [call, taken] of this.taking) {
+      if (call > took) return;
+      this.taking.delete(call);
+      taken();
+    }
   }
 
   /** Tells the host's client the landing `transition` was released behind ({@link Landed}). */

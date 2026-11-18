@@ -213,7 +213,12 @@ export class CoreRunner implements Runner {
     args = {},
     options: RunMutationOptions = {},
   ): Promise<unknown> {
-    const answer = await this.store.calls.call(this.request("mutation", ref, args, options));
+    const answer = await this.store.calls.call(
+      this.request("mutation", ref, args, options),
+      undefined,
+      undefined,
+      options.taken,
+    );
     try {
       return await this.answers.value(answer, undefined, "M");
     } finally {

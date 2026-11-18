@@ -360,7 +360,10 @@ export class Leader {
         ...record(args.at(-1)),
         provider: this.provider(runner),
       };
-      if (path === "mutation") options.receipt = runner.client;
+      if (path === "mutation") {
+        options.receipt = runner.client;
+        options.taken = () => runner.post({ id: request.id, op: "taken" });
+      }
       if (path === "query") options.landing = landing;
       if (ABANDONABLE.has(path)) options.signal = runner.gone.signal;
       args = [...args.slice(0, -1), options];

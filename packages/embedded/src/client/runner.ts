@@ -8,6 +8,7 @@ import type { RowPage } from "./rows";
 import type { Trace } from "./trace";
 import type { OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./watch";
 import type { Stranded } from "../../../../docs/spec/runtime/tabs.yaml";
+import type { Taken } from "../../../../docs/spec/queries/watches.yaml";
 
 export interface RunOptions {
   /** The call may name an internal function: it is the runtime's own. */
@@ -42,6 +43,8 @@ export interface RunMutationOptions extends RunOptions {
    * argument is diffed from; a call made as no page's provider names this host's own.
    */
   landed?: number;
+  /** Told that a turn of the core took the call, after that turn's publications ({@link Taken}). */
+  taken?: () => void;
 }
 
 /** The port a client drives: the local runtime below, or a page's proxy to a worker's. */

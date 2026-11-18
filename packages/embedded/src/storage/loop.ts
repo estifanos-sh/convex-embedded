@@ -127,6 +127,7 @@ export class Loop implements Transport {
     this.phase = { kind: "idle" };
     if (this.client.state.kind === "closed") return;
     try {
+      this.client.exchanging();
       const reply = this.addon.exchange(getTimerTime(), getWallTime(), this.inputs.finish());
       this.inputs.clear();
       const step = this.client.receive(reply);

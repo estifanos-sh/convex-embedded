@@ -30,9 +30,10 @@ export class CoreCalls implements CallSurface {
     request: CallRequest,
     signal?: AbortSignal,
     told?: (landed: number) => void,
+    taken?: () => void,
   ): Promise<CoreAnswer> {
     if (signal?.aborted === true) throw signal.reason;
-    const { call, answered } = this.loop.open({ kind: "call", request }, told);
+    const { call, answered } = this.loop.open({ kind: "call", request }, told, taken);
     if (signal === undefined) return answered;
     return await new Promise<CoreAnswer>((resolve, reject) => {
       const abandoned = () => {
