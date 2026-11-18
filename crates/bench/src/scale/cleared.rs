@@ -14,9 +14,9 @@
 //! - `refused`: the clear, then the push answered refused for good: it settles rejected and the
 //!   partition rotates, deferred no longer.
 //!
-//! In each, once the push is answered the partition takes a new replica, the one it left retired,
-//! and the clear's store lookups and steps are counted (docs/spec/sync/auth/partitions.yaml, Clear,
-//! the cost of what the queue names).
+//! In each, once the push is answered the partition takes a new replica, and the clear's store
+//! lookups and steps are counted (docs/spec/sync/auth/partitions.yaml, Clear, the cost of what the
+//! queue names).
 
 use std::collections::BTreeSet;
 use std::path::Path;

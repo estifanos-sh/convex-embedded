@@ -35,7 +35,7 @@ pub(in crate::store) fn missing_envelope() -> StorageError {
     StorageError::IncompatibleStore("a queued push names no envelope".to_owned())
 }
 
-scoped! { Remote, Session, Subscription, Envelope, Pending, Settlement, RemoteDoc, RemotePage, PageAttempt, HeldPage, Retired, Settled }
+scoped! { Remote, Session, Subscription, Envelope, Pending, Settlement, RemoteDoc, RemotePage, PageAttempt, HeldPage, Settled }
 
 subviews!(Remote {
     session: Session,
@@ -46,7 +46,6 @@ subviews!(Remote {
     doc: RemoteDoc,
     page: RemotePage,
     held: HeldPage,
-    retired: Retired,
     settled: Settled,
 });
 
@@ -877,30 +876,6 @@ impl PageAttempt<'_> {
                     Ok(())
                 })?;
                 Ok(Some(resolution))
-            })
-        })
-    }
-}
-
-impl Retired<'_> {
-    /// Up to `limit` of the replicas this identity left (a clear, or a reclaimed replay), whose
-    /// pages the deployment still holds until it is told to remove them.
-    pub fn list(&self, limit: usize) -> Result<Vec<Vec<u8>>, StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            txn.driver.keys(&mut |keys| keys.retired(&identity, limit))
-        })
-    }
-
-    /// Forgets a retired replica once the deployment has taken its removal.
-    pub fn delete(&self, replica_id: &[u8]) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            let identity = txn.identity_key.read();
-            txn.atomic(|| {
-                txn.driver.keys(&mut |keys| {
-                    keys.retired_delete(&identity, replica_id)?;
-                    Ok(())
-                })
             })
         })
     }

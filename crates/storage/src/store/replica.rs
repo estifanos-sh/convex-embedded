@@ -56,23 +56,14 @@ impl Txn<'_> {
     }
 
     /// A fresh id for this identity's replica, under the root it keeps, in one transaction with
-    /// what follows from it: the replica it left is retired, so the deployment is told to release
-    /// its pages and pins, and the replica's records go again under the fresh id's writer
-    /// (`fields_rotate`).
+    /// the replica's records going again under the fresh id's writer (`fields_rotate`).
     pub(super) fn replica_rotate(&self) -> Result<[u8; 16], StorageError> {
         let id = self.store().entropy.lock().uuid();
         let identity_key = self.identity_key.read();
         self.atomic(|| {
-            let root = match self.read_replica_for_identity(&identity_key)? {
-                Some(left) => {
-                    self.driver.keys(&mut |keys| {
-                        keys.retired_write(&identity_key, &left.id)?;
-                        Ok(())
-                    })?;
-                    left.root
-                }
-                None => id,
-            };
+            let root = self
+                .read_replica_for_identity(&identity_key)?
+                .map_or(id, |left| left.root);
             self.write_replica_for_identity(&identity_key, ReplicaRecord { id, root })?;
             self.fields_rotate(Writer::replica(&Hex::encode(&id)))
         })?;

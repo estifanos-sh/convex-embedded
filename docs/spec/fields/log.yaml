@@ -844,8 +844,9 @@ Owed:
     watch answers it shown: about one watch round trip for each eight hundred such keys, the rows
     one answer reads within the index ranges Convex allows short of its warning line. A page the
     app drops lingers through its tail first (sync/pages.yaml, Held), so a dropped page's row is
-    not one let go. A deferred row that
-    answers no replica of the store is corrupt. `embedded:pull` `owed` names such rows, each by its field, its
+    not one let go. A push answer is placed only while its record's replica is the store's, for
+    a rotation waits on every answer under the replica it leaves (sync/reclaim.yaml, Rotate), so a
+    deferred row of another writer is corrupt. `embedded:pull` `owed` names such rows, each by its field, its
     replica and its counter, and answers those still owed: per row it reads the log by its dot,
     the replica hashed to its writer as `own` is (fields/ids.yaml, Owner), so a caller reads only
     its own rows, and if the log holds it, whether the field shows it, by the reads a feed makes.

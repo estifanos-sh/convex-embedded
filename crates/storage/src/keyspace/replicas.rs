@@ -1,6 +1,4 @@
-//! Each identity's replica: `[Replicas][identity]` → its id's bytes, then its root's; and the
-//! replicas it left, whose pages the deployment still holds:
-//! `[RemoteRetiredReplicas][identity][id]` → none.
+//! Each identity's replica: `[Replicas][identity]` → its id's bytes, then its root's.
 
 use super::Keys;
 use super::table::Table;
@@ -86,51 +84,6 @@ impl Keys<'_> {
                 held = held.saturating_add(identity.len() + value.len());
                 out.push((identity, ReplicaRecord::decode(value)?));
                 Ok(held < bytes)
-            },
-        )?;
-        Ok(out)
-    }
-
-    pub(crate) fn retired_write(
-        &mut self,
-        identity: &str,
-        replica_id: &[u8],
-    ) -> Result<(), StorageError> {
-        let key = self
-            .scoped(Table::RemoteRetiredReplicas, identity)?
-            .bytes(replica_id);
-        self.write(key, Vec::new());
-        Ok(())
-    }
-
-    pub(crate) fn retired_delete(
-        &mut self,
-        identity: &str,
-        replica_id: &[u8],
-    ) -> Result<(), StorageError> {
-        let key = self
-            .scoped(Table::RemoteRetiredReplicas, identity)?
-            .bytes(replica_id);
-        self.delete(key);
-        Ok(())
-    }
-
-    /// Up to `limit` of the replicas the identity left, in id order.
-    pub(crate) fn retired(
-        &mut self,
-        identity: &str,
-        limit: usize,
-    ) -> Result<Vec<Vec<u8>>, StorageError> {
-        let prefix = self.scoped(Table::RemoteRetiredReplicas, identity)?;
-        let mut out = Vec::new();
-        self.range(
-            prefix,
-            None,
-            lsm::Order::Asc,
-            limit,
-            &mut |mut fields, _| {
-                out.push(fields.bytes()?);
-                Ok(true)
             },
         )?;
         Ok(out)

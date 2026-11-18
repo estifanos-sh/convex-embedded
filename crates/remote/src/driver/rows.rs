@@ -506,17 +506,15 @@ impl Pass {
             Self::Reconcile(Stage::Take(work)) | Self::Advance(Some(work)) => {
                 usize::from(work.rerun.is_some())
             }
-            Self::Idle
-            | Self::Reconcile(Stage::Retire(_) | Stage::Open(_))
-            | Self::Advance(None) => 0,
+            Self::Idle | Self::Reconcile(Stage::Begin | Stage::Open(_)) | Self::Advance(None) => 0,
         }
     }
 }
 
-/// A reconcile's stages, in order: the retired replicas removed, entries without a page opened,
+/// A reconcile's stages, in order: the store's replica taken up, entries without a page opened,
 /// and the watches taken up, until nothing rebased or reopened.
 enum Stage {
-    Retire(ReplicaId),
+    Begin,
     Open(Opening),
     Take(Work),
 }
@@ -757,7 +755,7 @@ pub(crate) struct RowsLane {
     /// The replica the lane's pages were taken up under. The store standing on another the lane
     /// was not told of (`rotated`) was cleared under the running driver: every page record went
     /// with it, so the pages held are rebased, and the answers read before it land nothing.
-    retiring: Option<String>,
+    replica: Option<String>,
     /// Whether a rebase superseded the pages since the turn last opened what the scope holds.
     rebased: bool,
     /// The pin each entry's pages were opened at, by entry, as `pin` renders it. An entry restored
@@ -1810,8 +1808,8 @@ impl RowsLane {
     /// no open names a replica (docs/spec/sync/pages.yaml, Stateless), so the pages held stand
     /// under `fresh` as they are: only a replica the lane did not see rotated, a clear's, rebases.
     pub(crate) fn rotated(&mut self, left: &ReplicaId, fresh: &ReplicaId) {
-        if self.retiring.as_deref() == Some(left.as_str()) {
-            self.retiring = Some(fresh.as_str().to_owned());
+        if self.replica.as_deref() == Some(left.as_str()) {
+            self.replica = Some(fresh.as_str().to_owned());
         }
     }
 
@@ -2106,11 +2104,14 @@ impl RowsLane {
                     self.supersede(pulls);
                     self.reopening = false;
                     let replica = session.replica()?;
-                    if self.retiring.as_deref() != Some(replica.as_str()) && self.retiring.is_some()
+                    if self
+                        .replica
+                        .as_deref()
+                        .is_some_and(|held| held != replica.as_str())
                     {
                         self.rebase(session);
                     }
-                    self.pass = Pass::Reconcile(Stage::Retire(replica));
+                    self.pass = Pass::Reconcile(Stage::Begin);
                 }
                 Pass::Reconcile(stage) => {
                     if !self.reconcile(session, pulls, &mut tick, stage, paused)? {
@@ -2152,8 +2153,8 @@ impl RowsLane {
         Ok(())
     }
 
-    /// One step of a reconcile: retired replicas are removed, entries without a page open one, and
-    /// the watches are taken up, until nothing rebased or reopened. Whether the pass goes on.
+    /// One step of a reconcile: the store's replica is taken up, entries without a page open one,
+    /// and the watches are taken up, until nothing rebased or reopened. Whether the pass goes on.
     fn reconcile(
         &mut self,
         session: &mut Session,
@@ -2163,10 +2164,8 @@ impl RowsLane {
         paused: bool,
     ) -> RemoteResult<bool> {
         match stage {
-            Stage::Retire(replica) => {
-                if self.retiring.as_deref() != Some(replica.as_str()) {
-                    self.retiring = Some(replica.as_str().to_owned());
-                }
+            Stage::Begin => {
+                self.replica = Some(session.replica()?.as_str().to_owned());
                 if self.pages.is_empty() && pulls.scope.is_empty() {
                     self.settle(pulls);
                     return Ok(true);
@@ -2286,7 +2285,7 @@ impl RowsLane {
     }
 
     fn front(&mut self, session: &mut Session, pulls: &PullLane) -> RemoteResult<()> {
-        if !self.front.waits() || self.retiring.as_deref() != Some(session.replica()?.as_str()) {
+        if !self.front.waits() || self.replica.as_deref() != Some(session.replica()?.as_str()) {
             return Ok(());
         }
         while let Some(key) = self.front.next() {

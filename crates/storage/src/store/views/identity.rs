@@ -109,8 +109,7 @@ impl Identity<'_> {
     }
 
     /// Deletes everything under the active identity partition and mints it a new replica, but
-    /// for its unsent writes, which its outbox keeps for a carry to replay. The replica it left
-    /// is kept as retired, so the deployment can be told to remove its pages.
+    /// for its unsent writes, which its outbox keeps for a carry to replay.
     /// docs/spec/storage/outbox.md, Stale. A partition whose queue holds pushes keeps the queue
     /// and its replica instead, which takes a new one once they are answered
     /// (docs/spec/sync/auth/partitions.yaml, Clear).
@@ -141,13 +140,6 @@ impl Identity<'_> {
             };
             let kept = deferred.is_some();
             txn.atomic(|| {
-                let mut retired = txn
-                    .driver
-                    .keys(&mut |keys| keys.retired(&identity_key, usize::MAX))?;
-                retired.extend(
-                    left.filter(|left| left.id != replica.id)
-                        .map(|left| left.id.to_vec()),
-                );
                 let tables: Vec<_> = txn.store().tables.lock().values().cloned().collect();
                 for table in tables {
                     #[expect(
@@ -159,9 +151,6 @@ impl Identity<'_> {
                 txn.driver.keys(&mut |keys| {
                     keys.identity_clear(&identity_key)?;
                     keys.bootstrap_delete(&crate::keyspace::bootstrap::carried_key(&identity_key));
-                    for replica in &retired {
-                        keys.retired_write(&identity_key, replica)?;
-                    }
                     keys.origin_identity_clear(&identity_key)
                 })?;
                 txn.holds_release_identity(&identity_key)?;

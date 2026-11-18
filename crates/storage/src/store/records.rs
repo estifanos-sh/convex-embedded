@@ -837,7 +837,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 root: [8; 16],
             },
         )?,
-        Table::RemoteRetiredReplicas => keys.retired_write(IDENTITY, &OWNER)?,
         Table::Files => {
             for full in BRANCHES {
                 keys.file_write(IDENTITY, &file(full))?;

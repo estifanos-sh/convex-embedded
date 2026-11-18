@@ -723,7 +723,7 @@ impl Txn<'_> {
         self.driver.keys(&mut |keys| {
             // The copy wrote the replicas and the tables a candidate carries, the field store's
             // unsent records among them, which no other copy holds.
-            let mut kept = vec![Table::Replicas, Table::RemoteRetiredReplicas];
+            let mut kept = vec![Table::Replicas];
             kept.extend(Table::CARRIED);
             keys.tables_drop_except(generation, &kept);
             keys.documents_drop_generation(generation);

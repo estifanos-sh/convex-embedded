@@ -285,17 +285,12 @@ impl Txn<'_> {
         counter: u64,
         deferred: &Deferred,
     ) -> Result<(), StorageError> {
-        let replica = if self.fields_replica()?.writer == Some(*writer) {
-            Hex::encode(&self.replica_id()?)
-        } else {
-            let identity = self.identity_key.read();
-            self.driver
-                .keys(&mut |keys| keys.retired(&identity, usize::MAX))?
-                .iter()
-                .map(|retired| Hex::encode(retired))
-                .find(|retired| Writer::replica(retired) == *writer)
-                .ok_or_else(|| corrupt("a deferred row's writer is no replica of the store"))?
-        };
+        if self.fields_replica()?.writer != Some(*writer) {
+            return Err(corrupt(
+                "a deferred row's writer is not the store's replica",
+            ));
+        }
+        let replica = Hex::encode(&self.replica_id()?);
         let changed = self.driver.keys(&mut |keys| {
             keys.field_deferred_write(at, writer, counter, deferred)?;
             keys.field_owed_write(at, writer, &replica, counter)
