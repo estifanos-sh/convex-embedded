@@ -17,6 +17,7 @@ import type { Incoming, Outgoing, Transfer } from "../../src/storage/transfer";
 import type { TransferSurface } from "../../src/storage/types";
 import { Crossings as Calls } from "../ab/crossings";
 import { Allocations } from "./allocations";
+import { Holds } from "./holds";
 import type { StoreSchema } from "../../src/storage/types";
 import { Fault, Unlanding } from "./fault";
 import { Outage } from "./outage";
@@ -78,10 +79,12 @@ class Crossings implements ThreadPort {
   constructor(
     private readonly port: ThreadPort,
     private readonly watched?: Int32Array,
+    private readonly holds?: Holds,
   ) {}
 
   on(event: "message", listener: (request: WorkerRequest) => void): void {
     this.port.on(event, (request) => {
+      this.holds?.request(request);
       this.count(request);
       this.totals.messages += 1;
       listener(request);
@@ -89,6 +92,7 @@ class Crossings implements ThreadPort {
   }
 
   postMessage(response: WorkerResponse): void {
+    this.holds?.response(response);
     this.count(response);
     this.totals.messages += 1;
     if (response.op === "watches") {
@@ -201,7 +205,19 @@ class DeviceHost implements ThreadHost {
     const store = await NativeStore.open(
       {
         open: async (...args) => {
-          const addon = await Store.open(...args);
+          const opened = await Store.open(...args);
+          const addon =
+            holds === undefined
+              ? opened
+              : new Proxy(opened, {
+                  get: (target, key) => {
+                    const value: unknown = Reflect.get(target, key);
+                    if (typeof value !== "function") return value;
+                    if (key !== "exchange") return value.bind(target);
+                    return (...inputs: unknown[]) =>
+                      holds.turn(() => Reflect.apply(value, target, inputs));
+                  },
+                });
           this.addon = addon;
           return addon;
         },
@@ -548,8 +564,11 @@ function decodeData(input: unknown): DeviceWorkerData | undefined {
 const data = decodeData(workerData);
 if (parentPort === null || data === undefined)
   throw new Error("the bench thread was started outside the bench's device");
+const holds =
+  process.env.EMBEDDED_HOLDS === undefined ? undefined : new Holds(process.env.EMBEDDED_HOLDS);
 const crossings = new Crossings(
   parentPort,
   data.watched === undefined ? undefined : new Int32Array(data.watched),
+  holds,
 );
 new Thread(crossings, new DeviceHost(data, data.probe, crossings));
