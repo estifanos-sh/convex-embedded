@@ -11,7 +11,7 @@
 //! (§2.3), and the chunk subscription is open while the page's pair is not the answer's (§2.4).
 //! Nothing in the product reaches it yet: the cutover carries it on the wire.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use sequence::Writer;
 use sequence::chunk::codec::Chunk;
@@ -110,6 +110,18 @@ impl Code {
             "EMBEDDED_REJECTED" => Some(Self::Rejected),
             "limitExceeded" | "EMBEDDED_INADMISSIBLE" => Some(Self::LimitExceeded),
             _ => None,
+        }
+    }
+
+    /// The refusal as a push error carries it, `code: message`.
+    #[must_use]
+    pub const fn stated(self) -> &'static str {
+        match self {
+            Self::Invariant => "EMBEDDED_INVARIANT: a held record was refused",
+            Self::Rejected => "EMBEDDED_REJECTED: a held record was refused",
+            Self::LimitExceeded => {
+                "EMBEDDED_INADMISSIBLE: limitExceeded: a held record was refused"
+            }
         }
     }
 }
@@ -1235,11 +1247,15 @@ fn land(holding: &mut Holding, field: &mut Field, chunks: Chunks, current: Write
             let mut ops = Vec::new();
             for chunk in &chunks {
                 let mut had: Vec<(Run, i64)> = Vec::new();
+                let mut shows: HashMap<(Run, i64), char> = HashMap::new();
                 for (handle, run, off, len) in field.view.of(chunk.inc)? {
-                    for k in 0..len {
+                    let text = field.view.text(handle, len);
+                    for (k, c) in (0..len).zip(text.chars()) {
                         let (piece, _) = field.view.piece(handle + k)?;
                         if piece.state == State::Head {
-                            had.push((Run::clone(&run), off + i64::from(k)));
+                            let key = (Run::clone(&run), off + i64::from(k));
+                            shows.insert(key.clone(), c);
+                            had.push(key);
                         }
                     }
                 }
@@ -1248,13 +1264,19 @@ fn land(holding: &mut Holding, field: &mut Field, chunks: Chunks, current: Write
                 for seg in &chunk.text.segs {
                     for (k, c) in seg.text.chars().enumerate() {
                         let off = seg.off + i64::try_from(k).map_err(|_| broken("offset"))?;
-                        keys.insert((Run::clone(&seg.run), off));
+                        let key = (Run::clone(&seg.run), off);
                         // A gap's key is one a landing deleted that the chunks' fold predates:
-                        // placing it as head would keep its hide and its removals.
-                        let stands = matches!(
-                            field.view.held(&seg.run, off)?,
-                            Some(keyed) if keyed.state != State::Own
-                        );
+                        // placing it as head would keep its hide and its removals. A head cell
+                        // showing another char holds a seed key the deployment's start seeded
+                        // from another value: it takes the answer's char.
+                        let stands = match field.view.held(&seg.run, off)? {
+                            Some(keyed) if keyed.state == State::Head => {
+                                shows.get(&key) == Some(&c)
+                            }
+                            Some(keyed) => keyed.state != State::Own,
+                            None => false,
+                        };
+                        keys.insert(key);
                         if !stands {
                             inserts.push((Run::clone(&seg.run), off, c));
                         }

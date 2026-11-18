@@ -2098,6 +2098,125 @@ fn flip() -> Out<()> {
     Ok(())
 }
 
+/// One keystroke of drain-text's typist at `cursor`: it jumps with probability 1/20 and
+/// backspaces with probability 1/10, else types one char.
+fn keystroke(world: &mut World, index: usize, cursor: &mut usize) -> Out<()> {
+    let shown = world
+        .devices
+        .get(index)
+        .and_then(|device| device.fields.get(FIELD))
+        .map_or(0, |field| {
+            usize::try_from(field.view.total().shown).unwrap_or(0)
+        });
+    if world.random.next() < 0.05 {
+        *cursor = world.random.below(shown + 1);
+    }
+    *cursor = (*cursor).min(shown);
+    if world.random.next() < 0.1 && *cursor > 0 {
+        *cursor -= 1;
+        return world.delete(index, *cursor, 1);
+    }
+    world.insert(index, *cursor, 1)?;
+    *cursor += 1;
+    Ok(())
+}
+
+/// The ids of the returning device's seed: a char it deletes there deletes the deployment's char
+/// under that key, as a plain mutation's positional delete takes what the row holds there.
+const UNSEEN: u32 = 1_000_000;
+
+/// drain-text's returning device: it goes offline holding the field unstarted at its seed, the
+/// row is then written plainly, so the fold that starts the field seeds it from another value
+/// under the same keys, and both devices type `n` keystrokes (device 0 online, sent and folded as
+/// it types) before device 1 comes back and drains. Answers the identity oracle's failures and
+/// the first index where device 1's view parts from the head.
+fn reopened(n: usize, seed: u32) -> Out<(Failures, Option<usize>)> {
+    let config = Config {
+        devices: 2,
+        refuse: 0.0,
+        delay: false,
+        handler: Handler::Write,
+        seed: 200,
+        light: true,
+        ..Config::BASE
+    };
+    let mut world = World::new(config, seed)?;
+    let unseen: String = (0..config.seed).map(|id| id_char(id + UNSEEN)).collect();
+    let returning = Held::new(writer(2));
+    let device = world.device(1)?;
+    device.held = returning;
+    device.held.hold(FIELD);
+    device.fields.insert(
+        FIELD.to_owned(),
+        Field::seed(&unseen).map_err(|error| held(&error))?,
+    );
+    device.offline = true;
+    device.delivered = 0;
+    device.cost = 29_000;
+    let mut cursors = [0usize, 0usize];
+    for k in 0..n {
+        keystroke(&mut world, 0, &mut cursors[0])?;
+        keystroke(&mut world, 1, &mut cursors[1])?;
+        world.send(0)?;
+        if k % 2 == 1 {
+            world.deployment.ripen(false);
+            world.fold()?;
+        }
+        world.exchange(0)?;
+    }
+    world.device(1)?.offline = false;
+    world.finish()?;
+    for (id, _, _) in &mut world.ledger.deleted {
+        if *id >= UNSEEN {
+            *id -= UNSEEN;
+        }
+    }
+    let head = world.deployment.render();
+    let parted = world
+        .devices
+        .get(1)
+        .and_then(|device| device.fields.get(FIELD))
+        .and_then(|field| {
+            field
+                .render()
+                .chars()
+                .zip(head.chars())
+                .position(|(a, b)| a != b)
+        });
+    Ok((world.judge(), parted))
+}
+
+/// The reopen gate: every seed's returning device shows the head, its keys the head's, nothing
+/// lost or resurrected.
+fn reopen(seeds: u32) -> Out<()> {
+    let mut red = Vec::new();
+    for n in [100, 1_000] {
+        let mut failed = 0;
+        let mut parted = Vec::new();
+        let mut total = Failures::default();
+        for seed in 1..=seeds {
+            let (failures, at) = reopened(n, seed)?;
+            if failures.any() {
+                failed += 1;
+                parted.push(serde_json::json!({"seed": seed, "partedAt": at}));
+            }
+            total.add(&failures);
+        }
+        println!(
+            "{}",
+            serde_json::json!({"driver": "reopen", "keystrokes": n, "runs": seeds, "failed": failed, "lost": total.lost, "duplicated": total.duplicated, "resurrected": total.resurrected, "views": total.views, "keys": total.keys, "honestRefusals": total.honest, "parted": parted})
+        );
+        if failed > 0 {
+            red.push(format!("{n} keystrokes: {failed} of {seeds} runs"));
+        }
+    }
+    if red.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("chunk driver reopen: {}", red.join("; ")))
+    }
+}
+
 /// `chunk driver <case>`: the contract over its seeds and a control, or one scripted case.
 pub(super) fn run(arguments: &[String]) -> Out<()> {
     let control = |name: &str| arguments.get(1).is_some_and(|given| given == name);
@@ -2112,6 +2231,11 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         [case] if case == "flip" => flip(),
         [case, ..] if case == "order" => order(control("anchor")),
         [case, ..] if case == "drain" => drain(control("unlined")),
-        _ => Err("usage: chunk driver contract <seeds> [control] | stale [digest] | flip | order [anchor] | drain [unlined] | kernel [open|once]".to_owned()),
+        [case, seeds] if case == "reopen" => reopen(
+            seeds
+                .parse()
+                .map_err(|_| "chunk driver reopen: seeds".to_owned())?,
+        ),
+        _ => Err("usage: chunk driver contract <seeds> [control] | stale [digest] | flip | order [anchor] | drain [unlined] | reopen <seeds> | kernel [open|once]".to_owned()),
     }
 }

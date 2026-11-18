@@ -712,6 +712,7 @@ impl RemoteDriver {
         match turned {
             Ok(()) if self.ended.is_some() => {}
             Ok(()) => {
+                tick.merge(self.pushes.carried());
                 self.session.record_store_jobs(&mut tick, store_jobs_before);
                 self.observe(tick);
                 self.waits();

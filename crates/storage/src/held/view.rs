@@ -180,6 +180,13 @@ pub(super) fn lost(what: &str) -> StorageError {
     StorageError::Invariant(format!("the held view holds no {what}"))
 }
 
+/// The `len` scalars of `text` from scalar `from`.
+fn scalars(text: &str, from: usize, len: usize) -> &str {
+    let at = byte(text, from);
+    let rest = text.get(at..).unwrap_or_default();
+    rest.get(..byte(rest, len)).unwrap_or_default()
+}
+
 pub(super) fn inc_of(run: &[El]) -> Result<Inc, StorageError> {
     match run.first() {
         Some(El::Inc(inc)) => Ok(*inc),
@@ -326,8 +333,10 @@ impl View {
     }
 
     /// Places the keyed cells of `seg` the view does not hold, each before the first keyed cell
-    /// past it; one it holds is left as it stands, raised to `Head` when `state` is. Answers the
-    /// cells placed.
+    /// past it; one it holds is left where it stands, raised to `Head` with the head's chars when
+    /// `state` is: a seed's keys name the chars of the value each side seeded from, so a device
+    /// that seeded from a value the deployment's start did not holds them under other chars.
+    /// Answers the cells placed.
     pub fn place(&mut self, seg: &Seg, state: State) -> Result<usize, StorageError> {
         self.place_into(seg, state, &mut Vec::new())
     }
@@ -355,9 +364,14 @@ impl View {
                 let n = usize::try_from(piece.len - item)
                     .unwrap_or(usize::MAX)
                     .min(rest.len);
-                if state == State::Head && piece.state != State::Head {
-                    self.change(piece.first + item, n, &mut |piece| {
+                let chars = scalars(&rest.text, 0, n);
+                let held = scalars(&piece.text, item as usize, n);
+                if state == State::Head && (piece.state != State::Head || held != chars) {
+                    let start = piece.first + item;
+                    self.change(start, n, &mut |piece| {
                         piece.state = State::Head;
+                        let from = (piece.first - start) as usize;
+                        scalars(chars, from, piece.len as usize).clone_into(&mut piece.text);
                     })?;
                 }
                 cells.push((

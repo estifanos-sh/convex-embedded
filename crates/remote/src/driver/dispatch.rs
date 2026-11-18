@@ -9,13 +9,14 @@ use storage::{EmbeddedStore, Filing, WIRE_ENDPOINT_PUSH};
 use value::Limits;
 
 use super::{
+    held::Taken,
     ops::Waiter,
     session::{Session, function_result_error},
     settle::Settlement,
 };
 use crate::{
     RemoteError, RemoteResult, RemoteTick,
-    held::{Answer, Code, Held, Verdict},
+    held::{Answer, Code, Held, Settled, Verdict},
     json::Json,
     protocol,
     push::{
@@ -456,8 +457,9 @@ impl PushLane {
         session.base.forget(call.request);
         session.ops.answered(call.request);
         self.failure.state.halve(&call.sent, true);
-        if let Err(error) = self.held_answer(session, call.held.is_some(), Answer::Kept) {
-            self.carried.push_error(error.to_string());
+        match self.held_answer(session, call.held.is_some(), Answer::Kept) {
+            Ok(taken) => told(&mut self.carried, taken),
+            Err(error) => self.carried.push_error(error.to_string()),
         }
     }
 
@@ -475,8 +477,9 @@ impl PushLane {
         } else {
             session.base.forget(call.request);
         }
-        if let Err(error) = self.held_answer(session, call.held.is_some(), Answer::Kept) {
-            self.carried.push_error(error.to_string());
+        match self.held_answer(session, call.held.is_some(), Answer::Kept) {
+            Ok(taken) => told(&mut self.carried, taken),
+            Err(error) => self.carried.push_error(error.to_string()),
         }
     }
 
@@ -517,33 +520,28 @@ impl PushLane {
         let Some(held) = self.held.as_mut() else {
             return Ok(tick);
         };
-        let (_, committed) = self.watch.turn(session, held)?;
-        for commit in &committed {
-            tick.committed(commit);
-        }
+        told(&mut tick, self.watch.turn(session, held)?);
         Ok(tick)
     }
 
-    /// The held records of the call that went answer `answer`; nothing for a call that carried
-    /// none.
+    /// The held records of the call that went answer `answer`, what they settled and the commits
+    /// that showed the views the answer moved; nothing for a call that carried none.
     fn held_answer(
         &mut self,
         session: &Session,
         carried: bool,
         answer: Answer,
-    ) -> RemoteResult<()> {
+    ) -> RemoteResult<Taken> {
         let Some(held) = self.held.as_mut().filter(|_| carried) else {
-            return Ok(());
+            return Ok(Taken::default());
         };
-        session.store.write(|store| {
-            store
-                .fields()
-                .held(&held.flying(), |holds| {
-                    Ok(held.answer(&mut holds.fields, answer))
-                })?
-                .0
+        let (settled, committed) = session.store.write(|store| {
+            Ok(store.fields().held(&held.flying(), |holds| {
+                held.answer(&mut holds.fields, answer)
+                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))
+            })?)
         })?;
-        Ok(())
+        Ok((settled, committed))
     }
 
     /// The records the call on the wire carries.
@@ -658,7 +656,7 @@ impl PushLane {
         // split at a record boundary.
         stopped |= !call.sent.is_empty();
         self.remainder |= stopped;
-        match self.ended(session, reclaimed) {
+        match self.ended(session, &mut tick, reclaimed) {
             Ok(()) => Ok(tick),
             Err(error) => self.failed(tick, error),
         }
@@ -673,7 +671,12 @@ impl PushLane {
     }
 
     /// The call's answers are settled, and a reclaimed or acked answer marks the replica.
-    fn ended(&mut self, session: &Session, reclaimed: Option<u64>) -> RemoteResult<()> {
+    fn ended(
+        &mut self,
+        session: &Session,
+        tick: &mut RemoteTick,
+        reclaimed: Option<u64>,
+    ) -> RemoteResult<()> {
         let call = self.call.take();
         if let Some(call) = &call
             && let Some(verdicts) = &call.held
@@ -685,7 +688,10 @@ impl PushLane {
             let ts = self
                 .committed_at
                 .map_or_default(|at| u64::try_from(at.nanos()).unwrap_or(0));
-            self.held_answer(session, true, Answer::Ran { ts, verdicts })?;
+            told(
+                tick,
+                self.held_answer(session, true, Answer::Ran { ts, verdicts })?,
+            );
         }
         let (carried, sent, room) =
             call.map_or((0, 0, 0), |call| (call.carried, call.sent.len(), call.room));
@@ -727,7 +733,7 @@ impl PushLane {
         if carried && unread(&failed) {
             self.call = None;
             self.remainder = true;
-            self.held_answer(session, true, Answer::Unread)?;
+            told(tick, self.held_answer(session, true, Answer::Unread)?);
             return Ok(false);
         }
         if self.failure.state.spent(&call.sent) {
@@ -747,7 +753,7 @@ impl PushLane {
         tick.push_error(format!("{WIRE_ENDPOINT_PUSH} failed: {reason}"));
         self.failure.state.failed(&call.sent, reason);
         self.call = None;
-        self.held_answer(session, carried, Answer::Kept)?;
+        told(tick, self.held_answer(session, carried, Answer::Kept)?);
         Ok(false)
     }
 
@@ -1290,4 +1296,19 @@ fn member(
     call.forget = watch.marked(&forget);
     call.after = after.map(Timestamp::nanos);
     call
+}
+
+/// What held records settled, on `tick`: the commits that showed the views they moved, and each
+/// refusal as a push error, so a watch shows the field it moved and the host learns the refusal.
+/// docs/spec/principles.yaml, `NoLoss`; docs/spec/principles.yaml, Typed
+fn told(tick: &mut RemoteTick, (settled, committed): Taken) {
+    for commit in &committed {
+        tick.committed(commit);
+    }
+    for settled in settled {
+        if let Settled::Refused { code, .. } = settled {
+            tick.push_failed += 1;
+            tick.push_error(code.stated().to_owned());
+        }
+    }
 }
