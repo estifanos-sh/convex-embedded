@@ -53,6 +53,8 @@
     "packages/embedded/bench/ab.ts",
     "packages/embedded/bench/ctxcost.ts",
     "packages/embedded/bench/ab/worker.ts",
+    "packages/embedded/bench/slot.ts",
+    "packages/embedded/bench/slot/worker.ts",
     "packages/embedded/bench/native/transformer.ts",
     "packages/embedded/bench/vite.config.ts",
     "packages/embedded/bench/node.ts",

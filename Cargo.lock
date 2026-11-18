@@ -1218,6 +1218,7 @@ dependencies = [
  "rustls",
  "value",
  "webpki-roots",
+ "zeroize",
 ]
 
 [[package]]
@@ -2502,9 +2503,11 @@ dependencies = [
  "remote",
  "runtime",
  "rustc-hash",
+ "seal",
  "serde_json",
  "storage",
  "value",
+ "zeroize",
 ]
 
 [[package]]

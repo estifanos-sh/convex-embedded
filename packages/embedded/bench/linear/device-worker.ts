@@ -6,6 +6,7 @@ import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
 import { decodeThreadData, NativeHost, type ThreadBundle } from "../../src/node/host";
 import { WsDialer } from "../../src/node/socket";
 import { Thread, type ThreadHost, type ThreadPort } from "../../src/node/thread";
+import { FileSlot } from "../../src/node/slot";
 import { NodeTransfer } from "../../src/node/transfer";
 import { NativeStore } from "../../src/storage/native";
 import { Artifact, type Dialed } from "../../src/storage/artifact";
@@ -223,6 +224,7 @@ class DeviceHost implements ThreadHost {
         },
       },
       path,
+      new FileSlot(path),
       path,
       EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
     );

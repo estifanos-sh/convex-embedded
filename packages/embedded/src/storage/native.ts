@@ -16,6 +16,7 @@ import { type RowDecoder, ScriptDecoder } from "./decoder";
 import { Shapes } from "./shapes";
 import { StoreReads } from "./reads";
 import { Host } from "./host";
+import type { Slot } from "./slot";
 import type { Performer } from "./performer";
 import { decodeRows, decodeIdentity, decodeMapping, decodePage, encodeSpec } from "./shape";
 import { WebBlobs } from "./blobs";
@@ -196,14 +197,16 @@ export class NativeStore implements StoreBinding {
     };
   }
 
+  /** Opens the store `name`, its device keys kept in `slot`. */
   static async open(
     Store: NativeArtifactStore,
     name: string,
+    slot: Slot,
     selectorKey?: string,
     defaultIdentityKey?: string,
   ): Promise<NativeStore> {
     try {
-      const host = new Host();
+      const host = new Host(slot);
       const entropy = crypto.getRandomValues(new Uint8Array(32));
       const loop = new Loop(
         await Store.open(

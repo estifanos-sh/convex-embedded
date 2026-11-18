@@ -200,4 +200,9 @@ export const DIGEST_DECLARATION = {
     hash: "hmac",
     about: "The sealing stream's next secret, which replaces the one it is keyed by.",
   },
+  sealSlot: {
+    path: "seal/slot",
+    hash: "sha256",
+    about: "The name of the host's secret slot a partition's device key lives in.",
+  },
 } as const;

@@ -6,6 +6,7 @@ import { embeddedIdentity } from "virtual:convex-embedded/identity";
 import { WasmArtifact } from "../../src/browser/artifact";
 import { Opfs } from "../../src/browser/opfs";
 import { Program } from "../../src/browser/program";
+import { BrowserSlot } from "../../src/browser/slot";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
 import { ICU_DATA } from "../../src/lib/icu";
 import { tables } from "../../src/client/tables";
@@ -60,6 +61,7 @@ class AbWorker {
     const store = await NativeStore.open(
       wasm.artifact.module.Store,
       path,
+      new BrowserSlot(path),
       path,
       EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
     );

@@ -354,6 +354,8 @@ impl Client {
             CoreInput::Found { .. }
             | CoreInput::Browsed
             | CoreInput::Wanted { .. }
+            | CoreInput::Slotted { .. }
+            | CoreInput::Filled { .. }
             | CoreInput::Frame { .. }
             | CoreInput::Start { .. }
             | CoreInput::Stop { .. }

@@ -108,3 +108,20 @@ Entropy:
     running core yields no earlier draw; no seal reads the OS, and none runs inside a replicated
     run, whose draws are seeded (docs/engineering/shape.yaml, Entropy).
   from: [principles.Deterministic]
+
+Slot:
+  rule: >-
+    A device's key, the Ed25519 seed its endpoint and its keyrings' entries sign with, lives in its
+    host's secret slot, one per principal (sync/auth/partitions.yaml, Principal), named by a digest
+    of the partition's key and never in the store, so a reset, a clear or an emptied store keeps it
+    and the same principal signing in again finds it. The core reads the slot once each time the
+    store stands in a partition, and a slot that answers empty is filled once with a seed drawn
+    from the sealing stream (Entropy), the store holding the key only once the fill is written; a
+    filled slot is never written again, and one that fails is not read again until the store
+    stands in another partition or opens again. Nothing hands an endpoint its seed: it opens under
+    the key its store holds. The seed is wiped as it drops; the slot protects it as its host does:
+    the Keychain, not synchronized and readable after the first unlock, on Apple; an AES key in the
+    Android Keystore wrapping it in the application's storage; a non-extractable WebCrypto key in
+    IndexedDB wrapping it in an OPFS file in a browser; a file of mode 0600 beside the store on
+    Node and Bun.
+  from: [Entropy, sync/auth/partitions.Principal, principles.NoLoss]

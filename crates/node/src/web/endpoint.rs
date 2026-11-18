@@ -200,9 +200,10 @@ fn mono(mono_ms: f64) -> Result<f64, Failure> {
     }
 }
 
-/// Opens an endpoint under the Ed25519 seed the request names, speaking its protocol, reachable
-/// through its relay when it names one, admitted there by its token; answers its handle and its
-/// key.
+/// Opens an endpoint under the device key the secret slot of the store the request names holds
+/// (docs/spec/sync/keys.yaml, Slot), speaking its protocol, reachable through its relay when it
+/// names one, admitted there by its token; answers its handle and its key. A store whose slot has
+/// not answered yet (its `keyed` effect) opens none.
 ///
 /// # Safety
 ///
@@ -225,11 +226,17 @@ pub unsafe extern "C" fn endpoint_open(request: *mut u8, len: usize, mono_ms: f6
 fn open(request: &[u8], mono_ms: f64) -> Result<(u32, Key), Failure> {
     let mono_ms = mono(mono_ms)?;
     let mut input = Reader::new(request);
-    let secret = input.array()?;
+    let store = input.u32()?;
     let alpn = input.bytes()?;
     let relay = input.option(&mut |input| input.str())?;
     let token = input.option(&mut |input| input.str())?;
     input.finish()?;
+    let secret = super::secret(store).ok_or_else(|| {
+        Failure::coded(
+            "EMBEDDED_INVALID_ARGUMENT",
+            "the store holds no device key yet",
+        )
+    })?;
     let relay = match relay {
         Some(url) => Some((
             Url::decode(&url).ok_or_else(|| {

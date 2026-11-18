@@ -36,7 +36,7 @@ import { Table } from "./ab/table.ts";
 
 const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-separated)
 
-  --race linear|merge|scale|memory|ab|fields|nearby
+  --race linear|merge|scale|memory|ab|fields|nearby|slot
                             stores on Linear data (default), merge engines on editing traces,
                             every scale gate (the quadratics audit's and the G-series cost
                             laws), one table, failing on any red, a device's resident and peak
@@ -49,7 +49,9 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             or two Node devices finding each other by DNS-SD and linking by
                             key, locally and through a local relay; a Chromium and a WebKit
                             device, relayed, to Node and to each other, and the browser
-                            module's allocations a relayed frame (bench/runner/nearby.ts)
+                            module's allocations a relayed frame (bench/runner/nearby.ts),
+                            or the device key's secret slot on --host node, bun or browser
+                            (bench/slot: an open, a clear, a reopen and a second principal)
   --host browser|node|bun   browsers (default), or Node or Bun processes on the addon
   --venue device|backend|cloud
                             with --host node, bun or browser: the store alone (default), or
@@ -514,6 +516,37 @@ const abRace = async (prefix: string): Promise<void> => {
   } finally {
     rmSync(stores, { recursive: true, force: true });
   }
+};
+
+/**
+ * The S1 slot gate (docs/spec/sync/keys.yaml, Slot): in a Node or Bun process on the addon, or in
+ * each browser's store worker on the WASM module; each host's report is `PREFIX.HOST.json`.
+ */
+const slotRace = async (prefix: string): Promise<void> => {
+  if (values.host === "browser") {
+    await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
+    await workspace.build("wasm");
+    await deviceArtifacts();
+    for (const browser of list(values.browsers) ?? ["chromium", "webkit"]) {
+      const code = await vitest(
+        `slot-${browser}`,
+        workspace.environment({ EMBEDDED_SLOT_OUT: at(prefix, `${browser}.json`) }),
+      );
+      if (code !== 0) throw new Error(`the slot gate failed in ${browser}`);
+    }
+    return;
+  }
+  const runtime = values.host;
+  if (runtime !== "node" && runtime !== "bun")
+    throw new Error(`--race slot runs with --host browser, node or bun, not ${runtime}`);
+  const addon = await nodeBuild(false);
+  await workspace.must(runtime, [join(nodeRunners(), "slot.mjs")], {
+    cwd: workspace.package,
+    env: workspace.environment({
+      CONVEX_EMBEDDED_NATIVE: addon,
+      EMBEDDED_SLOT_OUT: at(prefix, `${runtime}.json`),
+    }),
+  });
 };
 
 /**
@@ -1622,6 +1655,10 @@ const main = async (): Promise<void> => {
   }
   if (values.race === "ab") {
     await abRace(out("ab"));
+    return;
+  }
+  if (values.race === "slot") {
+    await slotRace(out("slot"));
     return;
   }
   if (values.race === "nearby") {

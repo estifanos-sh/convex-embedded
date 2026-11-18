@@ -576,6 +576,11 @@ export const BINDING_DECLARATION = {
         // alone, so a \`found\` of any other key is ignored; a set that changed is answered with
         // \`browse\`.
         wanted: { keys: "bytes" },
+        // The host's secret slot (docs/spec/sync/keys.yaml, Slot): `slotted`, what the slot the
+        // `slot` effect `op` named holds, none for an empty slot; `filled`, the `fill` effect
+        // `op` wrote it.
+        slotted: { op: "u32", secret: "bytes?", failure: "HostFailure?" },
+        filled: { op: "u32", failure: "HostFailure?" },
       },
     },
     CoreAnswer: {
@@ -671,6 +676,13 @@ export const BINDING_DECLARATION = {
         // 32 bytes in turn), and its browse starts over, \`browsed\` first, so the addresses of
         // every key in it are asked for again (docs/spec/sync/peers.yaml, Book).
         browse: { keys: "bytes" },
+        // The device's key for the partition the store stands in, held in the host's secret slot
+        // `name` (docs/spec/sync/keys.yaml, Slot): `slot` reads it, answered `slotted`; `fill`
+        // writes the 32-byte seed `secret` to a slot that held none, answered `filled`; `keyed`,
+        // the store holds it, its Ed25519 public `key`.
+        slot: { op: "u32", name: "str" },
+        fill: { op: "u32", name: "str", secret: "bytes" },
+        keyed: { key: "bytes" },
       },
     },
   },

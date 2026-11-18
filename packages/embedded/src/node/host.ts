@@ -1,4 +1,5 @@
 import { WsDialer } from "./socket";
+import { FileSlot } from "./slot";
 import { NodeTransfer } from "./transfer";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import {
@@ -107,6 +108,7 @@ export class NativeHost implements ThreadHost {
     return await NativeStore.open(
       this.artifact.module.Store,
       path,
+      new FileSlot(path),
       path,
       EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
     );

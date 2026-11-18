@@ -13,6 +13,8 @@ import dev.convex.embedded.wire.CoreAnswer
 import dev.convex.embedded.wire.CoreEffect
 import dev.convex.embedded.wire.CoreInput
 import dev.convex.embedded.wire.Failure
+import dev.convex.embedded.wire.HostFailure
+import dev.convex.embedded.wire.HostFailureKind
 import dev.convex.embedded.wire.Reply
 import dev.convex.embedded.wire.RemoteOptions
 import dev.convex.embedded.wire.Stand
@@ -103,6 +105,7 @@ internal class Device private constructor(
   private lateinit var app: EmbeddedApp
   private var key: String? = null
   private var cache: String? = null
+  private var slot: Slot? = null
 
   val schemaHash: String get() = app.schemaHash
   val moduleGraphHash: String get() = app.moduleGraphHash
@@ -367,6 +370,39 @@ internal class Device private constructor(
       is CoreEffect.Landed -> stamp = effect.at
       is CoreEffect.Took -> turn.took += effect.writes.toInt()
       is CoreEffect.Browse -> Unit
+      is CoreEffect.Slot -> slotted(effect.op, effect.name)
+      is CoreEffect.Fill -> filled(effect.op, effect.name, effect.secret)
+      is CoreEffect.Keyed -> Unit
+    }
+  }
+
+  /** Reads the secret slot [name] off the core's thread, answered `slotted` (docs/spec/sync/keys.yaml, Slot). */
+  private fun slotted(op: Long, name: String) {
+    val slot = slot ?: return
+    scope.launch(Dispatchers.IO) {
+      val input = try {
+        CoreInput.Slotted(op, secret = slot.read(name))
+      } catch (error: Exception) {
+        CoreInput.Slotted(op, failure = HostFailure(HostFailureKind.Refused, error.message ?: error.javaClass.simpleName))
+      }
+      give(input)
+      input.secret?.fill(0)
+    }
+  }
+
+  /** Writes [secret] to the empty slot [name] off the core's thread, answered `filled`. */
+  private fun filled(op: Long, name: String, secret: ByteArray) {
+    val slot = slot ?: return
+    scope.launch(Dispatchers.IO) {
+      val input = try {
+        slot.fill(name, secret)
+        CoreInput.Filled(op)
+      } catch (error: Exception) {
+        CoreInput.Filled(op, failure = HostFailure(HostFailureKind.Refused, error.message ?: error.javaClass.simpleName))
+      } finally {
+        secret.fill(0)
+      }
+      give(input)
     }
   }
 
@@ -505,6 +541,7 @@ internal class Device private constructor(
       val device = Device(deployment, handed)
       if (dialed != null) device.scope.launch { device.sockets.prime(dialed[0], dialed[1]) }
       device.cache = store.cache
+      device.slot = Slot(store.path)
       try {
         device.handle = Native.opened(store.path, store.path, UNAUTHENTICATED, device.performer)
         mark("opened")

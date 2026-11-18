@@ -22,10 +22,12 @@ binding = { workspace = true }
 pack = { workspace = true }
 remote = { workspace = true }
 runtime = { workspace = true }
+seal = { workspace = true }
 rustc-hash = { workspace = true }
 serde_json = { workspace = true }
 storage = { workspace = true }
 value = { workspace = true }
+zeroize = { workspace = true }
 
 [lints]
 workspace = true

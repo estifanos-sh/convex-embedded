@@ -89,6 +89,8 @@ impl Domain {
     pub const SEAL_WRAP: Self = Self::new(b"convex-embedded/seal/wrap\0");
     /// What a sealed value is bound to: its keyring, table and field.
     pub const SEAL_BOUND: Self = Self::new(b"convex-embedded/seal/bound\0");
+    /// The name of the host's secret slot a partition's device key lives in.
+    pub const SEAL_SLOT: Self = Self::new(b"convex-embedded/seal/slot\0");
 
     /// Every registered domain of this kind, by name: what the fixtures
     /// enumerate.
@@ -135,6 +137,7 @@ impl Domain {
         ("SEAL_MEMBERS", Self::SEAL_MEMBERS),
         ("SEAL_WRAP", Self::SEAL_WRAP),
         ("SEAL_BOUND", Self::SEAL_BOUND),
+        ("SEAL_SLOT", Self::SEAL_SLOT),
     ];
 }
 

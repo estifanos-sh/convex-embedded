@@ -1,4 +1,5 @@
 import { EmbeddedOfflineError } from "../lib/error";
+import { Signal } from "../lib/signal";
 import type { FetchReply, FetchRequest, Logged, Status, Upload, UploadReply } from "./call";
 import type {
   AuthSource,
@@ -8,6 +9,7 @@ import type {
   RemoteTransportHost,
   WatchHandler,
 } from "./types";
+import type { Slot } from "./slot";
 
 /**
  * What a store calls back on its host: the token source each client's provider was set to, the
@@ -33,6 +35,14 @@ export class Host {
   /** What ended the core under its host, once a turn threw or the module under it trapped. */
   private failure: Error | undefined;
   private readonly ends = new Set<(error: Error) => void>();
+  /**
+   * The device's Ed25519 public key for the partition the store stands in, once its secret slot
+   * answered it; none before, and again from each move until the next partition's answers.
+   */
+  readonly device = new Signal<Uint8Array | undefined>(undefined);
+
+  /** `slot` is where this host keeps the device's key, one slot a principal. */
+  constructor(readonly slot: Slot) {}
 
   start(options: RemoteStartOptions): void {
     this.options = options;
@@ -180,6 +190,7 @@ export class Host {
 
   /** The store moved to the identity partition `key`. */
   enter(key: string): void {
+    this.device.write(undefined);
     for (const enter of this.enters) enter(key);
   }
 

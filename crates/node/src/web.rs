@@ -47,6 +47,15 @@ fn with(
     }))
 }
 
+/// The device key the secret slot of the store `handle` names holds for the partition it stands in
+/// (docs/spec/sync/keys.yaml, Slot), copied into an endpoint's `Config`, which wipes it.
+fn secret(handle: u32) -> Option<[u8; 32]> {
+    cores(|cores| {
+        let index = usize::try_from(handle).ok()?.checked_sub(1)?;
+        cores.get(index)?.as_ref()?.seed().map(|seed| *seed.bytes())
+    })
+}
+
 #[cold]
 #[optimize(size)]
 #[inline(never)]

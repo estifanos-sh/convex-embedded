@@ -11,12 +11,15 @@
  * no URL already given up; and both close while the answer's URLs are minted, which must leave no
  * URL held.
  */
+import { tmpdir } from "node:os";
+
 import { makeFunctionReference } from "convex/server";
 
 import { Core } from "../../src/client/core";
 import { Functions } from "../../src/client/described";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import type { StoreBinding } from "../../src/storage/binding";
+import { FileSlot } from "../../src/node/slot";
 import { Host } from "../../src/storage/host";
 import { Answers } from "../../src/client/answers";
 import { Watch } from "../../src/client/watch";
@@ -102,7 +105,7 @@ export class PublishCost {
    * URLs were minted.
    */
   static async race(rows: number): Promise<{ revoked: number; kept: number }> {
-    const host = new Host();
+    const host = new Host(new FileSlot(tmpdir()));
     const live = new Set<string>();
     const store = PublishCost.store(
       { decodes: 0, names: 0, reads: 0, bytes: 0 },

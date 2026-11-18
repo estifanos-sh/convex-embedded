@@ -13,6 +13,12 @@ impl Identity<'_> {
         self.store.identity_key.read().as_ref().to_owned()
     }
 
+    /// Whether the active partition's key is `key`, read without a copy.
+    #[must_use]
+    pub fn named(&self, key: &str) -> bool {
+        self.store.identity_key.read().as_ref() == key
+    }
+
     pub fn read(&self) -> Result<(String, Option<value::Value>), StorageError> {
         let (identity_key, state) = self.state()?;
         Ok((identity_key, state.and_then(|state| state.identity)))

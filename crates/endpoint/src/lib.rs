@@ -47,6 +47,7 @@ pub use socket::{Held, PROTOCOL, Socket, Told};
 
 use relay::{Received, Relay};
 use tls::Tls;
+use zeroize::Zeroize as _;
 
 /// iroh 1.4.1 `socket.rs`, `MAX_MULTIPATH_PATHS` and `MAX_QNT_ADDRESSES`.
 const PATHS: u32 = 8;
@@ -155,7 +156,8 @@ impl Url {
 
 /// What an endpoint is opened with.
 pub struct Config {
-    /// The Ed25519 seed the endpoint's key is derived from.
+    /// The Ed25519 seed the endpoint's key is derived from, the device's key its store's secret
+    /// slot holds (docs/spec/sync/keys.yaml, Slot); wiped once the endpoint has read it.
     pub secret: [u8; 32],
     /// The one application protocol its links speak; a dial or accept of another is refused.
     pub alpn: Vec<u8>,
@@ -455,8 +457,10 @@ fn qad_transport() -> TransportConfig {
 
 impl Endpoint {
     #[must_use]
-    pub fn new(config: Config) -> Option<Self> {
-        let signer = tls::Signer::new(&config.secret)?;
+    pub fn new(mut config: Config) -> Option<Self> {
+        let signer = tls::Signer::new(&config.secret);
+        config.secret.zeroize();
+        let signer = signer?;
         let key = signer.key();
         #[cfg(feature = "stream")]
         let tls = {

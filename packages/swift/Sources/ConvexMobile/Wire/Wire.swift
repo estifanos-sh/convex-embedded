@@ -794,6 +794,8 @@ extension Wire {
     case found(key: [UInt8], addresses: [UInt8])
     case browsed
     case wanted(keys: [UInt8])
+    case slotted(op: UInt32, secret: [UInt8]? = nil, failure: HostFailure? = nil)
+    case filled(op: UInt32, failure: HostFailure? = nil)
   }
 
   enum CoreAnswer {
@@ -837,6 +839,9 @@ extension Wire {
     case ended(failure: Failure)
     case took(writes: UInt32)
     case browse(keys: [UInt8])
+    case slot(op: UInt32, name: String)
+    case fill(op: UInt32, name: String, secret: [UInt8])
+    case keyed(key: [UInt8])
   }
 
   static func writeScalar(_ out: Writer, _ value: Scalar) throws {
@@ -2269,11 +2274,20 @@ extension Wire {
       case .wanted(let f_keys):
       out.u32(37)
       out.bytes(f_keys)
+      case .slotted(let f_op, let f_secret, let f_failure):
+      out.u32(38)
+      out.u32(f_op)
+      try out.option(f_secret) { o0 in out.bytes(o0) }
+      try out.option(f_failure) { o0 in try Wire.writeHostFailure(out, o0) }
+      case .filled(let f_op, let f_failure):
+      out.u32(39)
+      out.u32(f_op)
+      try out.option(f_failure) { o0 in try Wire.writeHostFailure(out, o0) }
     }
   }
 
   static func readCoreInput(_ input: Reader) throws -> CoreInput {
-    switch try input.tag(38) {
+    switch try input.tag(40) {
       case 0:
       let f_call = try input.u32()
       let f_options = try Wire.readRemoteOptions(input)
@@ -2428,9 +2442,18 @@ extension Wire {
       return .found(key: f_key, addresses: f_addresses)
       case 36:
       return .browsed
-      default:
+      case 37:
       let f_keys = try input.bytes()
       return .wanted(keys: f_keys)
+      case 38:
+      let f_op = try input.u32()
+      let f_secret = try input.option { try input.bytes() }
+      let f_failure = try input.option { try Wire.readHostFailure(input) }
+      return .slotted(op: f_op, secret: f_secret, failure: f_failure)
+      default:
+      let f_op = try input.u32()
+      let f_failure = try input.option { try Wire.readHostFailure(input) }
+      return .filled(op: f_op, failure: f_failure)
     }
   }
 
@@ -2610,11 +2633,23 @@ extension Wire {
       case .browse(let f_keys):
       out.u32(24)
       out.bytes(f_keys)
+      case .slot(let f_op, let f_name):
+      out.u32(25)
+      out.u32(f_op)
+      out.str(f_name)
+      case .fill(let f_op, let f_name, let f_secret):
+      out.u32(26)
+      out.u32(f_op)
+      out.str(f_name)
+      out.bytes(f_secret)
+      case .keyed(let f_key):
+      out.u32(27)
+      out.bytes(f_key)
     }
   }
 
   static func readCoreEffect(_ input: Reader) throws -> CoreEffect {
-    switch try input.tag(25) {
+    switch try input.tag(28) {
       case 0:
       let f_call = try input.u32()
       let f_answer = try Wire.readCoreAnswer(input)
@@ -2706,9 +2741,21 @@ extension Wire {
       case 23:
       let f_writes = try input.u32()
       return .took(writes: f_writes)
-      default:
+      case 24:
       let f_keys = try input.bytes()
       return .browse(keys: f_keys)
+      case 25:
+      let f_op = try input.u32()
+      let f_name = try input.str()
+      return .slot(op: f_op, name: f_name)
+      case 26:
+      let f_op = try input.u32()
+      let f_name = try input.str()
+      let f_secret = try input.bytes()
+      return .fill(op: f_op, name: f_name, secret: f_secret)
+      default:
+      let f_key = try input.bytes()
+      return .keyed(key: f_key)
     }
   }
 

@@ -155,6 +155,17 @@ impl Store {
     }
 }
 
+impl Store {
+    /// The device key the store's secret slot holds for the partition it stands in
+    /// (docs/spec/sync/keys.yaml, Slot), copied into an endpoint's `Config`, which wipes it.
+    pub(crate) fn secret(&self) -> Option<[u8; 32]> {
+        self.core
+            .as_ref()
+            .and_then(Core::seed)
+            .map(|seed| *seed.bytes())
+    }
+}
+
 impl Drop for Store {
     fn drop(&mut self) {
         if let Some(mut core) = self.core.take() {

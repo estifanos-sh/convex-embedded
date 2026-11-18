@@ -5,6 +5,7 @@ import { Hex } from "../src/lib/digest";
 import { record } from "../src/lib/record";
 import { getTimerTime, getWallTime } from "../src/lib/time";
 import { Writer } from "../src/lib/writer";
+import { FileSlot } from "../src/node/slot";
 import {
   CallBinding,
   type CoreInput,
@@ -13,6 +14,7 @@ import {
   type Transport,
   writeInput,
 } from "../src/storage/call";
+import { Keying } from "./keying";
 import type { Book, Dialed } from "../../../docs/spec/sync/peers.yaml";
 
 /** One report of the addon's endpoint thread. */
@@ -34,6 +36,8 @@ interface NativeEndpoint {
 }
 
 interface NativeCore {
+  /** The addon's own store object, which an endpoint opens under the key of. */
+  readonly store: unknown;
   call(mono: number, wall: number, request: Uint8Array, tail?: Uint8Array): Uint8Array;
   exchange(mono: number, wall: number, inputs: Uint8Array): Uint8Array;
   close(mono: number, wall: number): void;
@@ -42,7 +46,7 @@ interface NativeCore {
 interface Addon {
   openStore(path: string, entropy: Uint8Array, mono: number, wall: number): NativeCore;
   openEndpoint(
-    secret: Uint8Array,
+    store: NativeCore,
     alpn: string,
     relay: string | undefined,
     reports: (heard: Heard) => void,
@@ -87,6 +91,7 @@ function decodeCore(value: unknown): NativeCore | undefined {
   const close = method(value, "close");
   if (call === undefined || exchange === undefined || close === undefined) return undefined;
   return {
+    store: value,
     call: (mono, wall, request, tail) => bytes(call(mono, wall, request, tail), "call"),
     exchange: (mono, wall, inputs) => bytes(exchange(mono, wall, inputs), "exchange"),
     close: (mono, wall) => void close(mono, wall),
@@ -122,9 +127,9 @@ function decodeAddon(value: unknown): Addon | undefined {
       if (core === undefined) throw new Error("nearby: the addon opened no store");
       return core;
     },
-    openEndpoint: (secret, alpn, relay, reports) => {
+    openEndpoint: (core, alpn, relay, reports) => {
       const opened = decodeEndpoint(
-        endpoint(secret, alpn, relay, (heard: unknown) => {
+        endpoint(core.store, alpn, relay, (heard: unknown) => {
           const decoded = decodeHeard(heard);
           if (decoded !== undefined) reports(decoded);
         }),
@@ -177,16 +182,27 @@ class Subject {
   private readonly book: CallBinding;
   private readonly endpoint: NativeEndpoint;
 
-  constructor(
+  private constructor(
     private readonly core: NativeCore,
     addon: Addon,
     relay: string,
   ) {
     this.book = new CallBinding(new Direct(core));
-    this.endpoint = addon.openEndpoint(randomBytes(32), "convex-embedded/nearby", relay, (heard) =>
+    this.endpoint = addon.openEndpoint(core, "convex-embedded/nearby", relay, (heard) =>
       this.heard(heard),
     );
     this.send({ kind: "key", key: Hex.encode(this.endpoint.key), port: this.endpoint.port });
+  }
+
+  /** Opens the subject once the store holds its device key, read from or filled into `slot`. */
+  static async open(
+    core: NativeCore,
+    addon: Addon,
+    relay: string,
+    slot: FileSlot,
+  ): Promise<Subject> {
+    await new Keying(slot).run((inputs) => core.exchange(getTimerTime(), getWallTime(), inputs));
+    return new Subject(core, addon, relay);
   }
 
   private send(report: Record<string, unknown>): void {
@@ -292,7 +308,7 @@ if (addonPath === undefined || relay === undefined || path === undefined) {
     process.exitCode = 2;
   } else {
     const core = addon.openStore(path, randomBytes(32), getTimerTime(), getWallTime());
-    const subject = new Subject(core, addon, relay);
+    const subject = await Subject.open(core, addon, relay, new FileSlot(path));
     process.on("message", (message) => {
       const order = decodeOrder(message);
       if (order !== undefined) void subject.order(order);

@@ -34,6 +34,7 @@ mod scope;
 #[cfg(unix)]
 mod served;
 mod setup;
+mod slot;
 mod watches;
 
 use std::borrow::Cow;
@@ -67,6 +68,7 @@ use crate::replication::Replication;
 use crate::schedule::Schedule;
 use crate::scope::{Attaching, Claim, Scope};
 pub use crate::setup::{Setup, Unit};
+use crate::slot::Slot;
 #[cfg(feature = "bench")]
 pub use crate::watches::Queued;
 use crate::watches::Watches;
@@ -229,6 +231,10 @@ pub struct Core {
     /// The peers this device wants to dial, the only keys the book holds addresses for
     /// (docs/spec/sync/peers.yaml, Book).
     wanted: BTreeSet<[u8; 32]>,
+    /// The device's key for the partition the store stands in (docs/spec/sync/keys.yaml, Slot).
+    slot: Slot,
+    /// The sealing stream, one draw of `entropy` at open (docs/spec/sync/keys.yaml, Entropy).
+    sealing: seal::Entropy,
     #[cfg(feature = "bench")]
     corrupting: Option<u32>,
 }
@@ -366,6 +372,7 @@ impl Core {
             entropy.read(),
             now,
         )?);
+        let sealing = seal::Entropy::new(entropy.read());
         let mut standing = Err(StorageError::Ended);
         store.job(&mut |store| standing = store.identity().read())?;
         let (key, identity) = standing?;
@@ -416,7 +423,16 @@ impl Core {
             closed: false,
             unrouted: Vec::new(),
             wanted: BTreeSet::new(),
+            slot: Slot::default(),
+            sealing,
         })
+    }
+
+    /// The device's Ed25519 seed for the partition the store stands in, once its host's secret
+    /// slot answered it (docs/spec/sync/keys.yaml, Slot): what the endpoint is opened under.
+    #[must_use]
+    pub fn seed(&self) -> Option<&seal::Seed> {
+        self.slot.seed(&self.store)
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -481,6 +497,28 @@ impl Core {
                 reply.finish().into()
             }
             Err(error) => Reply::failed(&error.into()).into(),
+        }
+    }
+
+    /// The host's slot answered a read or a write (docs/spec/sync/keys.yaml, Slot).
+    fn slotted(&mut self, input: CoreInput<'_>) {
+        match input {
+            CoreInput::Slotted {
+                op,
+                secret,
+                failure,
+            } => self.slot.slotted(
+                op,
+                secret,
+                failure,
+                &mut self.sealing,
+                &self.store,
+                &mut self.outbox,
+            ),
+            CoreInput::Filled { op, failure } => {
+                self.slot.filled(op, failure, &self.store, &mut self.outbox);
+            }
+            _ => {}
         }
     }
 
@@ -640,6 +678,9 @@ impl Core {
                 input @ (CoreInput::Found { .. }
                 | CoreInput::Browsed
                 | CoreInput::Wanted { .. }) => self.found(&input),
+                input @ (CoreInput::Slotted { .. } | CoreInput::Filled { .. }) => {
+                    self.slotted(input);
+                }
                 input => self.take(now, input),
             }
         }
@@ -681,6 +722,7 @@ impl Core {
             self.settled_turn();
             self.serve();
             if self.phase == Phase::Open {
+                self.slot.stand(&self.store, &mut self.outbox);
                 self.expire_jobs(now);
                 self.run_job(now);
                 self.run_watches(now);
@@ -2210,6 +2252,8 @@ impl Core {
         fresh.next_wait = self.next_wait;
         fresh.next_first = self.next_first;
         fresh.identity.follow(&self.identity);
+        std::mem::swap(&mut fresh.slot, &mut self.slot);
+        std::mem::swap(&mut fresh.sealing, &mut self.sealing);
         fresh.scope = std::mem::take(&mut self.scope);
         fresh.hosted.carry(&mut self.hosted);
         let owed = self.owed_install();

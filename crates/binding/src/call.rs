@@ -2388,6 +2388,15 @@ pub enum CoreInput<'a> {
     Wanted {
         keys: Vec<u8>,
     },
+    Slotted {
+        op: u32,
+        secret: Option<Vec<u8>>,
+        failure: Option<HostFailure>,
+    },
+    Filled {
+        op: u32,
+        failure: Option<HostFailure>,
+    },
 }
 
 impl<'a> CoreInput<'a> {
@@ -2670,11 +2679,32 @@ impl<'a> CoreInput<'a> {
                 out.u64(37);
                 out.bytes(keys);
             }
+            Self::Slotted {
+                op,
+                secret,
+                failure,
+            } => {
+                out.u64(38);
+                out.u32(*op);
+                out.option(secret.as_ref(), &mut |out, v0| {
+                    out.bytes(v0);
+                });
+                out.option(failure.as_ref(), &mut |out, v0| {
+                    v0.encode(out);
+                });
+            }
+            Self::Filled { op, failure } => {
+                out.u64(39);
+                out.u32(*op);
+                out.option(failure.as_ref(), &mut |out, v0| {
+                    v0.encode(out);
+                });
+            }
         }
     }
 
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(match input.tag(38)? {
+        Ok(match input.tag(40)? {
             0 => Self::Start {
                 call: input.u32()?,
                 options: RemoteOptions::decode(input)?,
@@ -2816,8 +2846,17 @@ impl<'a> CoreInput<'a> {
                 addresses: input.bytes()?,
             },
             36 => Self::Browsed,
-            _ => Self::Wanted {
+            37 => Self::Wanted {
                 keys: input.bytes()?,
+            },
+            38 => Self::Slotted {
+                op: input.u32()?,
+                secret: input.option(&mut |input| input.bytes())?,
+                failure: input.option(&mut |input| HostFailure::decode(input))?,
+            },
+            _ => Self::Filled {
+                op: input.u32()?,
+                failure: input.option(&mut |input| HostFailure::decode(input))?,
             },
         })
     }
@@ -2955,6 +2994,16 @@ impl<'a> CoreInput<'a> {
             Self::Found { key, addresses } => CoreInput::Found { key, addresses },
             Self::Browsed => CoreInput::Browsed,
             Self::Wanted { keys } => CoreInput::Wanted { keys },
+            Self::Slotted {
+                op,
+                secret,
+                failure,
+            } => CoreInput::Slotted {
+                op,
+                secret,
+                failure,
+            },
+            Self::Filled { op, failure } => CoreInput::Filled { op, failure },
         }
     }
 }
@@ -3165,6 +3214,18 @@ pub enum CoreEffect {
     Browse {
         keys: Vec<u8>,
     },
+    Slot {
+        op: u32,
+        name: String,
+    },
+    Fill {
+        op: u32,
+        name: String,
+        secret: Vec<u8>,
+    },
+    Keyed {
+        key: Vec<u8>,
+    },
 }
 
 impl CoreEffect {
@@ -3321,11 +3382,26 @@ impl CoreEffect {
                 out.u64(24);
                 out.bytes(keys);
             }
+            Self::Slot { op, name } => {
+                out.u64(25);
+                out.u32(*op);
+                out.str(name);
+            }
+            Self::Fill { op, name, secret } => {
+                out.u64(26);
+                out.u32(*op);
+                out.str(name);
+                out.bytes(secret);
+            }
+            Self::Keyed { key } => {
+                out.u64(27);
+                out.bytes(key);
+            }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(25)? {
+        Ok(match input.tag(28)? {
             0 => Self::Settle {
                 call: input.u32()?,
                 answer: CoreAnswer::decode(input)?,
@@ -3412,8 +3488,20 @@ impl CoreEffect {
             23 => Self::Took {
                 writes: input.u32()?,
             },
-            _ => Self::Browse {
+            24 => Self::Browse {
                 keys: input.bytes()?,
+            },
+            25 => Self::Slot {
+                op: input.u32()?,
+                name: input.str()?,
+            },
+            26 => Self::Fill {
+                op: input.u32()?,
+                name: input.str()?,
+                secret: input.bytes()?,
+            },
+            _ => Self::Keyed {
+                key: input.bytes()?,
             },
         })
     }
@@ -3434,7 +3522,7 @@ impl CoreEffect {
     /// Reads one effect, deciding from its tag how much of it to decode: an effect the loop
     /// answers is decoded, any other left unread.
     pub fn peek(input: &mut Reader<'_>) -> Result<Result<CoreEffect, Unread>, Refusal> {
-        Ok(match input.tag(25)? {
+        Ok(match input.tag(28)? {
             0 => Err(Unread::Settle { call: input.u32()? }),
             1 => {
                 input.u32()?;
@@ -3541,6 +3629,17 @@ impl CoreEffect {
             }
             23 => {
                 input.u32()?;
+                Err(Unread::Passed)
+            }
+            25 => {
+                input.u32()?;
+                input.slice()?;
+                Err(Unread::Passed)
+            }
+            26 => {
+                input.u32()?;
+                input.slice()?;
+                input.slice()?;
                 Err(Unread::Passed)
             }
             _ => {

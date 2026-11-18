@@ -478,12 +478,12 @@ final class Device: CorePerformer, @unchecked Sendable {
       turn.took += Int(writes)
     case .ended(let failure):
       Self.log.error("\(failure.message, privacy: .public)")
-    case .connect, .send, .close, .auth, .upload, .download, .cancel, .fetch:
+    case .connect, .send, .close, .auth, .upload, .download, .cancel, .fetch, .slot, .fill:
       guard case .open = state else { return }
       platform(effect)
     case .trace(let span, let error):
       Self.log.error("\(span, privacy: .public): \(error, privacy: .public)")
-    case .taken, .identity, .holder, .attend, .deposed, .moved, .tick, .migrated, .log, .browse:
+    case .taken, .identity, .holder, .attend, .deposed, .moved, .tick, .migrated, .log, .browse, .keyed:
       return
     }
   }
@@ -500,7 +500,36 @@ final class Device: CorePerformer, @unchecked Sendable {
     case .download(let op, let url, let chunk): transfers.download(op: op, url: url, chunk: chunk)
     case .cancel(let op): transfers.cancel(op: op)
     case .fetch(let op, let request): transfers.fetch(op: op, request: request)
+    case .slot(let op, let name): slot(op: op, name: name)
+    case .fill(let op, let name, let secret): fill(op: op, name: name, secret: secret)
     default: return
+    }
+  }
+
+  /// Reads the secret slot `name` off the core's thread, answered `slotted` (docs/spec/sync/keys.yaml, Slot).
+  private func slot(op: UInt32, name: String) {
+    DispatchQueue.global(qos: .userInitiated).async {
+      let input: Wire.CoreInput
+      do {
+        input = .slotted(op: op, secret: try Slot().read(name))
+      } catch {
+        input = .slotted(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
+      }
+      self.run { self.give(input) }
+    }
+  }
+
+  /// Writes `secret` to the empty slot `name` off the core's thread, answered `filled`.
+  private func fill(op: UInt32, name: String, secret: [UInt8]) {
+    DispatchQueue.global(qos: .userInitiated).async {
+      let input: Wire.CoreInput
+      do {
+        try Slot().fill(name, secret)
+        input = .filled(op: op)
+      } catch {
+        input = .filled(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
+      }
+      self.run { self.give(input) }
     }
   }
 

@@ -21,6 +21,8 @@ use napi::bindgen_prelude::Uint8Array;
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi_derive::napi;
 
+use crate::addon::Store;
+
 const WAKE: mio::Token = mio::Token(0);
 const SOCKETS: mio::Token = mio::Token(1);
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
@@ -85,19 +87,19 @@ pub struct Endpoint {
 
 #[napi]
 impl Endpoint {
-    /// Opens the endpoint under the Ed25519 `secret`, speaking `alpn`, reachable through `relay`
-    /// when one is named, and starts its thread; `reports` hears what it reports.
+    /// Opens the endpoint under the device key `store`'s secret slot holds, speaking `alpn`,
+    /// reachable through `relay` when one is named, and starts its thread; `reports` hears what it
+    /// reports. A store whose slot has not answered yet (its `keyed` effect) opens none.
     #[napi(factory)]
     pub fn open(
-        secret: Uint8Array,
+        store: &Store,
         alpn: String,
         relay: Option<String>,
         reports: Reports,
     ) -> napi::Result<Self> {
-        let secret: [u8; 32] = secret
-            .as_ref()
-            .try_into()
-            .map_err(|_| refused("an endpoint's secret is 32 bytes"))?;
+        let secret = store
+            .secret()
+            .ok_or_else(|| refused("the store holds no device key yet"))?;
         let relay = match relay {
             Some(url) => Some((
                 Url::decode(&url).ok_or_else(|| refused("the relay is not a URL"))?,

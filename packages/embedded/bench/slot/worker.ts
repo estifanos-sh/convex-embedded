@@ -1,0 +1,85 @@
+import { pack } from "virtual:convex-embedded";
+
+import { WasmAddon } from "../../src/browser/addon";
+import { WasmArtifact } from "../../src/browser/artifact";
+import { Endpoint } from "../../src/browser/endpoint";
+import { Opfs } from "../../src/browser/opfs";
+import { Program } from "../../src/browser/program";
+import { BrowserSlot } from "../../src/browser/slot";
+import { ICU_DATA } from "../../src/lib/icu";
+import { SlotGate, type SlotReport } from "./gate";
+
+export type Told = { op: "done"; report: SlotReport } | { op: "failed"; error: string };
+
+/**
+ * The S1 gate in a dedicated worker, where the browser runs the store: the package's WASM module
+ * over an OPFS store, each slot an OPFS file wrapped by the store's IndexedDB key.
+ */
+async function run(browser: string): Promise<SlotReport> {
+  const path = `slot-${crypto.randomUUID().slice(0, 8)}`;
+  const opfs = new Opfs();
+  const program = new Program(
+    await WebAssembly.compileStreaming(
+      fetch(new URL("../../dist/wasm/index.wasm", import.meta.url)),
+    ),
+    await Program.icu(new URL("../../dist/wasm/icu.wasm", import.meta.url)),
+  );
+  await opfs.database(path);
+  const wasm = await WasmArtifact.open({ opfs, program });
+  await opfs.install(
+    path,
+    [
+      {
+        file: ICU_DATA.file,
+        size: ICU_DATA.size,
+        source: new URL("../../dist/icu/icu.dat", import.meta.url),
+      },
+      ...Object.entries(pack.files).map(([file, { size, url }]) => {
+        if (url === undefined) throw new Error(`the pack file ${file} has no URL`);
+        return { file, size, source: new URL(url, import.meta.url) };
+      }),
+    ],
+    wasm.instance,
+  );
+  try {
+    return await new SlotGate({
+      name: browser,
+      Store: {
+        open: async (...args) => {
+          await opfs.database(path);
+          return wasm.artifact.module.Store.open(...args);
+        },
+      },
+      path,
+      slot: (at) => new BrowserSlot(at),
+      place: async () => ({ root: pack.root, files: [] }),
+      endpoint: (store) => {
+        if (!(store instanceof WasmAddon)) throw new Error("slot: the store is not the module's");
+        const opened = Endpoint.open(
+          store,
+          "convex-embedded/slot",
+          undefined,
+          false,
+          () => undefined,
+        );
+        const { key } = opened;
+        opened.close();
+        return key;
+      },
+    }).run();
+  } finally {
+    opfs.close();
+    await opfs.delete(path).catch(() => undefined);
+  }
+}
+
+addEventListener("message", (event: MessageEvent<string>) => {
+  run(event.data).then(
+    (report) => postMessage({ op: "done", report } satisfies Told),
+    (error: unknown) =>
+      postMessage({
+        op: "failed",
+        error: error instanceof Error ? (error.stack ?? error.message) : String(error),
+      } satisfies Told),
+  );
+});

@@ -416,7 +416,9 @@ export type CoreInput =
   | { kind: "network"; online: boolean }
   | { kind: "found"; key: Uint8Array; addresses: Uint8Array }
   | { kind: "browsed" }
-  | { kind: "wanted"; keys: Uint8Array };
+  | { kind: "wanted"; keys: Uint8Array }
+  | { kind: "slotted"; op: number; secret?: Uint8Array; failure?: HostFailure }
+  | { kind: "filled"; op: number; failure?: HostFailure };
 export type CoreAnswer =
   | { kind: "done" }
   | { kind: "fenced"; fence: string }
@@ -463,7 +465,10 @@ export type CoreEffect =
   | { kind: "migrated"; phase: string; records: number }
   | { kind: "ended"; failure: Failure }
   | { kind: "took"; writes: number }
-  | { kind: "browse"; keys: Uint8Array };
+  | { kind: "browse"; keys: Uint8Array }
+  | { kind: "slot"; op: number; name: string }
+  | { kind: "fill"; op: number; name: string; secret: Uint8Array }
+  | { kind: "keyed"; key: Uint8Array };
 
 function writeScalar(out: Writer, value: Scalar): void {
   switch (value.kind) {
@@ -1798,6 +1803,29 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(37);
       out.bytes(value.keys);
       return;
+    case "slotted":
+      out.u32(38);
+      out.u32(value.op);
+      if (value.secret === undefined || value.secret === null) out.byte(0);
+      else {
+        out.byte(1);
+        out.bytes(value.secret);
+      }
+      if (value.failure === undefined || value.failure === null) out.byte(0);
+      else {
+        out.byte(1);
+        writeHostFailure(out, value.failure);
+      }
+      return;
+    case "filled":
+      out.u32(39);
+      out.u32(value.op);
+      if (value.failure === undefined || value.failure === null) out.byte(0);
+      else {
+        out.byte(1);
+        writeHostFailure(out, value.failure);
+      }
+      return;
   }
 }
 function readCoreAnswer(input: Reader): CoreAnswer {
@@ -1875,7 +1903,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(25)) {
+  switch (input.tag(28)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -2071,9 +2099,32 @@ function readCoreEffect(input: Reader): CoreEffect {
       const result: Extract<CoreEffect, { kind: "took" }> = { kind: "took", writes: $writes };
       return result;
     }
-    default: {
+    case 24: {
       const $keys = input.bytes();
       const result: Extract<CoreEffect, { kind: "browse" }> = { kind: "browse", keys: $keys };
+      return result;
+    }
+    case 25: {
+      const $op = input.u32();
+      const $name = input.str();
+      const result: Extract<CoreEffect, { kind: "slot" }> = { kind: "slot", op: $op, name: $name };
+      return result;
+    }
+    case 26: {
+      const $op = input.u32();
+      const $name = input.str();
+      const $secret = input.bytes();
+      const result: Extract<CoreEffect, { kind: "fill" }> = {
+        kind: "fill",
+        op: $op,
+        name: $name,
+        secret: $secret,
+      };
+      return result;
+    }
+    default: {
+      const $key = input.bytes();
+      const result: Extract<CoreEffect, { kind: "keyed" }> = { kind: "keyed", key: $key };
       return result;
     }
   }

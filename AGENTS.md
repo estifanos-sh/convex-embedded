@@ -54,8 +54,8 @@ it; never work around the check.
   `Sources/ConvexMobile/Wire` holds the generated wire types beside their hand-written `Codec.swift`.
 - `crates/`: `value` (the binary codec and Convex `Value`), `lsm` (the storage engine), `storage`
   (the store: keyspaces, views, fields, search, query), `seal` (end-to-end sealing: device keys,
-  keyrings and their signed logs, wraps, sender records, envelopes; wired into no shipped crate
-  yet), `sequence` (the engine's Rust port),
+  keyrings and their signed logs, wraps, sender records, envelopes; the kernel holds its device
+  seed and sealing stream, the rest wired into no shipped crate yet), `sequence` (the engine's Rust port),
   `remote` (the replication driver), `endpoint` (the iroh-compatible peer endpoint, sans-I/O: the
   native loop carries its relay over a byte stream, the browser module over the worker's WebSocket), `binding` (the generated call table), `node` (the Node and
   Bun addon and the browser module), `host` (the native host loop: the core's serial thread, its

@@ -9,8 +9,9 @@ export class WasmAddon implements CoreAddon {
   readonly room: WasmRoom;
 
   private constructor(
-    private readonly instance: WasmInstance,
-    private readonly handle: number,
+    readonly instance: WasmInstance,
+    /** The handle the module names this core by. */
+    readonly handle: number,
   ) {
     this.room = new WasmRoom(instance);
   }

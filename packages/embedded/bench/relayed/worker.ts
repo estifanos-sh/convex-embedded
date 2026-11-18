@@ -1,10 +1,14 @@
+import { WasmAddon } from "../../src/browser/addon";
 import { Endpoint, type Heard } from "../../src/browser/endpoint";
 import { Icu } from "../../src/browser/icu";
 import { WasmInstance } from "../../src/browser/instance";
 import { Opfs } from "../../src/browser/opfs";
 import { Program } from "../../src/browser/program";
+import { BrowserSlot } from "../../src/browser/slot";
 import { Wasi } from "../../src/browser/wasi";
 import { Hex } from "../../src/lib/digest";
+import { getTimerTime, getWallTime } from "../../src/lib/time";
+import { Keying } from "../keying";
 import type { Dialed } from "../../../../docs/spec/sync/peers.yaml";
 
 /** What the page hands the worker, from the check's process. */
@@ -24,7 +28,8 @@ interface Heap {
 
 /**
  * One browser device of the `nearby` check: the browser module on a dedicated worker, as the
- * product's worker instantiates it, and its endpoint relayed only, dialing by key ({@link Dialed}).
+ * product's worker instantiates it, a store under it whose device key its endpoints open under,
+ * and its endpoint relayed only, dialing by key ({@link Dialed}).
  * With `echo` it writes back every byte a link receives, for the stock peers of the allocation
  * rows.
  */
@@ -34,7 +39,7 @@ class Device {
   private frames = 0;
 
   constructor(
-    private readonly instance: WasmInstance,
+    private readonly store: WasmAddon,
     private readonly heap: Heap | undefined,
   ) {}
 
@@ -48,9 +53,10 @@ class Device {
       maximum: Program.MAX_MEMORY_PAGES,
     });
     const wasi = new Wasi(memory, (_fd, line) => console.error(line));
+    const opfs = new Opfs();
     const icu = new Icu(program.icu.module, memory, wasi);
     const raw = await WebAssembly.instantiate(program.module, {
-      env: { ...new Opfs().imports(memory), memory },
+      env: { ...opfs.imports(memory), memory },
       icu: icu.imports(program.module),
       wasi_snapshot_preview1: wasi.imports(),
     });
@@ -72,16 +78,26 @@ class Device {
             },
           }
         : undefined;
-    return new Device(instance, heap);
+    const path = `relayed-${crypto.randomUUID().slice(0, 8)}`;
+    await opfs.database(path);
+    const store = WasmAddon.open(
+      instance,
+      path,
+      crypto.getRandomValues(new Uint8Array(32)),
+      getTimerTime(),
+      getWallTime(),
+    );
+    await new Keying(new BrowserSlot(path)).run((inputs) =>
+      store.exchange(getTimerTime(), getWallTime(), inputs),
+    );
+    return new Device(store, heap);
   }
 
   order(order: Order): void {
     switch (order.kind) {
       case "open": {
-        const secret = crypto.getRandomValues(new Uint8Array(32));
         this.endpoint = Endpoint.open(
-          this.instance,
-          secret,
+          this.store,
           order.alpn,
           { url: order.relay, token: order.token },
           navigator.onLine,
@@ -127,13 +143,11 @@ class Device {
    */
   private reentry(relay: string): void {
     const keys = [1, 2, 3].map((byte) => new Uint8Array(32).fill(byte));
-    const secret = (): Uint8Array => crypto.getRandomValues(new Uint8Array(32));
     const dialed: number[] = [];
     let closed = false;
     let afterClose = 0;
     const queued: Endpoint = Endpoint.open(
-      this.instance,
-      secret(),
+      this.store,
       "convex-embedded/nearby",
       undefined,
       false,
@@ -165,8 +179,7 @@ class Device {
     let refused: Endpoint | undefined;
     try {
       refused = Endpoint.open(
-        this.instance,
-        secret(),
+        this.store,
         "convex-embedded/nearby",
         { url: relay },
         true,

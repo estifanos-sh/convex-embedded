@@ -6,6 +6,9 @@
  * one `gate` line, as `run.ts --race scale` reads it.
  */
 import { EmbeddedClosedError } from "../../src/lib/error";
+import { tmpdir } from "node:os";
+
+import { FileSlot } from "../../src/node/slot";
 import { Host } from "../../src/storage/host";
 import { Loop, type CoreAddon } from "../../src/storage/loop";
 
@@ -48,7 +51,7 @@ class Counted implements CoreAddon {
 export class IngressCost {
   static async run(turns: number): Promise<Counts> {
     const addon = new Counted();
-    const loop = new Loop(addon, new Host());
+    const loop = new Loop(addon, new Host(new FileSlot(tmpdir())));
     const copy = Uint8Array.prototype.copyWithin;
     let moves = 0;
     Uint8Array.prototype.copyWithin = function (this: Uint8Array, ...args) {

@@ -3,8 +3,10 @@ import { getTimerTime } from "../lib/time";
 import { Writer } from "../lib/writer";
 import type { Reader } from "../lib/reader";
 import { reply } from "../storage/call";
+import type { WasmAddon } from "./addon";
 import type { WasmInstance } from "./instance";
 import type { Dialed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Slot } from "../../../../docs/spec/sync/keys.yaml";
 
 /** What the endpoint reported, in order. */
 export type Heard =
@@ -47,19 +49,20 @@ export class Endpoint {
   ) {}
 
   /**
-   * Opens an endpoint under the Ed25519 `secret`, speaking `alpn`, reachable through `relay`
-   * and admitted there by its `token`, and dials the relay while `online`.
+   * Opens an endpoint under the device key `store`'s secret slot holds ({@link Slot}), once its
+   * host's `device` names it, speaking `alpn`, reachable through `relay` and admitted there by its
+   * `token`, and dials the relay while `online`.
    */
   static open(
-    instance: WasmInstance,
-    secret: Uint8Array,
+    store: WasmAddon,
     alpn: string,
     relay: { url: string; token?: string } | undefined,
     online: boolean,
     heard: (heard: Heard) => void,
   ): Endpoint {
+    const { instance } = store;
     const request = new Writer();
-    request.raw(secret);
+    request.u32(store.handle);
     request.str(alpn);
     for (const text of [relay?.url, relay?.token]) {
       if (text === undefined) request.byte(0);

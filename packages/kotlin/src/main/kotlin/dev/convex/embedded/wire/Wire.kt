@@ -325,6 +325,8 @@ sealed interface CoreInput {
   data class Found(val key: ByteArray, val addresses: ByteArray) : CoreInput
   data object Browsed : CoreInput
   data class Wanted(val keys: ByteArray) : CoreInput
+  data class Slotted(val op: Long, val secret: ByteArray? = null, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
+  data class Filled(val op: Long, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
 }
 
 sealed interface CoreAnswer {
@@ -368,6 +370,9 @@ sealed interface CoreEffect {
   data class Ended(val failure: dev.convex.embedded.wire.Failure) : CoreEffect
   data class Took(val writes: Long) : CoreEffect
   data class Browse(val keys: ByteArray) : CoreEffect
+  data class Slot(val op: Long, val name: String) : CoreEffect
+  data class Fill(val op: Long, val name: String, val secret: ByteArray) : CoreEffect
+  data class Keyed(val key: ByteArray) : CoreEffect
 }
 
 internal fun writeScalar(out: Writer, value: Scalar) {
@@ -1878,11 +1883,22 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
       out.u32(37L)
       out.bytes(value.keys)
     }
+    is CoreInput.Slotted -> {
+      out.u32(38L)
+      out.u32(value.op)
+      out.option(value.secret) { o0 -> out.bytes(o0) }
+      out.option(value.failure) { o0 -> writeHostFailure(out, o0) }
+    }
+    is CoreInput.Filled -> {
+      out.u32(39L)
+      out.u32(value.op)
+      out.option(value.failure) { o0 -> writeHostFailure(out, o0) }
+    }
   }
 }
 
 internal fun readCoreInput(input: Reader): CoreInput {
-  return when (input.tag(38)) {
+  return when (input.tag(40)) {
     0 -> {
       val f_call = input.u32()
       val f_options = readRemoteOptions(input)
@@ -2074,9 +2090,20 @@ internal fun readCoreInput(input: Reader): CoreInput {
     36 -> {
       CoreInput.Browsed
     }
-    else -> {
+    37 -> {
       val f_keys = input.bytes()
       CoreInput.Wanted(keys = f_keys)
+    }
+    38 -> {
+      val f_op = input.u32()
+      val f_secret = input.option { input.bytes() }
+      val f_failure = input.option { readHostFailure(input) }
+      CoreInput.Slotted(op = f_op, secret = f_secret, failure = f_failure)
+    }
+    else -> {
+      val f_op = input.u32()
+      val f_failure = input.option { readHostFailure(input) }
+      CoreInput.Filled(op = f_op, failure = f_failure)
     }
   }
 }
@@ -2306,11 +2333,26 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
       out.u32(24L)
       out.bytes(value.keys)
     }
+    is CoreEffect.Slot -> {
+      out.u32(25L)
+      out.u32(value.op)
+      out.str(value.name)
+    }
+    is CoreEffect.Fill -> {
+      out.u32(26L)
+      out.u32(value.op)
+      out.str(value.name)
+      out.bytes(value.secret)
+    }
+    is CoreEffect.Keyed -> {
+      out.u32(27L)
+      out.bytes(value.key)
+    }
   }
 }
 
 internal fun readCoreEffect(input: Reader): CoreEffect {
-  return when (input.tag(25)) {
+  return when (input.tag(28)) {
     0 -> {
       val f_call = input.u32()
       val f_answer = readCoreAnswer(input)
@@ -2426,9 +2468,24 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       val f_writes = input.u32()
       CoreEffect.Took(writes = f_writes)
     }
-    else -> {
+    24 -> {
       val f_keys = input.bytes()
       CoreEffect.Browse(keys = f_keys)
+    }
+    25 -> {
+      val f_op = input.u32()
+      val f_name = input.str()
+      CoreEffect.Slot(op = f_op, name = f_name)
+    }
+    26 -> {
+      val f_op = input.u32()
+      val f_name = input.str()
+      val f_secret = input.bytes()
+      CoreEffect.Fill(op = f_op, name = f_name, secret = f_secret)
+    }
+    else -> {
+      val f_key = input.bytes()
+      CoreEffect.Keyed(key = f_key)
     }
   }
 }

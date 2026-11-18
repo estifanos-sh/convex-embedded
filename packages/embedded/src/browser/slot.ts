@@ -1,0 +1,185 @@
+import { EmbeddedError } from "../lib/error";
+import type { Slot } from "../storage/slot";
+import type { Slot as Rule } from "../../../../docs/spec/sync/keys.yaml";
+
+interface Request<T> {
+  readonly result: T;
+  readonly error: unknown;
+  onsuccess: (() => void) | null;
+  onerror: (() => void) | null;
+}
+
+interface Opening extends Request<Database> {
+  onupgradeneeded: (() => void) | null;
+}
+
+interface Database {
+  createObjectStore(name: string): void;
+  transaction(store: string, mode: "readonly" | "readwrite"): { objectStore(name: string): Keys };
+  close(): void;
+}
+
+interface Keys {
+  get(key: string): Request<unknown>;
+  add(value: unknown, key: string): Request<unknown>;
+}
+
+interface Handle {
+  close(): void;
+  flush(): void;
+  getSize(): number;
+  read(buffer: Uint8Array, options: { at: number }): number;
+  write(buffer: Uint8Array, options: { at: number }): number;
+}
+
+interface Directory {
+  getFileHandle(
+    name: string,
+    options: { create: boolean },
+  ): Promise<{ createSyncAccessHandle(): Promise<Handle> }>;
+}
+
+declare const indexedDB: { open(name: string, version: number): Opening } | undefined;
+declare const navigator: { storage: { getDirectory(): Promise<Directory> } };
+
+/** The database each store's wrapping key is kept in, under the store's path. */
+const DATABASE = "convex-embedded-slots";
+const KEYS = "keys";
+const NONCE = 12;
+
+/**
+ * The browser's secret slot ({@link Rule}): each slot an OPFS file beside the store, its seed
+ * sealed with AES-GCM under a non-extractable key the store keeps in IndexedDB, the slot's name
+ * its additional data. The key is non-extractable to JavaScript alone: on a stolen laptop the
+ * slot is as safe as the disk's encryption, no more. A filled slot is never written again.
+ */
+export class BrowserSlot implements Slot {
+  /** `store` is the store's path, which its wrapping key and its slots' files are named by. */
+  constructor(private readonly store: string) {}
+
+  async read(name: string): Promise<Uint8Array | undefined> {
+    const sealed = await this.file(name);
+    if (sealed === undefined || sealed.length === 0) return undefined;
+    const key = await this.key(false);
+    if (key === undefined) throw new EmbeddedError("EMBEDDED_STORAGE", "the slot's key is gone");
+    return new Uint8Array(
+      await crypto.subtle.decrypt(
+        {
+          name: "AES-GCM",
+          iv: sealed.subarray(0, NONCE),
+          additionalData: new TextEncoder().encode(name),
+        },
+        key,
+        sealed.subarray(NONCE),
+      ),
+    );
+  }
+
+  async fill(name: string, secret: Uint8Array): Promise<void> {
+    const key = await this.key(true);
+    if (key === undefined) throw new EmbeddedError("EMBEDDED_STORAGE", "the slot's key is gone");
+    const nonce = crypto.getRandomValues(new Uint8Array(NONCE));
+    const plain = new Uint8Array(secret);
+    let sealed: Uint8Array;
+    try {
+      sealed = new Uint8Array(
+        await crypto.subtle.encrypt(
+          { name: "AES-GCM", iv: nonce, additionalData: new TextEncoder().encode(name) },
+          key,
+          plain,
+        ),
+      );
+    } finally {
+      plain.fill(0);
+    }
+    const root = await navigator.storage.getDirectory();
+    const handle = await (
+      await root.getFileHandle(this.path(name), { create: true })
+    ).createSyncAccessHandle();
+    try {
+      if (handle.getSize() > 0)
+        throw new EmbeddedError("EMBEDDED_STORAGE", "the slot already holds a key");
+      handle.write(nonce, { at: 0 });
+      handle.write(sealed, { at: NONCE });
+      handle.flush();
+    } finally {
+      handle.close();
+    }
+  }
+
+  /** The slot file's bytes, none when it does not exist. */
+  private async file(name: string): Promise<Uint8Array<ArrayBuffer> | undefined> {
+    const root = await navigator.storage.getDirectory();
+    let handle: Handle;
+    try {
+      handle = await (
+        await root.getFileHandle(this.path(name), { create: false })
+      ).createSyncAccessHandle();
+    } catch (error) {
+      if (error instanceof Error && error.name === "NotFoundError") return undefined;
+      throw error;
+    }
+    try {
+      const bytes = new Uint8Array(handle.getSize());
+      handle.read(bytes, { at: 0 });
+      return bytes;
+    } finally {
+      handle.close();
+    }
+  }
+
+  /**
+   * The store's wrapping key: none when it has none and `create` is false. A key two openers
+   * generated at once is the first one added; the other reads it back.
+   */
+  private async key(create: boolean): Promise<CryptoKey | undefined> {
+    const database = await open();
+    try {
+      const held = decodeKey(
+        await settled(database.transaction(KEYS, "readonly").objectStore(KEYS).get(this.store)),
+      );
+      if (held !== undefined || !create) return held;
+      const fresh = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
+        "encrypt",
+        "decrypt",
+      ]);
+      try {
+        await settled(
+          database.transaction(KEYS, "readwrite").objectStore(KEYS).add(fresh, this.store),
+        );
+        return fresh;
+      } catch {
+        return decodeKey(
+          await settled(database.transaction(KEYS, "readonly").objectStore(KEYS).get(this.store)),
+        );
+      }
+    } finally {
+      database.close();
+    }
+  }
+
+  private path(name: string): string {
+    return `${this.store}-slot-${name}`;
+  }
+}
+
+function decodeKey(value: unknown): CryptoKey | undefined {
+  return value instanceof CryptoKey ? value : undefined;
+}
+
+function open(): Promise<Database> {
+  if (indexedDB === undefined)
+    return Promise.reject(
+      new EmbeddedError("EMBEDDED_STORAGE", "the browser's secret slot requires IndexedDB"),
+    );
+  const opening = indexedDB.open(DATABASE, 1);
+  opening.onupgradeneeded = () => opening.result.createObjectStore(KEYS);
+  return settled(opening);
+}
+
+function settled<T>(request: Request<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}

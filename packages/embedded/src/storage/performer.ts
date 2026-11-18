@@ -381,6 +381,42 @@ export class Performer {
       case "ended":
         this.host.fault("replication.ended", effect.failure.message);
         return;
+      case "slot":
+        void this.slot(effect.op, effect.name);
+        return;
+      case "fill":
+        void this.fill(effect.op, effect.name, effect.secret);
+        return;
+      case "keyed":
+        this.host.device.write(effect.key);
+        return;
+    }
+  }
+
+  /** Reads the secret slot `name` for the core's `slot` effect `op`, answered `slotted`. */
+  private async slot(op: number, name: string): Promise<void> {
+    try {
+      const secret = await this.host.slot.read(name);
+      this.give({ kind: "slotted", op, ...(secret === undefined ? {} : { secret }) });
+      secret?.fill(0);
+    } catch (error) {
+      this.give({
+        kind: "slotted",
+        op,
+        failure: { kind: "refused", message: errorMessage(error) },
+      });
+    }
+  }
+
+  /** Writes the core's `fill` effect `op` to the empty slot `name`, answered `filled`. */
+  private async fill(op: number, name: string, secret: Uint8Array): Promise<void> {
+    try {
+      await this.host.slot.fill(name, secret);
+      this.give({ kind: "filled", op });
+    } catch (error) {
+      this.give({ kind: "filled", op, failure: { kind: "refused", message: errorMessage(error) } });
+    } finally {
+      secret.fill(0);
     }
   }
 

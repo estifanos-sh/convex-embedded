@@ -323,4 +323,34 @@ const abs = (["chromium", "webkit", "firefox"] as const).map(
     }) satisfies TestProjectInlineConfiguration,
 );
 
-export default defineConfig({ test: { projects: [...projects, ...merges, ...abs] } });
+/** The S1 slot gate (`run.ts --race slot`) in each browser, in a dedicated worker. */
+const slots = (["chromium", "webkit"] as const).map(
+  (browser) =>
+    ({
+      define: {
+        __SLOT_BENCH__: JSON.stringify({ browser, out: process.env.EMBEDDED_SLOT_OUT ?? null }),
+      },
+      plugins: [convexEmbedded({ convexDir, local: localDir, schema })],
+      resolve: { alias: aliases },
+      optimizeDeps: { include: ["convex/browser", "convex/server"] },
+      worker: { format: "es" },
+      test: {
+        browser: {
+          commands: linearCommands,
+          enabled: true,
+          headless: true,
+          instances: [{ browser }],
+          provider: playwright({
+            persistentContext: `node_modules/.cache/slot-${browser}-userdata`,
+            launchOptions: browser === "chromium" ? { channel: "chromium" } : {},
+          }) as never,
+        },
+        fileParallelism: false,
+        include: ["bench/slot.ts"],
+        name: `slot-${browser}`,
+        testTimeout: 10 * 60 * 1000,
+      },
+    }) satisfies TestProjectInlineConfiguration,
+);
+
+export default defineConfig({ test: { projects: [...projects, ...merges, ...abs, ...slots] } });

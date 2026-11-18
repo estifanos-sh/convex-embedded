@@ -14,6 +14,7 @@ import { Program } from "./program";
 import { BrowserDialer } from "./dialer";
 import { BrowserTransfer } from "./transfer";
 import { NativeStore } from "../storage/native";
+import { BrowserSlot } from "./slot";
 import { PrimedDialer } from "../worker/dialer";
 import type { InitRequest, RemoteInit, WorkerResponse } from "../worker/protocol";
 import { Worker, type WorkerBundle, type WorkerPage } from "../worker/runtime";
@@ -196,6 +197,7 @@ export class BrowserWorker {
       const opened = await NativeStore.open(
         wasm.artifact.module.Store,
         storagePath,
+        new BrowserSlot(storagePath),
         storagePath,
         EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
       );
