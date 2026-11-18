@@ -106,6 +106,8 @@ export interface Instruments {
   readonly withheld?: (url: string) => void;
   /** Each upload the withholding device sent, and whether it garbled it. */
   readonly sent?: (garbled: boolean) => void;
+  /** Counts the `watches` messages the store thread posts, which `Threaded.posted` waits on. */
+  readonly watched?: SharedArrayBuffer;
 }
 
 /** What crossed between the threads while counting (`Threaded.count`). */
@@ -346,7 +348,8 @@ export class Threaded {
     const { port1, port2 } = new MessageChannel();
     this.probe = port1;
     port1.on("message", (told: Told) => void this.told(port1, told));
-    const { taps, posts, speaks, late, poison, throws, uploads, withheld, sent } = this.instruments;
+    const { taps, posts, speaks, late, poison, throws, uploads, withheld, sent, watched } =
+      this.instruments;
     const data: DeviceWorkerData = {
       path,
       bundle,
@@ -363,6 +366,7 @@ export class Threaded {
       ...(poison === undefined ? {} : { poison }),
       ...(throws === true ? { throws } : {}),
       ...(uploads === undefined ? {} : { uploads }),
+      ...(watched === undefined ? {} : { watched }),
     };
     return { data, transfer: [port2] };
   }

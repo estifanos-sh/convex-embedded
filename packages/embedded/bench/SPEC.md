@@ -459,7 +459,12 @@ note, and from its write on the writer shows its own write until it shows the de
 never loading or a note without it; last, its write of a note its run reads a plain tag into,
 which a hosted client set meanwhile, is Head'ed with no follow, and it archives exactly one revision, the deployment's note reading the Head's text (the deployment's writer) before the other device's (docs/spec/fields/ids.yaml, Writer and docs/spec/fields/conflicts.yaml, Siblings), docs/spec/fields/disclosure.yaml, Absent,
 docs/spec/queries/watches.yaml, OwnWrites and docs/spec/fields/sequencer.yaml, Lag,
-`bench/basezero.ts`), `copied` (two devices watch one paper's page of blocks while the deployment
+`bench/basezero.ts`), `taken` (one offline Node device shows a note's rich text and writes it
+whole as a typist does: it writes `a`, its main thread blocks until the store thread posted that
+write's answer, then writes `ab`, and writes the next answer it is handed with `c`; every answer
+handed after `ab` holds `b` and the note ends `abc`, the interleaving `typists-10` lost a keystroke
+to, docs/spec/queries/watches.yaml, Taken and docs/spec/fields/base.yaml, Device,
+`bench/taken.ts`), `copied` (two devices watch one paper's page of blocks while the deployment
 and one device insert and type blocks, the other types into all of them, the deployment then
 inserts empty blocks it and the second device type into at once, and both devices reconnect three
 times while the two type on: no answer either watch hands back holds a block without its content,

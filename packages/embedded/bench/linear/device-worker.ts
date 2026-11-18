@@ -58,6 +58,8 @@ export interface DeviceWorkerData {
   readonly throws?: boolean;
   /** The URL upload reservations name instead (`Tamper.uploads`). */
   readonly uploads?: string;
+  /** Counts the `watches` messages posted to the page, its waiters woken at each (`Threaded.posted`). */
+  readonly watched?: SharedArrayBuffer;
 }
 
 /**
@@ -73,7 +75,10 @@ class Crossings implements ThreadPort {
   watches = 0;
   answers = 0;
 
-  constructor(private readonly port: ThreadPort) {}
+  constructor(
+    private readonly port: ThreadPort,
+    private readonly watched?: Int32Array,
+  ) {}
 
   on(event: "message", listener: (request: WorkerRequest) => void): void {
     this.port.on(event, (request) => {
@@ -95,6 +100,10 @@ class Crossings implements ThreadPort {
       this.answers += response.answers.length;
     }
     this.port.postMessage(response);
+    if (this.watched !== undefined && response.op === "watches") {
+      Atomics.add(this.watched, 0, 1);
+      Atomics.notify(this.watched, 0);
+    }
   }
 
   close(): void {
@@ -525,6 +534,7 @@ function decodeData(input: unknown): DeviceWorkerData | undefined {
     ...(poison === undefined ? {} : { poison }),
     ...(fields?.throws === true ? { throws: true } : {}),
     ...(uploads === undefined ? {} : { uploads }),
+    ...(fields?.watched instanceof SharedArrayBuffer ? { watched: fields.watched } : {}),
     ...(fields?.speaks === "device" ||
     fields?.speaks === "deployment" ||
     fields?.speaks === "older" ||
@@ -538,5 +548,8 @@ function decodeData(input: unknown): DeviceWorkerData | undefined {
 const data = decodeData(workerData);
 if (parentPort === null || data === undefined)
   throw new Error("the bench thread was started outside the bench's device");
-const crossings = new Crossings(parentPort);
+const crossings = new Crossings(
+  parentPort,
+  data.watched === undefined ? undefined : new Int32Array(data.watched),
+);
 new Thread(crossings, new DeviceHost(data, data.probe, crossings));

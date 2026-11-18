@@ -7,8 +7,9 @@ Device:
     field the device holds landed, is diffed against the field as the calling client was handed it,
     `B = F@V ⊔ own`: the field's rows filed at or before the landing `V` the call names (Landed),
     with every row of the device's own writer, so a row a feed filed after the client read the field
-    is kept, and a whole value replaces exactly what its client was handed, a blind write included.
-    A call naming no landing, a value the handler made, or a field with
+    is kept, and a whole value replaces exactly what its client was handed, a blind write included:
+    every row of its writer is in that, for no client is handed an answer of a turn before the
+    core took a call it made (queries/watches.yaml, Taken). A call naming no landing, a value the handler made, or a field with
     no row filed after `V`, is diffed against the field as it stands. Two tabs, or two clients of
     one store, share the device's writer: a row one wrote after the landing another's call names is
     in that call's `own`, so their writes may still cross. A host reads the landing for a mutation

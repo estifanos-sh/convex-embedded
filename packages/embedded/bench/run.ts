@@ -120,6 +120,7 @@ const CHECKS = [
   "files",
   "forged",
   "basezero",
+  "taken",
   "copied",
   "letgo",
   "pushes",
