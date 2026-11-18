@@ -150,7 +150,7 @@ impl Residents {
 /// One record's rows, as its push carries them.
 #[derive(Default)]
 pub(super) struct Authored {
-    pub(super) counter: i64,
+    pub(super) counter: u64,
     pub(super) clock: i64,
     pub(super) minted: i64,
     pub(super) fields: Vec<crate::push::FieldRow>,
@@ -708,7 +708,7 @@ impl Txn<'_> {
         self.fields_replica_write(&replica)?;
         self.fields_wrote();
         Ok(Authored {
-            counter: wire(counter),
+            counter,
             clock: wire(first),
             minted: wire(clock - first),
             fields,
@@ -1121,7 +1121,7 @@ impl Txn<'_> {
             let mut value = shadow.value(None).map_err(engine)?;
             names.real(kind, &mut value);
             let value = self.lineage(&runtime, &place.2, value)?;
-            let dot = count(push.counter) + 1;
+            let dot = push.counter + 1;
             let mint = count(push.clock) + typed.offset;
             let reserved = row.ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
             let authored = self.fields_fold(place, kind, &mut |fold| {
@@ -3144,7 +3144,7 @@ impl Txn<'_> {
         for id in self.fields_queued()? {
             if let Some(push) = self.queued_push(&id)? {
                 records.insert(
-                    count(push.counter) + 1,
+                    push.counter + 1,
                     Deferred {
                         mutation_id: push.mutation_id,
                         time: push.mutation_time,
@@ -3339,7 +3339,7 @@ impl Txn<'_> {
     ) -> Result<Vec<CommitResult>, StorageError> {
         let mut places = Vec::with_capacity(push.fields.len());
         let moved = self.fields_answer(push, resolved, flips, &mut places)?;
-        self.fields_answering(count(push.counter) + 1, &places)?;
+        self.fields_answering(push.counter + 1, &places)?;
         self.store()
             .fields
             .lock()
@@ -3364,7 +3364,7 @@ impl Txn<'_> {
         let Some(writer) = self.fields_replica()?.writer else {
             return Ok(Vec::new());
         };
-        let dot = count(push.counter) + 1;
+        let dot = push.counter + 1;
         let reclaimed = matches!(
             resolved,
             SettledRows::Refused {
@@ -3709,7 +3709,7 @@ impl Txn<'_> {
             return Ok(Vec::new());
         };
         let mut images = Vec::with_capacity(push.fields.len());
-        let dot = count(push.counter) + 1;
+        let dot = push.counter + 1;
         for wrote in &push.fields {
             let row = self.fields_row_now(&wrote.table, &wrote.row_id)?;
             let place = (wrote.table.clone(), row, wrote.field.clone());
@@ -3905,7 +3905,7 @@ impl Txn<'_> {
         let push = self
             .queued_push(id)?
             .ok_or_else(|| corrupt("a queued record's envelope"))?;
-        Ok(Some(count(push.counter)))
+        Ok(Some(push.counter))
     }
 
     /// The mutation id of every queued push, in order.
@@ -4013,14 +4013,14 @@ impl Txn<'_> {
                 .queued_push_held(&id)?
                 .ok_or_else(|| corrupt("a queued record's envelope"))?;
             renames.add(count(push.clock), count(push.minted), count(push.clock));
-            renames.count(count(push.counter) + 1, renames.counted() + 1);
+            renames.count(push.counter + 1, renames.counted() + 1);
             pushes.push((id, push));
         }
         self.fields_kept_across(from)?;
         let mut next = 0;
         for (id, push) in &mut pushes {
-            let old = count(push.counter) + 1;
-            push.counter = wire(next);
+            let old = push.counter + 1;
+            push.counter = next;
             let new = next + 1;
             next = new;
             for wrote in &mut push.fields {
@@ -4112,7 +4112,7 @@ impl Txn<'_> {
             let mut push = self
                 .queued_push_held(&id)?
                 .ok_or_else(|| corrupt("a queued record's envelope"))?;
-            if count(push.counter) < counter {
+            if push.counter < counter {
                 continue;
             }
             renames.add(count(push.clock), count(push.minted), next);
@@ -4121,7 +4121,7 @@ impl Txn<'_> {
             pushes.push((id, push));
         }
         for (id, push) in &mut pushes {
-            let dot = count(push.counter) + 1;
+            let dot = push.counter + 1;
             for wrote in &mut push.fields {
                 let row = self.fields_row_now(&wrote.table, &wrote.row_id)?;
                 let place = (wrote.table.clone(), row, wrote.field.clone());

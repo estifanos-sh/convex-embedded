@@ -7,6 +7,7 @@ const SCALARS = new Set([
   "bool",
   "flag",
   "u32",
+  "u64",
   "i64",
   "f64",
   "bigint",

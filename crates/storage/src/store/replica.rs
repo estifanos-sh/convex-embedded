@@ -9,6 +9,7 @@ use crate::keyspace::replicas::ReplicaRecord;
 use crate::keyspace::table::{Entries, Table};
 use crate::types::{IdMapping, IdMappingContent, OriginKind};
 
+use super::views::remote::missing_envelope;
 use super::{REMOTE_PUSH_ENVELOPE_PREFIX, StorageError, Txn};
 
 /// What a clear keeps of a partition whose queue holds pushes: the queue, what its records are
@@ -100,8 +101,8 @@ impl Txn<'_> {
             let Some(id) = watermark.strip_prefix(REMOTE_PUSH_ENVELOPE_PREFIX) else {
                 continue;
             };
-            let push = self.queued_push_held(id)?.ok_or_else(unenveloped)?;
-            through = through.max(u64::try_from(push.counter).unwrap_or(0));
+            let push = self.queued_push_held(id)?.ok_or_else(missing_envelope)?;
+            through = through.max(push.counter);
             for held in push.held {
                 rows.insert((held.table.clone(), held.row_id.clone()));
                 places.insert((held.table, held.row_id, held.name));
@@ -210,11 +211,4 @@ impl Txn<'_> {
             .ensure_replica_for_identity(&self.identity_key.read())?
             .root)
     }
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn unenveloped() -> StorageError {
-    StorageError::IncompatibleStore("a queued push names no envelope".to_owned())
 }

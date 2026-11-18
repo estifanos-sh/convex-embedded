@@ -286,7 +286,7 @@ pub struct Push {
     pub mutation_time: f64,
     pub local_schedules: Vec<String>,
     pub inserts: Vec<Insert>,
-    pub counter: i64,
+    pub counter: u64,
     pub clock: i64,
     pub minted: i64,
     pub fields: Vec<FieldRow>,
@@ -317,7 +317,7 @@ impl Push {
         out.list(&self.inserts, &mut |out, v0| {
             v0.encode(out);
         });
-        out.i64(self.counter);
+        out.u64(self.counter);
         out.i64(self.clock);
         out.i64(self.minted);
         out.list(&self.fields, &mut |out, v0| {
@@ -354,7 +354,7 @@ impl Push {
             mutation_time: input.f64()?,
             local_schedules: input.list(&mut |input| input.str())?,
             inserts: input.list(&mut |input| Insert::decode(input))?,
-            counter: input.i64()?,
+            counter: input.u64()?,
             clock: input.i64()?,
             minted: input.i64()?,
             fields: input.list(&mut |input| FieldRow::decode(input))?,

@@ -4375,9 +4375,149 @@ fn listed_bytes(bytes: &[usize]) -> String {
         .join(", ")
 }
 
+/// What a reclaim's rotation did to an open window.
+struct Rotation {
+    /// The window's opens from the reclaimed edit through a later edit under the fresh replica,
+    /// the bytes each answer carried, and the subscriptions it held before and after.
+    opens: usize,
+    bytes: Vec<usize>,
+    held: (usize, usize),
+    /// The window's publications over the same span that put it back to loading.
+    loads: usize,
+    /// The replicas the deployment ran edits under, and the runs of the later edit.
+    replicas: usize,
+    later: usize,
+}
+
+/// docs/spec/sync/reclaim.yaml, Rotate, and docs/spec/sync/pages.yaml, Stateless: an edit of a
+/// store whose window is open is answered `reclaimed`, the settle flips the edit before it, and
+/// the store rotates to a fresh replica, which a later edit goes under.
+/// The rotation keeps every page and no open names a replica, so the window opens nothing again
+/// and never loads.
+fn rotation(pack: &str, dir: &Path, count: u32) -> Result<Rotation, String> {
+    let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
+    started(&mut driven, &root, true)?;
+    let mut deployment = Titled::new(count);
+    deployment.flipping = true;
+    deployment.answer(&mut driven)?;
+    let window = object(vec![
+        ("run", Value::String("r".to_owned())),
+        ("lo", Value::Float64(0.0)),
+        ("hi", Value::Float64(f64::from(count))),
+    ]);
+    driven.drive(vec![CoreInput::Watch {
+        watch: WINDOW,
+        provider: 0,
+        request: request(CallKind::Query, "titles:window", &window),
+        hosted: true,
+    }])?;
+    deployment.answer(&mut driven)?;
+    let edit = |driven: &mut Driven, text: &str| {
+        driven.call(
+            CallKind::Mutation,
+            "titles:edit",
+            &object(vec![
+                ("id", Value::String(Titled::id(0))),
+                ("pos", Value::Float64(99.0)),
+                ("remove", Value::Float64(0.0)),
+                ("text", Value::String(text.to_owned())),
+            ]),
+        )
+    };
+    edit(&mut driven, "e")?;
+    deployment.answer(&mut driven)?;
+    let (opened, before) = (deployment.opened, deployment.windows.len());
+    driven.published = Some(Vec::new());
+    deployment.reclaiming = true;
+    edit(&mut driven, "f")?;
+    deployment.answer(&mut driven)?;
+    deployment.flip(&mut driven)?;
+    deployment.flipping = false;
+    let runs = deployment.ran.len();
+    edit(&mut driven, "g")?;
+    deployment.answer(&mut driven)?;
+    let opens = deployment.opened - opened;
+    let bytes = deployment.opens[deployment.opens.len() - opens..].to_vec();
+    let after = deployment.windows.len();
+    let loads = driven
+        .published
+        .iter()
+        .flatten()
+        .filter(|publication| {
+            publication.subscribers.contains(&WINDOW) && publication.answer.is_none()
+        })
+        .count();
+    let replicas: BTreeSet<&str> = deployment
+        .ran
+        .iter()
+        .map(|(replica, _)| replica.as_str())
+        .collect();
+    let step = driven.step;
+    driven
+        .core
+        .close(super::device::now(step + 1))
+        .map_err(|error| error.to_string())?;
+    Ok(Rotation {
+        opens,
+        bytes,
+        held: (before, after),
+        loads,
+        replicas: replicas.len(),
+        later: deployment.ran.len() - runs,
+    })
+}
+
+/// docs/spec/sync/pages.yaml, Stateless: a reclaim's rotation under an open window reopens
+/// nothing, keeps the pages held and renders no stand-in.
+fn rotations(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let (few, many) = (
+        rotation(pack, &dir.join("rotation-n"), n)?,
+        rotation(pack, &dir.join("rotation-10n"), 10 * n)?,
+    );
+    println!(
+        "stand {n} and {} rows, an open window, then an edit answered reclaimed and the store rotated: the window opened {} and {} times ([{}] and [{}] bytes), held {} then {} and {} then {} subscriptions, loaded {} and {} times; edits ran under {} and {} replicas, the later edit {} and {} times",
+        10 * n,
+        few.opens,
+        many.opens,
+        listed_bytes(&few.bytes),
+        listed_bytes(&many.bytes),
+        few.held.0,
+        few.held.1,
+        many.held.0,
+        many.held.1,
+        few.loads,
+        many.loads,
+        few.replicas,
+        many.replicas,
+        few.later,
+        many.later
+    );
+    let mut pass = super::none(
+        "Stateless",
+        "opens of an open window a reclaim's rotation sent",
+        "opens",
+        u64::from(n),
+        few.opens as u64,
+        many.opens as u64,
+    );
+    pass &= super::none(
+        "Deterministic",
+        "loading stand-ins of an open window a reclaim's rotation rendered",
+        "loads",
+        u64::from(n),
+        few.loads as u64,
+        many.loads as u64,
+    );
+    Ok(pass
+        && few.held.0 == few.held.1
+        && many.held.0 == many.held.1
+        && [few.replicas, many.replicas, few.later, many.later] == [2, 2, 1, 1])
+}
+
 /// docs/spec/sync/auth/partitions.yaml, Unpushed: a write lands once whatever a clear meets of its
 /// push, its held record settles once the deployment's settle names it, and the partition then
 /// stands on its next replica.
+#[expect(clippy::too_many_lines, reason = "one venue's gates after another")]
 fn flights(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     let mut pass = true;
     for (flying, clears, venue) in [
@@ -4440,8 +4580,17 @@ fn flights(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
             few.archived as u64,
             many.archived as u64,
         );
+        pass &= super::one(
+            "Stateless",
+            &format!("opens of the open window after a clear, {venue}"),
+            "opens",
+            u64::from(n),
+            few.opens as u64,
+            many.opens as u64,
+        );
         pass &= few.flipped == "t0" && many.flipped == "t0" && few.rotated && many.rotated;
     }
+    pass &= rotations(pack, dir, n)?;
     let (few, many) = (
         foreign(pack, &dir.join("foreign-n"), n)?,
         foreign(pack, &dir.join("foreign-10n"), 10 * n)?,

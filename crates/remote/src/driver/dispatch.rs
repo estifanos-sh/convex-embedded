@@ -404,6 +404,8 @@ pub(crate) struct PushLane {
     committed_at: Option<Timestamp>,
     /// The replica the lane's counters and acknowledgements are of.
     replica: Option<ReplicaId>,
+    /// The replica a reclaim rotated the store from, until the driver hands it to the rows lane.
+    left: Option<ReplicaId>,
     /// docs/spec/mutations/admission.yaml, Unbound
     unbound: bool,
     /// The calls let go while their socket can still answer them, released from the client once
@@ -456,9 +458,11 @@ impl PushLane {
         std::mem::take(&mut self.carried)
     }
 
-    /// The replica the lane's calls go under.
-    pub(crate) const fn replica(&self) -> Option<&ReplicaId> {
-        self.replica.as_ref()
+    /// The replica a reclaim rotated the store from since this was last asked, and the one it
+    /// took.
+    pub(crate) fn rotation(&mut self) -> Option<(ReplicaId, &ReplicaId)> {
+        let left = self.left.take()?;
+        Some((left, self.replica.as_ref()?))
     }
 
     /// docs/spec/sync/push.yaml, Closed
@@ -894,7 +898,7 @@ impl PushLane {
         let rotated = session.store.write(move |store| {
             let queue = store.remote().envelope();
             if let Some(front) = queue.after(None)?
-                && u64::try_from(front.push.counter).is_ok_and(|counter| counter <= through)
+                && front.push.counter <= through
             {
                 return Ok(None);
             }
@@ -911,6 +915,7 @@ impl PushLane {
             self.acked = None;
             self.answers = Answers::default();
             self.remainder = false;
+            self.left = self.replica.take();
         }
         Ok(rotated.is_some())
     }

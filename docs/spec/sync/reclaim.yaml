@@ -44,13 +44,15 @@ Rotate:
     (fields/merge.yaml, Ready). The field keeps the current writer's last moved counter and each
     retired writer with the last of its rows the feed passed, while a held or refused row at or
     below that counter remains; a later rotation keeps every retired writer and moves the counter to its own
-    last.
+    last. The rotation keeps every page the store holds and opens none again, for no open names a
+    replica (sync/pages.yaml, Stateless).
   from:
     [
       Settled,
       Reclaimed,
       Filed,
       Copies,
+      sync/pages.Stateless,
       sync/push.Batch,
       sync/push.Serial,
       fields/log.Stated,

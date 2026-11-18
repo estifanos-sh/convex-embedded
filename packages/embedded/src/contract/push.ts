@@ -90,7 +90,7 @@ export const PUSH_DECLARATION = {
         mutationTime: "f64",
         localSchedules: "str[]",
         inserts: "Insert[]",
-        counter: "i64",
+        counter: "u64",
         clock: "i64",
         minted: "i64",
         fields: "FieldRow[]",

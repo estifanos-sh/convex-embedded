@@ -145,7 +145,7 @@ impl PushEnvelope {
                     local_id: insert.local_id,
                 })
                 .collect(),
-            counter: u64::try_from(push.counter).unwrap_or(0),
+            counter: push.counter,
             clock: u64::try_from(push.clock).unwrap_or(0),
             minted: u64::try_from(push.minted).unwrap_or(0),
             fields: rows,

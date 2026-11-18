@@ -754,7 +754,9 @@ pub(crate) struct RowsLane {
     /// Superseded pages whose records still stand: each is forgotten (`RemoteWrite::Supersede`)
     /// before any page write staged after it, so a restart restores only the live pages.
     superseding: Vec<String>,
-    /// The replica whose store this lane last took up retired replicas for.
+    /// The replica the lane's pages were taken up under. The store standing on another the lane
+    /// was not told of (`rotated`) was cleared under the running driver: every page record went
+    /// with it, so the pages held are rebased, and the answers read before it land nothing.
     retiring: Option<String>,
     /// Whether a rebase superseded the pages since the turn last opened what the scope holds.
     rebased: bool,
@@ -1803,11 +1805,14 @@ impl RowsLane {
             + usize::from(self.pushed > Some(session.base.version().ts))
     }
 
-    /// Whether the store took on `replica` while this session runs and the lane has not taken it
-    /// up yet: its pages open again under it, and the one it left is removed, on the next turn.
-    #[must_use]
-    pub(crate) fn retiring(&self, replica: &str) -> bool {
-        self.retiring.as_deref().is_some_and(|held| held != replica)
+    /// The push lane rotated the store's replica from `left` to `fresh`
+    /// (docs/spec/sync/reclaim.yaml, Rotate). The rotation keeps every row and page record, and
+    /// no open names a replica (docs/spec/sync/pages.yaml, Stateless), so the pages held stand
+    /// under `fresh` as they are: only a replica the lane did not see rotated, a clear's, rebases.
+    pub(crate) fn rotated(&mut self, left: &ReplicaId, fresh: &ReplicaId) {
+        if self.retiring.as_deref() == Some(left.as_str()) {
+            self.retiring = Some(fresh.as_str().to_owned());
+        }
     }
 
     /// Whether a watch or a refused open holds a result, or a page waits on a re-run, that this
