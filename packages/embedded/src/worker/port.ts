@@ -226,7 +226,9 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       if (this.error !== undefined && !this.carries(this.error)) throw this.error;
       const request: WorkerRequest = { ...frame, id: this.nextId++ };
       staging?.((error) => {
-        if (!this.pending.delete(request.id)) return;
+        const refused = this.pending.get(request.id);
+        if (refused === undefined) return;
+        this.forget(refused);
         reject(error);
       });
       const link = this.link?.ended === undefined ? this.link : undefined;
@@ -393,10 +395,16 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     try {
       pending.link?.port.postMessage(pending.request);
     } catch (error) {
-      this.pending.delete(pending.request.id);
-      this.untaken.delete(pending);
+      this.forget(pending);
       pending.reject(error);
     }
+  }
+
+  /** {@link Taken}: a request no answer will come for leaves what holds the page's answers. */
+  private forget(pending: PendingRequest): void {
+    this.pending.delete(pending.request.id);
+    this.untaken.delete(pending);
+    if (pending.link !== undefined) this.catchUp(pending.link);
   }
 
   protected current(): L {
@@ -444,9 +452,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
    * may have run, so its frame stays for whoever next holds its client ({@link Stranded}).
    */
   private reject(pending: PendingRequest, error: Error): void {
-    this.pending.delete(pending.request.id);
-    this.untaken.delete(pending);
-    if (pending.link !== undefined) this.catchUp(pending.link);
+    this.forget(pending);
     if (
       pending.mutationId !== undefined &&
       !pending.posted &&
@@ -555,12 +561,15 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       string,
       { resolve(value: unknown): void; reject(error: unknown): void }
     >();
+    const links = new Set<Link>();
     for (const [id, pending] of this.pending) {
       if (pending.mutationId?.startsWith(old) !== true) continue;
       this.pending.delete(id);
       this.untaken.delete(pending);
+      if (pending.link !== undefined) links.add(pending.link);
       orphans.set(pending.mutationId, pending);
     }
+    for (const link of links) this.catchUp(link);
     return orphans;
   }
 
