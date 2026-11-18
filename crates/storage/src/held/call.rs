@@ -84,22 +84,7 @@ impl Field {
             .filter(|record| record.phase == Phase::Local)
             .map(|record| record.counter)
             .collect();
-        let mut gaps: BTreeMap<u64, Vec<(u64, Handle)>> = BTreeMap::new();
-        for counter in &chosen {
-            let record = self.records.get(counter).ok_or_else(|| lost("record"))?;
-            for insert in &record.inserts {
-                for k in 0..insert.len {
-                    let handle = insert.handle + k;
-                    let items = self.view.locate(handle)?;
-                    let (keyed, _) = self.view.before(items);
-                    gaps.entry(keyed).or_default().push((items, handle));
-                }
-            }
-        }
-        for (gap, mut cells) in gaps.into_iter().rev() {
-            cells.sort_unstable();
-            self.key_gap(gap, &cells, &mut sweep)?;
-        }
+        self.key(&chosen, &mut sweep)?;
         for counter in &chosen {
             let row = self.row(*counter)?;
             let record = self
@@ -112,6 +97,28 @@ impl Field {
             sweep.minted.push(*counter);
         }
         Ok(sweep)
+    }
+
+    /// Keys the chars of the local records `chosen`: each gap of the view, between two keyed
+    /// cells, takes one minted run for every char of theirs it holds, in view order.
+    pub(super) fn key(&mut self, chosen: &[i64], sweep: &mut Sweep) -> Result<(), StorageError> {
+        let mut gaps: BTreeMap<u64, Vec<(u64, Handle)>> = BTreeMap::new();
+        for counter in chosen {
+            let record = self.records.get(counter).ok_or_else(|| lost("record"))?;
+            for insert in &record.inserts {
+                for k in 0..insert.len {
+                    let handle = insert.handle + k;
+                    let items = self.view.locate(handle)?;
+                    let (keyed, _) = self.view.before(items);
+                    gaps.entry(keyed).or_default().push((items, handle));
+                }
+            }
+        }
+        for (gap, mut cells) in gaps.into_iter().rev() {
+            cells.sort_unstable();
+            self.key_gap(gap, &cells, sweep)?;
+        }
+        Ok(())
     }
 
     fn neighbour(&self, index: Option<u64>) -> Result<Option<(Run, i64)>, StorageError> {

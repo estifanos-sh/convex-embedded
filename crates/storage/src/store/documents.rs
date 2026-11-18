@@ -608,16 +608,16 @@ impl Txn<'_> {
             Some(push) => self.held_commit(
                 &mut batch,
                 held,
-                &crate::held::Mutation {
+                Some(&crate::held::Mutation {
                     id: push.record.mutation_id.clone(),
                     time: push.record.mutation_time,
-                },
+                }),
                 push.handed,
                 &push.record.args,
                 &push.declared,
             )?,
             None if held.is_empty() => Vec::new(),
-            None => return Err(outside()),
+            None => self.held_commit(&mut batch, held, None, None, &value::Value::Null, &[])?,
         };
         let fresh = batch.fresh_ids.clone();
         let absent = self.fields_absent_before(&writes)?;

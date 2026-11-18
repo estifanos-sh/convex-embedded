@@ -104,6 +104,23 @@ impl Played {
         }
     }
 
+    /// The records of `function` it answered whose `text` argument is `text`.
+    pub(super) fn ran(&self, function: &str, text: &str) -> usize {
+        self.pushed
+            .iter()
+            .filter(|pushed| pushed.function == function && pushed.args["text"] == text)
+            .count()
+    }
+
+    /// The jobs the records of `function` it answered scheduled.
+    pub(super) fn scheduled(&self, function: &str) -> usize {
+        self.pushed
+            .iter()
+            .filter(|pushed| pushed.function == function)
+            .map(|pushed| pushed.schedules)
+            .sum()
+    }
+
     pub(super) fn records(&self, run: &str) -> usize {
         self.pushed
             .iter()

@@ -215,14 +215,16 @@ impl Txn<'_> {
 
     /// A pushed `mutation`'s writes of held fields: a record of each against its base, the field
     /// as its client was handed it at `handed` with this device's own calls when the write is a
-    /// declared argument's, its document showing the view after it. A row the batch inserts
-    /// writes its value plainly: its field's first state is the seed of that value on both sides,
-    /// so the insert records nothing (`arch/writers/wcutover-wire.md`, Inserts).
+    /// declared argument's, its document showing the view after it. With no pushed mutation, a
+    /// job's run on a device that does not replicate, each record folds into its field's head
+    /// at once (docs/spec/mutations/scheduler.yaml, Unreplicated). A row the batch inserts writes
+    /// its value plainly: its field's first state is the seed of that value on both sides, so the
+    /// insert records nothing (`arch/writers/wcutover-wire.md`, Inserts).
     pub(super) fn held_commit(
         &self,
         batch: &mut WriteBatch<'_>,
         writes: Vec<FieldWrite>,
-        mutation: &Mutation,
+        mutation: Option<&Mutation>,
         handed: Option<u64>,
         args: &Value,
         declared: &[(String, String)],
@@ -277,7 +279,7 @@ impl Txn<'_> {
             let Some(held) = holds.fields.get_mut(&name) else {
                 return Err(unheld());
             };
-            let counter = held.write(&value, version, 0, mutation.clone())?;
+            let counter = held.write(&value, version, 0, mutation.cloned().unwrap_or_default())?;
             let shown = held.render();
             if shown != *written {
                 rendered.push((
@@ -285,15 +287,17 @@ impl Txn<'_> {
                     Value::String(shown),
                 ));
             }
-            if let Some(counter) = counter {
-                rows.push(HeldRow {
+            match (counter, mutation) {
+                (Some(counter), None) => held.fold(counter)?,
+                (Some(counter), Some(_)) => rows.push(HeldRow {
                     table,
                     row_id: document_id,
                     name: field,
                     field: name,
                     counter,
                     argument: argument.map(str::to_owned),
-                });
+                }),
+                (None, _) => {}
             }
         }
         self.held_landed(&mut holds, &before)?;

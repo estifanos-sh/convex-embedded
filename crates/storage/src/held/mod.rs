@@ -622,6 +622,55 @@ impl Field {
         Ok(())
     }
 
+    /// docs/spec/mutations/scheduler.yaml, Unreplicated: the local record `counter` folds into
+    /// the head as the deployment folds one, the device its own folder. Its chars, keyed under
+    /// this device's writer, are the head's; each head cell it deletes leaves the head as a
+    /// landing's delete does, and a pending record's char it deletes stays hidden by it. It lands
+    /// as no client's call, so a base handed before it lacks it, and nothing of it stays pending
+    /// or goes on the wire.
+    pub fn fold(&mut self, counter: i64) -> Result<(), StorageError> {
+        self.key(&[counter], &mut Sweep::default())?;
+        let record = self
+            .records
+            .remove(&counter)
+            .ok_or_else(|| lost("record"))?;
+        self.unsaved
+            .left(counter, record.inserts.iter().map(|insert| insert.handle));
+        let mut landing = Landing::default();
+        for insert in &record.inserts {
+            for handle in insert.handle..insert.handle + insert.len {
+                if !self.headed(handle, State::Own, State::Head)? {
+                    return Err(lost("key of a folded char"));
+                }
+            }
+            landing.inserted.push((insert.handle, insert.len));
+        }
+        for delete in &record.deletes {
+            for handle in delete.handle..delete.handle + delete.len {
+                if self.headed(handle, State::Head, State::Gap)? {
+                    self.dead.insert(handle, vec![(record.sequence, None)]);
+                }
+            }
+        }
+        self.retained.insert(record.sequence, landing);
+        self.collect()
+    }
+
+    /// Moves the cell `handle` from `from` to `to` when it is keyed and stands in `from`, its
+    /// chunk written again: whether it moved.
+    fn headed(&mut self, handle: Handle, from: State, to: State) -> Result<bool, StorageError> {
+        let (piece, _) = self.view.piece(handle)?;
+        let Cell::Keyed { run, .. } = &piece.cell else {
+            return Ok(false);
+        };
+        if piece.state != from {
+            return Ok(false);
+        }
+        self.unsaved.changed(inc_of(run)?);
+        self.view.change(handle, 1, &mut |piece| piece.state = to)?;
+        Ok(true)
+    }
+
     /// C5: a folded record's ghosts are forgotten. Its targets lose its hide, and a gap's key
     /// no local follows any more goes.
     pub fn forget(&mut self, counter: i64) -> Result<(), StorageError> {

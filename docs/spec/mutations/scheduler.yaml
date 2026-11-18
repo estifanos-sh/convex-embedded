@@ -44,8 +44,16 @@ Cancel:
 Unreplicated:
   rule: >-
     A device that does not replicate runs every job itself; a hosted one fails as an unregistered
-    function.
-  from: [principles.Convex]
+    function. It runs a replicated mutation's job as its own deployment: no push carries the run,
+    and its write of a held field folds into the field's head as the deployment folds a record,
+    keyed under the device's writer and landed as no client's call, so nothing of it is pending or
+    goes on the wire once the device replicates, a held record pending beside it renders with it
+    in commit order, and a client handed the field before it lands writes around it
+    (fields/base.yaml, Device). Once the device replicates, the deployment runs the job from the
+    scheduling record's replay (Once), the device's job taking the deployment's id and keeping
+    the outcome its own run reached (Mapped), and the field's head trails the deployment's pages
+    again.
+  from: [principles.Convex, principles.NoLoss, fields/base.Device, Once, Mapped]
 
 Placement:
   rule: >-

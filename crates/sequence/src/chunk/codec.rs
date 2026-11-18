@@ -181,16 +181,14 @@ pub(super) fn read_run(
 
 /// A chunk's or a map's segments, its incarnation not spelled.
 pub fn segments(out: &mut Bytes, segs: &[Seg]) -> Result<(), crate::Error> {
+    segments_as(out, segs, Names::Indexed)
+}
+
+fn segments_as(out: &mut Bytes, segs: &[Seg], names: Names) -> Result<(), crate::Error> {
     out.count(segs.len());
     let mut prev: Option<&Seg> = None;
     for seg in segs {
-        let same = run(
-            out,
-            &seg.run,
-            prev.map(|prev| &*prev.run),
-            1,
-            Names::Indexed,
-        )?;
+        let same = run(out, &seg.run, prev.map(|prev| &*prev.run), 1, names)?;
         match prev.filter(|_| same) {
             Some(prev) => out.i64(seg.off - prev.end()),
             None => out.i64(seg.off),
@@ -203,12 +201,16 @@ pub fn segments(out: &mut Bytes, segs: &[Seg]) -> Result<(), crate::Error> {
 
 /// Segments [`segments`] wrote, their text empty.
 pub fn read_segments(reader: &mut Reader<'_>, inc: Inc) -> Result<Vec<Seg>, Refusal> {
+    read_segments_as(reader, inc, Names::Indexed)
+}
+
+fn read_segments_as(reader: &mut Reader<'_>, inc: Inc, names: Names) -> Result<Vec<Seg>, Refusal> {
     let n = reader.count()?;
     let head = [El::Inc(inc)];
     let mut segs: Vec<Seg> = Vec::with_capacity(n);
     for _ in 0..n {
         let prev = segs.last();
-        let (run, same) = read_run(reader, prev.map(|prev| &prev.run), &head, Names::Indexed)?;
+        let (run, same) = read_run(reader, prev.map(|prev| &prev.run), &head, names)?;
         let raw = reader.i64()?;
         let off = match prev.filter(|_| same) {
             Some(prev) => prev.end() + raw,
@@ -473,11 +475,15 @@ impl Chunk {
 
     /// Its bytes; a mark section that names a char it does not hold is refused.
     pub fn write(&self, out: &mut Bytes) -> Result<(), crate::Error> {
-        segments(out, &self.text.segs)?;
+        self.write_spelled(out, Names::Indexed)
+    }
+
+    fn write_spelled(&self, out: &mut Bytes, names: Names) -> Result<(), crate::Error> {
+        segments_as(out, &self.text.segs, names)?;
         if let Some(items) = &self.items {
             return items.write(out);
         }
-        segments(out, &self.ahead.segs)?;
+        segments_as(out, &self.ahead.segs, names)?;
         self.marks.write(out, self.text.chars())?;
         out.str(&self.text.render());
         Ok(())
@@ -489,12 +495,33 @@ impl Chunk {
         Ok(out.finish())
     }
 
+    /// Its bytes as a device's store keeps them: a key of the device's own writer named by name
+    /// before the field gave it an index, as a call's table of one place spells it, every index
+    /// spelled as [`Self::encode`] spells it (docs/spec/mutations/scheduler.yaml, Unreplicated).
+    pub fn store(&self) -> Result<Vec<u8>, crate::Error> {
+        let mut out = Bytes::new();
+        self.write_spelled(&mut out, Names::Named(1))?;
+        Ok(out.finish())
+    }
+
+    /// A chunk [`Self::store`] wrote, of incarnation `inc`.
+    pub fn stored(bytes: &[u8], inc: Inc) -> Result<Self, Refusal> {
+        let mut reader = Reader::new(bytes);
+        let chunk = Self::read_spelled(&mut reader, inc, Names::Named(1))?;
+        reader.finish()?;
+        Ok(chunk)
+    }
+
     /// A chunk [`Self::write`] wrote, of incarnation `inc`; it reads alone, and what follows it
     /// is the caller's.
     pub fn read(reader: &mut Reader<'_>, inc: Inc) -> Result<Self, Refusal> {
-        let mut segs = read_segments(reader, inc)?;
+        Self::read_spelled(reader, inc, Names::Indexed)
+    }
+
+    fn read_spelled(reader: &mut Reader<'_>, inc: Inc, names: Names) -> Result<Self, Refusal> {
+        let mut segs = read_segments_as(reader, inc, names)?;
         let chars: usize = segs.iter().map(|seg| seg.len).sum();
-        let ahead = Text::new(read_segments(reader, inc)?);
+        let ahead = Text::new(read_segments_as(reader, inc, names)?);
         let marks = Marks::read(reader, chars)?;
         let at = reader.at();
         let text = reader.text()?;

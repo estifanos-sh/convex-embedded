@@ -282,7 +282,7 @@ impl Field {
                     Some(chunk) => chunk,
                     None => self.chunk_of(inc)?,
                 };
-                Some(chunk.encode().map_err(crate::fields::engine)?)
+                Some(chunk.store().map_err(crate::fields::engine)?)
             } else {
                 None
             };
@@ -328,7 +328,7 @@ impl Saved {
             match doc {
                 Doc::Container => router = unshape(bytes)?.0,
                 Doc::Chunk => {
-                    let chunk = Chunk::decode(bytes, *number)
+                    let chunk = Chunk::stored(bytes, *number)
                         .map_err(|refusal| unread("a held chunk", &refusal))?;
                     by_inc.insert(*number, chunk);
                 }

@@ -4228,13 +4228,29 @@ fn foreign(pack: &str, dir: &Path, count: u32) -> Result<Foreign, String> {
     })
 }
 
+/// What a device that does not replicate left of a scheduled append to row 0's title.
+struct Unreplicated {
+    /// Row 0's title after the job ran, and the job's failure, if it failed.
+    title: String,
+    failure: Option<String>,
+    /// Beside a held edit, once the device replicated: the `titles:edit` records the deployment
+    /// ran with the edit's text and with the job's, the jobs the scheduling call's record
+    /// scheduled there, and row 0's title once every push was answered.
+    edits: usize,
+    jobs: usize,
+    scheduled: usize,
+    answered: String,
+}
+
 /// docs/spec/mutations/scheduler.yaml, Unreplicated: a device that does not replicate runs a
-/// scheduled replicated mutation itself, and one appending to a collaborative text of row 0 of
-/// `count` writes it as a call would: no push holds its record. Answers row 0's title after the
-/// job ran, and the job's failure, if it failed.
+/// scheduled replicated mutation itself, and one appending `e` to a collaborative text of row 0
+/// of `count` writes it as a call would: no push holds its record. `beside`, an edit appending `g`
+/// to the same title is called before the job, its pushed record held, and the device then
+/// replicates: it starts its session against a deployment that answers every record applied.
 #[expect(clippy::too_many_lines, reason = "one scenario, a step after another")]
-fn scheduled(pack: &str, dir: &Path, count: u32) -> Result<(String, Option<String>), String> {
-    let (mut driven, root) = Driven::prepared(pack, None, dir, false, &|_| Ok(()))?;
+fn scheduled(pack: &str, dir: &Path, count: u32, beside: bool) -> Result<Unreplicated, String> {
+    let (mut driven, root) = Driven::prepared(pack, None, dir, beside, &|_| Ok(()))?;
+    let options = super::device::remote_options(&root)?;
     if let Some(failure) = driven.install(root, None, Vec::new())? {
         return Err(format!("install: {}", failure.message));
     }
@@ -4296,6 +4312,19 @@ fn scheduled(pack: &str, dir: &Path, count: u32) -> Result<(String, Option<Strin
     let Some(id) = row.get("_id").cloned() else {
         return Err("stand: a title has no id".to_owned());
     };
+    if beside {
+        call(
+            &mut driven,
+            CallKind::Mutation,
+            "titles:edit",
+            &object(vec![
+                ("id", id.clone()),
+                ("pos", Value::Float64(99.0)),
+                ("remove", Value::Float64(0.0)),
+                ("text", Value::String("g".to_owned())),
+            ]),
+        )?;
+    }
     call(
         &mut driven,
         CallKind::Mutation,
@@ -4305,16 +4334,16 @@ fn scheduled(pack: &str, dir: &Path, count: u32) -> Result<(String, Option<Strin
     for _ in 0..4 {
         driven.drive(Vec::new())?;
     }
-    let row = first(call(
+    let titled = |row: &Value| match row.get("title") {
+        Some(Value::String(title)) => title.clone(),
+        _ => "untitled".to_owned(),
+    };
+    let title = titled(&first(call(
         &mut driven,
         CallKind::Query,
         "titles:list",
         &object(Vec::new()),
-    )?)?;
-    let title = match row.get("title") {
-        Some(Value::String(title)) => title.clone(),
-        _ => "untitled".to_owned(),
-    };
+    )?)?);
     let failure = match call(
         &mut driven,
         CallKind::Query,
@@ -4333,37 +4362,119 @@ fn scheduled(pack: &str, dir: &Path, count: u32) -> Result<(String, Option<Strin
         }),
         _ => None,
     };
+    let mut played = super::scheduled::Played::default();
+    let answered = if beside {
+        let start = driven.next_call();
+        let hosted = driven.next_call();
+        driven.drive(vec![
+            CoreInput::Jobs { local: true },
+            CoreInput::Start {
+                call: start,
+                options,
+            },
+            CoreInput::Arrive {
+                call: hosted,
+                hosted: true,
+            },
+        ])?;
+        played.exchange(&mut driven)?;
+        let listed = call(
+            &mut driven,
+            CallKind::Query,
+            "titles:list",
+            &object(Vec::new()),
+        )?;
+        played.exchange(&mut driven)?;
+        listed
+            .as_array()
+            .and_then(|rows| {
+                rows.iter()
+                    .map(titled)
+                    .find(|title| title.starts_with("t0"))
+            })
+            .unwrap_or_else(|| "nothing".to_owned())
+    } else {
+        String::new()
+    };
     let step = driven.step;
     driven
         .core
         .close(super::device::now(step + 1))
         .map_err(|error| error.to_string())?;
-    Ok((title, failure))
+    Ok(Unreplicated {
+        title,
+        failure,
+        edits: played.ran("titles:edit", "g"),
+        jobs: played.ran("titles:edit", "e"),
+        scheduled: played.scheduled("later:edit"),
+        answered,
+    })
 }
 
 /// docs/spec/mutations/scheduler.yaml, Unreplicated
 fn schedules(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     let (few, many) = (
-        scheduled(pack, &dir.join("scheduled-n"), n)?,
-        scheduled(pack, &dir.join("scheduled-10n"), 10 * n)?,
+        scheduled(pack, &dir.join("scheduled-n"), n, false)?,
+        scheduled(pack, &dir.join("scheduled-10n"), 10 * n, false)?,
     );
     println!(
         "stand {n} and {} rows, a device that does not replicate running a scheduled append to row 0's title: {} and {}, the job failing {} and {}",
         10 * n,
-        few.0,
-        many.0,
-        few.1.as_deref().unwrap_or("never"),
-        many.1.as_deref().unwrap_or("never")
+        few.title,
+        many.title,
+        few.failure.as_deref().unwrap_or("never"),
+        many.failure.as_deref().unwrap_or("never")
     );
-    let lost = |(title, _): &(String, Option<String>)| u64::from(title != "t0e");
-    Ok(super::none(
+    let lost = |ran: &Unreplicated| u64::from(ran.title != "t0e" || ran.failure.is_some());
+    let mut pass = super::none(
         "Unreplicated",
         "scheduled collaborative writes a device that does not replicate lost",
         "writes",
         u64::from(n),
         lost(&few),
         lost(&many),
-    ))
+    );
+    let (few, many) = (
+        scheduled(pack, &dir.join("beside-n"), n, true)?,
+        scheduled(pack, &dir.join("beside-10n"), 10 * n, true)?,
+    );
+    println!(
+        "stand {n} and {} rows, a held edit appending g to row 0's title, then a scheduled append of e the device ran unreplicated: {} and {}, the job failing {} and {}; once it replicated, {} and {}, the deployment running the edit {} and {} times, the job's write {} and {}, and scheduling the job {} and {}",
+        10 * n,
+        few.title,
+        many.title,
+        few.failure.as_deref().unwrap_or("never"),
+        many.failure.as_deref().unwrap_or("never"),
+        few.answered,
+        many.answered,
+        few.edits,
+        many.edits,
+        few.jobs,
+        many.jobs,
+        few.scheduled,
+        many.scheduled
+    );
+    let order = |ran: &Unreplicated| {
+        u64::from(ran.title != "t0ge" || ran.failure.is_some() || ran.edits != 1)
+    };
+    pass &= super::none(
+        "Unreplicated",
+        "a held edit and a job's write of one title not both kept in order",
+        "titles",
+        u64::from(n),
+        order(&few),
+        order(&many),
+    );
+    let pushed = |ran: &Unreplicated| u64::try_from(ran.jobs).unwrap_or(u64::MAX);
+    pass &= super::none(
+        "Unreplicated",
+        "job writes the deployment ran from the device's pushes once it replicated",
+        "runs",
+        u64::from(n),
+        pushed(&few),
+        pushed(&many),
+    );
+    Ok(pass)
 }
 
 /// Each open's answer bytes, in order.
@@ -4872,6 +4983,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     pass &= rejects(pack, dir, 50)?;
     pass &= clears(pack, dir, 50)?;
     pass &= flights(pack, dir, 50)?;
+    pass &= schedules(pack, dir, 5)?;
     pass &= listing(
         "Taken",
         "pages reloaded offline over a split's half",

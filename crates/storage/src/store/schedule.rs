@@ -162,14 +162,8 @@ impl Txn<'_> {
                         ));
                     }
                 }
-                ScheduledState::Complete if existing_mapping.is_some() => {}
-                ScheduledState::Canceled => {}
-                _ => {
-                    return Err(StorageError::Unsatisfiable(format!(
-                        "cannot remotely complete schedule in {} state",
-                        current.state.as_str()
-                    )));
-                }
+                // docs/spec/mutations/scheduler.yaml, Unreplicated
+                ScheduledState::Complete | ScheduledState::Failed | ScheduledState::Canceled => {}
             }
 
             if existing_mapping.is_none() {
