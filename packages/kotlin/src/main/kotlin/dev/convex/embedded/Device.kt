@@ -379,6 +379,7 @@ internal class Device private constructor(
       ?: StoreFailure(Failure(code = "EMBEDDED_RUNTIME", message = "embedded store ended: $error"))
     val unknown = StoreFailure(Failure(code = "EMBEDDED_COMMIT_INDETERMINATE", message = ended.failure.message))
     state = State.Closed(ended)
+    handed.clear()
     for ((call, answered) in answers) answered.completeExceptionally(if (call in writes) unknown else ended)
     answers.clear()
     writes.clear()

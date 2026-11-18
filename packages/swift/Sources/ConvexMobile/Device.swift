@@ -361,6 +361,7 @@ final class Device: CorePerformer, @unchecked Sendable {
     let unknown = Wire.Refused(
       failure: Wire.Failure(code: "EMBEDDED_COMMIT_INDETERMINATE", message: ended.failure.message))
     state = .closed(ended)
+    handed.clear()
     let waiting = answers
     let written = writes
     answers = [:]

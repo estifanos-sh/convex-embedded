@@ -115,11 +115,21 @@ export class Performer {
     if (given.kind === "call" || given.kind === "commit") this.ordered.add(call);
     if (given.kind === "commit" || (given.kind === "call" && given.request.kind === "mutation"))
       this.writes.add(call);
-    if (given.kind === "call" && given.request.kind === "mutation") this.untaken++;
+    const mutation = given.kind === "call" && given.request.kind === "mutation";
+    if (mutation) this.untaken++;
     const answered = new Promise<CoreAnswer>((resolve, reject) => {
       this.answers.set(call, { resolve, reject, told });
       if (taken !== undefined) this.taking.set(call, taken);
-      this.inputs.give(given);
+      try {
+        this.inputs.give(given);
+      } catch (error) {
+        this.answers.delete(call);
+        this.ordered.delete(call);
+        this.writes.delete(call);
+        this.taking.delete(call);
+        if (mutation && this.state.kind === "open") this.untaken--;
+        throw error;
+      }
     });
     return { call, answered };
   }

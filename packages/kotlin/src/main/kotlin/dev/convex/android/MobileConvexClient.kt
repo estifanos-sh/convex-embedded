@@ -250,8 +250,8 @@ class MobileConvexClient(
         try {
             return hosted { device ->
                 val request = device.request(kind, name, encode(args), landed)
-                opened = true
                 val (call, answered) = device.open { id -> CoreInput.Call(id, request) }
+                opened = true
                 val answer = try {
                     answered.await()
                 } catch (error: CancellationException) {
