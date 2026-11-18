@@ -10,7 +10,9 @@
 //! - `endpoint gate`: the vendored iroh endpoint against stock iroh and `iroh-relay`
 //!   (`endpoint.rs`, the `endpoint` feature);
 //! - `book gate`: what one DNS-SD report costs the address book (`book.rs`, the `endpoint`
-//!   feature).
+//!   feature);
+//! - `mdns probe`: the Linux endpoint's Multicast DNS responder on hostile packets (`mdns.rs`, the
+//!   `endpoint` feature).
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -33,6 +35,8 @@ mod endpoint;
 mod fixture;
 #[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
 mod gate;
+#[cfg(all(feature = "endpoint", not(target_arch = "wasm32")))]
+mod mdns;
 #[cfg(not(target_arch = "wasm32"))]
 mod memory;
 mod merge;
@@ -69,6 +73,8 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "endpoint" => endpoint::run(rest),
         #[cfg(all(feature = "endpoint", not(target_arch = "wasm32")))]
         Some((measure, rest)) if measure == "book" => book::run(rest),
+        #[cfg(all(feature = "endpoint", not(target_arch = "wasm32")))]
+        Some((measure, rest)) if measure == "mdns" => mdns::run(rest),
         #[cfg(all(feature = "runtime", not(target_arch = "wasm32")))]
         Some((measure, [pack, icu])) if measure == "gate" => {
             gate::serve(std::path::Path::new(pack), icu);
@@ -76,7 +82,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: bench scale | merge | memory [dir] | derive | gate <pack> <icu> | core <pack> [dir] | endpoint gate [rounds]"
+                "usage: bench scale | merge | memory [dir] | derive | gate <pack> <icu> | core <pack> [dir] | endpoint gate [rounds] | book gate | mdns probe"
             );
             ExitCode::FAILURE
         }

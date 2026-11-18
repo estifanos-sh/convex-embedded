@@ -25,10 +25,16 @@ import kotlinx.coroutines.launch
  * Apple's `dns_sd` reports (`crates/host/src/endpoint/discovery.rs`).
  *
  * Nothing here waits on time, and the responder's clocks are the system's. A browse starts when a
- * Wi-Fi or Ethernet network appears, goes, or its addresses change; a found instance opens a
- * service-info callback, which reports its addresses and every change to them, and a lost one
- * ends it. Every callback runs on the device's thread. Browsing needs `registerServiceInfoCallback`
- * (API 34); below it the device only advertises.
+ * Wi-Fi or Ethernet network appears, goes, or the set of its addresses changes: a change to an
+ * address's flags or lifetimes (a router's advertisement refreshes them) is no change, since
+ * [LinkAddress]'s equality counts them; a found instance opens a service-info callback, which
+ * reports its addresses and every change to them, and a lost one ends it. Every callback runs on
+ * the device's thread, and [close] is called on it.
+ *
+ * Browsing needs `registerServiceInfoCallback` (API 34); below it the device advertises and does
+ * not browse, since following addresses through `resolveService` would be a second
+ * implementation of the browse (docs/spec/sync/peers.yaml, Advertised): such a device is found by
+ * its peers and joins by ticket through the relay.
  */
 internal class Nearby(private val device: Device, context: Context, key: ByteArray, port: Int) {
   private val nsd = context.getSystemService(NsdManager::class.java)
@@ -56,7 +62,7 @@ internal class Nearby(private val device: Device, context: Context, key: ByteArr
     browsing?.open()
   }
 
-  /** Ends the advertisement and the browse. */
+  /** Ends the advertisement and the browse, on the device's thread. */
   fun close() {
     if (!open) return
     open = false
@@ -70,7 +76,7 @@ internal class Nearby(private val device: Device, context: Context, key: ByteArr
     private val executor = device.host.asExecutor()
     private var listener: Listener? = null
     /** Each network's addresses, whose change starts the browse again. */
-    private val links = HashMap<Network, List<LinkAddress>>()
+    private val links = HashMap<Network, Set<InetAddress>>()
     private val instances = HashMap<String, Instance>()
     /** The instances naming each key, by its label. */
     private val keys = HashMap<String, MutableSet<Instance>>()
@@ -78,7 +84,7 @@ internal class Nearby(private val device: Device, context: Context, key: ByteArr
 
     private val networks = object : ConnectivityManager.NetworkCallback() {
       override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
-        val addresses = properties.linkAddresses
+        val addresses = properties.linkAddresses.mapTo(HashSet(), LinkAddress::getAddress)
         device.scope.launch {
           if (open && links.put(network, addresses) != addresses) restart()
         }

@@ -32,6 +32,7 @@ endpoint = [
   "dep:bytes",
   "dep:getrandom04",
   "dep:host",
+  "host/bench",
   "host/endpoint",
   "dep:iroh",
   "dep:iroh-relay",

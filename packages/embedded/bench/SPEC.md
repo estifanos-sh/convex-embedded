@@ -279,7 +279,11 @@ alone, at the addresses its book holds and then through a local `iroh-relay` wit
 link opens on both ends with the other's key proven by TLS (docs/spec/sync/peers.yaml, Book,
 Advertised and Dialed, `bench/runner/nearby.ts`, `bench/nearby.ts`). `bench book gate` counts the
 allocations and bytes a DNS-SD report costs the core's turn and the store's write, with 8 and 80
-peers in the book (`crates/bench/src/book.rs`).
+peers in the book (`crates/bench/src/book.rs`). `bench mdns probe` drives the Linux endpoint's
+Multicast DNS responder with packets anyone on the link can send: pointer chains, names past 255
+octets, empty and foreign PTRs, floods of new names and addresses, a cache flush, two responders
+and a peer answering with the prober's own key, and 4000 mutated packets; it counts what each walks,
+sends, holds and allocates, and fails on a panic or a bound broken (`crates/bench/src/mdns.rs`).
 `--host node --venue backend` (or `--host bun`) races the replication workloads (`remote-edits`, `catch-up`, `push`)
 against a private local backend, and writes beside its report what the backend ran over each timed
 part: every function's executions, time and documents read and written, from `convex logs --jsonl`

@@ -83,8 +83,11 @@ Advertised:
     addresses, and its TXT record is the one string `k=` and the same 52 characters. A reader takes the key from `k` alone, since a resolver renames an instance
     that collides; it matches TXT keys without regard to case and the first `k` decides, it ignores a
     TXT key it does not know, a service whose `k` has no value or does not decode, and its own key,
-    and it uses no address that is IPv6 link-local.
-  from: [Book, principles.Events]
+    and it uses no address that is IPv6 link-local. Android below API 34 advertises and does not
+    browse: following an instance's addresses needs `registerServiceInfoCallback` (API 34), and a
+    second path through `resolveService` would be a second implementation of the browse, so such a
+    device is found by its peers and joins by ticket through the relay.
+  from: [Book, principles.Events, principles.OnePath]
   checked: [nearby]
   source:
     - name: RFC 6763, DNS-Based Service Discovery
