@@ -258,7 +258,14 @@ Taken:
     call would otherwise hand the page a field without the write, and the page's next whole value
     of it, diffed against a base holding every row of its writer (fields/base.yaml, Device),
     deletes what the write inserted and inserts again what it deleted. A worker tells it of a
-    turn of a transport that takes every call given before it began (`Loop`).
+    turn of a transport that takes every call given before it began (`Loop`). A native host's
+    application, which lands each turn's answers on a thread of its own after the core's thread
+    released them, counts the mutations it makes where it makes them and holds every turn's
+    answers while one is untaken; the host loop, whose inbox orders every call before the turn
+    that takes it, tells after each turn's answers how many mutation calls the turn took
+    (`took`), and the application lands what it held with the turn that takes its last, each
+    subscriber hearing only its last answer. A mutation that never reached the core is counted
+    back.
   from: [OwnWrites, Landed, fields/base.Device, principles.NoLoss]
   checked: [taken]
 

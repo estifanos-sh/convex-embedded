@@ -832,6 +832,7 @@ extension Wire {
     case status(status: Status)
     case migrated(phase: String, records: UInt32)
     case ended(failure: Failure)
+    case took(writes: UInt32)
   }
 
   static func writeScalar(_ out: Writer, _ value: Scalar) throws {
@@ -2581,11 +2582,14 @@ extension Wire {
       case .ended(let f_failure):
       out.u32(22)
       try Wire.writeFailure(out, f_failure)
+      case .took(let f_writes):
+      out.u32(23)
+      out.u32(f_writes)
     }
   }
 
   static func readCoreEffect(_ input: Reader) throws -> CoreEffect {
-    switch try input.tag(23) {
+    switch try input.tag(24) {
       case 0:
       let f_call = try input.u32()
       let f_answer = try Wire.readCoreAnswer(input)
@@ -2671,9 +2675,12 @@ extension Wire {
       let f_phase = try input.str()
       let f_records = try input.u32()
       return .migrated(phase: f_phase, records: f_records)
-      default:
+      case 22:
       let f_failure = try Wire.readFailure(input)
       return .ended(failure: f_failure)
+      default:
+      let f_writes = try input.u32()
+      return .took(writes: f_writes)
     }
   }
 

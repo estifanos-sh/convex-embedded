@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, Reply};
+use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Failure, Reply};
 use kernel::Core;
 
 use crate::Settled;
@@ -283,6 +283,7 @@ impl Runner {
             return Wake::default();
         }
         let inputs = std::mem::take(&mut self.inputs);
+        let writes = inputs.iter().filter(|input| mutation(input)).count();
         let reply = self.core.run(self.clock.last, inputs);
         let mut turn = match Turn::read(reply) {
             Ok(turn) => turn,
@@ -291,6 +292,9 @@ impl Runner {
                 return Wake::default();
             }
         };
+        if let Ok(writes @ 1..) = u32::try_from(writes) {
+            turn.took(writes);
+        }
         let wake = Wake {
             busy: turn.busy,
             at: turn.at,
@@ -372,6 +376,21 @@ impl Runner {
             State::Open | State::Failed(_) => {}
         }
     }
+}
+
+/// Whether `input` is an application's mutation call, which a turn that takes it tells the
+/// application it took (docs/spec/queries/watches.yaml, Taken).
+const fn mutation(input: &CoreInput<'_>) -> bool {
+    matches!(
+        input,
+        CoreInput::Call {
+            request: CallRequest {
+                kind: CallKind::Mutation,
+                ..
+            },
+            ..
+        }
+    )
 }
 
 #[cold]

@@ -1,0 +1,395 @@
+//! `taken <pack> [dir]`: docs/spec/queries/watches.yaml, Taken, on the native host loop every iOS,
+//! Android and React Native store runs (`host::Host`), over the bench application's pack. The
+//! gate is the application thread: the loop's performer posts each turn's application reply to it,
+//! as a platform posts a turn to its main or JavaScript thread, and it lands them as every native
+//! host does: it counts the mutations it makes and, while one is untaken, holds what it is posted
+//! until a turn tells it took the last (`took`), each watch then hearing only its last answer; a
+//! loop that tells no `took` is landed as it posts. One offline device shows a note's rich text
+//! and writes it whole, as a typist does (docs/spec/fields/base.yaml, Device). It writes `a`,
+//! waits until the loop posted the answer holding `a`, which it has not landed, then writes `ab`,
+//! and writes the first answer it is handed after that with `c`. The note must end `abc`, and
+//! every answer handed after `ab` must hold `b`. Each wait ends on the loop's post; the hang guard
+//! bounds it.
+
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
+
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Failure, Reply};
+use host::{Host, Once, Performer, Turn};
+use value::{Object, Value};
+
+use super::device::{place, request, schema};
+use super::driver::SIGNED_OUT;
+
+const HANG: Duration = Duration::from_secs(20);
+const WATCHED: &str = "notes:whole";
+
+/// The application's end of the loop: each turn's application reply, as the loop posted it.
+struct Posting {
+    posted: Sender<Vec<u8>>,
+}
+
+impl Performer for Posting {
+    fn perform(&mut self, turn: Turn) -> Result<(), Failure> {
+        if let (_, Some(app)) = turn.split() {
+            self.posted.send(app).ok();
+        }
+        Ok(())
+    }
+
+    fn failed(&mut self, failure: &Failure) {
+        self.posted.send(Reply::failed(failure)).ok();
+    }
+}
+
+/// The application thread, landing what the loop posts by the rule every native host keeps.
+struct App {
+    host: Host,
+    posted: Receiver<Vec<u8>>,
+    /// Replies posted and not yet read.
+    waiting: Vec<Vec<u8>>,
+    made: u32,
+    taken: u32,
+    told: bool,
+    behind: Vec<CoreEffect>,
+    held: Option<Vec<u8>>,
+    watch: u32,
+    /// Each text the watch was handed, in order.
+    shown: Vec<String>,
+    settled: Vec<(u32, CoreAnswer)>,
+    replies: u64,
+    holds: u64,
+    took_bytes: u64,
+}
+
+impl App {
+    fn give(&mut self, input: CoreInput<'static>) -> Result<u32, String> {
+        if matches!(
+            &input,
+            CoreInput::Call { request, .. } if request.kind == CallKind::Mutation
+        ) {
+            self.made += 1;
+        }
+        self.host
+            .give(vec![input])
+            .map_err(|failure| failure.message)
+    }
+
+    fn call(&mut self, kind: CallKind, name: &str, args: &Value) -> Result<u32, String> {
+        self.give(CoreInput::Call {
+            call: 0,
+            request: request(kind, name, args),
+        })
+    }
+
+    /// The next reply the loop posts, without landing it.
+    fn post(&mut self) -> Result<(), String> {
+        let reply = self
+            .posted
+            .recv_timeout(HANG)
+            .map_err(|_| "the loop posted nothing past the hang guard".to_owned())?;
+        self.waiting.push(reply);
+        Ok(())
+    }
+
+    /// Lands every reply posted so far, as one platform task does.
+    fn land(&mut self) -> Result<(), String> {
+        for reply in std::mem::take(&mut self.waiting) {
+            self.replies += 1;
+            let mut effects = Vec::new();
+            Reply::decode(&reply, &mut |input| {
+                input.bool()?;
+                if input.bool()? {
+                    input.f64()?;
+                }
+                while !input.rest().is_empty() {
+                    let before = input.rest().len();
+                    let effect = CoreEffect::decode(input)?;
+                    if let CoreEffect::Took { writes } = effect {
+                        self.took_bytes += (before - input.rest().len()) as u64;
+                        self.taken += writes;
+                        self.told = true;
+                    }
+                    effects.push(effect);
+                }
+                Ok(())
+            })
+            .map_err(|failure| failure.message)?;
+            self.behind.extend(effects);
+            if self.told && self.taken < self.made {
+                self.holds += 1;
+                continue;
+            }
+            self.hand()?;
+        }
+        Ok(())
+    }
+
+    /// Hands every effect held: each publication lands over the answer held, and the watch hears
+    /// only the last.
+    fn hand(&mut self) -> Result<(), String> {
+        let mut moved = false;
+        for effect in std::mem::take(&mut self.behind) {
+            match effect {
+                CoreEffect::Publish {
+                    subscribers,
+                    answer,
+                    edits,
+                    puts,
+                    ..
+                } if subscribers.contains(&self.watch) => {
+                    if let Some(CoreAnswer::Returned { value }) = answer {
+                        self.held = Some(value);
+                    } else if let (Some(edits), Some(held)) = (edits, &self.held) {
+                        self.held = Some(
+                            super::edited::apply(held, &edits, &puts.unwrap_or_default())
+                                .map_err(|refusal| format!("{refusal:?}"))?,
+                        );
+                    }
+                    moved = true;
+                }
+                CoreEffect::Settle { call, answer } => self.settled.push((call, answer)),
+                _ => {}
+            }
+        }
+        if moved && let Some(text) = self.text() {
+            self.shown.push(text);
+        }
+        Ok(())
+    }
+
+    fn text(&self) -> Option<String> {
+        let row = Value::decode(self.held.as_ref()?).ok()?;
+        match row.get("body")?.get("text")? {
+            Value::String(text) => Some(text.clone()),
+            _ => None,
+        }
+    }
+
+    fn answer(&self, call: u32) -> Option<&CoreAnswer> {
+        self.settled
+            .iter()
+            .find(|(settled, _)| *settled == call)
+            .map(|(_, answer)| answer)
+    }
+
+    /// Lands what the loop posts until `call` settled.
+    fn until(&mut self, call: u32) -> Result<CoreAnswer, String> {
+        loop {
+            if let Some(answer) = self.answer(call) {
+                return Ok(answer.clone());
+            }
+            self.post()?;
+            self.land()?;
+        }
+    }
+}
+
+fn object(fields: Vec<(&str, Value)>) -> Value {
+    let mut object = Object::new();
+    for (name, value) in fields {
+        object.insert(name.to_owned(), value);
+    }
+    Value::Object(object)
+}
+
+fn rich(id: &Value, text: &str) -> Value {
+    object(vec![
+        ("id", id.clone()),
+        (
+            "body",
+            object(vec![
+                ("text", Value::String(text.to_owned())),
+                ("marks", Value::Array(Vec::new())),
+            ]),
+        ),
+    ])
+}
+
+fn opened(pack: &str, dir: &Path) -> Result<(Host, Receiver<Vec<u8>>, String), String> {
+    std::fs::remove_dir_all(dir).ok();
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let placed = place(pack, &dir.join("pack"))?;
+    let db = dir.join("device.db").to_string_lossy().into_owned();
+    {
+        let store =
+            storage::EmbeddedStore::open(&db, "", SIGNED_OUT, [9; 32], super::device::now(1))
+                .map_err(|error| error.to_string())?;
+        store
+            .migration()
+            .prepare(&schema(&placed)?)
+            .map_err(|error| error.to_string())?;
+    }
+    let (posted, posts) = mpsc::channel();
+    let (opened, opening) = mpsc::channel();
+    Host::open(
+        db,
+        None,
+        Some(SIGNED_OUT.to_owned()),
+        Box::new(Posting { posted }),
+        Once::new(
+            Box::new(move |host| {
+                opened.send(host).ok();
+            }),
+            || {
+                Err(Failure::coded(
+                    "EMBEDDED_STORE_ENDED",
+                    "the open was dropped",
+                ))
+            },
+        ),
+    );
+    let host = opening
+        .recv_timeout(HANG)
+        .map_err(|_| "the store never opened".to_owned())?
+        .map_err(|failure| failure.message)?;
+    Ok((host, posts, placed.root))
+}
+
+fn returned(answer: &CoreAnswer, what: &str) -> Result<Value, String> {
+    match answer {
+        CoreAnswer::Returned { value } => {
+            Value::decode(value).map_err(|_| format!("{what}: no value"))
+        }
+        CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => {
+            Err(format!("{what} failed: {}", failure.message))
+        }
+        _ => Err(format!("{what} did not return")),
+    }
+}
+
+/// The application over a fresh store of `pack`, its functions installed, offline, watching a new
+/// note until it shows its empty text: the note's id.
+fn watching(pack: &str, dir: &Path) -> Result<(App, Value), String> {
+    let (host, posted, root) = opened(pack, dir)?;
+    let mut app = App {
+        host,
+        posted,
+        waiting: Vec::new(),
+        made: 0,
+        taken: 0,
+        told: false,
+        behind: Vec::new(),
+        held: None,
+        watch: 0,
+        shown: Vec::new(),
+        settled: Vec::new(),
+        replies: 0,
+        holds: 0,
+        took_bytes: 0,
+    };
+    let install = app.give(CoreInput::Install {
+        call: 0,
+        root,
+        files: Vec::new(),
+        icu: None,
+        key: None,
+        cache: None,
+    })?;
+    app.give(CoreInput::Jobs { local: true })?;
+    app.give(CoreInput::Network { online: false })?;
+    if let CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } = app.until(install)? {
+        return Err(format!("install: {}", failure.message));
+    }
+    let create = app.call(CallKind::Mutation, "notes:create", &object(Vec::new()))?;
+    let id = returned(&app.until(create)?, "notes:create")?;
+    app.watch = app.give(CoreInput::Watch {
+        watch: 0,
+        provider: 0,
+        request: request(CallKind::Query, WATCHED, &object(vec![("id", id.clone())])),
+        hosted: false,
+    })?;
+    while app.shown.last().is_none_or(|text| !text.is_empty()) {
+        app.post()?;
+        app.land()?;
+    }
+    Ok((app, id))
+}
+
+/// Whether a reply the loop posted and the application has not landed publishes an answer.
+fn publishes(reply: &[u8]) -> bool {
+    let mut found = false;
+    Reply::decode(reply, &mut |input| {
+        input.bool()?;
+        if input.bool()? {
+            input.f64()?;
+        }
+        while !input.rest().is_empty() {
+            found |= matches!(CoreEffect::decode(input)?, CoreEffect::Publish { .. });
+        }
+        Ok(())
+    })
+    .ok();
+    found
+}
+
+fn typed(pack: &str, dir: &Path) -> Result<bool, String> {
+    let (mut app, id) = watching(pack, dir)?;
+    let first = app.call(CallKind::Mutation, "notes:write", &rich(&id, "a"))?;
+    let posted = app.replies;
+    while !app.waiting.iter().any(|reply| publishes(reply)) {
+        app.post()?;
+    }
+    let second = app.call(CallKind::Mutation, "notes:write", &rich(&id, "ab"))?;
+    let after = app.shown.len();
+    app.land()?;
+    while app.shown.len() == after {
+        app.post()?;
+        app.land()?;
+    }
+    let read = app.shown[after].clone();
+    let keystroke = app.call(
+        CallKind::Mutation,
+        "notes:write",
+        &rich(&id, &format!("{read}c")),
+    )?;
+    for call in [first, second, keystroke] {
+        returned(&app.until(call)?, "notes:write")?;
+    }
+    let handed = &app.shown[after..];
+    let lacking = handed.iter().filter(|text| !text.contains('b')).count();
+    let ended = app.shown.last().cloned().unwrap_or_default();
+    println!(
+        "H8 host taken: handed [{}] after `ab`, {lacking} of {} lack `b`, ends \"{ended}\"; \
+         {} replies landed from `a`'s answer on, {} of them held; `took` {} bytes over {} mutations ({} told)",
+        handed.join(", "),
+        handed.len(),
+        app.replies - posted,
+        app.holds,
+        app.took_bytes,
+        app.made,
+        app.taken,
+    );
+    let (stopped, stopping) = mpsc::channel();
+    app.host.close(Once::new(
+        Box::new(move |closed| {
+            stopped.send(closed).ok();
+        }),
+        || Ok(()),
+    ));
+    stopping.recv_timeout(HANG).ok();
+    Ok(lacking == 0 && ended == "abc")
+}
+
+pub(crate) fn run(args: &[String]) -> ExitCode {
+    let Some(pack) = args.first() else {
+        eprintln!("usage: bench scale taken <pack> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = args.get(1).map_or_else(
+        || std::env::temp_dir().join("taken-host"),
+        std::path::PathBuf::from,
+    );
+    let gated = typed(pack, &dir);
+    std::fs::remove_dir_all(&dir).ok();
+    match gated {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("H8 host taken: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

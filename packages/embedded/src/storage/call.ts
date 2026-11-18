@@ -458,7 +458,8 @@ export type CoreEffect =
   | { kind: "tick"; tick: Tick }
   | { kind: "status"; status: Status }
   | { kind: "migrated"; phase: string; records: number }
-  | { kind: "ended"; failure: Failure };
+  | { kind: "ended"; failure: Failure }
+  | { kind: "took"; writes: number };
 
 function writeScalar(out: Writer, value: Scalar): void {
   switch (value.kind) {
@@ -1857,7 +1858,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(23)) {
+  switch (input.tag(24)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -2043,9 +2044,14 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    default: {
+    case 22: {
       const $failure = readFailure(input);
       const result: Extract<CoreEffect, { kind: "ended" }> = { kind: "ended", failure: $failure };
+      return result;
+    }
+    default: {
+      const $writes = input.u32();
+      const result: Extract<CoreEffect, { kind: "took" }> = { kind: "took", writes: $writes };
       return result;
     }
   }

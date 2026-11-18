@@ -66,6 +66,12 @@ export class Performer {
   private readonly taking = new Map<number, () => void>();
   /** The last call given before the turn whose reply comes next began. */
   private took = 0;
+  /**
+   * {@link Taken}: the mutation calls given that no turn is known to have taken, and the effects
+   * of every turn received while one is, held until a turn takes the last.
+   */
+  private untaken = 0;
+  private behind: CoreEffect[] = [];
   /** The landing the core's last `landed` effect named. */
   private stamp: number | undefined;
   /**
@@ -109,6 +115,7 @@ export class Performer {
     if (given.kind === "call" || given.kind === "commit") this.ordered.add(call);
     if (given.kind === "commit" || (given.kind === "call" && given.request.kind === "mutation"))
       this.writes.add(call);
+    if (given.kind === "call" && given.request.kind === "mutation") this.untaken++;
     const answered = new Promise<CoreAnswer>((resolve, reject) => {
       this.answers.set(call, { resolve, reject, told });
       if (taken !== undefined) this.taking.set(call, taken);
@@ -123,6 +130,7 @@ export class Performer {
    */
   exchanging(): void {
     this.took = this.calls;
+    this.untaken = 0;
   }
 
   /**
@@ -146,11 +154,13 @@ export class Performer {
   /**
    * Performs the effects a turn released and answers what it left owed. It never throws: a turn
    * whose effects fail to perform ends the core ({@link Turn}), after the settlements it already
-   * released are told.
+   * released are told. A turn received while a mutation call given is untaken is held, and the
+   * turn that takes the last performs every one held with its own as one landing, at its own, so
+   * each watch hears only its last answer ({@link Taken}).
    */
   receive(bytes: Uint8Array): Step {
     if (this.state.kind === "closed") return { busy: false };
-    const effects: CoreEffect[] = [];
+    let effects: CoreEffect[] = [];
     let step: Step;
     try {
       step = reply(bytes, (input) => {
@@ -163,6 +173,12 @@ export class Performer {
       this.fail(error);
       return { busy: false };
     }
+    for (const effect of effects) if (effect.kind === "took") this.untaken -= effect.writes;
+    if (this.untaken > 0) {
+      this.behind.push(...effects);
+      return step;
+    }
+    if (this.behind.length > 0) effects = this.release(effects);
     const took = this.took;
     let transition = new Transition(this.stamp);
     let hand = this.hand(transition);
@@ -214,9 +230,27 @@ export class Performer {
     this.ordered.clear();
     this.writes.clear();
     this.taking.clear();
+    this.untaken = 0;
+    this.behind = [];
     const frames = this.frames;
     this.frames = new Map();
     for (const held of frames.values()) for (const unread of held) unread(error.message);
+  }
+
+  /**
+   * {@link Taken}: the effects held and then `effects`, their publications under the last landing
+   * among them alone.
+   */
+  private release(effects: CoreEffect[]): CoreEffect[] {
+    const held = [...this.behind, ...effects];
+    this.behind = [];
+    let landed: CoreEffect | undefined;
+    const rest: CoreEffect[] = [];
+    for (const effect of held) {
+      if (effect.kind === "landed") landed = effect;
+      else rest.push(effect);
+    }
+    return landed === undefined ? rest : [landed, ...rest];
   }
 
   /** {@link Taken}: tells each call through `took` that a turn took it. */
@@ -242,6 +276,7 @@ export class Performer {
   private perform(effect: CoreEffect, transition: Transition, hand: () => void): void {
     switch (effect.kind) {
       case "landed":
+      case "took":
         return;
       case "settle": {
         const answer = this.answers.get(effect.call);

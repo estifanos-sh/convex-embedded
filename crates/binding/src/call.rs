@@ -3128,6 +3128,9 @@ pub enum CoreEffect {
     Ended {
         failure: Failure,
     },
+    Took {
+        writes: u32,
+    },
 }
 
 impl CoreEffect {
@@ -3276,11 +3279,15 @@ impl CoreEffect {
                 out.u64(22);
                 failure.encode(out);
             }
+            Self::Took { writes } => {
+                out.u64(23);
+                out.u32(*writes);
+            }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(23)? {
+        Ok(match input.tag(24)? {
             0 => Self::Settle {
                 call: input.u32()?,
                 answer: CoreAnswer::decode(input)?,
@@ -3361,8 +3368,11 @@ impl CoreEffect {
                 phase: input.str()?,
                 records: input.u32()?,
             },
-            _ => Self::Ended {
+            22 => Self::Ended {
                 failure: Failure::decode(input)?,
+            },
+            _ => Self::Took {
+                writes: input.u32()?,
             },
         })
     }
@@ -3383,7 +3393,7 @@ impl CoreEffect {
     /// Reads one effect, deciding from its tag how much of it to decode: an effect the loop
     /// answers is decoded, any other left unread.
     pub fn peek(input: &mut Reader<'_>) -> Result<Result<CoreEffect, Unread>, Refusal> {
-        Ok(match input.tag(23)? {
+        Ok(match input.tag(24)? {
             0 => Err(Unread::Settle { call: input.u32()? }),
             1 => {
                 input.u32()?;
@@ -3433,6 +3443,10 @@ impl CoreEffect {
             }
             11 | 13 => {
                 input.slice()?;
+                Err(Unread::Passed)
+            }
+            12 | 22 => {
+                Failure::skip(input)?;
                 Err(Unread::Passed)
             }
             14 => {
@@ -3489,7 +3503,7 @@ impl CoreEffect {
                 Err(Unread::Passed)
             }
             _ => {
-                Failure::skip(input)?;
+                input.u32()?;
                 Err(Unread::Passed)
             }
         })

@@ -232,6 +232,7 @@ internal class Device private constructor(
     val call = give(input)
     val closed = state as? State.Closed
     if (closed != null) {
+      if (input is CoreInput.Call && input.request.kind == CallKind.Mutation) handed.unmake()
       answered.completeExceptionally(closed.error ?: StoreFailure(ENDED))
     } else {
       answers[call] = answered
@@ -290,18 +291,18 @@ internal class Device private constructor(
   /**
    * Hands a turn's answers to their subscribers in one block on the main thread, so every watch
    * holds its answer before any later main-thread work reads one (docs/spec/queries/watches.yaml,
-   * Transition). A block still queued once [close] began hands nothing. The landing the turn stood
-   * at, [stood] when it moved, is the one its calls name once the block ran. Its settlements are
+   * Transition), unless a mutation the client made is still untaken (Taken): [handed] holds it
+   * then. A block still queued once [close] began hands nothing. The landing the turn stood at,
+   * [stood] when it moved, is the one its calls name once the block handed it. Its settlements are
    * told once it is queued, so a caller resumed on the main thread runs after it, and a main
    * thread blocked on one is not needed to settle it (docs/spec/fields/base.yaml, Device).
    */
   private fun land(turn: Turn, stood: Long?) {
-    if (turn.landing.isEmpty() && stood == null) return
+    if (turn.landing.isEmpty() && stood == null && turn.took == 0) return
     val at = stamp
     main {
       if (!shut) {
-        handed.at = at
-        for (hand in turn.landing) hand()
+        for (hand in handed.land(at, turn.landing, turn.took)) hand()
       }
     }
   }
@@ -359,11 +360,12 @@ internal class Device private constructor(
         effect.subscribers.forEach { subscriber ->
           watches[subscriber]
             ?.publish(effect.answer, effect.edits, effect.puts) { give(CoreInput.Unheld(subscriber)) }
-            ?.let { turn.landing.add(it) }
+            ?.let { turn.landing.add(subscriber to it) }
         }
       is CoreEffect.Fetch -> transfers.fetch(effect.op, effect.request)
       is CoreEffect.Ended -> Log.e("ConvexEmbedded", effect.failure.message)
       is CoreEffect.Landed -> stamp = effect.at
+      is CoreEffect.Took -> turn.took += effect.writes.toInt()
     }
   }
 
@@ -418,6 +420,7 @@ internal class Device private constructor(
       if (state !is State.Open) return@withContext false
       state = State.Closing
       shut = true
+      handed.clear()
       edges?.let { (context, callbacks) -> context.unregisterComponentCallbacks(callbacks) }
       edges = null
       true
@@ -538,11 +541,68 @@ internal class Device private constructor(
 
 /** What one turn released: its answers, and the settlements told once its block is queued. */
 private class Turn {
-  val landing = ArrayList<() -> Unit>()
+  val landing = ArrayList<Pair<Long, () -> Unit>>()
   val settled = ArrayList<() -> Unit>()
+  var took = 0
 }
 
-/** The landing a client was last handed: written on the main thread, read where a call is made. */
+/**
+ * The landing a client was last handed, and the mutations it made that no turn is known to have
+ * taken, behind which the main thread holds every turn's answers (docs/spec/queries/watches.yaml,
+ * Taken): landed on the main thread, counted where a call is made.
+ */
 internal class Handed {
-  @Volatile var at: Long? = null
+  private var at: Long? = null
+  private var untaken = 0
+  private var behind = ArrayList<Pair<Long, () -> Unit>>()
+  private var stood: Long? = null
+
+  /** A mutation is made: the landing it names; its turns' answers are held until one takes it. */
+  @Synchronized
+  fun make(): Long? {
+    untaken += 1
+    return at
+  }
+
+  /** A mutation made never reached the core: what it held lands on the main thread. */
+  fun unmake() {
+    val held = synchronized(this) {
+      untaken -= 1
+      untaken == 0 && behind.isNotEmpty()
+    }
+    if (held) Dispatchers.Main.dispatch(EmptyCoroutineContext, Runnable { for (hand in release()) hand() })
+  }
+
+  /**
+   * On the main thread: a turn standing at [landed] that took [took] mutations released [hands].
+   * What to hand now: every answer held and these, each subscriber's last alone, once no mutation
+   * made is untaken; none before.
+   */
+  @Synchronized
+  fun land(landed: Long?, hands: List<Pair<Long, () -> Unit>>, took: Int): List<() -> Unit> {
+    untaken -= took
+    stood = landed
+    behind.addAll(hands)
+    return released()
+  }
+
+  @Synchronized
+  private fun release(): List<() -> Unit> = released()
+
+  private fun released(): List<() -> Unit> {
+    if (untaken > 0) return emptyList()
+    at = stood
+    val last = HashMap<Long, Int>()
+    behind.forEachIndexed { index, (subscriber, _) -> last[subscriber] = index }
+    val handing = behind.filterIndexed { index, (subscriber, _) -> last[subscriber] == index }.map { it.second }
+    behind = ArrayList()
+    return handing
+  }
+
+  /** The store closed: nothing it held is handed, and no mutation of it is waited on. */
+  @Synchronized
+  fun clear() {
+    untaken = 0
+    behind = ArrayList()
+  }
 }

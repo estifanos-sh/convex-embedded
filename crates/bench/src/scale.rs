@@ -174,6 +174,8 @@ mod stays;
 #[cfg(not(target_arch = "wasm32"))]
 mod store;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod taken;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod tick;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod typing;
@@ -504,6 +506,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("fresh") => fresh::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("typing") => typing::run(&args[1..]),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("taken") => taken::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("slid") => slid::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]

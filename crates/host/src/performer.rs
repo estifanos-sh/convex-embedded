@@ -105,6 +105,15 @@ impl Turn {
         std::mem::take(&mut self.answered)
     }
 
+    /// Tells the application, after every effect the turn released, that it took `writes` of the
+    /// mutation calls given (docs/spec/queries/watches.yaml, Taken).
+    pub(crate) fn took(&mut self, writes: u32) {
+        let mut out = binding::Writer::new();
+        CoreEffect::Took { writes }.encode(&mut out);
+        self.reply.extend_from_slice(&out.finish());
+        self.passed = true;
+    }
+
     /// Whether anything is left for a platform once the loop answered its own.
     pub(crate) const fn owed(&self) -> bool {
         self.passed || !self.platform.is_empty()

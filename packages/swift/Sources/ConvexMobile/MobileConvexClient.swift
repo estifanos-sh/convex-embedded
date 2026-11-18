@@ -122,9 +122,16 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
   private func run(_ kind: Wire.CallKind, _ name: String, _ args: [String: String]) async throws
     -> String
   {
-    let landed = kind == .mutation ? handed.read() : nil
-    let device = try await opening.device()
-    let request = device.request(kind, name, try Self.encode(args), landed: landed)
+    let landed = kind == .mutation ? handed.make() : nil
+    let device: Device
+    let request: Wire.CallRequest
+    do {
+      device = try await opening.device()
+      request = device.request(kind, name, try Self.encode(args), landed: landed)
+    } catch {
+      if kind == .mutation { handed.unmake() }
+      throw error
+    }
     do {
       return try Self.value(try await device.ask { .call(call: $0, request: request) })
     } catch {

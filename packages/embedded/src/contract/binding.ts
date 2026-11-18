@@ -652,6 +652,10 @@ export const BINDING_DECLARATION = {
         // The core ended by a failure no restart outlives: a deployment this build cannot speak
         // to, which ends replication until the next \`start\`, or a store it could not reopen.
         ended: { failure: "Failure" },
+        // The turn took \`writes\` mutation calls the host gave, told after its answers by the
+        // native host loop, whose application lands a turn's answers on a thread of its own
+        // (docs/spec/queries/watches.yaml, Taken).
+        took: { writes: "u32" },
       },
     },
   },

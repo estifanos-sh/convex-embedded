@@ -363,6 +363,7 @@ sealed interface CoreEffect {
   data class Status(val status: dev.convex.embedded.wire.Status) : CoreEffect
   data class Migrated(val phase: String, val records: Long) : CoreEffect
   data class Ended(val failure: dev.convex.embedded.wire.Failure) : CoreEffect
+  data class Took(val writes: Long) : CoreEffect
 }
 
 internal fun writeScalar(out: Writer, value: Scalar) {
@@ -2269,11 +2270,15 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
       out.u32(22L)
       writeFailure(out, value.failure)
     }
+    is CoreEffect.Took -> {
+      out.u32(23L)
+      out.u32(value.writes)
+    }
   }
 }
 
 internal fun readCoreEffect(input: Reader): CoreEffect {
-  return when (input.tag(23)) {
+  return when (input.tag(24)) {
     0 -> {
       val f_call = input.u32()
       val f_answer = readCoreAnswer(input)
@@ -2381,9 +2386,13 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       val f_records = input.u32()
       CoreEffect.Migrated(phase = f_phase, records = f_records)
     }
-    else -> {
+    22 -> {
       val f_failure = readFailure(input)
       CoreEffect.Ended(failure = f_failure)
+    }
+    else -> {
+      val f_writes = input.u32()
+      CoreEffect.Took(writes = f_writes)
     }
   }
 }

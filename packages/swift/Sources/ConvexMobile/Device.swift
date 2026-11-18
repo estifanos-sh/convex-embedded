@@ -276,6 +276,7 @@ final class Device: CorePerformer, @unchecked Sendable {
     let input = build(0)
     let call = numbered(input)
     guard call != 0 else {
+      if case .call(_, let request) = input, request.kind == .mutation { handed.unmake() }
       answered(.failure(refusal))
       return 0
     }
@@ -376,6 +377,7 @@ final class Device: CorePerformer, @unchecked Sendable {
         guard case .open = self.state else { return continuation.resume(returning: nil) }
         self.state = .closed(nil)
         self.shut.close()
+        self.handed.clear()
         for edge in self.edges { NotificationCenter.default.removeObserver(edge) }
         self.edges = []
         self.reachability.cancel()
@@ -418,20 +420,20 @@ final class Device: CorePerformer, @unchecked Sendable {
 
   /// Hands a turn's answers to their subscribers in one block on the main thread, so every watch
   /// holds its answer before any later main-thread work reads one (docs/spec/queries/watches.yaml,
-  /// Transition). A block still queued once `close` began hands nothing. The landing the turn stood
-  /// at is the one a call names once the block ran, whether or not it handed an answer. Its
+  /// Transition), unless a mutation the client made is still untaken (Taken): `handed` holds it
+  /// then. A block still queued once `close` began hands nothing. The landing the turn stood at is
+  /// the one a call names once the block handed it, whether or not it handed an answer. Its
   /// settlements are told once it is queued, so a caller resumed on the main actor runs after it,
   /// and a main thread blocked on one is not needed to settle it (docs/spec/fields/base.yaml,
   /// Device).
   private func land(_ turn: Turn, moved: Bool) {
-    guard !turn.landing.isEmpty || moved else { return }
+    guard !turn.landing.isEmpty || moved || turn.took > 0 else { return }
     let shut = self.shut
     let handed = self.handed
     let at = stamp
     DispatchQueue.main.async {
       if !shut.closed {
-        handed.write(at)
-        for hand in turn.landing { hand() }
+        for hand in handed.land(at, turn.landing, took: turn.took) { hand() }
       }
     }
   }
@@ -467,10 +469,12 @@ final class Device: CorePerformer, @unchecked Sendable {
     case .publish(_, let subscribers, _, let answer, let edits, let puts):
       for subscriber in subscribers {
         let hand = watches[subscriber]?.publish(answer, edits, puts) { give(.unheld(watch: subscriber)) }
-        if let hand { turn.landing.append(hand) }
+        if let hand { turn.landing.append((subscriber, hand)) }
       }
     case .landed(let at):
       stamp = at
+    case .took(let writes):
+      turn.took += Int(writes)
     case .ended(let failure):
       Self.log.error("\(failure.message, privacy: .public)")
     case .connect, .send, .close, .auth, .upload, .download, .cancel, .fetch:
@@ -513,26 +517,77 @@ final class Device: CorePerformer, @unchecked Sendable {
   }
 }
 
-/// What one turn released: its answers, and the settlements told once its block is queued.
+/// What one turn released: each subscriber's answer, the settlements told once its block is
+/// queued, and the mutation calls it took.
 private struct Turn {
-  var landing: [() -> Void] = []
+  var landing: [(UInt32, () -> Void)] = []
   var settled: [() -> Void] = []
+  var took = 0
 }
 
-/// The landing a client was last handed: written on the main thread, read where a call is made.
+/// The landing a client was last handed, and the mutations it made that no turn is known to have
+/// taken, behind which the main thread holds every turn's answers (docs/spec/queries/watches.yaml,
+/// Taken): landed on the main thread, counted where a call is made.
 final class Handed: @unchecked Sendable {
   private let lock = NSLock()
   private var at: Int64?
+  private var untaken = 0
+  private var behind: [(UInt32, () -> Void)] = []
+  private var stood: Int64?
 
-  func read() -> Int64? {
+  /// A mutation is made: the landing it names; its turns' answers are held until one takes it.
+  func make() -> Int64? {
     lock.lock()
     defer { lock.unlock() }
+    untaken += 1
     return at
   }
 
-  func write(_ landed: Int64?) {
+  /// A mutation made never reached the core: what it held lands on the main thread.
+  func unmake() {
     lock.lock()
-    at = landed
+    untaken -= 1
+    let held = untaken == 0 && !behind.isEmpty
+    lock.unlock()
+    guard held else { return }
+    DispatchQueue.main.async {
+      for hand in self.release() { hand() }
+    }
+  }
+
+  /// On the main thread: a turn standing at `landed` that took `took` mutations released `hands`.
+  /// What to hand now: every answer held and these, each subscriber's last alone, once no mutation
+  /// made is untaken; none before.
+  func land(_ landed: Int64?, _ hands: [(UInt32, () -> Void)], took: Int) -> [() -> Void] {
+    lock.lock()
+    defer { lock.unlock() }
+    untaken -= took
+    stood = landed
+    behind.append(contentsOf: hands)
+    return released()
+  }
+
+  private func release() -> [() -> Void] {
+    lock.lock()
+    defer { lock.unlock() }
+    return released()
+  }
+
+  private func released() -> [() -> Void] {
+    guard untaken <= 0 else { return [] }
+    at = stood
+    var last: [UInt32: Int] = [:]
+    for (index, held) in behind.enumerated() { last[held.0] = index }
+    let handing = behind.enumerated().compactMap { last[$0.element.0] == $0.offset ? $0.element.1 : nil }
+    behind = []
+    return handing
+  }
+
+  /// The store closed: nothing it held is handed, and no mutation of it is waited on.
+  func clear() {
+    lock.lock()
+    untaken = 0
+    behind = []
     lock.unlock()
   }
 }

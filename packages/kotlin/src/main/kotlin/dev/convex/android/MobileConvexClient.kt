@@ -245,21 +245,27 @@ class MobileConvexClient(
     }
 
     private suspend fun run(kind: CallKind, name: String, args: Map<String, String>): String {
-        val landed = if (kind == CallKind.Mutation) handed.at else null
-        return hosted { device ->
-            val request = device.request(kind, name, encode(args), landed)
-            val (call, answered) = device.open { id -> CoreInput.Call(id, request) }
-            val answer = try {
-                answered.await()
-            } catch (error: CancellationException) {
-                device.abandon(call)
-                throw error
-            } catch (error: Exception) {
-                throw failure(error)
-            } finally {
-                device.settled(call)
+        val landed = if (kind == CallKind.Mutation) handed.make() else null
+        var opened = false
+        try {
+            return hosted { device ->
+                val request = device.request(kind, name, encode(args), landed)
+                opened = true
+                val (call, answered) = device.open { id -> CoreInput.Call(id, request) }
+                val answer = try {
+                    answered.await()
+                } catch (error: CancellationException) {
+                    device.abandon(call)
+                    throw error
+                } catch (error: Exception) {
+                    throw failure(error)
+                } finally {
+                    device.settled(call)
+                }
+                value(answer)
             }
-            value(answer)
+        } finally {
+            if (kind == CallKind.Mutation && !opened) handed.unmake()
         }
     }
 
