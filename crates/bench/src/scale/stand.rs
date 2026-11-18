@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Stand};
 use kernel::Queued;
 use value::{Object, Value};
 
@@ -2928,8 +2928,13 @@ struct Titled {
     /// Each `titles:edit` record the deployment ran, by its replica and mutation id: a resend under
     /// one replica is answered from its receipt, under another it runs again.
     ran: BTreeSet<(String, String)>,
-    /// The `titles:window` opens the device sent.
+    /// The `titles:window` opens the device sent, and the bytes of each answer.
     opened: usize,
+    opens: Vec<usize>,
+    /// The identity key and identity the identity read answers, signed out when none.
+    signed: Option<(&'static str, &'static str)>,
+    /// Each writer a `titles:edit` push's held records went under.
+    writers: BTreeSet<String>,
 }
 
 impl Titled {
@@ -2970,6 +2975,9 @@ impl Titled {
             withholding: false,
             ran: BTreeSet::new(),
             opened: 0,
+            opens: Vec::new(),
+            signed: None,
+            writers: BTreeSet::new(),
         }
     }
 
@@ -3081,12 +3089,17 @@ impl Titled {
                     self.opened += 1;
                     self.windows.push(query);
                     self.window = Some(request.clone());
-                    self.window(request)
+                    let answer = self.window(request);
+                    self.opens.push(answer.len());
+                    answer
                 }
-                (Some("identity"), _) => format!(
-                    r#"{{"contractId":"{}","identityKey":"","identity":null,"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
-                    storage::CURRENT_WIRE_CONTRACT_ID
-                ),
+                (Some("identity"), _) => {
+                    let (key, identity) = self.signed.unwrap_or(("", "null"));
+                    format!(
+                        r#"{{"contractId":"{}","identityKey":"{key}","identity":{identity},"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
+                        storage::CURRENT_WIRE_CONTRACT_ID
+                    )
+                }
                 (Some("markers"), _) => {
                     let writer = request["writer"].as_str().unwrap_or_default();
                     self.markers.push((query, writer.to_owned()));
@@ -3131,6 +3144,9 @@ impl Titled {
             let edit = record["functionName"].as_str() == Some("titles:edit");
             if edit {
                 edited = true;
+                if let Some(writer) = request["held"]["writer"].as_str() {
+                    self.writers.insert(writer.to_owned());
+                }
                 self.ran.insert((
                     request["replicaId"].as_str().unwrap_or_default().to_owned(),
                     record["randomSeed"].as_str().unwrap_or_default().to_owned(),
@@ -3872,8 +3888,9 @@ struct Flown {
     /// open window loaded since the clear.
     shown: String,
     loads: usize,
-    /// The window's opens the device sent since the clear.
+    /// The window's opens the device sent since the clear, and the bytes each answer carried.
     opens: usize,
+    bytes: Vec<usize>,
     flipped: String,
     archived: usize,
     /// Whether a later edit went under another replica than the first.
@@ -3886,7 +3903,8 @@ struct Flown {
 /// held, and the deployment's settle then flips it (docs/spec/sync/reclaim.yaml, Rotate: an
 /// answered record waits on its retired writer's markers), and a later edit goes under the
 /// partition's next replica.
-fn flight(pack: &str, dir: &Path, count: u32, flying: bool) -> Result<Flown, String> {
+#[expect(clippy::too_many_lines, reason = "one scenario, a step after another")]
+fn flight(pack: &str, dir: &Path, count: u32, flying: bool, clears: u32) -> Result<Flown, String> {
     let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
     started(&mut driven, &root, true)?;
     let mut deployment = Titled::new(count);
@@ -3925,10 +3943,12 @@ fn flight(pack: &str, dir: &Path, count: u32, flying: bool) -> Result<Flown, Str
     }
     driven.published = Some(Vec::new());
     let opened = deployment.opened;
-    let call = driven.next_call();
-    driven.drive(vec![CoreInput::Reset { call }])?;
-    if !matches!(driven.settled(call), Some(CoreAnswer::Done)) {
-        return Err("stand: the clear was not answered".to_owned());
+    for _ in 0..clears {
+        let call = driven.next_call();
+        driven.drive(vec![CoreInput::Reset { call }])?;
+        if !matches!(driven.settled(call), Some(CoreAnswer::Done)) {
+            return Err("stand: the clear was not answered".to_owned());
+        }
     }
     deployment.answer(&mut driven)?;
     let first = |driven: &Driven| match answered(driven, WINDOW)
@@ -3964,6 +3984,7 @@ fn flight(pack: &str, dir: &Path, count: u32, flying: bool) -> Result<Flown, Str
         })
         .count();
     let opens = deployment.opened - opened;
+    let bytes = deployment.opens[deployment.opens.len() - opens..].to_vec();
     edit(&mut driven, "f")?;
     deployment.answer(&mut driven)?;
     let replicas: BTreeSet<&str> = deployment
@@ -3981,10 +4002,377 @@ fn flight(pack: &str, dir: &Path, count: u32, flying: bool) -> Result<Flown, Str
         shown,
         loads,
         opens,
+        bytes,
         flipped,
         archived,
         rotated: replicas.len() == 2 && deployment.ran.len() == runs + 1,
     })
+}
+
+const OTHER_ISSUER: &str = "https://issuer.test";
+const OTHER_KEY: &str = "https://issuer.test|other";
+const OTHER_IDENTITY: &str = r#"{"tokenIdentifier":"https://issuer.test|other","issuer":"https://issuer.test","subject":"other"}"#;
+
+/// The token of the other user the switch signs in, as a provider hands one over.
+fn other_token() -> String {
+    let claims = format!(r#"{{"iss":"{OTHER_ISSUER}","sub":"other"}}"#);
+    let payload = super::driver::base64(claims.as_bytes())
+        .replace('+', "-")
+        .replace('/', "_");
+    format!("e30.{}.other", payload.trim_end_matches('='))
+}
+
+/// Plays the deployment to the other user's sessions until the core idles: each token read
+/// answered with the other user's token, `moved` set once the store moved to its partition.
+fn signed(driven: &mut Driven, deployment: &mut Titled, moved: &mut bool) -> Result<(), String> {
+    loop {
+        let heard = driven.heard.replace(Vec::new()).unwrap_or_default();
+        *moved |= heard
+            .iter()
+            .any(|effect| matches!(effect, CoreEffect::Moved { key } if key == OTHER_KEY));
+        let tokens: Vec<CoreInput> = heard
+            .iter()
+            .filter_map(|effect| match effect {
+                CoreEffect::Auth { op, .. } => Some(CoreInput::Token {
+                    op: *op,
+                    token: Some(other_token()),
+                    failure: None,
+                }),
+                _ => None,
+            })
+            .collect();
+        let quiet = tokens.is_empty() && driven.wire.is_empty();
+        if quiet {
+            return Ok(());
+        }
+        driven.drive(tokens)?;
+        deployment.answer(driven)?;
+    }
+}
+
+/// What another user saw after a clear kept the cleared user's held edit on the wire.
+struct Foreign {
+    /// The window's answers to the other user, in order: row 0's title, `loading`, or `refused`.
+    trail: Vec<String>,
+    /// The other user's revisions of row 0, and row 0's title after an edit of its own.
+    archived: usize,
+    edited: String,
+    /// Whether the store stood in the other user's partition, and whether the other user's edit
+    /// went under the cleared user's replica or held writer.
+    moved: bool,
+    crossed: bool,
+}
+
+/// docs/spec/sync/auth/partitions.yaml, Clear and Reopen: a held edit of row 0 whose answer the
+/// clear met on the wire, then the next session's identity read naming another user, who reads
+/// the same rows. The kept queue, its field replica, held state and id mappings stay the cleared
+/// partition's: the other user's views show the deployment's rows and its own edits alone.
+#[expect(clippy::too_many_lines, reason = "one scenario, a step after another")]
+fn foreign(pack: &str, dir: &Path, count: u32) -> Result<Foreign, String> {
+    let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
+    started(&mut driven, &root, true)?;
+    let mut deployment = Titled::new(count);
+    deployment.flipping = true;
+    deployment.answer(&mut driven)?;
+    let window = object(vec![
+        ("run", Value::String("r".to_owned())),
+        ("lo", Value::Float64(0.0)),
+        ("hi", Value::Float64(f64::from(count))),
+    ]);
+    driven.drive(vec![CoreInput::Watch {
+        watch: WINDOW,
+        provider: 0,
+        request: request(CallKind::Query, "titles:window", &window),
+        hosted: true,
+    }])?;
+    deployment.answer(&mut driven)?;
+    deployment.withholding = true;
+    let edit = |driven: &mut Driven, text: &str| {
+        driven.call(
+            CallKind::Mutation,
+            "titles:edit",
+            &object(vec![
+                ("id", Value::String(Titled::id(0))),
+                ("pos", Value::Float64(99.0)),
+                ("remove", Value::Float64(0.0)),
+                ("text", Value::String(text.to_owned())),
+            ]),
+        )
+    };
+    edit(&mut driven, "e")?;
+    deployment.answer(&mut driven)?;
+    let (replicas, writers) = (
+        deployment
+            .ran
+            .iter()
+            .map(|(replica, _)| replica.clone())
+            .collect::<BTreeSet<_>>(),
+        deployment.writers.clone(),
+    );
+    if replicas.is_empty() {
+        return Err("stand: the edit was never pushed".to_owned());
+    }
+    let arrive = driven.next_call();
+    driven.drive(vec![CoreInput::Arrive {
+        call: arrive,
+        hosted: true,
+    }])?;
+    let Some(CoreAnswer::Provider { provider }) = driven.settled(arrive) else {
+        return Err("stand: arrive numbered no provider".to_owned());
+    };
+    let as_other = |kind: CallKind, name: &str, args: &Value| {
+        let mut asked = request(kind, name, args);
+        asked.stand = Stand::Provider { provider };
+        asked
+    };
+    deployment.signed = Some((OTHER_KEY, OTHER_IDENTITY));
+    driven.heard = Some(Vec::new());
+    let call = driven.next_call();
+    let auth = driven.next_call();
+    driven.drive(vec![
+        CoreInput::Reset { call },
+        CoreInput::Auth {
+            call: auth,
+            provider,
+            source: true,
+            fresh: true,
+        },
+    ])?;
+    if !matches!(driven.settled(call), Some(CoreAnswer::Done)) {
+        return Err("stand: the clear was not answered".to_owned());
+    }
+    let mut moved = false;
+    signed(&mut driven, &mut deployment, &mut moved)?;
+    driven.published = Some(Vec::new());
+    driven.drive(vec![
+        CoreInput::Unwatch { watch: WINDOW },
+        CoreInput::Watch {
+            watch: WINDOW,
+            provider,
+            request: as_other(CallKind::Query, "titles:window", &window),
+            hosted: true,
+        },
+        CoreInput::Watch {
+            watch: REFS,
+            provider,
+            request: as_other(
+                CallKind::Query,
+                "titles:archive",
+                &object(vec![("id", Value::String(Titled::id(0)))]),
+            ),
+            hosted: false,
+        },
+    ])?;
+    signed(&mut driven, &mut deployment, &mut moved)?;
+    let title = |value: &Value| {
+        value
+            .as_array()
+            .and_then(|rows| rows.first().cloned())
+            .and_then(|row| row.get("title").cloned())
+            .map_or_else(
+                || "no row".to_owned(),
+                |title| match title {
+                    Value::String(title) => title,
+                    _ => "untitled".to_owned(),
+                },
+            )
+    };
+    let trail = driven
+        .published
+        .iter()
+        .flatten()
+        .filter(|publication| publication.subscribers.contains(&WINDOW))
+        .map(|publication| match &publication.answer {
+            None => "loading".to_owned(),
+            Some(CoreAnswer::Returned { value }) => Value::decode(value)
+                .map_or_else(|_| "undecodable".to_owned(), |value| title(&value)),
+            Some(_) => "refused".to_owned(),
+        })
+        .collect();
+    let archived = answered(&driven, REFS)
+        .and_then(|listed| listed.as_array().map(<[Value]>::len))
+        .unwrap_or_default();
+    let ran = deployment.ran.clone();
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Call {
+        call,
+        request: as_other(
+            CallKind::Mutation,
+            "titles:edit",
+            &object(vec![
+                ("id", Value::String(Titled::id(0))),
+                ("pos", Value::Float64(99.0)),
+                ("remove", Value::Float64(0.0)),
+                ("text", Value::String("g".to_owned())),
+            ]),
+        ),
+    }])?;
+    signed(&mut driven, &mut deployment, &mut moved)?;
+    let edited =
+        answered(&driven, WINDOW).map_or_else(|| "nothing".to_owned(), |value| title(&value));
+    let own: Vec<&(String, String)> = deployment.ran.difference(&ran).collect();
+    let crossed = own.is_empty()
+        || own.iter().any(|(replica, _)| replicas.contains(replica))
+        || deployment.writers.len() == writers.len();
+    let step = driven.step;
+    driven
+        .core
+        .close(super::device::now(step + 1))
+        .map_err(|error| error.to_string())?;
+    Ok(Foreign {
+        trail,
+        archived,
+        edited,
+        moved,
+        crossed,
+    })
+}
+
+/// docs/spec/mutations/scheduler.yaml, Unreplicated: a device that does not replicate runs a
+/// scheduled replicated mutation itself, and one appending to a collaborative text of row 0 of
+/// `count` writes it as a call would: no push holds its record. Answers row 0's title after the
+/// job ran, and the job's failure, if it failed.
+#[expect(clippy::too_many_lines, reason = "one scenario, a step after another")]
+fn scheduled(pack: &str, dir: &Path, count: u32) -> Result<(String, Option<String>), String> {
+    let (mut driven, root) = Driven::prepared(pack, None, dir, false, &|_| Ok(()))?;
+    if let Some(failure) = driven.install(root, None, Vec::new())? {
+        return Err(format!("install: {}", failure.message));
+    }
+    let arrive = driven.next_call();
+    driven.drive(vec![
+        CoreInput::Jobs { local: false },
+        CoreInput::Arrive {
+            call: arrive,
+            hosted: false,
+        },
+    ])?;
+    let Some(CoreAnswer::Provider { provider }) = driven.settled(arrive) else {
+        return Err("stand: arrive numbered no provider".to_owned());
+    };
+    let asked = |kind: CallKind, name: &str, args: &Value| {
+        let mut asked = request(kind, name, args);
+        asked.stand = Stand::Provider { provider };
+        asked
+    };
+    let call = |driven: &mut Driven, kind: CallKind, name: &str, args: &Value| {
+        let call = driven.next_call();
+        driven.drive(vec![CoreInput::Call {
+            call,
+            request: asked(kind, name, args),
+        }])?;
+        match driven.settled(call) {
+            Some(CoreAnswer::Returned { value }) => Value::decode(&value)
+                .map_err(|_| format!("stand: {name} returned bytes that are not a value")),
+            Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
+                Err(format!("stand: {name} failed: {}", failure.message))
+            }
+            _ => Err(format!("stand: {name} did not return")),
+        }
+    };
+    for at in 0..count {
+        call(
+            &mut driven,
+            CallKind::Mutation,
+            "titles:seed",
+            &object(vec![
+                ("run", Value::String("r".to_owned())),
+                ("n", Value::Float64(f64::from(at))),
+                ("title", Value::String(format!("t{at}"))),
+            ]),
+        )?;
+    }
+    let first = |listed: Value| {
+        listed
+            .as_array()
+            .and_then(|rows| rows.first().cloned())
+            .ok_or_else(|| "stand: the titles were not listed".to_owned())
+    };
+    let row = first(call(
+        &mut driven,
+        CallKind::Query,
+        "titles:list",
+        &object(Vec::new()),
+    )?)?;
+    let Some(id) = row.get("_id").cloned() else {
+        return Err("stand: a title has no id".to_owned());
+    };
+    call(
+        &mut driven,
+        CallKind::Mutation,
+        "later:edit",
+        &object(vec![("id", id), ("text", Value::String("e".to_owned()))]),
+    )?;
+    for _ in 0..4 {
+        driven.drive(Vec::new())?;
+    }
+    let row = first(call(
+        &mut driven,
+        CallKind::Query,
+        "titles:list",
+        &object(Vec::new()),
+    )?)?;
+    let title = match row.get("title") {
+        Some(Value::String(title)) => title.clone(),
+        _ => "untitled".to_owned(),
+    };
+    let failure = match call(
+        &mut driven,
+        CallKind::Query,
+        "later:jobs",
+        &object(Vec::new()),
+    )? {
+        Value::Array(jobs) => jobs.iter().find_map(|job| match job.get("state") {
+            Some(Value::Object(state)) => match state.get("kind") {
+                Some(Value::String(kind)) if kind != "success" => Some(match state.get("error") {
+                    Some(Value::String(error)) => format!("{kind}: {error}"),
+                    _ => kind.clone(),
+                }),
+                _ => None,
+            },
+            _ => None,
+        }),
+        _ => None,
+    };
+    let step = driven.step;
+    driven
+        .core
+        .close(super::device::now(step + 1))
+        .map_err(|error| error.to_string())?;
+    Ok((title, failure))
+}
+
+/// docs/spec/mutations/scheduler.yaml, Unreplicated
+fn schedules(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let (few, many) = (
+        scheduled(pack, &dir.join("scheduled-n"), n)?,
+        scheduled(pack, &dir.join("scheduled-10n"), 10 * n)?,
+    );
+    println!(
+        "stand {n} and {} rows, a device that does not replicate running a scheduled append to row 0's title: {} and {}, the job failing {} and {}",
+        10 * n,
+        few.0,
+        many.0,
+        few.1.as_deref().unwrap_or("never"),
+        many.1.as_deref().unwrap_or("never")
+    );
+    let lost = |(title, _): &(String, Option<String>)| u64::from(title != "t0e");
+    Ok(super::none(
+        "Unreplicated",
+        "scheduled collaborative writes a device that does not replicate lost",
+        "writes",
+        u64::from(n),
+        lost(&few),
+        lost(&many),
+    ))
+}
+
+/// Each open's answer bytes, in order.
+fn listed_bytes(bytes: &[usize]) -> String {
+    bytes
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// docs/spec/sync/auth/partitions.yaml, Unpushed: a write lands once whatever a clear meets of its
@@ -3992,18 +4380,29 @@ fn flight(pack: &str, dir: &Path, count: u32, flying: bool) -> Result<Flown, Str
 /// stands on its next replica.
 fn flights(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     let mut pass = true;
-    for (flying, venue) in [(false, "answered"), (true, "its answer lost on the wire")] {
+    for (flying, clears, venue) in [
+        (false, 1, "answered"),
+        (true, 1, "its answer lost on the wire"),
+        (true, 2, "its answer lost on the wire, cleared twice"),
+    ] {
         let (few, many) = (
-            flight(pack, &dir.join(format!("flight-{flying}-n")), n, flying)?,
             flight(
                 pack,
-                &dir.join(format!("flight-{flying}-10n")),
+                &dir.join(format!("flight-{flying}-{clears}-n")),
+                n,
+                flying,
+                clears,
+            )?,
+            flight(
+                pack,
+                &dir.join(format!("flight-{flying}-{clears}-10n")),
                 10 * n,
                 flying,
+                clears,
             )?,
         );
         println!(
-            "stand {n} and {} rows, a held edit of row 0 pushed before a clear, {venue}: ran {} and {}, showed {} and {} after the clear, {} and {} once flipped, kept as {} and {} rejected revisions, the window loading {} and {} times and opened {} and {} times; a later edit under the next replica {} and {}",
+            "stand {n} and {} rows, a held edit of row 0 pushed before a clear, {venue}: ran {} and {}, showed {} and {} after the clear, {} and {} once flipped, kept as {} and {} rejected revisions, the window loading {} and {} times and opened {} and {} times ([{}] and [{}] bytes); a later edit under the next replica {} and {}",
             10 * n,
             few.runs,
             many.runs,
@@ -4017,6 +4416,8 @@ fn flights(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
             many.loads,
             few.opens,
             many.opens,
+            listed_bytes(&few.bytes),
+            listed_bytes(&many.bytes),
             few.rotated,
             many.rotated
         );
@@ -4041,6 +4442,44 @@ fn flights(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
         );
         pass &= few.flipped == "t0" && many.flipped == "t0" && few.rotated && many.rotated;
     }
+    let (few, many) = (
+        foreign(pack, &dir.join("foreign-n"), n)?,
+        foreign(pack, &dir.join("foreign-10n"), 10 * n)?,
+    );
+    println!(
+        "stand {n} and {} rows, a held edit of row 0 on the wire at a clear, then another user: moved {} and {}, the window answered [{}] and [{}], {} and {} revisions, after its own edit {} and {}; its edit under the cleared replica or writer {} and {}",
+        10 * n,
+        few.moved,
+        many.moved,
+        few.trail.join(", "),
+        many.trail.join(", "),
+        few.archived,
+        many.archived,
+        few.edited,
+        many.edited,
+        few.crossed,
+        many.crossed
+    );
+    let wrong = |foreign: &Foreign| {
+        let shown = foreign
+            .trail
+            .iter()
+            .filter(|title| !matches!(title.as_str(), "loading" | "t0"))
+            .count();
+        u64::try_from(shown).unwrap_or(u64::MAX)
+            + u64::try_from(foreign.archived).unwrap_or(u64::MAX)
+            + u64::from(foreign.edited != "t0g")
+            + u64::from(foreign.crossed)
+            + u64::from(!foreign.moved)
+    };
+    pass &= super::none(
+        "Clear",
+        "another user's views showing what a clear kept of a held edit on the wire",
+        "views",
+        u64::from(n),
+        wrong(&few),
+        wrong(&many),
+    );
     Ok(pass)
 }
 
@@ -4297,7 +4736,9 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
-        eprintln!("usage: bench scale stand <pack> [dir] [copied|cleared|rejected|flight]");
+        eprintln!(
+            "usage: bench scale stand <pack> [dir] [copied|cleared|rejected|flight|scheduled]"
+        );
         return ExitCode::FAILURE;
     };
     let dir = args.get(1).map_or_else(
@@ -4317,6 +4758,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("cleared") => clears(pack, dir.as_path(), 50),
         Some("rejected") => rejects(pack, dir.as_path(), 50),
         Some("flight") => flights(pack, dir.as_path(), 50),
+        Some("scheduled") => schedules(pack, dir.as_path(), 5),
         _ => gates(pack, &dir),
     };
     std::fs::remove_dir_all(&dir).ok();

@@ -8,7 +8,15 @@
 //!   closed and opened again, then a session. The kept queue goes again under its replica and
 //!   settles once.
 //!
-//! In both, once the push is answered the partition takes a new replica, the one it left retired.
+//! - `cleared twice`: the clear, and a second one before the push is answered: the second keeps
+//!   the same replica, queue and reclaimed counter; then `switched twice`, the two clears followed
+//!   by the other identity's session;
+//! - `refused`: the clear, then the push answered refused for good: it settles rejected and the
+//!   partition rotates, deferred no longer.
+//!
+//! In each, once the push is answered the partition takes a new replica, the one it left retired,
+//! and the clear's store lookups and steps are counted (docs/spec/sync/auth/partitions.yaml, Clear,
+//! the cost of what the queue names).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -39,6 +47,13 @@ struct Cleared {
     /// Whether the partition stood on a new replica once its push was answered, and its queue.
     rotated: bool,
     left: usize,
+    /// A second clear's: whether it kept the replica, the queue and the reclaimed counter the
+    /// first left, none without one.
+    again: Option<bool>,
+    /// The pushes the answer settled refused.
+    failed: usize,
+    /// The store lookups and the entries its scans stepped onto, over the first clear.
+    cost: (u64, u64),
 }
 
 #[expect(
@@ -88,13 +103,14 @@ fn replica(store: &EmbeddedStore) -> Result<String, String> {
     Ok(Hex::encode(&store.replica().id().map_err(failed)?))
 }
 
-/// A session of the store's signed-out partition: its push answered applied, then a turn, which
-/// takes the partition's next replica once nothing it reclaimed is unanswered. Every push it
-/// sent before the answer.
+/// A session of the store's signed-out partition: its push answered `answer`, then a turn, which
+/// takes the partition's next replica once nothing it reclaimed is unanswered. Every push it sent
+/// before the answer, and the pushes the answer settled refused.
 fn settled(
     store: Arc<EmbeddedStore>,
     entropy: value::Entropy,
-) -> Result<Vec<(String, String)>, String> {
+    answer: &str,
+) -> Result<(Vec<(String, String)>, usize), String> {
     let (mut driver, socket, flight) = linked(store, entropy)?;
     let sent = pushed(&flight);
     let request = requested(&flight).ok_or("the cleared partition's push was not sent again")?;
@@ -102,14 +118,17 @@ fn settled(
         value::Time::ZERO,
         Input::Frame {
             socket,
-            text: &response(request, NONE),
+            text: &response(request, answer),
         },
     );
-    if !driver
+    let (accepted, failed) = driver
         .effects()
         .iter()
-        .any(|effect| matches!(effect, Effect::Tick(tick) if tick.push_accepted == 1))
-    {
+        .fold((0, 0), |(accepted, failed), effect| match effect {
+            Effect::Tick(tick) => (accepted + tick.push_accepted, failed + tick.push_failed),
+            _ => (accepted, failed),
+        });
+    if accepted + failed != 1 {
         return Err("the cleared partition's push did not settle".to_owned());
     }
     driver.input(
@@ -122,8 +141,11 @@ fn settled(
         },
     );
     driver.effects();
-    Ok(sent)
+    Ok((sent, failed))
 }
+
+/// A push refused for good, as the deployment answers a record it will never admit.
+const REFUSED: &str = r#"{"outcome":"rejected","readyThrough":0,"rows":[],"error":{"code":"EMBEDDED_REJECTED","reason":"refused"}}"#;
 
 /// The store `n` rows and one queued push in its signed-out partition, a session that sent the
 /// push, and the clear with its answer lost, while the session runs or once it ended.
@@ -132,9 +154,10 @@ struct Flying {
     entropy: value::Entropy,
     /// The replica the push went under.
     left: String,
-    /// The queue and reclaimed counter the clear left.
+    /// The queue and reclaimed counter the clear left, and its store lookups and steps.
     kept: usize,
     reclaimed: Option<u64>,
+    cost: (u64, u64),
 }
 
 fn flying(dir: &Path, name: &str, n: usize, during: bool) -> Result<Flying, String> {
@@ -150,31 +173,57 @@ fn flying(dir: &Path, name: &str, n: usize, during: bool) -> Result<Flying, Stri
     if !pushed(&flight).iter().any(|(by, _)| *by == left) {
         return Err("the push did not go before the clear".to_owned());
     }
-    if during {
-        store.identity().clear().map_err(failed)?;
+    let counted = |store: &EmbeddedStore| {
+        (
+            store.maintenance().counters().operations,
+            store.maintenance().steps(),
+        )
+    };
+    if !during {
         drop(driver);
-    } else {
-        drop(driver);
-        store.identity().clear().map_err(failed)?;
     }
+    let before = counted(&store);
+    store.identity().clear().map_err(failed)?;
+    let after = counted(&store);
     Ok(Flying {
         kept: store.remote().pending().read().map_err(failed)?.mutations,
         reclaimed: store.fields().reclaim().map_err(failed)?,
+        cost: (after.0 - before.0, after.1 - before.1),
         store,
         entropy,
         left,
     })
 }
 
-/// The clear, another identity's session with a push of its own, then the cleared partition's.
-fn switched(dir: &Path, n: usize) -> Result<Cleared, String> {
+/// A second clear of the partition `flown` cleared, before its push is answered: whether it kept
+/// the replica, the queue and the reclaimed counter the first left.
+fn again(flown: &Flying) -> Result<bool, String> {
+    flown.store.identity().clear().map_err(failed)?;
+    Ok(replica(&flown.store)? == flown.left
+        && flown
+            .store
+            .remote()
+            .pending()
+            .read()
+            .map_err(failed)?
+            .mutations
+            == flown.kept
+        && flown.store.fields().reclaim().map_err(failed)? == flown.reclaimed)
+}
+
+/// The clear (`twice`, two of them), another identity's session with a push of its own, then the
+/// cleared partition's.
+fn switched(dir: &Path, n: usize, twice: bool) -> Result<Cleared, String> {
+    let flown = flying(dir, &format!("switched-{n}-{twice}"), n, true)?;
+    let again = twice.then(|| again(&flown)).transpose()?;
     let Flying {
         store,
         mut entropy,
         left,
         kept,
         reclaimed,
-    } = flying(dir, &format!("switched-{n}"), n, true)?;
+        cost,
+    } = flown;
     let mut tokened = Object::new();
     tokened.insert("tokenIdentifier", Value::String("moved".to_owned()));
     store
@@ -209,7 +258,8 @@ fn switched(dir: &Path, n: usize) -> Result<Cleared, String> {
         .map_err(failed)?;
     let mut runs = BTreeSet::new();
     runs.insert(left.clone());
-    for (by, id) in settled(Arc::clone(&store), entropy)? {
+    let (sent, refused) = settled(Arc::clone(&store), entropy, NONE)?;
+    for (by, id) in sent {
         if id == "cleared" {
             runs.insert(by);
         }
@@ -221,6 +271,44 @@ fn switched(dir: &Path, n: usize) -> Result<Cleared, String> {
         reclaimed,
         rotated: replica(&store)? != left,
         left: store.remote().pending().read().map_err(failed)?.mutations,
+        again,
+        failed: refused,
+        cost,
+    })
+}
+
+/// The clear, a second (`twice`) or none, then the partition's own session, its push answered
+/// `answer`.
+fn answered(dir: &Path, n: usize, twice: bool, answer: &str) -> Result<Cleared, String> {
+    let name = format!("answered-{n}-{twice}-{}", answer.len());
+    let flown = flying(dir, &name, n, true)?;
+    let again = twice.then(|| again(&flown)).transpose()?;
+    let Flying {
+        store,
+        entropy,
+        left,
+        kept,
+        reclaimed,
+        cost,
+    } = flown;
+    let mut runs = BTreeSet::new();
+    runs.insert(left.clone());
+    let (sent, refused) = settled(Arc::clone(&store), entropy, answer)?;
+    for (by, id) in sent {
+        if id == "cleared" {
+            runs.insert(by);
+        }
+    }
+    Ok(Cleared {
+        runs: u64::try_from(runs.len()).unwrap_or(u64::MAX),
+        foreign: 0,
+        kept,
+        reclaimed,
+        rotated: replica(&store)? != left,
+        left: store.remote().pending().read().map_err(failed)?.mutations,
+        again,
+        failed: refused,
+        cost,
     })
 }
 
@@ -238,6 +326,7 @@ fn reopened(dir: &Path, n: usize) -> Result<Cleared, String> {
         left,
         kept,
         reclaimed,
+        cost,
     } = flying(dir, &name, n, false)?;
     drop(store);
     let path = dir.join(&name).join("store").to_string_lossy().into_owned();
@@ -247,7 +336,8 @@ fn reopened(dir: &Path, n: usize) -> Result<Cleared, String> {
     );
     store.migration().prepare(&schema()).map_err(failed)?;
     let mut runs = BTreeSet::new();
-    for (by, id) in settled(Arc::clone(&store), entropy)? {
+    let (sent, refused) = settled(Arc::clone(&store), entropy, NONE)?;
+    for (by, id) in sent {
         if id == "cleared" {
             runs.insert(by);
         }
@@ -259,6 +349,9 @@ fn reopened(dir: &Path, n: usize) -> Result<Cleared, String> {
         reclaimed,
         rotated: replica(&store)? != left,
         left: store.remote().pending().read().map_err(failed)?.mutations,
+        again: None,
+        failed: refused,
+        cost,
     })
 }
 
@@ -267,21 +360,35 @@ fn reclaimed(through: Option<u64>) -> String {
 }
 
 fn report(case: &str, n: usize, few: &Cleared, many: &Cleared) -> bool {
+    let again = |cleared: &Cleared| {
+        cleared.again.map_or_else(
+            || "no second clear".to_owned(),
+            |kept| format!("again kept {kept}"),
+        )
+    };
     println!(
-        "cleared {case} {n} and {} rows: the clear kept {} and {} queued, reclaimed through {} and {}; the push went under {} and {} replicas; {} and {} other frames named the cleared replica; rotated {} and {}, {} and {} left queued",
+        "cleared {case} {n} and {} rows: the clear kept {} and {} queued, reclaimed through {} and {}, {} and {}; the push went under {} and {} replicas, {} and {} refused; {} and {} other frames named the cleared replica; rotated {} and {}, {} and {} left queued; the clear took {} and {} lookups, {} and {} steps",
         10 * n,
         few.kept,
         many.kept,
         reclaimed(few.reclaimed),
         reclaimed(many.reclaimed),
+        again(few),
+        again(many),
         few.runs,
         many.runs,
+        few.failed,
+        many.failed,
         few.foreign,
         many.foreign,
         few.rotated,
         many.rotated,
         few.left,
-        many.left
+        many.left,
+        few.cost.0,
+        many.cost.0,
+        few.cost.1,
+        many.cost.1
     );
     let n = u64::try_from(n).unwrap_or(u64::MAX);
     let mut pass = super::one(
@@ -308,12 +415,63 @@ fn report(case: &str, n: usize, few: &Cleared, many: &Cleared) -> bool {
         u64::try_from(few.left).unwrap_or(u64::MAX),
         u64::try_from(many.left).unwrap_or(u64::MAX),
     );
-    pass && few.rotated && many.rotated && few.kept == 1 && many.kept == 1
+    pass &= super::flat(
+        "Clear",
+        &format!("store lookups of a clear keeping one queued push, {case}"),
+        "lookups",
+        n,
+        few.cost.0,
+        many.cost.0,
+    );
+    pass &= super::flat(
+        "Clear",
+        &format!("entries a clear keeping one queued push stepped onto, {case}"),
+        "steps",
+        n,
+        few.cost.1,
+        many.cost.1,
+    );
+    pass && few.rotated
+        && many.rotated
+        && few.kept == 1
+        && many.kept == 1
+        && few.again != Some(false)
+        && many.again != Some(false)
 }
 
 pub(super) fn gates(dir: &Path, n: usize) -> Result<bool, String> {
-    let mut pass = report("switched", n, &switched(dir, n)?, &switched(dir, 10 * n)?);
+    let mut pass = report(
+        "switched",
+        n,
+        &switched(dir, n, false)?,
+        &switched(dir, 10 * n, false)?,
+    );
     pass &= report("reopened", n, &reopened(dir, n)?, &reopened(dir, 10 * n)?);
+    pass &= report(
+        "cleared twice",
+        n,
+        &answered(dir, n, true, NONE)?,
+        &answered(dir, 10 * n, true, NONE)?,
+    );
+    pass &= report(
+        "switched twice",
+        n,
+        &switched(dir, n, true)?,
+        &switched(dir, 10 * n, true)?,
+    );
+    let (few, many) = (
+        answered(dir, n, false, REFUSED)?,
+        answered(dir, 10 * n, false, REFUSED)?,
+    );
+    pass &= report("refused", n, &few, &many);
+    pass &= super::one(
+        "Clear",
+        "pushes kept by a clear and answered refused, settled rejected",
+        "pushes",
+        u64::try_from(n).unwrap_or(u64::MAX),
+        u64::try_from(few.failed).unwrap_or(u64::MAX),
+        u64::try_from(many.failed).unwrap_or(u64::MAX),
+    );
     Ok(pass)
 }
 
