@@ -2583,13 +2583,35 @@ impl Txn<'_> {
         rejection: crate::types::Rejection,
         flipped: &mut Vec<RetainedRevision>,
     ) -> Result<Option<CommitResult>, StorageError> {
+        let (table, _, field) = place;
+        if self.doc_before(table, &place.1)?.is_none() {
+            return Ok(None);
+        }
+        let mut value = self.fields_seen(place, kind, row)?;
+        let runtime = self.store().runtime(table)?;
+        self.localize_ids(&runtime.def, field, &mut value)?;
+        self.fields_refused_archive(place, stays(value), deferred, rejection, flipped)
+    }
+
+    /// The refused write `deferred` of the row `place` names kept as its `rejected` revision: the
+    /// row as held, its field `place` names as the write rendered it (`value`), or the revision an
+    /// earlier archive of the write and row kept with that field written over it.
+    /// docs/spec/mutations/revisions.yaml, Denial
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    pub(super) fn fields_refused_archive(
+        &self,
+        place: &FieldPlace,
+        value: Option<Value>,
+        deferred: &Deferred,
+        rejection: crate::types::Rejection,
+        flipped: &mut Vec<RetainedRevision>,
+    ) -> Result<Option<CommitResult>, StorageError> {
         let (table, id, field) = place;
         let Some(doc) = self.doc_before(table, id)? else {
             return Ok(None);
         };
-        let mut value = self.fields_seen(place, kind, row)?;
-        let runtime = self.store().runtime(table)?;
-        self.localize_ids(&runtime.def, field, &mut value)?;
         let creation_time = match doc.get("_creationTime") {
             Some(Value::Float64(time)) => *time,
             _ => 0.0,
@@ -2605,7 +2627,7 @@ impl Txn<'_> {
         };
         object.remove("_id");
         object.remove("_creationTime");
-        put_path(&mut object, field, stays(value));
+        put_path(&mut object, field, value);
         let images = [crate::push::Image::Value {
             table: table.clone(),
             row_id: id.clone(),

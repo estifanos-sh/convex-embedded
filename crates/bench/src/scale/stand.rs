@@ -2914,6 +2914,10 @@ struct Titled {
     edited: BTreeMap<u32, String>,
     landed: u32,
     skipped: Option<u32>,
+    /// Each `titles:edit` push is answered `merge`, its held record applied, for a settle to flip.
+    flipping: bool,
+    /// The device's `markers` read.
+    markers: Option<u64>,
 }
 
 impl Titled {
@@ -2931,6 +2935,8 @@ impl Titled {
             edited: BTreeMap::new(),
             landed: 0,
             skipped: None,
+            flipping: false,
+            markers: None,
         }
     }
 
@@ -3046,6 +3052,10 @@ impl Titled {
                     r#"{{"contractId":"{}","identityKey":"","identity":null,"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
                     storage::CURRENT_WIRE_CONTRACT_ID
                 ),
+                (Some("markers"), _) => {
+                    self.markers = Some(query);
+                    r#"{"markers":[]}"#.to_owned()
+                }
                 (Some("open"), Some("titles:refs")) => {
                     self.refs.push(query);
                     self.refs()
@@ -3080,6 +3090,13 @@ impl Titled {
         let mut answers = Vec::new();
         for record in records {
             let counter = record["counter"].as_i64().unwrap_or(-1);
+            if self.flipping && record["functionName"].as_str() == Some("titles:edit") {
+                answers.push(format!(
+                    r#"{{"outcome":"merge","readyThrough":{counter},"stamp":{},"rows":[],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
+                    counter + 1
+                ));
+                continue;
+            }
             let inserts = match record["functionName"].as_str() {
                 Some("titles:seed") => format!(r#"[{{"ordinal":0,"table":"titles","id":"{id}"}}]"#),
                 Some("titles:edit") if record["args"]["id"].as_str() == Some(id.as_str()) => {
@@ -3185,6 +3202,26 @@ impl Titled {
             return self.transition(driven, &updates);
         }
         self.rewrite(driven)
+    }
+
+    /// A settle flips the device's first held record of row 0's title (docs/spec/fields/log.yaml,
+    /// Settled): its markers read names it, and the window shows the row without it.
+    fn flip(&mut self, driven: &mut Driven) -> Result<(), String> {
+        let Some(markers) = self.markers else {
+            return Err("the device holds no markers read".to_owned());
+        };
+        let field = storage::reference("titles", &Self::id(0), "title");
+        let mut updates = vec![Self::updated(
+            markers,
+            &format!(
+                r#"{{"markers":[{{"id":"m1","field":"{field}","flipped":[{{"counter":1,"code":"EMBEDDED_REJECTED"}}]}}]}}"#
+            ),
+        )];
+        if let Some(request) = self.window.clone() {
+            let value = self.window(&request);
+            updates.extend(self.updates(&value, "titles:window", &self.windows.clone())?);
+        }
+        self.transition(driven, &updates)
     }
 
     fn rewrite(&mut self, driven: &mut Driven) -> Result<(), String> {
@@ -3395,6 +3432,139 @@ fn minted(pack: &str, dir: &Path, count: u32) -> Result<Minted, String> {
         landed: ran(&driven, from, REFS),
         shown,
     })
+}
+
+/// What a refused held record left: the row's title, and each `rejected` revision of the row.
+struct Rejects {
+    before: String,
+    shown: String,
+    archived: Vec<(String, String)>,
+}
+
+/// docs/spec/mutations/revisions.yaml, Archive: a held row of `count` this device edits, whose push
+/// the deployment answers `merge` and whose held record a settle then flips (docs/spec/fields/log.yaml,
+/// Settled): the row shows the deployment's title again, and the write stays as one `rejected`
+/// revision holding the title as the device rendered it.
+fn rejected(pack: &str, dir: &Path, count: u32) -> Result<Rejects, String> {
+    let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
+    started(&mut driven, &root, true)?;
+    let mut deployment = Titled::new(count);
+    deployment.flipping = true;
+    deployment.answer(&mut driven)?;
+    driven.published = Some(Vec::new());
+    let window = object(vec![
+        ("run", Value::String("r".to_owned())),
+        ("lo", Value::Float64(0.0)),
+        ("hi", Value::Float64(f64::from(count))),
+    ]);
+    driven.drive(vec![CoreInput::Watch {
+        watch: WINDOW,
+        provider: 0,
+        request: request(CallKind::Query, "titles:window", &window),
+        hosted: true,
+    }])?;
+    deployment.answer(&mut driven)?;
+    driven.call(
+        CallKind::Mutation,
+        "titles:edit",
+        &object(vec![
+            ("id", Value::String(Titled::id(0))),
+            ("pos", Value::Float64(99.0)),
+            ("remove", Value::Float64(0.0)),
+            ("text", Value::String("e".to_owned())),
+        ]),
+    )?;
+    deployment.answer(&mut driven)?;
+    let first = |driven: &Driven| match answered(driven, WINDOW)
+        .and_then(|rows| rows.as_array().and_then(|rows| rows.first().cloned()))
+        .and_then(|row| row.get("title").cloned())
+    {
+        Some(Value::String(title)) => title,
+        _ => "nothing".to_owned(),
+    };
+    let before = first(&driven);
+    deployment.flip(&mut driven)?;
+    let shown = first(&driven);
+    driven.drive(vec![CoreInput::Watch {
+        watch: REFS,
+        provider: 0,
+        request: request(
+            CallKind::Query,
+            "titles:archive",
+            &object(vec![("id", Value::String(Titled::id(0)))]),
+        ),
+        hosted: false,
+    }])?;
+    let archived = answered(&driven, REFS)
+        .and_then(|listed| listed.as_array().map(<[Value]>::to_vec))
+        .unwrap_or_default()
+        .iter()
+        .map(|revision| {
+            let text = |name: &str| match revision.get(name) {
+                Some(Value::String(text)) => text.clone(),
+                _ => String::new(),
+            };
+            (text("title"), text("code"))
+        })
+        .collect();
+    Ok(Rejects {
+        before,
+        shown,
+        archived,
+    })
+}
+
+/// docs/spec/mutations/revisions.yaml, Archive
+fn rejects(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let (few, many) = (
+        rejected(pack, &dir.join("rejected-n"), n)?,
+        rejected(pack, &dir.join("rejected-10n"), 10 * n)?,
+    );
+    let listed = |rejects: &Rejects| {
+        rejects
+            .archived
+            .iter()
+            .map(|(title, code)| format!("{title} {code}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    println!(
+        "stand {n} and {} rows: a held edit of row 0 a settle flipped after its push merged showed {} and {}, then {} and {}, kept as {} and {} rejected revisions ({}; {})",
+        10 * n,
+        few.before,
+        many.before,
+        few.shown,
+        many.shown,
+        few.archived.len(),
+        many.archived.len(),
+        listed(&few),
+        listed(&many)
+    );
+    let lost = |rejects: &Rejects| {
+        u64::from(
+            !rejects
+                .archived
+                .iter()
+                .any(|(title, code)| title == "t0e" && code == "EMBEDDED_REJECTED"),
+        )
+    };
+    let mut pass = super::none(
+        "Archive",
+        "refused held writes no rejected revision keeps, a held record a settle flipped after its push merged",
+        "writes",
+        u64::from(n),
+        lost(&few),
+        lost(&many),
+    );
+    pass &= super::one(
+        "Archive",
+        "rejected revisions a refused held write keeps",
+        "revisions",
+        u64::from(n),
+        few.archived.len() as u64,
+        many.archived.len() as u64,
+    );
+    Ok(pass && few.shown == "t0" && many.shown == "t0")
 }
 
 /// docs/spec/queries/watches.yaml, Copied
@@ -3625,6 +3795,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     pass &= shared(pack, dir, n)?;
     pass &= copies(pack, dir, 50)?;
     pass &= rekeys(pack, dir, 50)?;
+    pass &= rejects(pack, dir, 50)?;
     pass &= listing(
         "Taken",
         "pages reloaded offline over a split's half",
@@ -3638,14 +3809,21 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
-        eprintln!("usage: bench scale stand <pack> [dir]");
+        eprintln!("usage: bench scale stand <pack> [dir] [copied]");
         return ExitCode::FAILURE;
     };
     let dir = args.get(1).map_or_else(
         || std::env::temp_dir().join("stand-harness"),
         std::path::PathBuf::from,
     );
-    let gated = gates(pack, &dir);
+    let gated = match args.get(2).map(String::as_str) {
+        Some("copied") => {
+            let dir = dir.as_path();
+            copies(pack, dir, 50)
+                .and_then(|copied| Ok(copied & rekeys(pack, dir, 50)? & rejects(pack, dir, 50)?))
+        }
+        _ => gates(pack, &dir),
+    };
     std::fs::remove_dir_all(&dir).ok();
     match gated {
         Ok(true) => ExitCode::SUCCESS,

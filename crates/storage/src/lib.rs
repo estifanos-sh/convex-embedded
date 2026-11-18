@@ -68,7 +68,7 @@ pub use store::views::outbox::Replayed;
 pub use store::walk;
 pub use store::{
     Builds, Built, Check, Documents, EmbeddedStore, FieldAt, HeldPlace, Holds, MaintenanceStep,
-    Moved, Target, reference,
+    Moved, Rejected, Target, Written, reference,
 };
 pub use types::push;
 pub use types::{

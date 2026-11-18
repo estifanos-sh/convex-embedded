@@ -1019,14 +1019,10 @@ fn each<T>(
     items.into_iter().map(decode).collect()
 }
 
-/// One held field's verdict: `{ field, verdict, correction?, code? }`.
+/// One held field's verdict, at its field's place in the record's held fields:
+/// `{ verdict, correction?, code? }`.
 fn held_verdict(value: Value) -> RemoteResult<crate::held::Verdict> {
-    let mut entry = Fields::exact(
-        value,
-        "held verdict",
-        &["field", "verdict", "correction", "code"],
-    )?;
-    entry.string("field")?;
+    let mut entry = Fields::exact(value, "held verdict", &["verdict", "correction", "code"])?;
     Ok(match entry.string("verdict")?.as_str() {
         "applied" => crate::held::Verdict::Applied,
         "replaced" => {

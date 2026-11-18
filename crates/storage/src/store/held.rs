@@ -20,7 +20,7 @@ use crate::keyspace::fields::Place;
 use crate::push::HeldRow;
 use crate::types::{
     CommitChanges, CommitOptions, CommitResult, CommitSource, DocWrite, FieldWrite, MergeFieldDef,
-    RowKey, WriteBatch,
+    Rejection, RetainedRevision, RowKey, WriteBatch,
 };
 
 /// Where a held field renders: its row's table and id on this device, and its name there.
@@ -39,6 +39,26 @@ pub struct Moved {
     pub view: String,
 }
 
+/// A held record the deployment refused, which its transaction keeps as a `rejected` revision of
+/// its row (docs/spec/fields/log.yaml, Settled): its field, the field's view while it held the
+/// record, and the mutation that wrote it.
+#[derive(Clone, Debug)]
+pub struct Rejected {
+    pub field: String,
+    pub shown: String,
+    pub mutation_id: String,
+    pub time: f64,
+    pub rejection: Rejection,
+}
+
+/// What a held transaction wrote: the commits that showed the views it moved or listed the
+/// revisions it kept, and those revisions.
+#[derive(Debug, Default)]
+pub struct Written {
+    pub committed: Vec<CommitResult>,
+    pub kept: Vec<RetainedRevision>,
+}
+
 /// The store's held fields, by reference.
 #[derive(Default)]
 pub struct Holds {
@@ -51,9 +71,16 @@ pub struct Holds {
     pub floor: Option<u64>,
     /// Whether the fields the store keeps were read in: once, at the first touch after open.
     loaded: bool,
+    /// The refusals the transaction under way keeps, which it takes before it commits.
+    rejected: Vec<Rejected>,
 }
 
 impl Holds {
+    /// The refused record `rejected` is kept by the transaction under way.
+    pub fn reject(&mut self, rejected: Rejected) {
+        self.rejected.push(rejected);
+    }
+
     /// The field's own sequence at the store's token `handed`: none of its landings past it.
     #[must_use]
     pub fn version(&self, name: &str, handed: Option<u64>) -> u64 {
@@ -312,16 +339,39 @@ impl Txn<'_> {
         &self,
         names: &[String],
         work: &mut dyn FnMut(&mut Holds) -> Result<(), StorageError>,
-    ) -> Result<Vec<CommitResult>, StorageError> {
+    ) -> Result<Written, StorageError> {
         let mut holds = self.holds()?;
         let before = holds.states(names);
+        holds.rejected.clear();
         work(&mut holds)?;
         self.held_landed(&mut holds, &before)?;
         holds.collect(&before.keys().collect::<Vec<_>>())?;
         self.held_flush(&mut holds, names)?;
         let moved = holds.moved(&before);
+        let rejected = std::mem::take(&mut holds.rejected);
+        let places: Vec<Option<HeldPlace>> = rejected
+            .iter()
+            .map(|rejected| holds.places.get(&rejected.field).cloned())
+            .collect();
         drop(holds);
-        let mut committed = Vec::with_capacity(moved.len());
+        let mut written = Written::default();
+        for (rejected, place) in rejected.into_iter().zip(places) {
+            let Some(HeldPlace { table, row, name }) = place else {
+                continue;
+            };
+            let deferred = crate::fields::Deferred {
+                mutation_id: rejected.mutation_id,
+                time: rejected.time,
+            };
+            written.committed.extend(self.fields_refused_archive(
+                &(table, row, name),
+                Some(Value::String(rejected.shown)),
+                &deferred,
+                rejected.rejection,
+                &mut written.kept,
+            )?);
+        }
+        let committed = &mut written.committed;
         for Moved { place, view, .. } in moved {
             let Some(mut doc) = self.doc_before(&place.table, &place.row)? else {
                 continue;
@@ -345,7 +395,7 @@ impl Txn<'_> {
                 },
             )?);
         }
-        Ok(committed)
+        Ok(written)
     }
 }
 

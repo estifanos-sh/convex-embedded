@@ -362,9 +362,9 @@ Turn:
 Verdicts:
   rule: >-
     A record's answer names its held verdicts in its held fields' order up to the last one that is
-    not applied: a device reads each verdict the answer leaves out as applied, or as refused when
-    the record's outcome is a rejection, so the answer of a record whose held fields all applied
-    carries none.
+    not applied, each by its place there and never by its field, which the device sent: a device
+    reads each verdict the answer leaves out as applied, or as refused when the record's outcome is
+    a rejection, so the answer of a record whose held fields all applied carries none.
   from: [Turn, principles.Cost]
 
 Versioned:

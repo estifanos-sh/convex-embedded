@@ -22,8 +22,39 @@ use crate::{
     sync::{FunctionResult, SubscriberId, Value},
 };
 
-/// What a transition settled, and the commits that showed the views it moved.
-pub(crate) type Taken = (Vec<Settled>, Vec<storage::CommitResult>);
+/// What a transition settled, and what its transaction wrote: the commits that showed the views
+/// it moved, and the `rejected` revisions it kept.
+pub(crate) type Taken = (Vec<Settled>, storage::Written);
+
+/// Each refused record of `settled` its push named is kept as a `rejected` revision of its row,
+/// in the transaction that refused it (docs/spec/fields/log.yaml, Settled).
+pub(crate) fn reject(holds: &mut storage::Holds, settled: &[Settled]) {
+    for settled in settled {
+        let Settled::Refused {
+            field,
+            code,
+            shown: Some(shown),
+            mutation: Some(mutation),
+            ..
+        } = settled
+        else {
+            continue;
+        };
+        let rejection = match code {
+            Code::LimitExceeded => {
+                storage::Rejection::Inadmissible(storage::Refusal::LimitExceeded)
+            }
+            Code::Rejected | Code::Invariant => storage::Rejection::Rejected,
+        };
+        holds.reject(storage::Rejected {
+            field: field.clone(),
+            shown: shown.clone(),
+            mutation_id: mutation.id.clone(),
+            time: mutation.time,
+            rejection,
+        });
+    }
+}
 
 /// One read the held state holds open.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -104,17 +135,19 @@ impl Watch {
             }
         }
         if !moved {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok((Vec::new(), storage::Written::default()));
         }
         self.transitions += 1;
         let touched = held.touched(&transition);
-        let (settled, committed) = session.store.write(|store| {
+        session.store.write(|store| {
             Ok(store.fields().held(&touched, |holds| {
-                held.transition(&mut holds.fields, transition)
-                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))
+                let settled = held
+                    .transition(&mut holds.fields, transition)
+                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))?;
+                reject(holds, &settled);
+                Ok(settled)
             })?)
-        })?;
-        Ok((settled, committed))
+        })
     }
 
     fn hold(&mut self, session: &mut Session, held: &Held) -> RemoteResult<()> {

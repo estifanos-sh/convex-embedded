@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     RemoteError, RemoteResult, RemoteTick,
-    held::{Answer, Code, Held, Settled, Verdict},
+    held::{Answer, Code, Held, Mutation, Settled, Verdict},
     json::Json,
     protocol,
     push::{
@@ -118,7 +118,7 @@ struct Ready {
 /// entries in order, and whether a mint fenced the call.
 #[derive(Default)]
 struct Minting {
-    entries: Vec<(String, i64)>,
+    entries: Vec<(String, i64, Mutation)>,
     fence: bool,
 }
 
@@ -535,13 +535,15 @@ impl PushLane {
         let Some(held) = self.held.as_mut().filter(|_| carried) else {
             return Ok(Taken::default());
         };
-        let (settled, committed) = session.store.write(|store| {
+        session.store.write(|store| {
             Ok(store.fields().held(&held.flying(), |holds| {
-                held.answer(&mut holds.fields, answer)
-                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))
+                let settled = held
+                    .answer(&mut holds.fields, answer)
+                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))?;
+                super::held::reject(holds, &settled);
+                Ok(settled)
             })?)
-        })?;
-        Ok((settled, committed))
+        })
     }
 
     /// The records the call on the wire carries.
@@ -1033,6 +1035,10 @@ impl PushLane {
                 break;
             }
             let mut entries = Vec::with_capacity(envelope.held.len());
+            let mutation = Mutation {
+                id: envelope.mutation_id.clone(),
+                time: envelope.mutation_time_hlc,
+            };
             for entry in &mut envelope.held {
                 if let Some(hosted) = hosted_id_of(store, &entry.table, &entry.row_id)? {
                     entry.row_id = hosted;
@@ -1046,7 +1052,7 @@ impl PushLane {
                     .encode(sequence::chunk::op::Row::OWN)
                     .map_err(|error| storage::StorageError::Invariant(error.to_string()))?;
                 entry.minted = Some((row, pair));
-                entries.push((entry.held.clone(), entry.counter));
+                entries.push((entry.held.clone(), entry.counter, mutation.clone()));
             }
             let entry = failed.entry(&envelope);
             let mut bytes = entry.measure();
@@ -1301,10 +1307,11 @@ fn member(
 /// What held records settled, on `tick`: the commits that showed the views they moved, and each
 /// refusal as a push error, so a watch shows the field it moved and the host learns the refusal.
 /// docs/spec/principles.yaml, `NoLoss`; docs/spec/principles.yaml, Typed
-fn told(tick: &mut RemoteTick, (settled, committed): Taken) {
-    for commit in &committed {
+fn told(tick: &mut RemoteTick, (settled, written): Taken) {
+    for commit in &written.committed {
         tick.committed(commit);
     }
+    tick.revisions(written.kept);
     for settled in settled {
         if let Settled::Refused { code, .. } = settled {
             tick.push_failed += 1;

@@ -221,7 +221,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             held: Array<{
               code?: string;
               correction?: ArrayBuffer;
-              field: string;
               verdict: "applied" | "replaced" | "refused";
             }>;
           }>;
@@ -760,7 +759,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             held?: Array<{
               code?: string;
               correction?: ArrayBuffer;
-              field: string;
               verdict: "applied" | "replaced" | "refused";
             }>;
             outcome:
@@ -1547,7 +1545,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           held?: Array<{
             code?: string;
             correction?: ArrayBuffer;
-            field: string;
             verdict: "applied" | "replaced" | "refused";
           }>;
           identity?: string;
@@ -1581,7 +1578,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           held?: Array<{
             code?: string;
             correction?: ArrayBuffer;
-            field: string;
             verdict: "applied" | "replaced" | "refused";
           }>;
           outcome:

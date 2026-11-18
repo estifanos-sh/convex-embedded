@@ -28,7 +28,7 @@ use crate::types::{
 mod batch;
 mod collaborative;
 pub use collaborative::reference;
-pub use held::{HeldPlace, Holds, Moved};
+pub use held::{HeldPlace, Holds, Moved, Rejected, Written};
 mod content;
 mod core;
 mod dirty;

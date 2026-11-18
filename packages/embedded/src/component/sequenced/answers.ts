@@ -60,9 +60,9 @@ export const fieldAnswerValidator = v.object({
 
 /** {@link Resend} */
 /** How a record's write of a field held as chunks stood: applied, replaced by the deployment's
- * correction, or refused with its code. */
+ * correction, or refused with its code. A record's verdicts stand in its held fields' order,
+ * which names each one's field (docs/spec/fields/merge.yaml, Verdicts). */
 export const heldAnswerValidator = v.object({
-  field: v.string(),
   verdict: v.union(v.literal("applied"), v.literal("replaced"), v.literal("refused")),
   correction: v.optional(v.bytes()),
   code: v.optional(v.string()),

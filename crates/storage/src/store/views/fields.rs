@@ -279,13 +279,14 @@ impl Fields<'_> {
     }
 
     /// `work` over the held fields (`crate::store::Holds`) `names` in one transaction; each it
-    /// moved takes the store's next landing token, and its row's document shows its view.
-    /// Answers `work`'s answer and the commits that showed them.
+    /// moved takes the store's next landing token, and its row's document shows its view, and
+    /// each refusal it hands [`crate::store::Holds::reject`] is kept as a `rejected` revision.
+    /// Answers `work`'s answer and what the transaction wrote.
     pub fn held<T>(
         &self,
         names: &[String],
         work: impl FnOnce(&mut crate::store::Holds) -> Result<T, StorageError>,
-    ) -> Result<(T, Vec<CommitResult>), StorageError> {
+    ) -> Result<(T, crate::store::Written), StorageError> {
         let mut work = Some(work);
         let mut out = None;
         let committed = self.store.read(|txn| {

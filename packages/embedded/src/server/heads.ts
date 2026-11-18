@@ -274,7 +274,7 @@ export class Heads {
     return {
       kind: "refused",
       code,
-      held: (record.held ?? []).map(({ field }) => ({ field, verdict: "refused", code })),
+      held: (record.held ?? []).map(() => ({ verdict: "refused", code })),
     };
   }
 
@@ -312,7 +312,7 @@ export class Heads {
       const wrote = written(holding.place) ?? read;
       if (Values.equal(wrote, expected)) {
         holding.logged.push({ counter: held.counter, ops });
-        answers.push({ field: held.field, verdict: "applied" });
+        answers.push({ verdict: "applied" });
         continue;
       }
       await this.#rebuild(holding);
@@ -322,7 +322,6 @@ export class Heads {
       if (correction === undefined) throw new ConvexError({ embeddedUnread: true });
       holding.logged.push({ counter: held.counter, ops, correction });
       answers.push({
-        field: held.field,
         verdict: "replaced",
         correction: stored(Addressed.encode(correction)),
       });
