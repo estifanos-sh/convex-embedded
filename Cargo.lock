@@ -345,6 +345,7 @@ version = "0.0.0"
 dependencies = [
  "automerge",
  "binding",
+ "bytes",
  "diamond-types",
  "getrandom 0.4.3",
  "heap",

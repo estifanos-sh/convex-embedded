@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
-use host::endpoint::{Addr, Config, Ended, Endpoint as Vendored, Event, Key, Link, Net, Url};
+use host::endpoint::{Addr, Config, Endpoint as Vendored, Event, Key, Link, Net, Url};
 use napi::Status;
 use napi::bindgen_prelude::Uint8Array;
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
@@ -334,15 +334,7 @@ impl Thread {
                 Event::Ended { link, ended } => {
                     let mut heard = Heard::new("ended");
                     heard.link = Some(link.0);
-                    heard.ended = Some(
-                        match ended {
-                            Ended::Closed => "closed",
-                            Ended::Idle => "idle",
-                            Ended::Refused => "refused",
-                            Ended::Lost => "lost",
-                        }
-                        .to_owned(),
-                    );
+                    heard.ended = Some(ended.name().to_owned());
                     heard
                 }
             };

@@ -24,7 +24,11 @@ key, then datagram, ping and pong frames) over one of two carriers, chosen when 
 - **A WebSocket** (`Carrier::Socket`): the browser worker's own `WebSocket`, which does the upgrade
   and TLS; one binary message is one relay frame (`relay_message` in, `relay_out` owes the
   messages and where each ends). The browser's module (`crates/node`, `web/endpoint.rs`) uses it,
-  relayed only: no UDP, no address discovery.
+  relayed only: no UDP, no address discovery. When the worker opens its socket, at which URL
+  (`relay_socket`: the relay's `/relay`, its token as the `token` query parameter, since a page
+  cannot send an `Authorization` header), and when it lets it go is `socket.rs`'s `Socket`, the
+  socket's states (down, waiting out the reconnect, dialing, open) each ended by an event; the
+  bench's `endpoint trace` drives every event its host can deliver in every state.
 
 Each of iroh's clocks is an event here: the holepunch interval is a NAT traversal round started by
 a change to the address book (`learned`) or an address the peer advertises (n0's `ADD_ADDRESS`,

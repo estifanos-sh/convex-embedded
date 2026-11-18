@@ -16,6 +16,9 @@ import { record } from "./json.ts";
  */
 const GUARD = 120_000;
 
+/** The token the bench's gated relay admits (`crates/bench/src/endpoint/stock.rs`, `TOKEN`). */
+const TOKEN = "bench token/1";
+
 /** One report of a subject (`bench/nearby.ts`), as it sends it. */
 interface Report {
   readonly kind: string;
@@ -23,11 +26,17 @@ interface Report {
   readonly link?: number;
   readonly dialed?: boolean;
   readonly ended?: string;
+  readonly down?: string;
   readonly addresses?: number;
   readonly port?: number;
   readonly frames?: number;
   readonly blocks?: number;
   readonly allocated?: number;
+  readonly inTask?: string;
+  readonly afterClose?: number;
+  readonly threw?: boolean;
+  readonly redialed?: boolean;
+  readonly relayed?: boolean;
 }
 
 function decodeReport(report: unknown): Report | undefined {
@@ -42,11 +51,17 @@ function decodeReport(report: unknown): Report | undefined {
     link: number(report.link),
     dialed: typeof report.dialed === "boolean" ? report.dialed : undefined,
     ended: text(report.ended),
+    down: text(report.down),
     addresses: number(report.addresses),
     port: number(report.port),
     frames: number(report.frames),
     blocks: number(report.blocks),
     allocated: number(report.allocated),
+    inTask: text(report.inTask),
+    afterClose: number(report.afterClose),
+    threw: typeof report.threw === "boolean" ? report.threw : undefined,
+    redialed: typeof report.redialed === "boolean" ? report.redialed : undefined,
+    relayed: typeof report.relayed === "boolean" ? report.relayed : undefined,
   };
 }
 
@@ -328,7 +343,7 @@ export class NearbyCheck {
     const browsers: Browser[] = [];
     const origins: Origin[] = [];
     try {
-      const url = await this.ready(relay);
+      const { url, gated } = await this.ready(relay);
       for (const name of ["a", "b"]) {
         const store = join(mkdtempSync(join(tmpdir(), `nearby-${name}-`)), "store.db");
         execFileSync(this.bench, ["book", "lay", store], { stdio: "inherit" });
@@ -399,15 +414,19 @@ export class NearbyCheck {
       }
       const [inChromium, inWebkit] = tabs;
       if (inChromium === undefined || inWebkit === undefined) return false;
+      const [first] = browsers;
+      if (first === undefined) return false;
+      const admitted = await this.gated(first, origin, gated);
+      const reentered = await this.reentry(first, origin, url);
+      pass &&= admitted && reentered;
       for (const [dialer, acceptor] of [
         [inChromium, b],
         [inWebkit, b],
         [inChromium, inWebkit],
       ] as const) {
-        pass &&= await this.link(dialer, acceptor);
+        const linked = await this.link(dialer, acceptor);
+        pass &&= linked;
       }
-      const [first] = browsers;
-      if (first === undefined) return false;
       const heap = await Origin.open(page, counted);
       origins.push(heap);
       const counting = await tab("chromium heap", first, heap);
@@ -431,16 +450,64 @@ export class NearbyCheck {
     }
   }
 
-  /** The relay's plain URL, from the line it prints once it serves. */
-  private ready(relay: ChildProcess): Promise<string> {
+  /**
+   * A browser device reaches a stock relay that admits only its token, which a page's WebSocket
+   * carries as the `token` query parameter, and one with none is denied (docs/spec/sync/peers.yaml, Dialed).
+   */
+  private async gated(browser: Browser, origin: Origin, gated: string): Promise<boolean> {
+    const admitted = await tab("chromium gated", browser, origin);
+    admitted.order({ kind: "open", relay: gated, token: TOKEN, alpn: "convex-embedded/nearby" });
+    const relayed = await admitted.take("the gated relay's handshake", (report) => {
+      return report.kind === "relayed" || report.kind === "down";
+    });
+    const refused = await tab("chromium refused", browser, origin);
+    refused.order({ kind: "open", relay: gated, alpn: "convex-embedded/nearby" });
+    const denied = await refused.take("the gated relay's refusal", (report) => {
+      return report.kind === "relayed" || report.kind === "down";
+    });
+    admitted.order({ kind: "close" });
+    refused.order({ kind: "close" });
+    const pass = relayed.kind === "relayed" && denied.down === "denied";
+    console.log(
+      `gate nearby chromium gated relay: ${pass ? "pass" : "FAIL"} (with its token ${relayed.kind} ${relayed.down ?? ""}, without ${denied.kind} ${denied.down ?? ""})`,
+    );
+    return pass;
+  }
+
+  /**
+   * The worker's endpoint re-entered from its listeners, and a socket the browser refuses to
+   * construct (`bench/relayed/worker.ts`, `reentry`).
+   */
+  private async reentry(browser: Browser, origin: Origin, relay: string): Promise<boolean> {
+    const device = await tab("chromium reentry", browser, origin);
+    device.order({ kind: "reentry", relay });
+    const told = await device.take("its re-entry", (report) => {
+      return report.kind === "reentry" && report.inTask !== undefined;
+    });
+    const queued = told.inTask === "1,2" && told.afterClose === 0;
+    const redialed = told.threw === false && told.redialed === true;
+    const relayed = redialed
+      ? (await device.take("the redialed socket's relay", (report) => report.relayed === true))
+          .relayed === true
+      : false;
+    const pass = queued && redialed && relayed;
+    console.log(
+      `gate nearby chromium reentry: ${pass ? "pass" : "FAIL"} (dialed ${told.inTask} in one task, ${told.afterClose} heard after close; refused socket ${told.threw ? "threw out of open" : "closed"}, ${told.redialed ? "redialed" : "never redialed"}${relayed ? ", relayed" : ""})`,
+    );
+    return pass;
+  }
+
+  /** The relay's plain URL and its gated one's, from the line it prints once it serves. */
+  private ready(relay: ChildProcess): Promise<{ url: string; gated: string }> {
     return new Promise((resolve, reject) => {
       const guard = setTimeout(() => reject(new Error("nearby: the relay never served")), GUARD);
       const lines = createInterface({ input: relay.stdout ?? process.stdin });
       lines.once("line", (line) => {
         clearTimeout(guard);
-        const [, plain] = line.split(" ");
-        if (plain === undefined) reject(new Error(`nearby: the relay printed ${line}`));
-        else resolve(plain);
+        const [, url, , , gated] = line.split(" ");
+        if (url === undefined || gated === undefined)
+          reject(new Error(`nearby: the relay printed ${line}`));
+        else resolve({ url, gated });
       });
       relay.once("exit", () => reject(new Error("nearby: the relay exited")));
     });

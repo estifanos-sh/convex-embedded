@@ -27,6 +27,7 @@
 )]
 
 mod stock;
+mod trace;
 
 use std::collections::VecDeque;
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -74,8 +75,15 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             stock::relays();
             ExitCode::SUCCESS
         }
+        Some((what, _)) if what == "trace" => {
+            if trace::trace() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
         _ => {
-            eprintln!("usage: bench endpoint gate [rounds] | peer | target | relay");
+            eprintln!("usage: bench endpoint gate [rounds] | trace | peer | target | relay");
             ExitCode::FAILURE
         }
     }
@@ -91,6 +99,7 @@ struct Want {
     direct: u64,
     relayed: bool,
     reflexive: bool,
+    down: bool,
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -134,6 +143,7 @@ impl Snapshot {
             && self.counts.direct >= want.direct
             && (!want.relayed || self.relayed)
             && (!want.reflexive || self.reflexive.is_some())
+            && (!want.down || self.down.is_some())
     }
 }
 
@@ -167,9 +177,18 @@ struct Under {
 
 impl Under {
     fn open(relay: Option<&str>, roots: Option<Vec<Vec<u8>>>) -> Self {
+        Self::admitted(relay, None, roots)
+    }
+
+    fn admitted(relay: Option<&str>, token: Option<&str>, roots: Option<Vec<Vec<u8>>>) -> Self {
         let mut secret = [0u8; 32];
         getrandom04::fill(&mut secret).expect("random");
-        let relay = relay.map(|url| (Url::decode(url).expect("relay url"), None));
+        let relay = relay.map(|url| {
+            (
+                Url::decode(url).expect("relay url"),
+                token.map(str::to_owned),
+            )
+        });
         let (orders, inbox) = mpsc::channel();
         let (opened, built) = mpsc::channel();
         std::thread::spawn(move || {
@@ -820,11 +839,16 @@ fn hold(links: usize) {
 fn gate(rounds: usize) -> ExitCode {
     let mut relays = Process::spawn(&["relay"]);
     let ready = relays.line();
-    let [_, plain, secure, cert] = ready.split(' ').collect::<Vec<_>>()[..] else {
+    let [_, plain, secure, cert, gated] = ready.split(' ').collect::<Vec<_>>()[..] else {
         panic!("relay: {ready}");
     };
-    let (plain, secure, cert) = (plain.to_owned(), secure.to_owned(), cert.to_owned());
-    let mut pass = true;
+    let (plain, secure, cert, gated) = (
+        plain.to_owned(),
+        secure.to_owned(),
+        cert.to_owned(),
+        gated.to_owned(),
+    );
+    let mut pass = trace::trace();
 
     memory(
         "noq connection struct",
@@ -878,6 +902,27 @@ fn gate(rounds: usize) -> ExitCode {
             .is_some_and(|addr| addr.port() == secured.port),
     );
     pass &= dial(&secure, Some(&cert), "tls relay");
+
+    let admitted = Under::admitted(Some(&gated), Some(stock::TOKEN), None);
+    let seen = admitted.wait(Want {
+        relayed: true,
+        ..Want::default()
+    });
+    pass &= held(
+        "gated relay",
+        "a bearer token admitted by a stock relay's access control",
+        seen.relayed,
+    );
+    let refused = Under::open(Some(&gated), None);
+    let seen = refused.wait(Want {
+        down: true,
+        ..Want::default()
+    });
+    pass &= held(
+        "gated relay",
+        "no token denied by a stock relay's access control",
+        seen.down == Some(Down::Denied) && !seen.relayed,
+    );
     relays.end();
     if pass {
         ExitCode::SUCCESS

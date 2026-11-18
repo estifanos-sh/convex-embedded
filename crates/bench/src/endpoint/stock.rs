@@ -208,9 +208,32 @@ pub(crate) fn target(args: &[String]) {
     });
 }
 
-/// `bench endpoint relay`: two stock relays on 127.0.0.1, one over plain HTTP and one over TLS
-/// with a self-signed certificate and QUIC address discovery on port 7842. Prints
-/// `ready <http url> <https url> <certificate>`; ends on `end`.
+/// The token the gated relay admits: a space and a slash, so a client that carries it in a URL
+/// must percent-encode it.
+pub(crate) const TOKEN: &str = "bench token/1";
+
+/// Admits a client whose request carries [`TOKEN`], as an `Authorization: Bearer` header or a
+/// `token` query parameter (`ClientRequest::auth_token`), and denies any other.
+#[derive(Debug)]
+struct Gated;
+
+impl iroh_relay::server::AccessControl for Gated {
+    fn on_connect(
+        &self,
+        request: &iroh_relay::server::ClientRequest,
+    ) -> impl Future<Output = iroh_relay::server::Access> + Send {
+        std::future::ready(if request.auth_token().as_deref() == Some(TOKEN) {
+            iroh_relay::server::Access::Allow
+        } else {
+            iroh_relay::server::Access::Deny { reason: None }
+        })
+    }
+}
+
+/// `bench endpoint relay`: three stock relays on 127.0.0.1, one over plain HTTP, one over TLS
+/// with a self-signed certificate and QUIC address discovery on port 7842, and one over plain HTTP
+/// that admits only [`TOKEN`]. Prints `ready <http url> <https url> <certificate> <gated url>`;
+/// ends on `end`.
 pub(crate) fn relays() {
     use iroh_relay::server::{
         CertConfig, QuicConfig, RelayConfig, Server, ServerConfig, TlsConfig,
@@ -219,6 +242,11 @@ pub(crate) fn relays() {
         let mut config = ServerConfig::default();
         config.relay = Some(RelayConfig::new(([127, 0, 0, 1], 0)));
         let plain = Server::spawn(config).await.expect("plain relay");
+        let mut gated = RelayConfig::new(([127, 0, 0, 1], 0));
+        gated.access = std::sync::Arc::new(Gated);
+        let mut config = ServerConfig::default();
+        config.relay = Some(gated);
+        let gated = Server::spawn(config).await.expect("gated relay");
         let (certs, server_config) =
             iroh_relay::server::testing::self_signed_tls_certs_and_config();
         let mut relay = RelayConfig::new(([127, 0, 0, 1], 0));
@@ -236,13 +264,15 @@ pub(crate) fn relays() {
         let secure = Server::spawn(config).await.expect("secure relay");
         let https = secure.https_addr().expect("https");
         println!(
-            "ready http://{} https://localhost:{} {}",
+            "ready http://{} https://localhost:{} {} http://{}",
             plain.http_addr().expect("http"),
             https.port(),
             hex(certs[0].as_ref()),
+            gated.http_addr().expect("gated http"),
         );
         line().await;
         plain.shutdown().await.ok();
         secure.shutdown().await.ok();
+        gated.shutdown().await.ok();
     });
 }

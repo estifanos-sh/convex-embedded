@@ -25,6 +25,7 @@
 
 mod backoff;
 mod relay;
+mod socket;
 mod tls;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -42,6 +43,7 @@ use noq_proto::{
 
 pub use backoff::Backoff;
 pub use relay::{MESSAGE, Outbound};
+pub use socket::{Held, PROTOCOL, Socket, Told};
 
 use relay::{Received, Relay};
 use tls::Tls;
@@ -142,7 +144,6 @@ impl Url {
         })
     }
 
-    #[cfg(feature = "stream")]
     fn authority(&self) -> String {
         if self.host.contains(':') {
             format!("[{}]:{}", self.host, self.port)
@@ -217,6 +218,23 @@ pub enum Down {
     Socket,
 }
 
+impl Down {
+    /// The name a host reports this by.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Address => "address",
+            Self::Tls => "tls",
+            Self::Upgrade => "upgrade",
+            Self::Version => "version",
+            Self::Framing => "framing",
+            Self::Denied => "denied",
+            Self::Closed => "closed",
+            Self::Socket => "socket",
+        }
+    }
+}
+
 /// What the endpoint's step left for its owner, in order.
 pub enum Event {
     /// A link's handshake completed and its peer's key is proven.
@@ -230,6 +248,17 @@ pub enum Event {
 }
 
 impl Ended {
+    /// The name a host reports this by.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::Idle => "idle",
+            Self::Refused => "refused",
+            Self::Lost => "lost",
+        }
+    }
+
     /// A handshake refusal is QUIC's `CRYPTO_ERROR`, a TLS alert (RFC 9000 20.1), raised here or
     /// sent by the peer; any other transport error is a loss.
     fn decode(reason: &ConnectionError) -> Self {
@@ -503,6 +532,33 @@ impl Endpoint {
     #[must_use]
     pub fn largest_datagram(&self) -> usize {
         usize::try_from(self.quic.config().get_max_udp_payload_size()).unwrap_or(usize::MAX)
+    }
+
+    /// The relay's WebSocket a host opens itself ([`Carrier::Socket`]): its `/relay`, and the
+    /// relay's token as the `token` query parameter, which iroh-relay 1.4.1 reads where a browser
+    /// cannot send an `Authorization` header (`ClientRequest::auth_token`, and its own Wasm client's
+    /// `ClientBuilder::auth_token`).
+    #[must_use]
+    pub fn relay_socket(&self) -> Option<String> {
+        let (url, token) = self.relay_url.as_ref()?;
+        let mut text = String::with_capacity(32);
+        text.push_str(if url.secure { "wss://" } else { "ws://" });
+        text.push_str(&url.authority());
+        text.push_str("/relay");
+        if let Some(token) = token {
+            text.push_str("?token=");
+            for &byte in token.as_bytes() {
+                if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+                    text.push(char::from(byte));
+                } else {
+                    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                    text.push('%');
+                    text.push(char::from(HEX[usize::from(byte >> 4)]));
+                    text.push(char::from(HEX[usize::from(byte & 15)]));
+                }
+            }
+        }
+        Some(text)
     }
 
     /// Whether the relay has sent a frame past its handshake on its current socket.

@@ -9,9 +9,6 @@ import type { Dialed } from "../../../../docs/spec/sync/peers.yaml";
 /** The WebSocket subprotocol an iroh relay answers its clients under. */
 const PROTOCOL = "iroh-relay-v2";
 
-const ENDED = ["closed", "idle", "refused", "lost"] as const;
-const DOWN = ["address", "tls", "upgrade", "version", "framing", "denied", "closed", "socket"];
-
 /** What the endpoint reported, in order. */
 export type Heard =
   /** A link's handshake completed and the peer's key is proven. */
@@ -20,12 +17,13 @@ export type Heard =
   | { kind: "received"; link: number; bytes: Uint8Array }
   /** A link's stream takes bytes again after refusing some. */
   | { kind: "writable"; link: number }
-  | { kind: "ended"; link: number; ended: (typeof ENDED)[number] }
+  /** A link ended; `ended` is the endpoint's name for why (`endpoint::Ended`). */
+  | { kind: "ended"; link: number; ended: string }
   /** A dial's link, or none when the key cannot be dialed. */
   | { kind: "dialed"; key: Uint8Array; link: number | undefined }
   /** The relay's handshake completed on its socket. */
   | { kind: "relayed" }
-  /** The relay's socket failed, and why. */
+  /** The relay's socket failed; `down` is the endpoint's name for why (`endpoint::Down`). */
   | { kind: "down"; down: string };
 
 type EndpointState =
@@ -48,29 +46,30 @@ export class Endpoint {
     private readonly instance: WasmInstance,
     private readonly handle: number,
     readonly key: Uint8Array,
-    private readonly relay: string | undefined,
     private readonly heard: (heard: Heard) => void,
   ) {}
 
   /**
-   * Opens an endpoint under the Ed25519 `secret`, speaking `alpn`, reachable through `relay`,
-   * and dials the relay while `online`.
+   * Opens an endpoint under the Ed25519 `secret`, speaking `alpn`, reachable through `relay`
+   * and admitted there by its `token`, and dials the relay while `online`.
    */
   static open(
     instance: WasmInstance,
     secret: Uint8Array,
     alpn: string,
-    relay: string | undefined,
+    relay: { url: string; token?: string } | undefined,
     online: boolean,
     heard: (heard: Heard) => void,
   ): Endpoint {
     const request = new Writer();
     request.raw(secret);
     request.str(alpn);
-    if (relay === undefined) request.byte(0);
-    else {
-      request.byte(1);
-      request.str(relay);
+    for (const text of [relay?.url, relay?.token]) {
+      if (text === undefined) request.byte(0);
+      else {
+        request.byte(1);
+        request.str(text);
+      }
     }
     const bytes = request.finish();
     const [handle, key] = reply(
@@ -79,7 +78,7 @@ export class Endpoint {
       ),
       (input) => [input.u32(), input.take(32).slice()] as const,
     );
-    const endpoint = new Endpoint(instance, handle, key, relay, heard);
+    const endpoint = new Endpoint(instance, handle, key, heard);
     endpoint.network(online);
     return endpoint;
   }
@@ -156,13 +155,13 @@ export class Endpoint {
   private perform(input: Reader): void {
     const state = this.state;
     if (state.kind === "closed") return;
-    const dial = input.bool();
     const drop = input.bool();
+    const dial = input.bool() ? input.str() : undefined;
     if (drop && state.socket !== undefined) {
       Endpoint.release(state.socket);
       state.socket = undefined;
     }
-    if (dial) state.socket = this.connect();
+    if (dial !== undefined) state.socket = this.connect(dial);
     const heard: Heard[] = [];
     for (let events = input.count(); events > 0; events--) heard.push(Endpoint.event(input));
     for (let messages = input.count(); messages > 0; messages--) {
@@ -182,7 +181,10 @@ export class Endpoint {
             },
             Math.max(0, Math.ceil(wake - getTimerTime())),
           );
-    for (const one of heard) this.heard(one);
+    for (const one of heard) {
+      if (this.state.kind === "closed") return;
+      this.heard(one);
+    }
   }
 
   private static event(input: Reader): Heard {
@@ -199,7 +201,7 @@ export class Endpoint {
       case 2:
         return { kind: "writable", link: input.u32() };
       case 3:
-        return { kind: "ended", link: input.u32(), ended: ENDED[input.byte()] ?? "lost" };
+        return { kind: "ended", link: input.u32(), ended: input.str() };
       case 4: {
         const key = input.take(32).slice();
         return { kind: "dialed", key, link: input.bool() ? input.u32() : undefined };
@@ -207,19 +209,25 @@ export class Endpoint {
       case 5:
         return { kind: "relayed" };
       case 6:
-        return { kind: "down", down: DOWN[input.byte()] ?? "socket" };
+        return { kind: "down", down: input.str() };
       default:
         throw new EmbeddedError("EMBEDDED_INVARIANT", "the endpoint answered an unknown event");
     }
   }
 
-  /** The relay's WebSocket at its `/relay`, each of whose events reaches the module at once. */
-  private connect(): WebSocket | undefined {
-    if (this.relay === undefined) return undefined;
-    const url = new URL(this.relay);
-    url.protocol = url.protocol === "https:" || url.protocol === "wss:" ? "wss:" : "ws:";
-    url.pathname = "/relay";
-    const socket = new WebSocket(url, PROTOCOL);
+  /**
+   * The relay's WebSocket at `url`, each of whose events reaches the module at once. A socket the
+   * browser refuses to open (a blocked port, an insecure URL under a secure page) is closed at
+   * once, so the module never waits on its open.
+   */
+  private connect(url: string): WebSocket | undefined {
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(url, PROTOCOL);
+    } catch {
+      this.orders.byte(5);
+      return undefined;
+    }
     socket.binaryType = "arraybuffer";
     const live = (): boolean => this.state.kind === "open" && this.state.socket === socket;
     socket.onopen = () => {

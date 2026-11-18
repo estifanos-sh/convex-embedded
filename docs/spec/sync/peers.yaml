@@ -105,13 +105,19 @@ Dialed:
     failed path, never trust; a key the book holds nothing for and no relay reaches is not dialed, and
     there is no other discovery path and no discovery server. A browser has no UDP and no local
     discovery, so its book holds no address and every link it dials or accepts is relayed, the relay's
-    frames each one message of a WebSocket its worker opens, by the same endpoint.
+    frames each one message of a WebSocket its worker opens, by the same endpoint. A relay that admits
+    by token takes it as an `Authorization: Bearer` header from a native host and as the `token` query
+    parameter of the WebSocket's URL from a browser, which cannot set that header: both forms stock
+    iroh-relay reads, so a relay built on it, n0's hosted ones among them, admits either host.
   from: [Book, Link, principles.OnePath]
   checked: [nearby]
   source:
     - name: RFC 7250, Raw Public Keys in TLS
       what: the peer's key itself is what the handshake authenticates, so an address carries no trust
       url: https://www.rfc-editor.org/rfc/rfc7250
+    - name: iroh-relay 1.4.1, ClientRequest::auth_token and ClientBuilder::auth_token
+      what: a relay's token as a Bearer header, or as the `token` query parameter a Wasm client sends
+      url: https://docs.rs/iroh-relay/1.4.1/iroh_relay/server/struct.ClientRequest.html#method.auth_token
 
 Tree:
   rule: >-
