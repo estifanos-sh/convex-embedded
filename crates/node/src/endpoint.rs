@@ -22,7 +22,7 @@ use napi_derive::napi;
 
 const WAKE: mio::Token = mio::Token(0);
 const SOCKETS: mio::Token = mio::Token(1);
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 const DISCOVERY: mio::Token = mio::Token(3);
 
 /// One report of the endpoint's thread, in order: `browsed` and `found` (DNS-SD), `opened`,
@@ -215,10 +215,10 @@ struct Thread {
 
 impl Thread {
     fn serve(mut self, key: Key, port: u16) {
-        #[cfg(target_vendor = "apple")]
+        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
         let mut discovery =
             host::endpoint::Discovery::open(self.poll.registry(), DISCOVERY, key, port).ok();
-        #[cfg(not(target_vendor = "apple"))]
+        #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
         let _ = (key, port);
         let mut events = mio::Events::with_capacity(4);
         loop {
@@ -232,7 +232,7 @@ impl Thread {
             let mut network = false;
             for event in &events {
                 let token = event.token();
-                #[cfg(target_vendor = "apple")]
+                #[cfg(any(target_vendor = "apple", target_os = "linux"))]
                 if let Some(discovery) = &mut discovery
                     && discovery.ready(token)
                 {
@@ -263,7 +263,7 @@ impl Thread {
             }
             if network {
                 self.net.network_changed(self.poll.registry(), now);
-                #[cfg(target_vendor = "apple")]
+                #[cfg(any(target_vendor = "apple", target_os = "linux"))]
                 if let Some(discovery) = &mut discovery {
                     discovery.network_changed(self.poll.registry());
                 }
@@ -282,7 +282,7 @@ impl Thread {
                 });
             }
             self.net.turn(self.poll.registry(), now);
-            #[cfg(target_vendor = "apple")]
+            #[cfg(any(target_vendor = "apple", target_os = "linux"))]
             if let Some(discovery) = &mut discovery {
                 discovery.turn(self.poll.registry());
                 let seen: Vec<_> = discovery.seen().collect();
@@ -294,7 +294,7 @@ impl Thread {
         }
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     fn seen(&mut self, now: Instant, seen: host::endpoint::Seen) {
         match seen {
             host::endpoint::Seen::Browsed => self.report(Heard::new("browsed")),

@@ -17,8 +17,12 @@
 //! - the relay is dead when its socket closes or errs, not when a ping of ours goes unanswered;
 //! - no keep-alive: an idle link ends at QUIC's idle deadline, and a peer's keep-alive keeps it.
 
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+mod advertised;
 #[cfg(target_vendor = "apple")]
 mod discovery;
+#[cfg(target_os = "linux")]
+mod mdns;
 mod net;
 mod relay;
 mod tls;
@@ -36,8 +40,12 @@ use noq_proto::{
     StreamEvent, StreamId, TransportConfig, TransportErrorCode, VarInt,
 };
 
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+pub use advertised::Seen;
 #[cfg(target_vendor = "apple")]
-pub use discovery::{Discovery, Seen};
+pub use discovery::Discovery;
+#[cfg(target_os = "linux")]
+pub use mdns::Discovery;
 pub use net::{Net, Resolve};
 
 use relay::{Received, Relay};

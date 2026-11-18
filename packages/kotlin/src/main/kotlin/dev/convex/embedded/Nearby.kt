@@ -1,0 +1,296 @@
+package dev.convex.embedded
+
+import android.annotation.TargetApi
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkAddress
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.os.Build
+import dev.convex.embedded.wire.CoreInput
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.launch
+
+/**
+ * The local network's DNS-SD on Android, through the system's responder (`NsdManager`): the
+ * endpoint's advertisement and the browse that finds its peers (docs/spec/sync/peers.yaml,
+ * Advertised and Book). What the browse finds reaches the core as the `found` and `browsed` inputs
+ * Apple's `dns_sd` reports (`crates/host/src/endpoint/discovery.rs`).
+ *
+ * Nothing here waits on time, and the responder's clocks are the system's. A browse starts when a
+ * Wi-Fi or Ethernet network appears, goes, or its addresses change; a found instance opens a
+ * service-info callback, which reports its addresses and every change to them, and a lost one
+ * ends it. Every callback runs on the device's thread. Browsing needs `registerServiceInfoCallback`
+ * (API 34); below it the device only advertises.
+ */
+internal class Nearby(private val device: Device, context: Context, key: ByteArray, port: Int) {
+  private val nsd = context.getSystemService(NsdManager::class.java)
+  private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+  private val own = Label.encode(key)
+  private var open = true
+
+  private val registration = object : NsdManager.RegistrationListener {
+    override fun onServiceRegistered(info: NsdServiceInfo) = Unit
+    override fun onRegistrationFailed(info: NsdServiceInfo, errorCode: Int) = Unit
+    override fun onServiceUnregistered(info: NsdServiceInfo) = Unit
+    override fun onUnregistrationFailed(info: NsdServiceInfo, errorCode: Int) = Unit
+  }
+
+  private val browsing = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) Browsing() else null
+
+  init {
+    val advertised = NsdServiceInfo().apply {
+      serviceName = own
+      serviceType = SERVICE
+      this.port = port
+      setAttribute("k", own)
+    }
+    nsd.registerService(advertised, NsdManager.PROTOCOL_DNS_SD, registration)
+    browsing?.open()
+  }
+
+  /** Ends the advertisement and the browse. */
+  fun close() {
+    if (!open) return
+    open = false
+    browsing?.close()
+    ended { nsd.unregisterService(registration) }
+  }
+
+  /** The browse, the instances it found and the networks it runs on. */
+  @TargetApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+  private inner class Browsing {
+    private val executor = device.host.asExecutor()
+    private var listener: Listener? = null
+    /** Each network's addresses, whose change starts the browse again. */
+    private val links = HashMap<Network, List<LinkAddress>>()
+    private val instances = HashMap<String, Instance>()
+    /** The instances naming each key, by its label. */
+    private val keys = HashMap<String, MutableSet<Instance>>()
+    private val reported = HashMap<String, List<Pair<InetAddress, Int>>>()
+
+    private val networks = object : ConnectivityManager.NetworkCallback() {
+      override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+        val addresses = properties.linkAddresses
+        device.scope.launch {
+          if (open && links.put(network, addresses) != addresses) restart()
+        }
+      }
+
+      override fun onLost(network: Network) {
+        device.scope.launch {
+          if (open && links.remove(network) != null) restart()
+        }
+      }
+    }
+
+    fun open() {
+      val request = NetworkRequest.Builder()
+        .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+        .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+        .build()
+      connectivity.registerNetworkCallback(request, networks)
+    }
+
+    fun close() {
+      ended { connectivity.unregisterNetworkCallback(networks) }
+      stop()
+    }
+
+    /** Ends the browse and every instance's callback, then browses again: `browsed` first. */
+    private fun restart() {
+      stop()
+      device.give(CoreInput.Browsed)
+      val made = Listener()
+      listener = made
+      nsd.discoverServices(SERVICE, NsdManager.PROTOCOL_DNS_SD, made)
+    }
+
+    private fun stop() {
+      listener?.let { ended { nsd.stopServiceDiscovery(it) } }
+      listener = null
+      for (instance in instances.values) ended { nsd.unregisterServiceInfoCallback(instance) }
+      instances.clear()
+      keys.clear()
+      reported.clear()
+    }
+
+    private inner class Listener : NsdManager.DiscoveryListener {
+      override fun onServiceFound(info: NsdServiceInfo) {
+        device.scope.launch { if (listener === this@Listener) found(info) }
+      }
+
+      override fun onServiceLost(info: NsdServiceInfo) {
+        device.scope.launch { if (listener === this@Listener) lost(info) }
+      }
+
+      override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+        device.scope.launch { if (listener === this@Listener) listener = null }
+      }
+
+      override fun onDiscoveryStarted(serviceType: String) = Unit
+      override fun onDiscoveryStopped(serviceType: String) = Unit
+      override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+    }
+
+    /** An instance by its name and the network it was found on. */
+    private fun name(info: NsdServiceInfo): String = "${info.serviceName}/${info.network}"
+
+    private fun found(info: NsdServiceInfo) {
+      val named = name(info)
+      if (named in instances) return
+      val instance = Instance(named)
+      instances[named] = instance
+      try {
+        nsd.registerServiceInfoCallback(info, executor, instance)
+      } catch (error: IllegalArgumentException) {
+        instances.remove(named)
+      }
+    }
+
+    private fun lost(info: NsdServiceInfo) {
+      val instance = instances.remove(name(info)) ?: return
+      ended { nsd.unregisterServiceInfoCallback(instance) }
+      instance.label?.let { label ->
+        keys[label]?.remove(instance)
+        report(label)
+      }
+    }
+
+    /** One instance the browse found on one network, and what its service-info callback last said. */
+    private inner class Instance(val named: String) : NsdManager.ServiceInfoCallback {
+      var label: String? = null
+      var addresses: List<Pair<InetAddress, Int>> = emptyList()
+
+      private val live: Boolean get() = instances[named] === this
+
+      override fun onServiceUpdated(info: NsdServiceInfo) {
+        if (!live) return
+        val label = info.attributes.entries
+          .firstOrNull { it.key.equals("k", ignoreCase = true) }
+          ?.value
+          ?.decodeToString()
+          ?.takeIf { Label.decode(it) != null && it != own }
+        addresses = info.hostAddresses.filter(::usable).map { it to info.port }
+        val was = this.label
+        if (was != label) {
+          was?.let { keys[it]?.remove(this) }
+          label?.let { keys.getOrPut(it) { HashSet() }.add(this) }
+          this.label = label
+          was?.let(::report)
+        }
+        label?.let(::report)
+      }
+
+      override fun onServiceLost() {
+        if (!live) return
+        addresses = emptyList()
+        label?.let(::report)
+      }
+
+      override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+        if (live) instances.remove(named)
+      }
+
+      override fun onServiceInfoCallbackUnregistered() = Unit
+    }
+
+    /** Hands the core where `label`'s key answers when that moved: every address of its instances. */
+    private fun report(label: String) {
+      val key = Label.decode(label) ?: return
+      val addresses = keys[label].orEmpty().flatMap { it.addresses }.distinct()
+      if ((reported[label] ?: emptyList()) == addresses) return
+      if (addresses.isEmpty()) reported.remove(label) else reported[label] = addresses
+      if (keys[label].isNullOrEmpty()) keys.remove(label)
+      device.give(CoreInput.Found(key, Addresses.encode(addresses)))
+    }
+  }
+
+  companion object {
+    private const val SERVICE = "_convex-embedded._udp"
+
+    /** Whether a dial can use `address`: not unspecified, multicast, or IPv6 link-local. */
+    private fun usable(address: InetAddress): Boolean =
+      !address.isAnyLocalAddress && !address.isMulticastAddress && !(address is Inet6Address && address.isLinkLocalAddress)
+
+    /** Runs `end` on a listener the system may already have dropped, which it refuses. */
+    private inline fun ended(end: () -> Unit) {
+      try {
+        end()
+      } catch (error: IllegalArgumentException) {
+        Unit
+      }
+    }
+  }
+}
+
+/** A key as its DNS label: RFC 4648's extended hex alphabet, lowercase, 52 characters. */
+internal object Label {
+  private const val ALPHABET = "0123456789abcdefghijklmnopqrstuv"
+
+  fun encode(key: ByteArray): String {
+    val label = StringBuilder(52)
+    var bits = 0
+    var held = 0
+    for (byte in key) {
+      bits = (bits shl 8) or (byte.toInt() and 0xff)
+      held += 8
+      while (held >= 5) {
+        held -= 5
+        label.append(ALPHABET[(bits shr held) and 31])
+      }
+    }
+    if (held > 0) label.append(ALPHABET[(bits shl (5 - held)) and 31])
+    return label.toString()
+  }
+
+  /** The 32-byte key `label` spells, null for any other text. */
+  fun decode(label: String): ByteArray? {
+    if (label.length != 52) return null
+    val key = ByteArray(32)
+    var bits = 0
+    var held = 0
+    var at = 0
+    for (symbol in label) {
+      val value = ALPHABET.indexOf(symbol)
+      if (value < 0) return null
+      bits = (bits shl 5) or value
+      held += 5
+      if (held >= 8) {
+        held -= 8
+        key[at++] = (bits shr held).toByte()
+      }
+    }
+    return if (at == 32 && bits and ((1 shl held) - 1) == 0) key else null
+  }
+}
+
+/** Addresses as the book carries them: each 16 bytes of IPv6, an IPv4 address mapped, and a big-endian port. */
+internal object Addresses {
+  fun encode(addresses: List<Pair<InetAddress, Int>>): ByteArray {
+    val packed = ByteArray(addresses.size * 18)
+    for ((index, address) in addresses.withIndex()) {
+      val (ip, port) = address
+      val at = index * 18
+      when (ip) {
+        is Inet4Address -> {
+          packed[at + 10] = 0xff.toByte()
+          packed[at + 11] = 0xff.toByte()
+          ip.address.copyInto(packed, at + 12)
+        }
+        else -> ip.address.copyInto(packed, at)
+      }
+      packed[at + 16] = (port shr 8).toByte()
+      packed[at + 17] = port.toByte()
+    }
+    return packed
+  }
+}

@@ -19,9 +19,8 @@ use mio::unix::SourceFd;
 use mio::{Interest, Registry, Token};
 
 use super::Key;
+use super::advertised::{SERVICE, Seen, key, record, usable};
 use super::net::ip;
-
-const SERVICE: &CStr = c"_convex-embedded._udp";
 
 /// `dns_sd.h`'s flags and protocols.
 const MORE_COMING: u32 = 0x1;
@@ -104,18 +103,6 @@ unsafe extern "C" {
         reply: Addressed,
         context: *mut c_void,
     ) -> i32;
-}
-
-/// What the local network told the endpoint's owner, in order.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Seen {
-    /// A browse started: every local address learned before it is stale.
-    Browsed,
-    /// Where `key` answers now, sorted; none when its last instance left.
-    Found {
-        key: Key,
-        addresses: Vec<SocketAddr>,
-    },
 }
 
 /// One service instance the browse reported: its name, interface and domain.
@@ -227,7 +214,7 @@ impl Shared {
             return;
         };
         instance.op = std::ptr::null_mut();
-        let Some(key) = advertised(txt).filter(|key| *key != own) else {
+        let Some(key) = key(txt).filter(|key| *key != own) else {
             return;
         };
         let mut lookup = conn;
@@ -265,9 +252,7 @@ impl Shared {
         let Some(key) = instance.key else {
             return;
         };
-        if let Some(ip) = address.map(|ip| ip.to_canonical()).filter(|ip| {
-            !ip.is_unspecified() && !matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local())
-        }) {
+        if let Some(ip) = address.and_then(usable) {
             let address = SocketAddr::new(ip, instance.port);
             let at = instance.addresses.iter().position(|held| *held == address);
             match (flags & ADD != 0, at) {
@@ -301,29 +286,6 @@ impl Shared {
             self.seen.push(Seen::Found { key, addresses });
         }
     }
-}
-
-/// The key a TXT record's `k` names: RFC 6763 6.1's length-prefixed strings, every other key
-/// ignored.
-fn advertised(txt: &[u8]) -> Option<Key> {
-    let mut rest = txt;
-    while let Some((&len, tail)) = rest.split_first() {
-        let (entry, after) = tail.split_at_checked(usize::from(len))?;
-        if let Some(label) = entry.strip_prefix(b"k=") {
-            return Key::decode(std::str::from_utf8(label).ok()?);
-        }
-        rest = after;
-    }
-    None
-}
-
-/// The advertisement's TXT record: `k=` and the key's label.
-fn record(key: &Key) -> Vec<u8> {
-    let entry = format!("k={}", key.label());
-    let mut txt = Vec::with_capacity(entry.len() + 1);
-    txt.push(u8::try_from(entry.len()).unwrap_or(u8::MAX));
-    txt.extend_from_slice(entry.as_bytes());
-    txt
 }
 
 /// A callback's C string, `None` for a null one.

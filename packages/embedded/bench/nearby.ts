@@ -32,16 +32,96 @@ interface NativeCore {
 }
 
 interface Addon {
-  Store: {
-    open(path: string, entropy: Uint8Array, mono: number, wall: number): NativeCore;
+  openStore(path: string, entropy: Uint8Array, mono: number, wall: number): NativeCore;
+  openEndpoint(
+    secret: Uint8Array,
+    alpn: string,
+    relay: string | undefined,
+    reports: (heard: Heard) => void,
+  ): NativeEndpoint;
+}
+
+/** `holder`'s method `name`, called on `holder`; undefined when it has none. */
+function method(holder: unknown, name: string): ((...args: unknown[]) => unknown) | undefined {
+  if (holder === null || (typeof holder !== "object" && typeof holder !== "function"))
+    return undefined;
+  const found: unknown = Reflect.get(holder, name);
+  if (typeof found !== "function") return undefined;
+  return (...args) => {
+    const result: unknown = Reflect.apply(found, holder, args);
+    return result;
   };
-  Endpoint: {
-    open(
-      secret: Uint8Array,
-      alpn: string,
-      relay: string | undefined,
-      reports: (heard: Heard) => void,
-    ): NativeEndpoint;
+}
+
+function bytes(value: unknown, what: string): Uint8Array {
+  if (value instanceof Uint8Array) return value;
+  throw new Error(`nearby: the addon's ${what} answered no bytes`);
+}
+
+function decodeHeard(value: unknown): Heard | undefined {
+  const heard = record(value);
+  if (heard === undefined || typeof heard.kind !== "string") return undefined;
+  const lent = (field: unknown): Uint8Array | undefined =>
+    field instanceof Uint8Array ? field : undefined;
+  return {
+    kind: heard.kind,
+    key: lent(heard.key),
+    addresses: lent(heard.addresses),
+    link: typeof heard.link === "number" ? heard.link : undefined,
+    dialed: typeof heard.dialed === "boolean" ? heard.dialed : undefined,
+    ended: typeof heard.ended === "string" ? heard.ended : undefined,
+  };
+}
+
+function decodeCore(value: unknown): NativeCore | undefined {
+  const call = method(value, "call");
+  const exchange = method(value, "exchange");
+  const close = method(value, "close");
+  if (call === undefined || exchange === undefined || close === undefined) return undefined;
+  return {
+    call: (mono, wall, request, tail) => bytes(call(mono, wall, request, tail), "call"),
+    exchange: (mono, wall, inputs) => bytes(exchange(mono, wall, inputs), "exchange"),
+    close: (mono, wall) => void close(mono, wall),
+  };
+}
+
+function decodeEndpoint(value: unknown): NativeEndpoint | undefined {
+  const dial = method(value, "dial");
+  const close = method(value, "close");
+  const key: unknown = record(value)?.key;
+  const port: unknown = record(value)?.port;
+  if (dial === undefined || close === undefined) return undefined;
+  if (!(key instanceof Uint8Array) || typeof port !== "number") return undefined;
+  return {
+    key,
+    port,
+    dial: (peer, addresses, relay) => void dial(peer, addresses, relay),
+    close: () => void close(),
+  };
+}
+
+/** The addon `value` loaded: its store and its endpoint, each answer decoded. */
+function decodeAddon(value: unknown): Addon | undefined {
+  const module = record(value);
+  const store = method(module?.Store, "open");
+  const endpoint = method(module?.Endpoint, "open");
+  if (store === undefined || endpoint === undefined) return undefined;
+  return {
+    openStore: (path, entropy, mono, wall) => {
+      const core = decodeCore(store(path, entropy, mono, wall));
+      if (core === undefined) throw new Error("nearby: the addon opened no store");
+      return core;
+    },
+    openEndpoint: (secret, alpn, relay, reports) => {
+      const opened = decodeEndpoint(
+        endpoint(secret, alpn, relay, (heard: unknown) => {
+          const decoded = decodeHeard(heard);
+          if (decoded !== undefined) reports(decoded);
+        }),
+      );
+      if (opened === undefined) throw new Error("nearby: the addon opened no endpoint");
+      return opened;
+    },
   };
 }
 
@@ -91,7 +171,7 @@ class Subject {
     relay: string,
   ) {
     this.book = new CallBinding(new Direct(core));
-    this.endpoint = addon.Endpoint.open(randomBytes(32), "convex-embedded/nearby", relay, (heard) =>
+    this.endpoint = addon.openEndpoint(randomBytes(32), "convex-embedded/nearby", relay, (heard) =>
       this.heard(heard),
     );
     this.send({ kind: "key", key: Hex.encode(this.endpoint.key), port: this.endpoint.port });
@@ -179,12 +259,15 @@ const [addonPath, relay, path] = process.argv.slice(2);
 if (addonPath === undefined || relay === undefined || path === undefined) {
   process.exitCode = 2;
 } else {
-  const required: unknown = createRequire(import.meta.url)(addonPath);
-  const addon = required as Addon;
-  const core = addon.Store.open(path, randomBytes(32), getTimerTime(), getWallTime());
-  const subject = new Subject(core, addon, relay);
-  process.on("message", (message) => {
-    const order = decodeOrder(message);
-    if (order !== undefined) void subject.order(order);
-  });
+  const addon = decodeAddon(createRequire(import.meta.url)(addonPath));
+  if (addon === undefined) {
+    process.exitCode = 2;
+  } else {
+    const core = addon.openStore(path, randomBytes(32), getTimerTime(), getWallTime());
+    const subject = new Subject(core, addon, relay);
+    process.on("message", (message) => {
+      const order = decodeOrder(message);
+      if (order !== undefined) void subject.order(order);
+    });
+  }
 }

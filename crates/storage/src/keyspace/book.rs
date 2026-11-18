@@ -1,5 +1,4 @@
-//! The address book, which outlives every generation: where each peer's key was last found
-//! (docs/spec/sync/peers.yaml, Book).
+//! The address book: where each peer's key was last found (docs/spec/sync/peers.yaml, Book).
 //!
 //! - entries: `[Book][key]` → the local addresses, each its IPv6 address (an IPv4 one mapped) and
 //!   its port, 18 bytes.

@@ -493,7 +493,7 @@ impl Net {
 
 /// Every address on the host's interfaces, loopback and link-local among them.
 #[cfg(unix)]
-fn addresses() -> Vec<IpAddr> {
+pub(super) fn addresses() -> Vec<IpAddr> {
     let mut found = Vec::new();
     let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
     // SAFETY: `getifaddrs` writes a list it allocated into `list`, which `freeifaddrs` releases
@@ -551,6 +551,6 @@ pub(super) unsafe fn ip(addr: *const libc::sockaddr) -> Option<IpAddr> {
 }
 
 #[cfg(not(unix))]
-const fn addresses() -> Vec<IpAddr> {
+pub(super) const fn addresses() -> Vec<IpAddr> {
     Vec::new()
 }

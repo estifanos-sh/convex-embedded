@@ -60,8 +60,10 @@ Book:
     addresses to those it reported, a browse's removal drops them, and a browse's start (the endpoint
     opening, or the network changing) drops every local address the book held, which the browse
     reports again from what answers; an entry left with nothing is deleted, nothing in the book expires
-    by time and nothing is browsed again on an interval.
-  from: [Link, principles.Events, principles.OnePath]
+    by time and nothing is browsed again on an interval. The book is a cache that browsing and the
+    directory rebuild, so it is a table of the store's generation like any other: a schema change
+    carries it, and a layout's rotation empties it with the rest of the store.
+  from: [Link, principles.Events, principles.OnePath, principles.NoCompat]
   checked: [nearby]
   source:
     - name: iroh
@@ -72,13 +74,16 @@ Advertised:
   rule: >-
     A device advertises its endpoint on the local network by DNS-SD through the platform's own resolver
     (mDNSResponder's `dns_sd` on Apple, the Node and Bun addon's on macOS included, `NsdManager` on
-    Android, and a DNS-SD socket in the addon on Linux) as one service of type `_convex-embedded._udp` in `local.`: its instance name is its key in
-    lowercase base32 with the DNSSEC alphabet (`0` to `9`, then `a` to `v`, 52 characters, iroh's
-    endpoint name label), its SRV port is the endpoint's UDP port and its SRV target the host's own
-    name, whose A and AAAA records are its addresses, and its TXT record is the one string `k=` and the
-    same 52 characters. A reader takes the key from `k` alone, since a resolver renames an instance
-    that collides; it ignores a TXT key it does not know, a service whose `k` does not decode, and its
-    own key, and it uses no address that is IPv6 link-local.
+    Android, and on Linux, which has no resolver every host runs, the addon's own Multicast DNS on one
+    socket in its endpoint's poll, sharing port 5353 with any responder the host runs) as one service
+    of type `_convex-embedded._udp` in `local.`: its instance name is its key in lowercase base32 with
+    the DNSSEC alphabet (`0` to `9`, then `a` to `v`, 52 characters, iroh's endpoint name label), its
+    SRV port is the endpoint's UDP port and its SRV target the host's own name (on Linux the same 52
+    characters in `local.`, a name no other responder holds), whose A and AAAA records are its
+    addresses, and its TXT record is the one string `k=` and the same 52 characters. A reader takes the key from `k` alone, since a resolver renames an instance
+    that collides; it matches TXT keys without regard to case and the first `k` decides, it ignores a
+    TXT key it does not know, a service whose `k` has no value or does not decode, and its own key,
+    and it uses no address that is IPv6 link-local.
   from: [Book, principles.Events]
   checked: [nearby]
   source:
@@ -206,7 +211,8 @@ Frozen:
     Another version reads `hello` (its envelope, vector, chains, contract digest, schema hash and
     deployment name), the ticket's encoding, the DNS-SD advertisement (Advertised) and the replica certificate
     with the deployment's key record, so none moves by a step; every byte after `hello` is the wire
-    contract and moves with it.
+    contract and moves with it. The address book (Book) is not among them: no other version reads
+    it, and it rotates with the store's layout.
   from: [Gated, Advertised, principles.NoCompat]
   source:
     - name: DNS-Based Service Discovery
