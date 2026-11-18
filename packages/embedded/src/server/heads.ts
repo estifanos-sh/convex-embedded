@@ -18,7 +18,6 @@ import { type Pair, type Version, digest } from "../component/chunked/version";
 import type { Edited } from "../sequence/chunk/fold";
 import { Row } from "../sequence/chunk/op";
 import type { Kind } from "../sequence/schema";
-import { Values } from "../sequence/values";
 import { hostedError } from "../lib/error";
 import type { Refused } from "../component/sequenced/answers";
 import type { HeldAnswer, HeldCall, HeldField, Pushed } from "./batch";
@@ -37,9 +36,8 @@ export interface Prepared {
   readonly name: string;
   /** `render(S)`: what a read of the field answers. */
   readonly read: Value;
-  /** The argument the handler takes as its declared whole value, and its value. */
+  /** The argument the handler takes as its declared whole value, `expected`. */
   readonly argument?: string;
-  readonly value: Value;
   /** `render(S + ops)`: the write that applies the record as authored. */
   readonly expected: Value;
 }
@@ -54,16 +52,12 @@ interface Held {
   readonly kind: Kind;
   readonly checked: { readonly value: Value; readonly entry?: Version; readonly snap: Snap };
   head: Head;
+  /** `head`'s render, from the last admit until a rebuild moves it. */
+  shown?: Value;
   readonly started: boolean;
   readonly logged: Logged[];
-  /** Records prepared and not judged yet, in the call's order, each with its reads and the write
-   * that applies it. */
-  readonly pending: {
-    readonly counter: number;
-    readonly ops: readonly Edited[];
-    readonly read: Value;
-    readonly expected: Value;
-  }[];
+  /** Records prepared and not judged yet, in the call's order. */
+  readonly pending: { readonly counter: number; readonly ops: readonly Edited[] }[];
   pair?: Pair;
 }
 
@@ -208,6 +202,7 @@ export class Heads {
       await head.field.apply(ops, head.own, await head.field.judge(ops, head.own));
     }
     holding.head = head;
+    holding.shown = undefined;
     holding.pending.splice(0, holding.pending.length, ...kept);
   }
 
@@ -232,23 +227,23 @@ export class Heads {
       }
       if (holding.head.restored(held.pair, holding.checked.entry))
         return await this.#refuse(record, touched, "EMBEDDED_REJECTED", "restored");
-      const read = await Heads.#render(holding);
+      const read = holding.shown ?? (await Heads.#render(holding));
       touched.push(holding);
       if (!(await holding.head.reached(edits))) throw new ConvexError({ embeddedUnread: true });
       const refused = await holding.head.admit(edits);
       if (refused !== undefined) return await this.#refuse(record, touched, refused, "admit");
       const expected = await Heads.#render(holding);
+      holding.shown = expected;
       if (held.edit !== undefined)
         throw hostedError("EMBEDDED_INVARIANT", "a declared argument's edit apart from its row");
       holding.pair = held.pair;
-      pending.push([holding, { counter: held.counter, ops: edits, read, expected }]);
+      pending.push([holding, { counter: held.counter, ops: edits }]);
       out.push({
         table: held.table,
         rowId: held.rowId,
         name: held.name,
         read,
         ...(held.argument === undefined ? {} : { argument: held.argument }),
-        value: expected,
         expected,
       });
     }
@@ -296,8 +291,8 @@ export class Heads {
       if (holding.pending.length > 0) await this.#rebuild(holding);
   }
 
-  /** The record ran and wrote `written` of each held field it names: applied, or replaced and the
-   * call goes on ({@link Turn}). A correction whose chunks no snapshot at `S`'s control version answered
+  /** The record ran and left `written` of each held field it names where that is not the record's
+   * `expected`: applied, or replaced and the call goes on ({@link Turn}). A correction whose chunks no snapshot at `S`'s control version answered
    * rolls the call back whole, for the device to send it again reading every chunk. */
   async judge(record: Pushed, written: (place: Place) => Value | undefined): Promise<HeldAnswer[]> {
     const answers: HeldAnswer[] = [];
@@ -307,9 +302,9 @@ export class Heads {
       const prepared = holding.pending.shift();
       if (prepared?.counter !== held.counter)
         throw hostedError("EMBEDDED_INVARIANT", "a held record judged out of its order");
-      const { ops, read, expected } = prepared;
-      const wrote = written(holding.place) ?? read;
-      if (Values.equal(wrote, expected)) {
+      const { ops } = prepared;
+      const wrote = written(holding.place);
+      if (wrote === undefined) {
         holding.logged.push({ counter: held.counter, ops });
         answers.push({ verdict: "applied" });
         continue;

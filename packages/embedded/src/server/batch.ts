@@ -66,11 +66,14 @@ export const headValidator = v.object({
   name: v.string(),
   read: v.any(),
   argument: v.optional(v.string()),
-  value: v.any(),
   expected: v.any(),
 });
 
-/** What a record's handler wrote of a field held as chunks, absent when it wrote none. */
+/** A run's record's held field: `read` absent where the run's record before it named the field,
+ * whose `expected` it reads ({@link Runs}). */
+const ranHeadValidator = v.object({ ...headValidator.fields, read: v.optional(v.any()) });
+
+/** What a record's handler left of a field held as chunks, absent when that is its `expected`. */
 export const wroteValidator = v.object({
   table: v.string(),
   rowId: v.string(),
@@ -261,7 +264,7 @@ export const runValidator = v.object({
       need: usageValidator,
       rows: usageValidator,
       seen: preparedValidator.fields.seen,
-      heads: v.optional(v.array(headValidator)),
+      heads: v.optional(v.array(ranHeadValidator)),
     }),
   ),
 });

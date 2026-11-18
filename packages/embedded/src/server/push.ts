@@ -600,10 +600,12 @@ export class Push {
             pushed: Batch["records"][number];
             rows: Partial<Usage>;
             record: Batch["records"][number];
+            refs: ReadonlySet<string>;
+            bytes: number;
           }[] = [];
-          const handed = new Set<string>();
+          const shown = new Set<string>();
           let unheld: Extract<Preparing, { kind: "refused" }> | undefined;
-          for (let next = at; next < bound && records.length < Math.max(1, room); next += 1) {
+          for (let next = at; next < bound; next += 1) {
             const record = request.records[next];
             const seen = prepared.get(next);
             if (record === undefined || seen === undefined) break;
@@ -615,8 +617,13 @@ export class Push {
             const { args: given, ...other } = record;
             const bound_ = next === at ? fields : await lineages.bindFields(record.fields);
             const used_ = next === at ? rows : this.#rows(record);
-            for (const ref of Push.#refs(bound_)) handed.add(ref);
-            records.push({
+            const heads = preparing?.held.map(({ read, ...head }) => {
+              const field = `${head.table}\u0000${head.rowId}\u0000${head.name}`;
+              if (shown.has(field)) return head;
+              shown.add(field);
+              return { ...head, read };
+            });
+            const entry: RunRequest["records"][number] = {
               functionName: record.functionName,
               args: next === at ? authored : await lineages.bind(recordOf(given) ?? {}),
               seq: next + 1,
@@ -624,9 +631,16 @@ export class Push {
               need: Meter.plus(Meter.plus(Meter.plus(Push.#LATER, folds), used_), Meter.record(0)),
               rows: used_,
               seen: [...seen],
-              ...(preparing === undefined ? {} : { heads: [...preparing.held] }),
+              ...(heads === undefined ? {} : { heads }),
+            };
+            records.push(entry);
+            held.push({
+              pushed: record,
+              rows: used_,
+              record: holdingRecord,
+              refs: Push.#refs(bound_),
+              bytes: DocumentSize.value(entry),
             });
-            held.push({ pushed: record, rows: used_, record: holdingRecord });
           }
           if (unheld !== undefined) {
             prepared.clear();
@@ -635,6 +649,11 @@ export class Push {
           }
           bound = Number.POSITIVE_INFINITY;
           const reference = Transport.run(Transport.module(pushed.functionName));
+          const tailed = (): RunRequest["tails"] =>
+            [...new Set(held.flatMap(({ refs }) => [...refs]))].flatMap((field) => {
+              const tail = tails.get(field);
+              return tail === undefined ? [] : [{ field, tail: tail.wire }];
+            });
           const run: RunRequest = {
             deployment,
             replicaId,
@@ -651,12 +670,19 @@ export class Push {
             room,
             bytes: LIMITS.functionResultBytes - result.bytes - result.largest,
             rows: gathered,
-            tails: [...handed].flatMap((field) => {
-              const tail = tails.get(field);
-              return tail === undefined ? [] : [{ field, tail: tail.wire }];
-            }),
-            records,
+            tails: tailed(),
+            records: [],
           };
+          let over =
+            DocumentSize.value([{ [Transport.FIELD]: run }]) +
+            held.reduce((sum, { bytes }) => sum + bytes, 0) -
+            LIMITS.functionArgumentBytes;
+          while (over > 0 && records.length > 1) {
+            over -= held.pop()?.bytes ?? 0;
+            records.pop();
+          }
+          run.records = records;
+          run.tails = tailed();
           formed += 1;
           const running = marks.now();
           const done: Ran = await ctx.runMutation(

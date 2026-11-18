@@ -147,7 +147,12 @@ Runs:
     wrote fails the run with its index, the records before it run again as a run and it is refused
     with its first error, so a handler runs at most twice in a call. A run ends where a record
     would cross the line or the call's answer bytes, the line holding back each field's fold once
-    a run however many of its records log to it. The run's `fields/push` reads its replica's
+    a run however many of its records log to it, and holds the records its argument's bytes, as
+    Convex measures them, admit; no count of records bounds it. A field held as chunks reaches the
+    run once a record, as the value its ops leave (fields/merge.yaml, Turn), which a declared
+    argument takes, the record reading what the run's record before it on that field left, or the
+    field's render handed beside the run's first record naming it; a record answers what it left
+    only when that is another value. The run's `fields/push` reads its replica's
     admission once and writes it once, at its end, each record after the first admitted from what
     the one before it settled when it names the same root, identity and epoch at the next counter.
     It opens every tail its records are handed before it logs a row (fields/log.yaml, Shown) and

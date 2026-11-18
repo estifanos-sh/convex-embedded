@@ -8,7 +8,6 @@ import {
 } from "convex/server";
 
 import { Meter, type Opened } from "../component/meter";
-import { Values } from "../sequence/values";
 import type { Refused } from "../component/sequenced/answers";
 import { WIRE_REASON_CHARS } from "../contract/generated";
 import { validateJson } from "../client/validate";
@@ -123,6 +122,7 @@ export class Runs {
       return { handed, ...(answer === undefined ? {} : { logged: answer }) };
     };
     const chain = new Map<string, Value | undefined>();
+    const shown = new Map<string, Value>();
     const marks = new Marks();
     const began = marks.now();
     let ran = 0;
@@ -165,6 +165,14 @@ export class Runs {
         }
         return [{ field, value: chain.get(field) }];
       });
+      const heads = record.heads?.map((head) => {
+        const held = `${Runs.#key(head)}\u0000${head.name}`;
+        const read = head.read === undefined ? shown.get(held) : head.read;
+        if (read === undefined)
+          throw hostedError("EMBEDDED_INVARIANT", "a run's held field unread");
+        shown.set(held, head.expected);
+        return { ...head, read };
+      });
       try {
         const validating = marks.now();
         validateJson(record.args, target.args, "args", {
@@ -185,7 +193,7 @@ export class Runs {
             unmetered,
             seq: record.seq,
             pushed: record.pushed,
-            ...(record.heads === undefined ? {} : { heads: record.heads }),
+            ...(heads === undefined ? {} : { heads }),
             tails: refs.flatMap((field) => {
               const tail = handed.get(field);
               return tail === undefined ? [] : [{ field, tail: tail.wire }];
@@ -219,7 +227,7 @@ export class Runs {
         named = replayed.named;
         numbers = replayed.numbers;
         unmetered = Meter.more(unmetered, replayed.unmetered);
-        const replaced = Runs.#replaced(record.heads, replayed.heads);
+        const replaced = Runs.#replaced(replayed.heads);
         if ("deferred" in replayed) {
           pending.push(replayed);
           owed = Meter.plus(
@@ -268,23 +276,11 @@ export class Runs {
     return `${table}\u0000${rowId}`;
   }
 
-  /** Whether a record's handler wrote a held field other than as its record's ops would: the
+  /** Whether a record's handler left a held field other than as its record's ops would: the
    * deployment replaces it and the run ends after it, for the records after it were prepared on
    * the field as its ops left it; the call prepares them again ({@link Turn}). */
-  static #replaced(
-    this: void,
-    heads: RunRequest["records"][number]["heads"],
-    wrote: readonly Wrote[] | undefined,
-  ): boolean {
-    return (heads ?? []).some(({ table, rowId, name, read, expected }) => {
-      const written = wrote?.find(
-        (entry) => entry.table === table && entry.rowId === rowId && entry.name === name,
-      );
-      return !Values.equal(
-        written === undefined || !("written" in written) ? read : written.written,
-        expected,
-      );
-    });
+  static #replaced(this: void, wrote: readonly Wrote[] | undefined): boolean {
+    return (wrote ?? []).some(({ written }) => written !== undefined);
   }
 
   static #writes(this: void, metrics: TransactionMetrics): number {

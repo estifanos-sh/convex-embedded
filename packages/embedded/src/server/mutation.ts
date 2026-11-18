@@ -59,6 +59,7 @@ import { Settle } from "./settle";
 import { Schema } from "../sequence/schema";
 import { entryOf, Folds, valueOf } from "./folds";
 import { Heads } from "./heads";
+import { Values } from "../sequence/values";
 import { Transport } from "./transport";
 import type { Marks } from "./marks";
 import { type Hosting, type Verdict, Writes } from "./writes";
@@ -355,7 +356,7 @@ export class Mutation {
       if (head.argument === undefined) continue;
       if (!Object.hasOwn(handed, head.argument))
         throw hostedError("EMBEDDED_INVARIANT", `a held field's argument ${head.argument} unsent`);
-      handed[head.argument] = head.value;
+      handed[head.argument] = head.expected;
     }
     await Tagged.run(pushed.randomSeed, async () => {
       const began = marks?.now() ?? 0;
@@ -461,9 +462,10 @@ export class Mutation {
         tail: tail.wire,
       })),
     };
-    const heads = (replay.heads ?? []).map(({ table, rowId, name }) => {
+    const heads = (replay.heads ?? []).map(({ table, rowId, name, read, expected }) => {
       const written = [...capture.ledger.written(table, rowId)].find(([field]) => field === name);
-      return { table, rowId, name, ...(written === undefined ? {} : { written: written[1] }) };
+      const left = written?.[1] ?? read;
+      return { table, rowId, name, ...(Values.equal(left, expected) ? {} : { written: left }) };
     });
     const left = async () => ({
       ...(replay.heads === undefined ? {} : { heads }),
