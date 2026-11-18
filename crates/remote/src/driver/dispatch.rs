@@ -514,7 +514,9 @@ impl PushLane {
     }
 
     /// The replica's held state under `writer`, a writer the replica rotated to taking it over
-    /// (docs/spec/sync/reclaim.yaml, Rotate), and the most a call's held member measures.
+    /// (docs/spec/sync/reclaim.yaml, Rotate), and the most a call's held member measures. A
+    /// writer the lane did not rotate to stands on a cleared store: its held state is resumed
+    /// from the store.
     fn held_of<'h>(
         slot: &'h mut Option<Held>,
         watch: &super::held::Watch,
@@ -522,7 +524,8 @@ impl PushLane {
         writer: Writer,
     ) -> RemoteResult<(&'h mut Held, HeldCall)> {
         let held = match slot.take() {
-            Some(mut held) if held.writer != writer => {
+            Some(held) if held.writer == writer => held,
+            Some(mut held) if held.succeeds(writer) => {
                 session.store.write(|store| {
                     store
                         .fields()
@@ -533,8 +536,7 @@ impl PushLane {
                 })?;
                 held
             }
-            Some(held) => held,
-            None => Self::resumed(session, writer)?,
+            _ => Self::resumed(session, writer)?,
         };
         let bound = HeldCall::new(
             value::Hex::encode(&writer.0),
@@ -575,14 +577,20 @@ impl PushLane {
     }
 
     /// Takes up what the held fields' reads answered and holds open what their state names, the
-    /// held state resumed from the store at the first turn its replica stands.
+    /// held state resumed from the store at the first turn its replica stands, and again at the
+    /// first after a clear.
     pub(crate) fn held_turn(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        if self.held.is_none() {
-            let Some(replica) = ReplicaId::decode(session.store.replica()?) else {
-                return Ok(tick);
-            };
-            self.held = Some(Self::resumed(session, Writer::replica(replica.as_str()))?);
+        let Some(replica) = ReplicaId::decode(session.store.replica()?) else {
+            return Ok(tick);
+        };
+        let writer = Writer::replica(replica.as_str());
+        if self
+            .held
+            .as_ref()
+            .is_none_or(|held| held.writer != writer && !held.succeeds(writer))
+        {
+            self.held = Some(Self::resumed(session, writer)?);
         }
         let Some(held) = self.held.as_mut() else {
             return Ok(tick);
@@ -592,14 +600,15 @@ impl PushLane {
     }
 
     /// The held records of the call that went answer `answer`, what they settled and the commits
-    /// that showed the views the answer moved; nothing for a call that carried none.
+    /// that showed the views the answer moved; nothing for a call that carried none, or whose
+    /// held state a clear took while it was on the wire.
     fn held_answer(
         &mut self,
         session: &Session,
         carried: bool,
         answer: Answer,
     ) -> RemoteResult<Taken> {
-        let Some(held) = self.held.as_mut().filter(|_| carried) else {
+        let Some(held) = self.held.as_mut().filter(|held| carried && held.busy()) else {
             return Ok(Taken::default());
         };
         session.store.write(|store| {
@@ -880,12 +889,14 @@ impl PushLane {
             if let Some(front) = queue.after(None)?
                 && u64::try_from(front.push.counter).is_ok_and(|counter| counter <= through)
             {
-                return Ok(false);
+                return Ok(None);
             }
-            store.replica().rotate()?;
-            Ok(true)
+            Ok(Some(store.replica().rotate()?))
         })?;
-        if rotated {
+        if let Some(fresh) = rotated {
+            if let Some(held) = self.held.as_mut() {
+                held.succeed(Writer::replica(&value::Hex::encode(&fresh)));
+            }
             self.failure = Failure::default();
             self.crossed = None;
             self.window = None;
@@ -894,7 +905,7 @@ impl PushLane {
             self.answers = Answers::default();
             self.remainder = false;
         }
-        Ok(rotated)
+        Ok(rotated.is_some())
     }
 
     /// The store's replica, taken up afresh when a cleared store stands on another.

@@ -76,6 +76,16 @@ pub struct Holds {
 }
 
 impl Holds {
+    /// The partition the fields were read from is left: the next touch reads the one the store
+    /// stands in. The floor is the core's clients', which a move keeps.
+    pub(super) fn forget(&mut self) {
+        let floor = self.floor;
+        *self = Self {
+            floor,
+            ..Self::default()
+        };
+    }
+
     /// The refused record `rejected` is kept by the transaction under way.
     pub fn reject(&mut self, rejected: Rejected) {
         self.rejected.push(rejected);

@@ -360,6 +360,10 @@ pub struct Counts {
 pub struct Held {
     pub writer: Writer,
     retired: Vec<Writer>,
+    /// The writer the store's own reclaim rotated to, which takes this state over at its rotation
+    /// (docs/spec/sync/reclaim.yaml, Rotate). Any other writer the store stands on is a clear's,
+    /// whose held state is the store's alone (docs/spec/sync/auth/partitions.yaml, Clear).
+    successor: Option<Writer>,
     fields: BTreeMap<String, Holding>,
     /// Every record not yet answered, in authoring order.
     order: BTreeMap<u64, (String, i64)>,
@@ -386,6 +390,7 @@ impl Held {
         Self {
             writer,
             retired: Vec::new(),
+            successor: None,
             fields: BTreeMap::new(),
             order: BTreeMap::new(),
             next: 0,
@@ -441,6 +446,17 @@ impl Held {
                 ask: false,
             },
         );
+    }
+
+    /// The store rotated to `fresh` (docs/spec/sync/reclaim.yaml, Rotate).
+    pub const fn succeed(&mut self, fresh: Writer) {
+        self.successor = Some(fresh);
+    }
+
+    /// Whether `writer` is the one the store rotated to, which takes this state over.
+    #[must_use]
+    pub fn succeeds(&self, writer: Writer) -> bool {
+        self.successor == Some(writer)
     }
 
     /// Whether the driver holds the field.
@@ -1155,6 +1171,7 @@ impl Held {
         self.parts.clear();
         self.retired.push(self.writer);
         self.writer = fresh;
+        self.successor = None;
         Ok(true)
     }
 

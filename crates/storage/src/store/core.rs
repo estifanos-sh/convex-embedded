@@ -357,13 +357,15 @@ impl EmbeddedStore {
         }
     }
 
-    /// Forget what the store holds in memory about one identity partition's fields. Their keys
-    /// name a field by its local row id and version alone, which another partition, or the same
-    /// one after a reset, can hold for other content.
+    /// Forget what the store holds in memory about one identity partition's fields, held fields
+    /// among them (docs/spec/sync/auth/partitions.yaml, Clear). Their keys name a field by its
+    /// local row id and version alone, which another partition, or the same one after a reset, can
+    /// hold for other content.
     /// A move or a reset of the partition ends this stay in it: what the stay holds leased is
     /// left as a crash leaves it, for the next stay's claim.
     pub(super) fn partition_forget(&self) {
         self.fields.lock().forget();
+        self.held.lock().forget();
         self.lease.write(self.entropy.lock().uuid());
     }
 

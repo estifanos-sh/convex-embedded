@@ -3625,6 +3625,128 @@ fn rejecting(pack: &str, dir: &Path, n: u32, case: (bool, bool)) -> Result<bool,
     Ok(pass && few.shown == after && many.shown == after)
 }
 
+/// What a clear left of a held edit of row 0: its title before the clear, as the watch answered
+/// it again after the clear, as a fresh watch of the cleared partition answers it, once the store
+/// reopened, and whether the clear answered.
+struct Cleared {
+    before: String,
+    republished: String,
+    watched: String,
+    reopened: String,
+    answered: bool,
+}
+
+/// docs/spec/sync/auth/partitions.yaml, Clear: a held edit of row 0 of `count` whose push the
+/// deployment answered, its fold not landed, and then a clear. The partition's field copies go with
+/// its rows, so the row shows the deployment's title as the cleared partition's pages answer it,
+/// and again once the store reopened.
+fn cleared(pack: &str, dir: &Path, count: u32) -> Result<Cleared, String> {
+    let (mut driven, root) = Driven::prepared(pack, None, dir, true, &|_| Ok(()))?;
+    started(&mut driven, &root, true)?;
+    let mut deployment = Titled::new(count);
+    deployment.flipping = true;
+    deployment.answer(&mut driven)?;
+    driven.published = Some(Vec::new());
+    let window = object(vec![
+        ("run", Value::String("r".to_owned())),
+        ("lo", Value::Float64(0.0)),
+        ("hi", Value::Float64(f64::from(count))),
+    ]);
+    let watched = |driven: &mut Driven| {
+        driven.drive(vec![CoreInput::Watch {
+            watch: WINDOW,
+            provider: 0,
+            request: request(CallKind::Query, "titles:window", &window),
+            hosted: true,
+        }])
+    };
+    watched(&mut driven)?;
+    deployment.answer(&mut driven)?;
+    driven.call(
+        CallKind::Mutation,
+        "titles:edit",
+        &object(vec![
+            ("id", Value::String(Titled::id(0))),
+            ("pos", Value::Float64(99.0)),
+            ("remove", Value::Float64(0.0)),
+            ("text", Value::String("e".to_owned())),
+        ]),
+    )?;
+    deployment.answer(&mut driven)?;
+    let first = |driven: &Driven| match answered(driven, WINDOW)
+        .and_then(|rows| rows.as_array().and_then(|rows| rows.first().cloned()))
+        .and_then(|row| row.get("title").cloned())
+    {
+        Some(Value::String(title)) => title,
+        _ => "nothing".to_owned(),
+    };
+    let before = first(&driven);
+    driven.published = Some(Vec::new());
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Reset { call }])?;
+    let answered = matches!(driven.settled(call), Some(CoreAnswer::Done));
+    deployment.answer(&mut driven)?;
+    let republished = first(&driven);
+    driven.drive(vec![CoreInput::Unwatch { watch: WINDOW }])?;
+    watched(&mut driven)?;
+    deployment.answer(&mut driven)?;
+    let rewatched = first(&driven);
+    let step = driven.step;
+    driven
+        .core
+        .close(super::device::now(step + 1))
+        .map_err(|error| error.to_string())?;
+    drop(driven);
+    let db = dir.join("device.db").to_string_lossy().into_owned();
+    let mut driven = Driven::after(&db, true, 8, step + 2)?;
+    started(&mut driven, &root, true)?;
+    deployment.answer(&mut driven)?;
+    driven.published = Some(Vec::new());
+    watched(&mut driven)?;
+    deployment.answer(&mut driven)?;
+    Ok(Cleared {
+        before,
+        republished,
+        watched: rewatched,
+        reopened: first(&driven),
+        answered,
+    })
+}
+
+/// docs/spec/sync/auth/partitions.yaml, Clear
+fn clears(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let (few, many) = (
+        cleared(pack, &dir.join("cleared-n"), n)?,
+        cleared(pack, &dir.join("cleared-10n"), 10 * n)?,
+    );
+    println!(
+        "stand {n} and {} rows: a held edit of row 0 whose push merged showed {} and {}, then after a clear (answered {} and {}) {} and {}, watched again {} and {}, then reopened {} and {}",
+        10 * n,
+        few.before,
+        many.before,
+        few.answered,
+        many.answered,
+        few.republished,
+        many.republished,
+        few.watched,
+        many.watched,
+        few.reopened,
+        many.reopened
+    );
+    let shown = |cleared: &Cleared| {
+        u64::from(cleared.watched != "t0") + u64::from(cleared.reopened != "t0")
+    };
+    let pass = super::none(
+        "Clear",
+        "views showing a held write of the partition a clear emptied, watched again and after a reopen",
+        "views",
+        u64::from(n),
+        shown(&few),
+        shown(&many),
+    );
+    Ok(pass && few.answered && many.answered)
+}
+
 /// docs/spec/queries/watches.yaml, Copied
 fn copies(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     let (few, many) = (
@@ -3863,6 +3985,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     pass &= copies(pack, dir, 50)?;
     pass &= rekeys(pack, dir, 50)?;
     pass &= rejects(pack, dir, 50)?;
+    pass &= clears(pack, dir, 50)?;
     pass &= listing(
         "Taken",
         "pages reloaded offline over a split's half",
@@ -3876,7 +3999,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
-        eprintln!("usage: bench scale stand <pack> [dir] [copied]");
+        eprintln!("usage: bench scale stand <pack> [dir] [copied|cleared]");
         return ExitCode::FAILURE;
     };
     let dir = args.get(1).map_or_else(
@@ -3886,9 +4009,14 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     let gated = match args.get(2).map(String::as_str) {
         Some("copied") => {
             let dir = dir.as_path();
-            copies(pack, dir, 50)
-                .and_then(|copied| Ok(copied & rekeys(pack, dir, 50)? & rejects(pack, dir, 50)?))
+            copies(pack, dir, 50).and_then(|copied| {
+                Ok(copied
+                    & rekeys(pack, dir, 50)?
+                    & rejects(pack, dir, 50)?
+                    & clears(pack, dir, 50)?)
+            })
         }
+        Some("cleared") => clears(pack, dir.as_path(), 50),
         _ => gates(pack, &dir),
     };
     std::fs::remove_dir_all(&dir).ok();
