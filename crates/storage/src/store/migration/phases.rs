@@ -274,6 +274,7 @@ impl Txn<'_> {
             .reset_commit_seq_cache(candidate_max_commit_seq);
         self.store().clock.lock().observe(candidate_high);
         *self.store().replica_id.lock() = None;
+        self.store().held.lock().forget();
         Ok(())
     }
 

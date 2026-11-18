@@ -34,12 +34,12 @@ use std::process::ExitCode;
 
 use super::store::{
     Carry, Damage, argued as probe_argued, carry_failing, cleared as probe_cleared,
-    cut as probe_cut, cut_held as probe_cut_held, doubled as probe_doubled,
-    doubled_full as probe_doubled_full, elsewhere as probe_elsewhere, emptied as probe_emptied,
-    filed as probe_filed, foreign as probe_foreign, retyping as probe_retyping,
-    revived as probe_revived, rotted as probe_rotted, stale as probe, stranded as probe_stranded,
-    uncarried as probe_uncarried, unkept as probe_unkept, unplaced as probe_unplaced,
-    unsettled as probe_unsettled, wiped as probe_wiped,
+    cut as probe_cut, cut_held as probe_cut_held, cut_sent as probe_cut_sent,
+    doubled as probe_doubled, doubled_full as probe_doubled_full, elsewhere as probe_elsewhere,
+    emptied as probe_emptied, filed as probe_filed, foreign as probe_foreign,
+    retyping as probe_retyping, revived as probe_revived, rotted as probe_rotted, stale as probe,
+    stranded as probe_stranded, uncarried as probe_uncarried, unkept as probe_unkept,
+    unplaced as probe_unplaced, unsettled as probe_unsettled, wiped as probe_wiped,
 };
 
 fn grown(n: usize) -> Result<bool, String> {
@@ -293,7 +293,28 @@ fn cut_held(dir: &std::path::Path, n: usize) -> Result<bool, String> {
         n as u64,
         small.1,
         large.1,
-    ))
+    ) & cut_sent(dir, n)?)
+}
+
+/// storage/migration.md, Policy: the cut calls had sent their held records, and the target holds
+/// their field no more as replicated text.
+fn cut_sent(dir: &std::path::Path, n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let mut pass = true;
+    for (placed, how) in [
+        (false, "field dropped"),
+        (true, "table placed on the device"),
+    ] {
+        pass &= super::none(
+            "F8",
+            &format!("outbox migration cut sent records over, {how}, reopened: held records left"),
+            "records",
+            n as u64,
+            probe_cut_sent(dir, n, placed).map_err(fail)?,
+            probe_cut_sent(dir, 10 * n, placed).map_err(fail)?,
+        );
+    }
+    Ok(pass)
 }
 
 fn store(n: usize) -> Result<bool, String> {
@@ -1400,8 +1421,19 @@ fn argued() -> Result<bool, String> {
     Ok(true)
 }
 
-pub(crate) fn run() -> ExitCode {
+/// Every outbox gate, or with `held` the held records a migration's cut leaves (F8) alone.
+pub(crate) fn run(args: &[String]) -> ExitCode {
     let n = 1;
+    if args.first().map(String::as_str) == Some("held") {
+        return match cut_held(&std::env::temp_dir().join("device-harness"), n) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(error) => {
+                eprintln!("outbox: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let revived = match (storage::torn(n), storage::torn(10 * n)) {
         (Ok(small), Ok(large)) => (small as u64, large as u64),
         (Err(error), _) | (_, Err(error)) => {

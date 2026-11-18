@@ -1749,7 +1749,86 @@ fn cutting(placed: bool) -> StoreSchema {
 /// the cut calls settled, each call kept as a `rejected` revision; `placed`, cut by moving their
 /// table to the device, else by a validator.
 pub(super) fn cut_held(dir: &Path, held: usize, placed: bool) -> Result<(u64, u64), StorageError> {
-    let path = fresh(dir, &format!("scale-cut-held-{held}-{placed}"));
+    let (_, store) = typed(dir, &format!("scale-cut-held-{held}-{placed}"), held)?;
+    let shown = |store: &EmbeddedStore| -> Result<u64, StorageError> {
+        let (shown, _) = store.fields().held(&[], |holds| {
+            Ok(holds
+                .fields
+                .values()
+                .flat_map(|field| field.records.values())
+                .filter(|record| record.mutation.id.starts_with("held"))
+                .count() as u64)
+        })?;
+        Ok(shown)
+    };
+    let written = shown(&store)?;
+    let schema = cutting(placed);
+    cut_over(&store, &schema)?;
+    store.outbox().carry()?;
+    let left = shown(&store)?;
+    store.close()?;
+    Ok((written, left))
+}
+
+/// docs/spec/storage/migration.md, Policy: the held records left once the calls a migration cut
+/// had sent them and the target no longer holds their field as replicated text, after a reopen;
+/// `placed`, the table moved to the device, else the field dropped from it and the calls cut by a
+/// validator. Each sent record resumes as answered, so one left waits on a field nobody holds.
+pub(super) fn cut_sent(dir: &Path, held: usize, placed: bool) -> Result<u64, StorageError> {
+    let (path, store) = typed(dir, &format!("scale-cut-sent-{held}-{placed}"), held)?;
+    let (names, _) = store.fields().held(&[], |holds| {
+        Ok(holds.fields.keys().cloned().collect::<Vec<_>>())
+    })?;
+    store.fields().held(&names, |holds| {
+        for field in holds.fields.values_mut() {
+            field.mint(usize::MAX)?;
+            field.send(usize::MAX);
+        }
+        Ok(())
+    })?;
+    let schema = if placed {
+        local()
+    } else {
+        let mut schema = cutting(false);
+        let mut notes = (*schema.tables[0]).clone();
+        notes.merge_fields.clear();
+        schema.tables = vec![std::sync::Arc::new(notes)];
+        schema
+    };
+    cut_over(&store, &schema)?;
+    store.outbox().carry()?;
+    store.close()?;
+    let store = reopen(&path, false)?;
+    let (left, _) = store.fields().held(&[], |holds| {
+        Ok(holds
+            .fields
+            .values()
+            .map(|field| field.records.len() as u64)
+            .sum::<u64>())
+    })?;
+    store.close()?;
+    Ok(left)
+}
+
+/// A migration of `store` to `schema`, through its cutover.
+fn cut_over(store: &EmbeddedStore, schema: &StoreSchema) -> Result<(), StorageError> {
+    let target = storage::Target::new(schema.clone())?;
+    let migration = store.migration();
+    let generation = migration.prepare(schema)?.candidate_generation;
+    while !migration.copy().step(generation)?.done {}
+    while !migration.policy().step(&target, generation)?.done {}
+    migration.finalize(schema, generation)?;
+    migration.bind(schema, generation)?;
+    while !migration.materialize().step(generation)?.done {}
+    let mut at = storage::Check::default();
+    while !migration.check(&target, generation, &mut at)?.done {}
+    migration.unbind()?;
+    migration.cutover(schema, generation)
+}
+
+/// A `bodied` store whose `held` calls each type into the row the call before it inserted.
+fn typed(dir: &Path, name: &str, held: usize) -> Result<(String, EmbeddedStore), StorageError> {
+    let path = fresh(dir, name);
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
     let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
     store.migration().prepare(&bodied())?;
@@ -1804,35 +1883,7 @@ pub(super) fn cut_held(dir: &Path, held: usize, placed: bool) -> Result<(u64, u6
             })?;
         }
     }
-    let shown = |store: &EmbeddedStore| -> Result<u64, StorageError> {
-        let (shown, _) = store.fields().held(&[], |holds| {
-            Ok(holds
-                .fields
-                .values()
-                .flat_map(|field| field.records.values())
-                .filter(|record| record.mutation.id.starts_with("held"))
-                .count() as u64)
-        })?;
-        Ok(shown)
-    };
-    let written = shown(&store)?;
-    let schema = cutting(placed);
-    let target = storage::Target::new(schema.clone())?;
-    let migration = store.migration();
-    let generation = migration.prepare(&schema)?.candidate_generation;
-    while !migration.copy().step(generation)?.done {}
-    while !migration.policy().step(&target, generation)?.done {}
-    migration.finalize(&schema, generation)?;
-    migration.bind(&schema, generation)?;
-    while !migration.materialize().step(generation)?.done {}
-    let mut at = storage::Check::default();
-    while !migration.check(&target, generation, &mut at)?.done {}
-    migration.unbind()?;
-    migration.cutover(&schema, generation)?;
-    store.outbox().carry()?;
-    let left = shown(&store)?;
-    store.close()?;
-    Ok((written, left))
+    Ok((path, store))
 }
 
 /// docs/spec/storage/outbox.md, Incompatible: whether a later version's outbox refused the open,

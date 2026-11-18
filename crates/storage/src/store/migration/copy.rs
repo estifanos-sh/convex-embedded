@@ -1,14 +1,19 @@
 use std::ops::{Bound, ControlFlow};
 
+use rustc_hash::FxHashSet;
+
 use crate::keyspace::Keys;
 use crate::keyspace::bootstrap::CopyState;
 use crate::keyspace::counts::Count;
+use crate::keyspace::documents::read_id;
 use crate::keyspace::key::{Fields, Key};
+use crate::keyspace::names::Kind;
 use crate::keyspace::record::{Record, Values};
 use crate::keyspace::replicas::ReplicaRecord;
 use crate::keyspace::table::Table;
 use crate::store::{
-    IDENTITY_STATE_META, MigrationStep, OriginCursor, StorageError, Txn, origin_record_check,
+    IDENTITY_STATE_META, MigrationStep, OriginCursor, StorageError, TablePlacement, Txn,
+    origin_record_check,
 };
 
 /// Entries the table copy reads from the engine at once, between checks of its step's bytes.
@@ -185,6 +190,7 @@ impl Txn<'_> {
         let budget = lsm::STEP;
         let mut copied: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
         let mut bytes = 0;
+        let mut texts = None;
         while let Some(table) = Table::CARRIED.get(at) {
             let from = Keys::table_at(*table, source_generation).into_bytes();
             let to = Keys::table_at(*table, candidate_generation).into_bytes();
@@ -213,7 +219,14 @@ impl Txn<'_> {
             after = Some(last.clone());
             for (key, value) in page {
                 let rest = key.get(from.len()..).unwrap_or_default();
-                if !carried(*table, rest)? {
+                if !carried(*table, rest)?
+                    || !self.candidate_held_carried(
+                        *table,
+                        rest,
+                        candidate_generation,
+                        &mut texts,
+                    )?
+                {
                     continue;
                 }
                 bytes += key.len() + value.len();
@@ -307,6 +320,66 @@ impl Txn<'_> {
             done: false,
             records: page.len(),
         })
+    }
+
+    /// Whether an entry of a held field's table, keyed `rest` past the table's prefix, is one of
+    /// a field the candidate still holds as replicated text: one it no longer holds is left with
+    /// its records, so no reopen resumes a record a field nobody holds would wait on
+    /// (docs/spec/storage/migration.md, Policy). `texts` is the candidate's such fields, read
+    /// once a step meets the first held entry.
+    fn candidate_held_carried(
+        &self,
+        table: Table,
+        rest: &[u8],
+        candidate_generation: i64,
+        texts: &mut Option<FxHashSet<(String, String)>>,
+    ) -> Result<bool, StorageError> {
+        if !matches!(
+            table,
+            Table::FieldHeld | Table::FieldHeldDocs | Table::FieldHeldRecords
+        ) {
+            return Ok(true);
+        }
+        let texts = match texts {
+            Some(texts) => texts,
+            None => texts.insert(self.candidate_texts(candidate_generation)?),
+        };
+        let named = self.driver.keys(&mut |keys| {
+            let mut fields = Fields::new(rest, 0);
+            fields.ordinal()?;
+            let table = keys.named(Kind::Table, fields.ordinal()?)?;
+            read_id(&mut fields, &table)?;
+            Ok((table, keys.named(Kind::Field, fields.ordinal()?)?))
+        })?;
+        Ok(texts.contains(&named))
+    }
+
+    /// The fields the candidate's schema holds as replicated text, by table and field.
+    fn candidate_texts(
+        &self,
+        candidate_generation: i64,
+    ) -> Result<FxHashSet<(String, String)>, StorageError> {
+        let bound = self.driver.generation();
+        self.driver.generation_write(candidate_generation);
+        let schema = self.stored_schema_manifest();
+        self.driver.generation_write(bound);
+        let schema = schema?.ok_or_else(|| {
+            StorageError::IncompatibleStore(
+                "the candidate generation has no stored schema manifest".to_owned(),
+            )
+        })?;
+        Ok(schema
+            .tables
+            .iter()
+            .filter(|table| table.placement == TablePlacement::Replicated)
+            .flat_map(|table| {
+                table
+                    .merge_fields
+                    .iter()
+                    .filter(|field| field.held())
+                    .map(|field| (table.name.clone(), field.field.clone()))
+            })
+            .collect())
     }
 
     fn candidate_replica_cursor_read(&self) -> Result<ReplicaCursor, StorageError> {

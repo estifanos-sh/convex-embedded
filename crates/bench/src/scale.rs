@@ -426,7 +426,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(not(target_arch = "wasm32"))]
         Some("idwalk") => idwalk::run(args),
         #[cfg(not(target_arch = "wasm32"))]
-        Some("outbox") => outbox::run(),
+        Some("outbox") => outbox::run(&args[1..]),
         #[cfg(not(target_arch = "wasm32"))]
         Some("driver") => driver::run(),
         #[cfg(not(target_arch = "wasm32"))]
