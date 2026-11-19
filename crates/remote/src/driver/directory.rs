@@ -1,0 +1,162 @@
+//! docs/spec/sync/peers.yaml, Members: the device's directory row, and its principal's rows, which
+//! the book keeps. The rows are read only while the core hands a [`Listing`] (its endpoint open
+//! under a held key), and the row is written only when an answer lacks the listing's key at its
+//! relay: each write waits on an answer, never on time.
+
+use storage::WIRE_ENDPOINT_PUSH;
+use value::Hex;
+
+use crate::codec::Object;
+use crate::sync::{FunctionResult, SubscriberId, Value};
+use crate::tick::RemoteTick;
+use crate::{RemoteResult, protocol};
+
+use super::ops::Waiter;
+use super::session::{Session, function_result_error};
+
+/// What the device's directory row says: its key, that key's proof for `principal` (the
+/// partition the store stands in) and the endpoint's home relay.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Listing {
+    pub principal: String,
+    pub key: [u8; 32],
+    pub proof: [u8; 64],
+    pub relay: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct Directory {
+    listing: Option<Listing>,
+    watch: Option<Watch>,
+    /// A row write is in flight.
+    writing: bool,
+    /// The deployment refused the listing's row, which is not sent again until the listing changes.
+    refused: bool,
+    /// The book's members changed since the core last took them.
+    moved: bool,
+}
+
+struct Watch {
+    id: SubscriberId,
+    /// The stamp of the answer last taken up.
+    taken: Option<u64>,
+}
+
+impl Directory {
+    /// The core's listing, none while its endpoint is closed or its key unheld; a listing that
+    /// changed is checked against the answer in hand again.
+    pub(crate) fn list(&mut self, listing: Option<&Listing>) -> bool {
+        if self.listing.as_ref() == listing {
+            return false;
+        }
+        self.listing = listing.cloned();
+        self.refused = false;
+        if let Some(watch) = &mut self.watch {
+            watch.taken = None;
+        }
+        true
+    }
+
+    /// Whether the book's members changed since this was last asked.
+    pub(crate) const fn moved(&mut self) -> bool {
+        std::mem::replace(&mut self.moved, false)
+    }
+
+    pub(crate) fn turn(&mut self, session: &mut Session) -> RemoteResult<()> {
+        let Some(listing) = &self.listing else {
+            if let Some(watch) = self.watch.take() {
+                session.base.unsubscribe(watch.id);
+            }
+            return Ok(());
+        };
+        let Some(watch) = &mut self.watch else {
+            let path = protocol::pull_function()?.into_udf_path();
+            let args = Object::default().text("kind", "directory").request();
+            let id = session.base.subscribe(path, args);
+            self.watch = Some(Watch { id, taken: None });
+            return session.need();
+        };
+        let stamp = session.base.latest_results().stamp(&watch.id);
+        if stamp.is_none() || stamp == watch.taken {
+            return Ok(());
+        }
+        watch.taken = stamp;
+        let Some((principal, members)) = Self::answer(session.base.latest_results().get(&watch.id))
+        else {
+            return Ok(());
+        };
+        let Some(principal) = principal else {
+            return Ok(());
+        };
+        self.moved |= session
+            .store
+            .write(|store| Ok(store.book().members(&principal, &members)?))?;
+        let listed = members
+            .iter()
+            .any(|(key, relay)| *key == listing.key && *relay == listing.relay);
+        if listed || self.writing || self.refused || principal != listing.principal {
+            return Ok(());
+        }
+        let mut row = Object::default()
+            .text("kind", "directory")
+            .value("runtime", session.config.runtime.value())
+            .text("replicaId", session.replica()?.as_str())
+            .value("key", Value::Bytes(listing.key.to_vec()))
+            .value("proof", Value::Bytes(listing.proof.to_vec()));
+        if let Some(relay) = &listing.relay {
+            row = row.text("relay", relay);
+        }
+        session.mutation(Waiter::Directory, protocol::push_function()?, row.request())?;
+        self.writing = true;
+        Ok(())
+    }
+
+    /// The row write was answered: a refusal holds until the listing changes, and the watch
+    /// answering again with the row is what a success ends on.
+    pub(crate) fn answered(&mut self, result: &FunctionResult, tick: &mut RemoteTick) {
+        self.writing = false;
+        if !matches!(result, FunctionResult::Value(_)) {
+            self.refused = true;
+            tick.notice(function_result_error(WIRE_ENDPOINT_PUSH, result).cause());
+        }
+    }
+
+    /// The principal and its members an answer names, none when it is no answer.
+    #[expect(
+        clippy::type_complexity,
+        reason = "the answer's two parts, read in one place"
+    )]
+    fn answer(
+        result: Option<&FunctionResult>,
+    ) -> Option<(Option<String>, Vec<([u8; 32], Option<String>)>)> {
+        let Some(FunctionResult::Value(Value::Object(answer))) = result else {
+            return None;
+        };
+        let principal = match answer.get("principal")? {
+            Value::String(principal) => Some(principal.clone()),
+            Value::Null => None,
+            _ => return None,
+        };
+        let Value::Array(rows) = answer.get("directory")? else {
+            return None;
+        };
+        let members = rows
+            .iter()
+            .map(|row| {
+                let Value::Object(row) = row else {
+                    return None;
+                };
+                let Value::String(key) = row.get("key")? else {
+                    return None;
+                };
+                let relay = match row.get("relay") {
+                    None => None,
+                    Some(Value::String(relay)) => Some(relay.clone()),
+                    Some(_) => return None,
+                };
+                Some((Hex::array::<32>(key)?, relay))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((principal, members))
+    }
+}

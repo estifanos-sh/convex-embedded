@@ -248,9 +248,10 @@ class Lines {
 }
 
 /**
- * The `nearby` product check (docs/spec/sync/peers.yaml, Book, Advertised and Dialed): two Node
- * subjects on the addon, each advertising its endpoint by DNS-SD and browsing for the other,
- * find each other's key in their stores' books, then one dials the other by key alone: once at
+ * The `nearby` product check (docs/spec/sync/peers.yaml, Members, Book, Advertised and Dialed): two
+ * Node subjects on the addon, whose books hold both keys as their partition's directory, each
+ * advertising its endpoint by DNS-SD and browsing for the wanted set its core derives, find each
+ * other's key in their stores' books, then one dials the other by key alone: once at
  * the local addresses its book holds, once through a local `iroh-relay` with none. Each link
  * opens with the peer's key proven by TLS on both ends. No deployment takes part.
  */
@@ -352,9 +353,25 @@ export class NearbyCheck {
     const origins: Origin[] = [];
     try {
       const { url, gated } = await this.ready(relay);
+      // Each device first opens to learn its key, then its book takes both keys as its
+      // partition's directory answers them, and it opens again. The addon's store stands signed
+      // out in the partition its empty selector key names.
+      const stores: string[] = [];
+      const keys: string[] = [];
       for (const name of ["a", "b"]) {
         const store = join(mkdtempSync(join(tmpdir(), `nearby-${name}-`)), "store.db");
         execFileSync(this.bench, ["book", "lay", store], { stdio: "inherit" });
+        const process = fork(this.subject, [this.addon, url, store], { stdio: "inherit" });
+        const device = Device.process(name, process);
+        keys.push((await device.take("its key", (report) => report.kind === "key")).key ?? "");
+        const exited = new Promise((resolve) => process.once("exit", resolve));
+        device.order({ kind: "close" });
+        await exited;
+        stores.push(store);
+      }
+      for (const [at, name] of ["a", "b"].entries()) {
+        const store = stores[at] ?? "";
+        execFileSync(this.bench, ["book", "members", store, "", ...keys], { stdio: "inherit" });
         const process = fork(this.subject, [this.addon, url, store], { stdio: "inherit" });
         processes.push(process);
         devices.push(Device.process(name, process));
@@ -366,8 +383,6 @@ export class NearbyCheck {
         device.key = keyed.key ?? "";
         console.log(`nearby ${device.name}: key ${device.key.slice(0, 16)}… port ${keyed.port}`);
       }
-      a.order({ kind: "find", key: b.key });
-      b.order({ kind: "find", key: a.key });
       for (const [device, other] of [
         [a, b],
         [b, a],

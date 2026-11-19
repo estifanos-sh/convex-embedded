@@ -324,7 +324,7 @@ sealed interface CoreInput {
   data class Network(val online: Boolean) : CoreInput
   data class Found(val key: ByteArray, val addresses: ByteArray) : CoreInput
   data object Browsed : CoreInput
-  data class Wanted(val keys: ByteArray) : CoreInput
+  data class Endpoint(val open: Boolean, val relay: String? = null) : CoreInput
   data class Slotted(val op: Long, val secret: ByteArray? = null, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
   data class Filled(val op: Long, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
 }
@@ -1879,9 +1879,10 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
     is CoreInput.Browsed -> {
       out.u32(36L)
     }
-    is CoreInput.Wanted -> {
+    is CoreInput.Endpoint -> {
       out.u32(37L)
-      out.bytes(value.keys)
+      out.bool(value.open)
+      out.option(value.relay) { o0 -> out.str(o0) }
     }
     is CoreInput.Slotted -> {
       out.u32(38L)
@@ -2091,8 +2092,9 @@ internal fun readCoreInput(input: Reader): CoreInput {
       CoreInput.Browsed
     }
     37 -> {
-      val f_keys = input.bytes()
-      CoreInput.Wanted(keys = f_keys)
+      val f_open = input.bool()
+      val f_relay = input.option { input.str() }
+      CoreInput.Endpoint(open = f_open, relay = f_relay)
     }
     38 -> {
       val f_op = input.u32()

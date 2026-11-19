@@ -33,6 +33,7 @@ import type * as chunked_version from "../chunked/version.js";
 import type * as chunks from "../chunks.js";
 import type * as contracts from "../contracts.js";
 import type * as definitions from "../definitions.js";
+import type * as directory from "../directory.js";
 import type * as fields from "../fields.js";
 import type * as keyring from "../keyring.js";
 import type * as keyrings from "../keyrings.js";
@@ -126,6 +127,7 @@ const fullApi: ApiFromModules<{
   chunks: typeof chunks;
   contracts: typeof contracts;
   definitions: typeof definitions;
+  directory: typeof directory;
   fields: typeof fields;
   keyring: typeof keyring;
   keyrings: typeof keyrings;

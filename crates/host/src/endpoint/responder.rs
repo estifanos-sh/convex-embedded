@@ -7,7 +7,7 @@
 //! most 9000 bytes, and what is held is, of each key this device wants to dial and each interface,
 //! the one instance last announced there whose TXT names that key, the hosts they name, and of
 //! each host, family and interface the addresses of the last packet that named that family on
-//! that interface. A key no ticket or session names holds nothing, however many a packet names,
+//! that interface. A key no open session names holds nothing, however many a packet names,
 //! and a device that wants no key asks nothing and reads no response.
 //!
 //! A question is asked only for a record the packet that named it did not carry: the TXT and SRV

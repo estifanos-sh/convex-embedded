@@ -16,7 +16,7 @@ import {
 } from "../src/storage/call";
 import { Keying } from "./keying";
 import { DEPLOYMENT, NEARBY, type Runtime } from "./spoken";
-import type { Book, Dialed } from "../../../docs/spec/sync/peers.yaml";
+import type { Book, Dialed, Members } from "../../../docs/spec/sync/peers.yaml";
 
 /** One report of the addon's endpoint thread. */
 interface Heard {
@@ -141,18 +141,14 @@ function decodeAddon(value: unknown): Addon | undefined {
   };
 }
 
-/** What the check asks a subject: the peer whose key it waits to find, a dial, or the end. */
-type Order =
-  | { kind: "find"; key: string }
-  | { kind: "dial"; key: string; relayOnly: boolean }
-  | { kind: "close" };
+/** What the check asks a subject: a dial, or the end. */
+type Order = { kind: "dial"; key: string; relayOnly: boolean } | { kind: "close" };
 
 function decodeOrder(value: unknown): Order | undefined {
   const order = record(value);
   if (order === undefined) return undefined;
   if (order.kind === "close") return { kind: "close" };
   if (typeof order.key !== "string") return undefined;
-  if (order.kind === "find") return { kind: "find", key: order.key };
   if (order.kind === "dial" && typeof order.relayOnly === "boolean")
     return { kind: "dial", key: order.key, relayOnly: order.relayOnly };
   return undefined;
@@ -172,14 +168,15 @@ class Direct implements Transport {
 
 /**
  * One device of the `nearby` check: a store over the addon and the addon's endpoint, which
- * advertises on the local network and browses it. The key it is told to find is the core's
- * wanted set, as a joined ticket's would be, and the core's `browse` effect goes to the
- * endpoint; what DNS-SD reports goes to the core as `found` and `browsed` ({@link Book}); a dial
- * reads the core's book for the key alone ({@link Dialed}). It reports to the check over the
- * process's channel.
+ * advertises on the local network and browses it. The endpoint opening is the core's `endpoint`
+ * input, and the wanted set the core derives from its book's members ({@link Members}) is its
+ * `browse` effect, which goes to the endpoint; what DNS-SD reports goes to the core as `found`
+ * and `browsed` ({@link Book}), and a key the book then holds addresses for is reported found; a
+ * dial reads the core's book for the key alone ({@link Dialed}). It reports to the check over
+ * the process's channel.
  */
 class Subject {
-  state: { kind: "open"; seeking?: string } | { kind: "closed" } = { kind: "open" };
+  state: { kind: "open" } | { kind: "closed" } = { kind: "open" };
   private readonly book: CallBinding;
   private readonly endpoint: NativeEndpoint;
 
@@ -191,6 +188,7 @@ class Subject {
     this.book = new CallBinding(new Direct(core));
     this.endpoint = addon.openEndpoint(core, NEARBY, relay, (heard) => this.heard(heard));
     this.send({ kind: "key", key: Hex.encode(this.endpoint.key), port: this.endpoint.port });
+    this.give({ kind: "endpoint", open: true, relay });
   }
 
   /** Opens the subject once the store holds its device key, read from or filled into `slot`. */
@@ -239,7 +237,7 @@ class Subject {
       case "found": {
         if (heard.key === undefined || heard.addresses === undefined) return;
         this.give({ kind: "found", key: heard.key, addresses: heard.addresses });
-        void this.seek();
+        void this.seek(heard.key);
         return;
       }
       case "opened":
@@ -260,28 +258,17 @@ class Subject {
     }
   }
 
-  /** Reports the sought key once the book holds an address for it. */
-  private async seek(): Promise<void> {
-    if (this.state.kind !== "open" || this.state.seeking === undefined) return;
-    const key = Hex.decode(this.state.seeking);
-    if (key === undefined) return;
+  /** Reports `key` found once the book holds an address for it, which it does only when wanted. */
+  private async seek(key: Uint8Array): Promise<void> {
+    if (this.state.kind !== "open") return;
     const addresses = await this.book.book().read(key);
     if (addresses.length === 0) return;
-    this.send({ kind: "found", key: this.state.seeking, addresses: addresses.length / 18 });
-    this.state = { kind: "open" };
+    this.send({ kind: "found", key: Hex.encode(key), addresses: addresses.length / 18 });
   }
 
   async order(order: Order): Promise<void> {
     if (this.state.kind !== "open") return;
     switch (order.kind) {
-      case "find": {
-        const key = Hex.decode(order.key);
-        if (key === undefined) return;
-        this.state = { kind: "open", seeking: order.key };
-        this.give({ kind: "wanted", keys: key });
-        await this.seek();
-        return;
-      }
       case "dial": {
         const key = Hex.decode(order.key);
         if (key === undefined) return;

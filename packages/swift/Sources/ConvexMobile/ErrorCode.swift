@@ -40,6 +40,8 @@ public enum EmbeddedErrorCode: String, Sendable, Hashable, CaseIterable {
   case inadmissible = "EMBEDDED_INADMISSIBLE"
   /// the deployment already settled and reclaimed the write.
   case replayReclaimed = "EMBEDDED_REPLAY_RECLAIMED"
+  /// a peer's link or a carried batch was refused, `data.reason` naming why; nothing was written.
+  case peerRefused = "EMBEDDED_PEER_REFUSED"
   /// a hosted write returned no definitive result; the deployment may have committed it.
   case hostedIndeterminate = "EMBEDDED_HOSTED_INDETERMINATE"
 }

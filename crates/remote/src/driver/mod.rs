@@ -37,6 +37,7 @@ use crate::{
 
 mod backlog;
 pub mod clock;
+mod directory;
 mod dispatch;
 mod downloads;
 mod feeds;
@@ -55,6 +56,8 @@ pub(crate) mod uploads;
 
 use crate::sync::{Asked, Timestamp};
 use clock::{Cause, Close, Wake};
+use directory::Directory;
+pub use directory::Listing;
 use dispatch::PushLane;
 use downloads::Downloads;
 use hosted::Hosted;
@@ -271,6 +274,8 @@ pub enum Input<'a> {
 enum Event<'a> {
     Input(Input<'a>),
     Due(Cause),
+    /// The core's directory listing changed (docs/spec/sync/peers.yaml, Members).
+    Listed,
 }
 
 /// Whose client prints the lines of a deployment answer: the host's call that asked for it, the
@@ -364,6 +369,7 @@ pub struct RemoteDriver {
     downloads: Downloads,
     hosted: Hosted,
     owed: Owed,
+    directory: Directory,
     /// Scope writes that wait for the rows lane to finish its pass, and whether a pull asked for a
     /// reconcile behind them.
     scopes: VecDeque<RemoteScope>,
@@ -428,6 +434,7 @@ impl RemoteDriver {
             downloads: Downloads::default(),
             hosted: Hosted::default(),
             owed: Owed::default(),
+            directory: Directory::default(),
             scopes: VecDeque::new(),
             reconcile: false,
             pulled: Vec::new(),
@@ -450,6 +457,19 @@ impl RemoteDriver {
         };
         driver.authenticate(reader, provider)?;
         Ok(driver)
+    }
+
+    /// docs/spec/sync/peers.yaml, Members: what the device's directory row says, none while its
+    /// endpoint is closed or its key unheld.
+    pub fn list(&mut self, now: value::Time, listing: Option<&Listing>) {
+        if self.directory.list(listing) {
+            self.event(now, Event::Listed);
+        }
+    }
+
+    /// Whether a directory answer moved the book's members since this was last asked.
+    pub fn listed(&mut self) -> bool {
+        self.directory.moved()
     }
 
     /// The effects the inputs so far asked for, in order.
@@ -761,10 +781,15 @@ impl RemoteDriver {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm an input or event, as the host sends them"
+    )]
     fn take(&mut self, event: Event<'_>, tick: &mut RemoteTick) -> RemoteResult<()> {
         let input = match event {
             Event::Input(input) => input,
             Event::Due(cause) => return self.fire(cause, tick),
+            Event::Listed => return Ok(()),
         };
         match input {
             Input::Call { call, command } => self.call(call, command, tick)?,
@@ -1424,6 +1449,7 @@ impl RemoteDriver {
                 self.answer(call, Ok(Answered::Mutation(ActionEnd::Answered(result))));
             }
             Waiter::Reset => self.reset_answered(&result, tick),
+            Waiter::Directory => self.directory.answered(&result, tick),
             // While the session authenticates in place, the host's identity read is outstanding
             // and sends the held round trips once it answers which partition they belong to.
             Waiter::Stamp | Waiter::Epoch if self.authenticating => {}
@@ -1549,6 +1575,9 @@ impl RemoteDriver {
         self.unreachable();
         if !mismatched && self.fields_turn()? && !self.authenticating {
             self.settle_and_dispatch(tick)?;
+        }
+        if !mismatched && !self.authenticating {
+            self.directory.turn(&mut self.session)?;
         }
         tick.sent += self.session.flush()?;
         self.tick_release(tick)

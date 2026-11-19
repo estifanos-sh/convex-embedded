@@ -26,9 +26,10 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Appended, Retained } from "../../../../docs/spec/sync/keys.yaml";
+import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 import { recipientValidator } from "./keyring";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained}, {@link Members} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -182,6 +183,8 @@ export default defineSchema({
     /** The newest counter a call of the writer logged on a chunked field: a check whose stale
      * snapshot holds another predates the writer's last call (`chunked/`). */
     logged: v.optional(v.number()),
+    /** Set by `replicas:retire`: no directory row names the replica again. */
+    retired: v.optional(v.boolean()),
   }).index("by_writer", ["writer"]),
   /**
    * A writer's receipt its device has not acknowledged, one a record in flight.
@@ -374,6 +377,21 @@ export default defineSchema({
     flipped: v.array(v.object({ counter: v.number(), code: v.string() })),
   }).index("by_writer", ["writer"]),
   chunkHosted: defineTable({ field: v.string(), counter: v.number() }).index("by_field", ["field"]),
+
+  /**
+   * A device's directory row ({@link Members}): its key (64 lowercase hex), the partition key of
+   * the principal it signed in as, its home relay when it has one, and the writer of the replica
+   * that wrote it, which `replicas:retire` deletes it by.
+   */
+  directory: defineTable({
+    key: v.string(),
+    principal: v.string(),
+    relay: v.optional(v.string()),
+    writer: v.string(),
+  })
+    .index("by_key", ["key"])
+    .index("by_principal", ["principal"])
+    .index("by_writer", ["writer"]),
 
   /**
    * A keyring's head ({@link Appended}): its root entry's digest, the name the root gives it (an

@@ -113,6 +113,8 @@ pub(super) struct Driven {
     /// The token reads, closes, ticks, moves and traces the core answered with, kept only for a
     /// gate that reads them.
     pub(super) heard: Option<Vec<CoreEffect>>,
+    /// The slot reads and browses the core answered with, kept only for a gate that reads them.
+    pub(super) peered: Option<Vec<CoreEffect>>,
     held: BTreeMap<u32, Vec<u8>>,
     pub(super) logged: BTreeMap<Option<u32>, u64>,
     /// The landing the core's last `landed` effect named (docs/spec/fields/base.yaml, Landed).
@@ -238,6 +240,7 @@ impl Driven {
             plays,
             published: None,
             heard: None,
+            peered: None,
             held: BTreeMap::new(),
             logged: BTreeMap::new(),
             landed: None,
@@ -294,6 +297,7 @@ impl Driven {
         let wire = &mut self.wire;
         let published = &mut self.published;
         let heard = &mut self.heard;
+        let peered = &mut self.peered;
         let held = &mut self.held;
         let logged = &mut self.logged;
         let landed = &mut self.landed;
@@ -312,6 +316,11 @@ impl Driven {
                     CoreEffect::Landed { at } => *landed = Some(at),
                     effect @ (CoreEffect::Connect { .. } | CoreEffect::Send { .. }) if plays => {
                         wire.push(effect);
+                    }
+                    effect @ (CoreEffect::Slot { .. } | CoreEffect::Browse { .. }) => {
+                        if let Some(peered) = peered.as_mut() {
+                            peered.push(effect);
+                        }
                     }
                     effect @ (CoreEffect::Auth { .. }
                     | CoreEffect::Close { .. }

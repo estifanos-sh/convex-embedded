@@ -7,8 +7,9 @@ note: |
   push path makes no component call to share a run's state. The component functions it may call
   are `fields.*`, `receipts.refuse`, `rev.*`, `contracts.reset`, `protocol`'s `carried`,
   `forget`, `reserve` and `bind`, and for a field held as chunks `chunks`'s `log`
-  (the call's one write of its rows) and `hosted`; any other is a call the one-call rule has to
-  account for.
+  (the call's one write of its rows) and `hosted`, and for the `directory` request, no record's
+  run, `directory`'s `write`, its one call (docs/spec/sync/peers.yaml, Members); any other is a
+  call the one-call rule has to account for.
 files:
   - packages/embedded/src/server/run.ts
   - packages/embedded/src/server/bases.ts
@@ -31,6 +32,8 @@ rule:
           - pattern: component.receipts.refuse
           - pattern: $A.component.contracts.reset
           - pattern: component.contracts.reset
+          - pattern: $A.component.directory.write
+          - pattern: component.directory.write
           - pattern: $A.component.protocol.carried
           - pattern: component.protocol.carried
           - pattern: $A.component.protocol.forget

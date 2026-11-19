@@ -442,6 +442,19 @@ export function capabilityRefused(
 }
 
 /**
+ * The `ConvexError` deployment code throws for a refused directory row
+ * (docs/spec/errors/codes.yaml, PeerRefused): its `reason` is `identity`, the one a deployment
+ * meets.
+ *
+ * @internal
+ */
+export function peerRefused(
+  message: string,
+): ConvexError<{ code: "EMBEDDED_PEER_REFUSED"; reason: "identity"; message: string }> {
+  return new ConvexError({ code: "EMBEDDED_PEER_REFUSED", reason: "identity", message });
+}
+
+/**
  * The `ConvexError` deployment code throws for a write past a bound, as the device refuses it.
  *
  * @internal

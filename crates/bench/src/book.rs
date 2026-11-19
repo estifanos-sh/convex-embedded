@@ -2,11 +2,15 @@
 //! 80 peers in its address book.
 //!
 //! - `gate`: allocations and bytes allocated a report, on the loop thread, two ways: the core's
-//!   turn as a host's `CoreInput::Found` or `Browsed` reaches it (`Core::run`), every peer
-//!   wanted, and the store's write alone (`store.book()`). Each report kind is averaged over every peer of the book, so
-//!   no number is one key's.
+//!   turn as a host's `CoreInput::Found` or `Browsed` reaches it (`Core::run`), every peer a
+//!   directory member and so wanted once the core holds its key and the endpoint is open
+//!   (docs/spec/sync/peers.yaml, Members), and the store's write alone (`store.book()`). Each
+//!   report kind is averaged over every peer of the book, so no number is one key's.
 //! - `lay <path>`: a store laid out with no tables, which the `nearby` check's devices open, since
 //!   a store nothing laid out writes nothing.
+//! - `members <path> <principal> <key>...`: the keys, in hex, as the directory of the partition
+//!   `principal`, as its answer leaves the book (docs/spec/sync/peers.yaml, Members): the
+//!   `nearby` check's devices then want each other once their endpoints open.
 #![expect(
     clippy::cast_precision_loss,
     reason = "counts printed as ratios a report"
@@ -15,7 +19,7 @@
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
-use binding::CoreInput;
+use binding::{CoreEffect, CoreInput, Reply};
 use kernel::{Core, Time};
 use storage::{Addresses, EmbeddedStore, StoreSchema};
 
@@ -40,8 +44,17 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        [what, path, principal, keys @ ..] if what == "members" => {
+            match listed(path, principal, keys) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("book members: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         _ => {
-            eprintln!("usage: bench book gate | lay <path>");
+            eprintln!("usage: bench book gate | lay <path> | members <path> <principal> <key>...");
             ExitCode::FAILURE
         }
     }
@@ -60,6 +73,21 @@ fn lay(path: &str) -> Result<(), String> {
             hash: "0".repeat(64),
             tables: Vec::new(),
         })
+        .map_err(|error| error.to_string())?;
+    store.close().map_err(|error| error.to_string())
+}
+
+fn listed(path: &str, principal: &str, keys: &[String]) -> Result<(), String> {
+    let members = keys
+        .iter()
+        .map(|key| value::Hex::array::<32>(key).map(|key| (key, None)))
+        .collect::<Option<Vec<_>>>()
+        .ok_or("a key is not 32 bytes of hex")?;
+    let store = EmbeddedStore::open(path, "", SIGNED_OUT, [9; 32], now(1))
+        .map_err(|error| error.to_string())?;
+    store
+        .book()
+        .members(principal, &members)
         .map_err(|error| error.to_string())?;
     store.close().map_err(|error| error.to_string())
 }
@@ -122,31 +150,93 @@ fn reports(peers: u32, kind: &str) -> Vec<(u32, Vec<SocketAddr>)> {
         .collect()
 }
 
-fn laid(name: &str) -> Result<String, String> {
+/// A laid-out store whose book holds `peers` directory members of the partition it stands in.
+fn laid(name: &str, peers: u32) -> Result<String, String> {
     let dir = std::env::temp_dir().join(format!("book-gate-{}-{name}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     let path = dir.join("store.db").to_string_lossy().into_owned();
     lay(&path)?;
+    let store = EmbeddedStore::open(&path, "", SIGNED_OUT, [9; 32], now(1))
+        .map_err(|error| error.to_string())?;
+    store
+        .book()
+        .members(&store.identity().key(), &members(peers))
+        .map_err(|error| error.to_string())?;
+    store.close().map_err(|error| error.to_string())?;
     Ok(path)
 }
 
+fn members(peers: u32) -> Vec<([u8; 32], Option<String>)> {
+    (0..peers).map(|peer| (key(peer), None)).collect()
+}
+
+/// The core started offline against a deployment, its slot answered with a seed, and its
+/// endpoint opened, so it wants every member the book holds.
+fn listening(core: &mut Core, step: &mut u32) -> Result<(), String> {
+    *step += 1;
+    let reply = core.run(
+        now(*step),
+        vec![
+            CoreInput::Network { online: false },
+            CoreInput::Start {
+                call: 0,
+                options: binding::RemoteOptions {
+                    url: "https://book.invalid".to_owned(),
+                    convex_client_header: None,
+                    schema_hash: String::new(),
+                    module_graph_hash: String::new(),
+                    contract_id: String::new(),
+                },
+            },
+        ],
+    );
+    let mut asked = None;
+    Reply::decode(&reply, &mut |input| {
+        input.bool()?;
+        if input.bool()? {
+            input.f64()?;
+        }
+        while !input.rest().is_empty() {
+            if let CoreEffect::Slot { op, .. } = CoreEffect::decode(input)? {
+                asked = Some(op);
+            }
+        }
+        Ok(())
+    })
+    .map_err(|error| format!("{error:?}"))?;
+    let op = asked.ok_or("the core asked for no device key")?;
+    *step += 1;
+    core.run(
+        now(*step),
+        vec![CoreInput::Slotted {
+            op,
+            secret: Some(vec![5; 32]),
+            failure: None,
+        }],
+    );
+    *step += 1;
+    core.run(
+        now(*step),
+        vec![CoreInput::Endpoint {
+            open: true,
+            relay: None,
+        }],
+    );
+    Ok(())
+}
+
 fn measure(peers: u32, kind: &'static str) -> Result<Row, String> {
-    let path = laid(&format!("core-{peers}-{kind}"))?;
+    let path = laid(&format!("core-{peers}-{kind}"), peers)?;
     let mut core =
         Core::open(&path, "", SIGNED_OUT, [7; 32], now(2)).map_err(|error| error.to_string())?;
     let mut step = 2;
+    listening(&mut core, &mut step)?;
     let mut give = |core: &mut Core, input: CoreInput<'static>| -> (u64, u64) {
         step += 1;
         let (usage, _) = HEAP.measure(|| core.run(now(step), vec![input]));
         (usage.blocks, usage.allocated)
     };
-    give(
-        &mut core,
-        CoreInput::Wanted {
-            keys: (0..peers).flat_map(key).collect(),
-        },
-    );
     for peer in 0..peers {
         give(
             &mut core,
@@ -182,7 +272,7 @@ fn measure(peers: u32, kind: &'static str) -> Result<Row, String> {
         bytes: bytes as f64 / each,
     };
 
-    let path = laid(&format!("store-{peers}-{kind}"))?;
+    let path = laid(&format!("store-{peers}-{kind}"), peers)?;
     let store = EmbeddedStore::open(&path, "", SIGNED_OUT, [9; 32], now(2))
         .map_err(|error| error.to_string())?;
     for peer in 0..peers {

@@ -350,6 +350,22 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
       reset: FunctionReference<"mutation", "internal", {}, null, Name>;
     };
+    directory: {
+      read: FunctionReference<
+        "query",
+        "internal",
+        { principal: string },
+        Array<{ key: string; relay?: string }>,
+        Name
+      >;
+      write: FunctionReference<
+        "mutation",
+        "internal",
+        { key: string; principal: string; relay?: string; replica: string },
+        null,
+        Name
+      >;
+    };
     fields: {
       born: FunctionReference<
         "mutation",

@@ -41,7 +41,7 @@ import kotlinx.coroutines.launch
  * Browsing needs `registerServiceInfoCallback` (API 34); below it the device advertises and does
  * not browse, since following addresses through `resolveService` would be a second
  * implementation of the browse (docs/spec/sync/peers.yaml, Advertised): such a device is found by
- * its peers and joins by ticket through the relay.
+ * its peers and dials them through the relay.
  */
 internal class Nearby(private val device: Device, context: Context, key: ByteArray, port: Int) {
   private val nsd = context.getSystemService(NsdManager::class.java)

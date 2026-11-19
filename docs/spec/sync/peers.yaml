@@ -56,30 +56,62 @@ Link:
       what: version vectors name what each end holds, so only the lack is sent
       url: https://doi.org/10.1109/TSE.1983.236733
     - name: iroh
-      what: the QUIC endpoint a link is a connection of, and its tickets
+      what: the QUIC endpoint a link is a connection of
       url: https://github.com/n0-computer/iroh
+
+Members:
+  rule: >-
+    A session's members are the deployment's directory rows of its principal: one row a device,
+    its key, the partition key of the principal it signed in as and its home relay, which the device
+    writes through `embedded:push` under its live token with its key's signature of that partition
+    key and the key (domain `directory`). A row replayed under another principal's token, or from a
+    key its caller does not hold, is refused `EMBEDDED_PEER_REFUSED` with reason `identity` and
+    writes nothing, and a signed-out caller, a retired replica (mutations/admission.yaml, Retired)
+    or a replica bound to another principal holds none. A device writes its row only when the
+    directory it reads lacks its key at its endpoint's relay: once, and again when the relay changes,
+    never on a reopen that changed neither; `replicas:retire` deletes it. A device reads its own
+    principal's rows alone, through `embedded:pull`, while its endpoint is open, and the book keeps
+    them for when the deployment is out of reach. The device's wanted set is derived from them: the
+    members of its open session, the principal the store stands in, less this device, and none while
+    no session is open (while its endpoint is closed).
+  from:
+    [
+      principles.Authorization,
+      principles.OnePath,
+      principles.Events,
+      errors/codes.PeerRefused,
+      mutations/admission.Retired,
+    ]
+  checked: [directory, nearby]
+  source:
+    - name: Ed25519
+      what: the directory row's proof, a signature by the device key over a domain-separated message
+      url: https://www.rfc-editor.org/rfc/rfc8032
+    - name: Proof-of-Possession Key Semantics for JWTs
+      what: a key is bound to the party that proves it holds the private half
+      url: https://www.rfc-editor.org/rfc/rfc7800
 
 Book:
   rule: >-
-    Each device keeps one address book in its store, an entry a peer's key holding where that key was
-    last found: its home relay, read from the deployment's directory (a component table holding each
-    replica's key and home relay, written by the device while online, never its direct addresses, read
-    by a query and kept by the book for when the deployment is out of reach), and the addresses the
-    local network's DNS-SD resolved for it. A device learns a peer's key from a ticket it joined or
-    from the directory (its sessions' members), and DNS-SD only supplies addresses for a key, so the
-    book, and every host's DNS-SD beneath it, holds addresses only for the keys this device wants to
-    dial, the keys of the tickets joined and of the sessions' members: a resolve of any other key is
-    ignored and holds nothing, so what anyone on the link can make a device hold is bounded by the
-    keys it wants and not by the packets it hears, with no cap on either. The wanted set changing is
-    an event: the book drops each key that left it, and the browse starts over, so the addresses of
-    a key that joined it are asked for again. Only events write it: a resolve sets the key's local
-    addresses to those it reported, a browse's removal drops them, and a browse's start (the endpoint
-    opening, or the network changing) drops every local address the book held, which the browse
-    reports again from what answers; an entry left with nothing is deleted, nothing in the book expires
-    by time and nothing is browsed again on an interval. The book is a cache that browsing and the
-    directory rebuild, so it is a table of the store's generation like any other: a schema change
-    carries it, and a layout's rotation empties it with the rest of the store.
-  from: [Link, principles.Events, principles.OnePath, principles.Cost, principles.NoCompat]
+    Each device keeps one address book in its store, an entry a directory member (Members) holding
+    its principal, its home relay and the addresses the local network's DNS-SD resolved for it,
+    rewritten whole for a principal by each directory answer of that principal and kept for when
+    the deployment is out of reach. DNS-SD only supplies addresses for a key, so the book, and every
+    host's DNS-SD beneath it, holds addresses only for the keys this device wants to dial, the
+    members of its open session less itself: a resolve of any other key is ignored and holds
+    nothing, so what anyone on the link can make a device hold is bounded by the keys it wants and
+    not by the packets it hears, with no cap on either. The wanted set changing is an event: the
+    book drops the addresses of each key that left it, and the browse starts over, so the addresses
+    of a key that joined it are asked for again; the endpoint opening starts it over too, the set
+    changed or not. Only events write it: a directory answer sets the members, a resolve sets the
+    key's local addresses to those it reported, a browse's removal drops them, and a browse's start
+    (the endpoint opening, or the network changing) drops every local address the book held, which
+    the browse reports again from what answers; a member's entry stays with no address and goes when
+    the directory drops it, nothing in the book expires by time and nothing is browsed again on an
+    interval. The book is a cache that browsing and the directory rebuild, so it is a table of the
+    store's generation like any other: a schema change carries it, and a layout's rotation empties
+    it with the rest of the store.
+  from: [Members, Link, principles.Events, principles.OnePath, principles.Cost, principles.NoCompat]
   checked: [nearby]
   source:
     - name: iroh
@@ -122,7 +154,7 @@ Advertised:
     advertisement. Android below API 34 advertises and does not
     browse: following an instance's addresses needs `registerServiceInfoCallback` (API 34), and a
     second path through `resolveService` would be a second implementation of the browse, so such a
-    device is found by its peers and joins by ticket through the relay.
+    device is found by its peers and dials them through the relay.
   from: [Book, principles.Events, principles.OnePath, principles.Cost]
   checked: [nearby]
   source:
@@ -241,17 +273,18 @@ Return:
   rule: >-
     The deployment is one more end of the link rule: its vector is its admission rows (`readyThrough` a
     replica) and a member's pull names the fingerprints it holds; any member with its lane up pushes
-    what the deployment lacks, in causal order, each record carried as its certified author
-    (mutations/admission.yaml, Carried), a creator's batch answered before the batch that read its row.
+    what the deployment lacks, in causal order, each record carried as another replica of the
+    member's own principal (mutations/admission.yaml, Carried), a creator's batch answered before the
+    batch that read its row.
   from: [Link, mutations/admission.Carried, mutations/admission.Verdict, principles.NoLoss]
 
 Carried:
   rule: >-
-    A signed record crosses a link only toward an end that must push it: by custody, the far end no
+    A record to carry crosses a link only toward an end that must push it: by custody, the far end no
     farther from the deployment than a sender whose lane is down (distance 1 with the lane up, else 1
     plus the nearest neighbour's, infinite with none, re-sent in `hello` on the lane's event); or by
     need, the far end holding a record whose run read a row this record inserts, named by the insert
-    key on its frame; with every member online no signed record crosses a link.
+    key on its frame; with every member online no record to carry crosses a link.
   from: [Return, principles.Cost, principles.Events]
 
 Held:
@@ -277,7 +310,7 @@ Ahead:
 Disclosed:
   rule: >-
     A member sees the rows and fields other members' runs wrote, never their arguments, identity
-    claims or signed records but where Carried sends one; a receiver checks no authorization, which
+    claims or records but where Carried sends one; a receiver checks no authorization, which
     runs on the author and at the deployment, and a foreign write is advisory until the deployment's
     answer releases it.
   from: [Effects, Released, principles.Authorization]
@@ -285,9 +318,8 @@ Disclosed:
 Frozen:
   rule: >-
     Another version reads the handshake's offers (`ce/<contract>/<schema>`, then `ce/<contract>`)
-    and the close code of each refusal reason (Gated), `hello` (its envelope, vector and chains), the
-    ticket's encoding, the DNS-SD advertisement (Advertised) and the replica certificate
-    with the deployment's key record, so none moves by a step; every byte after `hello` is the wire
+    and the close code of each refusal reason (Gated), `hello` (its envelope, vector and chains) and
+    the DNS-SD advertisement (Advertised), so none moves by a step; every byte after `hello` is the wire
     contract and moves with it. The address book (Book) is not among them: no other version reads
     it, and it rotates with the store's layout.
   from: [Gated, Advertised, principles.NoCompat]

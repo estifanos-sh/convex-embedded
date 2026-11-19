@@ -15,10 +15,10 @@ import type { Tailed } from "../component/sequenced/tail";
 import { epochValidator, type Refused } from "../component/sequenced/answers";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, currentRuntime } from "../contract/wire";
 import { unbase64 } from "../lib/base64";
-import { Hex } from "../lib/digest";
+import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { hashValue } from "../lib/hash";
-import { hostedError } from "../lib/error";
+import { hostedError, peerRefused } from "../lib/error";
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { record as recordOf } from "../lib/record";
@@ -60,7 +60,11 @@ import type { Begin, Pushed } from "../../../../docs/spec/sync/reset.md";
 import type { Admitted, Run, Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import { Scan, type Step } from "./scan";
 import type { Carried, Forward } from "../../../../docs/spec/sync/push.yaml";
-import type { Partitioned } from "../../../../docs/spec/mutations/admission.yaml";
+import type {
+  Carried as CarriedLaw,
+  Partitioned,
+} from "../../../../docs/spec/mutations/admission.yaml";
+import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 import type {
   Line,
   Room,
@@ -105,6 +109,15 @@ const pushRequestValidator = v.union(
     ),
   }),
   v.object({ kind: v.literal("reset"), runtime: runtimeRequestValidator }),
+  /** {@link Members}: `proof` is `key`'s signature of its principal and itself. */
+  v.object({
+    kind: v.literal("directory"),
+    runtime: runtimeRequestValidator,
+    replicaId: v.string(),
+    key: v.bytes(),
+    relay: v.optional(v.string()),
+    proof: v.bytes(),
+  }),
   v.object({
     kind: v.literal("forward"),
     replicaId: v.string(),
@@ -168,6 +181,8 @@ export class Push {
             return await this.open(ctx, request);
           case "forward":
             return await this.forward(ctx, request);
+          case "directory":
+            return await this.list(ctx, request);
           case "reset":
             currentRuntime(request.runtime);
             await ctx.runMutation(this.installation.component.contracts.reset, {});
@@ -189,7 +204,9 @@ export class Push {
     )
       throw Push.#replicaIdRefused();
     const runtime = currentRuntime(request.runtime);
+    if (request.carried === true) Push.#carried(request);
     const { deployment, replicaId, replicaRoot, acked, epoch } = request;
+    const marked = request.carried === true ? { carried: true as const } : {};
     const writer = Writer.replica(replicaId).bytes.slice().buffer;
     const meter = new Meter(ctx);
     const marks = new Marks();
@@ -668,6 +685,7 @@ export class Push {
           const named = (): RunRequest["rows"] =>
             gathered.filter(({ table, rowId }) => uses.has(`${table}\u0000${rowId}`));
           const run: RunRequest = {
+            ...marked,
             deployment,
             replicaId,
             replicaRoot,
@@ -774,6 +792,7 @@ export class Push {
               ...authored,
               [Transport.FIELD]: {
                 replay: {
+                  ...marked,
                   deployment,
                   replicaId,
                   replicaRoot,
@@ -865,7 +884,70 @@ export class Push {
       room,
       cut ? "cut" : "end",
     );
+    if (request.carried === true)
+      return {
+        answers: answers.map(({ outcome, readyThrough }) => ({ outcome, readyThrough, rows: [] })),
+        room,
+      };
     return { answers, room, ...(landed.length === 0 ? {} : { chunks: landed }) };
+  }
+
+  /**
+   * {@link Members}: the caller's device row, once its key proves it holds its private half for
+   * the caller's principal, which a row replayed under another principal's token does not.
+   */
+  private async list(ctx: Ctx, request: Extract<Request, { kind: "directory" }>): Promise<null> {
+    const { replicaId, key, relay, proof } = request;
+    if (ReplicaId.decode(replicaId) === undefined) throw Push.#replicaIdRefused();
+    currentRuntime(request.runtime);
+    const principal = (await Principal.open(ctx))?.key;
+    if (principal === undefined) throw peerRefused("A signed-out device holds no directory row.");
+    const held = new Uint8Array(key);
+    const signed = new Hasher(Domain.DIRECTORY).text(principal).fixed(held).finish();
+    if (held.length !== 32 || !(await Push.#proves(key, proof, signed.slice())))
+      throw peerRefused("A device key's proof of possession does not hold.");
+    await ctx.runMutation(this.installation.component.directory.write, {
+      principal,
+      key: Hex.encode(held),
+      ...(relay === undefined ? {} : { relay }),
+      replica: replicaId,
+    });
+    return null;
+  }
+
+  static async #proves(
+    this: void,
+    key: ArrayBuffer,
+    proof: ArrayBuffer,
+    message: Uint8Array<ArrayBuffer>,
+  ): Promise<boolean> {
+    const ed25519 = { name: "Ed25519" } as const;
+    try {
+      const held = await crypto.subtle.importKey("raw", key, ed25519, false, ["verify"]);
+      return await crypto.subtle.verify(ed25519, held, proof, message);
+    } catch {
+      // A key that is no point on the curve proves nothing.
+      return false;
+    }
+  }
+
+  /**
+   * {@link CarriedLaw}: a carried batch names no answer of the replica and holds no record with
+   * files, uploads or held fields, whose call and fence are its author's device's.
+   */
+  static #carried(this: void, request: Batch): void {
+    if (request.acked >= 0)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A carried batch names no `acked`.");
+    if (
+      request.held !== undefined ||
+      request.records.some(
+        ({ files, uploads, held }) => files.length > 0 || uploads.length > 0 || held !== undefined,
+      )
+    )
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "A carried batch holds no record with files, uploads or held fields; its author pushes those.",
+      );
   }
 
   /** {@link Verdicts}: the held verdicts up to the last one not applied, for a device reads an

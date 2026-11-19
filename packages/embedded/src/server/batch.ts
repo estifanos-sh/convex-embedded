@@ -11,7 +11,7 @@ import { pushedValidator as loggingValidator, tailsValidator } from "../componen
 import { carriedValidator } from "../component/uploads";
 import { pairValidator, versionValidator } from "../component/chunked/version";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
-import type { Claim } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Carried as CarriedLaw, Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Carried, Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 import type { Holding, Unlanded, Written } from "../../../../docs/spec/fields/log.yaml";
@@ -135,7 +135,8 @@ export type Pushed = Infer<typeof pushedValidator>;
 /**
  * A device's batch: its replica and the root that replica was first minted as, which a reclaim's
  * fresh replica keeps and every id prefix it inserts under belongs to, the newest counter whose
- * answer it holds, and its records.
+ * answer it holds, and its records; a device pushing another replica of its own principal's
+ * records marks its batch `carried` ({@link CarriedLaw}).
  */
 export const batchValidator = v.object({
   kind: v.literal("batch"),
@@ -148,6 +149,7 @@ export const batchValidator = v.object({
   acked: v.number(),
   held: v.optional(heldCallValidator),
   records: v.array(pushedValidator),
+  carried: v.optional(v.literal(true)),
 });
 export type Batch = Infer<typeof batchValidator>;
 
@@ -259,6 +261,8 @@ export const replayValidator = v.object({
   room: v.number(),
   run: v.optional(preparedValidator),
   heads: v.optional(v.array(headValidator)),
+  /** {@link CarriedLaw}: the record was pushed by another device than its author's. */
+  carried: v.optional(v.literal(true)),
 });
 export type Replay = Infer<typeof replayValidator>;
 
@@ -360,6 +364,8 @@ export const joinValidator = v.object({
   unmetered: readValidator,
   room: v.optional(v.number()),
   named: v.array(namedValidator),
+  /** {@link CarriedLaw}: the joined run's record was pushed by another device than its author's. */
+  carried: v.optional(v.literal(true)),
 });
 export type Join = Infer<typeof joinValidator>;
 

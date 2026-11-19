@@ -14,6 +14,7 @@ import {
 } from "../contract/wire";
 import { digest, versionValidator } from "../component/chunked/version";
 import { Lineage } from "../component/sequenced/lineage";
+import { listedValidator } from "../component/directory";
 import { hostedError } from "../lib/error";
 import { runtimeRequestValidator, startedValidator } from "./batch";
 import { entryOf, placeArgs, valueOf } from "./folds";
@@ -29,6 +30,7 @@ import {
 } from "./page";
 import { Principal } from "./principal";
 import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
+import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Echo, Watch } from "../../../../docs/spec/sync/pages.yaml";
 import type { Owed, Wedged } from "../../../../docs/spec/fields/log.yaml";
@@ -39,7 +41,7 @@ import type {
   Identity as ResetIdentity,
 } from "../../../../docs/spec/sync/reset.md";
 
-/** {@link Watch}, {@link Split}, {@link Diverged}, {@link Echo}, {@link Owed} */
+/** {@link Watch}, {@link Split}, {@link Diverged}, {@link Echo}, {@link Owed}, {@link Members} */
 const pullRequestValidator = v.union(
   v.object({
     kind: v.literal("identity"),
@@ -74,6 +76,8 @@ const pullRequestValidator = v.union(
     field: v.string(),
   }),
   v.object({ kind: v.literal("markers"), runtime: runtimeRequestValidator, writer: v.string() }),
+  /** {@link Members} */
+  v.object({ kind: v.literal("directory") }),
 );
 
 const rowVersionValidator = v.object({
@@ -110,6 +114,8 @@ const pullReturnsValidator = v.union(
     }),
   }),
   v.object({ named: v.array(v.union(v.string(), v.null())) }),
+  /** {@link Members}: the caller's principal, signed out none, and its devices' rows alone. */
+  v.object({ principal: v.union(v.string(), v.null()), directory: v.array(listedValidator) }),
   v.object({ owed: v.array(v.number()), wedged: v.optional(v.string()) }),
   rowsAnsweredValidator,
   readValidator,
@@ -185,6 +191,14 @@ export class Pull {
         epoch,
         ...(diverged ? { diverged } : {}),
         deployment: { name, region, class: deploymentClass },
+      };
+    }
+    if (args.kind === "directory") {
+      const principal = (await Principal.open(ctx))?.key;
+      if (principal === undefined) return { principal: null, directory: [] };
+      return {
+        principal,
+        directory: await ctx.runQuery(component.directory.read, { principal }),
       };
     }
     if (args.kind === "rows") return await this.#page.rows(ctx, args);

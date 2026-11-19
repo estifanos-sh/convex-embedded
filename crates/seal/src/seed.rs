@@ -1,3 +1,4 @@
+use value::{Domain, Hasher};
 use zeroize::Zeroize as _;
 
 use crate::Entropy;
@@ -32,6 +33,20 @@ impl Seed {
         ed25519_dalek::SigningKey::from_bytes(&self.0)
             .verifying_key()
             .to_bytes()
+    }
+
+    /// The seed's proof that it holds its key as the principal whose partition key is
+    /// `principal`: its signature of their directory digest, which the deployment checks before
+    /// it writes the device's row (docs/spec/sync/peers.yaml, Members).
+    #[must_use]
+    pub fn listed(&self, principal: &str) -> [u8; 64] {
+        use ed25519_dalek::Signer as _;
+        let signing = ed25519_dalek::SigningKey::from_bytes(&self.0);
+        let mut digest = Hasher::new(Domain::DIRECTORY);
+        digest
+            .bytes(principal.as_bytes())
+            .fixed(&signing.verifying_key().to_bytes());
+        signing.sign(&digest.finish()).to_bytes()
     }
 }
 

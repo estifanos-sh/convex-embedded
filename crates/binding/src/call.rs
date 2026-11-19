@@ -2385,8 +2385,9 @@ pub enum CoreInput<'a> {
         addresses: Vec<u8>,
     },
     Browsed,
-    Wanted {
-        keys: Vec<u8>,
+    Endpoint {
+        open: bool,
+        relay: Option<String>,
     },
     Slotted {
         op: u32,
@@ -2675,9 +2676,12 @@ impl<'a> CoreInput<'a> {
             Self::Browsed => {
                 out.u64(36);
             }
-            Self::Wanted { keys } => {
+            Self::Endpoint { open, relay } => {
                 out.u64(37);
-                out.bytes(keys);
+                out.bool(*open);
+                out.option(relay.as_ref(), &mut |out, v0| {
+                    out.str(v0);
+                });
             }
             Self::Slotted {
                 op,
@@ -2846,8 +2850,9 @@ impl<'a> CoreInput<'a> {
                 addresses: input.bytes()?,
             },
             36 => Self::Browsed,
-            37 => Self::Wanted {
-                keys: input.bytes()?,
+            37 => Self::Endpoint {
+                open: input.bool()?,
+                relay: input.option(&mut |input| input.str())?,
             },
             38 => Self::Slotted {
                 op: input.u32()?,
@@ -2993,7 +2998,7 @@ impl<'a> CoreInput<'a> {
             Self::Network { online } => CoreInput::Network { online },
             Self::Found { key, addresses } => CoreInput::Found { key, addresses },
             Self::Browsed => CoreInput::Browsed,
-            Self::Wanted { keys } => CoreInput::Wanted { keys },
+            Self::Endpoint { open, relay } => CoreInput::Endpoint { open, relay },
             Self::Slotted {
                 op,
                 secret,

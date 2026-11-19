@@ -69,7 +69,7 @@ const INPUTS = [
   "network",
   "found",
   "browsed",
-  "wanted",
+  "endpoint",
   "slotted",
   "filled",
 ];

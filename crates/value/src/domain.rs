@@ -79,6 +79,8 @@ impl Domain {
     pub const BASE_PAGE: Self = Self::new(b"convex-embedded/ledger/base-page\0");
     /// An author's id.
     pub const AUTHOR: Self = Self::new(b"convex-embedded/identity/author\0");
+    /// What a device key signs for its directory row: its principal's partition key and the key.
+    pub const DIRECTORY: Self = Self::new(b"convex-embedded/sync/directory\0");
     /// A sealing key's id, which commits to its secret.
     pub const SEAL_KEY: Self = Self::new(b"convex-embedded/seal/key\0");
     /// A keyring's log entry, which the next entry's `prev` names.
@@ -132,6 +134,7 @@ impl Domain {
         ("RECORD_CLAIM", Self::RECORD_CLAIM),
         ("BASE_PAGE", Self::BASE_PAGE),
         ("AUTHOR", Self::AUTHOR),
+        ("DIRECTORY", Self::DIRECTORY),
         ("SEAL_KEY", Self::SEAL_KEY),
         ("SEAL_ENTRY", Self::SEAL_ENTRY),
         ("SEAL_MEMBERS", Self::SEAL_MEMBERS),

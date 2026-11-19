@@ -164,6 +164,12 @@ export const DIGEST_DECLARATION = {
     hash: "hmac",
     about: "A page's sealed span bounds: their keys and nonces.",
   },
+  directory: {
+    path: "sync/directory",
+    hash: "sha256",
+    about:
+      "What a device key signs for its directory row: its principal's partition key and the key.",
+  },
 
   sealKey: {
     path: "seal/key",

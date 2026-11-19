@@ -50,6 +50,8 @@ pub(crate) enum Waiter {
     Epoch,
     /// docs/spec/sync/pages.yaml, Echo
     Resolve,
+    /// docs/spec/sync/peers.yaml, Members: the device's directory row.
+    Directory,
 }
 
 impl Waiter {

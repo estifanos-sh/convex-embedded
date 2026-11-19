@@ -26,6 +26,7 @@ mod hosted;
 mod identity;
 mod journal;
 mod outbox;
+mod peers;
 mod reads;
 mod replication;
 pub mod rerun;
@@ -44,7 +45,7 @@ use std::{cell::Cell, marker::PhantomData};
 
 use binding::{CoreAnswer, CoreCall, CoreInput, Failure, Message, Mode, Reader, Reply};
 use remote::{Cause, Operations, Wake};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use storage::{EmbeddedStore, StorageError};
 use value::Entropy;
 
@@ -63,6 +64,7 @@ use crate::identity::{Identity, Stage};
 use crate::journal::{Journal, Refused};
 use crate::outbox::On;
 pub use crate::outbox::Outbox;
+use crate::peers::Peers;
 use crate::reads::{Reads, Tally};
 use crate::replication::Replication;
 use crate::schedule::Schedule;
@@ -228,9 +230,8 @@ pub struct Core {
     /// The watches taken while the pack an install names is placed or set up, routed once it is
     /// installed: only its functions tell the deployment's queries from the device's.
     unrouted: Vec<CoreInput<'static>>,
-    /// The peers this device wants to dial, the only keys the book holds addresses for
-    /// (docs/spec/sync/peers.yaml, Book).
-    wanted: BTreeSet<[u8; 32]>,
+    /// docs/spec/sync/peers.yaml, Members
+    peers: Peers,
     /// The device's key for the partition the store stands in (docs/spec/sync/keys.yaml, Slot).
     slot: Slot,
     /// The sealing stream, one draw of `entropy` at open (docs/spec/sync/keys.yaml, Entropy).
@@ -422,7 +423,7 @@ impl Core {
             deferred: Vec::new(),
             closed: false,
             unrouted: Vec::new(),
-            wanted: BTreeSet::new(),
+            peers: Peers::default(),
             slot: Slot::default(),
             sealing,
         })
@@ -527,7 +528,7 @@ impl Core {
                     <&[u8; 32]>::try_from(key.as_slice()),
                     storage::Addresses::decode(addresses),
                 ) {
-                    (Ok(key), Some(_)) if !self.wanted.contains(key) => Ok(()),
+                    (Ok(key), Some(_)) if !self.peers.wants(key) => Ok(()),
                     (Ok(key), Some(mut addresses)) => {
                         addresses.sort_unstable();
                         addresses.dedup();
@@ -537,33 +538,15 @@ impl Core {
                 }
             }
             CoreInput::Browsed => self.store.book().browsed(),
-            CoreInput::Wanted { keys } => self.want(keys),
+            CoreInput::Endpoint { open, relay } => {
+                self.peers.endpoint(*open, relay.clone());
+                Ok(())
+            }
             _ => Ok(()),
         };
         if let Err(error) = written {
             self.failure.get_or_insert_with(|| error.into());
         }
-    }
-
-    /// Takes `keys` as the wanted set: the book drops each key that left it, and a set that
-    /// changed has the host browse again for it.
-    fn want(&mut self, keys: &[u8]) -> Result<(), StorageError> {
-        let (keys, rest) = keys.as_chunks::<32>();
-        if !rest.is_empty() {
-            return Err(partial());
-        }
-        let wanted: BTreeSet<[u8; 32]> = keys.iter().copied().collect();
-        if wanted == self.wanted {
-            return Ok(());
-        }
-        for left in self.wanted.difference(&wanted) {
-            self.store.book().found(left, &[])?;
-        }
-        self.wanted = wanted;
-        self.outbox.effect(&binding::CoreEffect::Browse {
-            keys: self.wanted.iter().flatten().copied().collect(),
-        });
-        Ok(())
     }
 
     /// The reads a call encodes, answered in order as one store job.
@@ -673,7 +656,7 @@ impl Core {
                 CoreInput::Frame { socket, text } => self.frame(socket, text, &mut frames),
                 input @ (CoreInput::Found { .. }
                 | CoreInput::Browsed
-                | CoreInput::Wanted { .. }) => self.found(&input),
+                | CoreInput::Endpoint { .. }) => self.found(&input),
                 input @ (CoreInput::Slotted { .. } | CoreInput::Filled { .. }) => {
                     self.slotted(input);
                 }
@@ -704,7 +687,9 @@ impl Core {
                 ClientState::Active(client) => {
                     let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
                     self.watches.write(&lens, client);
+                    client.list(now, self.peers.listing());
                     client.run(now, &mut self.outbox, &mut self.watches, frames);
+                    self.peers.moved(client.listed());
                     let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, Some(&*client));
                     self.watches.took(&lens, &mut self.outbox);
                     self.watches.report(&mut self.outbox);
@@ -744,7 +729,7 @@ impl Core {
 
     /// The reply that ends a turn whose step is `step`: the effects the outbox released, the
     /// device key's slot asked or told last, and its owed `fill` after them.
-    fn reply(&mut self, step: Step) -> Vec<u8> {
+    fn reply(&mut self, mut step: Step) -> Vec<u8> {
         if self.reopening {
             // The instance's end is what every failure it raised says; the reopen answers it.
             self.failure = None;
@@ -754,6 +739,14 @@ impl Core {
         self.coordinate();
         if self.phase == Phase::Open {
             self.slot.stand(&self.store, &mut self.outbox);
+            match self.peers.turn(&self.store, &self.slot, &mut self.outbox) {
+                // The driver takes a moved listing in the turn this one owes.
+                Ok(true) if matches!(self.client, ClientState::Active(_)) => step = Step::Busy,
+                Ok(_) => {}
+                Err(error) => {
+                    self.failure.get_or_insert_with(|| error.into());
+                }
+            }
         }
         self.outbox.flush(&self.store);
         let effects = self.outbox.release();

@@ -60,8 +60,9 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             200); in the browsers the product checks run on browser devices;
                             cloud: the backend venue's workloads on Convex cloud previews, but
                             those that dial a local hop or restart the backend
-  --cloud URL,URL           with --venue cloud and --host node: the preview our application runs
-                            on, then the one plain Convex's controls run on, each deployed first
+  --cloud URL[,URL]         with --venue cloud and --host node: the preview our application runs
+                            on, then the one plain Convex's controls run on (for a workload that
+                            runs them), each deployed first
   --scales N,...            issue counts (default 10000,100000)
   --operations N            reads and writes per workload (default 200)
   --batch N                 rows per load transaction (default 500)
@@ -151,6 +152,7 @@ const CHECKS = [
   "signin",
   "principal",
   "keyrings",
+  "directory",
   "refs",
   "owners",
   "spread",
@@ -972,7 +974,7 @@ const backendRace = async (
   scales: number[],
   heap: boolean,
   browsers: readonly string[] | undefined,
-  cloud?: readonly [Cloud, Cloud],
+  cloud?: readonly [Cloud, Cloud | undefined],
 ): Promise<void> => {
   const known = browsers === undefined ? REPLICATION : BROWSER_CHECKS;
   const names =
@@ -1068,7 +1070,7 @@ const backendRace = async (
         EMBEDDED_BENCH_EMPTY: empty,
         ...demo?.env,
         ...foreign?.env,
-        ...(cloud !== undefined && names.includes("foreign")
+        ...(cloud?.[1] !== undefined && names.includes("foreign")
           ? { EMBEDDED_BENCH_FOREIGN_URL: cloud[1].url }
           : {}),
       });
@@ -1705,10 +1707,16 @@ const main = async (): Promise<void> => {
         undefined,
       );
     } else if (values.venue === "cloud") {
-      const [ours, plain, ...rest] = (list(values.cloud) ?? []).map(Cloud.decode);
-      if (ours === undefined || plain === undefined || rest.length > 0 || ours.url === plain.url)
+      const named = list(values.cloud) ?? [];
+      const [ours, plain, ...rest] = named.map(Cloud.decode);
+      if (
+        ours === undefined ||
+        (named.length > 1 && plain === undefined) ||
+        rest.length > 0 ||
+        ours.url === plain?.url
+      )
         throw new Error(
-          "--cloud names two previews, https://<name>.convex.cloud,https://<name>.convex.cloud",
+          "--cloud names our preview, then the plain one when a workload runs controls, https://<name>.convex.cloud[,https://<name>.convex.cloud]",
         );
       await backendRace(
         values.host,

@@ -133,6 +133,8 @@ mod launch;
 mod lsm;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod masked;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod members;
 #[cfg(not(target_arch = "wasm32"))]
 mod order;
 #[cfg(not(target_arch = "wasm32"))]
@@ -524,6 +526,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("taken") => taken::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("slid") => slid::run(&args[1..]),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("members") => members::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("stand") => stand::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]

@@ -44,6 +44,8 @@ enum class EmbeddedErrorCode(val code: String) {
     INADMISSIBLE("EMBEDDED_INADMISSIBLE"),
     /** the deployment already settled and reclaimed the write. */
     REPLAY_RECLAIMED("EMBEDDED_REPLAY_RECLAIMED"),
+    /** a peer's link or a carried batch was refused, `data.reason` naming why; nothing was written. */
+    PEER_REFUSED("EMBEDDED_PEER_REFUSED"),
     /** a hosted write returned no definitive result; the deployment may have committed it. */
     HOSTED_INDETERMINATE("EMBEDDED_HOSTED_INDETERMINATE");
 

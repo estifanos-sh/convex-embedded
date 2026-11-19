@@ -696,6 +696,10 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             }
         }
         Table::Book => {
+            keys.book_members(
+                IDENTITY,
+                &[([9; 32], Some("https://relay.example".to_owned()))],
+            )?;
             keys.book_write(
                 &[9; 32],
                 &[

@@ -416,7 +416,7 @@ export type CoreInput =
   | { kind: "network"; online: boolean }
   | { kind: "found"; key: Uint8Array; addresses: Uint8Array }
   | { kind: "browsed" }
-  | { kind: "wanted"; keys: Uint8Array }
+  | { kind: "endpoint"; open: boolean; relay?: string }
   | { kind: "slotted"; op: number; secret?: Uint8Array; failure?: HostFailure }
   | { kind: "filled"; op: number; failure?: HostFailure };
 export type CoreAnswer =
@@ -1799,9 +1799,14 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(36);
 
       return;
-    case "wanted":
+    case "endpoint":
       out.u32(37);
-      out.bytes(value.keys);
+      out.bool(value.open);
+      if (value.relay === undefined || value.relay === null) out.byte(0);
+      else {
+        out.byte(1);
+        out.str(value.relay);
+      }
       return;
     case "slotted":
       out.u32(38);

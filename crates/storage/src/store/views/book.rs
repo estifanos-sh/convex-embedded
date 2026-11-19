@@ -29,4 +29,25 @@ impl Book<'_> {
             })
         })
     }
+
+    /// The directory answered `members`, each a key and its home relay, as the devices of
+    /// `principal` (docs/spec/sync/peers.yaml, Members). Answers whether the book changed.
+    pub fn members(
+        &self,
+        principal: &str,
+        members: &[([u8; 32], Option<String>)],
+    ) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            txn.driver
+                .keys(&mut |keys| keys.book_members(principal, members))
+        })
+    }
+
+    /// The keys the directory of `principal` names, in key order.
+    pub fn wanted(&self, principal: &str) -> Result<Vec<[u8; 32]>, StorageError> {
+        self.store.read(|txn| {
+            txn.driver
+                .keys(&mut |keys| Ok(keys.book_wanted(principal)?.into_keys().collect()))
+        })
+    }
 }

@@ -50,11 +50,13 @@ enum State {
         seed: Seed,
         owed: bool,
     },
-    /// The seed of `owner`, which signs under `public`.
+    /// The seed of `owner`, which signs under `public`, and its directory proof for the
+    /// partition (docs/spec/sync/peers.yaml, Members).
     Held {
         owner: Owner,
         seed: Seed,
         public: [u8; 32],
+        proof: Box<[u8; 64]>,
     },
     Failed {
         owner: Owner,
@@ -242,11 +244,27 @@ impl Slot {
 
     fn hold(&mut self, owner: Owner, seed: Seed) {
         let public = seed.key();
+        let proof = Box::new(seed.listed(&owner.key));
         self.state = State::Held {
             owner,
             seed,
             public,
+            proof,
         };
+    }
+
+    /// The partition's key, the device's key and its directory proof, as the turn's last
+    /// [`Self::stand`] told the host the store holds the key.
+    pub(crate) fn listed(&self) -> Option<(&str, &[u8; 32], &[u8; 64])> {
+        match &self.state {
+            State::Held {
+                owner,
+                public,
+                proof,
+                ..
+            } if self.told == Some(*public) => Some((&owner.key, public, proof)),
+            _ => None,
+        }
     }
 
     fn fail(&mut self, owner: Owner, error: String, outbox: &mut Outbox) {

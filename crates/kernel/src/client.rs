@@ -173,6 +173,15 @@ impl Client {
         })
     }
 
+    /// docs/spec/sync/peers.yaml, Members
+    pub(crate) fn list(&mut self, now: Time, listing: Option<&remote::Listing>) {
+        self.driver.list(now, listing);
+    }
+
+    pub(crate) fn listed(&mut self) -> bool {
+        self.driver.listed()
+    }
+
     pub(crate) fn report(&mut self) -> Report {
         std::mem::take(&mut self.report)
     }
@@ -353,7 +362,7 @@ impl Client {
             CoreInput::Network { online } => Input::Network(online),
             CoreInput::Found { .. }
             | CoreInput::Browsed
-            | CoreInput::Wanted { .. }
+            | CoreInput::Endpoint { .. }
             | CoreInput::Slotted { .. }
             | CoreInput::Filled { .. }
             | CoreInput::Frame { .. }

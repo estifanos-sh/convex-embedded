@@ -793,7 +793,7 @@ extension Wire {
     case network(online: Bool)
     case found(key: [UInt8], addresses: [UInt8])
     case browsed
-    case wanted(keys: [UInt8])
+    case endpoint(open: Bool, relay: String? = nil)
     case slotted(op: UInt32, secret: [UInt8]? = nil, failure: HostFailure? = nil)
     case filled(op: UInt32, failure: HostFailure? = nil)
   }
@@ -2271,9 +2271,10 @@ extension Wire {
       out.bytes(f_addresses)
       case .browsed:
       out.u32(36)
-      case .wanted(let f_keys):
+      case .endpoint(let f_open, let f_relay):
       out.u32(37)
-      out.bytes(f_keys)
+      out.bool(f_open)
+      try out.option(f_relay) { o0 in out.str(o0) }
       case .slotted(let f_op, let f_secret, let f_failure):
       out.u32(38)
       out.u32(f_op)
@@ -2443,8 +2444,9 @@ extension Wire {
       case 36:
       return .browsed
       case 37:
-      let f_keys = try input.bytes()
-      return .wanted(keys: f_keys)
+      let f_open = try input.bool()
+      let f_relay = try input.option { try input.str() }
+      return .endpoint(open: f_open, relay: f_relay)
       case 38:
       let f_op = try input.u32()
       let f_secret = try input.option { try input.bytes() }

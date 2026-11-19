@@ -29,6 +29,8 @@ import type { Elsewhere, Provenance } from "../../../../docs/spec/files/upload.y
 import type { Owned, Run as RunLaw } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Framed, Seated, Serial } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
+import type { Carried } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Members } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Guarded, System } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -68,6 +70,11 @@ export class Run {
   readonly #checkpoints: Checkpoints;
   /** {@link Framed}: how many times the run called each application mutation. */
   readonly #counted = new Map<string, number>();
+  /**
+   * {@link Carried}: the record was pushed by another device than its author's, whose request
+   * metadata is that device's, so the run answers it null ({@link Members}).
+   */
+  readonly #carried: boolean;
 
   constructor(
     private readonly ctx: Ctx,
@@ -77,6 +84,7 @@ export class Run {
     private readonly opened: Opened = { count: 0 },
   ) {
     this.#bounded = replayed !== undefined || joining?.replay !== undefined;
+    this.#carried = replayed?.replay.carried === true || joining?.carried === true;
     const joined = joining?.replay;
     this.#replay =
       joined === undefined
@@ -286,6 +294,10 @@ export class Run {
       db: this.capture,
       meta: {
         ...ctx.meta,
+        getRequestMetadata: async () => {
+          const held = await ctx.meta.getRequestMetadata();
+          return this.#carried ? { ...held, authToken: null, ip: null, userAgent: null } : held;
+        },
         getTransactionMetrics: () =>
           turn.after(async () =>
             Meter.spent(await ctx.meta.getTransactionMetrics(), this.#standing),
@@ -396,6 +408,7 @@ export class Run {
           unmetered: this.#standing,
           ...(this.opened.room === undefined ? {} : { room: this.opened.room }),
           named: this.capture.lineages.given(args),
+          ...(this.#carried ? { carried: true as const } : {}),
         },
       },
     };
