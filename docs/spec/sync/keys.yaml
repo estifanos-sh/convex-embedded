@@ -125,3 +125,29 @@ Slot:
     IndexedDB wrapping it in an OPFS file in a browser; a file of mode 0600 beside the store on
     Node and Bun.
   from: [Entropy, sync/auth/partitions.Principal, principles.NoLoss]
+
+Appended:
+  rule: >-
+    The deployment stores and orders keyrings, and verifies no signature: members' devices verify.
+    It admits an entry only at its keyring's head, its `prev` naming the head's digest, and refuses
+    one whose `prev` names any other entry `EMBEDDED_INVALID_ARGUMENT`, writing nothing of its call.
+    A root is appended only by its principal: an account's by the user it names, and an audience's
+    by a user one of whose account roots it names as its member, and only one audience root names
+    a row. Every other entry, wrap and sender record is appended only by a user one of whose
+    account roots the log names a current member, read from the log's own `Add` and `Remove`
+    entries as the deployment decodes them with the generated layout, or, for an account's log, by
+    the user it names. A member reads its keyring's entries, its own wrap and the sender records of
+    every generation, and the account logs of the members of a keyring it is a member of; nothing
+    else is disclosed. Each append and each read is one call into the component.
+  from: [Keyring, Split, principles.Authorization, principles.Convex]
+
+Retained:
+  rule: >-
+    The deployment holds wraps of a keyring's newest generation only: a `Key` entry's call deletes
+    the superseded generation's wraps, and a wrap of any generation but the newest is refused, so
+    a keyring holds one wrap a member however often it is re-keyed. A newest key opens every
+    earlier one through `prev` (Keyring), so no member needs a superseded wrap. What a `Key`'s
+    members commitment covers, each (member, recipient) its call wrapped, stays on its entry, for
+    a device verifying the log from its root, 65 bytes a member a generation; sender records are
+    kept for every generation, each opening the values sealed under its sender key.
+  from: [Keyring, Appended, principles.Cost]

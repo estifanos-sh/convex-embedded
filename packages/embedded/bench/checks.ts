@@ -79,6 +79,7 @@ import { DraftsCheck } from "./drafts";
 import { EndedCheck } from "./ended";
 import { IdleCheck } from "./idle";
 import { PrincipalCheck } from "./principal";
+import { KeyringsCheck } from "./keyrings";
 import { SigninCheck } from "./signin";
 import { RefsCheck } from "./refs";
 import { SpreadCheck } from "./spread";
@@ -516,6 +517,7 @@ const SPECS: Record<string, Spec> = {
   unlanded: { devices: 1, notes: 0, into: one },
   logs: { devices: 1, notes: 0, into: one },
   principal: { devices: 1, notes: 0, into: one },
+  keyrings: { devices: 0, notes: 0, into: one },
   signin: { devices: 1, notes: 0, into: one },
   refs: { devices: 1, notes: 0, into: one },
   owners: { devices: 1, notes: 0, into: one },
@@ -868,6 +870,8 @@ if (workload === "search") {
   ).run();
 } else if (workload === "principal") {
   await new PrincipalCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "keyrings") {
+  await new KeyringsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "signin") {
   await new SigninCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "owners") {

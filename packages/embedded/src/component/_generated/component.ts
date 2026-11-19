@@ -1492,6 +1492,78 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
     };
+    keyrings: {
+      append: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          entries: Array<ArrayBuffer>;
+          principal: string;
+          root?: string;
+          senders: Array<{ bytes: ArrayBuffer; key: string; sender: string }>;
+          wraps: Array<{
+            bytes: ArrayBuffer;
+            key: string;
+            kind: "device" | "link" | "recovery" | "account" | "sealer";
+            member: string;
+            recipient: ArrayBuffer;
+          }>;
+        },
+        { head: string; length: number; root: string },
+        Name
+      >;
+      entries: FunctionReference<
+        "query",
+        "internal",
+        {
+          count: number;
+          from: number;
+          principal: string;
+          root: string;
+          via?: string;
+        },
+        {
+          entries: Array<{
+            at: number;
+            bytes: ArrayBuffer;
+            recipients?: Array<{
+              kind: "device" | "link" | "recovery" | "account" | "sealer";
+              member: string;
+              recipient: ArrayBuffer;
+            }>;
+          }>;
+          length: number;
+        },
+        Name
+      >;
+      find: FunctionReference<
+        "query",
+        "internal",
+        { name?: { row: string; table: string }; principal: string },
+        Array<string>,
+        Name
+      >;
+      senders: FunctionReference<
+        "query",
+        "internal",
+        {
+          after: string;
+          count: number;
+          key: string;
+          principal: string;
+          root: string;
+        },
+        Array<{ bytes: ArrayBuffer; sender: string }>,
+        Name
+      >;
+      wrap: FunctionReference<
+        "query",
+        "internal",
+        { member: string; principal: string; root: string },
+        { bytes: ArrayBuffer; key: string; recipient: ArrayBuffer } | null,
+        Name
+      >;
+    };
     protocol: {
       bind: FunctionReference<
         "mutation",

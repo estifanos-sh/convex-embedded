@@ -42,7 +42,7 @@ it; never work around the check.
   main-thread client; `src/native` the React Native host, with its C++ TurboModule in `cpp/`, `ios/` and `android/`; `src/bundler` the unplugin, Vite and Metro
   adapters; `src/server` the replicated builders and the deployment's run of a record or page
   (`server/device` is what a device bundles); `src/component` the Convex component
-  (`component/sequenced` the sequencer); `src/sequence` the engine's TypeScript port; `src/schema`,
+  (`component/sequenced` the sequencer, `component/keyrings.ts` the keyrings members' devices append to); `src/keyrings` the generated `_embedded/keyrings` module's functions; `src/sequence` the engine's TypeScript port; `src/schema`,
   `src/lib`, `src/contract` (declarations the contracts digest), `src/devtools`. `bench/` holds
   the bench (`bench/SPEC.md`) and the compatibility gate (`bench/compat`). Package entrypoints
   are `src/*.ts`.
@@ -78,7 +78,7 @@ it; never work around the check.
   `docs/engineering`: the code's rules in the same YAML form (`shape.yaml`, `size.yaml`, `lexicon.yaml`).
 - Generated, never hand-edited; `node tools/generate.ts` writes them all: every `_generated/`
   directory; in `packages/embedded/src`, `contract/generated.ts`, `lib/limits.ts`,
-  `lib/domain.ts`, `lib/icu.ts`, `bundler/contract.ts` and `storage/call.ts`; `packages/kotlin/src/main/kotlin/dev/convex/embedded/wire/Wire.kt`,
+  `lib/domain.ts`, `lib/icu.ts`, `lib/sealed.ts`, `bundler/contract.ts` and `storage/call.ts`; `packages/kotlin/src/main/kotlin/dev/convex/embedded/wire/Wire.kt`,
   `Limits.kt` and `Contract.kt`; `packages/kotlin/src/main/kotlin/dev/convex/android/EmbeddedErrorCode.kt`; `packages/swift/Sources/ConvexMobile/Wire/Wire.swift`,
   `Limits.swift` and `Contract.swift`; `packages/swift/Sources/ConvexMobile/ErrorCode.swift`; `crates/value/src/limits.rs`,
   `crates/value/src/domain.rs`, `crates/value/src/digests.txt`, `crates/storage/src/types/push.rs`, `crates/seal/src/layout.rs`, `crates/binding/src/call.rs`, `packages/embedded/cpp/ConvexEmbeddedPerformed.hpp`,

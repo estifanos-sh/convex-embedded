@@ -1,0 +1,373 @@
+import { v, type Infer } from "convex/values";
+
+import { Hasher, Hex } from "../lib/digest";
+import { Domain } from "../lib/domain";
+import { EmbeddedError, hostedError } from "../lib/error";
+import { Reader } from "../lib/reader";
+import { type Entry, readEntry, readSender, readWrap } from "../lib/sealed";
+import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
+import type { Appended, Keyring as Log, Retained } from "../../../../docs/spec/sync/keys.yaml";
+
+/** One (member, recipient) a generation is wrapped to, as a `Key`'s members commitment covers it. */
+export const recipientValidator = v.object({
+  kind: v.union(
+    v.literal("device"),
+    v.literal("link"),
+    v.literal("recovery"),
+    v.literal("account"),
+    v.literal("sealer"),
+  ),
+  member: v.string(),
+  recipient: v.bytes(),
+});
+
+export const wrapValidator = v.object({
+  key: v.string(),
+  ...recipientValidator.fields,
+  bytes: v.bytes(),
+});
+export const senderValidator = v.object({ key: v.string(), sender: v.string(), bytes: v.bytes() });
+/** What a device appends in one call. */
+export const appendedValidator = v.object({
+  root: v.optional(v.string()),
+  entries: v.array(v.bytes()),
+  wraps: v.array(wrapValidator),
+  senders: v.array(senderValidator),
+});
+export const appendValidator = v.object({ principal: v.string(), ...appendedValidator.fields });
+export const headValidator = v.object({ root: v.string(), head: v.string(), length: v.number() });
+export const entryValidator = v.object({
+  at: v.number(),
+  bytes: v.bytes(),
+  recipients: v.optional(v.array(recipientValidator)),
+});
+
+type Append = Infer<typeof appendValidator>;
+type Head = Doc<"keyrings">;
+
+const ZERO = "0".repeat(64);
+
+/**
+ * The keyrings the deployment stores and orders ({@link Log}) and never verifies: an entry is
+ * admitted only at its keyring's head, by a principal its log names, and members' devices verify
+ * every signature ({@link Appended}). A keyring holds its newest generation's wraps alone
+ * ({@link Retained}).
+ */
+export class Keyrings {
+  constructor(private readonly ctx: QueryCtx) {}
+
+  /** {@link Appended}: one call's entries, wraps and sender records, all of them or none. */
+  async append(ctx: MutationCtx, call: Append): Promise<Infer<typeof headValidator>> {
+    const entries = call.entries.map((bytes) => Keyrings.#entry(bytes));
+    const first = entries[0];
+    const head =
+      first?.entry.body.op.op === "root"
+        ? await this.#root(ctx, call, first.entry, first.digest)
+        : await this.#member(call.principal, call.root);
+    let { length, key, named } = head;
+    let tip = head.head;
+    const superseded = new Set<string>();
+    for (const { entry, bytes, digest } of entries) {
+      if (Hex.encode(entry.body.prev) !== tip)
+        throw refused(`an entry whose prev is not the head of keyring ${head.root}`);
+      const { op } = entry.body;
+      const member = op.op === "root" || op.op === "add" || op.op === "remove";
+      const generation = op.op === "key" ? Hex.encode(op.id) : undefined;
+      if (generation !== undefined && key !== undefined) superseded.add(key);
+      await ctx.db.insert("entries", {
+        keyring: head._id,
+        at: length,
+        bytes,
+        ...(member ? { member: Hex.encode(op.member.key), joined: op.op !== "remove" } : {}),
+        ...(generation === undefined
+          ? {}
+          : {
+              key: generation,
+              recipients: call.wraps
+                .filter((wrap) => wrap.key === generation)
+                .map(({ kind, member, recipient }) => ({ kind, member, recipient })),
+            }),
+      });
+      if (op.op === "named") {
+        if (named !== undefined || head.table === undefined)
+          throw refused(`a second name for keyring ${head.root}`);
+        named = op.row;
+      }
+      key = generation ?? key;
+      tip = digest;
+      length += 1;
+    }
+    for (const old of superseded) await this.#drop(ctx, head._id, old);
+    for (const wrap of call.wraps) await this.#wrap(ctx, head, key, wrap);
+    for (const sender of call.senders) await this.#sender(ctx, head._id, sender);
+    if (entries.length > 0)
+      await ctx.db.patch("keyrings", head._id, {
+        head: tip,
+        length,
+        ...(key === undefined ? {} : { key }),
+        ...(named === undefined ? {} : { named }),
+      });
+    return { root: head.root, head: tip, length };
+  }
+
+  /**
+   * {@link Appended}: a keyring's entries from `from`, at most `count` of them; another user's
+   * account log only `via` an audience the caller is a member of and that names the account.
+   */
+  async entries(
+    principal: string,
+    root: string,
+    from: number,
+    count: number,
+    via: string | undefined,
+  ): Promise<{ length: number; entries: Array<Infer<typeof entryValidator>> }> {
+    const head = await this.#reader(principal, root, via);
+    const rows = await this.ctx.db
+      .query("entries")
+      .withIndex("by_keyring_and_at", (q) => q.eq("keyring", head._id).gte("at", from))
+      .take(count);
+    return {
+      length: head.length,
+      entries: rows.map(({ at, bytes, recipients }) => ({
+        at,
+        bytes,
+        ...(recipients === undefined ? {} : { recipients }),
+      })),
+    };
+  }
+
+  /** {@link Retained}: the caller's own wrap of a keyring's newest generation, if one is held. */
+  async wrap(
+    principal: string,
+    root: string,
+    member: string,
+  ): Promise<{ key: string; recipient: ArrayBuffer; bytes: ArrayBuffer } | null> {
+    const head = await this.#member(principal, root);
+    if (head.user === undefined && !(await this.#owns(principal, member)))
+      throw refused(`a wrap of keyring ${root} to a member not the caller's`);
+    const key = head.key;
+    if (key === undefined) return null;
+    const wrap = await this.ctx.db
+      .query("wraps")
+      .withIndex("by_keyring_and_key_and_member", (q) =>
+        q.eq("keyring", head._id).eq("key", key).eq("member", member),
+      )
+      .unique();
+    return wrap === null ? null : { key, recipient: wrap.recipient, bytes: wrap.bytes };
+  }
+
+  /** {@link Appended}: a generation's sender records after the sender id `after`, at most `count`. */
+  async senders(
+    principal: string,
+    root: string,
+    key: string,
+    after: string,
+    count: number,
+  ): Promise<Array<{ sender: string; bytes: ArrayBuffer }>> {
+    const head = await this.#member(principal, root);
+    const rows = await this.ctx.db
+      .query("senders")
+      .withIndex("by_keyring_and_key_and_sender", (q) =>
+        q.eq("keyring", head._id).eq("key", key).gt("sender", after),
+      )
+      .take(count);
+    return rows.map(({ sender, bytes }) => ({ sender, bytes }));
+  }
+
+  /**
+   * The roots naming the caller's own account, or the audience root naming a row (its id or the
+   * one its `Named` adopts), disclosed only to a member.
+   */
+  async find(
+    principal: string,
+    name: { table: string; row: string } | undefined,
+  ): Promise<string[]> {
+    if (name === undefined) {
+      const roots: string[] = [];
+      for await (const head of this.ctx.db
+        .query("keyrings")
+        .withIndex("by_user", (q) => q.eq("user", principal)))
+        roots.push(head.root);
+      return roots;
+    }
+    const head =
+      (await this.ctx.db
+        .query("keyrings")
+        .withIndex("by_table_and_row", (q) => q.eq("table", name.table).eq("row", name.row))
+        .unique()) ??
+      (await this.ctx.db
+        .query("keyrings")
+        .withIndex("by_table_and_named", (q) => q.eq("table", name.table).eq("named", name.row))
+        .unique());
+    return head !== null && (await this.#joined(principal, head)) ? [head.root] : [];
+  }
+
+  /** A root entry's keyring, new: an account's by the user it names, an audience's by a member. */
+  async #root(ctx: MutationCtx, call: Append, entry: Entry, digest: string): Promise<Head> {
+    const { op, prev } = entry.body;
+    if (op.op !== "root" || Hex.encode(prev) !== ZERO) throw refused("a root after another entry");
+    const root = digest;
+    if (call.root !== undefined && call.root !== root)
+      throw refused(`a root that is not ${call.root}`);
+    if ((await this.#head(root)) !== null) throw refused(`keyring ${root} exists`);
+    const { name, member } = op;
+    if (name.kind === "account") {
+      if (name.user !== call.principal) throw refused("an account root naming another user");
+    } else {
+      if (member.kind !== "account" || !(await this.#owns(call.principal, Hex.encode(member.key))))
+        throw refused("an audience root naming no account of the caller");
+      const taken = await ctx.db
+        .query("keyrings")
+        .withIndex("by_table_and_row", (q) => q.eq("table", name.table).eq("row", name.row))
+        .first();
+      if (taken !== null) throw refused(`row ${name.row} of ${name.table} has a keyring`);
+    }
+    const id = await ctx.db.insert("keyrings", {
+      root,
+      ...(name.kind === "account" ? { user: name.user } : { table: name.table, row: name.row }),
+      head: ZERO,
+      length: 0,
+    });
+    const head = await ctx.db.get("keyrings", id);
+    if (head === null) throw refused(`keyring ${root} was not written`);
+    return head;
+  }
+
+  /** A keyring the caller may append to and read: its own account's, or one naming it a member. */
+  async #member(principal: string, root: string | undefined): Promise<Head> {
+    const head = root === undefined ? null : await this.#head(root);
+    if (head === null) throw refused(`no keyring ${root ?? "named"}`);
+    if (!(await this.#joined(principal, head)))
+      throw refused(`keyring ${head.root} does not name the caller a member`);
+    return head;
+  }
+
+  /** A keyring the caller may read: one it is a member of, or a member's account log `via` one. */
+  async #reader(principal: string, root: string, via: string | undefined): Promise<Head> {
+    if (via === undefined) return this.#member(principal, root);
+    const audience = await this.#member(principal, via);
+    const head = await this.#head(root);
+    const named =
+      head === null
+        ? null
+        : await this.ctx.db
+            .query("entries")
+            .withIndex("by_keyring_and_member_and_at", (q) =>
+              q.eq("keyring", audience._id).eq("member", root),
+            )
+            .first();
+    if (head === null || named === null)
+      throw refused(`keyring ${via} never named account ${root}`);
+    return head;
+  }
+
+  /** Whether `head` admits the caller: its account's user, or one of its account roots joined. */
+  async #joined(principal: string, head: Head): Promise<boolean> {
+    if (head.user !== undefined) return head.user === principal;
+    for await (const account of this.ctx.db
+      .query("keyrings")
+      .withIndex("by_user", (q) => q.eq("user", principal))) {
+      const last = await this.ctx.db
+        .query("entries")
+        .withIndex("by_keyring_and_member_and_at", (q) =>
+          q.eq("keyring", head._id).eq("member", account.root),
+        )
+        .order("desc")
+        .first();
+      if (last?.joined === true) return true;
+    }
+    return false;
+  }
+
+  /** Whether `root` is one of the caller's account roots. */
+  async #owns(principal: string, root: string): Promise<boolean> {
+    return (await this.#head(root))?.user === principal;
+  }
+
+  async #head(root: string): Promise<Head | null> {
+    return this.ctx.db
+      .query("keyrings")
+      .withIndex("by_root", (q) => q.eq("root", root))
+      .unique();
+  }
+
+  /** {@link Retained}: a superseded generation's wraps go with the `Key` that supersedes it. */
+  async #drop(ctx: MutationCtx, keyring: Id<"keyrings">, key: string): Promise<void> {
+    for await (const wrap of ctx.db
+      .query("wraps")
+      .withIndex("by_keyring_and_key_and_member", (q) => q.eq("keyring", keyring).eq("key", key)))
+      await ctx.db.delete("wraps", wrap._id);
+  }
+
+  async #wrap(
+    ctx: MutationCtx,
+    head: Head,
+    key: string | undefined,
+    wrap: Infer<typeof wrapValidator>,
+  ): Promise<void> {
+    if (wrap.key !== key) throw refused(`a wrap of a generation not the newest of ${head.root}`);
+    Keyrings.#decoded(wrap.bytes, readWrap, "a wrap");
+    if (Hex.decode(wrap.member)?.length !== 32 || wrap.recipient.byteLength !== 32)
+      throw refused("a wrap's member or recipient is not 32 bytes");
+    const held = await ctx.db
+      .query("wraps")
+      .withIndex("by_keyring_and_key_and_member", (q) =>
+        q.eq("keyring", head._id).eq("key", wrap.key).eq("member", wrap.member),
+      )
+      .unique();
+    if (held !== null) throw refused(`a second wrap to ${wrap.member} of ${head.root}`);
+    await ctx.db.insert("wraps", { keyring: head._id, ...wrap });
+  }
+
+  async #sender(
+    ctx: MutationCtx,
+    keyring: Id<"keyrings">,
+    sender: Infer<typeof senderValidator>,
+  ): Promise<void> {
+    Keyrings.#decoded(sender.bytes, readSender, "a sender record");
+    const generation = await ctx.db
+      .query("entries")
+      .withIndex("by_keyring_and_key", (q) => q.eq("keyring", keyring).eq("key", sender.key))
+      .first();
+    if (generation === null) throw refused(`a sender record of no generation ${sender.key}`);
+    const held = await ctx.db
+      .query("senders")
+      .withIndex("by_keyring_and_key_and_sender", (q) =>
+        q.eq("keyring", keyring).eq("key", sender.key).eq("sender", sender.sender),
+      )
+      .unique();
+    if (held !== null) throw refused(`a second sender record ${sender.sender}`);
+    await ctx.db.insert("senders", { keyring, ...sender });
+  }
+
+  static #entry(
+    this: void,
+    buffer: ArrayBuffer,
+  ): { entry: Entry; bytes: ArrayBuffer; digest: string } {
+    const bytes = new Uint8Array(buffer);
+    const entry = Keyrings.#decoded(buffer, readEntry, "an entry");
+    return {
+      entry,
+      bytes: buffer,
+      digest: Hex.encode(new Hasher(Domain.SEAL_ENTRY).fixed(bytes).finish()),
+    };
+  }
+
+  /** `bytes` read whole by `read`, or refused: the deployment reads only the generated layout. */
+  static #decoded<T>(this: void, bytes: ArrayBuffer, read: (input: Reader) => T, what: string): T {
+    try {
+      const input = new Reader(new Uint8Array(bytes));
+      const value = read(input);
+      input.finish();
+      return value;
+    } catch (error) {
+      if (error instanceof EmbeddedError)
+        throw refused(`${what} the layout refuses: ${error.message}`);
+      throw error;
+    }
+  }
+}
+
+function refused(message: string) {
+  return hostedError("EMBEDDED_INVALID_ARGUMENT", message);
+}

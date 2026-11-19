@@ -34,6 +34,8 @@ import type * as chunks from "../chunks.js";
 import type * as contracts from "../contracts.js";
 import type * as definitions from "../definitions.js";
 import type * as fields from "../fields.js";
+import type * as keyring from "../keyring.js";
+import type * as keyrings from "../keyrings.js";
 import type * as local from "../local.js";
 import type * as meter from "../meter.js";
 import type * as model from "../model.js";
@@ -125,6 +127,8 @@ const fullApi: ApiFromModules<{
   contracts: typeof contracts;
   definitions: typeof definitions;
   fields: typeof fields;
+  keyring: typeof keyring;
+  keyrings: typeof keyrings;
   local: typeof local;
   meter: typeof meter;
   model: typeof model;

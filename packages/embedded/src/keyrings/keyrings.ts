@@ -1,0 +1,100 @@
+import {
+  type GenericDataModel,
+  type GenericQueryCtx,
+  mutationGeneric,
+  queryGeneric,
+} from "convex/server";
+import { v } from "convex/values";
+
+import type { ComponentApi } from "../component/_generated/component";
+import {
+  appendedValidator,
+  entryValidator,
+  headValidator,
+  recipientValidator,
+} from "../component/keyring";
+import { hostedError } from "../lib/error";
+import { Principal } from "../server/principal";
+import type { Appended, Retained } from "../../../../docs/spec/sync/keys.yaml";
+
+/**
+ * `_embedded/keyrings`, the module the bundler generates: a keyring's appends and reads, each one
+ * call into the component under the caller's principal, the user its session belongs to
+ * ({@link Appended}). The deployment authorizes and orders; members' devices verify.
+ */
+export class Keyrings {
+  constructor(private readonly component: ComponentApi<string | undefined>) {}
+
+  /** {@link Appended} */
+  readonly append = mutationGeneric({
+    args: appendedValidator.fields,
+    returns: headValidator,
+    handler: async (ctx, call) =>
+      ctx.runMutation(this.component.keyrings.append, {
+        ...call,
+        principal: await Keyrings.#principal(ctx),
+      }),
+  });
+
+  /** {@link Appended} */
+  readonly entries = queryGeneric({
+    args: { root: v.string(), from: v.number(), count: v.number(), via: v.optional(v.string()) },
+    returns: v.object({ length: v.number(), entries: v.array(entryValidator) }),
+    handler: async (ctx, read) =>
+      ctx.runQuery(this.component.keyrings.entries, {
+        ...read,
+        principal: await Keyrings.#principal(ctx),
+      }),
+  });
+
+  /** {@link Retained} */
+  readonly wrap = queryGeneric({
+    args: { root: v.string(), member: v.string() },
+    returns: v.union(
+      v.object({
+        key: v.string(),
+        recipient: recipientValidator.fields.recipient,
+        bytes: v.bytes(),
+      }),
+      v.null(),
+    ),
+    handler: async (ctx, read) =>
+      ctx.runQuery(this.component.keyrings.wrap, {
+        ...read,
+        principal: await Keyrings.#principal(ctx),
+      }),
+  });
+
+  /** {@link Appended} */
+  readonly senders = queryGeneric({
+    args: { root: v.string(), key: v.string(), after: v.string(), count: v.number() },
+    returns: v.array(v.object({ sender: v.string(), bytes: v.bytes() })),
+    handler: async (ctx, read) =>
+      ctx.runQuery(this.component.keyrings.senders, {
+        ...read,
+        principal: await Keyrings.#principal(ctx),
+      }),
+  });
+
+  /** {@link Appended} */
+  readonly find = queryGeneric({
+    args: { name: v.optional(v.object({ table: v.string(), row: v.string() })) },
+    returns: v.array(v.string()),
+    handler: async (ctx, read) =>
+      ctx.runQuery(this.component.keyrings.find, {
+        ...read,
+        principal: await Keyrings.#principal(ctx),
+      }),
+  });
+
+  /** The name an account root gives the caller: its user, or its token's identifier. */
+  static async #principal(
+    this: void,
+    ctx: Pick<GenericQueryCtx<GenericDataModel>, "auth" | "runQuery">,
+  ): Promise<string> {
+    const principal = await Principal.open(ctx);
+    if (principal === undefined)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a keyring is read and written signed in");
+    return principal.user ?? principal.identity.tokenIdentifier;
+  }
+}

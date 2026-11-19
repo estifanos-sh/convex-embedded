@@ -25,8 +25,10 @@ import type {
   Whole,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
+import type { Appended, Retained } from "../../../../docs/spec/sync/keys.yaml";
+import { recipientValidator } from "./keyring";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -372,4 +374,56 @@ export default defineSchema({
     flipped: v.array(v.object({ counter: v.number(), code: v.string() })),
   }).index("by_writer", ["writer"]),
   chunkHosted: defineTable({ field: v.string(), counter: v.number() }).index("by_field", ["field"]),
+
+  /**
+   * A keyring's head ({@link Appended}): its root entry's digest, the name the root gives it (an
+   * account's user, an audience's table and row) and the id its one `Named` entry adopts, its
+   * tip's digest and length, and its newest generation's id, the one its wraps are held for
+   * ({@link Retained}). Digests and ids are lowercase hex.
+   */
+  keyrings: defineTable({
+    root: v.string(),
+    user: v.optional(v.string()),
+    table: v.optional(v.string()),
+    row: v.optional(v.string()),
+    named: v.optional(v.string()),
+    head: v.string(),
+    length: v.number(),
+    key: v.optional(v.string()),
+  })
+    .index("by_root", ["root"])
+    .index("by_user", ["user"])
+    .index("by_table_and_row", ["table", "row"])
+    .index("by_table_and_named", ["table", "named"]),
+  /**
+   * A keyring's entries in log order, each its frozen bytes beside what the deployment read of
+   * them: the member a `Root`, `Add` or `Remove` names and whether it joined, and a `Key`'s
+   * generation id with the recipients its members commitment covers ({@link Retained}).
+   */
+  entries: defineTable({
+    keyring: v.id("keyrings"),
+    at: v.number(),
+    bytes: v.bytes(),
+    member: v.optional(v.string()),
+    joined: v.optional(v.boolean()),
+    key: v.optional(v.string()),
+    recipients: v.optional(v.array(recipientValidator)),
+  })
+    .index("by_keyring_and_at", ["keyring", "at"])
+    .index("by_keyring_and_member_and_at", ["keyring", "member", "at"])
+    .index("by_keyring_and_key", ["keyring", "key"]),
+  /** The newest generation's wrap to one member, by the member's key ({@link Retained}). */
+  wraps: defineTable({
+    keyring: v.id("keyrings"),
+    key: v.string(),
+    ...recipientValidator.fields,
+    bytes: v.bytes(),
+  }).index("by_keyring_and_key_and_member", ["keyring", "key", "member"]),
+  /** A sender record: a sender key a device drew for one generation, wrapped to it and signed. */
+  senders: defineTable({
+    keyring: v.id("keyrings"),
+    key: v.string(),
+    sender: v.string(),
+    bytes: v.bytes(),
+  }).index("by_keyring_and_key_and_sender", ["keyring", "key", "sender"]),
 });

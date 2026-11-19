@@ -18,6 +18,8 @@ const SETTLE = "_settle";
  * `.cjs` or `.jsx` takes, since the CLI deploys no `schema.ts` or `schema.js`.
  */
 const ANALYSIS = "schema";
+/** The module of a keyring's appends and reads (docs/spec/sync/keys.yaml, Appended). */
+const KEYRINGS = "keyrings";
 
 /** What the generated contract names of one bundle: its manifest, device-only modules and hash. */
 export interface GeneratedGraph {
@@ -191,7 +193,7 @@ ${exported.join("\n\n")}
    * functions and every function a reference its import closure spells can name (`placed`), so a
    * function added to another module leaves this module's bundle as it was. `convex/embedded.ts`
    * keeps the whole manifest, which a device's record or page names any function of. Beside them,
-   * `_settle` and the schema's analysis every one of them reads ({@link Analysis}).
+   * `_settle`, the schema's analysis every one of them reads ({@link Analysis}), and `keyrings`.
    */
   builders(mount: Mount): Map<string, string> {
     const sources = new Map<string, string>();
@@ -245,6 +247,17 @@ export const { run, fold, rows, driving } = settled;
 export const { settle, deciding, checking, further } = settled.folds;
 `,
     );
+    const keyrings = this.project.buildersPath(KEYRINGS);
+    sources.set(
+      keyrings,
+      `${HEADER}
+import { Keyrings } from "@estifanos-sh/convex-embedded/internal/keyrings";
+
+import { components } from "${mount.specifier(keyrings)}";
+
+export const { append, entries, wrap, senders, find } = new Keyrings(${mount.reference});
+`,
+    );
     sources.set(
       analysis,
       `${HEADER}
@@ -272,7 +285,7 @@ export const analysis =
       throw new EmbeddedDefinitionError(
         `the replicated module ${ANALYSIS} would generate its builders where the schema's analysis lives: rename it`,
       );
-    for (const reserved of [CONTRACT, LOCAL])
+    for (const reserved of [CONTRACT, LOCAL, KEYRINGS])
       if (modules.includes(reserved))
         throw new EmbeddedDefinitionError(
           `the replicated module ${reserved} would generate its builders where the generated ${reserved} lives: rename it`,

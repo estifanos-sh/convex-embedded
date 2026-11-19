@@ -30,6 +30,7 @@ export const FILES = {
   "call.rs": "crates/binding/src/call.rs",
   "Performed.hpp": "packages/embedded/cpp/ConvexEmbeddedPerformed.hpp",
   "call.ts": "packages/embedded/src/storage/call.ts",
+  "sealed.ts": "packages/embedded/src/lib/sealed.ts",
   "wire.ts": "packages/embedded/src/contract/generated.ts",
   "contract.rs": "crates/storage/src/contract.rs",
   "browser.ts": "packages/embedded/src/browser/coordinator/contract.ts",
@@ -155,6 +156,9 @@ const render = (
   const outputs: Record<string, string> = {};
   for (const [path, text] of Object.entries(rust)) outputs[join(root, path)] = text;
   outputs[join(root, FILES["call.ts"])] = new TypeScript(declaration.binding, HEADER).source();
+  for (const [name, record] of declaration.records)
+    if (name === "seal")
+      outputs[join(root, FILES["sealed.ts"])] = new TypeScript(record, HEADER).record();
   outputs[join(root, FILES["Wire.kt"])] = new Kotlin(declaration.binding, HEADER).source();
   outputs[join(root, FILES["Limits.kt"])] = Kotlin.limits(KOTLIN_HEADER, data.limits);
   outputs[join(root, FILES["Contract.kt"])] = Kotlin.contract(KOTLIN_HEADER, {

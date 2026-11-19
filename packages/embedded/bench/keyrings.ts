@@ -1,0 +1,507 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { env } from "node:process";
+
+import { ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
+
+import { Hasher, Hex } from "../src/lib/digest";
+import { Domain } from "../src/lib/domain";
+import { record, text } from "../src/lib/record";
+import { type Kind, type Op, writeEntry } from "../src/lib/sealed";
+import { Writer } from "../src/lib/writer";
+import { Footprint } from "./linear/footprint";
+import type { Row } from "./linear/measure";
+import { Marks } from "./marks";
+import type { Setting } from "./search";
+import { Verdict } from "./verdict";
+import type { Appended, Retained } from "../../../docs/spec/sync/keys.yaml";
+
+const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
+const append = makeFunctionReference<"mutation">("_embedded/keyrings:append");
+const entries = makeFunctionReference<"query">("_embedded/keyrings:entries");
+const wrap = makeFunctionReference<"query">("_embedded/keyrings:wrap");
+const senders = makeFunctionReference<"query">("_embedded/keyrings:senders");
+const find = makeFunctionReference<"query">("_embedded/keyrings:find");
+
+/** Rotations after the removal: the wraps held after them are one a member, never one a rotation. */
+const ROTATIONS = 10;
+/** The ratio of a per-member cost at 10N over N past which an op is not linear in members. */
+const LINEAR = 1.5;
+const ZERO = new Uint8Array(32);
+const SIGNATURE = new Uint8Array(64);
+/** A wrap's and a sender record's layouts: HPKE's encapsulated key and sealed key, and a signer and signature beside one. */
+const WRAPPED = 80;
+const SENDER = 32 + WRAPPED + 64;
+
+type Wrapped = {
+  key: string;
+  kind: Kind;
+  member: string;
+  recipient: ArrayBuffer;
+  bytes: ArrayBuffer;
+};
+type Usage = {
+  calls: number;
+  read: number;
+  written: number;
+  readBytes: number;
+  writtenBytes: number;
+};
+
+const random = (length: number): Uint8Array<ArrayBuffer> =>
+  crypto.getRandomValues(new Uint8Array(length));
+const buffer = (bytes: Uint8Array): ArrayBuffer => bytes.slice().buffer;
+
+/**
+ * A keyring as its member's device builds it: its root, its tip and the newest generation, its
+ * entries signed with no signature at all, since the deployment verifies none ({@link Appended}).
+ */
+class Ring {
+  root = "";
+  tip: Uint8Array = ZERO;
+  length = 0;
+  key: Uint8Array | undefined;
+
+  /** `ops` as entries chained from the tip, which they advance. */
+  chain(...ops: Op[]): ArrayBuffer[] {
+    return ops.map((op) => {
+      const out = new Writer();
+      writeEntry(out, { body: { prev: this.tip, signer: random(32), op }, signature: SIGNATURE });
+      const bytes = out.finish();
+      this.tip = new Hasher(Domain.SEAL_ENTRY).fixed(bytes).finish();
+      if (this.length === 0) this.root = Hex.encode(this.tip);
+      this.length += 1;
+      return buffer(bytes);
+    });
+  }
+
+  /** A new generation's `Key`, its `prev` linked past the first. */
+  rekey(): Op {
+    const first = this.key === undefined;
+    this.key = random(16);
+    return {
+      op: "key",
+      id: this.key,
+      recipient: random(32),
+      members: random(32),
+      ...(first ? {} : { prev: { nonce: random(24), sealed: random(48) } }),
+    };
+  }
+
+  /** The newest generation's wrap to `member`. */
+  wrap(kind: Kind, member: string, recipient: Uint8Array): Wrapped {
+    if (this.key === undefined) throw new Error("a wrap before the first key");
+    return {
+      key: Hex.encode(this.key),
+      kind,
+      member,
+      recipient: buffer(recipient),
+      bytes: buffer(random(WRAPPED)),
+    };
+  }
+}
+
+/** A member: its Convex Auth user and session, and its account keyring's root and newest public half. */
+class Account {
+  readonly ring = new Ring();
+  readonly public = random(32);
+
+  constructor(
+    readonly client: ConvexHttpClient,
+    readonly user: string,
+  ) {}
+
+  get root(): string {
+    return this.ring.root;
+  }
+}
+
+/**
+ * The `keyrings` product check ({@link Appended}, {@link Retained}): at N and 10N members, each a
+ * Convex Auth user with its account keyring (a root, a first key and a wrap to its device), one
+ * member creates an audience naming every other (a root, an `Add` each, a first key and a wrap a
+ * member), adds one more, removes one (a `Remove`, a re-key and a wrap a remaining member) and
+ * rotates {@link ROTATIONS} times. Each op's calls and the documents and bytes they read and wrote
+ * come from the function log; the rows and layout bytes the deployment holds from `convex data`.
+ * The wraps held after the rotations are one a member, an entry whose `prev` is not the head is
+ * refused, a removed member reads no wrap and a non-member no entry, and each op's documents per
+ * member at 10N stay within {@link LINEAR} of N's.
+ */
+export class KeyringsCheck {
+  constructor(private readonly setting: Setting) {}
+
+  async run(): Promise<void> {
+    const { url, scale, out } = this.setting;
+    const verdict = new Verdict(out, scale, "keyrings");
+    verdict.watch();
+    if (out === undefined)
+      verdict.fail("the keyrings check reads the function log beside its report");
+    const marks = new Marks(`${out}.backend.functions.jsonl`);
+    const hosted = new ConvexHttpClient(url);
+    const run = crypto.randomUUID().slice(0, 8);
+    const failures: string[] = [];
+    const measured: Record<string, unknown>[] = [];
+    const perMember: Array<Record<string, number>> = [];
+
+    for (const members of [scale, 10 * scale]) {
+      const accounts: Account[] = [];
+      for (let index = 0; index <= members; index += 1) {
+        const client = new ConvexHttpClient(url);
+        const answer: unknown = await hosted.mutation(signUp, {
+          username: `keyrings-${run}-${members}-${index}`,
+          password: `keyrings-${run}-password`,
+        });
+        const tokens = record(record(answer)?.tokens);
+        const failed = () => verdict.fail(`a sign-up answered ${JSON.stringify(answer)}`);
+        const access = text(tokens?.accessToken) ?? failed();
+        const user = text(tokens?.userId) ?? failed();
+        client.setAuth(access);
+        accounts.push(new Account(client, user));
+      }
+      const few = () => verdict.fail("too few members");
+      const [first, second, ...rest] = accounts;
+      const owner = first ?? few();
+      const removed = second ?? few();
+      const joining = accounts.at(-1) ?? few();
+
+      const usage = async (op: () => Promise<void>): Promise<Usage> => {
+        const since = await marks.fence(hosted);
+        await op();
+        const until = await marks.fence(hosted);
+        return KeyringsCheck.used(marks, since, until);
+      };
+
+      const account = await usage(async () => {
+        for (const each of accounts) {
+          const device = random(32);
+          const ring = each.ring;
+          const chained = ring.chain(
+            {
+              op: "root",
+              name: { kind: "account", user: each.user },
+              member: { kind: "device", key: device },
+            },
+            ring.rekey(),
+          );
+          await each.client.mutation(append, {
+            entries: chained,
+            wraps: [ring.wrap("device", Hex.encode(device), random(32))],
+            senders: [],
+          });
+        }
+      });
+
+      const audience = new Ring();
+      const named = accounts.slice(0, -1);
+      const create = await usage(async () => {
+        const ops: Op[] = [
+          {
+            op: "root",
+            name: { kind: "audience", table: "teams", row: `${run}-${members}` },
+            member: { kind: "account", key: Hex.decode(owner.root) ?? ZERO },
+          },
+          ...named.slice(1).map((each): Op => ({
+            op: "add",
+            member: { kind: "account", key: Hex.decode(each.root) ?? ZERO },
+          })),
+        ];
+        const chained = audience.chain(...ops);
+        chained.push(...audience.chain(audience.rekey()));
+        await owner.client.mutation(append, {
+          entries: chained,
+          wraps: named.map((each) => audience.wrap("account", each.root, each.public)),
+          senders: [],
+        });
+      });
+
+      const drawn = { key: Hex.encode(audience.key ?? ZERO), sender: Hex.encode(random(16)) };
+      const sender = await usage(async () => {
+        await removed.client.mutation(append, {
+          root: audience.root,
+          entries: [],
+          wraps: [],
+          senders: [{ ...drawn, bytes: buffer(random(SENDER)) }],
+        });
+      });
+
+      const stale = audience.tip;
+      const add = await usage(async () => {
+        await owner.client.mutation(append, {
+          root: audience.root,
+          entries: audience.chain({
+            op: "add",
+            member: { kind: "account", key: Hex.decode(joining.root) ?? ZERO },
+            recipient: joining.public,
+          }),
+          wraps: [audience.wrap("account", joining.root, joining.public)],
+          senders: [],
+        });
+      });
+
+      const remaining = [owner, ...rest];
+      const remove = await usage(async () => {
+        const chained = audience.chain({
+          op: "remove",
+          member: { kind: "account", key: Hex.decode(removed.root) ?? ZERO },
+        });
+        chained.push(...audience.chain(audience.rekey()));
+        await owner.client.mutation(append, {
+          root: audience.root,
+          entries: chained,
+          wraps: remaining.map((each) => audience.wrap("account", each.root, each.public)),
+          senders: [],
+        });
+      });
+
+      const rotate = await usage(async () => {
+        for (let round = 0; round < ROTATIONS; round += 1)
+          await owner.client.mutation(append, {
+            root: audience.root,
+            entries: audience.chain(audience.rekey()),
+            wraps: remaining.map((each) => audience.wrap("account", each.root, each.public)),
+            senders: [],
+          });
+      });
+
+      const refused = async (what: string, call: () => Promise<unknown>): Promise<void> => {
+        try {
+          await call();
+          failures.push(`${members}: ${what} was answered`);
+        } catch (error) {
+          if (!String(error).includes("EMBEDDED_INVALID_ARGUMENT"))
+            failures.push(`${members}: ${what} failed otherwise: ${String(error)}`);
+        }
+      };
+      await refused("an entry whose prev is not the head", () =>
+        owner.client.mutation(append, {
+          root: audience.root,
+          entries: [
+            KeyringsCheck.entry(stale, {
+              op: "remove",
+              member: { kind: "account", key: Hex.decode(owner.root) ?? ZERO },
+            }),
+          ],
+          wraps: [],
+          senders: [],
+        }),
+      );
+      await refused("a removed member's wrap", () =>
+        removed.client.query(wrap, { root: audience.root, member: removed.root }),
+      );
+      await refused("another user's account log, read with no audience", () =>
+        owner.client.query(entries, { root: removed.root, from: 0, count: 10 }),
+      );
+
+      const read = await usage(async () => {
+        const answer: unknown = await joining.client.query(entries, {
+          root: audience.root,
+          from: 0,
+          count: audience.length,
+        });
+        const listed = record(answer)?.entries;
+        if (!Array.isArray(listed) || listed.length !== audience.length)
+          failures.push(
+            `${members}: the joined member read ${JSON.stringify(record(answer)?.length)} entries of ${audience.length}`,
+          );
+        const own: unknown = await joining.client.query(wrap, {
+          root: audience.root,
+          member: joining.root,
+        });
+        if (audience.key === undefined || text(record(own)?.key) !== Hex.encode(audience.key))
+          failures.push(`${members}: the joined member's wrap is not of the newest key`);
+        const roots: unknown = await joining.client.query(find, {
+          name: { table: "teams", row: `${run}-${members}` },
+        });
+        if (!Array.isArray(roots) || roots[0] !== audience.root)
+          failures.push(`${members}: find answered ${JSON.stringify(roots)}`);
+        await joining.client.query(entries, {
+          root: owner.root,
+          from: 0,
+          count: 10,
+          via: audience.root,
+        });
+      });
+      const records: unknown = await joining.client.query(senders, {
+        root: audience.root,
+        key: drawn.key,
+        after: "",
+        count: 2,
+      });
+      if (
+        !Array.isArray(records) ||
+        records.length !== 1 ||
+        text(record(records[0])?.sender) !== drawn.sender
+      )
+        failures.push(
+          `${members}: the first generation's sender records read ${JSON.stringify(records)}`,
+        );
+
+      const held = KeyringsCheck.held(
+        audience.root,
+        accounts.map((each) => each.root),
+      );
+      const wraps = held.audience.wraps;
+      if (wraps !== remaining.length)
+        failures.push(
+          `${members}: the audience holds ${wraps} wraps after ${ROTATIONS} rotations, not one each of ${remaining.length} members`,
+        );
+      const ops = { account, create, sender, add, remove, rotate, read };
+      measured.push({ members, ops, held, entries: audience.length });
+      perMember.push({
+        accountRead: account.read / accounts.length,
+        accountWritten: account.written / accounts.length,
+        createRead: create.read / named.length,
+        createWritten: create.written / named.length,
+        removeWritten: remove.written / remaining.length,
+        rotateWritten: rotate.written / ROTATIONS / remaining.length,
+        addWritten: add.written,
+        addRead: add.read,
+        heldWraps: wraps / remaining.length,
+      });
+    }
+
+    const [small, large] = perMember;
+    const ratios: Record<string, number> = {};
+    if (small !== undefined && large !== undefined)
+      for (const [name, value] of Object.entries(large)) {
+        const ratio = value / (small[name] ?? 1);
+        ratios[name] = ratio;
+        if (!(ratio <= LINEAR))
+          failures.push(`${name} at 10N is ${ratio.toFixed(2)}x N's, past ${LINEAR}x: not linear`);
+      }
+    marks.close();
+    const row: Row = {
+      browser: "node",
+      scale,
+      subject: "embedded",
+      workload: "keyrings",
+      phase: "once",
+      ops: 0,
+      ms: 0,
+      io: undefined,
+      memory: { process: Footprint.read() },
+    };
+    const report = {
+      browser: "node",
+      rows: [row],
+      scale,
+      runs: measured,
+      perMember,
+      ratios,
+      check: { pass: failures.length === 0, failures },
+    };
+    console.log(`check keyrings: ${JSON.stringify({ ...report, rows: undefined })}`);
+    for (const failure of failures) console.error(`check keyrings: ${failure}`);
+    const written = `${out}.backend.${scale}.keyrings.json`;
+    mkdirSync(dirname(written), { recursive: true });
+    writeFileSync(written, JSON.stringify(report, null, 2));
+    process.exit(failures.length === 0 ? 0 : 1);
+  }
+
+  /** An entry at `prev`, apart from any ring. */
+  static entry(this: void, prev: Uint8Array, op: Op): ArrayBuffer {
+    const out = new Writer();
+    writeEntry(out, { body: { prev, signer: random(32), op }, signature: SIGNATURE });
+    return buffer(out.finish());
+  }
+
+  /**
+   * The `_embedded/keyrings` calls the log completed from `since` to `until` and the documents and
+   * bytes they read and wrote: the log reports a component call's usage within its caller's.
+   */
+  static used(this: void, marks: Marks, since: number, until: number): Usage {
+    const used: Usage = { calls: 0, read: 0, written: 0, readBytes: 0, writtenBytes: 0 };
+    for (const event of marks.lines(since)) {
+      if (Number(event.timestamp) >= until) continue;
+      if (!String(event.identifier).startsWith("_embedded/keyrings")) continue;
+      const stats = record(event.usageStats) ?? {};
+      used.calls += 1;
+      used.read += Number(stats.databaseReadDocuments ?? 0);
+      used.written += Number(stats.databaseWriteDocuments ?? 0);
+      used.readBytes += Number(stats.databaseReadBytes ?? 0);
+      used.writtenBytes += Number(stats.databaseWriteBytes ?? 0);
+    }
+    return used;
+  }
+
+  /**
+   * What the deployment holds of the audience `root` and the accounts `accounts`, from `convex
+   * data`: rows a table, and the layout bytes of entries, wraps, sender records and recipients.
+   */
+  static held(
+    this: void,
+    root: string,
+    accounts: readonly string[],
+  ): Record<"audience" | "accounts", Record<string, number>> {
+    const convex = env.EMBEDDED_BENCH_CONVEX;
+    const project = env.EMBEDDED_BENCH_PROJECT;
+    if (convex === undefined || project === undefined)
+      throw new Error(
+        "the keyrings check reads the deployment's tables through EMBEDDED_BENCH_CONVEX",
+      );
+    const table = (name: string): Record<string, unknown>[] =>
+      execFileSync(
+        convex,
+        ["data", name, "--component", "embedded", "--limit", "10000", "--format", "jsonl"],
+        { cwd: project, encoding: "utf8", maxBuffer: 1 << 30 },
+      )
+        .split("\n")
+        .flatMap((line) => {
+          const parsed =
+            line.trim() === ""
+              ? undefined
+              : record(JSON.parse(line.replaceAll(/Bytes\("([^"]*)"\)/g, '{"$$bytes":"$1"}')));
+          return parsed === undefined ? [] : [parsed];
+        });
+    const length = (value: unknown): number => {
+      const encoded = text(record(value)?.$bytes);
+      return encoded === undefined ? 0 : Buffer.from(encoded, "base64").length;
+    };
+    const rings = new Map<string, string>();
+    for (const head of table("keyrings")) {
+      const id = text(head._id);
+      const named = text(head.root);
+      if (id !== undefined && named !== undefined) rings.set(id, named);
+    }
+    const accounted = new Set(accounts);
+    const empty = () => ({
+      keyrings: 0,
+      entries: 0,
+      wraps: 0,
+      senders: 0,
+      recipients: 0,
+      bytes: 0,
+    });
+    const held = { audience: empty(), accounts: empty() };
+    const into = (keyring: unknown) => {
+      const named = rings.get(text(keyring) ?? "");
+      return named === root
+        ? held.audience
+        : named !== undefined && accounted.has(named)
+          ? held.accounts
+          : undefined;
+    };
+    for (const name of [root, ...accounts]) {
+      const at = name === root ? held.audience : held.accounts;
+      if ([...rings.values()].includes(name)) at.keyrings += 1;
+    }
+    for (const row of table("entries")) {
+      const at = into(row.keyring);
+      if (at === undefined) continue;
+      const recipients = Array.isArray(row.recipients) ? row.recipients.length : 0;
+      at.entries += 1;
+      at.recipients += recipients;
+      at.bytes += length(row.bytes) + recipients * 65;
+    }
+    for (const kind of ["wraps", "senders"] as const)
+      for (const row of table(kind)) {
+        const at = into(row.keyring);
+        if (at === undefined) continue;
+        at[kind] += 1;
+        at.bytes += length(row.bytes);
+      }
+    return held;
+  }
+}

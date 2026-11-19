@@ -60,6 +60,8 @@ Rules:
   `docs/spec/fields/lineage.yaml`, `docs/spec/storage/ids.md`, `docs/spec/fields/ids.yaml` (owners),
   `docs/spec/runtime/limits/documents.yaml` (table numbers).
 - `server/expression.ts`: `docs/engineering/shape.yaml` (Filter).
+- `component/keyring.ts`, `keyrings.ts` and `src/keyrings/`: `docs/spec/sync/keys.yaml` (Appended,
+  Retained).
 - `component/uploads.ts`: `docs/spec/files/upload.yaml`; `component/meter.ts`, `bounds.ts`:
   `docs/spec/runtime/limits/`, `docs/spec/errors/codes.yaml`.
 - `server/device/`, `server/replicated.ts`: `docs/engineering/size.yaml` (Device), `docs/engineering/lexicon.yaml`.

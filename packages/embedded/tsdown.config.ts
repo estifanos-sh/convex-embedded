@@ -28,8 +28,10 @@ const entry = {
   "component/schema": "src/component/schema.ts",
   "component/steps": "src/component/steps.ts",
   "component/chunks": "src/component/chunks.ts",
+  "component/keyrings": "src/component/keyrings.ts",
   "devtools/index": "src/devtools.ts",
   "internal/device": "src/server/device/index.ts",
+  "internal/keyrings": "src/keyrings/keyrings.ts",
   "internal/local": "src/local/generated.ts",
   "internal/platform": "src/bundler/platform.ts",
   "internal/replicated": "src/server/module.ts",
@@ -57,6 +59,7 @@ const COMPONENT = new Set([
   "component/fields",
   "component/steps",
   "component/chunks",
+  "component/keyrings",
 ]);
 
 const neverBundle = [

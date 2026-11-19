@@ -149,6 +149,7 @@ const CHECKS = [
   "logs",
   "signin",
   "principal",
+  "keyrings",
   "refs",
   "owners",
   "spread",

@@ -17,6 +17,11 @@ const TYPES: Record<string, string> = {
   encoded: "ConvexValue",
   bytes: "Uint8Array",
   records: "Uint8Array",
+  b16: "Uint8Array",
+  b24: "Uint8Array",
+  b32: "Uint8Array",
+  b48: "Uint8Array",
+  b64: "Uint8Array",
 };
 const WRITE: Record<string, string> = {
   bool: "out.bool({0});",
@@ -31,6 +36,11 @@ const WRITE: Record<string, string> = {
   encoded: "out.value({0});",
   bytes: "out.bytes({0});",
   records: "out.bytes({0});",
+  b16: "out.raw({0});",
+  b24: "out.raw({0});",
+  b32: "out.raw({0});",
+  b48: "out.raw({0});",
+  b64: "out.raw({0});",
 };
 const READ: Record<string, string> = {
   bool: "input.bool()",
@@ -45,6 +55,11 @@ const READ: Record<string, string> = {
   encoded: "input.value()",
   bytes: "input.bytes()",
   records: "input.bytes()",
+  b16: "input.take(16)",
+  b24: "input.take(24)",
+  b32: "input.take(32)",
+  b48: "input.take(48)",
+  b64: "input.take(64)",
 };
 /** The writers the bundler calls itself: the schema a native host installs, written as the core reads it. */
 const PUBLISHED = new Set(["Schema"]);
@@ -391,6 +406,22 @@ export class TypeScript {
       `constructor(private readonly transport: Transport) {}\n${bodies}` +
       "close(): Promise<void> {\nreturn this.transport.close();\n}\n" +
       `${makers}}\n`
+    );
+  }
+
+  /**
+   * A declared record's codec module: its types, and each shape's writer and reader exported, a
+   * fixed-width field a view of the bytes it was read from.
+   */
+  record(): string {
+    const { shapes } = this.binding;
+    const exported = (source: string): string => source.replace(/^function /gm, "export function ");
+    return (
+      this.header +
+      'import { Reader } from "./reader";\nimport { Writer } from "./writer";\n\n' +
+      shapes.map((shape) => this.declare(shape)).join("") +
+      "\n" +
+      shapes.map((shape) => exported(this.codec(shape))).join("")
     );
   }
 
