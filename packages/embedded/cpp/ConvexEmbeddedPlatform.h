@@ -115,6 +115,15 @@ class Platform {
   virtual void fetch(const std::string &method, const std::string &url, const Headers &headers,
                      std::optional<std::string> body, Answer<Fetched> done) = 0;
 
+  /// What the secret slot `name` beside the store at `store` holds, none when it is empty
+  /// (docs/spec/sync/keys.yaml, Slot); the caller wipes the seed it is answered.
+  virtual void slotRead(const std::string &store, const std::string &name,
+                        Answer<std::optional<std::vector<uint8_t>>> done) = 0;
+  /// Writes `secret` to the empty slot `name` beside the store at `store`, durably, before `done`;
+  /// `secret` is lent for the call, which copies what it keeps.
+  virtual void slotFill(const std::string &store, const std::string &name,
+                        const std::vector<uint8_t> &secret, Done done) = 0;
+
 #ifdef CONVEX_EMBEDDED_DIAGNOSTICS
   virtual Memory memory() = 0;
   virtual void hold(bool closed) = 0;

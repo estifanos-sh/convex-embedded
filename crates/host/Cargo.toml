@@ -40,6 +40,7 @@ pack = { workspace = true }
 storage = { workspace = true }
 thiserror = { workspace = true, optional = true }
 value = { workspace = true, optional = true }
+zeroize = { workspace = true }
 
 [build-dependencies]
 cbindgen = { workspace = true, optional = true }

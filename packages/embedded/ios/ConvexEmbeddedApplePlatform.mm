@@ -249,6 +249,23 @@ class ApplePlatform final : public Platform {
     [swift_ cancelDownload:handle op:op];
   }
 
+  void slotRead(const std::string &store, const std::string &name,
+                Answer<std::optional<std::vector<uint8_t>>> done) override {
+    [swift_ slotRead:ns(store)
+                name:ns(name)
+                done:^(NSString *error, NSMutableData *secret) {
+                  if (secret == nil) return done(text(error), std::nullopt);
+                  const auto *bytes = static_cast<const uint8_t *>(secret.bytes);
+                  done(text(error), std::vector<uint8_t>(bytes, bytes + secret.length));
+                }];
+  }
+
+  void slotFill(const std::string &store, const std::string &name,
+                const std::vector<uint8_t> &secret, Done done) override {
+    NSMutableData *lent = [NSMutableData dataWithBytes:secret.data() length:secret.size()];
+    [swift_ slotFill:ns(store) name:ns(name) secret:lent done:^(NSString *error) { done(text(error)); }];
+  }
+
   void fetch(const std::string &method, const std::string &url, const Headers &headers,
              std::optional<std::string> body, Answer<Fetched> done) override {
     NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:headers.size()];

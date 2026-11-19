@@ -468,7 +468,7 @@ export type CoreEffect =
   | { kind: "browse"; keys: Uint8Array }
   | { kind: "slot"; op: number; name: string }
   | { kind: "fill"; op: number; name: string; secret: Uint8Array }
-  | { kind: "keyed"; key: Uint8Array };
+  | { kind: "keyed"; key?: Uint8Array };
 
 function writeScalar(out: Writer, value: Scalar): void {
   switch (value.kind) {
@@ -2123,8 +2123,9 @@ function readCoreEffect(input: Reader): CoreEffect {
       return result;
     }
     default: {
-      const $key = input.bytes();
-      const result: Extract<CoreEffect, { kind: "keyed" }> = { kind: "keyed", key: $key };
+      const $key = input.bool() ? input.bytes() : undefined;
+      const result: Extract<CoreEffect, { kind: "keyed" }> = { kind: "keyed" };
+      if ($key !== undefined) result.key = $key;
       return result;
     }
   }

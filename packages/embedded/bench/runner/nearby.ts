@@ -1,12 +1,12 @@
 import { type ChildProcess, execFileSync, fork, spawn } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 
-import { type Browser, chromium, webkit } from "playwright";
+import { type Browser, type BrowserContext, chromium, webkit } from "playwright";
 
 import { record } from "./json.ts";
 
@@ -192,7 +192,11 @@ class Origin {
 }
 
 /** A browser device: one page of `browser`, its worker running the module's endpoint. */
-async function tab(name: string, browser: Browser, origin: Origin): Promise<Device> {
+async function tab(
+  name: string,
+  browser: Browser | BrowserContext,
+  origin: Origin,
+): Promise<Device> {
   const page = await browser.newPage();
   const device = new Device(name, (order) => {
     void page.evaluate((given) => globalThis.relayedOrder(given as never), order);
@@ -341,6 +345,9 @@ export class NearbyCheck {
     const devices: Device[] = [];
     const processes: ChildProcess[] = [];
     const browsers: Browser[] = [];
+    // WebKit gives OPFS, which the page's store opens on, only to a persistent context.
+    const contexts: BrowserContext[] = [];
+    const profiles: string[] = [];
     const origins: Origin[] = [];
     try {
       const { url, gated } = await this.ready(relay);
@@ -399,12 +406,16 @@ export class NearbyCheck {
       const origin = await Origin.open(page, module);
       origins.push(origin);
       const tabs: Device[] = [];
-      for (const [name, kind] of [
-        ["chromium", chromium],
-        ["webkit", webkit],
+      const opened = await chromium.launch({ headless: true });
+      browsers.push(opened);
+      const profile = mkdtempSync(join(tmpdir(), "nearby-webkit-"));
+      profiles.push(profile);
+      const persistent = await webkit.launchPersistentContext(profile, { headless: true });
+      contexts.push(persistent);
+      for (const [name, browser] of [
+        ["chromium", opened],
+        ["webkit", persistent],
       ] as const) {
-        const browser = await kind.launch({ headless: true });
-        browsers.push(browser);
         const device = await tab(name, browser, origin);
         device.order({ kind: "open", relay: url, alpn: "convex-embedded/nearby" });
         device.key = (await device.take("its key", (report) => report.kind === "key")).key ?? "";
@@ -445,6 +456,8 @@ export class NearbyCheck {
       for (const device of devices) device.order({ kind: "close" });
       for (const process of processes) process.kill();
       for (const browser of browsers) await browser.close().catch(() => undefined);
+      for (const context of contexts) await context.close().catch(() => undefined);
+      for (const profile of profiles) rmSync(profile, { recursive: true, force: true });
       for (const origin of origins) origin.close();
       relay.stdin?.end("\n");
     }

@@ -36,13 +36,17 @@ export class Host {
   private failure: Error | undefined;
   private readonly ends = new Set<(error: Error) => void>();
   /**
-   * The device's Ed25519 public key for the partition the store stands in, once its secret slot
-   * answered it; none before, and again from each move until the next partition's answers.
+   * The device's Ed25519 public key for the partition the store stands in, as the core last named
+   * it: none before its secret slot answered, and none while the store stands in a partition whose
+   * key it does not hold yet.
    */
   readonly device = new Signal<Uint8Array | undefined>(undefined);
 
-  /** `slot` is where this host keeps the device's key, one slot a principal. */
-  constructor(readonly slot: Slot) {}
+  /**
+   * `slot` is where this host keeps the device's key, one slot a principal; none where the
+   * platform under it performs the slot itself (React Native's module).
+   */
+  constructor(readonly slot?: Slot) {}
 
   start(options: RemoteStartOptions): void {
     this.options = options;
@@ -190,7 +194,6 @@ export class Host {
 
   /** The store moved to the identity partition `key`. */
   enter(key: string): void {
-    this.device.write(undefined);
     for (const enter of this.enters) enter(key);
   }
 

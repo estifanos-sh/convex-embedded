@@ -35,6 +35,21 @@ void settled(void *context, bool ok, CemSlice answer, double number) noexcept {
   (*done)(ok, text(answer), number);
 }
 
+using Slotted = Answer<std::optional<std::vector<uint8_t>>>;
+
+/// Ends a slot read: its seed, none for an empty slot, or its failure's text. The library wipes the
+/// seed it lent once this returns (docs/spec/sync/keys.yaml, Slot).
+void slotted(void *context, bool ok, CemSlice answer, double) noexcept {
+  std::unique_ptr<Slotted> done(static_cast<Slotted *>(context));
+  if (!ok) {
+    (*done)(text(answer).value_or("the slot failed"), std::nullopt);
+  } else if (answer.ptr == nullptr) {
+    (*done)(std::string(), std::nullopt);
+  } else {
+    (*done)(std::string(), std::vector<uint8_t>(answer.ptr, answer.ptr + answer.len));
+  }
+}
+
 void fetched(void *context, CemSlice error, const CemFetchReply *reply) noexcept {
   std::unique_ptr<Answer<Fetched>> done(static_cast<Answer<Fetched> *>(context));
   if (reply == nullptr) {
@@ -233,6 +248,25 @@ class AndroidPlatform final : public Platform {
                                 std::make_unique<Answer<Fetched>>(std::move(done)).release(),
                                 fetched, &error);
     check(ok, error);
+  }
+
+  void slotRead(const std::string &store, const std::string &name, Slotted done) override {
+    CemBuffer error{nullptr, 0, 0};
+    bool ok = cem_android_slot_read(slice(store), slice(name),
+                                    std::make_unique<Slotted>(std::move(done)).release(), slotted,
+                                    &error);
+    check(ok, error);
+  }
+
+  void slotFill(const std::string &store, const std::string &name,
+                const std::vector<uint8_t> &secret, Done done) override {
+    start([done](bool ok, std::optional<std::string> error,
+                 double) { done(ok ? std::string() : error.value_or("")); },
+          [&](void *context, CemBuffer *error) {
+            return cem_android_slot_fill(slice(store), slice(name),
+                                         CemSlice{secret.data(), secret.size()}, context, settled,
+                                         error);
+          });
   }
 
 #ifdef CONVEX_EMBEDDED_DIAGNOSTICS

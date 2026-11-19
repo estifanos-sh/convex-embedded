@@ -841,7 +841,7 @@ extension Wire {
     case browse(keys: [UInt8])
     case slot(op: UInt32, name: String)
     case fill(op: UInt32, name: String, secret: [UInt8])
-    case keyed(key: [UInt8])
+    case keyed(key: [UInt8]? = nil)
   }
 
   static func writeScalar(_ out: Writer, _ value: Scalar) throws {
@@ -2644,7 +2644,7 @@ extension Wire {
       out.bytes(f_secret)
       case .keyed(let f_key):
       out.u32(27)
-      out.bytes(f_key)
+      try out.option(f_key) { o0 in out.bytes(o0) }
     }
   }
 
@@ -2754,7 +2754,7 @@ extension Wire {
       let f_secret = try input.bytes()
       return .fill(op: f_op, name: f_name, secret: f_secret)
       default:
-      let f_key = try input.bytes()
+      let f_key = try input.option { try input.bytes() }
       return .keyed(key: f_key)
     }
   }

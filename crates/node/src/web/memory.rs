@@ -2,10 +2,13 @@
 //! the call takes. A reply stays in the buffers it was built in, a page's text and rows apart from
 //! the bytes around them, until the host has copied it out, once, and released it: the call
 //! returns a table naming them, four-byte little-endian numbers
-//! `[len][runs]([at][len] × runs)[buffers]([at][capacity] × buffers)`: the runs the host reads in
-//! order, `len` bytes in all, and every buffer its release frees, the one holding the table last.
+//! `[len][runs]([at][len] × runs)[buffers]([at][capacity] × buffers)[wiped]`: the runs the host
+//! reads in order, `len` bytes in all, every buffer its release frees, the one holding the table
+//! last, and whether the release zeroes them first, for a reply that holds a seed
+//! (docs/spec/sync/keys.yaml, Slot).
 
 use binding::Message;
+use zeroize::Zeroize as _;
 
 /// A block of `len` bytes for the host to write a request into, left unfilled: the host writes
 /// every byte of it before it hands it to a call ([`request`]).
@@ -47,13 +50,19 @@ pub unsafe extern "C" fn binding_release(reply: *mut u8) {
         return;
     }
     // SAFETY: `hand` wrote the table at `reply` and leaked every buffer it names, the one holding
-    // the table last, so no number is read from a buffer already freed.
+    // the table last, so no number is read from a buffer already freed or zeroed.
     unsafe {
         let word = |at: usize| u32::from_le_bytes(*reply.add(4 * at).cast::<[u8; 4]>()) as usize;
         let buffers = 2 + 2 * word(1);
-        for buffer in 0..word(buffers) {
+        let count = word(buffers);
+        let wiped = word(buffers + 1 + 2 * count) != 0;
+        for buffer in 0..count {
             let at = buffers + 1 + 2 * buffer;
-            drop(Vec::from_raw_parts(word(at) as *mut u8, 0, word(at + 1)));
+            let mut block = Vec::from_raw_parts(word(at) as *mut u8, 0, word(at + 1));
+            if wiped {
+                block.zeroize();
+            }
+            drop(block);
         }
     }
 }
@@ -89,13 +98,18 @@ pub(crate) unsafe fn borrowed<'a>(block: *const u8, len: usize) -> &'a [u8] {
 
 /// A reply left in linear memory for the host.
 pub(crate) fn reply(reply: impl Into<Message>) -> *mut u8 {
-    hand(&[], reply.into())
+    hand(&[], reply.into(), false)
+}
+
+/// A reply that holds a seed, left in linear memory for the host and zeroed as it is released.
+pub(crate) fn sealed(reply: Vec<u8>) -> *mut u8 {
+    hand(&[], reply.into(), true)
 }
 
 /// `head` and then `message`, left in linear memory until the host releases them, in the buffers
 /// `message` was built in: `head` and the table are written past its own bytes, in the room every
 /// encoded reply and call keeps for them (`binding::room`).
-pub(crate) fn hand(head: &[u8], message: Message) -> *mut u8 {
+pub(crate) fn hand(head: &[u8], message: Message, wiped: bool) -> *mut u8 {
     let len = head.len() + message.len();
     let Message {
         mut bytes,
@@ -107,7 +121,7 @@ pub(crate) fn hand(head: &[u8], message: Message) -> *mut u8 {
     runs(0, place, end, &pieces, &mut |_, len| {
         count += usize::from(len > 0);
     });
-    bytes.reserve_exact(head.len() + 4 * (3 + 2 * count + 2 * (1 + pieces.len())));
+    bytes.reserve_exact(head.len() + 4 * (4 + 2 * count + 2 * (1 + pieces.len())));
     let base = bytes.as_ptr() as usize;
     let capacity = bytes.capacity();
     bytes.extend_from_slice(head);
@@ -135,6 +149,7 @@ pub(crate) fn hand(head: &[u8], message: Message) -> *mut u8 {
     }
     word(base);
     word(capacity);
+    word(usize::from(wiped));
     let mut bytes = std::mem::ManuallyDrop::new(bytes);
     // SAFETY: the table follows `head` past the message's own bytes, in the buffer it names to be
     // freed last.

@@ -3224,7 +3224,7 @@ pub enum CoreEffect {
         secret: Vec<u8>,
     },
     Keyed {
-        key: Vec<u8>,
+        key: Option<Vec<u8>>,
     },
 }
 
@@ -3395,7 +3395,9 @@ impl CoreEffect {
             }
             Self::Keyed { key } => {
                 out.u64(27);
-                out.bytes(key);
+                out.option(key.as_ref(), &mut |out, v0| {
+                    out.bytes(v0);
+                });
             }
         }
     }
@@ -3501,7 +3503,7 @@ impl CoreEffect {
                 secret: input.bytes()?,
             },
             _ => Self::Keyed {
-                key: input.bytes()?,
+                key: input.option(&mut |input| input.bytes())?,
             },
         })
     }
@@ -3524,13 +3526,13 @@ impl CoreEffect {
     pub fn peek(input: &mut Reader<'_>) -> Result<Result<CoreEffect, Unread>, Refusal> {
         Ok(match input.tag(28)? {
             0 => Err(Unread::Settle { call: input.u32()? }),
-            1 => {
+            1 | 26 => {
                 input.u32()?;
                 input.slice()?;
                 input.slice()?;
                 Err(Unread::Platform)
             }
-            2 => {
+            2 | 25 => {
                 input.u32()?;
                 input.slice()?;
                 Err(Unread::Platform)
@@ -3568,6 +3570,10 @@ impl CoreEffect {
                 if input.bool()? {
                     input.u32()?;
                 }
+                Err(Unread::Passed)
+            }
+            11 | 13 | 24 => {
+                input.slice()?;
                 Err(Unread::Passed)
             }
             12 | 22 => {
@@ -3631,19 +3637,10 @@ impl CoreEffect {
                 input.u32()?;
                 Err(Unread::Passed)
             }
-            25 => {
-                input.u32()?;
-                input.slice()?;
-                Err(Unread::Passed)
-            }
-            26 => {
-                input.u32()?;
-                input.slice()?;
-                input.slice()?;
-                Err(Unread::Passed)
-            }
             _ => {
-                input.slice()?;
+                if input.bool()? {
+                    input.slice()?;
+                }
                 Err(Unread::Passed)
             }
         })

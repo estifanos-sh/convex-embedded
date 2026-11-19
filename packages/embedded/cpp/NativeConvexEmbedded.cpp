@@ -221,6 +221,17 @@ performed::HostFailure failure(const std::string &error) {
   return {performed::HostFailureKind::Network, error};
 }
 
+performed::HostFailure refused(const std::string &error) {
+  return {performed::HostFailureKind::Refused, error};
+}
+
+/// Zeroes a seed's bytes where they lie, through a volatile write the compiler cannot drop as a
+/// store nothing reads (docs/spec/sync/keys.yaml, Slot).
+void wipe(std::vector<uint8_t> &bytes) noexcept {
+  volatile uint8_t *at = bytes.data();
+  for (size_t index = 0; index < bytes.size(); ++index) at[index] = 0;
+}
+
 /// One store's performer, the context of its `CemPerformer`, whose functions the library calls on
 /// the store's thread: the platform performs the store's IO, each completion handed back through
 /// `cem_give` from whichever thread finished, and JavaScript its application's effects. A
@@ -234,6 +245,8 @@ class Performing final : public performed::Performer,
   /// Reset by `release`, the library's last call, on the store's thread like every other.
   std::shared_ptr<Listener> listener;
   std::atomic<uint64_t> handle{0};
+  /// The store's resolved path, beside which its secret slots lie.
+  std::string store;
 
   void connect(uint32_t socket, std::string url, std::string convexClientHeader) override {
     {
@@ -308,6 +321,40 @@ class Performing final : public performed::Performer,
       platform->cancelDownload(handle, op);
     } catch (const std::exception &) {
     }
+  }
+
+  /// Reads the secret slot `name` on the platform's keystore, answered `slotted`; the seed is wiped
+  /// once given (docs/spec/sync/keys.yaml, Slot).
+  void slot(uint32_t op, std::string name) override {
+    std::shared_ptr<Performing> self = shared_from_this();
+    try {
+      platform->slotRead(store, name,
+                         [self, op](std::string error, std::optional<std::vector<uint8_t>> secret) {
+                           std::vector<uint8_t> input =
+                               error.empty() ? performed::slotted(op, secret, std::nullopt)
+                                             : performed::slotted(op, std::nullopt, refused(error));
+                           if (secret) wipe(*secret);
+                           self->give(input);
+                           wipe(input);
+                         });
+    } catch (const std::exception &error) {
+      give(performed::slotted(op, std::nullopt, refused(error.what())));
+    }
+  }
+
+  /// Writes the seed `secret` to the empty slot `name`, answered `filled`; the platform copies it
+  /// for the write and it is wiped here once handed over.
+  void fill(uint32_t op, std::string name, std::vector<uint8_t> secret) override {
+    std::shared_ptr<Performing> self = shared_from_this();
+    try {
+      platform->slotFill(store, name, secret, [self, op](std::string error) {
+        self->give(performed::filled(
+            op, error.empty() ? std::nullopt : std::optional<performed::HostFailure>(refused(error))));
+      });
+    } catch (const std::exception &error) {
+      give(performed::filled(op, refused(error.what())));
+    }
+    wipe(secret);
   }
 
   /// Tells the listener `prefix` and `cause`; when `cause` cannot be copied, `prefix` alone.
@@ -398,11 +445,10 @@ std::shared_ptr<Performing> performing(void *context) {
 
 /// Starts each effect of the turn the platform performs, in order. A reply that does not read as
 /// one starts nothing past where it stopped reading, and ends the store.
-void perform(void *context, CemBuffer buffer) noexcept {
-  convex_embedded::Buffer reply(buffer);
+void perform(void *context, CemSlice effects) noexcept {
   std::shared_ptr<Performing> self = performing(context);
   try {
-    performed::perform(reply.data(), reply.size(), *self);
+    performed::perform(effects.ptr, effects.len, *self);
   } catch (const std::exception &error) {
     self->fail("a turn's effects could not be performed: ", error.what());
   }
@@ -602,6 +648,7 @@ jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::s
     performing->platform = platform_;
     performing->listeners = listeners_;
     performing->listener = listener;
+    performing->store = resolved;
     CemPerformer table{
         .context = std::make_unique<std::shared_ptr<Performing>>(performing).release(),
         .perform = perform,

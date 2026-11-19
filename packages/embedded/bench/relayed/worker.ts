@@ -87,7 +87,7 @@ class Device {
       getTimerTime(),
       getWallTime(),
     );
-    await new Keying(new BrowserSlot(path)).run((inputs) =>
+    await new Keying(new BrowserSlot(path), store.room).run((inputs) =>
       store.exchange(getTimerTime(), getWallTime(), inputs),
     );
     return new Device(store, heap);
@@ -228,6 +228,9 @@ const opened = Device.open();
 addEventListener("message", (event: MessageEvent<Order>) => {
   opened.then(
     (device) => device.order(event.data),
-    (error: unknown) => postMessage({ kind: "failed", error: String(error) }),
+    (error: unknown) => {
+      console.error(`the device did not open: ${String(error)}`);
+      postMessage({ kind: "failed", error: String(error) });
+    },
   );
 });

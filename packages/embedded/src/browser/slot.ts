@@ -29,14 +29,18 @@ interface Handle {
   flush(): void;
   getSize(): number;
   read(buffer: Uint8Array, options: { at: number }): number;
+  truncate(size: number): void;
   write(buffer: Uint8Array, options: { at: number }): number;
 }
 
+interface File {
+  createSyncAccessHandle(): Promise<Handle>;
+  move(directory: Directory, name: string): Promise<void>;
+}
+
 interface Directory {
-  getFileHandle(
-    name: string,
-    options: { create: boolean },
-  ): Promise<{ createSyncAccessHandle(): Promise<Handle> }>;
+  getFileHandle(name: string, options: { create: boolean }): Promise<File>;
+  removeEntry(name: string): Promise<void>;
 }
 
 declare const indexedDB: { open(name: string, version: number): Opening } | undefined;
@@ -46,12 +50,17 @@ declare const navigator: { storage: { getDirectory(): Promise<Directory> } };
 const DATABASE = "convex-embedded-slots";
 const KEYS = "keys";
 const NONCE = 12;
+/** A whole slot: the nonce, the sealed 32-byte seed and its 16-byte tag. */
+const WHOLE = NONCE + 32 + 16;
 
 /**
  * The browser's secret slot ({@link Rule}): each slot an OPFS file beside the store, its seed
  * sealed with AES-GCM under a non-extractable key the store keeps in IndexedDB, the slot's name
  * its additional data. The key is non-extractable to JavaScript alone: on a stolen laptop the
- * slot is as safe as the disk's encryption, no more. A filled slot is never written again.
+ * slot is as safe as the disk's encryption, no more. A slot is written whole apart from its file
+ * and moved into place, so it is absent or whole: one shorter than a whole slot was never filled,
+ * and one sealed under a key the store no longer holds can never be read; each reads empty and is
+ * filled again. A slot that holds a seed this store can read is never written again.
  */
 export class BrowserSlot implements Slot {
   /** `store` is the store's path, which its wrapping key and its slots' files are named by. */
@@ -59,9 +68,9 @@ export class BrowserSlot implements Slot {
 
   async read(name: string): Promise<Uint8Array | undefined> {
     const sealed = await this.file(name);
-    if (sealed === undefined || sealed.length === 0) return undefined;
-    const key = await this.key(false);
-    if (key === undefined) throw new EmbeddedError("EMBEDDED_STORAGE", "the slot's key is gone");
+    if (sealed === undefined || sealed.length < WHOLE) return undefined;
+    const key = (await this.key(false))?.key;
+    if (key === undefined) return undefined;
     return new Uint8Array(
       await crypto.subtle.decrypt(
         {
@@ -76,8 +85,9 @@ export class BrowserSlot implements Slot {
   }
 
   async fill(name: string, secret: Uint8Array): Promise<void> {
-    const key = await this.key(true);
-    if (key === undefined) throw new EmbeddedError("EMBEDDED_STORAGE", "the slot's key is gone");
+    const held = await this.key(true);
+    if (held === undefined) throw new EmbeddedError("EMBEDDED_STORAGE", "the slot's key is gone");
+    const { key, fresh } = held;
     const nonce = crypto.getRandomValues(new Uint8Array(NONCE));
     const plain = new Uint8Array(secret);
     let sealed: Uint8Array;
@@ -92,19 +102,22 @@ export class BrowserSlot implements Slot {
     } finally {
       plain.fill(0);
     }
+    const standing = await this.file(name);
+    if (standing !== undefined && standing.length >= WHOLE && !fresh)
+      throw new EmbeddedError("EMBEDDED_STORAGE", "the slot already holds a key");
     const root = await navigator.storage.getDirectory();
-    const handle = await (
-      await root.getFileHandle(this.path(name), { create: true })
-    ).createSyncAccessHandle();
+    const apart = await root.getFileHandle(`${this.path(name)}.filling`, { create: true });
+    const handle = await apart.createSyncAccessHandle();
     try {
-      if (handle.getSize() > 0)
-        throw new EmbeddedError("EMBEDDED_STORAGE", "the slot already holds a key");
+      handle.truncate(0);
       handle.write(nonce, { at: 0 });
       handle.write(sealed, { at: NONCE });
       handle.flush();
     } finally {
       handle.close();
     }
+    if (standing !== undefined) await root.removeEntry(this.path(name));
+    await apart.move(root, this.path(name));
   }
 
   /** The slot file's bytes, none when it does not exist. */
@@ -129,16 +142,18 @@ export class BrowserSlot implements Slot {
   }
 
   /**
-   * The store's wrapping key: none when it has none and `create` is false. A key two openers
-   * generated at once is the first one added; the other reads it back.
+   * The store's wrapping key, `fresh` when this call made it: none when it has none and `create`
+   * is false. A key two openers generated at once is the first one added; the other reads it
+   * back, not fresh.
    */
-  private async key(create: boolean): Promise<CryptoKey | undefined> {
+  private async key(create: boolean): Promise<{ key: CryptoKey; fresh: boolean } | undefined> {
     const database = await open();
     try {
       const held = decodeKey(
         await settled(database.transaction(KEYS, "readonly").objectStore(KEYS).get(this.store)),
       );
-      if (held !== undefined || !create) return held;
+      if (held !== undefined) return { key: held, fresh: false };
+      if (!create) return undefined;
       const fresh = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
         "encrypt",
         "decrypt",
@@ -147,11 +162,12 @@ export class BrowserSlot implements Slot {
         await settled(
           database.transaction(KEYS, "readwrite").objectStore(KEYS).add(fresh, this.store),
         );
-        return fresh;
+        return { key: fresh, fresh: true };
       } catch {
-        return decodeKey(
+        const added = decodeKey(
           await settled(database.transaction(KEYS, "readonly").objectStore(KEYS).get(this.store)),
         );
+        return added === undefined ? undefined : { key: added, fresh: false };
       }
     } finally {
       database.close();

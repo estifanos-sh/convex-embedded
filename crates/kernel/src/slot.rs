@@ -4,7 +4,7 @@
 //! sealing stream only when the slot answers empty, and has it written once. A slot that fails is
 //! not asked again until the store stands in another partition or opens again.
 
-use binding::{CoreEffect, HostFailure};
+use binding::{CoreEffect, HostFailure, Writer};
 use seal::{Entropy, Seed};
 use storage::EmbeddedStore;
 use value::{Domain, Hex};
@@ -21,15 +21,20 @@ enum State {
         op: u32,
         key: String,
     },
-    /// That slot was empty: `seed`, drawn for it, is being written under `op`.
+    /// That slot was empty: `seed`, drawn for it, is written to the slot `name` under `op`, its
+    /// `fill` still to be released while `owed`.
     Filling {
         op: u32,
         key: String,
+        name: String,
         seed: Seed,
+        owed: bool,
     },
+    /// The partition `key`'s seed, which signs under `public`.
     Held {
         key: String,
         seed: Seed,
+        public: [u8; 32],
     },
     Failed {
         key: String,
@@ -41,6 +46,11 @@ pub(crate) struct Slot {
     state: State,
     /// The op of the last `slot` or `fill` asked, which its answer names.
     op: u32,
+    /// The public key the host was last told the store holds, none until it was told one.
+    told: Option<[u8; 32]>,
+    /// Whether the reply of the turn under way holds the seed of a `fill`, which every edge that
+    /// carries it wipes once it read it; cleared as each turn begins.
+    pub(crate) sealed: bool,
 }
 
 impl Slot {
@@ -55,31 +65,41 @@ impl Slot {
     }
 
     /// Asks for the slot of the partition the store stands in, unless it is the one read or being
-    /// read. A seed being written is let finish first, so no slot is ever filled twice.
+    /// read, and tells the host the key the store holds there whenever that differs from what it
+    /// was last told. A seed being written is let finish first, so no slot is ever filled twice.
+    /// Run at the end of every turn, after everything that can move the store.
     pub(crate) fn stand(&mut self, store: &EmbeddedStore, outbox: &mut Outbox) {
-        if matches!(self.state, State::Filling { .. })
-            || self.key().is_some_and(|key| store.identity().named(key))
+        if !matches!(self.state, State::Filling { .. })
+            && !self.key().is_some_and(|key| store.identity().named(key))
         {
-            return;
+            let key = store.identity().key();
+            self.op = self.op.wrapping_add(1);
+            outbox.effect(&CoreEffect::Slot {
+                op: self.op,
+                name: name(&key),
+            });
+            self.state = State::Reading { op: self.op, key };
         }
-        let key = store.identity().key();
-        self.op = self.op.wrapping_add(1);
-        outbox.effect(&CoreEffect::Slot {
-            op: self.op,
-            name: name(&key),
-        });
-        self.state = State::Reading { op: self.op, key };
+        let held = match &self.state {
+            State::Held { key, public, .. } if store.identity().named(key) => Some(*public),
+            _ => None,
+        };
+        if held != self.told {
+            outbox.effect(&CoreEffect::Keyed {
+                key: held.map(|public| public.to_vec()),
+            });
+            self.told = held;
+        }
     }
 
     /// The slot asked under `op` answered `secret`, or failed; an answer to a read since let go of
-    /// is dropped.
+    /// is dropped, its secret wiped.
     pub(crate) fn slotted(
         &mut self,
         op: u32,
         secret: Option<Vec<u8>>,
         failure: Option<HostFailure>,
         sealing: &mut Entropy,
-        store: &EmbeddedStore,
         outbox: &mut Outbox,
     ) {
         let key = match std::mem::take(&mut self.state) {
@@ -96,25 +116,17 @@ impl Slot {
                 self.fail(key, failure.message, outbox);
             }
             (Some(secret), None) => match Seed::take(secret) {
-                Some(seed) => self.hold(key, seed, store, outbox),
+                Some(seed) => self.hold(key, seed),
                 None => self.fail(key, "the slot holds no 32-byte seed".to_owned(), outbox),
             },
             (None, None) => {
-                let seed = Seed::fresh(sealing);
                 self.op = self.op.wrapping_add(1);
-                let mut fill = CoreEffect::Fill {
-                    op: self.op,
-                    name: name(&key),
-                    secret: seed.bytes().to_vec(),
-                };
-                outbox.effect(&fill);
-                if let CoreEffect::Fill { secret, .. } = &mut fill {
-                    secret.zeroize();
-                }
                 self.state = State::Filling {
                     op: self.op,
+                    name: name(&key),
                     key,
-                    seed,
+                    seed: Seed::fresh(sealing),
+                    owed: true,
                 };
             }
         }
@@ -122,20 +134,16 @@ impl Slot {
 
     /// The fill asked under `op` was written, or failed: a seed whose write failed is wiped, never
     /// used, so no key this device signs with is one its slot lost.
-    pub(crate) fn filled(
-        &mut self,
-        op: u32,
-        failure: Option<HostFailure>,
-        store: &EmbeddedStore,
-        outbox: &mut Outbox,
-    ) {
+    pub(crate) fn filled(&mut self, op: u32, failure: Option<HostFailure>, outbox: &mut Outbox) {
         match std::mem::take(&mut self.state) {
             State::Filling {
                 op: asked,
                 key,
                 seed,
+                owed: false,
+                ..
             } if asked == op => match failure {
-                None => self.hold(key, seed, store, outbox),
+                None => self.hold(key, seed),
                 Some(failure) => {
                     drop(seed);
                     self.fail(key, failure.message, outbox);
@@ -145,23 +153,57 @@ impl Slot {
         }
     }
 
+    /// The room the `fill` still owed takes in a reply, 0 when none is.
+    pub(crate) fn owed(&self) -> usize {
+        match &self.state {
+            State::Filling {
+                name, owed: true, ..
+            } => 16 + name.len() + 32,
+            _ => 0,
+        }
+    }
+
+    /// Writes the `fill` still owed into `out`, last in its reply, which keeps [`Self::owed`] bytes
+    /// of room for it: the seed's one copy outside the core is that reply, which no later write
+    /// moves.
+    pub(crate) fn release(&mut self, out: &mut Writer<'_>) {
+        let State::Filling {
+            op,
+            name,
+            seed,
+            owed,
+            ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        if !*owed {
+            return;
+        }
+        *owed = false;
+        self.sealed = true;
+        let mut fill = CoreEffect::Fill {
+            op: *op,
+            name: std::mem::take(name),
+            secret: seed.bytes().to_vec(),
+        };
+        fill.encode(out);
+        if let CoreEffect::Fill { secret, .. } = &mut fill {
+            secret.zeroize();
+        }
+    }
+
     /// The seed of the partition the store stands in, once its slot answered it.
     pub(crate) fn seed(&self, store: &EmbeddedStore) -> Option<&Seed> {
         match &self.state {
-            State::Held { key, seed } if store.identity().named(key) => Some(seed),
+            State::Held { key, seed, .. } if store.identity().named(key) => Some(seed),
             _ => None,
         }
     }
 
-    /// Holds `seed` for the partition `key`, named to the host only while the store still stands
-    /// in it: a partition left while its slot answered is read again by the next stand.
-    fn hold(&mut self, key: String, seed: Seed, store: &EmbeddedStore, outbox: &mut Outbox) {
-        if store.identity().named(&key) {
-            outbox.effect(&CoreEffect::Keyed {
-                key: seed.key().to_vec(),
-            });
-        }
-        self.state = State::Held { key, seed };
+    fn hold(&mut self, key: String, seed: Seed) {
+        let public = seed.key();
+        self.state = State::Held { key, seed, public };
     }
 
     fn fail(&mut self, key: String, error: String, outbox: &mut Outbox) {

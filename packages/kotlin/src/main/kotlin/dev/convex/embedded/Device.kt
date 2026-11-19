@@ -187,11 +187,17 @@ internal class Device private constructor(
       if (inputs.capacity() < bytes.size) inputs = ByteBuffer.allocateDirect(maxOf(bytes.size, inputs.capacity() * 2))
       inputs.clear()
       inputs.put(bytes)
-      return try {
-        Native.give(handle, inputs, bytes.size)
+      try {
+        return Native.give(handle, inputs, bytes.size)
       } catch (error: IllegalStateException) {
         fail(StoreFailure.bridge(error.message ?: "the store failed"))
-        0L
+        return 0L
+      } finally {
+        if (input is CoreInput.Slotted && input.secret != null) {
+          out.wipe()
+          bytes.fill(0)
+          for (at in bytes.indices) inputs.put(at, 0)
+        }
       }
     }
   }
@@ -204,7 +210,9 @@ internal class Device private constructor(
       try {
         val turn = Turn()
         val stood = stamp
-        for (effect in effects(reply)) perform(effect, turn)
+        val effects = effects(reply)
+        if (effects.any { it is CoreEffect.Fill }) reply.fill(0)
+        for (effect in effects) perform(effect, turn)
         land(turn, stamp.takeIf { it != stood })
         for (settle in turn.settled) settle()
       } catch (error: Exception) {

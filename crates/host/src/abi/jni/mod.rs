@@ -15,6 +15,7 @@ use jni::{
 };
 
 use binding::{CoreInput, Failure, Reply};
+use zeroize::Zeroize as _;
 
 pub use android::*;
 #[cfg(target_os = "android")]
@@ -147,8 +148,18 @@ impl Kotlin {
 }
 
 impl Performer for Kotlin {
+    /// docs/spec/sync/keys.yaml, Slot: the application copies a turn's reply out of the buffer it
+    /// was lent, so one that carried a seed is wiped once delivered.
     fn perform(&mut self, turn: Turn) -> Result<(), Failure> {
-        turn.reply().map_or(Ok(()), |reply| self.deliver(&reply))
+        let sealed = turn.sealed();
+        let Some(mut reply) = turn.reply() else {
+            return Ok(());
+        };
+        let delivered = self.deliver(&reply);
+        if sealed {
+            reply.zeroize();
+        }
+        delivered
     }
 
     /// The failed reply is the last the application is handed: one it cannot take leaves nothing
@@ -787,6 +798,49 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_settle<'local>(
         let text = android::java_text(env, &text)
             .map_err(|error| host_error(format!("the text is invalid: {error}")).marker())?;
         android::settle(token, ok, text.as_deref(), number);
+        Ok(())
+    });
+}
+
+/// Ends the slot read `token` names, once: `error` null with what the slot holds, a null `secret`
+/// for an empty slot, else its failure. The copy of the seed made here is wiped once settled
+/// (docs/spec/sync/keys.yaml, Slot).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_host_Native_slotted<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    token: jlong,
+    error: JString<'local>,
+    secret: JByteArray<'local>,
+) {
+    bridge(&mut env, "slotted", &mut |env| {
+        let read = |env: &mut Env<'local>| -> jni::errors::Result<_> {
+            let failure = android::java_text(env, &error)?;
+            let secret = if secret.is_null() {
+                None
+            } else {
+                Some(android::java_bytes(env, &secret)?)
+            };
+            Ok((failure, secret))
+        };
+        match read(env) {
+            Ok((Some(failure), mut secret)) => {
+                if let Some(secret) = &mut secret {
+                    secret.zeroize();
+                }
+                android::slotted(token, Err(&failure));
+            }
+            Ok((None, mut secret)) => {
+                android::slotted(token, Ok(secret.as_deref()));
+                if let Some(secret) = &mut secret {
+                    secret.zeroize();
+                }
+            }
+            Err(error) => {
+                let text = format!("the slot's answer is invalid: {error}");
+                android::slotted(token, Err(&text));
+            }
+        }
         Ok(())
     });
 }

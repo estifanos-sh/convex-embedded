@@ -16,6 +16,7 @@ import {
   type Upload,
 } from "./call";
 import type { Host } from "./host";
+import type { Slot } from "./slot";
 import { Transition } from "../lib/transition";
 import { decodeTick } from "./shape";
 import type { Turn, Unknown } from "../../../../docs/spec/storage/end.md";
@@ -393,12 +394,14 @@ export class Performer {
     }
   }
 
-  /** Reads the secret slot `name` for the core's `slot` effect `op`, answered `slotted`. */
+  /**
+   * Reads the secret slot `name` for the core's `slot` effect `op`, answered `slotted`; the loop
+   * wipes the seed once the core read it.
+   */
   private async slot(op: number, name: string): Promise<void> {
     try {
-      const secret = await this.host.slot.read(name);
+      const secret = await this.held().read(name);
       this.give({ kind: "slotted", op, ...(secret === undefined ? {} : { secret }) });
-      secret?.fill(0);
     } catch (error) {
       this.give({
         kind: "slotted",
@@ -411,13 +414,21 @@ export class Performer {
   /** Writes the core's `fill` effect `op` to the empty slot `name`, answered `filled`. */
   private async fill(op: number, name: string, secret: Uint8Array): Promise<void> {
     try {
-      await this.host.slot.fill(name, secret);
+      await this.held().fill(name, secret);
       this.give({ kind: "filled", op });
     } catch (error) {
       this.give({ kind: "filled", op, failure: { kind: "refused", message: errorMessage(error) } });
     } finally {
       secret.fill(0);
     }
+  }
+
+  /** The host's secret slot, which a host whose platform performs the slot never reaches. */
+  private held(): Slot {
+    const slot = this.host.slot;
+    if (slot === undefined)
+      throw new EmbeddedInvariantError("the core asked for a secret slot this host does not keep");
+    return slot;
   }
 
   private deliver(delivery: Promise<void>): void {

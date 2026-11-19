@@ -114,6 +114,8 @@ class Performer {
   virtual void download(uint32_t op, std::string url, uint32_t chunk) = 0;
   virtual void cancel(uint32_t op) = 0;
   virtual void fetch(uint32_t op, FetchRequest request) = 0;
+  virtual void slot(uint32_t op, std::string name) = 0;
+  virtual void fill(uint32_t op, std::string name, std::vector<uint8_t> secret) = 0;
 };
 
 /// Reads the reply the host library hands a platform's `perform`, behind the turn's header,
@@ -167,6 +169,19 @@ inline void perform(const uint8_t *bytes, size_t size, Performer &performer) {
         performer.fetch(op, std::move(request));
         break;
       }
+      case 25: {
+        auto op = in.u32();
+        auto name = in.str();
+        performer.slot(op, std::move(name));
+        break;
+      }
+      case 26: {
+        auto op = in.u32();
+        auto name = in.str();
+        auto secret = in.bytes();
+        performer.fill(op, std::move(name), std::move(secret));
+        break;
+      }
       default:
         throw std::runtime_error("the core handed the platform an effect it does not perform");
     }
@@ -218,6 +233,25 @@ inline std::vector<uint8_t> fetched(uint32_t op, const std::optional<FetchReply>
   out.u64(13);
   out.u32(op);
   out.boolean(reply.has_value()); if (reply) { write(out, *reply); }
+  out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
+  return out.finish();
+}
+
+/// `slotted`, encoded as the one `CoreInput` `cem_give` takes.
+inline std::vector<uint8_t> slotted(uint32_t op, const std::optional<std::vector<uint8_t>> &secret, const std::optional<HostFailure> &failure) {
+  Writer out;
+  out.u64(38);
+  out.u32(op);
+  out.boolean(secret.has_value()); if (secret) { out.bytes(*secret); }
+  out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
+  return out.finish();
+}
+
+/// `filled`, encoded as the one `CoreInput` `cem_give` takes.
+inline std::vector<uint8_t> filled(uint32_t op, const std::optional<HostFailure> &failure) {
+  Writer out;
+  out.u64(39);
+  out.u32(op);
   out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
   return out.finish();
 }

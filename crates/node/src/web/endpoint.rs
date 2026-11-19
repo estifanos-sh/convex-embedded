@@ -231,12 +231,6 @@ fn open(request: &[u8], mono_ms: f64) -> Result<(u32, Key), Failure> {
     let relay = input.option(&mut |input| input.str())?;
     let token = input.option(&mut |input| input.str())?;
     input.finish()?;
-    let secret = super::secret(store).ok_or_else(|| {
-        Failure::coded(
-            "EMBEDDED_INVALID_ARGUMENT",
-            "the store holds no device key yet",
-        )
-    })?;
     let relay = match relay {
         Some(url) => Some((
             Url::decode(&url).ok_or_else(|| {
@@ -246,17 +240,20 @@ fn open(request: &[u8], mono_ms: f64) -> Result<(u32, Key), Failure> {
         )),
         None => None,
     };
-    let endpoint = Endpoint::new(Config {
-        secret,
-        alpn,
-        relay,
-    })
-    .ok_or_else(|| {
-        Failure::coded(
-            "EMBEDDED_INVALID_ARGUMENT",
-            "the endpoint's key or TLS did not open",
-        )
-    })?;
+    let config = Config { alpn, relay };
+    let endpoint = super::seeded(store, |seed| Endpoint::new(seed, config))
+        .ok_or_else(|| {
+            Failure::coded(
+                "EMBEDDED_INVALID_ARGUMENT",
+                "the store holds no device key yet",
+            )
+        })?
+        .ok_or_else(|| {
+            Failure::coded(
+                "EMBEDDED_INVALID_ARGUMENT",
+                "the endpoint's key or TLS did not open",
+            )
+        })?;
     let key = endpoint.key();
     let peer = Peer {
         endpoint,

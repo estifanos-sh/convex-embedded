@@ -8,11 +8,14 @@ export class Counted implements Slot {
   /** The milliseconds the host's slot spent in its reads and its writes. */
   readMs = 0;
   writeMs = 0;
+  /** The slot last read, which a torn row tears. */
+  name: string | undefined;
 
   constructor(private readonly slot: Slot) {}
 
   async read(name: string): Promise<Uint8Array | undefined> {
     this.reads += 1;
+    this.name = name;
     const start = getTimerTime();
     try {
       return await this.slot.read(name);

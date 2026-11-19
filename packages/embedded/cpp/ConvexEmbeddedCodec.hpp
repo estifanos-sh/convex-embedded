@@ -99,6 +99,10 @@ class Reader {
 /// Writes the encoding `Reader` reads.
 class Writer {
  public:
+  /// Room for an input a platform gives on its own, so the one that carries a seed is written
+  /// without the buffer moving and leaving a copy of it behind.
+  Writer() { out_.reserve(64); }
+
   void u64(uint64_t value) {
     while (value >= 0x80) {
       out_.push_back(static_cast<uint8_t>(value | 0x80));

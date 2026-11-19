@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use binding::{CoreAnswer, CoreEffect, Failure, Reader, Reply, Unread};
+use zeroize::Zeroize as _;
 
 /// What performs a platform's IO and delivers its application's effects. The loop calls it on its
 /// own thread, in order, with each turn's effects but the two it answers itself: `taken`, which
@@ -30,6 +31,9 @@ pub struct Turn {
     cuts: Vec<Range<usize>>,
     platform: Vec<Range<usize>>,
     header: usize,
+    /// Whether the reply holds a seed (its `fill`), wiped wherever it lies once read
+    /// (docs/spec/sync/keys.yaml, Slot).
+    pub(crate) sealed: bool,
 }
 
 impl Turn {
@@ -48,6 +52,7 @@ impl Turn {
             cuts: Vec::new(),
             platform: Vec::new(),
             header: 0,
+            sealed: false,
         };
         Reply::decode(&reply, &mut |input| {
             turn.busy = input.bool()?;
@@ -110,8 +115,22 @@ impl Turn {
     pub(crate) fn took(&mut self, writes: u32) {
         let mut out = binding::Writer::new();
         CoreEffect::Took { writes }.encode(&mut out);
-        self.reply.extend_from_slice(&out.finish());
+        let took = out.finish();
+        if self.sealed && self.reply.capacity() - self.reply.len() < took.len() {
+            let mut grown = Vec::with_capacity(self.reply.len() + took.len());
+            grown.extend_from_slice(&self.reply);
+            self.reply.zeroize();
+            self.reply = grown;
+        }
+        self.reply.extend_from_slice(&took);
         self.passed = true;
+    }
+
+    /// Whether the reply holds a seed, which the performer wipes from every buffer it hands on
+    /// once the platform read it.
+    #[must_use]
+    pub const fn sealed(&self) -> bool {
+        self.sealed
     }
 
     /// Whether anything is left for a platform once the loop answered its own.
@@ -133,7 +152,7 @@ impl Turn {
     /// every other effect the loop did not answer; each `None` when it holds none. Each keeps the
     /// turn's order among its own effects.
     #[must_use]
-    pub fn split(self) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    pub fn split(mut self) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
         if self.platform.is_empty() {
             return (None, self.reply());
         }
@@ -142,6 +161,11 @@ impl Turn {
         platform.extend_from_slice(&self.reply[..self.header]);
         for span in &self.platform {
             platform.extend_from_slice(&self.reply[span.clone()]);
+        }
+        if self.sealed {
+            for span in &self.platform {
+                self.reply[span.clone()].zeroize();
+            }
         }
         if !self.passed {
             return (Some(platform), None);

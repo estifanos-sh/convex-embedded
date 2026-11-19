@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 
 use binding::{CoreAnswer, CoreEffect, CoreInput, Reply};
 use host::abi::c::{
-    CemBuffer, CemPerformer, cem_buffer_free, cem_close, cem_frame, cem_give, cem_open_path,
+    CemBuffer, CemPerformer, CemSlice, cem_buffer_free, cem_close, cem_frame, cem_give,
+    cem_open_path,
 };
 
 use super::kernel::{Seen, size};
@@ -48,17 +49,28 @@ fn taken(buffer: CemBuffer) -> Vec<u8> {
 
 /// Where the performer's turns go: the bench thread's channel.
 fn handed(context: *mut c_void, buffer: CemBuffer) {
-    let bytes = taken(buffer);
+    sent(context, taken(buffer));
+}
+
+fn sent(context: *mut c_void, bytes: Vec<u8>) {
     // SAFETY: `context` is the `Sender` `open` boxed for this store, freed only by `release`,
     // which the library calls last.
     let sender = unsafe { &*context.cast::<Sender<Vec<u8>>>() };
     sender.send(bytes).ok();
 }
 
-extern "C" fn performed(context: *mut c_void, buffer: CemBuffer) {
-    trace::handing(Hop::PerformIn, buffer.len);
+/// Copies the turn's platform effects out of the slice the library lent for the call, as a
+/// platform does.
+extern "C" fn performed(context: *mut c_void, effects: CemSlice) {
+    trace::handing(Hop::PerformIn, effects.len);
     qos();
-    handed(context, buffer);
+    let bytes = if effects.ptr.is_null() {
+        Vec::new()
+    } else {
+        // SAFETY: the library lends `len` initialized bytes at `ptr` for the call.
+        unsafe { std::slice::from_raw_parts(effects.ptr, effects.len) }.to_vec()
+    };
+    sent(context, bytes);
     trace::handed(Hop::PerformOut);
 }
 

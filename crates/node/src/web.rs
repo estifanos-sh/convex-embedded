@@ -30,11 +30,23 @@ fn with(
     wall_ms: f64,
     work: &mut dyn FnMut(&mut Core, Time) -> Message,
 ) -> *mut u8 {
+    handed(handle, mono_ms, wall_ms, &mut |core, now| {
+        memory::reply(work(core, now))
+    })
+}
+
+/// The reply `work` leaves in linear memory for the core `handle` names, or that it is closed.
+fn handed(
+    handle: u32,
+    mono_ms: f64,
+    wall_ms: f64,
+    work: &mut dyn FnMut(&mut Core, Time) -> *mut u8,
+) -> *mut u8 {
     let now = match time(mono_ms, wall_ms) {
         Ok(now) => now,
         Err(failure) => return memory::reply(Reply::failed(&failure)),
     };
-    memory::reply(cores(|cores| {
+    cores(|cores| {
         let core = usize::try_from(handle)
             .ok()
             .and_then(|handle| handle.checked_sub(1))
@@ -42,17 +54,18 @@ fn with(
             .and_then(Option::as_mut);
         match core {
             Some(core) => work(core, now),
-            None => Reply::failed(&storage(storage::StorageError::Closed)).into(),
+            None => memory::reply(Reply::failed(&storage(storage::StorageError::Closed))),
         }
-    }))
+    })
 }
 
-/// The device key the secret slot of the store `handle` names holds for the partition it stands in
-/// (docs/spec/sync/keys.yaml, Slot), copied into an endpoint's `Config`, which wipes it.
-fn secret(handle: u32) -> Option<[u8; 32]> {
+/// What `work` makes of the device key the secret slot of the store `handle` names holds for the
+/// partition it stands in (docs/spec/sync/keys.yaml, Slot), lent where it lies; none before the
+/// slot answered.
+fn seeded<T>(handle: u32, work: impl FnOnce(&[u8; 32]) -> T) -> Option<T> {
     cores(|cores| {
         let index = usize::try_from(handle).ok()?.checked_sub(1)?;
-        cores.get(index)?.as_ref()?.seed().map(|seed| *seed.bytes())
+        Some(work(cores.get(index)?.as_ref()?.seed()?.bytes()))
     })
 }
 
@@ -203,8 +216,13 @@ pub unsafe extern "C" fn core_exchange(
 ) -> *mut u8 {
     // SAFETY: the caller keeps the block, written, through the call.
     let inputs = unsafe { memory::borrowed(inputs, len) };
-    with(handle, mono_ms, wall_ms, &mut |core, now| {
-        core.exchange(now, inputs).into()
+    handed(handle, mono_ms, wall_ms, &mut |core, now| {
+        let reply = core.exchange(now, inputs);
+        if core.sealed() {
+            memory::sealed(reply)
+        } else {
+            memory::reply(reply)
+        }
     })
 }
 

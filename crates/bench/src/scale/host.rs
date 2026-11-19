@@ -15,7 +15,7 @@ use std::ffi::c_void;
 use binding::{
     CoreAnswer, CoreCall, CoreEffect, CoreInput, Failure, FetchRequest, Header, Reply, Upload,
 };
-use host::abi::c::{CemBuffer, CemPerformer, cem_buffer_free};
+use host::abi::c::{CemBuffer, CemPerformer, CemSlice, cem_buffer_free};
 use host::{Host, Once, Performer, Turn};
 use kernel::Outbox;
 use value::{Message, Value, Writer};
@@ -149,6 +149,7 @@ extern "C" fn handed(_: *mut c_void, buffer: CemBuffer) {
     // SAFETY: the library handed this buffer over, and it is freed once.
     unsafe { cem_buffer_free(buffer) };
 }
+extern "C" fn lent(_: *mut c_void, _: CemSlice) {}
 extern "C" fn release(_: *mut c_void) {}
 
 /// What the loop allocates handing one turn of `groups` groups to a platform through the C ABI:
@@ -157,7 +158,7 @@ fn crossing(groups: u32) -> Result<(u64, u64), String> {
     let reply = performed(groups);
     let mut table: Box<dyn Performer> = Box::new(CemPerformer {
         context: std::ptr::null_mut(),
-        perform: handed,
+        perform: lent,
         app: handed,
         release,
     });

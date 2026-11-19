@@ -20,6 +20,9 @@ object Native {
   /** Ends the operation `token` names: `ok` with `text` and `number`, or its failure in `text`. */
   external fun settle(token: Long, ok: Boolean, text: String?, number: Double)
 
+  /** Ends the slot read `token` names: what the slot holds, null when empty, or its failure in `error`. */
+  external fun slotted(token: Long, error: String?, secret: ByteArray?)
+
   /** Ends the fetch `token` names: its response, or its failure in `error`. */
   external fun fetched(
     token: Long,

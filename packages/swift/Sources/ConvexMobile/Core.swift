@@ -46,7 +46,7 @@ final class Core: Wire.Transport, Sendable {
   ) {
     var table = CemPerformer(
       context: retained(performer),
-      perform: { context, buffer in performing(context)?.perform(owned(buffer)) },
+      perform: { context, effects in performing(context)?.perform(copied(effects)) },
       app: { context, buffer in performing(context)?.perform(owned(buffer)) },
       release: { context in
         guard let context else { return }
@@ -113,8 +113,12 @@ final class Core: Wire.Transport, Sendable {
     let out = Wire.Writer()
     for input in inputs { try Wire.writeInput(out, input) }
     var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
-    let number = out.finish().withUnsafeBufferPointer {
+    let encoded = out.finish()
+    let number = encoded.withUnsafeBufferPointer {
       cem_give(handle, $0.baseAddress, UInt($0.count), &error)
+    }
+    if inputs.contains(where: { if case .slotted(_, .some, _) = $0 { true } else { false } }) {
+      Slot.wipe(encoded)
     }
     if error.len > 0 { throw failure(error) }
     return number
@@ -237,6 +241,12 @@ private func performing(_ context: UnsafeMutableRawPointer?) -> CorePerformer? {
 
 private func text(_ slice: CemSlice) -> String {
   String(decoding: UnsafeBufferPointer(start: slice.ptr, count: Int(slice.len)), as: UTF8.self)
+}
+
+/// The bytes the library lent in `slice` for the call, copied out.
+private func copied(_ slice: CemSlice) -> [UInt8] {
+  guard let pointer = slice.ptr else { return [] }
+  return Array(UnsafeBufferPointer(start: pointer, count: Int(slice.len)))
 }
 
 /// The bytes of a buffer the library handed over, which is freed here.

@@ -151,6 +151,36 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
   }
 
   /**
+   * Settles what the secret slot [name] beside the store at [store] holds, through
+   * `Library.slotted`, on the Android library's own Keystore path (docs/spec/sync/keys.yaml, Slot);
+   * the seed read is wiped once handed over.
+   */
+  fun slotRead(store: String, name: String, token: Long) {
+    background.execute {
+      val secret = try {
+        Slot(store).read(name)
+      } catch (error: Exception) {
+        return@execute Library.slotted(token, error.message ?: error.javaClass.simpleName, null)
+      }
+      try {
+        Library.slotted(token, null, secret)
+      } finally {
+        secret?.fill(0)
+      }
+    }
+  }
+
+  /** Writes [secret] to the empty slot [name] beside the store at [store]; wiped once written. */
+  fun slotFill(store: String, name: String, secret: ByteArray, token: Long) = perform(token) {
+    try {
+      Slot(store).fill(name, secret)
+    } finally {
+      secret.fill(0)
+    }
+    Library.settle(token, true, null, 0.0)
+  }
+
+  /**
    * An action's fetch on React Native's client with redirects not followed: the action's `fetch`
    * follows them itself, as Convex's runtime does.
    */

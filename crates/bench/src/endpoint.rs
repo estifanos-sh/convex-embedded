@@ -195,12 +195,14 @@ impl Under {
             let poll = Poll::new().expect("poll");
             let waker = Arc::new(Waker::new(poll.registry(), Token(0)).expect("waker"));
             let (endpoint_bytes, endpoint) = HEAP.measure(|| {
-                Endpoint::new(Config {
-                    secret,
-                    alpn: stock::ALPN.to_vec(),
-                    relay,
-                    roots,
-                })
+                Endpoint::new(
+                    &secret,
+                    Config {
+                        alpn: stock::ALPN.to_vec(),
+                        relay,
+                        roots,
+                    },
+                )
                 .expect("endpoint")
             });
             let key = endpoint.key();

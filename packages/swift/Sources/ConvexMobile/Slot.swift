@@ -9,7 +9,8 @@ import Security
 struct Slot {
   private static let service = "dev.convex.embedded.slot"
 
-  /// What the slot `name` holds, nil when it is empty.
+  /// What the slot `name` holds, nil when it is empty: copied out of the Keychain's answer, whose
+  /// own buffer is the Security framework's to free.
   func read(_ name: String) throws -> [UInt8]? {
     let query: [CFString: Any] = [
       kSecClass: kSecClassGenericPassword,
@@ -21,22 +22,41 @@ struct Slot {
     var item: CFTypeRef?
     let status = SecItemCopyMatching(query as CFDictionary, &item)
     if status == errSecItemNotFound { return nil }
-    guard status == errSecSuccess, let data = item as? Data else { throw Refused(status: status) }
-    return [UInt8](data)
+    guard status == errSecSuccess, let item, CFGetTypeID(item) == CFDataGetTypeID() else {
+      throw Refused(status: status)
+    }
+    let data = unsafeDowncast(item, to: CFData.self)
+    let count = CFDataGetLength(data)
+    var secret = [UInt8](repeating: 0, count: count)
+    CFDataGetBytes(data, CFRange(location: 0, length: count), &secret)
+    return secret
   }
 
-  /// Writes `secret` to the empty slot `name`.
+  /// Writes `secret` to the empty slot `name`, through a buffer of the Keychain's value that is
+  /// wiped once it answered.
   func fill(_ name: String, _ secret: [UInt8]) throws {
+    guard let value = CFDataCreateMutable(nil, secret.count) else { throw Refused(status: errSecAllocate) }
+    CFDataAppendBytes(value, secret, secret.count)
+    defer { _ = memset_s(CFDataGetMutableBytePtr(value), secret.count, 0, secret.count) }
     let item: [CFString: Any] = [
       kSecClass: kSecClassGenericPassword,
       kSecAttrService: Self.service,
       kSecAttrAccount: name,
       kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
       kSecAttrSynchronizable: false,
-      kSecValueData: Data(secret),
+      kSecValueData: value,
     ]
     let status = SecItemAdd(item as CFDictionary, nil)
     guard status == errSecSuccess else { throw Refused(status: status) }
+  }
+
+  /// Zeroes `secret` where its bytes lie, so every copy sharing its storage is wiped with it
+  /// rather than a copy of its own that a write through the array would make.
+  static func wipe(_ secret: [UInt8]) {
+    secret.withUnsafeBufferPointer { bytes in
+      guard let base = bytes.baseAddress else { return }
+      _ = memset_s(UnsafeMutableRawPointer(mutating: base), bytes.count, 0, bytes.count)
+    }
   }
 
   /// What the Keychain answered, as its status's words.

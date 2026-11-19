@@ -1218,7 +1218,6 @@ dependencies = [
  "rustls",
  "value",
  "webpki-roots",
- "zeroize",
 ]
 
 [[package]]
@@ -1751,6 +1750,7 @@ dependencies = [
  "storage",
  "thiserror 2.0.21",
  "value",
+ "zeroize",
 ]
 
 [[package]]
@@ -3180,6 +3180,7 @@ dependencies = [
  "napi-derive",
  "pack",
  "storage",
+ "zeroize",
 ]
 
 [[package]]

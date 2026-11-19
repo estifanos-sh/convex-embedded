@@ -114,16 +114,32 @@ Slot:
     A device's key, the Ed25519 seed its endpoint and its keyrings' entries sign with, lives in its
     host's secret slot, one per principal (sync/auth/partitions.yaml, Principal), named by a digest
     of the partition's key and never in the store, so a reset, a clear or an emptied store keeps it
-    and the same principal signing in again finds it. The core reads the slot once each time the
-    store stands in a partition, and a slot that answers empty is filled once with a seed drawn
-    from the sealing stream (Entropy), the store holding the key only once the fill is written; a
-    filled slot is never written again, and one that fails is not read again until the store
-    stands in another partition or opens again. Nothing hands an endpoint its seed: it opens under
-    the key its store holds. The seed is wiped as it drops; the slot protects it as its host does:
-    the Keychain, not synchronized and readable after the first unlock, on Apple; an AES key in the
-    Android Keystore wrapping it in the application's storage; a non-extractable WebCrypto key in
-    IndexedDB wrapping it in an OPFS file in a browser; a file of mode 0600 beside the store on
-    Node and Bun.
+    and the same principal signing in again finds it. The core asks for the slot of the partition
+    the store stands in at the end of each turn that finds it standing in one whose slot it has not
+    read, the open's own turn included, so no call is needed; a slot that answers empty is filled
+    once with a seed drawn from the sealing stream (Entropy), the store holding the key only once
+    the fill is written; a filled slot is never written again, and one that fails is not read
+    again until the store stands in another partition or opens again. An answer to a read the
+    store has since moved away from is dropped, its seed wiped, and the slot of the partition it
+    stands in is asked anew; a fill under way is let finish first, so no slot is filled twice. The
+    core tells its host the key it holds for the partition it stands in each time that changes,
+    none while it holds none there. A slot is absent or whole: a host writes it apart and moves it
+    into place, so a crash never leaves one torn, and one shorter than whole, or sealed under a
+    wrapping key the host no longer holds (an application's files restored to another device), can
+    never be read, reads empty and is filled again; no device is left without a key. Nothing hands
+    an endpoint its seed: it opens under the key its store holds, lent for the open. The seed is
+    wiped as it drops, and so is every copy of it the system makes: the reply that carries a
+    `fill` and the input that carries a `slotted`, on each side of each edge they cross (the
+    module's linear memory, the C ABI, JNI, Swift, Kotlin, C++ and JavaScript buffers), each
+    written last so no later write moves it and leaves a copy behind. What no code here owns is not
+    wiped: the copies inside ring's TLS signer and Ed25519 key, the Security framework's and the
+    Android Keystore's own buffers, and a moving garbage collector's (Hermes, ART, a JavaScript
+    engine's) earlier copies of an array it moved. The slot protects the seed as its host does:
+    the Keychain, not synchronized and readable after the first unlock, on Apple, React Native's
+    module and the Swift library alike; an AES key in the Android Keystore wrapping it in the
+    application's storage, React Native's module reaching the Kotlin library's through the host
+    library's JNI; a non-extractable WebCrypto key in IndexedDB wrapping it in an OPFS file in a
+    browser; a file of mode 0600 beside the store on Node and Bun.
   from: [Entropy, sync/auth/partitions.Principal, principles.NoLoss]
 
 Appended:

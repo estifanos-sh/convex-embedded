@@ -26,7 +26,6 @@ ring = { workspace = true }
 rustls = { workspace = true }
 value = { workspace = true }
 webpki-roots = { workspace = true, optional = true }
-zeroize = { workspace = true }
 
 [lints]
 workspace = true

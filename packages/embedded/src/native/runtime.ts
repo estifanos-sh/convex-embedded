@@ -10,7 +10,6 @@ import { NativeStore } from "../storage/native";
 import type { Placed } from "../storage/types";
 import type { Spec } from "../../specs/NativeConvexEmbedded";
 import { MobileBlobs } from "./blobs";
-import { NativeSlot } from "./slot";
 import { CURRENT_HOST_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
 import { JsiDecoder } from "./decoder";
 import { StoreHandle } from "./handle";
@@ -100,7 +99,7 @@ export class MobileRuntime {
 
   async store(path: string): Promise<NativeStore> {
     try {
-      const host = new Host(new NativeSlot());
+      const host = new Host();
       const native = await StoreHandle.open(
         this.native,
         host,

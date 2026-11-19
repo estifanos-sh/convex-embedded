@@ -23,7 +23,53 @@ export interface SlotHost {
   endpoint(addon: CoreAddon): Uint8Array;
   /** The bench application's pack, placed where the core maps it. */
   place(): Promise<Placed>;
+  /** Cuts the file of the slot `name` beside the store at `path` to its first `size` bytes. */
+  tear(path: string, name: string, size: number): Promise<void>;
 }
+
+/** The inputs a turn can open with, by their tag (`CoreInput`), named in a row's trace. */
+const INPUTS = [
+  "start",
+  "stop",
+  "flush",
+  "fence",
+  "reset",
+  "close",
+  "watch",
+  "unwatch",
+  "unheld",
+  "commit",
+  "call",
+  "abandon",
+  "install",
+  "fetched",
+  "arrive",
+  "attach",
+  "ack",
+  "keep",
+  "gone",
+  "ended",
+  "heard",
+  "auth",
+  "retire",
+  "jobs",
+  "stage",
+  "write",
+  "open",
+  "release",
+  "connected",
+  "frame",
+  "closed",
+  "token",
+  "uploaded",
+  "downloaded",
+  "network",
+  "found",
+  "browsed",
+  "wanted",
+  "slotted",
+  "filled",
+];
 
 /** The client the first open runs, whose `clear` the gate makes. */
 interface Cleared {
@@ -38,6 +84,8 @@ export interface SlotRow {
   readonly writes: number;
   /** The core's turns from the open to its `keyed`. */
   readonly turns: number;
+  /** Each of those turns by the input it opened with, `call` for a store call's. */
+  readonly trace: readonly string[];
   readonly key: string;
   /** Whether an endpoint over the store opened under the same key. */
   readonly endpoint: boolean;
@@ -78,6 +126,7 @@ export class SlotGate {
       reads: opened.counted.reads - reads,
       writes: opened.counted.writes - writes,
       turns: 0,
+      trace: [],
       key: after === undefined ? "" : Hex.encode(after),
       endpoint: false,
       readMs: opened.counted.readMs - readMs,
@@ -93,6 +142,8 @@ export class SlotGate {
     await other.store.close();
     const back = await this.open("first again", first);
     await back.store.close();
+    await this.torn("empty", 0);
+    await this.torn("short", 7);
     this.expect("first open", { reads: 1, writes: 1 });
     this.expect("clear", { reads: 0, writes: 0 });
     for (const step of ["reopen", "first again"]) this.expect(step, { reads: 1, writes: 0 });
@@ -110,8 +161,34 @@ export class SlotGate {
   }
 
   /**
+   * A slot torn by a crash mid-fill: a principal's filled slot cut to `size` bytes. The next open
+   * reads it empty and fills it once; the open after keeps that key.
+   */
+  private async torn(kind: string, size: number): Promise<void> {
+    const identity = `ik_${Hex.encode(crypto.getRandomValues(new Uint8Array(32)))}`;
+    const filled = await this.open(`torn ${kind}: fill`, identity);
+    await filled.store.close();
+    const name = filled.counted.name;
+    if (name === undefined) return void this.failures.push(`torn ${kind}: no slot was read`);
+    await this.host.tear(this.host.path, name, size);
+    const refilled = await this.open(`torn ${kind}: refill`, identity).catch((error: unknown) => {
+      this.failures.push(`torn ${kind}: the device is stuck: ${String(error)}`);
+      return undefined;
+    });
+    if (refilled === undefined) return;
+    await refilled.store.close();
+    const kept = await this.open(`torn ${kind}: reopen`, identity);
+    await kept.store.close();
+    this.expect(`torn ${kind}: refill`, { reads: 1, writes: 1 });
+    this.expect(`torn ${kind}: reopen`, { reads: 1, writes: 0 });
+    const keys = new Map(this.rows.map((row) => [row.step, row.key]));
+    if (keys.get(`torn ${kind}: reopen`) !== keys.get(`torn ${kind}: refill`))
+      this.failures.push(`torn ${kind}: the refilled key was not kept`);
+  }
+
+  /**
    * Opens the store in the partition `identity`, until its device key is named: under the bench
-   * application's client when `client`, the store alone, turned by one call, otherwise.
+   * application's client when `client`, the store alone, which no call turns, otherwise.
    */
   private async open(
     step: string,
@@ -121,6 +198,7 @@ export class SlotGate {
     const counted = new Counted(this.host.slot(this.host.path));
     let addon: CoreAddon | undefined;
     let turns = 0;
+    const trace: string[] = [];
     let keyed = false;
     const Store: NativeArtifactStore = {
       open: async (...args) => {
@@ -128,9 +206,16 @@ export class SlotGate {
         addon = opened;
         return {
           ...(opened.room === undefined ? {} : { room: opened.room }),
-          call: (mono, wall, request, tail) => opened.call(mono, wall, request, tail),
+          call: (mono, wall, request, tail) => {
+            if (!keyed) trace.push("call");
+            return opened.call(mono, wall, request, tail);
+          },
           exchange: (mono, wall, inputs) => {
-            if (!keyed) turns += 1;
+            if (!keyed) {
+              turns += 1;
+              const tag = inputs[0];
+              trace.push(tag === undefined ? "none" : (INPUTS[tag] ?? `input ${tag}`));
+            }
             return opened.exchange(mono, wall, inputs);
           },
           close: (mono, wall) => opened.close(mono, wall),
@@ -140,7 +225,6 @@ export class SlotGate {
     const start = getTimerTime();
     const store = await NativeStore.open(Store, this.host.path, counted, this.host.path, identity);
     const opened = client ? await this.client(store) : undefined;
-    if (opened === undefined) await store.identity.read();
     const key = await new Promise<Uint8Array>((resolve, reject) => {
       const held = store.host.device.get();
       if (held !== undefined) return resolve(held);
@@ -156,6 +240,9 @@ export class SlotGate {
         failed();
         resolve(next);
       });
+    }).catch(async (error: unknown) => {
+      await store.close();
+      throw error;
     });
     keyed = true;
     const keyedMs = getTimerTime() - start;
@@ -166,6 +253,7 @@ export class SlotGate {
       reads: counted.reads,
       writes: counted.writes,
       turns,
+      trace,
       key: Hex.encode(key),
       endpoint,
       readMs: counted.readMs,

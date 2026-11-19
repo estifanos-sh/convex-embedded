@@ -292,6 +292,7 @@ impl Runner {
                 return Wake::default();
             }
         };
+        turn.sealed = self.core.sealed();
         if let Ok(writes @ 1..) = u32::try_from(writes) {
             turn.took(writes);
         }

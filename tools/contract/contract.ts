@@ -53,6 +53,14 @@ export const FILES = {
   "Contract.swift": "packages/swift/Sources/ConvexMobile/Wire/Contract.swift",
   "ErrorCode.swift": "packages/swift/Sources/ConvexMobile/ErrorCode.swift",
   "ErrorCode.kt": "packages/kotlin/src/main/kotlin/dev/convex/android/EmbeddedErrorCode.kt",
+  "Slot.kt": "packages/embedded/android/src/main/java/dev/convex/embedded/rn/Slot.kt",
+  "Slot.swift": "packages/embedded/ios/Slot.swift",
+} as const;
+
+/** The libraries' secret slots, which React Native's module performs as its own copy of each. */
+const SLOTS = {
+  "Slot.kt": "packages/kotlin/src/main/kotlin/dev/convex/embedded/Slot.kt",
+  "Slot.swift": "packages/swift/Sources/ConvexMobile/Slot.swift",
 } as const;
 
 type Ids = Record<(typeof NAMES)[number], string>;
@@ -170,6 +178,14 @@ const render = (
   outputs[join(root, FILES["ErrorCode.swift"])] = Swift.codes(HEADER, data.codes);
   outputs[join(root, FILES["Performed.hpp"])] = new Performer(declaration.binding, HEADER).source();
   outputs[join(root, FILES["Wire.swift"])] = new Swift(declaration.binding, HEADER).source();
+  outputs[join(root, FILES["Slot.kt"])] =
+    HEADER +
+    readFileSync(join(root, SLOTS["Slot.kt"]), "utf8").replace(
+      /^package dev\.convex\.embedded$/m,
+      "package dev.convex.embedded.rn",
+    );
+  outputs[join(root, FILES["Slot.swift"])] =
+    HEADER + readFileSync(join(root, SLOTS["Slot.swift"]), "utf8");
   outputs[join(root, FILES["Limits.swift"])] = Swift.limits(HEADER, data.limits);
   outputs[join(root, FILES["Contract.swift"])] = Swift.contract(HEADER, { wire, storage, host });
   outputs[join(root, FILES["wire.ts"])] =

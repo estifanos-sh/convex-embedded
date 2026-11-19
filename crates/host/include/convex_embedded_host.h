@@ -14,9 +14,14 @@ typedef struct CemBuffer {
   uintptr_t capacity;
 } CemBuffer;
 
+typedef struct CemSlice {
+  const uint8_t *ptr;
+  uintptr_t len;
+} CemSlice;
+
 typedef struct CemPerformer {
   void *context;
-  void (*perform)(void*, struct CemBuffer);
+  void (*perform)(void*, struct CemSlice);
   void (*app)(void*, struct CemBuffer);
   void (*release)(void*);
 } CemPerformer;
@@ -29,11 +34,6 @@ typedef struct CemFile {
   const char *name;
   const char *from;
 } CemFile;
-
-typedef struct CemSlice {
-  const uint8_t *ptr;
-  uintptr_t len;
-} CemSlice;
 
 typedef struct CemPlacement {
   struct CemSlice graph;
@@ -281,6 +281,23 @@ bool cem_android_download(uint64_t handle,
 
 #if defined(__ANDROID__)
 bool cem_android_cancel_download(uint64_t handle, uint32_t op, struct CemBuffer *error);
+#endif
+
+#if defined(__ANDROID__)
+bool cem_android_slot_read(struct CemSlice store,
+                           struct CemSlice name,
+                           void *context,
+                           CemAndroidSettled settled,
+                           struct CemBuffer *error);
+#endif
+
+#if defined(__ANDROID__)
+bool cem_android_slot_fill(struct CemSlice store,
+                           struct CemSlice name,
+                           struct CemSlice secret,
+                           void *context,
+                           CemAndroidSettled settled,
+                           struct CemBuffer *error);
 #endif
 
 #if defined(__ANDROID__)

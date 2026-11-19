@@ -507,17 +507,10 @@ impl Core {
                 op,
                 secret,
                 failure,
-            } => self.slot.slotted(
-                op,
-                secret,
-                failure,
-                &mut self.sealing,
-                &self.store,
-                &mut self.outbox,
-            ),
-            CoreInput::Filled { op, failure } => {
-                self.slot.filled(op, failure, &self.store, &mut self.outbox);
-            }
+            } => self
+                .slot
+                .slotted(op, secret, failure, &mut self.sealing, &mut self.outbox),
+            CoreInput::Filled { op, failure } => self.slot.filled(op, failure, &mut self.outbox),
             _ => {}
         }
     }
@@ -657,6 +650,7 @@ impl Core {
     /// bounded unit of maintenance, and answers the reply holding the step and then the effects
     /// the outbox released. Inputs that refuse to decode take none of them.
     pub fn exchange(&mut self, now: Time, inputs: &[u8]) -> Vec<u8> {
+        self.slot.sealed = false;
         let mut reader = Reader::new(inputs);
         let mut decoded = Vec::new();
         while !reader.rest().is_empty() {
@@ -670,6 +664,7 @@ impl Core {
 
     /// `exchange` for inputs the host already holds decoded.
     pub fn run(&mut self, now: Time, decoded: Vec<CoreInput<'_>>) -> Vec<u8> {
+        self.slot.sealed = false;
         self.store.clock().write(now);
         let mut frames = Vec::new();
         for input in decoded {
@@ -722,7 +717,6 @@ impl Core {
             self.settled_turn();
             self.serve();
             if self.phase == Phase::Open {
-                self.slot.stand(&self.store, &mut self.outbox);
                 self.expire_jobs(now);
                 self.run_job(now);
                 self.run_watches(now);
@@ -744,6 +738,12 @@ impl Core {
         };
         // The turn that notices the end owes the next, which stops the instance.
         let step = if self.notice() { Step::Busy } else { step };
+        self.reply(step)
+    }
+
+    /// The reply that ends a turn whose step is `step`: the effects the outbox released, the
+    /// device key's slot asked or told last, and its owed `fill` after them.
+    fn reply(&mut self, step: Step) -> Vec<u8> {
         if self.reopening {
             // The instance's end is what every failure it raised says; the reopen answers it.
             self.failure = None;
@@ -751,6 +751,9 @@ impl Core {
         self.outbox.flush(&self.store);
         self.release_firsts();
         self.coordinate();
+        if self.phase == Phase::Open {
+            self.slot.stand(&self.store, &mut self.outbox);
+        }
         self.outbox.flush(&self.store);
         let effects = self.outbox.release();
         if effects.is_empty()
@@ -758,7 +761,7 @@ impl Core {
         {
             return Reply::failed(&error);
         }
-        let mut out = Reply::ok(10 + effects.len());
+        let mut out = Reply::ok(10 + effects.len() + self.slot.owed());
         match step {
             Step::Busy => {
                 out.bool(true);
@@ -773,7 +776,15 @@ impl Core {
             }
         }
         out.raw(&effects);
+        self.slot.release(&mut out);
         out.finish()
+    }
+
+    /// Whether the reply of the last exchange holds a seed (a `fill`), which its host wipes once it
+    /// read it (docs/spec/sync/keys.yaml, Slot).
+    #[must_use]
+    pub const fn sealed(&self) -> bool {
+        self.slot.sealed
     }
 
     /// What the core owes after its turn: the watches' runs and scope writes, a unit of the

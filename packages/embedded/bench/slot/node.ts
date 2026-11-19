@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,6 +40,7 @@ try {
     Store: artifact.module.Store,
     path: join(directory, "embedded.store"),
     slot: (path) => new FileSlot(path),
+    tear: async (path, name, size) => truncateSync(`${path}-slot-${name}`, size),
     endpoint: (store) => endpoint(module, store),
     place: async () => {
       const { bundle } = benchApplication();

@@ -78,6 +78,15 @@ export class Writer {
     return this.buffer.subarray(0, this.at);
   }
 
+  /**
+   * Zeroes the buffer where it lies, whatever was written to it since it was last cleared: the
+   * room's buffer is asked for again should the module's memory have grown and detached the view.
+   */
+  wipe(): void {
+    this.reserve(0);
+    this.buffer.fill(0);
+  }
+
   /** Empties the writer, keeping its buffer for what is written next. */
   clear(): void {
     this.at = 0;

@@ -5,6 +5,7 @@ import { writeInput, type CoreInput, type Transport } from "./call";
 import type { Host } from "./host";
 import { Performer } from "./performer";
 import type { Start } from "../../../../docs/spec/runtime/thread.yaml";
+import type { Slot } from "../../../../docs/spec/sync/keys.yaml";
 
 /**
  * A store artifact's core, reached synchronously on the one thread that opened it. `room`, when
@@ -65,12 +66,20 @@ class Channel implements Queue {
 
 type Phase = { kind: "idle" } | { kind: "queued" } | { kind: "closed" };
 
-/** A queued turn continues only after an input, a store call, or a busy maintenance unit. */
+/**
+ * A queued turn continues only after the open, an input, a store call, or a busy maintenance unit:
+ * the open's turn asks for the device's key ({@link Slot}) with no call made.
+ */
 export class Loop implements Transport {
   readonly client: Performer;
   /** The turn's inputs, one writer and its buffer kept across turns. */
   private readonly inputs: Writer;
   private phase: Phase = { kind: "idle" };
+  /**
+   * The inputs that carry a seed ({@link Slot}), written last in their turn so no later write moves
+   * the buffer and leaves a copy behind, and wiped with the buffer once the core read them.
+   */
+  private sealed: Extract<CoreInput, { kind: "slotted" }>[] = [];
   private readonly queue: Queue;
   private closing: Promise<void> | undefined;
   private wake: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
@@ -87,6 +96,7 @@ export class Loop implements Transport {
         ? new Immediate()
         : new Channel(() => weak.deref()?.turn());
     host.ended(() => weak.deref()?.release());
+    this.schedule();
   }
 
   async call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array> {
@@ -106,8 +116,12 @@ export class Loop implements Transport {
   }
 
   give(input: CoreInput): void {
-    if (this.phase.kind === "closed" || this.client.state.kind === "closed") return;
-    writeInput(this.inputs, input);
+    if (this.phase.kind === "closed" || this.client.state.kind === "closed") {
+      if (input.kind === "slotted") input.secret?.fill(0);
+      return;
+    }
+    if (input.kind === "slotted" && input.secret !== undefined) this.sealed.push(input);
+    else writeInput(this.inputs, input);
     this.schedule();
   }
 
@@ -126,8 +140,11 @@ export class Loop implements Transport {
     if (this.phase.kind !== "queued") return;
     this.phase = { kind: "idle" };
     if (this.client.state.kind === "closed") return;
+    const sealed = this.sealed;
+    this.sealed = [];
     try {
       this.client.exchanging();
+      for (const input of sealed) writeInput(this.inputs, input);
       const reply = this.addon.exchange(getTimerTime(), getWallTime(), this.inputs.finish());
       this.inputs.clear();
       const step = this.client.receive(reply);
@@ -135,7 +152,15 @@ export class Loop implements Transport {
       else this.arm(step.wake);
     } catch (error) {
       this.client.fail(error);
+    } finally {
+      if (sealed.length > 0) this.wipe(sealed);
     }
+  }
+
+  /** Zeroes the seeds `sealed` carried, and the buffer they were written to. */
+  private wipe(sealed: readonly Extract<CoreInput, { kind: "slotted" }>[]): void {
+    this.inputs.wipe();
+    for (const input of sealed) input.secret?.fill(0);
   }
 
   /**
@@ -176,6 +201,8 @@ export class Loop implements Transport {
     }
     this.client.close(new EmbeddedClosedError("the store was closed"));
     this.phase = { kind: "closed" };
+    if (this.sealed.length > 0) this.wipe(this.sealed);
+    this.sealed = [];
     this.release();
     this.inputs.clear();
     await this.addon.close(getTimerTime(), getWallTime());

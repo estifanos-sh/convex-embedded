@@ -97,8 +97,8 @@ impl Endpoint {
         relay: Option<String>,
         reports: Reports,
     ) -> napi::Result<Self> {
-        let secret = store
-            .secret()
+        let seed = store
+            .seed()
             .ok_or_else(|| refused("the store holds no device key yet"))?;
         let relay = match relay {
             Some(url) => Some((
@@ -107,12 +107,14 @@ impl Endpoint {
             )),
             None => None,
         };
-        let endpoint = Vendored::new(Config {
-            secret,
-            alpn: alpn.into_bytes(),
-            relay,
-            roots: None,
-        })
+        let endpoint = Vendored::new(
+            seed,
+            Config {
+                alpn: alpn.into_bytes(),
+                relay,
+                roots: None,
+            },
+        )
         .ok_or_else(|| refused("the endpoint's key or TLS did not open"))?;
         let key = endpoint.key();
         let poll = mio::Poll::new().map_err(failed)?;

@@ -54,7 +54,11 @@ extension Wire {
 
   /// The encoder of the call protocol: one growing buffer every value appends to.
   final class Writer {
+    /// Room for the inputs a host gives one at a time, so the one that carries a seed is written
+    /// without the buffer moving and leaving a copy of it behind.
     private var buffer: [UInt8] = []
+
+    init() { buffer.reserveCapacity(64) }
 
     func finish() -> [UInt8] { buffer }
 

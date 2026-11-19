@@ -107,6 +107,11 @@ class Writer(capacity: Int = 64) {
 
   fun finish(): ByteArray = buffer.copyOf(at)
 
+  /** Zeroes what was written, for an input that carried a seed (docs/spec/sync/keys.yaml, Slot). */
+  fun wipe() {
+    buffer.fill(0, 0, at)
+  }
+
   private fun reserve(bytes: Int) {
     val needed = at + bytes
     if (needed <= buffer.size) return

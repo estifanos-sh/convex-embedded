@@ -1,4 +1,4 @@
-import { Writer } from "../src/lib/writer";
+import { type Room, Writer } from "../src/lib/writer";
 import {
   type CoreEffect,
   type CoreInput,
@@ -14,7 +14,11 @@ import type { Slot } from "../src/storage/slot";
  * names its key (docs/spec/sync/keys.yaml, Slot).
  */
 export class Keying {
-  constructor(private readonly slot: Slot) {}
+  /** `room`, for a core that reads its inputs in place, is where each turn's inputs are written. */
+  constructor(
+    private readonly slot: Slot,
+    private readonly room?: Room,
+  ) {}
 
   /** The device key, once `exchange`, one turn of the core, has answered it. */
   async run(exchange: (inputs: Uint8Array<ArrayBuffer>) => Uint8Array): Promise<Uint8Array> {
@@ -22,7 +26,7 @@ export class Keying {
     for (;;) {
       const inputs: CoreInput[] = [];
       for (const effect of effects) {
-        if (effect.kind === "keyed") return effect.key;
+        if (effect.kind === "keyed" && effect.key !== undefined) return effect.key;
         if (effect.kind === "slot") {
           const secret = await this.slot.read(effect.name);
           inputs.push({
@@ -38,13 +42,10 @@ export class Keying {
         }
       }
       if (inputs.length === 0) throw new Error("the core asked for no device key");
-      effects = this.effects(
-        exchange(
-          Writer.encode((out) => {
-            for (const input of inputs) writeInput(out, input);
-          }),
-        ),
-      );
+      const out = new Writer(64, this.room);
+      for (const input of inputs) writeInput(out, input);
+      effects = this.effects(exchange(out.finish()));
+      out.wipe();
     }
   }
 

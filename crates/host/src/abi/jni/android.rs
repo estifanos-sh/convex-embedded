@@ -754,6 +754,95 @@ pub unsafe extern "C" fn cem_android_cancel_download(
     })
 }
 
+/// Reads the secret slot `name` beside the store at `store` (docs/spec/sync/keys.yaml, Slot) on the
+/// Kotlin library's Keystore path; `settled` answers its seed as its text, which is wiped once the
+/// call returns, a null text for an empty slot, or the failure's text.
+///
+/// # Safety
+///
+/// `store` and `name` are lent for the call; `context` is usable by `settled` on any thread; a
+/// non-null `error` points to writable `CemBuffer` storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_android_slot_read(
+    store: CemSlice,
+    name: CemSlice,
+    context: *mut c_void,
+    settled: CemAndroidSettled,
+    error: *mut CemBuffer,
+) -> bool {
+    decoded::<(String, String)>(
+        error,
+        // SAFETY: the caller's contract above.
+        || Ok(unsafe { (text(store)?, text(name)?) }),
+        &mut |env, attached, (store, name)| {
+            let store = string(env, store)?;
+            let name = string(env, name)?;
+            env.call_method(
+                &attached.platform,
+                jni_str!("slotRead"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;J)V"),
+                &[
+                    JValue::Object(&store),
+                    JValue::Object(&name),
+                    JValue::Long(token(context, settled)),
+                ],
+            )?;
+            Ok(())
+        },
+    )
+}
+
+/// Writes the seed `secret` to the empty slot `name` beside the store at `store`; `settled` ends
+/// it. The Java array the seed is copied into is the platform's to wipe once written.
+///
+/// # Safety
+///
+/// As `cem_android_slot_read`, for `secret` too.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_android_slot_fill(
+    store: CemSlice,
+    name: CemSlice,
+    secret: CemSlice,
+    context: *mut c_void,
+    settled: CemAndroidSettled,
+    error: *mut CemBuffer,
+) -> bool {
+    decoded::<(String, String, &[u8])>(
+        error,
+        // SAFETY: the caller's contract above.
+        || Ok(unsafe { (text(store)?, text(name)?, items(secret.ptr, secret.len)?) }),
+        &mut |env, attached, (store, name, secret)| {
+            let store = string(env, store)?;
+            let name = string(env, name)?;
+            let secret = env.byte_array_from_slice(secret)?;
+            env.call_method(
+                &attached.platform,
+                jni_str!("slotFill"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;[BJ)V"),
+                &[
+                    JValue::Object(&store),
+                    JValue::Object(&name),
+                    JValue::Object(&secret),
+                    JValue::Long(token(context, settled)),
+                ],
+            )?;
+            Ok(())
+        },
+    )
+}
+
+/// Ends the slot read `token` names with `answer`: its seed, none for an empty slot, or its
+/// failure's text. The seed is lent to the settle for the call.
+pub(crate) fn slotted(token: jlong, answer: Result<Option<&[u8]>, &str>) {
+    // SAFETY: the platform hands back each `slotRead` token it was given, once.
+    let ending = unsafe { ending::<CemAndroidSettled>(token) };
+    let (ok, answer) = match answer {
+        Ok(secret) => (true, CemSlice::maybe(secret)),
+        Err(failure) => (false, CemSlice::of(failure.as_bytes())),
+    };
+    (ending.callback)(ending.context, ok, answer, 0.0);
+}
+
 /// An action's fetch, redirects not followed; `fetched` answers it.
 ///
 /// # Safety

@@ -410,7 +410,11 @@ final class Device: CorePerformer, @unchecked Sendable {
       do {
         var turn = Turn()
         let stood = self.stamp
-        for effect in try Self.effects(reply) { self.perform(effect, &turn) }
+        let effects = try Self.effects(reply)
+        if effects.contains(where: { if case .fill = $0 { true } else { false } }) {
+          Slot.wipe(reply)
+        }
+        for effect in effects { self.perform(effect, &turn) }
         self.land(turn, moved: self.stamp != stood)
         for settle in turn.settled { settle() }
       } catch {
@@ -506,22 +510,29 @@ final class Device: CorePerformer, @unchecked Sendable {
     }
   }
 
-  /// Reads the secret slot `name` off the core's thread, answered `slotted` (docs/spec/sync/keys.yaml, Slot).
+  /// Reads the secret slot `name` off the core's thread, answered `slotted` (docs/spec/sync/keys.yaml,
+  /// Slot); the seed read is wiped once the core was given it, and a device gone meanwhile holds
+  /// nothing of it.
   private func slot(op: UInt32, name: String) {
-    DispatchQueue.global(qos: .userInitiated).async {
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       let input: Wire.CoreInput
       do {
         input = .slotted(op: op, secret: try Slot().read(name))
       } catch {
         input = .slotted(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
       }
-      self.run { self.give(input) }
+      guard let self else { return Self.wipe(input) }
+      self.run {
+        self.give(input)
+        Self.wipe(input)
+      }
     }
   }
 
-  /// Writes `secret` to the empty slot `name` off the core's thread, answered `filled`.
+  /// Writes `secret` to the empty slot `name` off the core's thread, answered `filled`; the seed is
+  /// wiped once written.
   private func fill(op: UInt32, name: String, secret: [UInt8]) {
-    DispatchQueue.global(qos: .userInitiated).async {
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       let input: Wire.CoreInput
       do {
         try Slot().fill(name, secret)
@@ -529,8 +540,14 @@ final class Device: CorePerformer, @unchecked Sendable {
       } catch {
         input = .filled(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
       }
-      self.run { self.give(input) }
+      Slot.wipe(secret)
+      self?.run { self?.give(input) }
     }
+  }
+
+  /// Zeroes the seed `input` carries, if any, where it lies.
+  private static func wipe(_ input: Wire.CoreInput) {
+    if case .slotted(_, let secret?, _) = input { Slot.wipe(secret) }
   }
 
   private func token(op: UInt32, refresh: Bool) {

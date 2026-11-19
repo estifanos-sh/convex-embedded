@@ -140,14 +140,15 @@ const FAILED: u8 = 1;
 
 /// Room an encoded call or reply keeps past its own bytes, so the browser module hands it over in
 /// the buffers it was built in: a host call's queue head (its kind byte, token and length, varints
-/// of at most 5 and 10 bytes), and the table of the runs the host reads and the buffers it releases,
-/// four-byte numbers (`crates/node/src/web/memory.rs`), for a message handing over `pieces`. A
+/// of at most 5 and 10 bytes), and the table of the runs the host reads, the buffers it releases and
+/// whether it zeroes them, four-byte numbers (`crates/node/src/web/memory.rs`), for a message
+/// handing over `pieces`. A
 /// native host takes a reply as it is, and Node's typed array keeps a buffer only once it holds
 /// nothing past its bytes, so there no room is kept.
 #[must_use]
 pub const fn room(pieces: usize) -> usize {
     cfg_select! {
-        target_family = "wasm" => 1 + 5 + 10 + 4 * (3 + 2 * (3 + pieces) + 2 * (1 + pieces)),
+        target_family = "wasm" => 1 + 5 + 10 + 4 * (4 + 2 * (3 + pieces) + 2 * (1 + pieces)),
         _ => {
             let _ = pieces;
             0

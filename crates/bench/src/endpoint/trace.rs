@@ -148,15 +148,17 @@ struct Case {
 
 impl Case {
     fn new(kind: Kind, peer: Key) -> Self {
-        let endpoint = Endpoint::new(Config {
-            secret: [7; 32],
-            alpn: stock::ALPN.to_vec(),
-            relay: Some((
-                Url::decode("http://127.0.0.1:1").expect("relay url"),
-                Some(stock::TOKEN.to_owned()),
-            )),
-            roots: None,
-        })
+        let endpoint = Endpoint::new(
+            &[7; 32],
+            Config {
+                alpn: stock::ALPN.to_vec(),
+                relay: Some((
+                    Url::decode("http://127.0.0.1:1").expect("relay url"),
+                    Some(stock::TOKEN.to_owned()),
+                )),
+                roots: None,
+            },
+        )
         .expect("endpoint");
         Self {
             kind,
@@ -407,12 +409,14 @@ const fn expected(kind: Kind, state: State, input: Input) -> Option<&'static str
 }
 
 pub(crate) fn trace() -> bool {
-    let peer = Endpoint::new(Config {
-        secret: [9; 32],
-        alpn: stock::ALPN.to_vec(),
-        relay: None,
-        roots: None,
-    })
+    let peer = Endpoint::new(
+        &[9; 32],
+        Config {
+            alpn: stock::ALPN.to_vec(),
+            relay: None,
+            roots: None,
+        },
+    )
     .expect("peer")
     .key();
     let mut pass = true;

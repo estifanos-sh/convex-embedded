@@ -52,6 +52,21 @@ async function run(browser: string): Promise<SlotReport> {
       },
       path,
       slot: (at) => new BrowserSlot(at),
+      tear: async (at, name, size) => {
+        const root = await navigator.storage.getDirectory();
+        const file = await root.getFileHandle(`${at}-slot-${name}`);
+        const handle: unknown = await Reflect.apply(
+          Reflect.get(file, "createSyncAccessHandle"),
+          file,
+          [],
+        );
+        try {
+          Reflect.apply(Reflect.get(Object(handle), "truncate"), handle, [size]);
+          Reflect.apply(Reflect.get(Object(handle), "flush"), handle, []);
+        } finally {
+          Reflect.apply(Reflect.get(Object(handle), "close"), handle, []);
+        }
+      },
       place: async () => ({ root: pack.root, files: [] }),
       endpoint: (store) => {
         if (!(store instanceof WasmAddon)) throw new Error("slot: the store is not the module's");
@@ -79,7 +94,7 @@ addEventListener("message", (event: MessageEvent<string>) => {
     (error: unknown) =>
       postMessage({
         op: "failed",
-        error: error instanceof Error ? (error.stack ?? error.message) : String(error),
+        error: error instanceof Error ? `${error.message}\n${error.stack ?? ""}` : String(error),
       } satisfies Told),
   );
 });

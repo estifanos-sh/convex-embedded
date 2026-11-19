@@ -678,11 +678,12 @@ export const BINDING_DECLARATION = {
         browse: { keys: "bytes" },
         // The device's key for the partition the store stands in, held in the host's secret slot
         // `name` (docs/spec/sync/keys.yaml, Slot): `slot` reads it, answered `slotted`; `fill`
-        // writes the 32-byte seed `secret` to a slot that held none, answered `filled`; `keyed`,
-        // the store holds it, its Ed25519 public `key`.
+        // writes the 32-byte seed `secret` to a slot that held none, answered `filled`, released
+        // last in its turn, whose reply its host wipes once read; `keyed`, the Ed25519 public
+        // `key` of the partition the store stands in once it holds it, none while it holds none.
         slot: { op: "u32", name: "str" },
         fill: { op: "u32", name: "str", secret: "bytes" },
-        keyed: { key: "bytes" },
+        keyed: { key: "bytes?" },
       },
     },
   },
@@ -690,8 +691,8 @@ export const BINDING_DECLARATION = {
   // reads it back to set the store up when the pack is installed.
   core: { input: "CoreInput", effect: "CoreEffect", pack: "Schema" },
   performer: {
-    effects: ["connect", "send", "close", "upload", "download", "cancel", "fetch"],
-    completions: ["connected", "closed", "uploaded", "downloaded", "fetched"],
+    effects: ["connect", "send", "close", "upload", "download", "cancel", "fetch", "slot", "fill"],
+    completions: ["connected", "closed", "uploaded", "downloaded", "fetched", "slotted", "filled"],
   },
   operations: {
     "identity.read": { returns: "IdentityState" },

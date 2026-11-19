@@ -372,7 +372,7 @@ sealed interface CoreEffect {
   data class Browse(val keys: ByteArray) : CoreEffect
   data class Slot(val op: Long, val name: String) : CoreEffect
   data class Fill(val op: Long, val name: String, val secret: ByteArray) : CoreEffect
-  data class Keyed(val key: ByteArray) : CoreEffect
+  data class Keyed(val key: ByteArray? = null) : CoreEffect
 }
 
 internal fun writeScalar(out: Writer, value: Scalar) {
@@ -2346,7 +2346,7 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
     }
     is CoreEffect.Keyed -> {
       out.u32(27L)
-      out.bytes(value.key)
+      out.option(value.key) { o0 -> out.bytes(o0) }
     }
   }
 }
@@ -2484,7 +2484,7 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       CoreEffect.Fill(op = f_op, name = f_name, secret = f_secret)
     }
     else -> {
-      val f_key = input.bytes()
+      val f_key = input.option { input.bytes() }
       CoreEffect.Keyed(key = f_key)
     }
   }

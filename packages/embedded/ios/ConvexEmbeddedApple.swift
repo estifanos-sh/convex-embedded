@@ -237,6 +237,42 @@ public final class ConvexEmbeddedApple: NSObject {
   #if CONVEX_EMBEDDED_DIAGNOSTICS
   /// `task_info(TASK_VM_INFO)`'s `phys_footprint` and `ledger_phys_footprint_peak`, in bytes, or
   /// nothing when the call fails. They are what the system's memory limit acts on.
+  /// What the secret slot `name` holds (docs/spec/sync/keys.yaml, Slot), nil when it is empty: the
+  /// Keychain item `Slot.swift` reads, one an app whichever store asks. The seed is lent to `done`
+  /// for the call, then wiped.
+  @objc public func slotRead(
+    _ store: String, name: String, done: @escaping (String?, NSMutableData?) -> Void
+  ) {
+    Self.storeQueue.async {
+      do {
+        guard let secret = try Slot().read(name) else { return done(nil, nil) }
+        let lent = NSMutableData(bytes: secret, length: secret.count)
+        Slot.wipe(secret)
+        done(nil, lent)
+        lent.resetBytes(in: NSRange(location: 0, length: lent.length))
+      } catch {
+        done(Self.text(error), nil)
+      }
+    }
+  }
+
+  /// Writes `secret` to the empty slot `name`, wiping `secret` and the copy made of it once written.
+  @objc public func slotFill(
+    _ store: String, name: String, secret: NSMutableData, done: @escaping (String?) -> Void
+  ) {
+    Self.storeQueue.async {
+      let bytes = [UInt8](UnsafeRawBufferPointer(start: secret.bytes, count: secret.length))
+      secret.resetBytes(in: NSRange(location: 0, length: secret.length))
+      defer { Slot.wipe(bytes) }
+      do {
+        try Slot().fill(name, bytes)
+        done(nil)
+      } catch {
+        done(Self.text(error))
+      }
+    }
+  }
+
   @objc public func memory() -> [Double] {
     var info = task_vm_info_data_t()
     var count = mach_msg_type_number_t(
