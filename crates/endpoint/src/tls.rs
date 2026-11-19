@@ -276,7 +276,7 @@ pub(crate) struct Tls {
 impl Tls {
     pub(crate) fn new(
         signer: Signer,
-        alpn: &[u8],
+        offers: &[Vec<u8>],
         #[cfg(feature = "stream")] roots: RootCertStore,
     ) -> Result<Self, Error> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -295,14 +295,14 @@ impl Tls {
         ));
         client.enable_early_data = true;
         client.enable_sni = false;
-        client.alpn_protocols = vec![alpn.to_vec()];
+        client.alpn_protocols = offers.to_vec();
 
         let mut server = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_client_cert_verifier(Arc::new(ClientCheck(Arc::clone(&provider))))
             .with_cert_resolver(resolve);
         server.max_early_data_size = u32::MAX;
-        server.alpn_protocols = vec![alpn.to_vec()];
+        server.alpn_protocols = offers.to_vec();
 
         #[cfg(feature = "stream")]
         let (relay, qad) = {

@@ -5,7 +5,7 @@ import type { Reader } from "../lib/reader";
 import { reply } from "../storage/call";
 import type { WasmAddon } from "./addon";
 import type { WasmInstance } from "./instance";
-import type { Dialed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Dialed, Gated } from "../../../../docs/spec/sync/peers.yaml";
 import type { Slot } from "../../../../docs/spec/sync/keys.yaml";
 
 /** What the endpoint reported, in order. */
@@ -16,7 +16,10 @@ export type Heard =
   | { kind: "received"; link: number; bytes: Uint8Array }
   /** A link's stream takes bytes again after refusing some. */
   | { kind: "writable"; link: number }
-  /** A link ended; `ended` is the endpoint's name for why (`endpoint::Ended`). */
+  /**
+   * A link ended; `ended` is the endpoint's name for why (`endpoint::Ended`), a refusal's being
+   * its `EMBEDDED_PEER_REFUSED` reason.
+   */
   | { kind: "ended"; link: number; ended: string }
   /** A dial's link, or none when the key cannot be dialed. */
   | { kind: "dialed"; key: Uint8Array; link: number | undefined }
@@ -50,12 +53,13 @@ export class Endpoint {
 
   /**
    * Opens an endpoint under the device key `store`'s secret slot holds ({@link Slot}), once its
-   * host's `device` names it, speaking `alpn`, reachable through `relay` and admitted there by its
-   * `token`, and dials the relay while `online`.
+   * host's `device` names it, speaking the runtime of wire contract `contract` and schema `schema`
+   * ({@link Gated}), reachable through `relay` and admitted there by its `token`, and dials the
+   * relay while `online`.
    */
   static open(
     store: WasmAddon,
-    alpn: string,
+    runtime: { contract: string; schema: string },
     relay: { url: string; token?: string } | undefined,
     online: boolean,
     heard: (heard: Heard) => void,
@@ -63,7 +67,8 @@ export class Endpoint {
     const { instance } = store;
     const request = new Writer();
     request.u32(store.handle);
-    request.str(alpn);
+    request.str(runtime.contract);
+    request.str(runtime.schema);
     for (const text of [relay?.url, relay?.token]) {
       if (text === undefined) request.byte(0);
       else {

@@ -38,7 +38,7 @@ use bytes::{Bytes, BytesMut};
 use noq_proto::{
     ClientConfig, Connection, ConnectionError, ConnectionHandle, DatagramEvent, Dir, EcnCodepoint,
     EndpointConfig, Event as Quic, FourTuple, PathEvent, PathId, PathStatus, ServerConfig,
-    StreamEvent, StreamId, TransportConfig, TransportErrorCode, VarInt,
+    StreamEvent, StreamId, TransportConfig, VarInt,
 };
 
 pub use backoff::Backoff;
@@ -153,10 +153,77 @@ impl Url {
     }
 }
 
+/// The runtime a link speaks, the one gate its handshake holds (docs/spec/sync/peers.yaml, Gated):
+/// the wire contract and the schema, offered as `ce/<contract>/<schema>` and then `ce/<contract>`,
+/// so another contract fails the TLS handshake and another schema negotiates the short form.
+pub struct Protocol {
+    pub contract: String,
+    pub schema: String,
+}
+
+impl Protocol {
+    /// The application protocols each end offers, in order.
+    #[must_use]
+    pub fn offers(&self) -> [Vec<u8>; 2] {
+        let short = format!("ce/{}", self.contract);
+        [
+            format!("{short}/{}", self.schema).into_bytes(),
+            short.into_bytes(),
+        ]
+    }
+}
+
+// docs/spec/errors/codes.yaml, PeerRefused
+/// Why a link was refused: the reasons of `EMBEDDED_PEER_REFUSED`, each its own QUIC application
+/// close code, so the far end reads the reason from the close alone. Another contract is refused
+/// by TLS itself, its `no_application_protocol` alert.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Refusal {
+    Contract,
+    Schema,
+    Identity,
+    Limit,
+}
+
+impl Refusal {
+    /// The reason's name, as `EMBEDDED_PEER_REFUSED`'s `data.reason` spells it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Contract => "contract",
+            Self::Schema => "schema",
+            Self::Identity => "identity",
+            Self::Limit => "limit",
+        }
+    }
+
+    const fn code(self) -> u32 {
+        match self {
+            Self::Contract => 1,
+            Self::Schema => 2,
+            Self::Identity => 3,
+            Self::Limit => 4,
+        }
+    }
+
+    fn decode(code: VarInt) -> Option<Self> {
+        match code.into_inner() {
+            1 => Some(Self::Contract),
+            2 => Some(Self::Schema),
+            3 => Some(Self::Identity),
+            4 => Some(Self::Limit),
+            _ => None,
+        }
+    }
+}
+
+/// TLS's `no_application_protocol` alert as QUIC's `CRYPTO_ERROR` carries it (RFC 9001 4.8).
+const NO_APPLICATION_PROTOCOL: u64 = 0x100 + 120;
+
 /// What an endpoint is opened with, beside its seed.
 pub struct Config {
-    /// The one application protocol its links speak; a dial or accept of another is refused.
-    pub alpn: Vec<u8>,
+    /// The runtime its links speak.
+    pub protocol: Protocol,
     /// The relay it is reachable through, and the bearer token that relay admits.
     pub relay: Option<(Url, Option<String>)>,
     /// The certificates a relay's is checked against, DER; `None` is the `WebPKI` roots.
@@ -196,8 +263,9 @@ pub enum Ended {
     Closed,
     /// QUIC's idle deadline passed with nothing heard.
     Idle,
-    /// The handshake was refused: the wrong key, the wrong protocol, or no certificate.
-    Refused,
+    /// Either end refused the link: TLS for another contract, the wrong key or no certificate,
+    /// or an end's close with the reason's code.
+    Refused(Refusal),
     /// The connection failed otherwise: a transport error past the handshake, or no version or
     /// connection id left to speak.
     Lost,
@@ -246,32 +314,38 @@ pub enum Event {
 }
 
 impl Ended {
-    /// The name a host reports this by.
+    /// The name a host reports this by: a refusal's is its reason's.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Closed => "closed",
             Self::Idle => "idle",
-            Self::Refused => "refused",
+            Self::Refused(refusal) => refusal.name(),
             Self::Lost => "lost",
         }
     }
 
     /// A handshake refusal is QUIC's `CRYPTO_ERROR`, a TLS alert (RFC 9000 20.1), raised here or
-    /// sent by the peer; any other transport error is a loss.
+    /// sent by the peer: no common protocol is another contract, any other alert the wrong key or
+    /// no certificate. An application close with a reason's code is that refusal; any other
+    /// transport error is a loss.
     fn decode(reason: &ConnectionError) -> Self {
-        let refused = |code: TransportErrorCode| (0x100..0x200).contains(&u64::from(code));
-        match reason {
-            ConnectionError::TimedOut => Self::Idle,
-            ConnectionError::TransportError(error) if refused(error.code) => Self::Refused,
-            ConnectionError::ConnectionClosed(close) if refused(close.error_code) => Self::Refused,
-            ConnectionError::ApplicationClosed(_)
-            | ConnectionError::ConnectionClosed(_)
-            | ConnectionError::Reset
-            | ConnectionError::LocallyClosed => Self::Closed,
-            ConnectionError::TransportError(_)
-            | ConnectionError::VersionMismatch
-            | ConnectionError::CidsExhausted => Self::Lost,
+        let (code, otherwise) = match reason {
+            ConnectionError::TimedOut => return Self::Idle,
+            ConnectionError::ApplicationClosed(close) => {
+                return Refusal::decode(close.error_code).map_or(Self::Closed, Self::Refused);
+            }
+            ConnectionError::Reset | ConnectionError::LocallyClosed => return Self::Closed,
+            ConnectionError::VersionMismatch | ConnectionError::CidsExhausted => {
+                return Self::Lost;
+            }
+            ConnectionError::TransportError(error) => (u64::from(error.code), Self::Lost),
+            ConnectionError::ConnectionClosed(close) => (u64::from(close.error_code), Self::Closed),
+        };
+        match code {
+            NO_APPLICATION_PROTOCOL => Self::Refused(Refusal::Contract),
+            0x100..0x200 => Self::Refused(Refusal::Identity),
+            _ => otherwise,
         }
     }
 }
@@ -341,6 +415,8 @@ struct Mapping {
 
 pub struct Endpoint {
     key: Key,
+    /// The full offer, `ce/<contract>/<schema>`: a link that negotiated another is refused `schema`.
+    full: Vec<u8>,
     quic: noq_proto::Endpoint,
     tls: Tls,
     transport: Arc<TransportConfig>,
@@ -412,6 +488,36 @@ fn canonical(addr: SocketAddr) -> SocketAddr {
     SocketAddr::new(addr.ip().to_canonical(), addr.port())
 }
 
+/// The key `conn`'s far end proved in its certificate.
+fn proven(conn: &Connection) -> Option<Key> {
+    conn.crypto_session()
+        .peer_identity()
+        .and_then(|any| {
+            any.downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
+                .ok()
+        })
+        .and_then(|certs| certs.first().and_then(|cert| tls::certified(cert)))
+}
+
+/// Whether `conn` negotiated `full`, the offer naming this end's schema; another schema
+/// negotiates the short offer.
+fn speaks(conn: &Connection, full: &[u8]) -> bool {
+    conn.crypto_session()
+        .handshake_data()
+        .and_then(|any| {
+            any.downcast::<noq_proto::crypto::rustls::HandshakeData>()
+                .ok()
+        })
+        .and_then(|data| data.protocol)
+        .is_some_and(|protocol| protocol == full)
+}
+
+/// Closes `conn` under `refusal`'s code, before its link opens or carries a byte.
+fn refused(now: Instant, conn: &mut Connection, refusal: Refusal) -> Ended {
+    conn.close(now, VarInt::from_u32(refusal.code()), Bytes::new());
+    Ended::Refused(refusal)
+}
+
 /// A rejected 0-RTT discarded the stream a dialer opened before the handshake, and any bytes
 /// written to it: the stream opens again, or the link is lost when bytes went into it.
 fn rejected(
@@ -458,6 +564,7 @@ impl Endpoint {
     pub fn new(secret: &[u8; 32], config: Config) -> Option<Self> {
         let signer = tls::Signer::new(secret)?;
         let key = signer.key();
+        let offers = config.protocol.offers();
         #[cfg(feature = "stream")]
         let tls = {
             let roots = match config.roots {
@@ -472,18 +579,20 @@ impl Endpoint {
                 }
                 None => tls::roots(),
             };
-            Tls::new(signer, &config.alpn, roots).ok()?
+            Tls::new(signer, &offers, roots).ok()?
         };
         #[cfg(not(feature = "stream"))]
-        let tls = Tls::new(signer, &config.alpn).ok()?;
+        let tls = Tls::new(signer, &offers).ok()?;
         let transport = Arc::new(transport());
         let mut server = ServerConfig::with_crypto(Arc::clone(&tls.server) as Arc<_>);
         server.transport_config(Arc::clone(&transport));
         let mut endpoint = EndpointConfig::default();
         // iroh 1.4.1 `socket.rs`: a stock peer drops packets whose fixed bit is clear.
         endpoint.grease_quic_bit(false);
+        let [full, _] = offers;
         Some(Self {
             key,
+            full,
             quic: noq_proto::Endpoint::new(Arc::new(endpoint), Some(Arc::new(server)), true),
             tls,
             transport,
@@ -778,12 +887,26 @@ impl Endpoint {
 
     /// Closes `link`, whose `Ended` is the next event.
     pub fn close(&mut self, now: Instant, link: Link) {
+        self.end(now, link, Ended::Closed, VarInt::from_u32(0));
+    }
+
+    /// Closes `link` refused for `refusal`, which its peer's `Ended` names too.
+    pub fn refuse(&mut self, now: Instant, link: Link, refusal: Refusal) {
+        self.end(
+            now,
+            link,
+            Ended::Refused(refusal),
+            VarInt::from_u32(refusal.code()),
+        );
+    }
+
+    fn end(&mut self, now: Instant, link: Link, ended: Ended, code: VarInt) {
         self.touch(link.0);
         let Some(mut slot) = self.slots.get_mut(link.0 as usize).and_then(Option::take) else {
             return;
         };
-        slot.conn.close(now, VarInt::from_u32(0), Bytes::new());
-        self.gone(link, &mut slot, Ended::Closed);
+        slot.conn.close(now, code, Bytes::new());
+        self.gone(link, &mut slot, ended);
         self.slots[link.0 as usize] = Some(slot);
     }
 
@@ -1201,20 +1324,21 @@ impl Endpoint {
             } => (peer, stream, *dialed, opened, blocked, *early, *relay_path),
         };
         match event {
+            // A dialer on the short offer withheld its link at `Connected` and closes once the
+            // handshake is confirmed, unless the acceptor's close came first: a close before then
+            // is resent until the close timer ends it (86 datagrams to 8, `bench endpoint gated`).
+            Quic::HandshakeConfirmed if dialed && !*opened => {
+                return Some(refused(now, conn, Refusal::Schema));
+            }
             Quic::Connected => {
-                let proven = conn
-                    .crypto_session()
-                    .peer_identity()
-                    .and_then(|any| {
-                        any.downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
-                            .ok()
-                    })
-                    .and_then(|certs| certs.first().and_then(|cert| tls::certified(cert)));
-                let Some(proven) = proven.filter(|proven| peer.is_none_or(|peer| peer == *proven))
+                let Some(proven) =
+                    proven(conn).filter(|proven| peer.is_none_or(|peer| peer == *proven))
                 else {
-                    conn.close(now, VarInt::from_u32(0), Bytes::new());
-                    return Some(Ended::Refused);
+                    return Some(refused(now, conn, Refusal::Identity));
                 };
+                if !speaks(conn, &self.full) {
+                    return (!dialed).then(|| refused(now, conn, Refusal::Schema));
+                }
                 if let Some(lost) = rejected(now, conn, stream, early) {
                     return Some(lost);
                 }

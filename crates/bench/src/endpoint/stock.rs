@@ -10,11 +10,20 @@
 use std::io::BufRead as _;
 use std::str::FromStr as _;
 
+use host::endpoint::Protocol;
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey};
 
-/// The application protocol every link of the gate speaks.
-pub(crate) const ALPN: &[u8] = b"convex-embedded/gate/0";
+/// The runtime every link of the gate speaks (`bench/spoken.ts`, `STOCK`).
+pub(crate) fn protocol() -> Protocol {
+    Protocol {
+        contract: "gate".to_owned(),
+        schema: "0".to_owned(),
+    }
+}
+
+/// The full form of [`protocol`]'s offers, the one a stock peer offers and accepts.
+pub(crate) const ALPN: &[u8] = b"ce/gate/0";
 
 /// The port the TLS relay answers QUIC address discovery on, the one iroh's relays use.
 const QAD: u16 = 7842;

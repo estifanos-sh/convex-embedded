@@ -1,43 +1,63 @@
-//! The device's key (docs/spec/sync/keys.yaml, Slot): the Ed25519 seed of the partition the store
-//! stands in, kept in the host's secret slot for that partition's principal. The core asks for it
-//! whenever the store stands in a partition whose slot it has not read, draws a seed from the
-//! sealing stream only when the slot answers empty, and has it written once. A slot that fails is
-//! not asked again until the store stands in another partition or opens again.
+//! The device's key (docs/spec/sync/keys.yaml, Slot): the Ed25519 seed of the deployment the store
+//! was started against and the partition it stands in, kept in the host's secret slot for that
+//! deployment's principal. The core asks for it whenever the store stands in a deployment and
+//! partition whose slot it has not read, draws a seed from the sealing stream only when the slot
+//! answers empty, and has it written once. A slot that fails is not asked again until the store
+//! stands in another deployment or partition, or opens again.
 
 use binding::{CoreEffect, HostFailure, Writer};
 use seal::{Entropy, Seed};
 use storage::EmbeddedStore;
-use value::{Domain, Hex};
+use value::{Domain, Hasher, Hex};
 use zeroize::Zeroize as _;
 
 use crate::outbox::Outbox;
+
+/// Whose slot a state is: the deployment's origin and the partition's key.
+struct Owner {
+    deployment: String,
+    key: String,
+}
+
+impl Owner {
+    /// The slot's name: a digest of its kind, the deployment and the partition's key, so a
+    /// principal two deployments share holds a key in each, and every host can file it under any
+    /// name it stores.
+    fn name(&self) -> String {
+        let mut name = Hasher::new(Domain::SEAL_SLOT);
+        name.bytes(b"device")
+            .bytes(self.deployment.as_bytes())
+            .bytes(self.key.as_bytes());
+        Hex::encode(&name.finish())
+    }
+}
 
 #[derive(Default)]
 enum State {
     #[default]
     Unread,
-    /// The slot of the partition `key` was asked for under `op`.
+    /// The slot of `owner` was asked for under `op`.
     Reading {
         op: u32,
-        key: String,
+        owner: Owner,
     },
     /// That slot was empty: `seed`, drawn for it, is written to the slot `name` under `op`, its
     /// `fill` still to be released while `owed`.
     Filling {
         op: u32,
-        key: String,
+        owner: Owner,
         name: String,
         seed: Seed,
         owed: bool,
     },
-    /// The partition `key`'s seed, which signs under `public`.
+    /// The seed of `owner`, which signs under `public`.
     Held {
-        key: String,
+        owner: Owner,
         seed: Seed,
         public: [u8; 32],
     },
     Failed {
-        key: String,
+        owner: Owner,
     },
 }
 
@@ -48,40 +68,59 @@ pub(crate) struct Slot {
     op: u32,
     /// The public key the host was last told the store holds, none until it was told one.
     told: Option<[u8; 32]>,
+    /// The origin of the deployment the host's `start` named last, none before one did: no slot is
+    /// asked for before it.
+    deployment: Option<String>,
     /// Whether the reply of the turn under way holds the seed of a `fill`, which every edge that
     /// carries it wipes once it read it; cleared as each turn begins.
     pub(crate) sealed: bool,
 }
 
 impl Slot {
-    fn key(&self) -> Option<&str> {
+    /// The store was started against the deployment at `origin`, whose slots it stands in from
+    /// the end of this turn.
+    pub(crate) fn deploy(&mut self, origin: String) {
+        self.deployment = Some(origin);
+    }
+
+    fn owner(&self) -> Option<&Owner> {
         match &self.state {
             State::Unread => None,
-            State::Reading { key, .. }
-            | State::Filling { key, .. }
-            | State::Held { key, .. }
-            | State::Failed { key } => Some(key),
+            State::Reading { owner, .. }
+            | State::Filling { owner, .. }
+            | State::Held { owner, .. }
+            | State::Failed { owner } => Some(owner),
         }
     }
 
-    /// Asks for the slot of the partition the store stands in, unless it is the one read or being
-    /// read, and tells the host the key the store holds there whenever that differs from what it
-    /// was last told. A seed being written is let finish first, so no slot is ever filled twice.
-    /// Run at the end of every turn, after everything that can move the store.
+    /// Whether `owner` is the deployment and partition the store stands in.
+    fn stands(&self, owner: &Owner, store: &EmbeddedStore) -> bool {
+        self.deployment.as_deref() == Some(owner.deployment.as_str())
+            && store.identity().named(&owner.key)
+    }
+
+    /// Asks for the slot of the deployment and partition the store stands in, unless it is the one
+    /// read or being read, and tells the host the key the store holds there whenever that differs
+    /// from what it was last told. A seed being written is let finish first, so no slot is ever
+    /// filled twice. Run at the end of every turn, after everything that can move the store.
     pub(crate) fn stand(&mut self, store: &EmbeddedStore, outbox: &mut Outbox) {
-        if !matches!(self.state, State::Filling { .. })
-            && !self.key().is_some_and(|key| store.identity().named(key))
+        if let Some(deployment) = &self.deployment
+            && !matches!(self.state, State::Filling { .. })
+            && !self.owner().is_some_and(|owner| self.stands(owner, store))
         {
-            let key = store.identity().key();
+            let owner = Owner {
+                deployment: deployment.clone(),
+                key: store.identity().key(),
+            };
             self.op = self.op.wrapping_add(1);
             outbox.effect(&CoreEffect::Slot {
                 op: self.op,
-                name: name(&key),
+                name: owner.name(),
             });
-            self.state = State::Reading { op: self.op, key };
+            self.state = State::Reading { op: self.op, owner };
         }
         let held = match &self.state {
-            State::Held { key, public, .. } if store.identity().named(key) => Some(*public),
+            State::Held { owner, public, .. } if self.stands(owner, store) => Some(*public),
             _ => None,
         };
         if held != self.told {
@@ -102,8 +141,8 @@ impl Slot {
         sealing: &mut Entropy,
         outbox: &mut Outbox,
     ) {
-        let key = match std::mem::take(&mut self.state) {
-            State::Reading { op: asked, key } if asked == op => key,
+        let owner = match std::mem::take(&mut self.state) {
+            State::Reading { op: asked, owner } if asked == op => owner,
             state => {
                 self.state = state;
                 drop(secret.and_then(Seed::take));
@@ -113,18 +152,18 @@ impl Slot {
         match (secret, failure) {
             (secret, Some(failure)) => {
                 drop(secret.and_then(Seed::take));
-                self.fail(key, failure.message, outbox);
+                self.fail(owner, failure.message, outbox);
             }
             (Some(secret), None) => match Seed::take(secret) {
-                Some(seed) => self.hold(key, seed),
-                None => self.fail(key, "the slot holds no 32-byte seed".to_owned(), outbox),
+                Some(seed) => self.hold(owner, seed),
+                None => self.fail(owner, "the slot holds no 32-byte seed".to_owned(), outbox),
             },
             (None, None) => {
                 self.op = self.op.wrapping_add(1);
                 self.state = State::Filling {
                     op: self.op,
-                    name: name(&key),
-                    key,
+                    name: owner.name(),
+                    owner,
                     seed: Seed::fresh(sealing),
                     owed: true,
                 };
@@ -138,15 +177,15 @@ impl Slot {
         match std::mem::take(&mut self.state) {
             State::Filling {
                 op: asked,
-                key,
+                owner,
                 seed,
                 owed: false,
                 ..
             } if asked == op => match failure {
-                None => self.hold(key, seed),
+                None => self.hold(owner, seed),
                 Some(failure) => {
                     drop(seed);
-                    self.fail(key, failure.message, outbox);
+                    self.fail(owner, failure.message, outbox);
                 }
             },
             state => self.state = state,
@@ -193,30 +232,28 @@ impl Slot {
         }
     }
 
-    /// The seed of the partition the store stands in, once its slot answered it.
+    /// The seed of the deployment and partition the store stands in, once its slot answered it.
     pub(crate) fn seed(&self, store: &EmbeddedStore) -> Option<&Seed> {
         match &self.state {
-            State::Held { key, seed, .. } if store.identity().named(key) => Some(seed),
+            State::Held { owner, seed, .. } if self.stands(owner, store) => Some(seed),
             _ => None,
         }
     }
 
-    fn hold(&mut self, key: String, seed: Seed) {
+    fn hold(&mut self, owner: Owner, seed: Seed) {
         let public = seed.key();
-        self.state = State::Held { key, seed, public };
+        self.state = State::Held {
+            owner,
+            seed,
+            public,
+        };
     }
 
-    fn fail(&mut self, key: String, error: String, outbox: &mut Outbox) {
+    fn fail(&mut self, owner: Owner, error: String, outbox: &mut Outbox) {
         outbox.effect(&CoreEffect::Trace {
             span: "slot".to_owned(),
             error,
         });
-        self.state = State::Failed { key };
+        self.state = State::Failed { owner };
     }
-}
-
-/// The slot's name: a digest of the partition's key, so every host can file it under any name it
-/// stores.
-fn name(key: &str) -> String {
-    Hex::encode(&Domain::SEAL_SLOT.hash(key.as_bytes()))
 }

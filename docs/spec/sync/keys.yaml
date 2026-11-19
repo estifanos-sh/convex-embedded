@@ -112,17 +112,23 @@ Entropy:
 Slot:
   rule: >-
     A device's key, the Ed25519 seed its endpoint and its keyrings' entries sign with, lives in its
-    host's secret slot, one per principal (sync/auth/partitions.yaml, Principal), named by a digest
-    of the partition's key and never in the store, so a reset, a clear or an emptied store keeps it
-    and the same principal signing in again finds it. The core asks for the slot of the partition
-    the store stands in at the end of each turn that finds it standing in one whose slot it has not
-    read, the open's own turn included, so no call is needed; a slot that answers empty is filled
-    once with a seed drawn from the sealing stream (Entropy), the store holding the key only once
-    the fill is written; a filled slot is never written again, and one that fails is not read
-    again until the store stands in another partition or opens again. An answer to a read the
-    store has since moved away from is dropped, its seed wiped, and the slot of the partition it
-    stands in is asked anew; a fill under way is let finish first, so no slot is filled twice. The
-    core tells its host the key it holds for the partition it stands in each time that changes,
+    host's secret slot, one per deployment and principal (sync/auth/partitions.yaml, Principal),
+    named by a digest of its kind `device`, the deployment (the origin, lowercase, of the URL the
+    host's `start` names) and the partition's key, and never in the store, so a reset, a clear or
+    an emptied store keeps it, the same principal signing in again finds it, and a principal two
+    deployments share in one sandbox or origin (an issuer whose subjects name no deployment, as
+    Clerk's and Auth0's do not) holds a key in each, its devices unlinkable across them. The core
+    asks for the slot of the deployment and partition the store stands in at the end of each turn
+    that finds it started against a deployment and standing in a partition whose slot it has not
+    read, the turn that takes the host's `start` included, so no other call is needed, and a
+    store never started holds no key; a slot that answers empty is filled once with a seed drawn
+    from the sealing stream (Entropy), the store holding the key only once the fill is written; a
+    filled slot is never written again, and one that fails is not read again until the store
+    stands in another deployment or partition, or opens again. An answer to a read the store has
+    since moved away from is dropped, its seed wiped, and the slot of the deployment and partition
+    it stands in is asked anew; a fill under way is let finish first, so no slot is filled twice. A
+    slot named another way, an earlier layout's, is never read again. The core tells its host the
+    key it holds for the deployment and partition it stands in each time that changes,
     none while it holds none there. A slot is absent or whole: a host writes it apart and moves it
     into place, so a crash never leaves one torn, and one shorter than whole, or sealed under a
     wrapping key the host no longer holds (an application's files restored to another device), can

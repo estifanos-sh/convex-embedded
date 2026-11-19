@@ -118,9 +118,10 @@ impl Core {
                 .outbox
                 .settle(call, failed(&Failure::from(self.refused())));
         }
-        if let Err(failure) = RemoteConfig::try_from(options.clone()) {
-            return self.outbox.settle(call, failed(&failure));
-        }
+        let config = match RemoteConfig::try_from(options.clone()) {
+            Ok(config) => config,
+            Err(failure) => return self.outbox.settle(call, failed(&failure)),
+        };
         if let Some(Err(failure)) = self
             .handlers
             .as_ref()
@@ -128,6 +129,8 @@ impl Core {
         {
             return self.outbox.settle(call, failed(&failure));
         }
+        self.slot
+            .deploy(config.deployment_url.origin().to_ascii_lowercase());
         self.replication.terminal = None;
         self.hosted.stir();
         if self.replication.options.as_ref() != Some(&options) {

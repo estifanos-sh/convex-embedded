@@ -16,7 +16,8 @@ function endpoint(module: unknown, store: CoreAddon): Uint8Array {
   if (typeof open !== "function") throw new Error("slot: the addon has no Endpoint.open");
   const opened: unknown = Reflect.apply(open, Endpoint, [
     store,
-    "convex-embedded/slot",
+    "slot",
+    "0",
     undefined,
     () => undefined,
   ]);

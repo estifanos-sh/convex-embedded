@@ -72,7 +72,7 @@ async function run(browser: string): Promise<SlotReport> {
         if (!(store instanceof WasmAddon)) throw new Error("slot: the store is not the module's");
         const opened = Endpoint.open(
           store,
-          "convex-embedded/slot",
+          { contract: "slot", schema: "0" },
           undefined,
           false,
           () => undefined,

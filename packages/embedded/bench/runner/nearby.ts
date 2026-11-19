@@ -8,6 +8,7 @@ import { createInterface, type Interface } from "node:readline";
 
 import { type Browser, type BrowserContext, chromium, webkit } from "playwright";
 
+import { NEARBY, STOCK } from "../spoken.ts";
 import { record } from "./json.ts";
 
 /**
@@ -417,7 +418,7 @@ export class NearbyCheck {
         ["webkit", persistent],
       ] as const) {
         const device = await tab(name, browser, origin);
-        device.order({ kind: "open", relay: url, alpn: "convex-embedded/nearby" });
+        device.order({ kind: "open", relay: url, runtime: NEARBY });
         device.key = (await device.take("its key", (report) => report.kind === "key")).key ?? "";
         await device.take("the relay's handshake", (report) => report.kind === "relayed");
         console.log(`nearby ${name}: key ${device.key.slice(0, 16)}… relayed`);
@@ -441,7 +442,7 @@ export class NearbyCheck {
       const heap = await Origin.open(page, counted);
       origins.push(heap);
       const counting = await tab("chromium heap", first, heap);
-      counting.order({ kind: "open", relay: url, alpn: "convex-embedded/gate/0" });
+      counting.order({ kind: "open", relay: url, runtime: STOCK });
       const key = (await counting.take("its key", (report) => report.kind === "key")).key ?? "";
       await counting.take("the relay's handshake", (report) => report.kind === "relayed");
       counting.order({ kind: "echo" });
@@ -469,12 +470,12 @@ export class NearbyCheck {
    */
   private async gated(browser: Browser, origin: Origin, gated: string): Promise<boolean> {
     const admitted = await tab("chromium gated", browser, origin);
-    admitted.order({ kind: "open", relay: gated, token: TOKEN, alpn: "convex-embedded/nearby" });
+    admitted.order({ kind: "open", relay: gated, token: TOKEN, runtime: NEARBY });
     const relayed = await admitted.take("the gated relay's handshake", (report) => {
       return report.kind === "relayed" || report.kind === "down";
     });
     const refused = await tab("chromium refused", browser, origin);
-    refused.order({ kind: "open", relay: gated, alpn: "convex-embedded/nearby" });
+    refused.order({ kind: "open", relay: gated, runtime: NEARBY });
     const denied = await refused.take("the gated relay's refusal", (report) => {
       return report.kind === "relayed" || report.kind === "down";
     });

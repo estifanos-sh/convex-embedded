@@ -2,7 +2,10 @@ import { embeddedSchema } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
 import { ProcessClient } from "../../src/client/process";
-import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
+import {
+  CURRENT_WIRE_CONTRACT_ID,
+  EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+} from "../../src/contract/wire";
 import { Hex } from "../../src/lib/digest";
 import { getTimerTime } from "../../src/lib/time";
 import type { CoreAddon } from "../../src/storage/loop";
@@ -71,6 +74,12 @@ const INPUTS = [
   "filled",
 ];
 
+/**
+ * The deployments a store is started against: every step but the deployments' stands in the
+ * first; the deployments' steps open the first principal in two more.
+ */
+const DEPLOYMENTS = ["https://slot.invalid", "https://slot-a.invalid", "https://slot-b.invalid"];
+
 /** The client the first open runs, whose `clear` the gate makes. */
 interface Cleared {
   clear(): Promise<void>;
@@ -104,7 +113,9 @@ export interface SlotReport {
 /**
  * The S1 gate (docs/spec/sync/keys.yaml, Slot) on one host: a first open fills its principal's
  * slot once; a clear keeps the key and touches no slot; a reopen reads it once and writes nothing;
- * a second principal gets a slot and key of its own; the first's key is unchanged after it.
+ * a second principal gets a slot and key of its own; the first's key is unchanged after it; the
+ * first principal started against two other deployments gets a slot and key in each, each kept
+ * across a reopen.
  */
 export class SlotGate {
   private readonly rows: SlotRow[] = [];
@@ -142,6 +153,7 @@ export class SlotGate {
     await other.store.close();
     const back = await this.open("first again", first);
     await back.store.close();
+    await this.deployments(first);
     await this.torn("empty", 0);
     await this.torn("short", 7);
     this.expect("first open", { reads: 1, writes: 1 });
@@ -158,6 +170,38 @@ export class SlotGate {
       if (row.step !== "clear" && !row.endpoint)
         this.failures.push(`${row.step}: the endpoint opened under another key`);
     return { host: this.host.name, rows: this.rows, failures: this.failures };
+  }
+
+  /**
+   * The principal `identity` in a store started against each of two other deployments in turn,
+   * then each again: one key each, never the other's or the first deployment's, kept across a
+   * reopen.
+   */
+  private async deployments(identity: string): Promise<void> {
+    const [, a, b] = DEPLOYMENTS;
+    if (a === undefined || b === undefined) return;
+    for (const [step, deployment] of [
+      ["deployment a", a],
+      ["deployment b", b],
+      ["deployment a again", a],
+      ["deployment b again", b],
+    ] as const) {
+      const opened = await this.open(step, identity, false, deployment);
+      await opened.store.close();
+    }
+    this.expect("deployment a", { reads: 1, writes: 1 });
+    this.expect("deployment b", { reads: 1, writes: 1 });
+    this.expect("deployment a again", { reads: 1, writes: 0 });
+    this.expect("deployment b again", { reads: 1, writes: 0 });
+    const keys = new Map(this.rows.map((row) => [row.step, row.key]));
+    if (keys.get("deployment a") === keys.get("deployment b"))
+      this.failures.push("deployment b: shares deployment a's key");
+    for (const step of ["deployment a", "deployment b"])
+      if (keys.get(step) === keys.get("first open"))
+        this.failures.push(`${step}: shares the first deployment's key`);
+    for (const step of ["deployment a", "deployment b"])
+      if (keys.get(`${step} again`) !== keys.get(step))
+        this.failures.push(`${step} again: the key changed across a reopen`);
   }
 
   /**
@@ -187,13 +231,15 @@ export class SlotGate {
   }
 
   /**
-   * Opens the store in the partition `identity`, until its device key is named: under the bench
-   * application's client when `client`, the store alone, which no call turns, otherwise.
+   * Opens the store in the partition `identity`, started offline against `deployment`, until its
+   * device key is named: under the bench application's client when `client`, the store alone
+   * otherwise.
    */
   private async open(
     step: string,
     identity: string,
     client = false,
+    deployment = DEPLOYMENTS[0] ?? "",
   ): Promise<{ store: NativeStore; counted: Counted; client?: Cleared }> {
     const counted = new Counted(this.host.slot(this.host.path));
     let addon: CoreAddon | undefined;
@@ -224,6 +270,13 @@ export class SlotGate {
     };
     const start = getTimerTime();
     const store = await NativeStore.open(Store, this.host.path, counted, this.host.path, identity);
+    await store.remote.network(false);
+    await store.remote.start({
+      url: deployment,
+      schemaHash: embeddedSchema.runtimeStoreSchema.hash,
+      moduleGraphHash: embeddedIdentity.moduleGraphHash,
+      contractId: CURRENT_WIRE_CONTRACT_ID,
+    });
     const opened = client ? await this.client(store) : undefined;
     const key = await new Promise<Uint8Array>((resolve, reject) => {
       const held = store.host.device.get();

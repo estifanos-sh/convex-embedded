@@ -9,11 +9,12 @@ import { Wasi } from "../../src/browser/wasi";
 import { Hex } from "../../src/lib/digest";
 import { getTimerTime, getWallTime } from "../../src/lib/time";
 import { Keying } from "../keying";
+import { DEPLOYMENT, NEARBY, type Runtime } from "../spoken";
 import type { Dialed } from "../../../../docs/spec/sync/peers.yaml";
 
 /** What the page hands the worker, from the check's process. */
 export type Order =
-  | { kind: "open"; relay: string; token?: string; alpn: string }
+  | { kind: "open"; relay: string; token?: string; runtime: Runtime }
   | { kind: "dial"; key: string }
   | { kind: "echo" }
   | { kind: "heap" }
@@ -87,7 +88,7 @@ class Device {
       getTimerTime(),
       getWallTime(),
     );
-    await new Keying(new BrowserSlot(path), store.room).run((inputs) =>
+    await new Keying(new BrowserSlot(path), DEPLOYMENT, store.room).run((inputs) =>
       store.exchange(getTimerTime(), getWallTime(), inputs),
     );
     return new Device(store, heap);
@@ -98,7 +99,7 @@ class Device {
       case "open": {
         this.endpoint = Endpoint.open(
           this.store,
-          order.alpn,
+          order.runtime,
           { url: order.relay, token: order.token },
           navigator.onLine,
           (heard) => this.heard(heard),
@@ -146,24 +147,18 @@ class Device {
     const dialed: number[] = [];
     let closed = false;
     let afterClose = 0;
-    const queued: Endpoint = Endpoint.open(
-      this.store,
-      "convex-embedded/nearby",
-      undefined,
-      false,
-      (heard) => {
-        if (closed) afterClose += 1;
-        if (heard.kind !== "dialed") return;
-        dialed.push(heard.key[0] ?? 0);
-        if (heard.key[0] === 1) {
-          queued.dial(keys[1] ?? new Uint8Array(32));
-          queued.dial(keys[2] ?? new Uint8Array(32));
-        } else if (heard.key[0] === 2) {
-          closed = true;
-          queued.close();
-        }
-      },
-    );
+    const queued: Endpoint = Endpoint.open(this.store, NEARBY, undefined, false, (heard) => {
+      if (closed) afterClose += 1;
+      if (heard.kind !== "dialed") return;
+      dialed.push(heard.key[0] ?? 0);
+      if (heard.key[0] === 1) {
+        queued.dial(keys[1] ?? new Uint8Array(32));
+        queued.dial(keys[2] ?? new Uint8Array(32));
+      } else if (heard.key[0] === 2) {
+        closed = true;
+        queued.close();
+      }
+    });
     queued.dial(keys[0] ?? new Uint8Array(32));
     const inTask = dialed.join(",");
     const Socket = globalThis.WebSocket;
@@ -178,18 +173,12 @@ class Device {
     let threw = false;
     let refused: Endpoint | undefined;
     try {
-      refused = Endpoint.open(
-        this.store,
-        "convex-embedded/nearby",
-        { url: relay },
-        true,
-        (heard) => {
-          if (heard.kind === "relayed") {
-            postMessage({ kind: "reentry", relayed: true });
-            refused?.close();
-          }
-        },
-      );
+      refused = Endpoint.open(this.store, NEARBY, { url: relay }, true, (heard) => {
+        if (heard.kind === "relayed") {
+          postMessage({ kind: "reentry", relayed: true });
+          refused?.close();
+        }
+      });
     } catch {
       threw = true;
     }

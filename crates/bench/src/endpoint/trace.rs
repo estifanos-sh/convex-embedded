@@ -151,7 +151,7 @@ impl Case {
         let endpoint = Endpoint::new(
             &[7; 32],
             Config {
-                alpn: stock::ALPN.to_vec(),
+                protocol: stock::protocol(),
                 relay: Some((
                     Url::decode("http://127.0.0.1:1").expect("relay url"),
                     Some(stock::TOKEN.to_owned()),
@@ -412,7 +412,7 @@ pub(crate) fn trace() -> bool {
     let peer = Endpoint::new(
         &[9; 32],
         Config {
-            alpn: stock::ALPN.to_vec(),
+            protocol: stock::protocol(),
             relay: None,
             roots: None,
         },

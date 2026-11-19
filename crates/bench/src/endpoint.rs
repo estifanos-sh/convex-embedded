@@ -11,6 +11,7 @@
 //! the echo copied to join a frame split across chunks.
 //!
 //! - `gate [rounds]`: every round and every gate line;
+//! - `gated`: the handshake's gate between two vendored endpoints in this process (`gated.rs`);
 //! - `hold [links]`: open links held for a heap tool;
 //! - `peer`, `target`, `relay`: the stock processes the gate spawns.
 #![expect(
@@ -26,6 +27,7 @@
     reason = "counts printed as ratios a frame, and those ratios as thousandths"
 )]
 
+mod gated;
 mod stock;
 mod trace;
 
@@ -75,6 +77,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             stock::relays();
             ExitCode::SUCCESS
         }
+        Some((what, _)) if what == "gated" => {
+            if gated::gated() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
         Some((what, _)) if what == "trace" => {
             if trace::trace() {
                 ExitCode::SUCCESS
@@ -83,7 +92,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             }
         }
         _ => {
-            eprintln!("usage: bench endpoint gate [rounds] | trace | peer | target | relay");
+            eprintln!(
+                "usage: bench endpoint gate [rounds] | gated | trace | peer | target | relay"
+            );
             ExitCode::FAILURE
         }
     }
@@ -198,7 +209,7 @@ impl Under {
                 Endpoint::new(
                     &secret,
                     Config {
-                        alpn: stock::ALPN.to_vec(),
+                        protocol: stock::protocol(),
                         relay,
                         roots,
                     },

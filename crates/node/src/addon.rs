@@ -156,8 +156,8 @@ impl Store {
 }
 
 impl Store {
-    /// The device key the store's secret slot holds for the partition it stands in
-    /// (docs/spec/sync/keys.yaml, Slot), lent to an endpoint's open.
+    /// The device key the store's secret slot holds for the deployment and partition it stands
+    /// in (docs/spec/sync/keys.yaml, Slot), lent to an endpoint's open.
     pub(crate) fn seed(&self) -> Option<&[u8; 32]> {
         Some(self.core.as_ref()?.seed()?.bytes())
     }

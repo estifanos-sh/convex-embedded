@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
-use host::endpoint::{Addr, Config, Endpoint as Vendored, Event, Key, Link, Net, Url};
+use host::endpoint::{Addr, Config, Endpoint as Vendored, Event, Key, Link, Net, Protocol, Url};
 use napi::Status;
 use napi::bindgen_prelude::Uint8Array;
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
@@ -87,13 +87,15 @@ pub struct Endpoint {
 
 #[napi]
 impl Endpoint {
-    /// Opens the endpoint under the device key `store`'s secret slot holds, speaking `alpn`,
+    /// Opens the endpoint under the device key `store`'s secret slot holds, speaking the runtime of
+    /// wire contract `contract` and schema `schema` (docs/spec/sync/peers.yaml, Gated),
     /// reachable through `relay` when one is named, and starts its thread; `reports` hears what it
     /// reports. A store whose slot has not answered yet (its `keyed` effect) opens none.
     #[napi(factory)]
     pub fn open(
         store: &Store,
-        alpn: String,
+        contract: String,
+        schema: String,
         relay: Option<String>,
         reports: Reports,
     ) -> napi::Result<Self> {
@@ -110,7 +112,7 @@ impl Endpoint {
         let endpoint = Vendored::new(
             seed,
             Config {
-                alpn: alpn.into_bytes(),
+                protocol: Protocol { contract, schema },
                 relay,
                 roots: None,
             },

@@ -428,8 +428,9 @@ impl Core {
         })
     }
 
-    /// The device's Ed25519 seed for the partition the store stands in, once its host's secret
-    /// slot answered it (docs/spec/sync/keys.yaml, Slot): what the endpoint is opened under.
+    /// The device's Ed25519 seed for the deployment and partition the store stands in, once its
+    /// host's secret slot answered it (docs/spec/sync/keys.yaml, Slot): what the endpoint is
+    /// opened under.
     #[must_use]
     pub fn seed(&self) -> Option<&seal::Seed> {
         self.slot.seed(&self.store)

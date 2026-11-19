@@ -189,15 +189,38 @@ Chain:
 
 Gated:
   rule: >-
-    `hello` carries the wire contract digest, the schema hash and the deployment's name; one that
-    differs from the member's own is `EMBEDDED_PEER_REFUSED` with reason `contract`, `schema` or
-    `deployment`, both ends staying offline with their records, and the module graph is not compared,
-    since receivers run no module.
-  from: [Link, errors/codes.PeerRefused, sync/contracts.Admit, principles.NoLoss]
+    The one gate a link holds is its handshake's application protocol: each end offers
+    `ce/<contract>/<schema>`, its wire contract digest and schema hash, then `ce/<contract>`, and
+    the acceptor takes the first it holds too. A peer on another wire contract shares no offer, so
+    TLS refuses the handshake with `no_application_protocol` before any stream opens or any byte
+    of `hello` is sent; one on another schema negotiates `ce/<contract>`, and the acceptor closes it
+    as its handshake completes, the dialer once its handshake is confirmed, before either link
+    opens. Every refusal of a link is `EMBEDDED_PEER_REFUSED` with its reason
+    (`contract` from that alert, and `schema`, `identity` and `limit` each on its own QUIC
+    application close code, so the far end reads the reason from the close alone), both ends
+    staying offline with their records. `hello` carries no gate field, the deployment is no gate
+    (a device of another deployment holds another key, Slot, which no list of this deployment
+    names, so it is refused `identity`), and the module graph is not compared, since receivers run
+    no module.
+  from:
+    [
+      Link,
+      Dialed,
+      errors/codes.PeerRefused,
+      sync/contracts.Admit,
+      sync/keys.Slot,
+      principles.NoLoss,
+    ]
   source:
     - name: QUIC
       what: a version and parameters agreed in the handshake, refused by type when they differ
       url: https://www.rfc-editor.org/rfc/rfc9000
+    - name: RFC 7301, TLS Application-Layer Protocol Negotiation
+      what: the server picks one of the client's offers or fails the handshake with no_application_protocol
+      url: https://www.rfc-editor.org/rfc/rfc7301
+    - name: iroh
+      what: the ALPN as the one protocol gate of a connection between endpoints
+      url: https://github.com/n0-computer/iroh
 
 Return:
   rule: >-
@@ -246,8 +269,9 @@ Disclosed:
 
 Frozen:
   rule: >-
-    Another version reads `hello` (its envelope, vector, chains, contract digest, schema hash and
-    deployment name), the ticket's encoding, the DNS-SD advertisement (Advertised) and the replica certificate
+    Another version reads the handshake's offers (`ce/<contract>/<schema>`, then `ce/<contract>`)
+    and the close code of each refusal reason (Gated), `hello` (its envelope, vector and chains), the
+    ticket's encoding, the DNS-SD advertisement (Advertised) and the replica certificate
     with the deployment's key record, so none moves by a step; every byte after `hello` is the wire
     contract and moves with it. The address book (Book) is not among them: no other version reads
     it, and it rotates with the store's layout.

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use binding::{Failure, Reader, Refusal, Reply, Writer};
 use bytes::{Bytes, BytesMut};
-use endpoint::{Addr, Config, Endpoint, Event, Key, Link, PROTOCOL, Socket, Told, Url};
+use endpoint::{Addr, Config, Endpoint, Event, Key, Link, PROTOCOL, Protocol, Socket, Told, Url};
 
 use super::memory;
 
@@ -227,7 +227,8 @@ fn open(request: &[u8], mono_ms: f64) -> Result<(u32, Key), Failure> {
     let mono_ms = mono(mono_ms)?;
     let mut input = Reader::new(request);
     let store = input.u32()?;
-    let alpn = input.bytes()?;
+    let contract = input.str()?;
+    let schema = input.str()?;
     let relay = input.option(&mut |input| input.str())?;
     let token = input.option(&mut |input| input.str())?;
     input.finish()?;
@@ -240,7 +241,10 @@ fn open(request: &[u8], mono_ms: f64) -> Result<(u32, Key), Failure> {
         )),
         None => None,
     };
-    let config = Config { alpn, relay };
+    let config = Config {
+        protocol: Protocol { contract, schema },
+        relay,
+    };
     let endpoint = super::seeded(store, |seed| Endpoint::new(seed, config))
         .ok_or_else(|| {
             Failure::coded(

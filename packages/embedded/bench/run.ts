@@ -51,7 +51,8 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             device, relayed, to Node and to each other, and the browser
                             module's allocations a relayed frame (bench/runner/nearby.ts),
                             or the device key's secret slot on --host node, bun or browser
-                            (bench/slot: an open, a clear, a reopen and a second principal)
+                            (bench/slot: an open, a clear, a reopen, a second principal
+                            and two deployments)
   --host browser|node|bun   browsers (default), or Node or Bun processes on the addon
   --venue device|backend|cloud
                             with --host node, bun or browser: the store alone (default), or

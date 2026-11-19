@@ -15,6 +15,7 @@ import {
   writeInput,
 } from "../src/storage/call";
 import { Keying } from "./keying";
+import { DEPLOYMENT, NEARBY, type Runtime } from "./spoken";
 import type { Book, Dialed } from "../../../docs/spec/sync/peers.yaml";
 
 /** One report of the addon's endpoint thread. */
@@ -47,7 +48,7 @@ interface Addon {
   openStore(path: string, entropy: Uint8Array, mono: number, wall: number): NativeCore;
   openEndpoint(
     store: NativeCore,
-    alpn: string,
+    runtime: Runtime,
     relay: string | undefined,
     reports: (heard: Heard) => void,
   ): NativeEndpoint;
@@ -127,9 +128,9 @@ function decodeAddon(value: unknown): Addon | undefined {
       if (core === undefined) throw new Error("nearby: the addon opened no store");
       return core;
     },
-    openEndpoint: (core, alpn, relay, reports) => {
+    openEndpoint: (core, runtime, relay, reports) => {
       const opened = decodeEndpoint(
-        endpoint(core.store, alpn, relay, (heard: unknown) => {
+        endpoint(core.store, runtime.contract, runtime.schema, relay, (heard: unknown) => {
           const decoded = decodeHeard(heard);
           if (decoded !== undefined) reports(decoded);
         }),
@@ -188,9 +189,7 @@ class Subject {
     relay: string,
   ) {
     this.book = new CallBinding(new Direct(core));
-    this.endpoint = addon.openEndpoint(core, "convex-embedded/nearby", relay, (heard) =>
-      this.heard(heard),
-    );
+    this.endpoint = addon.openEndpoint(core, NEARBY, relay, (heard) => this.heard(heard));
     this.send({ kind: "key", key: Hex.encode(this.endpoint.key), port: this.endpoint.port });
   }
 
@@ -201,7 +200,9 @@ class Subject {
     relay: string,
     slot: FileSlot,
   ): Promise<Subject> {
-    await new Keying(slot).run((inputs) => core.exchange(getTimerTime(), getWallTime(), inputs));
+    await new Keying(slot, DEPLOYMENT).run((inputs) =>
+      core.exchange(getTimerTime(), getWallTime(), inputs),
+    );
     return new Subject(core, addon, relay);
   }
 
