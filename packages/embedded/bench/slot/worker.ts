@@ -26,27 +26,24 @@ async function run(browser: string): Promise<SlotReport> {
   );
   await opfs.database(path);
   const wasm = await WasmArtifact.open({ opfs, program });
-  await opfs.install(
-    path,
-    [
-      {
-        file: ICU_DATA.file,
-        size: ICU_DATA.size,
-        source: new URL("../../dist/icu/icu.dat", import.meta.url),
-      },
-      ...Object.entries(pack.files).map(([file, { size, url }]) => {
-        if (url === undefined) throw new Error(`the pack file ${file} has no URL`);
-        return { file, size, source: new URL(url, import.meta.url) };
-      }),
-    ],
-    wasm.instance,
-  );
+  const placements = [
+    {
+      file: ICU_DATA.file,
+      size: ICU_DATA.size,
+      source: new URL("../../dist/icu/icu.dat", import.meta.url),
+    },
+    ...Object.entries(pack.files).map(([file, { size, url }]) => {
+      if (url === undefined) throw new Error(`the pack file ${file} has no URL`);
+      return { file, size, source: new URL(url, import.meta.url) };
+    }),
+  ];
+  await opfs.install(path, placements, wasm.instance);
   try {
     return await new SlotGate({
       name: browser,
       Store: {
         open: async (...args) => {
-          await opfs.database(path);
+          await opfs.database(args[0]);
           return wasm.artifact.module.Store.open(...args);
         },
       },
@@ -67,6 +64,23 @@ async function run(browser: string): Promise<SlotReport> {
           Reflect.apply(Reflect.get(Object(handle), "close"), handle, []);
         }
       },
+      copy: async (at, to) => {
+        opfs.close();
+        const root = await navigator.storage.getDirectory();
+        const names: string[] = [];
+        for await (const name of root.keys()) names.push(name);
+        for (const name of names) {
+          if (!name.startsWith(at) || name.includes("-slot-") || name.startsWith(to)) continue;
+          const bytes = new Uint8Array(
+            await (await (await root.getFileHandle(name)).getFile()).arrayBuffer(),
+          );
+          const copy = await root.getFileHandle(`${to}${name.slice(at.length)}`, { create: true });
+          const writable = await copy.createWritable();
+          await writable.write(bytes);
+          await writable.close();
+        }
+        await opfs.install(to, placements, wasm.instance);
+      },
       place: async () => ({ root: pack.root, files: [] }),
       endpoint: (store) => {
         if (!(store instanceof WasmAddon)) throw new Error("slot: the store is not the module's");
@@ -85,6 +99,7 @@ async function run(browser: string): Promise<SlotReport> {
   } finally {
     opfs.close();
     await opfs.delete(path).catch(() => undefined);
+    await opfs.delete(`${path}-copy`).catch(() => undefined);
   }
 }
 

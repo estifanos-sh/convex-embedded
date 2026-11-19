@@ -2023,6 +2023,7 @@ fn confirmed(dir: &Path, n: usize) -> Result<(u64, u64), String> {
         "",
         "",
         value::Entropy::new(inputs.entropy).read(),
+        crate::KEY,
         value::Time::ZERO,
     )
     .map_err(|error| error.to_string())?;

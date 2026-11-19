@@ -1,11 +1,12 @@
 //! A log-structured key-value engine, the store's.
 //!
-//! A commit appends one checksummed frame to the log; a durable commit or `flush` syncs it.
+//! Every unit it writes is sealed with AES-256-GCM under the store's key (`cipher`). A commit
+//! appends one sealed frame to the log; a durable commit or `flush` syncs it.
 //! Maintenance folds the frozen memtable, in bounded steps, into a new immutable sorted segment
 //! (and merges segments until each weighs more than twice all newer ones together), orders it
 //! before a manifest naming it and a fresh log, orders that, and only then deletes what the old
 //! manifest named. Recovery reads the newest valid manifest slot, replays the frozen log and then
-//! the checksum-valid prefix of the live one. Reads pin a version and take neither the state lock
+//! the prefix of the live one whose frames open. Reads pin a version and take neither the state lock
 //! nor the work lock.
 //!
 //! Architecture: `docs/content/architecture/crates/lsm.md`.
@@ -16,6 +17,7 @@
 mod block;
 mod cache;
 mod checksum;
+mod cipher;
 #[cfg(feature = "bench")]
 pub mod counted;
 mod engine;
@@ -41,6 +43,9 @@ mod version;
 
 pub use checksum::Running;
 pub use checksum::of as checksum;
+#[cfg(feature = "bench")]
+pub use cipher::bench as bench_key;
+pub use cipher::{Cipher, Data, Key, Kind, NONCE, TAG};
 pub use engine::{
     Admit, Batch, Counters, Engine, Options, Order, Row, STEP, Step, Transaction, Visit,
 };

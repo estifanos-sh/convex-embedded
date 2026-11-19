@@ -1,6 +1,6 @@
 [package]
 name = "lsm"
-description = "A log-structured key-value engine, the store's: a checksummed commit log, immutable sorted segments, and a two-slot manifest over any file IO"
+description = "A log-structured key-value engine, the store's: a commit log, immutable sorted segments and a two-slot manifest, each unit sealed under AES-256-GCM, over any file IO"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,9 +16,12 @@ doctest = false
 bench = []
 
 [dependencies]
+aes = { workspace = true, features = ["zeroize"] }
+ghash = { workspace = true, features = ["zeroize"] }
 lz4_flex = { workspace = true }
 thiserror = { workspace = true }
 value = { workspace = true }
+zeroize = { workspace = true }
 
 # `F_BARRIERFSYNC`, which std does not expose: maintenance orders its writes with it.
 [target.'cfg(target_vendor = "apple")'.dependencies]

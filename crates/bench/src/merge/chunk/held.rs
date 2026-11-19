@@ -324,7 +324,7 @@ const AT: FieldAt<'static> = FieldAt::new("notes", "notes|row", "body");
 
 pub(super) fn opened(db: &str) -> Out<EmbeddedStore> {
     let now = value::Time::decode(1.0, 1.7e12).unwrap_or(value::Time::ZERO);
-    let store = EmbeddedStore::open(db, "", "identity", [9; 32], now).map_err(held)?;
+    let store = EmbeddedStore::open(db, "", "identity", [9; 32], crate::KEY, now).map_err(held)?;
     store
         .migration()
         .prepare(&StoreSchema {

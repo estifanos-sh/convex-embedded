@@ -40,10 +40,13 @@ pub struct Store {
 
 #[napi]
 impl Store {
+    /// Opens the store at `path` under `key`, the store's key its host read from its secret slot
+    /// (docs/spec/storage/cipher.md, Key).
     #[napi(factory)]
     pub fn open(
         path: String,
         entropy: Uint8Array,
+        key: Uint8Array,
         mono_ms: f64,
         wall_ms: f64,
         selector_key: Option<String>,
@@ -56,9 +59,21 @@ impl Store {
                 "open requires 32 bytes of host entropy".to_owned(),
             ))
         })?;
+        let key = key.as_ref().try_into().map_err(|_| {
+            failed(StorageError::InvalidArgument(
+                "open requires the store's 32-byte key".to_owned(),
+            ))
+        })?;
         let now = time(mono_ms, wall_ms)?;
-        let core = Core::open(&path, &selector_key, &default_identity_key, entropy, now)
-            .map_err(failed)?;
+        let core = Core::open(
+            &path,
+            &selector_key,
+            &default_identity_key,
+            entropy,
+            key,
+            now,
+        )
+        .map_err(failed)?;
         Ok(Self {
             core: Some(core),
             now,

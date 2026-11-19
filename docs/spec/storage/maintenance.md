@@ -70,8 +70,10 @@ leaves), so a commit never grows the file.
 
 ## Recycle
 
-A folded log's file is kept, and the next freeze makes it the new log, written over from its start:
-the bytes it holds stand for zeros, so a log is grown only past what its file held before, and a
+A folded log's file is kept, and the next freeze makes it the new log, written over from its start;
+a fold that finishes with the live log past its backlog freezes it in the publish that names its
+segment, onto the spare when one is kept and onto the folded log's own file otherwise, so only the
+first freeze after an open makes a new file. A recycled file's bytes stand for zeros, so a log is grown only past what its file held before, and a
 store whose logs fold before they outgrow their files writes no zeros at all. A frame records its
 sequence, which every log continues, so an old frame left in a recycled file carries a sequence
 before the new log's first: an open stops at it as at a torn frame and cuts it with the rest (storage/end.md,

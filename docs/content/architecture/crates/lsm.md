@@ -4,8 +4,8 @@ description: The log-structured key-value engine every device store runs on, its
 ---
 
 `crates/lsm` is the storage engine under the device store: an ordered key-value engine with
-transactions, a checksummed commit log, immutable sorted segments and a two-slot manifest, over an
-abstract file interface. It knows nothing of documents, Convex or replication; `crates/storage`
+transactions, a commit log, immutable sorted segments and a two-slot manifest, each unit sealed
+under AES-256-GCM, over an abstract file interface. It knows nothing of documents, Convex or replication; `crates/storage`
 gives its keys meaning.
 
 ## The idea
@@ -51,8 +51,11 @@ What it changes:
   the tier rule writes each byte about once a level.
 - **Counted, never timed.** No background thread: maintenance is a state machine whose steps the
   host runs between turns, each bounded by `STEP`, and owed by commits (Principle 3).
-- **[XXH64](https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md), not CRC32C**, for frame and block checksums: a browser has no CRC instruction, and
-  over 8 MiB CRC32C took 3.9 ms against XXH64's 1.0 ms.
+- **[AES-256-GCM](https://csrc.nist.gov/pubs/sp/800/38/d/final), its tag the one integrity check.** Every frame, block, table, manifest slot and arena
+  record is one message under the store's key, sealed in place, its nonce the open's salt plus a
+  count, its additional data the unit's kind, the store's id and where it lies
+  (`docs/spec/storage/cipher.md`); no unit carries a checksum beside its tag. XXH64 (not CRC32C, which a browser has no
+  instruction for) is left to the pool's header and the outbox.
 - **Values stay in the memtable.** The engine once kept values of 1 KiB or more only as their
   place in the log, [WiscKey's](https://www.usenix.org/conference/fast16/technical-sessions/presentation/lu) key-value separation; measured on OPFS, every read of a recent value
   then read a file, and values went back into the memtable (`a2d2f077346d`). File bytes are kept
@@ -87,7 +90,8 @@ Why the device store is this engine at all, and not the SQLite-based store it re
 ## How it works
 
 **Commit.** A transaction buffers its writes in an overlay. `commit` appends them to the log as one
-frame (`[length][checksum][sequence][synced][payload]`, checksum the low 32 bits of XXH64) and
+frame (`[length][sequence][synced]`, then `[salt]` on a log's first frame under it, then
+`[payload][tag]`, the payload sealed at its sequence under the salt) and
 inserts them into the memtable, a skip list whose readers take no lock. A commit is durable only
 when it asks to be or when `flush` or `close` syncs the log; the store asks for durability on the
 commits its laws name.
@@ -114,20 +118,22 @@ manifest that names it; the manifest slot is ordered before the files it replace
 reads without the engine's state or work locks (pinning clones one `Arc` under a mutex). Replaced segments wait until no pinned version reads them.
 
 **Recovery.** `open` deletes every file the newest manifest does not name, opens the segments it
-names, replays the frozen log if there is one, then the live log's checksum-valid prefix of
-consecutive frames, and cuts the rest. A failed frame whose successor records a sync that covered
+names, replays the frozen log if there is one, then the live log's prefix of
+consecutive frames that open, and cuts the rest. A failed frame whose successor records a sync that covered
 it is not a torn tail: the open answers `Corrupt`, and the store empties and reopens.
 
 ## Formats
 
-- **Log frame**: length, checksum, sequence, the first frame no completed sync had covered, then
-  write, delete and range-delete ops.
+- **Log frame**: length, sequence, the first frame no completed sync had covered, and the log's
+  salt when the frame is the first sealed under it, then write, delete and range-delete ops,
+  sealed at the frame's sequence under that salt, then the tag.
 - **Segment**: 4 KiB blocks with a restart every 16 entries, each stored as one [LZ4 block](https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md) behind
-  its packed length, checksum and size, then a table of the block index,
+  its packed length and size, sealed at its number under the segment's salt, and its tag, then a
+  sealed table of the block index,
   range deletions, a blocked Bloom filter (10 bits a key, over the keys the owner's
-  `Options::filtered` admits) and the segment's id, then a footer.
-- **Manifest**: two 4096-byte slots, each holding its version, generation, the log ids and the
-  segment ids; the newest valid slot wins.
+  `Options::filtered` admits) and the segment's id, then a footer holding the salt.
+- **Manifest**: two 4096-byte slots, each sealed and holding its version, the store's id, the
+  generation, the log ids and the segment ids; the newest slot that opens wins.
 
 ## Files on each host
 

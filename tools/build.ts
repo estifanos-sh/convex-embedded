@@ -811,6 +811,7 @@ const MOBILE_CRATE = [
 const C_SYMBOLS = [
   "cem_admit",
   "cem_open_path",
+  "cem_store_slot",
   "cem_delete_path",
   "cem_call",
   "cem_give",
@@ -830,6 +831,7 @@ const C_SYMBOLS = [
 const JNI_SYMBOLS = [
   "admit",
   "open",
+  "storeSlot",
   "map",
   "post",
   "give",

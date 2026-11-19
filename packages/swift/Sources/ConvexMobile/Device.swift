@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import Security
 import UIKit
 import os
 
@@ -95,8 +96,10 @@ final class Device: CorePerformer, @unchecked Sendable {
     if FileManager.default.fileExists(atPath: store.key) {
       device.key = try String(contentsOfFile: store.key, encoding: .utf8)
     }
+    let key = try Self.key(store.path)
+    defer { Slot.wipe(key) }
     let opening: Result<Void, Error> = await withCheckedContinuation { continuation in
-      Core.open(path: store.path, identity: unauthenticated, performer: device) { result in
+      Core.open(path: store.path, identity: unauthenticated, key: key, performer: device) { result in
         Self.mark("opened")
         device.queue.async {
           switch result {
@@ -542,6 +545,29 @@ final class Device: CorePerformer, @unchecked Sendable {
       }
       Slot.wipe(secret)
       self?.run { self?.give(input) }
+    }
+  }
+
+  /// The key of the store at `path`, read from its slot before the open reads any byte
+  /// (docs/spec/storage/cipher.md, Key): a slot that reads empty is filled with a key drawn for it
+  /// before the store opens, and one the Keychain does not answer (the device not yet unlocked
+  /// since it started) refuses the open `EMBEDDED_STORAGE`, writing nothing.
+  private static func key(_ path: String) throws -> [UInt8] {
+    let name = Core.storeSlot(path)
+    do {
+      if let held = try Slot().read(name) { return held }
+      var drawn = [UInt8](repeating: 0, count: 32)
+      let status = SecRandomCopyBytes(kSecRandomDefault, drawn.count, &drawn)
+      guard status == errSecSuccess else { throw Slot.Refused(status: status) }
+      do {
+        try Slot().fill(name, drawn)
+      } catch {
+        Slot.wipe(drawn)
+        throw error
+      }
+      return drawn
+    } catch {
+      throw ClientError.EmbeddedError(msg: "\(error)", code: .storage, refusal: nil)
     }
   }
 

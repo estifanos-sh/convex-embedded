@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::cache::Cache;
+use crate::cipher::{Cipher, Key};
 use crate::filter;
 use crate::frame::{self, Framed, Op};
 use crate::log::Log;
@@ -117,6 +118,8 @@ pub struct Engine {
     name: String,
     options: Options,
     cache: Arc<Cache>,
+    /// The store's key, which seals every unit it writes.
+    cipher: Arc<Cipher>,
     state: Mutex<State>,
     /// The fold and merges under way: only a step takes it, so steps run one at a time. A step
     /// writes its slices holding it alone and takes `state` only to read its inputs and to
@@ -292,23 +295,43 @@ impl Engine {
     }
 
     /// Opens the store named `name`: its newest manifest, the segments it names, and the valid
-    /// prefix of its log.
+    /// prefix of its log, under the bench's one key.
     #[cfg(feature = "bench")]
     pub fn open(io: Arc<dyn Io>, name: &str) -> Result<Self, Error> {
-        Self::open_with(io, name, Options::default())
+        Self::open_with(io, name, Options::default(), &crate::cipher::bench())
     }
 
-    /// Opens the store named `name` to run by `options`.
-    pub fn open_with(io: Arc<dyn Io>, name: &str, options: Options) -> Result<Self, Error> {
+    /// The manifest of the store named `name` and the cipher it is sealed under, a new store's
+    /// first manifest published (docs/spec/storage/cipher.md, Store).
+    fn keyed(io: &dyn Io, name: &str, key: &Key) -> Result<(Slots, Manifest, Arc<Cipher>), Error> {
+        let mut cipher = Cipher::new(key);
         // Files a crash left that the newest manifest does not name go before any file is opened
         // or created: in a pool of fixed size they could otherwise hold every slot.
-        Self::collect(io.as_ref(), name, &Slots::newest(io.as_ref(), name)?);
-        let (slots, manifest) = Slots::open(io.as_ref(), name)?;
+        Self::collect(io, name, &Slots::newest(io, name, &cipher)?);
+        let (slots, mut manifest) = Slots::open(io, name, &cipher)?;
+        if manifest.version == 0 {
+            manifest.version = 1;
+            manifest.store = cipher.fresh();
+            slots.publish(&manifest, &cipher)?;
+        }
+        cipher.bind(manifest.store);
+        Ok((slots, manifest, Arc::new(cipher)))
+    }
+
+    /// Opens the store named `name` to run by `options`, sealed under `key`. A store whose
+    /// manifest `key` does not open is refused, corrupt, before any other file is read.
+    pub fn open_with(
+        io: Arc<dyn Io>,
+        name: &str,
+        options: Options,
+        key: &Key,
+    ) -> Result<Self, Error> {
+        let (slots, manifest, cipher) = Self::keyed(io.as_ref(), name, key)?;
         let cache = Arc::new(Cache::new(options.cache));
         let segments = manifest
             .segments
             .iter()
-            .map(|id| Segment::open(io.as_ref(), name, *id, &cache).map(Arc::new))
+            .map(|id| Segment::open(io.as_ref(), name, *id, &cache, &cipher).map(Arc::new))
             .collect::<Result<Arc<[_]>, _>>()?;
         let mut stamp = 0;
         let frozen = manifest
@@ -319,6 +342,7 @@ impl Engine {
                     io.as_ref(),
                     &Log::name(name, generation),
                     first,
+                    &cipher,
                     &mut |op| {
                         Self::replay(&mut mem, op, &mut stamp);
                     },
@@ -337,6 +361,7 @@ impl Engine {
             io.as_ref(),
             &Log::name(name, manifest.generation),
             manifest.first,
+            &cipher,
             &mut |op| Self::replay(&mut live, op, &mut stamp),
         )?;
         if let Some(frozen) = frozen.as_ref().and_then(|frozen| frozen.log.as_ref()) {
@@ -374,6 +399,7 @@ impl Engine {
             name: name.to_owned(),
             options,
             cache,
+            cipher,
             state: Mutex::new(state),
             work: Mutex::new(Work::default()),
             current,
@@ -581,6 +607,12 @@ impl Engine {
             .and_then(|frozen| frozen.log.as_ref())
             .map_or_default(Log::size);
         Ok([state.log.size(), frozen])
+    }
+
+    /// The store's key, which the store's arenas seal their records under.
+    #[must_use]
+    pub const fn cipher(&self) -> &Arc<Cipher> {
+        &self.cipher
     }
 
     /// Entries every scan so far stepped onto, deletions included: a scan's cost, which grows
@@ -1147,6 +1179,7 @@ impl Engine {
             id,
             keys,
             self.options.filtered,
+            &self.cipher,
         ) {
             Ok(builder) => builder,
             Err(error) => {
@@ -1201,9 +1234,9 @@ impl Engine {
         let published = finished.and_then(|(written, segment, members)| {
             let mut state = self.state()?;
             if spans {
-                Self::insert(&mut state, &members, segment)?;
+                Self::insert(&mut state, &members, segment, &self.cipher)?;
             } else {
-                Self::splice(&mut state, &members, segment)?;
+                Self::splice(&mut state, &members, segment, &self.cipher)?;
             }
             drop(members);
             state.merges.remove(0);
@@ -1228,7 +1261,12 @@ impl Engine {
 
     /// Publishes a finished merge's segment in its run's place: in the manifest, synced, then to
     /// the segments, its run's retired.
-    fn splice(state: &mut State, members: &[Arc<Segment>], segment: Segment) -> Result<(), Error> {
+    fn splice(
+        state: &mut State,
+        members: &[Arc<Segment>],
+        segment: Segment,
+        cipher: &Cipher,
+    ) -> Result<(), Error> {
         let mut ids = state.manifest.segments.clone();
         let at = ids
             .iter()
@@ -1238,12 +1276,13 @@ impl Engine {
         ids.splice(run.clone(), std::iter::once(segment.id));
         let next = Manifest {
             version: state.manifest.version + 1,
+            store: state.manifest.store,
             generation: state.manifest.generation,
             first: state.manifest.first,
             frozen: state.manifest.frozen,
             segments: ids,
         };
-        state.slots.publish(&next)?;
+        state.slots.publish(&next, cipher)?;
         state.manifest = next;
         let mut segments = state.segments.to_vec();
         state
@@ -1254,7 +1293,12 @@ impl Engine {
     }
 
     /// Publishes a clear's segment in front of its run, which stays (segments.md, Clear).
-    fn insert(state: &mut State, members: &[Arc<Segment>], segment: Segment) -> Result<(), Error> {
+    fn insert(
+        state: &mut State,
+        members: &[Arc<Segment>],
+        segment: Segment,
+        cipher: &Cipher,
+    ) -> Result<(), Error> {
         let mut ids = state.manifest.segments.clone();
         let at = ids
             .iter()
@@ -1263,12 +1307,13 @@ impl Engine {
         ids.insert(at, segment.id);
         let next = Manifest {
             version: state.manifest.version + 1,
+            store: state.manifest.store,
             generation: state.manifest.generation,
             first: state.manifest.first,
             frozen: state.manifest.frozen,
             segments: ids,
         };
-        state.slots.publish(&next)?;
+        state.slots.publish(&next, cipher)?;
         state.manifest = next;
         let mut segments = state.segments.to_vec();
         segments.insert(at, Arc::new(segment));
@@ -1489,7 +1534,8 @@ impl Engine {
     /// Freezes the log for a sliced fold: syncs it, starts the next log, and publishes a manifest
     /// naming both and `segments`, so later commits land in the next log while the frozen one is
     /// folded. Answers the frozen log it displaced: a fold that just finished freezes the next in
-    /// the same publish that names its segment.
+    /// the same publish that names its segment, and the next log is the spare or else the folded
+    /// log itself (docs/spec/storage/maintenance.md, Recycle), whose answer then holds no log.
     #[expect(
         clippy::unused_result_ok,
         reason = "a file left behind is one no manifest names, which the next open's collection \
@@ -1498,7 +1544,11 @@ impl Engine {
     fn freeze(&self, state: &mut State, segments: Vec<u64>) -> Result<Option<Frozen>, Error> {
         let io = self.io.as_ref();
         state.log.order()?;
-        let spare = state.spare.take();
+        let lent = state.spare.is_none();
+        let spare = state.spare.take().or_else(|| {
+            let frozen = state.frozen.as_mut()?;
+            frozen.log.take().map(|log| (frozen.generation, log))
+        });
         let generation = spare.as_ref().map_or_else(
             || {
                 let frozen = state
@@ -1512,17 +1562,23 @@ impl Engine {
         let name = Log::name(&self.name, generation);
         let next = Manifest {
             version: state.manifest.version + 1,
+            store: state.manifest.store,
             generation,
             first: state.log.next(),
             frozen: Some((state.manifest.generation, state.manifest.first)),
             segments,
         };
         let published = match &spare {
-            Some(_) => state.slots.publish(&next),
-            None => Self::fresh(io, &name).and_then(|()| state.slots.publish(&next)),
+            Some(_) => state.slots.publish(&next, &self.cipher),
+            None => Self::fresh(io, &name).and_then(|()| state.slots.publish(&next, &self.cipher)),
         };
         if let Err(error) = published {
             match spare {
+                Some((_, log)) if lent => {
+                    if let Some(frozen) = state.frozen.as_mut() {
+                        frozen.log = Some(log);
+                    }
+                }
                 Some(spare) => state.spare = Some(spare),
                 // A published manifest would name an empty log a reopen recreates, so the file
                 // is freed unless the publish left the store unknown. The next freeze names this
@@ -1536,7 +1592,7 @@ impl Engine {
         }
         let mut log = match spare {
             Some((_, log)) => log.recycle(next.first),
-            None => Log::open(io, &name, next.first, &mut |_| {})?,
+            None => Log::open(io, &name, next.first, &self.cipher, &mut |_| {})?,
         };
         log.inherit(&state.log);
         let retired = std::mem::replace(&mut state.manifest, next);
@@ -1633,11 +1689,11 @@ impl Engine {
                                         generation,
                                         ..
                                     }) => state.spare.replace((generation, log)),
-                                    Some(_) => {
+                                    Some(_) if state.frozen.is_none() => {
                                         state.log.empty();
                                         state.spare.take()
                                     }
-                                    None => None,
+                                    _ => None,
                                 };
                                 drop(state);
                                 if let Some((generation, _)) = spare {
@@ -1724,12 +1780,13 @@ impl Engine {
         } else {
             let next = Manifest {
                 version: state.manifest.version + 1,
+                store: state.manifest.store,
                 generation: state.manifest.generation,
                 first,
                 frozen: None,
                 segments,
             };
-            state.slots.publish(&next).map(|()| {
+            state.slots.publish(&next, &self.cipher).map(|()| {
                 state.manifest = next;
                 state.frozen.take()
             })

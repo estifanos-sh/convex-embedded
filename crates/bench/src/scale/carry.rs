@@ -116,8 +116,15 @@ impl Leader {
 
 fn count(db: &str, asked: &[(&str, String)]) -> Result<u64, String> {
     {
-        let store = EmbeddedStore::open(db, "", super::driver::SIGNED_OUT, [9; 32], now(1))
-            .map_err(|error| error.to_string())?;
+        let store = EmbeddedStore::open(
+            db,
+            "",
+            super::driver::SIGNED_OUT,
+            [9; 32],
+            crate::KEY,
+            now(1),
+        )
+        .map_err(|error| error.to_string())?;
         let mut held = 0;
         for (client, mutation) in asked {
             if store

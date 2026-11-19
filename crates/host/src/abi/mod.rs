@@ -81,6 +81,7 @@ fn open(
     path: String,
     selector_key: Option<String>,
     identity_key: Option<String>,
+    key: [u8; 32],
     performer: Box<dyn crate::Performer>,
     opened: Settled<u64>,
 ) {
@@ -88,6 +89,7 @@ fn open(
         path,
         selector_key,
         identity_key,
+        key,
         performer,
         Settled::new(
             Box::new(move |result: Result<Host, Failure>| opened.send(result.map(Host::handle))),

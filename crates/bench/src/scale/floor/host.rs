@@ -197,13 +197,15 @@ impl Hosted {
         let (answer, answered) = mpsc::channel::<Result<u64, String>>();
         let before = (HEAP.process(), size(store));
         let started = Instant::now();
-        // SAFETY: both strings are NUL-terminated and outlive the call, which copies them; the
-        // performer's functions take its context on any thread, as `opened` takes its own.
+        // SAFETY: both strings and the key outlive the call, which copies them, the strings
+        // NUL-terminated; the performer's functions take its context on any thread, as `opened`
+        // takes its own.
         unsafe {
             cem_open_path(
                 path.as_ptr(),
                 std::ptr::null(),
                 identity.as_ptr(),
+                crate::KEY.as_ptr(),
                 &raw const *performer,
                 Box::into_raw(Box::new(answer)).cast(),
                 opened,

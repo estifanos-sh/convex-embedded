@@ -331,8 +331,15 @@ fn reopened(dir: &Path, n: usize) -> Result<Cleared, String> {
     drop(store);
     let path = dir.join(&name).join("store").to_string_lossy().into_owned();
     let store = Arc::new(
-        EmbeddedStore::open(&path, "", SIGNED_OUT, entropy.read(), value::Time::ZERO)
-            .map_err(failed)?,
+        EmbeddedStore::open(
+            &path,
+            "",
+            SIGNED_OUT,
+            entropy.read(),
+            crate::KEY,
+            value::Time::ZERO,
+        )
+        .map_err(failed)?,
     );
     store.migration().prepare(&schema()).map_err(failed)?;
     let mut runs = BTreeSet::new();

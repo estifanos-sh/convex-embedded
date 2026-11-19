@@ -1,7 +1,8 @@
 //! A file's bytes, kept outside the engine in two append-only arenas of the store's pool,
 //! `{name}.blob.0` and `{name}.blob.1`, so no byte of a file passes through the log, a memtable
-//! or a merge. An arena holds records `[checksum u32][payload]`, each payload one chunk of a
-//! content, [`CHUNK`] bytes but a content's last; the engine holds what names them (its
+//! or a merge. An arena holds records `[nonce 12][payload][tag 16]`, each payload one chunk of a
+//! content, [`CHUNK`] bytes but a content's last, sealed under the store's key with its arena and
+//! offset its additional data (docs/spec/storage/cipher.md, Units); the engine holds what names them (its
 //! [`crate::keyspace::content::Body`]). A record is written before anything names it and ordered
 //! before the commit that does, so a power cut leaves every named record whole, and bytes no
 //! entry names (a stage that ended, a torn append, a content let go) are dead until the arena
@@ -15,17 +16,22 @@
 
 use std::sync::Arc;
 
+use lsm::{Cipher, Data, Kind, NONCE, TAG};
+
 use crate::guarded::Guarded;
 
 /// The bytes a chunk holds, but a content's last. A read makes one host call a chunk and a write
 /// one append, and each holds one chunk while it moves: at 1 MiB a 50 MiB file read in Node in
 /// less than half the time it took at 256 KiB, and a cleaning step copies at least one.
 pub(crate) const CHUNK: usize = 1024 * 1024;
-/// A record's checksum, before its payload.
-pub(crate) const SUM: usize = 4;
-const HEADER: u64 = SUM as u64;
+/// A record's nonce, before its payload.
+pub(crate) const ROOM: usize = NONCE;
+/// The bytes a record spans beside its payload: its nonce and its tag.
+const SEALED: usize = NONCE + TAG;
 /// The bytes a whole chunk's record spans.
-const STRIDE: u64 = HEADER + CHUNK as u64;
+const STRIDE: u64 = (SEALED + CHUNK) as u64;
+/// The bytes an append seals and writes at once, so it holds no copy of a chunk.
+const PIECE: usize = 64 * 1024;
 
 /// Where a content's records lie in its arena: runs of records one after another, each its
 /// first record's offset and how many there are, and how many records the runs up to and with
@@ -119,19 +125,25 @@ impl Cleaning {
     }
 }
 
-/// The two arenas, the offset each one's next record goes at, and the buffer a read checks a
-/// record in.
+/// The two arenas, the offset each one's next record goes at, the buffer a read opens a record
+/// in, and the one an append seals a piece in.
 pub(crate) struct Arenas {
     files: [Arc<dyn lsm::File>; 2],
     ends: Guarded<[u64; 2]>,
     scratch: Guarded<Vec<u8>>,
+    piece: Guarded<Vec<u8>>,
+    cipher: Arc<Cipher>,
     pub(crate) cleaning: Guarded<Cleaning>,
 }
 
 impl Arenas {
     /// The arenas of the store `name` in `io`. Each takes its next record at its end, past any
     /// torn record a crash left, which is dead bytes like any other; the first look weighs them.
-    pub(crate) fn open(io: &dyn lsm::Io, name: &str) -> Result<Self, lsm::Error> {
+    pub(crate) fn open(
+        io: &dyn lsm::Io,
+        name: &str,
+        cipher: &Arc<Cipher>,
+    ) -> Result<Self, lsm::Error> {
         let files = [
             io.open(&format!("{name}.blob.0"))?,
             io.open(&format!("{name}.blob.1"))?,
@@ -141,6 +153,8 @@ impl Arenas {
             files,
             ends: Guarded::new(ends),
             scratch: Guarded::new(Vec::new()),
+            piece: Guarded::new(Vec::new()),
+            cipher: Arc::clone(cipher),
             cleaning: Guarded::new(Cleaning {
                 check: true,
                 ..Cleaning::default()
@@ -150,7 +164,7 @@ impl Arenas {
 
     /// The bytes the records of a content of `size` bytes span.
     pub(crate) const fn bytes(size: u64) -> u64 {
-        size + size.div_ceil(CHUNK as u64) * HEADER
+        size + size.div_ceil(CHUNK as u64) * SEALED as u64
     }
 
     /// The bytes chunk `index` of a content of `size` bytes holds.
@@ -164,18 +178,37 @@ impl Arenas {
         self.ends.lock()[usize::from(arena)]
     }
 
-    /// Appends `payload` to `arena` as one record; answers its offset.
+    fn data(&self, arena: u8, at: u64) -> Data {
+        Data::new(
+            Kind::Arena,
+            self.cipher.store(),
+            &[&[arena], &at.to_le_bytes()],
+        )
+    }
+
+    /// Appends `payload` to `arena` as one record, sealed a piece at a time; answers its offset.
     pub(crate) fn append(&self, arena: u8, payload: &[u8]) -> Result<u64, lsm::Error> {
         let mut ends = self.ends.lock();
         let at = ends[usize::from(arena)];
         let file = &self.files[usize::from(arena)];
-        file.write(at, &lsm::checksum(payload).to_le_bytes())?;
-        file.write(at + HEADER, payload)?;
-        ends[usize::from(arena)] = at + HEADER + payload.len() as u64;
+        let nonce = self.cipher.nonce();
+        let mut stream = self.cipher.stream(&self.data(arena, at), &nonce);
+        file.write(at, &nonce)?;
+        let mut piece = self.piece.lock();
+        let mut written = at + ROOM as u64;
+        for part in payload.chunks(PIECE) {
+            piece.clear();
+            piece.extend_from_slice(part);
+            stream.seal(&self.cipher, &mut piece);
+            file.write(written, &piece)?;
+            written += part.len() as u64;
+        }
+        file.write(written, &stream.finish())?;
+        ends[usize::from(arena)] = written + TAG as u64;
         Ok(at)
     }
 
-    /// Hands the `len` bytes of the record at `at` of `arena` to `visit`, once its checksum holds.
+    /// Hands the `len` bytes of the record at `at` of `arena` to `visit`, once its tag holds.
     pub(crate) fn read(
         &self,
         arena: u8,
@@ -184,23 +217,20 @@ impl Arenas {
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<(), lsm::Error> {
         let mut scratch = self.scratch.lock();
-        let len = usize::try_from(len + HEADER).map_err(|_| lsm::Error::Corrupt {
-            what: "a file record",
-            detail: "it is longer than memory".to_owned(),
-        })?;
-        scratch.resize(len, 0);
+        let len = usize::try_from(len).map_err(|_| Self::long())?;
+        scratch.resize(len + SEALED, 0);
         let read = self.files[usize::from(arena)].read(at, &mut scratch)?;
-        if !Self::holds(&scratch, read) {
+        if !self.holds(arena, at, &mut scratch, read) {
             return Err(Self::corrupt(at));
         }
-        visit(&scratch[SUM..]);
+        visit(&scratch[ROOM..ROOM + len]);
         Ok(())
     }
 
-    /// Appends the `len` bytes of the record at `at` of `arena` to `out`, once its checksum
-    /// holds, read in place: the checksum lands in the four bytes `out` ends with, which are held
-    /// aside meanwhile, so the payload is never copied. An `out` shorter than that is read
-    /// through the scratch buffer.
+    /// Appends the `len` bytes of the record at `at` of `arena` to `out`, once its tag holds,
+    /// opened in place: the nonce lands in the [`ROOM`] bytes `out` ends with, which are held
+    /// aside meanwhile, and the tag past its end, so the payload is never copied. An `out` shorter
+    /// than that is read through the scratch buffer.
     pub(crate) fn read_into(
         &self,
         arena: u8,
@@ -209,36 +239,46 @@ impl Arenas {
         out: &mut Vec<u8>,
     ) -> Result<(), lsm::Error> {
         let start = out.len();
-        if start < SUM {
+        if start < ROOM {
             return self.read(arena, at, len, &mut |payload| {
                 out.extend_from_slice(payload);
             });
         }
-        let len = usize::try_from(len).map_err(|_| lsm::Error::Corrupt {
-            what: "a file record",
-            detail: "it is longer than memory".to_owned(),
-        })?;
-        let mut held = [0; SUM];
-        held.copy_from_slice(&out[start - SUM..start]);
-        out.resize(start + len, 0);
-        let record = &mut out[start - SUM..];
+        let len = usize::try_from(len).map_err(|_| Self::long())?;
+        let mut held = [0; ROOM];
+        held.copy_from_slice(&out[start - ROOM..start]);
+        out.resize(start + len + TAG, 0);
+        let record = &mut out[start - ROOM..];
         let read = self.files[usize::from(arena)].read(at, record)?;
-        let holds = Self::holds(record, read);
-        record[..SUM].copy_from_slice(&held);
+        let holds = self.holds(arena, at, record, read);
+        record[..ROOM].copy_from_slice(&held);
+        out.truncate(start + if holds { len } else { 0 });
         if !holds {
-            out.truncate(start);
             return Err(Self::corrupt(at));
         }
         Ok(())
     }
 
-    /// Whether `record`, `read` bytes of which the file gave, is whole and its checksum holds.
-    fn holds(record: &[u8], read: usize) -> bool {
-        record
-            .split_first_chunk::<SUM>()
-            .is_some_and(|(sum, payload)| {
-                read == record.len() && u32::from_le_bytes(*sum) == lsm::checksum(payload)
-            })
+    /// Whether `record`, `read` bytes of which the file gave, is whole and opens, opened in place.
+    fn holds(&self, arena: u8, at: u64, record: &mut [u8], read: usize) -> bool {
+        let whole = read == record.len();
+        let Some((nonce, rest)) = record.split_first_chunk_mut::<NONCE>() else {
+            return false;
+        };
+        let Some((payload, tag)) = rest.split_at_mut_checked(rest.len().saturating_sub(TAG)) else {
+            return false;
+        };
+        whole && self.cipher.open(&self.data(arena, at), nonce, payload, tag)
+    }
+
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn long() -> lsm::Error {
+        lsm::Error::Corrupt {
+            what: "a file record",
+            detail: "it is longer than memory".to_owned(),
+        }
     }
 
     #[cold]
@@ -247,7 +287,7 @@ impl Arenas {
     fn corrupt(at: u64) -> lsm::Error {
         lsm::Error::Corrupt {
             what: "a file record",
-            detail: format!("its checksum at {at} does not hold"),
+            detail: format!("its tag at {at} does not hold"),
         }
     }
 

@@ -25,6 +25,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.BufferedSink
+import org.json.JSONObject
 
 /**
  * What the platform performs for the C++ TurboModule (`cpp/ConvexEmbeddedPlatform.h`), which reaches
@@ -153,14 +154,17 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
   /**
    * Settles what the secret slot [name] beside the store at [store] holds, through
    * `Library.slotted`, on the Android library's own Keystore path (docs/spec/sync/keys.yaml, Slot);
-   * the seed read is wiped once handed over.
+   * the seed read is wiped once handed over, and a read refused is answered as its typed failure
+   * record, which the store's open rejects with.
    */
   fun slotRead(store: String, name: String, token: Long) {
     background.execute {
       val secret = try {
         Slot(store).read(name)
       } catch (error: Exception) {
-        return@execute Library.slotted(token, error.message ?: error.javaClass.simpleName, null)
+        val code = (error as? Slot.Refused)?.code ?: Slot.STORAGE
+        val record = JSONObject().put("code", code).put("message", error.message ?: error.javaClass.simpleName)
+        return@execute Library.slotted(token, record.toString(), null)
       }
       try {
         Library.slotted(token, null, secret)

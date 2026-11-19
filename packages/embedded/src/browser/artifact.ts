@@ -85,12 +85,22 @@ export class WasmArtifact {
           open: (
             name: string,
             entropy: Uint8Array,
+            key: Uint8Array,
             monoMs: number,
             wallMs: number,
             selectorKey?: string,
             defaultIdentityKey?: string,
           ) =>
-            WasmAddon.open(loaded, name, entropy, monoMs, wallMs, selectorKey, defaultIdentityKey),
+            WasmAddon.open(
+              loaded,
+              name,
+              entropy,
+              key,
+              monoMs,
+              wallMs,
+              selectorKey,
+              defaultIdentityKey,
+            ),
         },
       },
       "browser WASM artifact",

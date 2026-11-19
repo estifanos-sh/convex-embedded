@@ -51,7 +51,7 @@ queue's first sequence id. A pop steps 3 entries at 2k, 20k and 200k entries.
 | `query::Expression`          | Convex's filter expression, evaluated over stored rows                                                                                          |
 | `Field`, `Fields`            | the collaborative-field store over the `sequence` engine                                                                                        |
 | `Outbox`, `Frame`, `Carried` | the frozen outbox: `call`, `base`, `settled`, `bound` and `kept` index frames, the kept files' rows and chunked files, and what a reset carries |
-| `Arenas`                     | file bytes in 1 MiB checksummed chunks                                                                                                          |
+| `Arenas`                     | file bytes in 1 MiB sealed chunks                                                                                                               |
 | `Clock`                      | the store's creation clock, monotonic and durably floored                                                                                       |
 | `StorageError`               | the crate's error, with its lexicon `code()` and `refusal()`                                                                                    |
 

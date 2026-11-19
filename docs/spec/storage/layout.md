@@ -20,7 +20,8 @@ compile time, so a codec change moves the identity and `--check` refuses a stale
 
 ## Emptied
 
-A store of another layout, bytes holding no store, or bytes a checksum refuses (storage/end.md, Corrupt),
+A store of another layout or another key (storage/cipher.md, Foreign), bytes holding no store, or
+bytes a tag refuses (storage/end.md, Corrupt),
 is emptied at open; its outbox carries every
 unsent write (storage/outbox.md), and nothing else survives: what only the store held is kept only
 from a store this build reads (storage/outbox.md, Kept).

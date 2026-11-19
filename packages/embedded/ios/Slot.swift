@@ -5,8 +5,10 @@ import Security
 /// The Apple host's secret slot (docs/spec/sync/keys.yaml, Slot): one Keychain item a principal,
 /// a generic password under this package's service and the slot's name, readable after the
 /// device's first unlock, never synchronized and never migrated to another device. A slot that
-/// holds a seed is never written again: its fill is refused as a duplicate. Forensic tools read an
-/// item in the after-first-unlock state; that is the protection, no more.
+/// holds a seed is never written again: its fill is refused as a duplicate. Only
+/// `errSecItemNotFound` reads a slot empty: every other answer, `errSecInteractionNotAllowed` before
+/// the first unlock among them, is thrown. Forensic tools read an item in the after-first-unlock
+/// state; that is the protection, no more.
 struct Slot {
   private static let service = "dev.convex.embedded.slot"
 

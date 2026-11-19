@@ -31,6 +31,7 @@ import android.util.Log
 import dev.convex.android.EmbeddedStore
 import java.io.FileNotFoundException
 import java.nio.ByteBuffer
+import java.security.SecureRandom
 import java.util.concurrent.Executors
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CompletableDeferred
@@ -533,6 +534,29 @@ internal class Device private constructor(
 
   companion object {
     /**
+     * The key of the store at `path`, read from its slot before the open reads any byte
+     * (docs/spec/storage/cipher.md, Key): a slot that reads empty is filled with a key drawn for it
+     * before the store opens, and one that cannot be read refuses the open, writing nothing.
+     */
+    private fun key(slot: Slot, path: String): ByteArray {
+      val name = Native.storeSlot(path)
+      val held = try {
+        slot.read(name)
+      } catch (error: Slot.Refused) {
+        throw StoreFailure(Failure(message = error.message ?: error.code, code = error.code))
+      }
+      held?.let { return it }
+      val drawn = ByteArray(32).also { SecureRandom().nextBytes(it) }
+      try {
+        slot.fill(name, drawn)
+      } catch (error: Exception) {
+        drawn.fill(0)
+        throw StoreFailure(Failure(message = "the store's slot could not be filled: ${error.message}", code = Slot.STORAGE))
+      }
+      return drawn
+    }
+
+    /**
      * Opens the store `store` names and installs the application's functions in its core, its pack
      * read while the store opens.
      */
@@ -549,9 +573,15 @@ internal class Device private constructor(
       val device = Device(deployment, handed)
       if (dialed != null) device.scope.launch { device.sockets.prime(dialed[0], dialed[1]) }
       device.cache = store.cache
-      device.slot = Slot(store.path)
+      val slot = Slot(store.path)
+      device.slot = slot
       try {
-        device.handle = Native.opened(store.path, store.path, UNAUTHENTICATED, device.performer)
+        val key = withContext(Dispatchers.IO) { key(slot, store.path) }
+        try {
+          device.handle = Native.opened(store.path, store.path, UNAUTHENTICATED, key, device.performer)
+        } finally {
+          key.fill(0)
+        }
         mark("opened")
       } catch (error: Exception) {
         placing.cancel()

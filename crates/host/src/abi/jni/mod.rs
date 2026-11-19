@@ -51,6 +51,24 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_admit<'local>(
     });
 }
 
+/// The name of the secret slot the store at `path` keeps its key in, which the host reads or fills
+/// before `open` (docs/spec/storage/cipher.md, Key).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_host_Native_storeSlot<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+) -> jstring {
+    bridge(&mut env, "storeSlot", &mut |env| {
+        let path = java_string(env, &path, "path")
+            .map_err(|failure| failure.marker())?
+            .unwrap_or_default();
+        env.new_string(kernel::store_slot(&path))
+            .map(JString::into_raw)
+            .map_err(|error| host_error(format!("text allocation failed: {error}")).marker())
+    })
+}
+
 /// docs/spec/sync/driver.yaml, Early: the URL, a NUL, then the header; null for a refusal.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_host_Native_dial<'local>(
@@ -231,9 +249,10 @@ fn settle_into<T: Send + 'static>(
     ))
 }
 
-/// Opens the store at `path` on a core thread of its own and returns at once: that thread calls
-/// `settled.settled(handle, null)`, or `settled.settled(0, error)`, exactly once. Each turn's
-/// effects reach `performer.perform(turn)` on that thread.
+/// Opens the store at `path` under `key`, the store's 32-byte key its platform read from its
+/// secret slot (docs/spec/storage/cipher.md, Key), on a core thread of its own and returns at
+/// once: that thread calls `settled.settled(handle, null)`, or `settled.settled(0, error)`,
+/// exactly once. Each turn's effects reach `performer.perform(turn)` on that thread.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_host_Native_open<'local>(
     mut env: EnvUnowned<'local>,
@@ -241,6 +260,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_open<'local>(
     path: JString<'local>,
     selector_key: JString<'local>,
     default_identity_key: JString<'local>,
+    key: JByteArray<'local>,
     performer: JObject<'local>,
     settled: JObject<'local>,
 ) {
@@ -261,14 +281,20 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_open<'local>(
             let selector_key = java_string(env, &selector_key, "selectorKey")?;
             let default_identity_key =
                 java_string(env, &default_identity_key, "defaultIdentityKey")?;
-            Ok::<_, BridgeError>((path, selector_key, default_identity_key))
+            let mut held = [0i8; 32];
+            key.get_region(env, 0, &mut held)
+                .map_err(|error| BridgeError::Protocol(format!("the store's key: {error}")))?;
+            let key = held.map(i8::cast_unsigned);
+            held.zeroize();
+            Ok::<_, BridgeError>((path, selector_key, default_identity_key, key))
         })();
         match parsed {
-            Ok((path, selector_key, default_identity_key)) => {
+            Ok((path, selector_key, default_identity_key, key)) => {
                 open(
                     path,
                     selector_key,
                     default_identity_key,
+                    key,
                     Box::new(performer),
                     settle,
                 );

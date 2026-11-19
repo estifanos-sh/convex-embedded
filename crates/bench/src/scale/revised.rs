@@ -434,8 +434,15 @@ fn tally(driven: &mut Driven, calls: Vec<(u32, Called)>) -> Result<(u64, u64, u6
 fn held(pack: &str, path: &Path) -> Result<u64, String> {
     let failed = |error: storage::StorageError| error.to_string();
     let db = path.join("device.db").to_string_lossy().into_owned();
-    let store =
-        EmbeddedStore::open(&db, "", super::driver::SIGNED_OUT, [9; 32], now(1)).map_err(failed)?;
+    let store = EmbeddedStore::open(
+        &db,
+        "",
+        super::driver::SIGNED_OUT,
+        [9; 32],
+        crate::KEY,
+        now(1),
+    )
+    .map_err(failed)?;
     let schema = super::device::schema(&super::device::place(pack, &path.join("laid"))?)?;
     store.migration().prepare(&schema).map_err(failed)?;
     Ok(u64::try_from(store.doc().count().read(REVISIONS).map_err(failed)?).unwrap_or(0))

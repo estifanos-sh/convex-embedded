@@ -12,7 +12,9 @@ import type { CoreAddon } from "../../src/storage/loop";
 import { type NativeArtifactStore, NativeStore } from "../../src/storage/native";
 import type { Slot } from "../../src/storage/slot";
 import type { Placed } from "../../src/storage/types";
+import * as jobs from "../linear/local/jobs";
 import { Counted } from "./counted";
+import type { Key, Foreign } from "../../../../docs/spec/storage/cipher.md";
 
 /** What one host gives the gate: its store, its slot, and the key an endpoint opens under. */
 export interface SlotHost {
@@ -28,6 +30,16 @@ export interface SlotHost {
   place(): Promise<Placed>;
   /** Cuts the file of the slot `name` beside the store at `path` to its first `size` bytes. */
   tear(path: string, name: string, size: number): Promise<void>;
+  /** Copies the closed store at `path` to `to`, its files alone and none of its slots. */
+  copy(path: string, to: string): Promise<void>;
+  /**
+   * Makes the slot `name` beside the store at `path` fail its reads with an error that is not its
+   * absence, answering what makes it readable again; a host that has no such failure to make omits
+   * it.
+   */
+  readonly unavailable?: (path: string, name: string) => Promise<() => Promise<void>>;
+  /** The digest of each of the store's files at `path`, none of its slots, by file name. */
+  readonly files?: (path: string) => Promise<ReadonlyMap<string, string>>;
 }
 
 /** The inputs a turn can open with, by their tag (`CoreInput`), named in a row's trace. */
@@ -84,6 +96,8 @@ const DEPLOYMENTS = ["https://slot.invalid", "https://slot-a.invalid", "https://
 interface Cleared {
   clear(): Promise<void>;
   close(): Promise<void>;
+  mutation(reference: typeof jobs.jobsSchedule, args: { n: number }): Promise<unknown>;
+  query(reference: typeof jobs.jobsFirst): Promise<unknown>;
 }
 
 /** One step of the gate: its slot's counts and what the store named. */
@@ -91,6 +105,10 @@ export interface SlotRow {
   readonly step: string;
   readonly reads: number;
   readonly writes: number;
+  /** The store key's slot's reads and writes ({@link Key}). */
+  readonly stored: { readonly reads: number; readonly writes: number };
+  /** The jobs the store held once open, where the row read them. */
+  readonly jobs?: number;
   /** The core's turns from the open to its `keyed`. */
   readonly turns: number;
   /** Each of those turns by the input it opened with, `call` for a store call's. */
@@ -136,6 +154,7 @@ export class SlotGate {
       step: "clear",
       reads: opened.counted.reads - reads,
       writes: opened.counted.writes - writes,
+      stored: { reads: 0, writes: 0 },
       turns: 0,
       trace: [],
       key: after === undefined ? "" : Hex.encode(after),
@@ -156,7 +175,12 @@ export class SlotGate {
     await this.deployments(first);
     await this.torn("empty", 0);
     await this.torn("short", 7);
+    await this.copied(first);
+    await this.unavailable(first);
     this.expect("first open", { reads: 1, writes: 1 });
+    this.stores("first open", { reads: 1, writes: 1 });
+    for (const step of ["reopen", "second principal", "first again"])
+      this.stores(step, { reads: 1, writes: 0 });
     this.expect("clear", { reads: 0, writes: 0 });
     for (const step of ["reopen", "first again"]) this.expect(step, { reads: 1, writes: 0 });
     this.expect("second principal", { reads: 1, writes: 1 });
@@ -211,6 +235,82 @@ export class SlotGate {
   }
 
   /**
+   * A closed store's files copied to a second store beside it, which has a slot of its own
+   * ({@link Foreign}): the copy's open draws a key of its own and reads nothing the original held.
+   */
+  private async copied(identity: string): Promise<void> {
+    const written = await this.open("copied: write", identity, true);
+    await written.client?.mutation(jobs.jobsSchedule, { n: 1 });
+    const held = Number(await written.client?.query(jobs.jobsFirst));
+    await written.client?.close();
+    const to = `${this.host.path}-copy`;
+    await this.host.copy(this.host.path, to);
+    const copy = await this.open("copied: open", identity, true, undefined, to);
+    const read = Number(await copy.client?.query(jobs.jobsFirst));
+    await copy.client?.close();
+    const rows = (step: string, count: number) => {
+      const at = this.rows.findIndex((row) => row.step === step);
+      const row = this.rows[at];
+      if (row !== undefined) this.rows[at] = { ...row, jobs: count };
+    };
+    rows("copied: write", held);
+    rows("copied: open", read);
+    if (held !== 1) this.failures.push(`copied: the original held ${held} jobs, not 1`);
+    if (read !== 0) this.failures.push(`copied: the copy read ${read} of the original's jobs`);
+    this.stores("copied: open", { reads: 1, writes: 1 });
+  }
+
+  /**
+   * The store key's slot unreadable for a reason other than its absence ({@link Key}): the open is
+   * refused `EMBEDDED_STORAGE` and writes nothing, the store's files byte for byte as they were, and
+   * once the slot reads again the store opens under its key and reads every row it held.
+   */
+  private async unavailable(identity: string): Promise<void> {
+    const { unavailable, files } = this.host;
+    if (unavailable === undefined || files === undefined) return;
+    const written = await this.open("unavailable: write", identity, true);
+    await written.client?.mutation(jobs.jobsSchedule, { n: 1 });
+    const held = Number(await written.client?.query(jobs.jobsFirst));
+    await written.client?.close();
+    const before = await files(this.host.path);
+    const restore = await unavailable(this.host.path, NativeStore.slot(this.host.path));
+    let refusal: string;
+    try {
+      const store = await NativeStore.open(
+        this.host.Store,
+        this.host.path,
+        this.host.slot(this.host.path),
+        this.host.path,
+        identity,
+      );
+      await store.close();
+      refusal = "opened";
+    } catch (error) {
+      const code: unknown = Reflect.get(Object(error), "code");
+      refusal = typeof code === "string" ? code : `untyped: ${String(error)}`;
+    } finally {
+      await restore();
+    }
+    const after = await files(this.host.path);
+    const changed = [...new Set([...before.keys(), ...after.keys()])].filter(
+      (file) => before.get(file) !== after.get(file),
+    );
+    const reopened = await this.open("unavailable: reopen", identity, true);
+    const read = Number(await reopened.client?.query(jobs.jobsFirst));
+    await reopened.client?.close();
+    const at = this.rows.findIndex((row) => row.step === "unavailable: reopen");
+    const row = this.rows[at];
+    if (row !== undefined) this.rows[at] = { ...row, jobs: read };
+    if (refusal !== "EMBEDDED_STORAGE")
+      this.failures.push(`unavailable: the open answered ${refusal}, not EMBEDDED_STORAGE`);
+    if (changed.length > 0)
+      this.failures.push(`unavailable: the refused open changed ${changed.join(", ")}`);
+    if (read !== held)
+      this.failures.push(`unavailable: the reopen read ${read} of the ${held} jobs it held`);
+    this.stores("unavailable: reopen", { reads: 1, writes: 0 });
+  }
+
+  /**
    * A slot torn by a crash mid-fill: a principal's filled slot cut to `size` bytes. The next open
    * reads it empty and fills it once; the open after keeps that key.
    */
@@ -246,8 +346,9 @@ export class SlotGate {
     identity: string,
     client = false,
     deployment = DEPLOYMENTS[0] ?? "",
+    path = this.host.path,
   ): Promise<{ store: NativeStore; counted: Counted; client?: Cleared }> {
-    const counted = new Counted(this.host.slot(this.host.path));
+    const counted = new Counted(this.host.slot(path), NativeStore.slot(path));
     let addon: CoreAddon | undefined;
     let turns = 0;
     const trace: string[] = [];
@@ -275,7 +376,7 @@ export class SlotGate {
       },
     };
     const start = getTimerTime();
-    const store = await NativeStore.open(Store, this.host.path, counted, this.host.path, identity);
+    const store = await NativeStore.open(Store, path, counted, path, identity);
     await store.remote.network(false);
     await store.remote.start({
       url: deployment,
@@ -311,6 +412,7 @@ export class SlotGate {
       step,
       reads: counted.reads,
       writes: counted.writes,
+      stored: { ...counted.stored },
       turns,
       trace,
       key: Hex.encode(key),
@@ -334,6 +436,16 @@ export class SlotGate {
     });
     await client.open();
     return client;
+  }
+
+  /** The store key's slot's counts at `step`: read once at each open, filled once at the first. */
+  private stores(step: string, wanted: { reads: number; writes: number }): void {
+    const row = this.rows.find((each) => each.step === step);
+    if (row === undefined) return void this.failures.push(`${step}: did not run`);
+    if (row.stored.reads !== wanted.reads || row.stored.writes !== wanted.writes)
+      this.failures.push(
+        `${step}: the store slot's ${row.stored.reads} reads and ${row.stored.writes} writes, not ${wanted.reads} and ${wanted.writes}`,
+      );
   }
 
   private expect(step: string, wanted: { reads: number; writes: number }): void {

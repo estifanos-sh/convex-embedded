@@ -1,6 +1,8 @@
-//! An immutable sorted run. Blocks of entries, each `[length u32][checksum u32][size u32]` then
-//! the entries and the block's restarts packed ([`crate::block`]), `length` bytes of them, which
-//! the checksum covers, unpacking to `size` bytes. An entry is
+//! An immutable sorted run. Blocks of entries, each `[length u32][size u32]` then the entries and
+//! the block's restarts packed ([`crate::block`]) and sealed at the block's number under the
+//! segment's salt, `length` bytes of them unpacking to `size` bytes, then the tag, which covers
+//! them, the header, the segment's id and where the block lies (docs/spec/storage/cipher.md,
+//! Units; Nonce). An entry is
 //! `[shared varint][suffix length varint][suffix][value varint]` and, when present, the
 //! value: the key is the first `shared` bytes of the key before it in the block then the suffix,
 //! so keys that share a table, partition and index prefix store it once per run of entries; the
@@ -12,8 +14,8 @@
 //! ([`crate::index`]): its block index, range deletions, Bloom filter over the keys it holds that
 //! `Options::filtered` admits, the work its entries stand for ([`Segment::work`]), the bytes its deletions hide in older
 //! segments ([`Segment::hidden`]) and the segment's own id, which an open checks against the id it
-//! was asked for, so a file never stands for another segment; then a
-//! footer `[table offset u64][table length u32][table checksum u32][magic u32]`.
+//! was asked for, so a file never stands for another segment, the whole table sealed as one message;
+//! then a footer `[table offset u64][table length u32][nonce 12][tag 16][magic u32]`.
 
 use std::cmp::Ordering;
 use std::ops::Bound;
@@ -21,7 +23,7 @@ use std::sync::Arc;
 
 use crate::block;
 use crate::cache::Cache;
-use crate::checksum::Checksum;
+use crate::cipher::{Cipher, Data, Kind, NONCE, Stream, TAG};
 use crate::engine::Admit;
 use crate::filter::{self, Filter};
 use crate::frame::{Cursor, Item, Plain, Source, length, varint};
@@ -41,19 +43,25 @@ const READAHEAD_MAX: usize = 512 * 1024;
 /// Blocks a scan caches like a point read's before it caches the rest cold: a short scan repeats
 /// like a point read, and a long one must not evict the working set.
 const CACHED: usize = 2;
-const FOOTER: usize = 20;
+const FOOTER: usize = 16 + NONCE + TAG;
 /// Blocks of one input a merge's hot check looks at for one block it writes: an output block
 /// holds about one input block's entries, and a few more cover the edges of its range.
 const HOT: usize = 8;
 const MAGIC: u32 = 0x4c53_4d3a;
-/// A block's length, checksum and size.
-const HEADER: usize = 12;
+/// A block's length and size.
+const HEADER: usize = 8;
+/// Where a segment's table is sealed under its salt: past every block's number.
+const TABLE: u64 = u64::MAX;
 /// Entries from one restart to the next: a read of a key walks at most this many.
 pub(crate) const RESTART: usize = 16;
 
 pub(crate) struct Segment {
     pub(crate) id: u64,
     file: Arc<dyn File>,
+    cipher: Arc<Cipher>,
+    /// The salt its blocks are sealed under, each at its number, and its table at [`TABLE`]
+    /// (docs/spec/storage/cipher.md, Nonce).
+    salt: [u8; NONCE],
     table: Index,
     cache: Arc<Cache>,
     /// The work its entries stand for: each key, value and nine bytes, as folds and merges count
@@ -106,6 +114,9 @@ pub(crate) struct Builder {
     fresh: bool,
     /// The block being closed, packed.
     packed: Vec<u8>,
+    cipher: Arc<Cipher>,
+    /// The salt drawn for this file, which the footer stores: no other builder seals under it.
+    salt: [u8; NONCE],
 }
 
 struct Tail {
@@ -113,7 +124,10 @@ struct Tail {
     ranges: Ranges,
     /// The lines the filter folds to.
     lines: usize,
-    checksum: Checksum,
+    /// The table's one message, sealed as its bytes are written, until the footer takes its tag.
+    stream: Option<Stream>,
+    /// The table bytes a write seals before it lays them down.
+    sealed: Vec<u8>,
     /// The table's bytes encoded so far, made at the size the whole table takes: the segment
     /// reads it in place once sealed.
     table: Vec<u8>,
@@ -164,6 +178,7 @@ impl Builder {
         id: u64,
         keys: usize,
         filtered: fn(&[u8]) -> bool,
+        cipher: &Arc<Cipher>,
     ) -> Result<Self, Error> {
         let file = io.open(&Segment::name(base, id))?;
         file.truncate(0)?;
@@ -171,7 +186,7 @@ impl Builder {
             id,
             file,
             at: 0,
-            out: Vec::with_capacity(WRITE + BLOCK),
+            out: Vec::with_capacity(WRITE + BLOCK + HEADER + TAG),
             blocks: Closed::default(),
             lasts: Keys::default(),
             block: Vec::with_capacity(BLOCK + 1024),
@@ -191,6 +206,8 @@ impl Builder {
             last_block: Vec::new(),
             fresh: false,
             packed: Vec::with_capacity(BLOCK + 1024),
+            salt: cipher.salt(),
+            cipher: Arc::clone(cipher),
         })
     }
 
@@ -274,20 +291,26 @@ impl Builder {
         self.entries = 0;
         block::pack(&self.block, &mut self.packed)?;
         let packed = &self.packed;
+        let at = self.at + self.out.len() as u64;
+        let nonce = Cipher::at(self.salt, self.blocks.len() as u64);
         self.blocks.push(
             &self.first,
-            self.at + self.out.len() as u64,
-            length(packed.len() + HEADER),
+            at,
+            length(packed.len() + HEADER + TAG),
             self.work,
         );
         self.lasts.push(&self.last);
-        self.out
-            .extend_from_slice(&length(packed.len()).to_le_bytes());
-        self.out
-            .extend_from_slice(&crate::checksum::of(packed).to_le_bytes());
-        self.out
-            .extend_from_slice(&length(self.block.len()).to_le_bytes());
+        let mut head = [0u8; 8];
+        head[..4].copy_from_slice(&length(packed.len()).to_le_bytes());
+        head[4..].copy_from_slice(&length(self.block.len()).to_le_bytes());
+        #[cfg(feature = "bench")]
+        crate::counted::AEAD.seal(&nonce);
+        self.out.extend_from_slice(&head);
+        let start = self.out.len();
         self.out.extend_from_slice(packed);
+        let data = Block::data(&self.cipher, self.id, at, head);
+        let tag = self.cipher.seal(&data, &nonce, &mut self.out[start..]);
+        self.out.extend_from_slice(&tag);
         self.fresh = true;
         self.buffered += packed.len();
         std::mem::swap(&mut self.block, &mut self.last_block);
@@ -341,11 +364,16 @@ impl Builder {
         if self.tail.is_none() {
             self.close_block()?;
             self.flush()?;
+            let nonce = Cipher::at(self.salt, TABLE);
+            #[cfg(feature = "bench")]
+            crate::counted::AEAD.seal(&nonce);
+            let data = Self::table_data(&self.cipher, self.id, self.at);
             self.tail = Some(Tail {
                 stage: Stage::Fold(0),
                 ranges: ranges.clone(),
                 lines: self.filter.folded(self.count),
-                checksum: Checksum::new(),
+                stream: Some(self.cipher.stream(&data, &nonce)),
+                sealed: Vec::new(),
                 table: Vec::new(),
                 written: 0,
                 heap: 0,
@@ -420,16 +448,16 @@ impl Builder {
                     tail.table.extend_from_slice(&self.values.to_le_bytes());
                     tail.table.extend_from_slice(&self.hidden.to_le_bytes());
                     tail.table.extend_from_slice(&self.id.to_le_bytes());
-                    self.write(tail)?;
-                    let rest = &tail.table[tail.written..];
-                    let checksum = tail.checksum.finish(rest);
-                    let mut footer = rest.to_vec();
+                    let at = tail.written;
+                    self.seal_table(tail);
+                    let tag = tail.stream.take().map_or_default(Stream::finish);
+                    let footer = &mut tail.sealed;
                     footer.extend_from_slice(&self.at.to_le_bytes());
                     footer.extend_from_slice(&length(tail.table.len()).to_le_bytes());
-                    footer.extend_from_slice(&checksum.to_le_bytes());
+                    footer.extend_from_slice(&self.salt);
+                    footer.extend_from_slice(&tag);
                     footer.extend_from_slice(&MAGIC.to_le_bytes());
-                    self.file.write(self.at + tail.written as u64, &footer)?;
-                    tail.written = tail.table.len();
+                    self.file.write(self.at + at as u64, footer)?;
                     self.file.order().map_err(|_| Error::Indeterminate)?;
                     tail.stage = Stage::Whole;
                     FOOTER
@@ -498,18 +526,33 @@ impl Builder {
         tail.table.extend_from_slice(&self.last);
     }
 
-    /// Writes the whole checksum stripes of the table bytes encoded so far after those already
-    /// written, keeping the rest for the next call or the footer.
+    /// Seals the table bytes encoded since the last write into `tail.sealed`, in place of what it
+    /// held.
+    fn seal_table(&self, tail: &mut Tail) {
+        tail.sealed.clear();
+        tail.sealed.extend_from_slice(&tail.table[tail.written..]);
+        if let Some(stream) = &mut tail.stream {
+            stream.seal(&self.cipher, &mut tail.sealed);
+        }
+        tail.written = tail.table.len();
+    }
+
+    /// Writes the table bytes encoded so far after those already written, sealed.
     fn write(&self, tail: &mut Tail) -> Result<(), Error> {
-        let whole = tail.written + (tail.table.len() - tail.written) / 32 * 32;
-        if whole == tail.written {
+        if tail.written == tail.table.len() {
             return Ok(());
         }
-        let stripes = &tail.table[tail.written..whole];
-        self.file.write(self.at + tail.written as u64, stripes)?;
-        tail.checksum.update(stripes);
-        tail.written = whole;
-        Ok(())
+        let at = tail.written;
+        self.seal_table(tail);
+        self.file.write(self.at + at as u64, &tail.sealed)
+    }
+
+    fn table_data(cipher: &Cipher, id: u64, at: u64) -> Data {
+        Data::new(
+            Kind::Table,
+            cipher.store(),
+            &[&id.to_le_bytes(), &at.to_le_bytes()],
+        )
     }
 
     /// The segment a sealed builder wrote, its table read in place from what the seal encoded.
@@ -525,6 +568,8 @@ impl Builder {
             values: table.values,
             hidden: table.hidden,
             file: self.file,
+            cipher: self.cipher,
+            salt: self.salt,
             table,
             cache: Arc::clone(cache),
         })
@@ -554,17 +599,18 @@ fn malformed(detail: &str) -> Error {
     Error::corrupt("segment block", detail.to_owned())
 }
 
-/// The footer's table offset, table length and table checksum, when its magic is ours.
-fn footer_fields(footer: &[u8; FOOTER]) -> Option<(u64, u32, u32)> {
+/// The footer's table offset, table length, salt and tag, when its magic is ours.
+fn footer_fields(footer: &[u8; FOOTER]) -> Option<(u64, u32, [u8; NONCE], [u8; TAG])> {
     let (table_at, rest) = footer.split_first_chunk::<8>()?;
-    let &[length, checksum, magic] = rest.as_chunks::<4>().0 else {
-        return None;
-    };
-    (u32::from_le_bytes(magic) == MAGIC).then(|| {
+    let (length, rest) = rest.split_first_chunk::<4>()?;
+    let (salt, rest) = rest.split_first_chunk::<NONCE>()?;
+    let (tag, magic) = rest.split_first_chunk::<TAG>()?;
+    (u32::from_le_bytes(*magic.first_chunk()?) == MAGIC).then(|| {
         (
             u64::from_le_bytes(*table_at),
-            u32::from_le_bytes(length),
-            u32::from_le_bytes(checksum),
+            u32::from_le_bytes(*length),
+            *salt,
+            *tag,
         )
     })
 }
@@ -582,27 +628,50 @@ fn common(a: &[u8], b: &[u8]) -> usize {
 }
 
 impl Block {
-    /// The block a segment stores in `bytes`: its header, then its entries and restarts packed.
+    /// The additional data of the block of segment `id` at `at` whose header is `head`.
+    fn data(cipher: &Cipher, id: u64, at: u64, head: [u8; 8]) -> Data {
+        Data::new(
+            Kind::Block,
+            cipher.store(),
+            &[&id.to_le_bytes(), &at.to_le_bytes(), &head],
+        )
+    }
+
+    /// The packed length and the size the block at the start of `bytes` names.
+    fn head(bytes: &[u8]) -> Result<(usize, usize, [u8; 8]), Error> {
+        let head: [u8; 8] = *bytes.first_chunk().ok_or_else(|| malformed("truncated"))?;
+        let word =
+            |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+        Ok((word(0) as usize, word(4) as usize, head))
+    }
+
+    /// Opens in place the block `number` that `segment` stores at `at` in `bytes`.
+    fn unseal(segment: &Segment, number: usize, at: u64, bytes: &mut [u8]) -> Result<(), Error> {
+        let (cipher, id) = (&*segment.cipher, segment.id);
+        let (packed, _, head) = Self::head(bytes)?;
+        let rest = bytes
+            .get_mut(HEADER..)
+            .ok_or_else(|| malformed("truncated"))?;
+        let nonce = Cipher::at(segment.salt, number as u64);
+        let (body, rest) = rest
+            .split_at_mut_checked(packed)
+            .ok_or_else(|| malformed("truncated"))?;
+        let tag = rest.get(..TAG).ok_or_else(|| malformed("truncated"))?;
+        if !cipher.open(&Self::data(cipher, id, at, head), &nonce, body, tag) {
+            return Err(malformed("its tag does not hold"));
+        }
+        Ok(())
+    }
+
+    /// The block an opened `bytes` hold: its header, then its entries and restarts packed.
     fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let word = |at: usize| -> Result<u32, Error> {
-            bytes
-                .get(at..)
-                .and_then(<[u8]>::first_chunk)
-                .map(|field| u32::from_le_bytes(*field))
-                .ok_or_else(|| malformed("truncated"))
-        };
-        let packed = word(0)? as usize;
-        let checksum = word(4)?;
-        let size = word(8)? as usize;
+        let (packed, size, _) = Self::head(bytes)?;
         let end = HEADER
             .checked_add(packed)
             .ok_or_else(|| malformed("size"))?;
         let body = bytes
             .get(HEADER..end)
             .ok_or_else(|| malformed("truncated"))?;
-        if crate::checksum::of(body) != checksum {
-            return Err(malformed("checksum"));
-        }
         Self::open(block::unpack(body, size)?)
     }
 
@@ -652,7 +721,7 @@ impl Block {
 
     /// The entry at `at` among the entries, and where the next starts.
     fn entry(&self, at: usize) -> Result<(Entry<'_>, usize), Error> {
-        // The block's checksum held when it was read, so its varints are read lax.
+        // The block's tag held when it was read, so its varints are read lax.
         let mut cursor = value::Lax::new(self.entries().get(at..).unwrap_or_default());
         let parsed = (|| {
             let shared = cursor.usize()?;
@@ -1179,6 +1248,7 @@ impl Segment {
         base: &str,
         id: u64,
         cache: &Arc<Cache>,
+        cipher: &Arc<Cipher>,
     ) -> Result<Self, Error> {
         let name = Self::name(base, id);
         if !io.has(&name)? {
@@ -1192,12 +1262,17 @@ impl Segment {
         }
         let mut footer = [0u8; FOOTER];
         file.read(size - FOOTER as u64, &mut footer)?;
-        let (table_at, length, checksum) =
+        let (table_at, length, salt, tag) =
             footer_fields(&footer).ok_or_else(|| corrupt("no footer"))?;
         let mut table = vec![0; usize::try_from(length).map_err(|_| corrupt("table size"))?];
         file.read(table_at, &mut table)?;
-        if crate::checksum::of(&table) != checksum {
-            return Err(corrupt("table checksum"));
+        if !cipher.open(
+            &Builder::table_data(cipher, id, table_at),
+            &Cipher::at(salt, TABLE),
+            &mut table,
+            &tag,
+        ) {
+            return Err(corrupt("its table's tag does not hold"));
         }
         let table = Index::decode(table)?;
         if table.id != id {
@@ -1209,6 +1284,8 @@ impl Segment {
             values: table.values,
             hidden: table.hidden,
             file,
+            cipher: Arc::clone(cipher),
+            salt,
             table,
             cache: Arc::clone(cache),
         })
@@ -1406,8 +1483,9 @@ impl Segment {
         for at in number..=last {
             let from = usize::try_from(index.at(at) - start).unwrap_or(0);
             let bytes = buffer
-                .get(from..from + index.size(at) as usize)
+                .get_mut(from..from + index.size(at) as usize)
                 .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?;
+            Block::unseal(self, at, index.at(at), bytes)?;
             let block = Block::decode(bytes).map(Arc::new)?;
             self.cache.missed();
             self.cache.write(self.id, at, &block, false);
@@ -1422,6 +1500,7 @@ impl Segment {
         }
         let mut bytes = vec![0; table.size(number) as usize];
         self.file.read(table.at(number), &mut bytes)?;
+        Block::unseal(self, number, table.at(number), &mut bytes)?;
         let block = Block::decode(&bytes).map(Arc::new)?;
         self.cache.missed();
         if admit == Admit::Cache {
@@ -1479,6 +1558,9 @@ pub(crate) struct Reader {
     most: usize,
     buffer: Vec<u8>,
     buffered: std::ops::Range<usize>,
+    /// Which blocks of `buffered` are opened in place: a later scan handed the reader decodes them
+    /// again without opening them twice.
+    opened: Vec<bool>,
 }
 
 impl Reader {
@@ -1490,6 +1572,7 @@ impl Reader {
             most: (READAHEAD_MAX / sources.max(1)).max(READAHEAD),
             buffer: Vec::new(),
             buffered: 0..0,
+            opened: Vec::new(),
         }
     }
 }
@@ -1528,15 +1611,25 @@ impl Blocks<'_> {
                 .resize(usize::try_from(end - start).unwrap_or(0), 0);
             segment.file.read(start, &mut reader.buffer)?;
             reader.buffered = first..last + 1;
+            reader.opened.clear();
+            reader.opened.resize(last + 1 - first, false);
             reader.window = (reader.window * 2).min(reader.most);
         }
-        let reader = &*self.reader;
+        let reader = &mut *self.reader;
         let base = self.index.at(reader.buffered.start);
         let from = usize::try_from(self.index.at(number) - base).unwrap_or(0);
         let bytes = reader
             .buffer
-            .get(from..from + self.index.size(number) as usize)
+            .get_mut(from..from + self.index.size(number) as usize)
             .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?;
+        let opened = reader
+            .opened
+            .get_mut(number - reader.buffered.start)
+            .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?;
+        if !*opened {
+            Block::unseal(segment, number, self.index.at(number), bytes)?;
+            *opened = true;
+        }
         let block = Block::decode(bytes).map(Arc::new)?;
         segment.cache.missed();
         if self.admit == Admit::Cache {

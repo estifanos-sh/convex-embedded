@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::checksum::Running;
+use crate::cipher::{Cipher, NONCE, Stream, TAG};
 use crate::frame::{self, Framed, HEADER, Op};
 use crate::{Error, File, Io};
 
@@ -9,7 +9,7 @@ use crate::{Error, File, Io};
 /// neither holds a whole log or a second copy of a large batch.
 const WINDOW: usize = 64 * 1024;
 
-/// One generation of the commit log. Opening it replays the checksum-valid prefix of frames with
+/// One generation of the commit log. Opening it replays the prefix of frames that open, with
 /// consecutive sequences, then cuts off whatever follows, durably, so a later append can never
 /// land in front of a stale frame that would parse as its successor; a failed frame a later one
 /// vouches for is `Corrupt` (docs/spec/storage/end.md, Torn).
@@ -25,8 +25,13 @@ pub(crate) struct Log {
     synced: Option<u64>,
     /// The sequence of the first frame no completed sync covered, which every frame records.
     durable: u64,
-    /// The window every frame is encoded in, kept from one commit to the next.
+    /// The window every frame is encoded and sealed in, kept from one commit to the next.
     window: Vec<u8>,
+    cipher: Arc<Cipher>,
+    /// The salt the frames since the last one that carried it are sealed under: nothing until a
+    /// frame lands, so the first frame of a new, recycled, emptied or reopened log, and the one
+    /// after a withdrawn write, carries a fresh one (docs/spec/storage/cipher.md, Nonce).
+    salt: Option<[u8; NONCE]>,
 }
 
 /// The bytes of a log an open has read and not yet replayed: `bytes` starts at `start`.
@@ -38,7 +43,7 @@ struct Window {
 impl Window {
     /// The frame at `at` when the file of `size` bytes holds it whole: its header's length,
     /// which a torn header may garble, never reads past the file.
-    fn frame(&mut self, file: &dyn File, at: u64, size: u64) -> Result<Option<&[u8]>, Error> {
+    fn frame(&mut self, file: &dyn File, at: u64, size: u64) -> Result<Option<&mut [u8]>, Error> {
         if !self.fill(file, at, HEADER, size)? {
             return Ok(None);
         }
@@ -50,7 +55,7 @@ impl Window {
             return Ok(None);
         }
         let from = usize::try_from(at - self.start).unwrap_or(usize::MAX);
-        Ok(self.bytes.get(from..from + whole))
+        Ok(self.bytes.get_mut(from..from + whole))
     }
 
     /// Makes the window hold `need` bytes from `at`, reading on from what it holds: answers
@@ -87,6 +92,7 @@ impl Log {
         io: &dyn Io,
         name: &str,
         first: u64,
+        cipher: &Arc<Cipher>,
         apply: &mut dyn FnMut(Framed<'_>),
     ) -> Result<Self, Error> {
         let file = io.open(name)?;
@@ -98,15 +104,19 @@ impl Log {
         let mut end = 0;
         let mut next = first;
         let mut durable = first;
+        let mut salt = None;
         while let Some(bytes) = window.frame(file.as_ref(), end, size)? {
-            let Some((ops, length, synced)) = frame::decode(bytes, next) else {
-                let spans = frame::spans(bytes).unwrap_or(usize::MAX) as u64;
+            let spans = frame::spans(bytes).unwrap_or(usize::MAX) as u64;
+            let carried = frame::salt(bytes).or(salt);
+            let Some((ops, length, synced)) = frame::decode(bytes, next, &mut salt, cipher) else {
                 if Self::covered(
                     &mut window,
                     file.as_ref(),
                     end.saturating_add(spans),
                     next,
                     size,
+                    cipher,
+                    carried,
                 )? {
                     return Err(Error::corrupt(
                         "log frame",
@@ -138,26 +148,33 @@ impl Log {
             synced,
             durable,
             window: Vec::new(),
+            cipher: Arc::clone(cipher),
+            salt: None,
         })
     }
 
+    /// Whether the frame after the one `failed` names opens, under the salt the failed one
+    /// carries or else `salt`, and its sync covered the failed one.
     fn covered(
         window: &mut Window,
         file: &dyn File,
         at: u64,
         failed: u64,
         size: u64,
+        cipher: &Cipher,
+        mut salt: Option<[u8; NONCE]>,
     ) -> Result<bool, Error> {
         let Some(bytes) = window.frame(file, at, size)? else {
             return Ok(false);
         };
-        Ok(frame::decode(bytes, failed + 1).is_some_and(|(_, _, synced)| synced > failed))
+        Ok(frame::decode(bytes, failed + 1, &mut salt, cipher)
+            .is_some_and(|(_, _, synced)| synced > failed))
     }
 
     /// Appends `ops`, whose payload is `size` bytes, as one frame. A failed write answers `Withdrawn` once its frame is cut, and
     /// a failed sync or cut `Indeterminate`.
     pub(crate) fn append(&mut self, ops: &[Op], size: usize, durable: bool) -> Result<(), Error> {
-        if self.write(ops, size).is_err() {
+        let Ok(spans) = self.write(ops, size) else {
             // A write that reports failure may have landed in part or whole, and a later sync
             // would make it durable behind the caller's back: cut it, or end the engine when even
             // the cut fails.
@@ -166,8 +183,8 @@ impl Log {
                 Ok(()) => Error::Withdrawn,
                 Err(_) => Error::Indeterminate,
             });
-        }
-        self.end += (HEADER + size) as u64;
+        };
+        self.end += spans as u64;
         self.held = self.held.max(self.end);
         self.next += 1;
         if durable {
@@ -176,57 +193,83 @@ impl Log {
         Ok(())
     }
 
-    /// Writes `ops`, whose payload is `size` bytes, as one frame at the log's end, encoded a
-    /// window at a time; a value longer than the window has left is written from its operation.
-    /// A frame that fits one window is one write. A longer one has its header, which holds the
-    /// checksum, written last: until then no replay takes the parts written as a frame.
-    fn write(&mut self, ops: &[Op], size: usize) -> Result<(), Error> {
+    /// Writes `ops`, whose payload is `size` bytes, as one frame at the log's end, encoded and
+    /// sealed a window at a time; a value longer than the window has left goes through it in
+    /// parts. A frame that fits one window is one write. A longer one has its header written last:
+    /// until then no replay takes the parts written as a frame. Answers the bytes the frame spans.
+    /// A salt a frame drew is kept only once its write lands, so no sequence is sealed twice under
+    /// one salt.
+    fn write(&mut self, ops: &[Op], size: usize) -> Result<usize, Error> {
         let mut out = std::mem::take(&mut self.window);
         out.clear();
-        let written = self.frame(&mut out, ops, size);
+        let carries = self.salt.is_none();
+        let salt = self.salt.take().unwrap_or_else(|| self.cipher.salt());
+        let (header, head) = frame::header(size, self.next, self.durable, carries.then_some(&salt));
+        let written = self.frame(&mut out, ops, size, &header[..head], salt);
         self.window = out;
-        written
+        written?;
+        self.salt = Some(salt);
+        Ok(head + size + TAG)
     }
 
-    fn frame(&self, out: &mut Vec<u8>, ops: &[Op], size: usize) -> Result<(), Error> {
-        let mut header = frame::header(size, self.next, self.durable);
-        let mut sum = Running::new();
-        sum.feed(&header[8..]);
-        out.reserve((HEADER + size).min(WINDOW));
-        out.extend_from_slice(&header);
+    fn frame(
+        &self,
+        out: &mut Vec<u8>,
+        ops: &[Op],
+        size: usize,
+        header: &[u8],
+        salt: [u8; NONCE],
+    ) -> Result<(), Error> {
+        let nonce = Cipher::at(salt, self.next);
+        #[cfg(feature = "bench")]
+        crate::counted::AEAD.seal(&nonce);
+        let mut stream = self
+            .cipher
+            .stream(&frame::data(&self.cipher, header), &nonce);
+        out.reserve((header.len() + size).min(WINDOW) + TAG);
+        out.extend_from_slice(header);
         let mut at = self.end;
         for op in ops {
-            if let Some(second) = frame::head(out, op) {
-                if out.len() + second.len() <= WINDOW {
-                    out.extend_from_slice(second);
-                } else {
-                    self.part(out, &mut at, &mut sum)?;
-                    self.file.write(at, second)?;
-                    sum.feed(second);
-                    at += second.len() as u64;
+            if let Some(mut second) = frame::head(out, op) {
+                loop {
+                    let take = WINDOW.saturating_sub(out.len()).min(second.len());
+                    out.extend_from_slice(&second[..take]);
+                    second = &second[take..];
+                    if second.is_empty() {
+                        break;
+                    }
+                    self.part(out, &mut at, &mut stream, header.len())?;
                 }
             }
             if out.len() >= WINDOW {
-                self.part(out, &mut at, &mut sum)?;
+                self.part(out, &mut at, &mut stream, header.len())?;
             }
         }
         if at == self.end {
-            sum.feed(&out[HEADER..]);
-            out[4..8].copy_from_slice(&sum.finish().to_le_bytes());
+            stream.seal(&self.cipher, &mut out[header.len()..]);
+            out.extend_from_slice(&stream.finish());
             return self.file.write(self.end, out);
         }
-        self.part(out, &mut at, &mut sum)?;
-        header[4..8].copy_from_slice(&sum.finish().to_le_bytes());
-        self.file.write(self.end, &header)
+        stream.seal(&self.cipher, out);
+        out.extend_from_slice(&stream.finish());
+        self.file.write(at, out)?;
+        self.file.write(self.end, header)
     }
 
-    /// Writes the frame bytes `out` holds at `at`, past the header when they start the frame.
-    fn part(&self, out: &mut Vec<u8>, at: &mut u64, sum: &mut Running) -> Result<(), Error> {
-        let skip = if *at == self.end { HEADER } else { 0 };
-        let bytes = &out[skip..];
+    /// Seals and writes the frame bytes `out` holds at `at`, past its `head` header bytes when
+    /// they start the frame.
+    fn part(
+        &self,
+        out: &mut Vec<u8>,
+        at: &mut u64,
+        stream: &mut Stream,
+        head: usize,
+    ) -> Result<(), Error> {
+        let skip = if *at == self.end { head } else { 0 };
+        let bytes = &mut out[skip..];
         if !bytes.is_empty() {
+            stream.seal(&self.cipher, bytes);
             self.file.write(*at + skip as u64, bytes)?;
-            sum.feed(bytes);
         }
         *at += out.len() as u64;
         out.clear();
@@ -246,6 +289,8 @@ impl Log {
             synced: Some(0),
             durable: first,
             window: self.window,
+            cipher: self.cipher,
+            salt: None,
         }
     }
 
@@ -277,6 +322,7 @@ impl Log {
             self.end = 0;
             self.held = 0;
             self.synced = Some(0);
+            self.salt = None;
         }
     }
 

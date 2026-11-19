@@ -214,9 +214,15 @@ fn opened(pack: &str, dir: &Path) -> Result<(Host, Receiver<Vec<u8>>, String), S
     let placed = place(pack, &dir.join("pack"))?;
     let db = dir.join("device.db").to_string_lossy().into_owned();
     {
-        let store =
-            storage::EmbeddedStore::open(&db, "", SIGNED_OUT, [9; 32], super::device::now(1))
-                .map_err(|error| error.to_string())?;
+        let store = storage::EmbeddedStore::open(
+            &db,
+            "",
+            SIGNED_OUT,
+            [9; 32],
+            crate::KEY,
+            super::device::now(1),
+        )
+        .map_err(|error| error.to_string())?;
         store
             .migration()
             .prepare(&schema(&placed)?)
@@ -228,6 +234,7 @@ fn opened(pack: &str, dir: &Path) -> Result<(Host, Receiver<Vec<u8>>, String), S
         db,
         None,
         Some(SIGNED_OUT.to_owned()),
+        crate::KEY,
         Box::new(Posting { posted }),
         Once::new(
             Box::new(move |host| {

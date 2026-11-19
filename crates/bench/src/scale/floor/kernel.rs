@@ -77,7 +77,7 @@ impl Driver {
         let files = storage::FILES.read();
         let started = Instant::now();
         let (usage, core) = HEAP.measure(|| {
-            Core::open(&db, "", super::IDENTITY, entropy(), now(1))
+            Core::open(&db, "", super::IDENTITY, entropy(), crate::KEY, now(1))
                 .map_err(|error| error.to_string())
         });
         let spent = started.elapsed();

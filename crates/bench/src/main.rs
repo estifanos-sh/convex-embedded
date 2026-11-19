@@ -42,6 +42,10 @@ mod memory;
 mod merge;
 mod scale;
 
+/// The store key every store the bench opens is sealed under (docs/spec/storage/cipher.md, Key),
+/// but the slot race's, which opens copies under keys of their own.
+const KEY: [u8; 32] = [5; 32];
+
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::process::ExitCode;

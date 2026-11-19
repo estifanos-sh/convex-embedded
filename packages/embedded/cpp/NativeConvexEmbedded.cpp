@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <filesystem>
@@ -224,6 +225,9 @@ performed::HostFailure failure(const std::string &error) {
 performed::HostFailure refused(const std::string &error) {
   return {performed::HostFailureKind::Refused, error};
 }
+
+/// The bytes of a store's key.
+constexpr size_t kKey = 32;
 
 /// Zeroes a seed's bytes where they lie, through a volatile write the compiler cannot drop as a
 /// store nothing reads (docs/spec/sync/keys.yaml, Slot).
@@ -655,8 +659,50 @@ jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::s
         .app = deliver,
         .release = release,
     };
-    cem_open_path(resolved.c_str(), selectorKey.c_str(), defaultIdentityKey.c_str(), &table,
-                  handOver(Opening{settle, platform_, stores_, performing}), opened);
+    // The store's key is read from its slot, or drawn and filled there, before the library reads
+    // any byte of the store (docs/spec/storage/cipher.md, Key).
+    auto opening = std::make_shared<Opening>(Opening{settle, platform_, stores_, performing});
+    auto start = [resolved, selectorKey, defaultIdentityKey, table,
+                  opening](std::vector<uint8_t> key) {
+      cem_open_path(resolved.c_str(), selectorKey.c_str(), defaultIdentityKey.c_str(), key.data(),
+                    &table, handOver(*opening), opened);
+      wipe(key);
+    };
+    auto refuse = [settle, context = table.context](const std::string &error) {
+      release(context);
+      settle.reject(error);
+    };
+    CemBuffer slot = cem_store_slot(resolved.c_str());
+    std::string name = consume(slot, "");
+    if (name.empty()) return refuse("the store's path names no slot");
+    try {
+      platform_->slotRead(
+          resolved, name,
+          [start, refuse, resolved, name, platform = platform_](
+              std::string error, std::optional<std::vector<uint8_t>> held) {
+            if (!error.empty()) return refuse(error);
+            if (held && held->size() != kKey) {
+              wipe(*held);
+              return refuse("the store's slot holds no whole key");
+            }
+            if (held) return start(std::move(*held));
+            std::vector<uint8_t> drawn(kKey);
+            arc4random_buf(drawn.data(), drawn.size());
+            try {
+              platform->slotFill(resolved, name, drawn,
+                                 [start, refuse, drawn](std::string error) mutable {
+                                   if (error.empty()) return start(std::move(drawn));
+                                   wipe(drawn);
+                                   refuse(error);
+                                 });
+            } catch (const std::exception &failure) {
+              refuse(failure.what());
+            }
+            wipe(drawn);
+          });
+    } catch (const std::exception &error) {
+      refuse(error.what());
+    }
   });
 }
 

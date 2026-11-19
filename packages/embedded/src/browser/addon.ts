@@ -20,6 +20,7 @@ export class WasmAddon implements CoreAddon {
     instance: WasmInstance,
     name: string,
     entropy: Uint8Array,
+    key: Uint8Array,
     monoMs: number,
     wallMs: number,
     selectorKey?: string,
@@ -35,12 +36,19 @@ export class WasmAddon implements CoreAddon {
       }
     }
     request.bytes(entropy);
+    request.bytes(key);
     const bytes = request.finish();
-    const handle = reply(
-      instance.reply(instance.exports.core_open(instance.put(bytes), bytes.length, monoMs, wallMs)),
-      (input) => input.u32(),
-    );
-    return new WasmAddon(instance, handle);
+    try {
+      const handle = reply(
+        instance.reply(
+          instance.exports.core_open(instance.put(bytes), bytes.length, monoMs, wallMs),
+        ),
+        (input) => input.u32(),
+      );
+      return new WasmAddon(instance, handle);
+    } finally {
+      bytes.fill(0);
+    }
   }
 
   call(monoMs: number, wallMs: number, request: Uint8Array, tail?: Uint8Array): Uint8Array {

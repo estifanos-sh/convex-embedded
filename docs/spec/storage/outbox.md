@@ -10,6 +10,16 @@ The outbox is one of Principle 9's two exceptions, sealed data the other (`docs/
 to what it holds is a new version, and no layout, engine, wire, pack or contract change can make it
 unreadable.
 
+## Key
+
+Format 7 is not sealed under the store's key (storage/cipher.md, Outbox): it is read before the
+store, so a store refused for a key that does not open it (storage/cipher.md, Foreign) is emptied
+with its outbox kept, and a copy of its files on another device queues its live calls again there
+once their partition is the store's (Reconcile), each run under that session's authorization. A
+sealed outbox is a new version, frozen for good, under the store's slot key, and its one
+consequence is this: a store whose key is lost loses its unsent writes with it, as a wiped device
+does, the one loss of a write by design.
+
 ## Call
 
 Each entry is the plain Convex call: the mutation's id, its identity partition, the function's path,

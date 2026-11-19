@@ -59,8 +59,9 @@ const WHOLE = NONCE + 32 + 16;
  * its additional data. The key is non-extractable to JavaScript alone: on a stolen laptop the
  * slot is as safe as the disk's encryption, no more. A slot is written whole apart from its file
  * and moved into place, so it is absent or whole: one shorter than a whole slot was never filled,
- * and one sealed under a key the store no longer holds can never be read; each reads empty and is
- * filled again. A slot that holds a seed this store can read is never written again.
+ * reads empty and is filled again. A slot that holds a seed this store can read is never written
+ * again. A read OPFS or IndexedDB fails is refused `EMBEDDED_STORAGE`, and a slot sealed under a key
+ * the store no longer holds `EMBEDDED_STORE_ENDED`: neither reads empty.
  */
 export class BrowserSlot implements Slot {
   /** `store` is the store's path, which its wrapping key and its slots' files are named by. */
@@ -70,18 +71,22 @@ export class BrowserSlot implements Slot {
     const sealed = await this.file(name);
     if (sealed === undefined || sealed.length < WHOLE) return undefined;
     const key = (await this.key(false))?.key;
-    if (key === undefined) return undefined;
-    return new Uint8Array(
-      await crypto.subtle.decrypt(
-        {
-          name: "AES-GCM",
-          iv: sealed.subarray(0, NONCE),
-          additionalData: new TextEncoder().encode(name),
-        },
-        key,
-        sealed.subarray(NONCE),
-      ),
-    );
+    if (key === undefined) throw ended();
+    try {
+      return new Uint8Array(
+        await crypto.subtle.decrypt(
+          {
+            name: "AES-GCM",
+            iv: sealed.subarray(0, NONCE),
+            additionalData: new TextEncoder().encode(name),
+          },
+          key,
+          sealed.subarray(NONCE),
+        ),
+      );
+    } catch (error) {
+      throw ended(error);
+    }
   }
 
   async fill(name: string, secret: Uint8Array): Promise<void> {
@@ -130,12 +135,14 @@ export class BrowserSlot implements Slot {
       ).createSyncAccessHandle();
     } catch (error) {
       if (error instanceof Error && error.name === "NotFoundError") return undefined;
-      throw error;
+      throw unavailable(error);
     }
     try {
       const bytes = new Uint8Array(handle.getSize());
       handle.read(bytes, { at: 0 });
       return bytes;
+    } catch (error) {
+      throw unavailable(error);
     } finally {
       handle.close();
     }
@@ -147,10 +154,16 @@ export class BrowserSlot implements Slot {
    * back, not fresh.
    */
   private async key(create: boolean): Promise<{ key: CryptoKey; fresh: boolean } | undefined> {
-    const database = await open();
+    const database = await open().catch((error: unknown) => {
+      throw unavailable(error);
+    });
     try {
       const held = decodeKey(
-        await settled(database.transaction(KEYS, "readonly").objectStore(KEYS).get(this.store)),
+        await settled(
+          database.transaction(KEYS, "readonly").objectStore(KEYS).get(this.store),
+        ).catch((error: unknown) => {
+          throw unavailable(error);
+        }),
       );
       if (held !== undefined) return { key: held, fresh: false };
       if (!create) return undefined;
@@ -177,6 +190,20 @@ export class BrowserSlot implements Slot {
   private path(name: string): string {
     return `${this.store}-slot-${name}`;
   }
+}
+
+function unavailable(error: unknown): EmbeddedError {
+  return error instanceof EmbeddedError
+    ? error
+    : new EmbeddedError("EMBEDDED_STORAGE", "the slot could not be read", { cause: error });
+}
+
+function ended(error?: unknown): EmbeddedError {
+  return new EmbeddedError(
+    "EMBEDDED_STORE_ENDED",
+    "the slot is sealed under a key this browser no longer holds",
+    { cause: error },
+  );
 }
 
 function decodeKey(value: unknown): CryptoKey | undefined {

@@ -72,7 +72,7 @@ impl Leading {
         std::fs::create_dir_all(path).map_err(|error| error.to_string())?;
         let db = path.join("device.db").to_string_lossy().into_owned();
         {
-            let store = EmbeddedStore::open(&db, "", "", [9; 32], now(1))
+            let store = EmbeddedStore::open(&db, "", "", [9; 32], crate::KEY, now(1))
                 .map_err(|error| error.to_string())?;
             store
                 .migration()
@@ -93,7 +93,8 @@ impl Leading {
                     .map_err(|error| error.to_string())?;
             }
         }
-        let core = Core::open(&db, "", "", [7; 32], now(1)).map_err(|error| error.to_string())?;
+        let core = Core::open(&db, "", "", [7; 32], crate::KEY, now(1))
+            .map_err(|error| error.to_string())?;
         Ok(Self {
             core,
             db,
@@ -160,8 +161,8 @@ impl Leading {
         self.run(vec![CoreInput::Flush { call }], &mut Tally::default())?;
         let Self { core, db, .. } = self;
         drop(core);
-        let store =
-            EmbeddedStore::open(&db, "", "", [9; 32], now(1)).map_err(|error| error.to_string())?;
+        let store = EmbeddedStore::open(&db, "", "", [9; 32], crate::KEY, now(1))
+            .map_err(|error| error.to_string())?;
         store
             .mutation()
             .receipt()

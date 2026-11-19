@@ -262,7 +262,14 @@ impl Device {
 
     fn store(path: &str) -> Result<EmbeddedStore, Failed> {
         let inputs = crate::fixture::inputs::Inputs::open(path)?;
-        EmbeddedStore::open(path, "selector", "identity", inputs.entropy, inputs.now)
+        EmbeddedStore::open(
+            path,
+            "selector",
+            "identity",
+            inputs.entropy,
+            crate::KEY,
+            inputs.now,
+        )
     }
 
     pub(super) fn reopen(self) -> Result<Self, Failed> {

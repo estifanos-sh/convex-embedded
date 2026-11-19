@@ -646,6 +646,7 @@ fn durable(dir: &Path, n: usize) -> Result<Durable, String> {
             "",
             super::driver::SIGNED_OUT,
             entropy.read(),
+            crate::KEY,
             value::Time::ZERO,
         )
         .map_err(|error| error.to_string())?,

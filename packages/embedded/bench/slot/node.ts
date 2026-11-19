@@ -1,7 +1,17 @@
-import { mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import { FileSlot } from "../../src/node/slot";
 import { benchApplication } from "../linear/application";
@@ -42,6 +52,30 @@ try {
     path: join(directory, "embedded.store"),
     slot: (path) => new FileSlot(path),
     tear: async (path, name, size) => truncateSync(`${path}-slot-${name}`, size),
+    copy: async (path, to) => {
+      const name = basename(path);
+      for (const file of readdirSync(dirname(path)))
+        if (file.startsWith(name) && !file.includes("-slot-"))
+          copyFileSync(join(dirname(path), file), `${to}${file.slice(name.length)}`);
+    },
+    unavailable: async (path, name) => {
+      const slot = `${path}-slot-${name}`;
+      chmodSync(slot, 0);
+      return async () => chmodSync(slot, 0o600);
+    },
+    files: async (path) => {
+      const name = basename(path);
+      const digests = new Map<string, string>();
+      for (const file of readdirSync(dirname(path)))
+        if (file.startsWith(name) && !file.includes("-slot-") && !file.startsWith(`${name}-copy`))
+          digests.set(
+            file,
+            createHash("sha256")
+              .update(readFileSync(join(dirname(path), file)))
+              .digest("hex"),
+          );
+      return digests;
+    },
     endpoint: (store) => endpoint(module, store),
     place: async () => {
       const { bundle } = benchApplication();

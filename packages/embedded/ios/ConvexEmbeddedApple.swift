@@ -251,9 +251,17 @@ public final class ConvexEmbeddedApple: NSObject {
         done(nil, lent)
         lent.resetBytes(in: NSRange(location: 0, length: lent.length))
       } catch {
-        done(Self.text(error), nil)
+        done(Self.refused(error), nil)
       }
     }
+  }
+
+  /// A slot read's refusal as the typed failure record the store's open rejects with: the
+  /// Keychain's every answer but `errSecItemNotFound` is `EMBEDDED_STORAGE`.
+  private static func refused(_ error: Error) -> String {
+    let record = ["code": "EMBEDDED_STORAGE", "message": text(error)]
+    guard let data = try? JSONSerialization.data(withJSONObject: record) else { return text(error) }
+    return String(decoding: data, as: UTF8.self)
   }
 
   /// Writes `secret` to the empty slot `name`, wiping `secret` and the copy made of it once written.

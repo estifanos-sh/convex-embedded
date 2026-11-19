@@ -38,10 +38,10 @@ final class Core: Wire.Transport, Sendable {
     }
   }
 
-  /// Opens the store at `path`, its effects reaching `performer`, which the library holds until
-  /// the store has closed.
+  /// Opens the store at `path` under `key`, read from its slot, copied before this returns; its
+  /// effects reach `performer`, which the library holds until the store has closed.
   static func open(
-    path: String, identity: String, performer: CorePerformer,
+    path: String, identity: String, key: [UInt8], performer: CorePerformer,
     opened: @escaping (Result<Core, Error>) -> Void
   ) {
     var table = CemPerformer(
@@ -53,7 +53,7 @@ final class Core: Wire.Transport, Sendable {
         Unmanaged<Box<CorePerformer>>.fromOpaque(context).release()
       })
     cem_open_path(
-      path, path, identity, &table,
+      path, path, identity, key, &table,
       retained(opened),
       { context, handle, error in
         let opened: (Result<Core, Error>) -> Void = taken(context)
@@ -76,6 +76,12 @@ final class Core: Wire.Transport, Sendable {
             Placed(
               root: placing.root, graph: text(placement.graph), schema: text(placement.schema))))
       })
+  }
+
+  /// The name of the secret slot the store at `path` keeps its key in, read or filled before
+  /// `open` (docs/spec/storage/cipher.md, Key).
+  static func storeSlot(_ path: String) -> String {
+    String(decoding: owned(cem_store_slot(path)), as: UTF8.self)
   }
 
   /// docs/spec/sync/driver.yaml, Early

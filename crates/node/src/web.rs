@@ -137,17 +137,18 @@ pub unsafe extern "C" fn core_open(
     wall_ms: f64,
 ) -> *mut u8 {
     // SAFETY: the caller hands over a block `binding_alloc` returned.
-    let request = unsafe { memory::request(request, len) };
-    memory::reply(
-        match time(mono_ms, wall_ms).and_then(|now| open(&request, now)) {
-            Ok(handle) => {
-                let mut out = Reply::ok(5);
-                out.u32(handle);
-                out.finish()
-            }
-            Err(failure) => Reply::failed(&failure),
-        },
-    )
+    let mut request = unsafe { memory::request(request, len) };
+    let opened = time(mono_ms, wall_ms).and_then(|now| open(&request, now));
+    // The request carries the store's key (docs/spec/storage/cipher.md, Key).
+    zeroize::Zeroize::zeroize(&mut *request);
+    memory::reply(match opened {
+        Ok(handle) => {
+            let mut out = Reply::ok(5);
+            out.u32(handle);
+            out.finish()
+        }
+        Err(failure) => Reply::failed(&failure),
+    })
 }
 
 fn open(request: &[u8], now: Time) -> Result<u32, Failure> {
@@ -162,9 +163,21 @@ fn open(request: &[u8], now: Time) -> Result<u32, Failure> {
             "open requires 32 bytes of host entropy".to_owned(),
         ))
     })?;
+    let key = input.bytes()?.try_into().map_err(|_| {
+        storage(storage::StorageError::InvalidArgument(
+            "open requires the store's 32-byte key".to_owned(),
+        ))
+    })?;
     input.finish()?;
-    let core =
-        Core::open(&path, &selector_key, &default_identity_key, entropy, now).map_err(storage)?;
+    let core = Core::open(
+        &path,
+        &selector_key,
+        &default_identity_key,
+        entropy,
+        key,
+        now,
+    )
+    .map_err(storage)?;
     // A closed core's slot is reused, so opening and closing never grows the table.
     let index = cores(|cores| {
         if let Some(index) = cores.iter().position(Option::is_none) {

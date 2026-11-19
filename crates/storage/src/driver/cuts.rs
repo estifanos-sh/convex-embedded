@@ -463,7 +463,12 @@ fn start(memory: &lsm::MemoryIo, tape: &Arc<Tape>) -> Result<Driver, StorageErro
         io: lsm::MemoryIo::new(),
         tape: Arc::clone(tape),
     });
-    let driver = Driver::named(&io, "cuts", Outbox::open(Driver::four(files)?)?)?;
+    let driver = Driver::named(
+        &io,
+        "cuts",
+        Outbox::open(Driver::four(files)?)?,
+        &lsm::bench_key(),
+    )?;
     driver.begin_setup()?;
     if let Some(txn) = driver.open.lock().txn.as_mut() {
         txn.write(b"setup".to_vec(), vec![1]);

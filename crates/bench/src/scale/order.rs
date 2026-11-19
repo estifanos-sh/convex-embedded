@@ -54,7 +54,14 @@ pub(super) fn run(dir: &Path) -> Result<bool, StorageError> {
 
     let path = fresh(dir, "scale-order");
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&schema())?;
     store.run().start(RunStart {
         device: true,

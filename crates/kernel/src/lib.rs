@@ -87,6 +87,17 @@ pub enum Step {
 
 const IDLE: Step = Step::Idle { wake: None };
 
+/// The name of the secret slot the store at `path` keeps its key in (docs/spec/storage/cipher.md,
+/// Key): a digest of its kind and the store's file name, so no device's slot shares it and a store
+/// moved to another directory keeps its key.
+#[must_use]
+pub fn store_slot(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let mut slot = value::Hasher::new(value::Domain::SEAL_SLOT);
+    slot.bytes(b"store").bytes(name.as_bytes());
+    value::Hex::encode(&slot.finish())
+}
+
 /// docs/spec/sync/driver.yaml, Early
 #[must_use]
 pub fn dial(deployment: &str, header: Option<String>) -> Option<(String, String)> {
@@ -244,6 +255,14 @@ struct Opened {
     path: String,
     selector_key: String,
     default_identity_key: String,
+    /// The store's key, which a reopen opens it under again (docs/spec/storage/cipher.md, Key).
+    key: [u8; 32],
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.key);
+    }
 }
 
 /// The host's calls on the store itself, held until the unit that answers them.
@@ -326,12 +345,15 @@ fn stage<'a>(
 }
 
 impl Core {
-    /// Opens the store at `path` on the calling thread, the one that will own the core.
+    /// Opens the store at `path` on the calling thread, the one that will own the core, under
+    /// `key`, the store's key, which its host read from its secret slot before the open
+    /// (docs/spec/storage/cipher.md, Key).
     pub fn open(
         path: &str,
         selector_key: &str,
         default_identity_key: &str,
         entropy: [u8; 32],
+        key: [u8; 32],
         now: Time,
     ) -> Result<Self, StorageError> {
         Self::opened(
@@ -339,6 +361,7 @@ impl Core {
             selector_key,
             default_identity_key,
             entropy,
+            key,
             now,
             false,
         )
@@ -354,6 +377,7 @@ impl Core {
         selector_key: &str,
         default_identity_key: &str,
         entropy: [u8; 32],
+        key: [u8; 32],
         now: Time,
         emptied: bool,
     ) -> Result<Self, StorageError> {
@@ -371,12 +395,13 @@ impl Core {
             selector_key,
             default_identity_key,
             entropy.read(),
+            key,
             now,
         )?);
         let sealing = seal::Entropy::new(entropy.read());
         let mut standing = Err(StorageError::Ended);
         store.job(&mut |store| standing = store.identity().read())?;
-        let (key, identity) = standing?;
+        let (standing_key, identity) = standing?;
         Ok(Self {
             owner: PhantomData,
             watches: Watches::new(Arc::clone(&store)),
@@ -400,7 +425,10 @@ impl Core {
             acks: acks::Acks::default(),
             posted: VecDeque::new(),
             outbox: Outbox::default(),
-            calls: Calls::new(Standing { key, identity }),
+            calls: Calls::new(Standing {
+                key: standing_key,
+                identity,
+            }),
             hosted: Hosted::default(),
             identity: Identity::new(default_identity_key.to_owned()),
             schedule: Schedule::default(),
@@ -415,6 +443,7 @@ impl Core {
                 path: path.to_owned(),
                 selector_key: selector_key.to_owned(),
                 default_identity_key: default_identity_key.to_owned(),
+                key,
             },
             journal: Journal::default(),
             reopening: false,
@@ -569,7 +598,7 @@ impl Core {
     }
 
     /// Reads chunk `index` of what the unanswered POST `op` sends into the host's reusable
-    /// buffer, after `storage::CHUNK_ROOM` bytes of checksum space. A chunk past the end, or of a
+    /// buffer, after `storage::CHUNK_ROOM` bytes of nonce space. A chunk past the end, or of a
     /// POST no longer outstanding, answers `false`.
     pub fn transfer(
         &mut self,
@@ -2224,6 +2253,7 @@ impl Core {
             &self.opened.selector_key,
             &self.opened.default_identity_key,
             entropy,
+            self.opened.key,
             now,
             self.emptying,
         );

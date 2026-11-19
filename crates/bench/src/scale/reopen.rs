@@ -255,9 +255,15 @@ fn installs(pack: &str, dir: &Path, after: Option<usize>, end: End) -> Result<In
         tables: target.tables,
     };
     {
-        let store =
-            storage::EmbeddedStore::open(&db, "", super::driver::SIGNED_OUT, [9; 32], now(1))
-                .map_err(|error| error.to_string())?;
+        let store = storage::EmbeddedStore::open(
+            &db,
+            "",
+            super::driver::SIGNED_OUT,
+            [9; 32],
+            crate::KEY,
+            now(1),
+        )
+        .map_err(|error| error.to_string())?;
         store
             .migration()
             .prepare(&laid)
@@ -690,8 +696,15 @@ fn owed(pack: &str, dir: &Path, after: Option<usize>, ends: bool, n: u32) -> Res
 
 /// The generation the closed store at `db` stands on, and whether it stands on `target`.
 fn stands(db: &str, target: &storage::StoreSchema) -> Result<(Option<i64>, bool), String> {
-    let store = storage::EmbeddedStore::open(db, "", super::driver::SIGNED_OUT, [9; 32], now(1))
-        .map_err(|error| error.to_string())?;
+    let store = storage::EmbeddedStore::open(
+        db,
+        "",
+        super::driver::SIGNED_OUT,
+        [9; 32],
+        crate::KEY,
+        now(1),
+    )
+    .map_err(|error| error.to_string())?;
     let migration = store.migration();
     let active = migration.active().map_err(|error| error.to_string())?;
     let prepared = migration

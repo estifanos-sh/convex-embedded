@@ -123,14 +123,15 @@ struct Open {
 }
 
 impl Driver {
-    pub(crate) fn open(path: &str) -> Result<Self, StorageError> {
+    /// Opens the store at `path` under `key` (docs/spec/storage/cipher.md, Key).
+    pub(crate) fn open(path: &str, key: &lsm::Key) -> Result<Self, StorageError> {
         let io = Self::io(path)?;
         if path.starts_with(":memory:") {
-            return Self::named(&io, Self::name(path), Self::outbox(path, false)?);
+            return Self::named(&io, Self::name(path), Self::outbox(path, false)?, key);
         }
         let proved = lsm::Engine::holds(io.as_ref(), STORE).map_err(engine)?;
         let outbox = Self::outbox(path, proved)?;
-        Self::named(&io, STORE, outbox)
+        Self::named(&io, STORE, outbox, key)
     }
 
     /// The outbox's four files beside the store at `path`; they lie outside the pool, so nothing
@@ -317,18 +318,20 @@ impl Driver {
         path.rsplit(['/', '\\']).next().unwrap_or(path)
     }
 
-    fn named(io: &Arc<dyn lsm::Io>, name: &str, outbox: Outbox) -> Result<Self, StorageError> {
+    fn named(
+        io: &Arc<dyn lsm::Io>,
+        name: &str,
+        outbox: Outbox,
+        key: &lsm::Key,
+    ) -> Result<Self, StorageError> {
         // The engine's open frees the slots of files a crash left before the arenas take theirs.
-        let opened =
-            lsm::Engine::open_with(Arc::clone(io), name, Self::options()).map_err(|error| {
-                match error {
-                    lsm::Error::Corrupt { .. } => {
-                        StorageError::IncompatibleStore(error.to_string())
-                    }
-                    other => engine(other),
-                }
-            })?;
-        let arenas = Arenas::open(io.as_ref(), name).map_err(engine)?;
+        let opened = lsm::Engine::open_with(Arc::clone(io), name, Self::options(), key).map_err(
+            |error| match error {
+                lsm::Error::Corrupt { .. } => StorageError::IncompatibleStore(error.to_string()),
+                other => engine(other),
+            },
+        )?;
+        let arenas = Arenas::open(io.as_ref(), name, opened.cipher()).map_err(engine)?;
         Ok(Self {
             engine: Arc::new(opened),
             arenas,
@@ -1127,7 +1130,7 @@ impl Driver {
 #[cfg(feature = "bench")]
 pub fn fenced(ordered: bool) -> Result<(u64, u64), StorageError> {
     let path = ":memory:fenced";
-    let driver = Driver::open(path)?;
+    let driver = Driver::open(path, &lsm::bench_key())?;
     driver.begin_setup()?;
     if let Some(txn) = driver.open.lock().txn.as_mut() {
         txn.write(b"fenced".to_vec(), vec![1]);
@@ -1253,7 +1256,7 @@ pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
         armed: Arc::clone(&failing),
         growing: false,
     });
-    let driver = Driver::named(&io, "withdrawn", Outbox::open(files()?)?)?;
+    let driver = Driver::named(&io, "withdrawn", Outbox::open(files()?)?, &lsm::bench_key())?;
     let write = |key: &str| {
         if let Some(txn) = driver.open.lock().txn.as_mut() {
             txn.write(key.as_bytes().to_vec(), vec![1]);
@@ -1325,7 +1328,7 @@ pub fn filled(calls: usize) -> Result<Filled, StorageError> {
             io.open(&names[2]).map_err(engine)?,
             io.open(&names[3]).map_err(engine)?,
         ];
-        Driver::named(&io, "filled", Outbox::open(files)?)
+        Driver::named(&io, "filled", Outbox::open(files)?, &lsm::bench_key())
     };
     let commit = |driver: &Driver, id: &str, bytes: usize| -> Result<(), StorageError> {
         driver.begin()?;

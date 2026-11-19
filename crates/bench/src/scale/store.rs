@@ -192,7 +192,14 @@ fn staged(dir: &Path, staged: Staged, n: usize) -> Result<u64, StorageError> {
     };
     let path = fresh(dir, &format!("scale-staged-{label}-{n}"));
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&items())?;
     if let Staged::Patches = staged {
         start(&store)?;
@@ -231,7 +238,14 @@ fn staged(dir: &Path, staged: Staged, n: usize) -> Result<u64, StorageError> {
 fn ids(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let path = fresh(dir, &format!("scale-ids-{n}"));
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&items())?;
     start(&store)?;
     for at in 0..n {
@@ -272,7 +286,14 @@ fn ids(dir: &Path, n: usize) -> Result<u64, StorageError> {
 fn nested(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let path = fresh(dir, &format!("scale-nested-{n}"));
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&items())?;
     start(&store)?;
     insert(&store, 0)?;
@@ -292,7 +313,7 @@ fn nested(dir: &Path, n: usize) -> Result<u64, StorageError> {
 const NOTES: &str = "notes";
 
 /// A replicated table of rows, whose pushes the store queues.
-fn notes() -> StoreSchema {
+pub(super) fn notes() -> StoreSchema {
     StoreSchema {
         hash: "0".repeat(64),
         tables: vec![std::sync::Arc::new(TableDef {
@@ -381,7 +402,14 @@ fn settle(
 fn open_notes(dir: &Path, label: &str) -> Result<EmbeddedStore, StorageError> {
     let path = fresh(dir, label);
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&notes())?;
     Ok(store)
 }
@@ -421,7 +449,7 @@ fn title(at: usize) -> Value {
     Value::String(format!("title {at:026}"))
 }
 
-fn held(store: &EmbeddedStore) -> Result<u64, StorageError> {
+pub(super) fn held(store: &EmbeddedStore) -> Result<u64, StorageError> {
     Ok(store
         .maintenance()
         .tally()?
@@ -852,7 +880,14 @@ fn wrong(expected: i64, found: i64) -> StorageError {
 fn count(dir: &Path, n: usize, staged: usize) -> Result<u64, StorageError> {
     let path = fresh(dir, &format!("scale-count-{n}-{staged}"));
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&items())?;
     commit(&store, n)?;
     if staged > 0 {
@@ -916,7 +951,14 @@ fn pop(store: &EmbeddedStore) -> Result<(), StorageError> {
 fn queue(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let path = fresh(dir, &format!("scale-queue-{n}"));
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&schema())?;
     for at in 0..=n {
         store.schedule().write(&job(at))?;
@@ -934,7 +976,14 @@ fn queue(dir: &Path, n: usize) -> Result<u64, StorageError> {
 fn churn(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let path = fresh(dir, &format!("scale-churn-{n}"));
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&schema())?;
     for at in 0..n {
         store.schedule().write(&job(at))?;
@@ -1000,7 +1049,14 @@ fn claim(
 fn uploads(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let path = fresh(dir, &format!("scale-uploads-{n}"));
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&schema())?;
     for at in 0..=n {
         upload(&store, at)?;
@@ -1385,7 +1441,7 @@ pub(super) enum Damage {
     Frame,
 }
 
-fn put(store: &EmbeddedStore, mutation: &str, at: usize) -> Result<i64, StorageError> {
+pub(super) fn put(store: &EmbeddedStore, mutation: &str, at: usize) -> Result<i64, StorageError> {
     store.run().start(RunStart {
         device: false,
         args: Some(Value::Object(Object::new())),
@@ -1476,7 +1532,14 @@ pub(super) fn stale(dir: &Path, held: usize, damage: Damage) -> Result<(u64, u64
     };
     let path = fresh(dir, &format!("scale-stale-{label}-{held}"));
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&notes())?;
     store.outbox().carried()?;
     let mut seqs = Vec::with_capacity(held);
@@ -1544,6 +1607,7 @@ pub(super) fn stale(dir: &Path, held: usize, damage: Damage) -> Result<(u64, u64
         "selector",
         "identity",
         inputs.entropy,
+        crate::KEY,
         inputs.now,
     )?)?;
     let emptied = replayed(EmbeddedStore::open_emptied(
@@ -1551,6 +1615,7 @@ pub(super) fn stale(dir: &Path, held: usize, damage: Damage) -> Result<(u64, u64
         "selector",
         "identity",
         inputs.entropy,
+        crate::KEY,
         inputs.now,
     )?)?;
     Ok((intact, emptied))
@@ -1586,7 +1651,14 @@ fn unanswered(
 ) -> Result<(String, EmbeddedStore, Vec<i64>), StorageError> {
     let path = fresh(dir, name);
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&notes())?;
     store.outbox().carried()?;
     let seqs = (0..held)
@@ -1598,9 +1670,23 @@ fn unanswered(
 fn reopen(path: &str, emptied: bool) -> Result<EmbeddedStore, StorageError> {
     let inputs = crate::fixture::inputs::Inputs::open(path)?;
     if emptied {
-        EmbeddedStore::open_emptied(path, "selector", "identity", inputs.entropy, inputs.now)
+        EmbeddedStore::open_emptied(
+            path,
+            "selector",
+            "identity",
+            inputs.entropy,
+            crate::KEY,
+            inputs.now,
+        )
     } else {
-        EmbeddedStore::open(path, "selector", "identity", inputs.entropy, inputs.now)
+        EmbeddedStore::open(
+            path,
+            "selector",
+            "identity",
+            inputs.entropy,
+            crate::KEY,
+            inputs.now,
+        )
     }
 }
 
@@ -1644,8 +1730,14 @@ pub(super) fn stranded(dir: &Path, held: usize) -> Result<u64, StorageError> {
     store.close()?;
     drop(store);
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store =
-        EmbeddedStore::open_emptied(&path, "selector", "other", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open_emptied(
+        &path,
+        "selector",
+        "other",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&notes())?;
     let seq = put(&store, "mine", held)?;
     store.wal().fence_write()?;
@@ -1667,8 +1759,14 @@ pub(super) fn uncarried(dir: &Path, held: usize) -> Result<u64, StorageError> {
     store.close()?;
     drop(store);
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store =
-        EmbeddedStore::open_emptied(&path, "selector", "other", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open_emptied(
+        &path,
+        "selector",
+        "other",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&notes())?;
     store.outbox().carried()?;
     let fenced = outboxes(&path)?;
@@ -2196,7 +2294,14 @@ pub(super) fn resumed(dir: &Path, held: usize) -> Result<(u64, u64, Checked), St
 fn typed(dir: &Path, name: &str, held: usize) -> Result<(String, EmbeddedStore), StorageError> {
     let path = fresh(dir, name);
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&bodied())?;
     store.outbox().carried()?;
     for at in 0..held {
@@ -2393,7 +2498,14 @@ fn keeper(
 ) -> Result<(String, EmbeddedStore, Vec<String>), StorageError> {
     let path = fresh(dir, name);
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&keeping())?;
     start(&store)?;
     for at in 0..held {
@@ -2537,7 +2649,14 @@ pub(super) fn unkept(dir: &Path, held: usize) -> Result<(bool, u64), StorageErro
 pub(super) fn filed(dir: &Path, size: usize) -> Result<(Carry, Carry, bool), StorageError> {
     let path = fresh(dir, &format!("scale-filed-{size}"));
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&keeping())?;
     let stage = store.stage().open()?;
     let piece: Vec<u8> = b"a filed file "
@@ -2586,14 +2705,27 @@ pub(super) fn elsewhere(dir: &Path, held: usize) -> Result<u64, StorageError> {
     store.close()?;
     drop(store);
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store =
-        EmbeddedStore::open_emptied(&path, "selector", "other", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open_emptied(
+        &path,
+        "selector",
+        "other",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&keeping())?;
     store.outbox().restore()?;
     store.close()?;
     drop(store);
     let before = outbox_fetched();
-    let store = EmbeddedStore::open(&path, "selector", "other", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "other",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&keeping())?;
     store.outbox().restore()?;
     let read = outbox_fetched() - before;
@@ -2665,7 +2797,14 @@ fn older(store: &EmbeddedStore, held: usize) -> Result<u64, StorageError> {
 pub(super) fn doubled(dir: &Path, held: usize) -> Result<u64, StorageError> {
     let path = fresh(dir, &format!("scale-doubled-{held}"));
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&keeping())?;
     drafted(&store, held, true, 1, storage::STEP)?;
     store.outbox().keep()?;
@@ -2685,7 +2824,14 @@ pub(super) fn doubled(dir: &Path, held: usize) -> Result<u64, StorageError> {
 pub(super) fn doubled_full(dir: &Path, held: usize) -> Result<u64, StorageError> {
     let path = fresh(dir, &format!("scale-doubled-full-{held}"));
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&keeping())?;
     drafted(&store, held, true, 1, storage::STEP)?;
     store.outbox().keep()?;
@@ -2778,7 +2924,14 @@ pub(super) fn rotted(dir: &Path, held: usize, length: bool) -> Result<Rotted, St
 pub(super) fn revived(dir: &Path, held: usize) -> Result<u64, StorageError> {
     let path = fresh(dir, &format!("scale-revived-{held}"));
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&keeping())?;
     drafted(&store, held, true, 1, storage::STEP)?;
     store.outbox().keep()?;
@@ -2824,7 +2977,14 @@ pub(super) fn argued(
 ) -> Result<Argued, StorageError> {
     let path = fresh(dir, &format!("scale-argued-{size}-{calls}-{row}-{receipt}"));
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&notes())?;
     let mut commit = 0;
     for at in 0..calls {
@@ -2962,12 +3122,16 @@ fn flip(file: &str, bytes: &mut [u8], at: usize) -> Result<(), StorageError> {
 }
 
 const SLOT: usize = 4096;
+/// A log frame's header: its length, sequence and the sync it records, then its log's salt when
+/// the sync's top bit is set (docs/spec/storage/cipher.md, Nonce).
+const FRAMED: usize = 20;
+const CARRIES: u64 = 1 << 63;
 
 fn arena(path: &str) -> Result<(), StorageError> {
     for name in ["store.blob.0", "store.blob.1"] {
         let (file, mut bytes) = slot(path, name)?;
-        if bytes.len() > SLOT + 8 {
-            return flip(&file, &mut bytes, SLOT + 6);
+        if bytes.len() > SLOT + lsm::NONCE + 8 {
+            return flip(&file, &mut bytes, SLOT + lsm::NONCE + 6);
         }
     }
     Err(StorageError::Invariant(
@@ -3052,25 +3216,41 @@ fn damage(
                 .map(u32::from_le_bytes)
                 .filter(|&len| len > 0)
             {
-                frames.push((at, word(at + 8), word(at + 16)));
-                at += 24 + len as usize;
+                let synced = word(at + 12);
+                let head = FRAMED + if synced & CARRIES == 0 { 0 } else { lsm::NONCE };
+                frames.push((at, word(at + 4), synced & !CARRIES, head));
+                at += head + len as usize + lsm::TAG;
             }
-            let vouched: Vec<usize> = frames
+            let vouched: Vec<&(usize, u64, u64, usize)> = frames
                 .windows(2)
                 .filter(|pair| pair[1].2 > pair[0].1)
-                .map(|pair| pair[0].0)
+                .map(|pair| &pair[0])
                 .collect();
             let target = match flaw {
-                Flaw::Tail => frames.last().map(|frame| frame.0),
+                Flaw::Tail => frames.last(),
                 _ => vouched.get(vouched.len() / 2).copied(),
             }
             .ok_or_else(|| StorageError::Invariant("the log holds no frame".to_owned()))?;
-            flip(&file, &mut bytes, target + 24)?;
+            flip(&file, &mut bytes, target.0 + target.3)?;
         }
         Flaw::Arena => arena(&path)?,
         Flaw::Block => {}
     }
     Ok(path)
+}
+
+fn keyed(
+    path: &str,
+    inputs: &crate::fixture::inputs::Inputs,
+) -> Result<EmbeddedStore, StorageError> {
+    EmbeddedStore::open(
+        path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )
 }
 
 /// The core's close and reopen of an ended instance, played with the instance still held.
@@ -3083,8 +3263,7 @@ pub(super) fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, Stor
     };
     let written = fresh(dir, &format!("scale-corrupt-{label}-{n}"));
     let inputs = crate::fixture::inputs::Inputs::open(&written)?;
-    let open =
-        |path: &str| EmbeddedStore::open(path, "selector", "identity", inputs.entropy, inputs.now);
+    let open = |path: &str| keyed(path, &inputs);
     let store = open(&written)?;
     store.migration().prepare(&notes())?;
     let content = file(&store, 0)?;

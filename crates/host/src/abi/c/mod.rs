@@ -145,7 +145,9 @@ impl Opened {
 /// # Safety
 ///
 /// `path` must be a valid NUL-terminated C string. Each non-null optional string must also be a
-/// valid NUL-terminated C string. They are copied before this returns. `performer` points to a
+/// valid NUL-terminated C string. `key` points to the store's 32-byte key, read from the platform's
+/// secret slot, which the caller wipes once this returns. They are copied before this returns.
+/// `performer` points to a
 /// filled `CemPerformer` whose functions accept its `context` on any thread. `settle` must accept
 /// `context` on any thread.
 #[unsafe(no_mangle)]
@@ -153,11 +155,20 @@ pub unsafe extern "C" fn cem_open_path(
     path: *const c_char,
     selector_key: *const c_char,
     default_identity_key: *const c_char,
+    key: *const u8,
     performer: *const CemPerformer,
     context: *mut c_void,
     settle: CemOpened,
 ) {
     let opened = Opened { context, settle }.once();
+    if key.is_null() {
+        return opened.send(Err(BridgeError::Protocol(
+            "the store's key is null".to_owned(),
+        )
+        .failure()));
+    }
+    // SAFETY: the caller's contract above: `key` points to 32 readable bytes for this call.
+    let key = unsafe { key.cast::<[u8; 32]>().read_unaligned() };
     // SAFETY: the caller's contract above; the table is copied out once and owned from here.
     let performer = unsafe { performer.as_ref() }.map(|table| {
         // SAFETY: as above: `table` is a valid `CemPerformer`, read once.
@@ -189,7 +200,14 @@ pub unsafe extern "C" fn cem_open_path(
         })();
         match parsed {
             Ok((path, selector_key, default_identity_key)) => {
-                open(path, selector_key, default_identity_key, performer, opened);
+                open(
+                    path,
+                    selector_key,
+                    default_identity_key,
+                    key,
+                    performer,
+                    opened,
+                );
             }
             Err(error) => opened.send(Err(error.failure())),
         }
@@ -637,6 +655,22 @@ pub unsafe extern "C" fn cem_transfer_append(
                 .bridge()
                 .into_bytes(),
         ),
+    }
+}
+
+/// The name of the secret slot the store at `path` keeps its key in, which the host reads or fills
+/// before `cem_open_path` (docs/spec/storage/cipher.md, Key), freed with `cem_buffer_free`; empty
+/// for a path that is not UTF-8.
+///
+/// # Safety
+///
+/// `path` must be a valid NUL-terminated C string for this synchronous call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_store_slot(path: *const c_char) -> CemBuffer {
+    // SAFETY: the caller's contract above.
+    match unsafe { optional_string(path) } {
+        Ok(Some(path)) => CemBuffer::from_vec(kernel::store_slot(&path).into_bytes()),
+        _ => CemBuffer::empty(),
     }
 }
 

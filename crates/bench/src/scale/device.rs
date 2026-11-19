@@ -182,8 +182,9 @@ impl Driven {
         // The store laid out for the pack's schema before the core opens it, as a host does.
         {
             let schema = schema(&placed)?;
-            let store = storage::EmbeddedStore::open(&db, "", SIGNED_OUT, [9; 32], now(1))
-                .map_err(|error| error.to_string())?;
+            let store =
+                storage::EmbeddedStore::open(&db, "", SIGNED_OUT, [9; 32], crate::KEY, now(1))
+                    .map_err(|error| error.to_string())?;
             store
                 .migration()
                 .prepare(&schema)
@@ -229,7 +230,7 @@ impl Driven {
     }
 
     pub(super) fn after(db: &str, plays: bool, seed: u8, step: u32) -> Result<Self, String> {
-        let core = Core::open(db, "", SIGNED_OUT, [seed; 32], now(step))
+        let core = Core::open(db, "", SIGNED_OUT, [seed; 32], crate::KEY, now(step))
             .map_err(|error| error.to_string())?;
         Ok(Self {
             core,

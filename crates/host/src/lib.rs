@@ -94,13 +94,15 @@ impl Drop for Named {
 }
 
 impl Host {
-    /// Starts the core's thread, which opens the store at `path` and answers `opened` with its
-    /// host before it serves; no caller waits on it. The identity a store opens in defaults to its
-    /// selector's key, and that to none.
+    /// Starts the core's thread, which opens the store at `path` under `key`, the store's key its
+    /// platform read from its secret slot (docs/spec/storage/cipher.md, Key), and answers `opened`
+    /// with its host before it serves; no caller waits on it. The identity a store opens in
+    /// defaults to its selector's key, and that to none.
     pub fn open(
         path: String,
         selector_key: Option<String>,
         identity_key: Option<String>,
+        key: [u8; 32],
         performer: Box<dyn Performer>,
         opened: Settled<Self>,
     ) {
@@ -116,9 +118,16 @@ impl Host {
             .spawn(move || {
                 let core = Clock::open().and_then(|(clock, entropy)| {
                     let (poll, waker) = Wait::open()?;
-                    Core::open(&path, &selector_key, &identity_key, entropy, clock.last)
-                        .map(|core| (core, clock, poll, waker))
-                        .map_err(Failure::from)
+                    Core::open(
+                        &path,
+                        &selector_key,
+                        &identity_key,
+                        entropy,
+                        key,
+                        clock.last,
+                    )
+                    .map(|core| (core, clock, poll, waker))
+                    .map_err(Failure::from)
                 });
                 match core {
                     Ok((core, clock, wait, waker)) => {
@@ -260,7 +269,7 @@ impl Host {
     }
 
     /// Reads chunk `index` of what the POST `op` sends into `out`, after `storage::CHUNK_ROOM`
-    /// bytes of checksum space: whether there was one.
+    /// bytes of nonce space: whether there was one.
     pub fn chunk(self, op: u32, index: u32, out: &mut Vec<u8>) -> Result<bool, Failure> {
         let (sent, answered) = mpsc::sync_channel(1);
         self.send(Event::Chunk {

@@ -12,8 +12,9 @@ const WHOLE = 32;
  * The Node and Bun host's secret slot ({@link Rule}): each a file beside the store, readable and
  * writable by its owner alone (mode 0600), written whole apart from it, synced and renamed into
  * place, so a slot is absent or whole: one shorter than a whole slot was never filled, reads empty
- * and is filled again, and one that holds a seed is never written again. What it protects against
- * is the disk's own encryption and the owner's file permissions, nothing more.
+ * and is filled again, and one that holds a seed is never written again. A read the file system
+ * fails for any reason but the file's absence is refused `EMBEDDED_STORAGE`, never read empty. What
+ * it protects against is the disk's own encryption and the owner's file permissions, nothing more.
  */
 export class FileSlot implements Slot {
   /** `store` is the store's path; each slot lies beside it. */
@@ -24,8 +25,8 @@ export class FileSlot implements Slot {
     try {
       bytes = new Uint8Array(await readFile(this.path(name)));
     } catch (error) {
-      if (error instanceof Error && Reflect.get(error, "code") === "ENOENT") return undefined;
-      throw error;
+      if (absent(error)) return undefined;
+      throw unavailable(error);
     }
     return bytes.length < WHOLE ? undefined : bytes;
   }
@@ -56,12 +57,21 @@ export class FileSlot implements Slot {
     try {
       return (await stat(path)).size;
     } catch (error) {
-      if (error instanceof Error && Reflect.get(error, "code") === "ENOENT") return 0;
-      throw error;
+      if (absent(error)) return 0;
+      throw unavailable(error);
     }
   }
 
   private path(name: string): string {
     return `${this.store}-slot-${name}`;
   }
+}
+
+/** Whether the file system said the file does not exist, the one answer a slot reads empty on. */
+function absent(error: unknown): boolean {
+  return error instanceof Error && Reflect.get(error, "code") === "ENOENT";
+}
+
+function unavailable(error: unknown): EmbeddedError {
+  return new EmbeddedError("EMBEDDED_STORAGE", "the slot could not be read", { cause: error });
 }

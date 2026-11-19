@@ -113,10 +113,12 @@ Slot:
   rule: >-
     A device's key, the Ed25519 seed its endpoint and its keyrings' entries sign with, lives in its
     host's secret slot, one per deployment and principal (sync/auth/partitions.yaml, Principal),
-    named by a digest of its kind `device`, the deployment (the origin of the URL the host's
-    `start` names, as a URL's origin spells it: lowercase, its port in decimal and none where it is
-    the scheme's default, so every spelling of one deployment names one slot) and the partition's
-    key, and never in the store, so a reset, a clear or
+    beside the store's own key, which its host reads and fills through the same slot, under a
+    digest of the kind `store`, before the store opens (storage/cipher.md, Key); it is named by a
+    digest of its kind `device`, the deployment (the origin of the URL the host's `start` names,
+    as a URL's origin spells it: lowercase, its port in decimal and none where it is the scheme's
+    default, so every spelling of one deployment names one slot) and the partition's key, and
+    never in the store, so a reset, a clear or
     an emptied store keeps it, the same principal signing in again finds it, and a principal two
     deployments share in one sandbox or origin (an issuer whose subjects name no deployment, as
     Clerk's and Auth0's do not) holds a key in each, its devices unlinkable across them. The core
@@ -132,9 +134,15 @@ Slot:
     slot named another way, an earlier layout's, is never read again. The core tells its host the
     key it holds for the deployment and partition it stands in each time that changes,
     none while it holds none there. A slot is absent or whole: a host writes it apart and moves it
-    into place, so a crash never leaves one torn, and one shorter than whole, or sealed under a
-    wrapping key the host no longer holds (an application's files restored to another device), can
-    never be read, reads empty and is filled again; no device is left without a key. Nothing hands
+    into place, so a crash never leaves one torn, and one shorter than whole, which no fill leaves,
+    reads empty and is filled again; no device is left without a key. Absent means the platform
+    says it holds no such item (`ENOENT`, `errSecItemNotFound`, OPFS's `NotFoundError`) and nothing
+    else: a read the platform fails otherwise (a Keychain not yet unlocked since the device started,
+    a Keystore not yet usable, an IndexedDB or OPFS error, a file the host may not read) refuses
+    `EMBEDDED_STORAGE`, writing and emptying nothing, so the host's next open, on its unlock or
+    whatever event ends the failure, reads the slot whole; and a slot sealed under a wrapping key
+    the host no longer holds (an application's files restored to another device) refuses
+    `EMBEDDED_STORE_ENDED`, never refilled. Nothing hands
     an endpoint its seed: it opens under the key its store holds, lent for the open. The seed is
     wiped as it drops, and so is every copy of it the system makes: the reply that carries a
     `fill` and the input that carries a `slotted`, on each side of each edge they cross (the

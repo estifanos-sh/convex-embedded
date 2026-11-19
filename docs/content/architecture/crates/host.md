@@ -59,7 +59,8 @@ loop.
 | Entry point                                                    | Role                                                                                        |
 | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | `cem_admit`                                                    | admits the library for the platform's contracts                                             |
-| `cem_open_path`                                                | opens a store with the platform's performer table                                           |
+| `cem_open_path`                                                | opens a store under its key with the platform's performer table                             |
+| `cem_store_slot`                                               | the name of the slot the store's key lives in, read or filled before the open               |
 | `cem_call`, `cem_give`, `cem_frame`, `cem_network`             | a call answered at once; inputs for a turn, numbered; a socket's frame; the network's state |
 | `cem_transfer_chunk`, `cem_transfer_append`, `cem_export_file` | file bytes, a chunk at a time                                                               |
 | `cem_map`, `cem_place`, `cem_delete_path`, `cem_close`         | mapping or placing a pack; deleting a store; closing                                        |

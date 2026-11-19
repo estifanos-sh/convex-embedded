@@ -1,4 +1,6 @@
-import { storageError } from "../lib/error";
+import { Hasher, Hex } from "../lib/digest";
+import { Domain } from "../lib/domain";
+import { EmbeddedError, storageError } from "../lib/error";
 import { getTimerTime, getWallTime } from "../lib/time";
 import type { StoreBinding } from "./binding";
 import { CallBinding, type Transport } from "./call";
@@ -22,6 +24,7 @@ import { decodeRows, decodeIdentity, decodeMapping, decodePage, encodeSpec } fro
 import { WebBlobs } from "./blobs";
 import type { BlobSurface, RemoteStartOptions, RemoteTransportIngress } from "./types";
 import type { Edges } from "../../../../docs/spec/storage/durability.md";
+import type { Key } from "../../../../docs/spec/storage/cipher.md";
 
 export type * from "./call";
 
@@ -29,6 +32,7 @@ export interface NativeArtifactStore {
   open(
     name: string,
     entropy: Uint8Array,
+    key: Uint8Array,
     monoMs: number,
     wallMs: number,
     selectorKey?: string,
@@ -197,7 +201,7 @@ export class NativeStore implements StoreBinding {
     };
   }
 
-  /** Opens the store `name`, its device keys kept in `slot`. */
+  /** Opens the store `name`, its key and its device keys kept in `slot`. */
   static async open(
     Store: NativeArtifactStore,
     name: string,
@@ -208,21 +212,63 @@ export class NativeStore implements StoreBinding {
     try {
       const host = new Host(slot);
       const entropy = crypto.getRandomValues(new Uint8Array(32));
-      const loop = new Loop(
-        await Store.open(
-          name,
-          entropy,
-          getTimerTime(),
-          getWallTime(),
-          selectorKey,
-          defaultIdentityKey,
-        ),
-        host,
-      );
-      return new NativeStore(loop, host, new ScriptDecoder());
+      const key = await NativeStore.key(slot, name);
+      try {
+        const loop = new Loop(
+          await Store.open(
+            name,
+            entropy,
+            key,
+            getTimerTime(),
+            getWallTime(),
+            selectorKey,
+            defaultIdentityKey,
+          ),
+          host,
+        );
+        return new NativeStore(loop, host, new ScriptDecoder());
+      } finally {
+        key.fill(0);
+      }
     } catch (error) {
       throw storageError(error);
     }
+  }
+
+  /**
+   * The name of the slot the store `name` keeps its key in, as the core names it: a digest of its
+   * kind and the store's file name, so no device's slot shares it ({@link Key}).
+   */
+  static slot(name: string): string {
+    return Hex.encode(
+      new Hasher(Domain.SEAL_SLOT)
+        .text("store")
+        .text(name.split("/").pop() ?? name)
+        .finish(),
+    );
+  }
+
+  /**
+   * The key of the store `name`, read from its slot before the open reads any byte ({@link Key}):
+   * a slot that reads empty is filled, durably, with a key drawn for it before the store opens. A
+   * slot the host cannot read refuses the open with the slot's typed code, and nothing is written.
+   */
+  static async key(slot: Slot, name: string): Promise<Uint8Array> {
+    const named = NativeStore.slot(name);
+    const held = await slot.read(named);
+    if (held !== undefined) return held;
+    const drawn = crypto.getRandomValues(new Uint8Array(32));
+    try {
+      await slot.fill(named, drawn);
+    } catch (error) {
+      drawn.fill(0);
+      throw error instanceof EmbeddedError
+        ? error
+        : new EmbeddedError("EMBEDDED_STORAGE", "the store's slot could not be filled", {
+            cause: error,
+          });
+    }
+    return drawn;
   }
 
   private startOptions(options: RemoteStartOptions) {

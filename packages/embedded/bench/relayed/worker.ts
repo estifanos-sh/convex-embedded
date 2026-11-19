@@ -8,6 +8,7 @@ import { BrowserSlot } from "../../src/browser/slot";
 import { Wasi } from "../../src/browser/wasi";
 import { Hex } from "../../src/lib/digest";
 import { getTimerTime, getWallTime } from "../../src/lib/time";
+import { NativeStore } from "../../src/storage/native";
 import { Keying } from "../keying";
 import { DEPLOYMENT, NEARBY, type Runtime } from "../spoken";
 import type { Dialed } from "../../../../docs/spec/sync/peers.yaml";
@@ -81,14 +82,18 @@ class Device {
         : undefined;
     const path = `relayed-${crypto.randomUUID().slice(0, 8)}`;
     await opfs.database(path);
+    const slot = new BrowserSlot(path);
+    const key = await NativeStore.key(slot, path);
     const store = WasmAddon.open(
       instance,
       path,
       crypto.getRandomValues(new Uint8Array(32)),
+      key,
       getTimerTime(),
       getWallTime(),
     );
-    await new Keying(new BrowserSlot(path), DEPLOYMENT, store.room).run((inputs) =>
+    key.fill(0);
+    await new Keying(slot, DEPLOYMENT, store.room).run((inputs) =>
       store.exchange(getTimerTime(), getWallTime(), inputs),
     );
     return new Device(store, heap);

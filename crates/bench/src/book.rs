@@ -65,7 +65,7 @@ fn now(step: u32) -> Time {
 }
 
 fn lay(path: &str) -> Result<(), String> {
-    let store = EmbeddedStore::open(path, "", SIGNED_OUT, [9; 32], now(1))
+    let store = EmbeddedStore::open(path, "", SIGNED_OUT, [9; 32], crate::KEY, now(1))
         .map_err(|error| error.to_string())?;
     store
         .migration()
@@ -83,7 +83,7 @@ fn listed(path: &str, principal: &str, keys: &[String]) -> Result<(), String> {
         .map(|key| value::Hex::array::<32>(key).map(|key| (key, None)))
         .collect::<Option<Vec<_>>>()
         .ok_or("a key is not 32 bytes of hex")?;
-    let store = EmbeddedStore::open(path, "", SIGNED_OUT, [9; 32], now(1))
+    let store = EmbeddedStore::open(path, "", SIGNED_OUT, [9; 32], crate::KEY, now(1))
         .map_err(|error| error.to_string())?;
     store
         .book()
@@ -157,7 +157,7 @@ fn laid(name: &str, peers: u32) -> Result<String, String> {
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     let path = dir.join("store.db").to_string_lossy().into_owned();
     lay(&path)?;
-    let store = EmbeddedStore::open(&path, "", SIGNED_OUT, [9; 32], now(1))
+    let store = EmbeddedStore::open(&path, "", SIGNED_OUT, [9; 32], crate::KEY, now(1))
         .map_err(|error| error.to_string())?;
     store
         .book()
@@ -228,8 +228,8 @@ fn listening(core: &mut Core, step: &mut u32) -> Result<(), String> {
 
 fn measure(peers: u32, kind: &'static str) -> Result<Row, String> {
     let path = laid(&format!("core-{peers}-{kind}"), peers)?;
-    let mut core =
-        Core::open(&path, "", SIGNED_OUT, [7; 32], now(2)).map_err(|error| error.to_string())?;
+    let mut core = Core::open(&path, "", SIGNED_OUT, [7; 32], crate::KEY, now(2))
+        .map_err(|error| error.to_string())?;
     let mut step = 2;
     listening(&mut core, &mut step)?;
     let mut give = |core: &mut Core, input: CoreInput<'static>| -> (u64, u64) {
@@ -273,7 +273,7 @@ fn measure(peers: u32, kind: &'static str) -> Result<Row, String> {
     };
 
     let path = laid(&format!("store-{peers}-{kind}"), peers)?;
-    let store = EmbeddedStore::open(&path, "", SIGNED_OUT, [9; 32], now(2))
+    let store = EmbeddedStore::open(&path, "", SIGNED_OUT, [9; 32], crate::KEY, now(2))
         .map_err(|error| error.to_string())?;
     for peer in 0..peers {
         store

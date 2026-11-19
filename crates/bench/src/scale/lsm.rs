@@ -130,7 +130,12 @@ fn churn(n: u32, deletes: Deletes) -> Result<Churned, Error> {
         backlog: BACKLOG,
         ..Options::default()
     };
-    let engine = Arc::new(Engine::open_with(Arc::clone(&shared), "churn", options)?);
+    let engine = Arc::new(Engine::open_with(
+        Arc::clone(&shared),
+        "churn",
+        options,
+        &lsm::bench_key(),
+    )?);
     let mut changed = 0;
     for start in (0..n).step_by(BATCH as usize) {
         let mut txn = engine.transaction();
@@ -166,7 +171,7 @@ fn churn(n: u32, deletes: Deletes) -> Result<Churned, Error> {
     }
     engine.close()?;
     drop(engine);
-    let engine = Engine::open_with(Arc::clone(&shared), "churn", options)?;
+    let engine = Engine::open_with(Arc::clone(&shared), "churn", options, &lsm::bench_key())?;
     host(&engine, Wake::Idle)?;
     drop(engine);
     let live = u64::from(n.div_ceil(10)) * (key(0).len() + VALUE + 9) as u64;
@@ -255,7 +260,12 @@ fn drain(n: u32, shape: Shape) -> Result<Drained, Error> {
         ..Options::default()
     };
     let shared: Arc<dyn Io> = Arc::new(Counted::new(Arc::new(MemoryIo::new()), counts));
-    let engine = Arc::new(Engine::open_with(shared, "drain", options)?);
+    let engine = Arc::new(Engine::open_with(
+        shared,
+        "drain",
+        options,
+        &lsm::bench_key(),
+    )?);
     let (mut changed, mut scans, mut steps) = (0u64, 0u64, 0u64);
     let mut scan = |engine: &Arc<Engine>, lower: &[u8], upper: &[u8], limit: usize| {
         let before = engine.counters().steps;
@@ -382,7 +392,12 @@ fn scanned(n: u32, limits: &[usize]) -> Result<Vec<(u64, u64, u64)>, Error> {
         ..Options::default()
     };
     let io: Arc<dyn Io> = Arc::new(MemoryIo::new());
-    let engine = Arc::new(Engine::open_with(Arc::clone(&io), "scanned", options)?);
+    let engine = Arc::new(Engine::open_with(
+        Arc::clone(&io),
+        "scanned",
+        options,
+        &lsm::bench_key(),
+    )?);
     for start in (0..n).step_by(BATCH as usize) {
         let mut txn = engine.transaction();
         for at in start..(start + BATCH).min(n) {
@@ -393,7 +408,12 @@ fn scanned(n: u32, limits: &[usize]) -> Result<Vec<(u64, u64, u64)>, Error> {
     }
     engine.close()?;
     drop(engine);
-    let engine = Arc::new(Engine::open_with(io, "scanned", options)?);
+    let engine = Arc::new(Engine::open_with(
+        io,
+        "scanned",
+        options,
+        &lsm::bench_key(),
+    )?);
     host(&engine, Wake::Idle)?;
     let mut out = Vec::new();
     for &limit in limits {
@@ -455,7 +475,12 @@ fn scans(n: u32) -> Result<bool, Error> {
 /// Entries a first page steps onto once the `n` rows before it are deleted, with no close since.
 fn walked(n: u32) -> Result<u64, Error> {
     let io: Arc<dyn Io> = Arc::new(MemoryIo::new());
-    let engine = Arc::new(Engine::open_with(io, "walked", Options::default())?);
+    let engine = Arc::new(Engine::open_with(
+        io,
+        "walked",
+        Options::default(),
+        &lsm::bench_key(),
+    )?);
     for start in (0..n + 64).step_by(BATCH as usize) {
         let mut txn = engine.transaction();
         for at in start..(start + BATCH).min(n + 64) {
@@ -1032,6 +1057,8 @@ enum Scripted {
 }
 
 const CLEARING: u32 = 24;
+/// The steps a race's commits land between, each deleting a row, idle or not.
+const RACED: u32 = 20;
 /// A deletion of a row hides a quarter of a step, so the deletions call for a clear.
 const CLEARED: usize = 64 * 1024;
 
@@ -1079,7 +1106,7 @@ fn apply_between(
             rows.insert(key(100 + step), value);
             true
         }
-        Scripted::Raced if step < 20 => {
+        Scripted::Raced if step < RACED => {
             txn.delete(key(40 + step));
             rows.remove(&key(40 + step));
             if step % 2 == 0 {
@@ -1158,6 +1185,16 @@ fn clear(
     rows: &mut Rows,
 ) {
     let maintenance = engine.maintenance();
+    // A clear planned while a fold is due inherits the fold's debt and publishes within its step:
+    // the fold settles first, so the clear's merge spans the steps commits land between.
+    if scripted == Scripted::Landing {
+        while engine.logs().is_ok_and(|[_, frozen]| frozen > 0) {
+            if maintenance.step(lsm::STEP).is_err() {
+                made.failed = true;
+                break;
+            }
+        }
+    }
     if scripted != Scripted::Clearing {
         made.failed |= engine
             .transaction()
@@ -1176,10 +1213,16 @@ fn clear(
         scripted,
         Scripted::Beside | Scripted::Landing | Scripted::Called | Scripted::Merging
     );
-    while let Ok(Next::Step { budget }) = maintenance.wake(Wake::Idle) {
-        if maintenance.step(if sliced { 1 } else { budget }).is_err() {
-            made.failed = true;
-            break;
+    loop {
+        match maintenance.wake(Wake::Idle) {
+            Ok(Next::Step { budget }) => {
+                if maintenance.step(if sliced { 1 } else { budget }).is_err() {
+                    made.failed = true;
+                    break;
+                }
+            }
+            Ok(_) if scripted == Scripted::Raced && steps < RACED => {}
+            _ => break,
         }
         let mut txn = engine.transaction();
         let mut next = rows.clone();
@@ -1232,7 +1275,12 @@ fn script(commits: u32, scripted: Scripted, fail: usize) -> Result<Script, Error
         },
         ..Options::default()
     };
-    let mut engine = Arc::new(Engine::open_with(Arc::clone(&io), "cut", options)?);
+    let mut engine = Arc::new(Engine::open_with(
+        Arc::clone(&io),
+        "cut",
+        options,
+        &lsm::bench_key(),
+    )?);
     tape.fail.store(fail, Ordering::Relaxed);
     let keys = (commits / 2).max(4);
     let mut rows = Rows::new();
@@ -1268,7 +1316,9 @@ fn script(commits: u32, scripted: Scripted, fail: usize) -> Result<Script, Error
             if scripted == Scripted::Recycled {
                 drop(engine);
                 made.reopened = tape.len();
-                let Ok(reopened) = Engine::open_with(Arc::clone(&io), "cut", options) else {
+                let Ok(reopened) =
+                    Engine::open_with(Arc::clone(&io), "cut", options, &lsm::bench_key())
+                else {
                     made.failed = true;
                     return Ok(made);
                 };

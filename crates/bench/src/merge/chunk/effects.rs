@@ -186,8 +186,15 @@ impl Member {
         let path = crate::fixture::fresh(dir, &format!("member-{me}"));
         let mut seed = [0_u8; 32];
         seed[..8].copy_from_slice(&(config.seed * 131 + u64::from(me)).to_le_bytes());
-        let store = EmbeddedStore::open(&path, "", "unauthenticated", seed, value::Time::ZERO)
-            .map_err(fail)?;
+        let store = EmbeddedStore::open(
+            &path,
+            "",
+            "unauthenticated",
+            seed,
+            crate::KEY,
+            value::Time::ZERO,
+        )
+        .map_err(fail)?;
         store
             .migration()
             .prepare(&schema(config.workload == Workload::Text))

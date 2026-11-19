@@ -581,8 +581,15 @@ struct Held {
 
 fn held(db: &str, schema: &storage::StoreSchema) -> Result<Held, String> {
     let failed = |error: storage::StorageError| error.to_string();
-    let store =
-        EmbeddedStore::open(db, "", super::driver::SIGNED_OUT, [9; 32], now(1)).map_err(failed)?;
+    let store = EmbeddedStore::open(
+        db,
+        "",
+        super::driver::SIGNED_OUT,
+        [9; 32],
+        crate::KEY,
+        now(1),
+    )
+    .map_err(failed)?;
     store.migration().prepare(schema).map_err(failed)?;
     let key = store.identity().key();
     store
@@ -914,10 +921,17 @@ fn flight(pack: &str, dir: &Path) -> Result<Flight, String> {
     let unbound = deployment.unbound;
     let sessions = driven.core.sessions() - sessions;
     drop(driven);
-    let moved = EmbeddedStore::open(&db, "", super::driver::SIGNED_OUT, [9; 32], now(1))
-        .map_err(|error| error.to_string())?
-        .identity()
-        .key();
+    let moved = EmbeddedStore::open(
+        &db,
+        "",
+        super::driver::SIGNED_OUT,
+        [9; 32],
+        crate::KEY,
+        now(1),
+    )
+    .map_err(|error| error.to_string())?
+    .identity()
+    .key();
     let mut driven = Driven::after(&db, true, 10, 3000)?;
     let provider = client(&mut driven, &root)?;
     let mut deployment = Deployment::new(User::A);
@@ -961,8 +975,15 @@ fn admitted(deployment: &mut Deployment, driven: &mut Driven) -> Result<u64, Str
 
 fn queued(db: &str, schema: &storage::StoreSchema) -> Result<u64, String> {
     let failed = |error: storage::StorageError| error.to_string();
-    let store =
-        EmbeddedStore::open(db, "", super::driver::SIGNED_OUT, [9; 32], now(1)).map_err(failed)?;
+    let store = EmbeddedStore::open(
+        db,
+        "",
+        super::driver::SIGNED_OUT,
+        [9; 32],
+        crate::KEY,
+        now(1),
+    )
+    .map_err(failed)?;
     store.migration().prepare(schema).map_err(failed)?;
     Ok(store.remote().pending().read().map_err(failed)?.mutations as u64)
 }

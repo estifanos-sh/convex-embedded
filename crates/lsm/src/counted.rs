@@ -329,3 +329,65 @@ impl Directory {
         self.syncs.fetch_add(1, Ordering::Relaxed);
     }
 }
+
+/// The cipher's messages, for the bench alone: those sealed and opened since the process began,
+/// and, while [`Aead::record`] holds, every nonce drawn, so a gate counts any drawn twice.
+pub struct Aead {
+    sealed: AtomicU64,
+    opened: AtomicU64,
+    drawn: std::sync::Mutex<Option<std::collections::HashSet<[u8; crate::NONCE]>>>,
+    repeated: AtomicU64,
+}
+
+pub static AEAD: Aead = Aead {
+    sealed: AtomicU64::new(0),
+    opened: AtomicU64::new(0),
+    drawn: std::sync::Mutex::new(None),
+    repeated: AtomicU64::new(0),
+};
+
+impl Aead {
+    pub(crate) fn seal(&self, nonce: &[u8; crate::NONCE]) {
+        self.sealed.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut drawn) = self.drawn.lock()
+            && let Some(drawn) = drawn.as_mut()
+            && !drawn.insert(*nonce)
+        {
+            self.repeated.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn open(&self) {
+        self.opened.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Messages sealed and opened so far.
+    #[must_use]
+    pub fn read(&self) -> (u64, u64) {
+        (
+            self.sealed.load(Ordering::Relaxed),
+            self.opened.load(Ordering::Relaxed),
+        )
+    }
+
+    /// Starts recording every nonce drawn, the record emptied.
+    pub fn record(&self) {
+        if let Ok(mut drawn) = self.drawn.lock() {
+            *drawn = Some(std::collections::HashSet::new());
+        }
+        self.repeated.store(0, Ordering::Relaxed);
+    }
+
+    /// Stops recording: the nonces drawn while it held, and how many of them were drawn before.
+    #[must_use]
+    pub fn recorded(&self) -> (u64, u64) {
+        let drawn = self
+            .drawn
+            .lock()
+            .ok()
+            .and_then(|mut drawn| drawn.take())
+            .map_or_default(|drawn| drawn.len() as u64);
+        let repeated = self.repeated.swap(0, Ordering::Relaxed);
+        (drawn + repeated, repeated)
+    }
+}

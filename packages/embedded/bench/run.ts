@@ -1544,6 +1544,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
   const bench = join(workspace.target, "release/bench");
   const runs = [
     ["device scale", bench, ["scale", "store", stores]],
+    ["store cipher", bench, ["scale", "cipher", stores]],
     ["device fields", bench, ["scale", "fielded", join(stores, "fielded")]],
     ["device field log", bench, ["scale", "fold", join(stores, "fold")]],
     ["device rich feed", bench, ["scale", "rich", stores]],

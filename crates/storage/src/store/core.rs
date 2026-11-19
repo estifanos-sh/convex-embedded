@@ -104,14 +104,18 @@ impl EmbeddedStore {
     /// changes, keeps every write it had not sent, and the core replays them
     /// (docs/spec/storage/outbox.md, Recovery). An outbox this build cannot read refuses the open
     /// and leaves every byte.
+    ///
+    /// `key` is the store's key, which seals every byte it writes (docs/spec/storage/cipher.md,
+    /// Key): a store another key sealed cannot be read, and is emptied as another layout's is.
     pub fn open(
         path: &str,
         selector_key: &str,
         identity_key: &str,
         seed: [u8; 32],
+        key: [u8; 32],
         now: value::Time,
     ) -> Result<Self, StorageError> {
-        Self::opened(path, selector_key, identity_key, seed, now, false)
+        Self::opened(path, selector_key, identity_key, seed, key, now, false)
     }
 
     /// [`Self::open`] on a store emptied first, its outbox left, under the one lease the open
@@ -123,9 +127,25 @@ impl EmbeddedStore {
         selector_key: &str,
         identity_key: &str,
         seed: [u8; 32],
+        key: [u8; 32],
         now: value::Time,
     ) -> Result<Self, StorageError> {
-        Self::opened(path, selector_key, identity_key, seed, now, true)
+        Self::opened(path, selector_key, identity_key, seed, key, now, true)
+    }
+
+    /// Whether this open emptied the store it found, for the bench.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn emptied(&self) -> bool {
+        self.emptied
+    }
+
+    /// The refusal an open of the store at `path` under `key` empties it on, the store left as it
+    /// lies, for the bench: none when it opens.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn refusal(path: &str, key: [u8; 32], seed: [u8; 32]) -> Option<StorageError> {
+        Driver::open(path, &lsm::Key::new(key, seed)).err()
     }
 
     fn opened(
@@ -133,6 +153,7 @@ impl EmbeddedStore {
         selector_key: &str,
         identity_key: &str,
         seed: [u8; 32],
+        key: [u8; 32],
         now: value::Time,
         empty: bool,
     ) -> Result<Self, StorageError> {
@@ -152,11 +173,13 @@ impl EmbeddedStore {
             Driver::wipe(path)?;
         }
         let mut wiped = empty;
+        // Each attempt seals under fresh nonces: a second one after a wipe draws on.
+        let mut salts = value::Entropy::new(seed);
         loop {
             let mut entropy = value::Entropy::new(seed);
             let opened = {
                 let _guard = operation_lock.lock();
-                Driver::open(path)
+                Driver::open(path, &lsm::Key::new(key, salts.read()))
             };
             let store = opened.map(|driver| Self {
                 lease: Guarded::new(entropy.uuid()),

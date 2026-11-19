@@ -50,6 +50,12 @@ internal object Native {
    */
   external fun admit(bridge: String, wire: String, storage: String)
 
+  /**
+   * The name of the secret slot the store at `path` keeps its key in, read or filled before `open`
+   * (docs/spec/storage/cipher.md, Key).
+   */
+  external fun storeSlot(path: String): String
+
   /** docs/spec/sync/driver.yaml, Early: the URL, a NUL, then the header; null for a refusal. */
   external fun dial(deployment: String, header: String): String?
 
@@ -59,11 +65,15 @@ internal object Native {
   /** The UTF-8 of the Convex JSON text of the value `bytes` encodes. */
   external fun jsonWrite(bytes: ByteArray): ByteArray
 
-  /** Opens the store at `path`, its effects reaching `performer`; `settled` receives its handle. */
+  /**
+   * Opens the store at `path` under `key`, read from its slot and copied before this returns, its
+   * effects reaching `performer`; `settled` receives its handle.
+   */
   external fun open(
     path: String,
     selectorKey: String,
     defaultIdentityKey: String,
+    key: ByteArray,
     performer: Performer,
     settled: Settled,
   )
@@ -111,13 +121,14 @@ private suspend fun settling(start: (Settled) -> Unit): Long =
     }
   }
 
-/** The handle of the store opened at `path`, whose effects reach `performer`. */
+/** The handle of the store opened at `path` under `key`, whose effects reach `performer`. */
 internal suspend fun Native.opened(
   path: String,
   selectorKey: String,
   defaultIdentityKey: String,
+  key: ByteArray,
   performer: Performer,
-): Long = settling { open(path, selectorKey, defaultIdentityKey, performer, it) }
+): Long = settling { open(path, selectorKey, defaultIdentityKey, key, performer, it) }
 
 /** The application whose manifest is `root`, inside the app's package, which the core installs. */
 internal suspend fun Native.mapped(root: String): EmbeddedApp =

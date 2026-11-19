@@ -144,7 +144,14 @@ pub(super) fn schema() -> StoreSchema {
 fn open(dir: &Path, label: &str) -> Result<(EmbeddedStore, String), StorageError> {
     let path = fresh(dir, label);
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(&path, "selector", "identity", inputs.entropy, inputs.now)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
     store.migration().prepare(&schema())?;
     Ok((store, path))
 }

@@ -15,9 +15,9 @@ use crate::types::Walk;
 
 scoped! { File }
 
-/// The bytes `out` holds before a chunk [`File::read_chunk`] reads in place: the record's checksum
-/// lands there while it is checked.
-pub const CHUNK_ROOM: usize = crate::arena::SUM;
+/// The bytes `out` holds before a chunk [`File::read_chunk`] reads in place: the record's nonce
+/// lands there while it is opened.
+pub const CHUNK_ROOM: usize = crate::arena::ROOM;
 
 impl File<'_> {
     pub fn read(&self, storage_id: &str) -> Result<Option<FileMetadata>, StorageError> {
@@ -53,7 +53,7 @@ impl File<'_> {
         })
     }
 
-    /// Appends chunk `index` of `content` to `out`, read in place once its record's checksum
+    /// Appends chunk `index` of `content` to `out`, read in place once its record's tag
     /// holds, after `head` has written what goes before it for its length, at least
     /// [`CHUNK_ROOM`] bytes; `false` once the bytes are gone: a body read across calls whose file
     /// was deleted between them reads as absent.

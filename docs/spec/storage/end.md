@@ -21,7 +21,7 @@ cutover moved the store, the refusal stands and no pack serves, for none may mig
 
 ## Corrupt
 
-A checksum or structure failure the engine raises at any time (a segment block a read or a merge
+A tag (storage/cipher.md, Tamper) or structure failure the engine raises at any time (a segment block a read or a merge
 meets, an arena record, a log frame at open) ends the instance as an unreadable store does at open:
 that call answers `EMBEDDED_STORE_ENDED`, and the core's reopen deletes the store's files
 first, its outbox kept and replayed (storage/outbox.md, Recovery); its unreadable bytes keep

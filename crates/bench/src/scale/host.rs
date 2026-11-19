@@ -215,6 +215,7 @@ fn untaken(dir: &std::path::Path, refuses: bool) -> Result<bool, String> {
         path.to_string_lossy().into_owned(),
         None,
         None,
+        crate::KEY,
         Box::new(Untaken { refuses, heard }),
         Once::new(
             Box::new(move |host| {

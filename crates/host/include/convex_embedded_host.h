@@ -106,6 +106,7 @@ bool cem_admit(const char *bridge, const char *wire, const char *storage, struct
 void cem_open_path(const char *path,
                    const char *selector_key,
                    const char *default_identity_key,
+                   const uint8_t *key,
                    const struct CemPerformer *performer,
                    void *context,
                    CemOpened settle);
@@ -157,6 +158,8 @@ struct CemBuffer cem_transfer_append(uint64_t handle,
                                      uint32_t op,
                                      const uint8_t *bytes,
                                      uintptr_t len);
+
+struct CemBuffer cem_store_slot(const char *path);
 
 struct CemBuffer cem_dial(const char *deployment, const char *header);
 
