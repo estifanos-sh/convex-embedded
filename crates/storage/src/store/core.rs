@@ -161,6 +161,7 @@ impl EmbeddedStore {
             let store = opened.map(|driver| Self {
                 lease: Guarded::new(entropy.uuid()),
                 session: Guarded::new((entropy.uuid(), 0)),
+                peers: Guarded::new(super::session::Peers::Unread),
                 entropy: Guarded::new(entropy),
                 driver,
                 identity_key: Guarded::new(identity_key.into()),
@@ -373,6 +374,7 @@ impl EmbeddedStore {
     pub(super) fn partition_forget(&self) {
         self.fields.lock().forget();
         self.held.lock().forget();
+        self.peers.write(super::session::Peers::Unread);
         self.lease.write(self.entropy.lock().uuid());
     }
 

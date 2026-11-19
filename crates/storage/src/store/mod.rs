@@ -52,6 +52,7 @@ mod revision;
 mod run;
 mod schedule;
 mod search;
+mod session;
 mod snapshot;
 mod txn;
 mod upload;
@@ -61,6 +62,7 @@ pub mod walk;
 pub use migration::target::Target;
 #[cfg(feature = "bench")]
 pub use records::Samples;
+pub use session::Placed;
 pub(crate) use txn::Txn;
 pub use views::{FieldAt, doc::Builds, doc::Built, doc::Documents, maintenance::MaintenanceStep};
 
@@ -117,6 +119,9 @@ pub struct EmbeddedStore {
     lease: Guarded<[u8; 16]>,
     /// This instance's Convex session: its id and the request id it numbers from.
     session: Guarded<([u8; 16], u32)>,
+    /// The member index of the peer session open in the partition it stands in, once read from
+    /// its head, so a run in a partition with none reads no head.
+    peers: Guarded<session::Peers>,
     driver: Driver,
     /// Shared, so every read is a count, never a copy of the key.
     identity_key: Guarded<std::sync::Arc<str>>,

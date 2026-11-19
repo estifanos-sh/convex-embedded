@@ -267,6 +267,11 @@ impl Tracker {
         self.whole.insert(table.to_owned());
     }
 
+    /// The rows read by id, by table, taken: a mutation's commit names them to its frame.
+    pub(crate) fn rows(&mut self) -> BTreeMap<String, BTreeSet<String>> {
+        std::mem::take(&mut self.docs)
+    }
+
     pub(crate) fn doc(&mut self, table: &str, id: String) {
         if let Some(ids) = self.docs.get_mut(table) {
             ids.insert(id);

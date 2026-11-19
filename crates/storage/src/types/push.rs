@@ -274,6 +274,107 @@ impl Checkpoint {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Need {
+    pub author: u32,
+    pub counter: u64,
+}
+
+impl Need {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u32(self.author);
+        out.u64(self.counter);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            author: input.u32()?,
+            counter: input.u64()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeldWrite {
+    pub image: u32,
+    pub name: String,
+    pub counter: i64,
+    pub argument: Option<String>,
+}
+
+impl HeldWrite {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u32(self.image);
+        out.str(&self.name);
+        out.i64(self.counter);
+        out.option(self.argument.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            image: input.u32()?,
+            name: input.str()?,
+            counter: input.i64()?,
+            argument: input.option(&mut |input| input.str())?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    pub author: u32,
+    pub counter: u64,
+    pub stamp: u64,
+    pub needs: Vec<Need>,
+    pub inserts: Vec<Insert>,
+    pub fields: Vec<FieldRow>,
+    pub held: Vec<HeldWrite>,
+    pub images: Vec<Image>,
+    pub unset: Vec<Unset>,
+}
+
+impl Frame {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u32(self.author);
+        out.u64(self.counter);
+        out.u64(self.stamp);
+        out.list(&self.needs, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.inserts, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.fields, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.held, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.images, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.unset, &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            author: input.u32()?,
+            counter: input.u64()?,
+            stamp: input.u64()?,
+            needs: input.list(&mut |input| Need::decode(input))?,
+            inserts: input.list(&mut |input| Insert::decode(input))?,
+            fields: input.list(&mut |input| FieldRow::decode(input))?,
+            held: input.list(&mut |input| HeldWrite::decode(input))?,
+            images: input.list(&mut |input| Image::decode(input))?,
+            unset: input.list(&mut |input| Unset::decode(input))?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Push {
     pub mutation_id: String,
     pub logical_fingerprint: String,

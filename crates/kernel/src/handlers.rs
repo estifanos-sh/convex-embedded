@@ -1164,6 +1164,7 @@ impl Handlers {
             }),
             uploads: state.effects.uploads,
             pushed: carried,
+            read: state.tracker.rows(),
         };
         let scheduled = !effects.schedules.is_empty() || !effects.cancels.is_empty();
         let commit_ts = pending(&value);

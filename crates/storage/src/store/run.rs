@@ -23,6 +23,82 @@ use crate::types::{
     RunWritten,
 };
 
+/// The plain fields a run set on a staged row, kept only while a session is open
+/// (docs/spec/sync/peers.yaml, Effects): the whole row, less the fields of the row it replaced that
+/// it left out, or the fields its patches named.
+#[derive(Clone)]
+enum Set {
+    Untracked,
+    Whole(Vec<Arc<str>>),
+    Fields(Vec<Arc<str>>),
+}
+
+impl Set {
+    /// The set after a patch naming `keys` over `self`, the row's earlier set.
+    fn patched(&self, keys: &[&str], unset: &[String]) -> Self {
+        match self {
+            Self::Untracked => Self::Untracked,
+            Self::Whole(removed) => {
+                let mut removed: Vec<Arc<str>> = removed
+                    .iter()
+                    .filter(|field| {
+                        !keys.contains(&&***field) || unset.iter().any(|name| *name == ***field)
+                    })
+                    .cloned()
+                    .collect();
+                for name in unset {
+                    if !removed.iter().any(|field| **field == **name) {
+                        removed.push(Arc::from(name.as_str()));
+                    }
+                }
+                Self::Whole(removed)
+            }
+            Self::Fields(names) => {
+                let mut names = names.clone();
+                for key in keys {
+                    if !names.iter().any(|name| **name == **key) {
+                        names.push(Arc::from(*key));
+                    }
+                }
+                Self::Fields(names)
+            }
+        }
+    }
+
+    /// The image of `data` this set makes, without `merged`'s fields, and the fields it removed.
+    fn image(&self, data: &Object, merged: &[Arc<str>]) -> Option<(Object, Vec<String>)> {
+        let kept = |name: &str| {
+            merged
+                .binary_search_by(|field| (**field).cmp(name))
+                .is_err()
+        };
+        match self {
+            Self::Untracked => None,
+            Self::Whole(removed) => Some((
+                without(data, merged).into_owned(),
+                removed
+                    .iter()
+                    .filter(|field| kept(field) && !data.contains_key(field))
+                    .map(ToString::to_string)
+                    .collect(),
+            )),
+            Self::Fields(names) => {
+                let mut set = Object::with_capacity(names.len());
+                let mut unset = Vec::new();
+                for name in names.iter().filter(|name| kept(name)) {
+                    match data.get(name) {
+                        Some(value) => {
+                            set.insert(Arc::clone(name), value.clone());
+                        }
+                        None => unset.push(name.to_string()),
+                    }
+                }
+                Some((set, unset))
+            }
+        }
+    }
+}
+
 /// One staged row: its plain fields and each collaborative field the run wrote to it, as the
 /// handler's reads see them.
 #[derive(Clone)]
@@ -66,6 +142,8 @@ struct Built {
     images: Vec<crate::push::Image>,
     inserts: Vec<crate::push::Insert>,
     changed: Vec<RunChange>,
+    /// The record's frame, while a session is open.
+    framed: Option<crate::push::Frame>,
     /// Whether a written row holds a pending commit timestamp, which the commit allocates.
     pending: bool,
     images_pending: bool,
@@ -164,7 +242,7 @@ fn shift(delta: &mut FxHashMap<String, i64>, table: &str, before: i64, after: i6
 
 /// The inverse of one staged change, kept once a nested run marks a point to roll back to.
 enum Undo {
-    Row(usize, Touched),
+    Row(usize, Touched, Set),
     Added,
     Mapping { key: Option<String> },
 }
@@ -172,12 +250,17 @@ enum Undo {
 /// A mutation's staged state, held by the store from `run.start` to `run.finish`.
 pub(crate) struct Run {
     device: bool,
+    /// This member's index in the session open when the run started, for a run that pushes.
+    session: Option<u32>,
     time: f64,
     creation: Option<u64>,
     args: Option<Value>,
     call: Option<crate::types::RunCall>,
     push: Option<crate::types::RunPush>,
     rows: Vec<Touched>,
+    /// The fields each row of `rows` was set, by its place there, kept only while a session is
+    /// open: a run with none holds no mask and allocates none.
+    masks: Vec<Set>,
     at: FxHashMap<String, usize>,
     mappings: Vec<IdMapping>,
     mapped: FxHashSet<String>,
@@ -295,15 +378,17 @@ fn encode_without(fields: &Object, skip: &[Arc<str>]) -> Vec<u8> {
 }
 
 impl Run {
-    fn new(start: RunStart, time: f64) -> Self {
+    fn new(start: RunStart, time: f64, session: Option<u32>) -> Self {
         Self {
             device: start.device,
+            session,
             time,
             creation: None,
             args: start.args,
             call: start.call,
             push: start.push,
             rows: Vec::new(),
+            masks: Vec::new(),
             at: FxHashMap::default(),
             mappings: Vec::new(),
             mapped: FxHashSet::default(),
@@ -375,12 +460,34 @@ impl Run {
         self.at.get(&key(table, id)).map(|&index| &self.rows[index])
     }
 
+    /// The fields the run set on the row `table` and `id` name, while a session is open and an
+    /// earlier write set some.
+    fn mask(&self, table: &str, id: &str) -> Option<&Set> {
+        self.at
+            .get(&key(table, id))
+            .and_then(|&index| self.masks.get(index))
+            .filter(|mask| !matches!(mask, Set::Untracked))
+    }
+
+    fn masked(&mut self, index: usize, mask: Set) {
+        if self.session.is_none() {
+            return;
+        }
+        if self.masks.len() <= index {
+            self.masks.resize(index + 1, Set::Untracked);
+        }
+        if let Some(held) = self.masks.get_mut(index) {
+            *held = mask;
+        }
+    }
+
     /// The row `table` and `id` name, made when the run first touches it.
     fn touch(&mut self, table: &str, id: &str, root: bool) -> usize {
         let key = key(table, id);
         if let Some(&index) = self.at.get(&key) {
             if let Some(undo) = &mut self.undo {
-                undo.push(Undo::Row(index, self.rows[index].clone()));
+                let mask = self.masks.get(index).cloned().unwrap_or(Set::Untracked);
+                undo.push(Undo::Row(index, self.rows[index].clone(), mask));
             }
             return index;
         }
@@ -444,15 +551,19 @@ impl Run {
         while undo.len() > mark {
             let Some(step) = undo.pop() else { break };
             match step {
-                Undo::Row(index, row) => {
+                Undo::Row(index, row, set) => {
                     let current = contribution(&self.rows[index]);
                     shift(&mut self.delta, &row.table, current, contribution(&row));
                     self.rows[index] = row;
+                    if let Some(held) = self.masks.get_mut(index) {
+                        *held = set;
+                    }
                 }
                 Undo::Added => {
                     if let Some(row) = self.rows.pop() {
                         shift(&mut self.delta, &row.table, contribution(&row), 0);
                         self.at.remove(&key(&row.table, &row.id));
+                        self.masks.truncate(self.rows.len());
                     }
                 }
                 Undo::Mapping { key } => {
@@ -527,6 +638,7 @@ impl Run {
             after_images_commit_ts,
             handed: push.handed,
             declared: push.declared.clone(),
+            framed: None,
         })
     }
 }
@@ -548,7 +660,11 @@ impl Txn<'_> {
             _ => None,
         };
         if receipt.is_none() {
-            *self.store().run.lock() = Some(Run::new(start, time));
+            let session = match start.push {
+                Some(_) => self.session_member()?,
+                None => None,
+            };
+            *self.store().run.lock() = Some(Run::new(start, time, session));
             self.store().gate().write();
         }
         Ok(RunStarted { time, receipt })
@@ -757,6 +873,8 @@ impl Txn<'_> {
         let row = &mut run.rows[index];
         row.fresh = true;
         row.deleted = false;
+        run.masked(index, Set::Whole(Vec::new()));
+        let row = &mut run.rows[index];
         row.write = Some(Staged {
             data: fields,
             written,
@@ -808,6 +926,11 @@ impl Txn<'_> {
         let touched = run.touched(table, id);
         let fresh = touched.is_some_and(|row| row.fresh);
         let previous = touched.and_then(|row| row.write.as_ref());
+        let mask = match (run.session, run.mask(table, id)) {
+            (None, _) => Set::Untracked,
+            (Some(_), Some(earlier)) => earlier.patched(&keys, unset),
+            (Some(_), None) => Set::Fields(keys.iter().map(|key| Arc::from(*key)).collect()),
+        };
         // The collaborative fields the row holds written: an earlier write's, unless this one sets
         // or unsets them, and this one's.
         let mut carried: Vec<Arc<str>> =
@@ -864,6 +987,7 @@ impl Txn<'_> {
             None => false,
         };
         let index = run.touch(table, id, target.root);
+        run.masked(index, mask);
         let row = &mut run.rows[index];
         row.deleted = false;
         row.write = Some(Staged {
@@ -903,6 +1027,23 @@ impl Txn<'_> {
             }
             cleared.push(Arc::from(merge.field.as_str()));
         }
+        let set = if run.session.is_some() {
+            let mut removed: Vec<Arc<str>> = current
+                .keys()
+                .filter(|name| !replaced.contains_key(name))
+                .map(Arc::from)
+                .collect();
+            if let Some(Set::Whole(earlier)) = run.mask(table, id) {
+                for field in earlier {
+                    if !replaced.contains_key(field) && !removed.contains(field) {
+                        removed.push(Arc::clone(field));
+                    }
+                }
+            }
+            Set::Whole(removed)
+        } else {
+            Set::Untracked
+        };
         let keys: Vec<&str> = replaced.keys().collect();
         let written = collaborative(target.runtime, &keys, &replaced, &self.numbers())?;
         let merged = sized(target.runtime, &written, &replaced);
@@ -920,6 +1061,7 @@ impl Txn<'_> {
             return Ok(answer);
         }
         let index = run.touch(table, id, target.root);
+        run.masked(index, set);
         let row = &mut run.rows[index];
         row.deleted = false;
         row.write = Some(Staged {
@@ -1046,11 +1188,16 @@ impl Txn<'_> {
             images,
             inserts,
             mut changed,
+            framed,
             pending,
             images_pending,
         } = self.run_batch(&mut run, changes)?;
         batch.id_mappings = std::mem::take(&mut run.mappings);
-        let push = run.envelope(&mut effects, inserts, images, images_pending);
+        let mut push = run.envelope(&mut effects, inserts, images, images_pending);
+        if let (Some(push), Some(mut framed)) = (push.as_mut(), framed) {
+            framed.needs = self.session_needs(framed.author, &effects.read)?;
+            push.framed = Some(Box::new(framed));
+        }
         batch.schedules = effects.schedules;
         batch.cancels = effects.cancels;
         batch.completes = effects.completes;
@@ -1102,11 +1249,25 @@ impl Txn<'_> {
     /// The batch the run's rows commit as, with what its push and its answer name of them; the
     /// run's rows move into it.
     fn run_batch(&self, run: &mut Run, changes: bool) -> Result<Built, StorageError> {
-        let mut built = Built::default();
         let pushed = run.push.is_some();
+        let mut built = Built {
+            framed: run.session.filter(|_| pushed).map(|me| crate::push::Frame {
+                author: me,
+                counter: 0,
+                stamp: 0,
+                needs: Vec::new(),
+                inserts: Vec::new(),
+                fields: Vec::new(),
+                held: Vec::new(),
+                images: Vec::new(),
+                unset: Vec::new(),
+            }),
+            ..Built::default()
+        };
         let mut edited: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let mut deleted = Vec::new();
-        for mut row in std::mem::take(&mut run.rows) {
+        let masks = std::mem::take(&mut run.masks);
+        for (index, mut row) in std::mem::take(&mut run.rows).into_iter().enumerate() {
             let runtime = self.store().runtime(&row.table)?;
             if row.fresh && !run.device {
                 built.batch.fresh_ids.push(RowKey {
@@ -1153,8 +1314,12 @@ impl Txn<'_> {
                     );
                 }
                 let edited = changes.then_some(&mut edited);
-                self.run_staged(&row, &write, &runtime, pushed, edited, &mut built)?;
+                let mask = masks.get(index);
+                self.run_staged(&row, (&write, mask), &runtime, pushed, edited, &mut built)?;
             }
+        }
+        if let Some(framed) = &mut built.framed {
+            framed.images.extend(deleted.iter().cloned());
         }
         built.images.append(&mut deleted);
         Ok(built)
@@ -1166,7 +1331,7 @@ impl Txn<'_> {
     fn run_staged(
         &self,
         row: &Touched,
-        write: &Staged,
+        (write, mask): (&Staged, Option<&Set>),
         runtime: &TableRuntime,
         pushed: bool,
         edited: Option<&mut FxHashMap<String, Vec<String>>>,
@@ -1213,6 +1378,31 @@ impl Txn<'_> {
                     fields: write
                         .merge_only
                         .then(|| edited.remove(&key(&row.table, &row.id)).unwrap_or_default()),
+                });
+            }
+            if imaged
+                && let Some(framed) = &mut built.framed
+                && let Some((value, unset)) =
+                    mask.and_then(|mask| mask.image(&write.data, &runtime.merged))
+            {
+                if !unset.is_empty() {
+                    framed.unset.push(crate::push::Unset {
+                        image: u32::try_from(framed.images.len()).unwrap_or(u32::MAX),
+                        fields: unset,
+                    });
+                }
+                if row.fresh {
+                    framed.inserts.push(crate::push::Insert {
+                        table: row.table.clone(),
+                        local_id: row.id.clone(),
+                    });
+                }
+                framed.images.push(crate::push::Image::Value {
+                    table: row.table.clone(),
+                    row_id: row.id.clone(),
+                    value: Value::Object(value),
+                    collaborative: Vec::new(),
+                    creation_time: write.creation_time,
                 });
             }
             if imaged {

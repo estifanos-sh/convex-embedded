@@ -21,6 +21,7 @@ pub(crate) mod replica;
 pub(crate) mod result;
 pub(crate) mod run;
 pub(crate) mod schedule;
+pub(crate) mod session;
 pub(crate) mod stage;
 pub(crate) mod upload;
 pub(crate) mod wal;
@@ -83,6 +84,7 @@ receivers! {
     maintenance: maintenance::Maintenance,
     replica: replica::Replica,
     outbox: outbox::Outbox,
+    session: session::Session,
 }
 
 /// Views over one store, each a borrowing handle with no state of its own.

@@ -43,6 +43,7 @@ pub use keyspace::book::Addresses;
 #[cfg(feature = "bench")]
 pub use keyspace::documents::keyed;
 pub use keyspace::schedules::SCHEDULED_FUNCTIONS;
+pub use keyspace::session::Rank;
 /// Bytes one bounded step of store work moves, which a reader of many rows pages its reads by:
 /// what one maintenance step of the engine does.
 pub use lsm::STEP;
@@ -69,7 +70,7 @@ pub use store::views::outbox::Replayed;
 pub use store::walk;
 pub use store::{
     Builds, Built, Documents, EmbeddedStore, FieldAt, HeldPlace, Holds, MaintenanceStep, Moved,
-    Rejected, Target, Written, reference,
+    Placed, Rejected, Target, Written, reference,
 };
 pub use types::push;
 pub use types::{

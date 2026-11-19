@@ -1,0 +1,971 @@
+//! A session's frames in the store (docs/spec/sync/peers.yaml): the queuing commit's frame and
+//! the cells of what it set, the stamp given at send, placement of other members' frames, and the
+//! release, retraction and close that take their cells back off.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rustc_hash::FxHashMap;
+use value::{Object, Value};
+
+use super::{CommitOptions, CommitResult, CommitSource, RowKey, StorageError, Txn};
+use crate::keyspace::session::{Base, Cell, DELETES, Did, Head, ROW, Rank};
+use crate::push::{Frame, HeldRow, HeldWrite, Image, Need};
+
+/// What one placement did, counted.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Placed {
+    /// The commit the placement made, when it changed a row.
+    pub commit: Option<CommitResult>,
+    /// Frames placed, and frames skipped as the member's own or as already placed.
+    pub frames: usize,
+    pub skipped: usize,
+    /// Fields whose write took the field, and fields an earlier write by the order kept.
+    pub won: usize,
+    pub lost: usize,
+    /// Writes to a row the member does not hold yet, kept as cells its insert takes.
+    pub waiting: usize,
+}
+
+/// What the store knows of the partition's session, kept beside its head.
+#[derive(Clone, Copy)]
+pub(super) enum Peers {
+    Unread,
+    Closed,
+    Open(u32),
+}
+
+/// A row as a placement, retraction or close leaves it, read once and written once.
+struct Staged {
+    fields: Object,
+    created: f64,
+    present: bool,
+    held: bool,
+    changed: bool,
+}
+
+/// The rows one commit of the session stages, by table and id.
+#[derive(Default)]
+struct Rows(FxHashMap<(String, String), Staged>);
+
+/// The fields `image` of `frame` sets, each with the value it sets, and those it removes.
+fn written<'f>(frame: &'f Frame, at: usize, value: &'f Value) -> Vec<(&'f str, Option<&'f Value>)> {
+    let mut fields: Vec<(&str, Option<&Value>)> =
+        value.as_object().map_or_else(Vec::new, |object| {
+            object
+                .entries()
+                .map(|(name, value)| (&**name, Some(value)))
+                .collect()
+        });
+    for unset in &frame.unset {
+        if usize::try_from(unset.image).ok() == Some(at) {
+            fields.extend(unset.fields.iter().map(|name| (name.as_str(), None)));
+        }
+    }
+    fields
+}
+
+/// Whether `frame` inserts the row `table` and `row_id` name.
+fn inserts(frame: &Frame, table: &str, row_id: &str) -> bool {
+    frame
+        .inserts
+        .iter()
+        .any(|insert| insert.table == table && insert.local_id == row_id)
+}
+
+/// The frame's held writes, each naming its row by the place of the image that writes it.
+pub(super) fn held(images: &[Image], rows: &[HeldRow]) -> Result<Vec<HeldWrite>, StorageError> {
+    rows.iter()
+        .map(|row| {
+            let image = images
+                .iter()
+                .position(|image| {
+                    matches!(image, Image::Value { table, row_id, .. }
+                        if *table == row.table && *row_id == row.row_id)
+                })
+                .ok_or_else(unimaged)?;
+            Ok(HeldWrite {
+                image: u32::try_from(image).map_err(|_| unimaged())?,
+                name: row.name.clone(),
+                counter: row.counter,
+                argument: row.argument.clone(),
+            })
+        })
+        .collect()
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unimaged() -> StorageError {
+    StorageError::Invariant("a held write names a row its frame writes no image of".to_owned())
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn closed() -> StorageError {
+    StorageError::Invariant("no session is open".to_owned())
+}
+
+impl Txn<'_> {
+    /// The open session's head, `None` while none is open: what decides whether a queuing commit
+    /// writes a frame, so a store with no session writes nothing of one.
+    pub(super) fn session_head(&self) -> Result<Option<Head>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| keys.session_head(&identity))
+    }
+
+    /// The open session's member index, read from its head once a partition.
+    pub(super) fn session_member(&self) -> Result<Option<u32>, StorageError> {
+        match self.store().peers.read() {
+            Peers::Open(me) => return Ok(Some(me)),
+            Peers::Closed => return Ok(None),
+            Peers::Unread => {}
+        }
+        let me = self.session_head()?.map(|head| head.me);
+        self.store()
+            .peers
+            .write(me.map_or(Peers::Closed, Peers::Open));
+        Ok(me)
+    }
+
+    fn session_head_write(&self, head: Head) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.session_head_write(&identity, head))
+    }
+
+    /// Opens a session in which this member is `me`; a session already open keeps its state.
+    pub(super) fn session_open(&self, me: u32) -> Result<(), StorageError> {
+        self.atomic(|| match self.session_head()? {
+            Some(head) if head.me == me => Ok(()),
+            Some(head) => self.session_head_write(Head { me, ..head }),
+            None => self.session_head_write(Head { me, stamp: 0 }),
+        })?;
+        self.store().peers.write(Peers::Open(me));
+        Ok(())
+    }
+
+    /// The rows the run read that a session's insert placed, each named by the record that
+    /// inserted it (docs/spec/sync/peers.yaml, Carried).
+    pub(super) fn session_needs(
+        &self,
+        me: u32,
+        read: &BTreeMap<String, BTreeSet<String>>,
+    ) -> Result<Vec<Need>, StorageError> {
+        let identity = self.identity_key.read();
+        let mut needs = BTreeSet::new();
+        for (table, ids) in read {
+            for id in ids {
+                let cell = self
+                    .driver
+                    .keys(&mut |keys| keys.session_cell(&identity, table, id, ROW))?;
+                if let Some(cell) = cell
+                    && cell.did == Did::Inserted
+                    && cell.order.author != me
+                {
+                    needs.insert((cell.order.author, cell.order.counter));
+                }
+            }
+        }
+        Ok(needs
+            .into_iter()
+            .map(|(author, counter)| Need { author, counter })
+            .collect())
+    }
+
+    /// What each row `frame` writes held before its commit, by image: none for a row it inserts
+    /// or deletes.
+    pub(super) fn session_before(
+        &self,
+        frame: &Frame,
+    ) -> Result<Vec<Option<Object>>, StorageError> {
+        frame
+            .images
+            .iter()
+            .map(|image| match image {
+                Image::Value { table, row_id, .. } if !inserts(frame, table, row_id) => {
+                    self.doc_before(table, row_id)
+                }
+                Image::Value { .. } | Image::Deleted { .. } => Ok(None),
+            })
+            .collect()
+    }
+
+    /// docs/spec/sync/peers.yaml, Effects: the queuing commit's frame, kept unsent, and a cell of
+    /// each field it sets keyed above every stamp until its send gives it one, its base what the
+    /// field held before the session first wrote it (`before`, by image, where no cell holds it).
+    /// A row it inserts keeps its insert's cell; a row it deletes keeps only the delete's: its
+    /// delete is final.
+    pub(super) fn session_queued(
+        &self,
+        frame: &Frame,
+        before: &[Option<Object>],
+    ) -> Result<usize, StorageError> {
+        let identity = self.identity_key.read();
+        let order = Rank {
+            stamp: Rank::UNSENT,
+            author: frame.author,
+            counter: frame.counter,
+        };
+        self.driver.keys(&mut |keys| {
+            let bytes = keys.session_frame_write(&identity, frame)?;
+            for (at, image) in frame.images.iter().enumerate() {
+                match image {
+                    Image::Value {
+                        table,
+                        row_id,
+                        value,
+                        creation_time,
+                        ..
+                    } => {
+                        let inserted = inserts(frame, table, row_id);
+                        if inserted {
+                            keys.session_cell_write(
+                                &identity,
+                                table,
+                                row_id,
+                                ROW,
+                                &Cell {
+                                    order,
+                                    did: Did::Inserted,
+                                    base: Base::Absent,
+                                    created: *creation_time,
+                                },
+                            )?;
+                        }
+                        let placed = inserted
+                            || keys
+                                .session_cell(&identity, table, row_id, ROW)?
+                                .is_some_and(|cell| cell.did == Did::Inserted);
+                        let prior = before.get(at).and_then(Option::as_ref);
+                        for (field, _) in written(frame, at, value) {
+                            let base = match keys.session_cell(&identity, table, row_id, field)? {
+                                Some(cell) => cell.base,
+                                None if placed => Base::Inserted,
+                                None => prior
+                                    .and_then(|fields| fields.get(field))
+                                    .cloned()
+                                    .map_or(Base::Absent, Base::Held),
+                            };
+                            keys.session_cell_write(
+                                &identity,
+                                table,
+                                row_id,
+                                field,
+                                &Cell {
+                                    order,
+                                    did: Did::Wrote,
+                                    base,
+                                    created: 0.0,
+                                },
+                            )?;
+                        }
+                    }
+                    Image::Deleted { table, row_id } => {
+                        for (field, _) in keys.session_row_cells(&identity, table, row_id)? {
+                            keys.session_cell_delete(&identity, table, row_id, &field)?;
+                        }
+                        keys.session_cell_write(
+                            &identity,
+                            table,
+                            row_id,
+                            ROW,
+                            &Cell {
+                                order,
+                                did: Did::Deleted,
+                                base: Base::Absent,
+                                created: 0.0,
+                            },
+                        )?;
+                    }
+                }
+            }
+            Ok(bytes)
+        })
+    }
+
+    /// docs/spec/sync/peers.yaml, Stamp: marks this member's frame `counter` sent, giving it the
+    /// stamp one past every stamp the member has given or placed, in the commit that marks it,
+    /// and answers the frame as it goes on a link; a frame already sent keeps its stamp.
+    pub(super) fn session_send(&self, counter: u64) -> Result<Option<Frame>, StorageError> {
+        self.atomic(|| {
+            let mut head = self.session_head()?.ok_or_else(closed)?;
+            let identity = self.identity_key.read();
+            self.driver.keys(&mut |keys| {
+                let Some(mut frame) = keys.session_frame(&identity, head.me, counter)? else {
+                    return Ok(None);
+                };
+                if frame.stamp != 0 {
+                    return Ok(Some(frame));
+                }
+                head.stamp += 1;
+                frame.stamp = head.stamp;
+                keys.session_head_write(&identity, head)?;
+                keys.session_frame_write(&identity, &frame)?;
+                let unsent = Rank {
+                    stamp: Rank::UNSENT,
+                    author: head.me,
+                    counter,
+                };
+                for (at, image) in frame.images.iter().enumerate() {
+                    let (table, row_id, fields) = match image {
+                        Image::Value {
+                            table,
+                            row_id,
+                            value,
+                            ..
+                        } => {
+                            let mut fields = written(&frame, at, value);
+                            if inserts(&frame, table, row_id) {
+                                fields.push((ROW, None));
+                            }
+                            (table, row_id, fields)
+                        }
+                        Image::Deleted { table, row_id } => (table, row_id, vec![(ROW, None)]),
+                    };
+                    for (field, _) in fields {
+                        let Some(mut cell) = keys.session_cell(&identity, table, row_id, field)?
+                        else {
+                            continue;
+                        };
+                        if cell.order == unsent {
+                            cell.order.stamp = frame.stamp;
+                            keys.session_cell_write(&identity, table, row_id, field, &cell)?;
+                        }
+                    }
+                }
+                Ok(Some(frame))
+            })
+        })
+    }
+
+    /// The vector: each author's last counter this member holds, its own last queued.
+    pub(super) fn session_vector(&self) -> Result<Vec<(u32, u64)>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| keys.session_vector(&identity))
+    }
+
+    pub(super) fn session_frame(
+        &self,
+        author: u32,
+        counter: u64,
+    ) -> Result<Option<Frame>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.session_frame(&identity, author, counter))
+    }
+
+    /// The row `table` and `id` name as this commit stages it, read the first time it asks.
+    fn session_staged<'r>(
+        &self,
+        rows: &'r mut Rows,
+        table: &str,
+        id: &str,
+    ) -> Result<&'r mut Staged, StorageError> {
+        let key = (table.to_owned(), id.to_owned());
+        if !rows.0.contains_key(&key) {
+            let runtime = self.store().runtime(table)?;
+            let held = self.documents(&runtime, |documents| documents.read(id))?;
+            let staged = match held {
+                Some(doc) => Staged {
+                    fields: runtime.layout.data.decode(doc.data())?,
+                    created: doc.creation_time(),
+                    present: true,
+                    held: true,
+                    changed: false,
+                },
+                None => Staged {
+                    fields: Object::new(),
+                    created: 0.0,
+                    present: false,
+                    held: false,
+                    changed: false,
+                },
+            };
+            rows.0.insert(key.clone(), staged);
+        }
+        rows.0
+            .get_mut(&key)
+            .ok_or_else(|| StorageError::Invariant("a staged row went missing".to_owned()))
+    }
+
+    /// Writes every row `rows` changed, without the store clock observing their creation times:
+    /// a placed row carries its author's, which never moves this member's `Date.now`
+    /// (docs/spec/sync/peers.yaml, Stamp).
+    fn session_commit(&self, rows: Rows) -> Result<Option<CommitResult>, StorageError> {
+        let mut written = Vec::new();
+        let mut tables: Vec<String> = Vec::new();
+        for ((table, id), staged) in rows.0 {
+            if !staged.changed {
+                continue;
+            }
+            let runtime = self.store().runtime(&table)?;
+            if staged.present {
+                let encoded = Value::Object(staged.fields).encode();
+                let doc = runtime.layout.data.doc(&encoded, staged.created, &[])?;
+                self.documents(&runtime, |documents| {
+                    documents.write(&id, doc, !staged.held)
+                })?;
+            } else if staged.held {
+                self.documents(&runtime, |documents| documents.delete(&id).map(drop))?;
+            } else {
+                continue;
+            }
+            if !tables.contains(&table) {
+                tables.push(table.clone());
+            }
+            written.push(RowKey {
+                table,
+                document_id: id,
+            });
+        }
+        if written.is_empty() {
+            return Ok(None);
+        }
+        written.sort_by(|left, right| {
+            (&left.table, &left.document_id).cmp(&(&right.table, &right.document_id))
+        });
+        self.write_commit(
+            tables,
+            written,
+            Vec::new(),
+            &CommitOptions {
+                source: CommitSource::Remote,
+                ..CommitOptions::default()
+            },
+        )
+        .map(Some)
+    }
+
+    /// docs/spec/sync/peers.yaml, Placed: places `frames` in one commit.
+    pub(super) fn session_place(&self, frames: &[Frame]) -> Result<Placed, StorageError> {
+        self.atomic(|| {
+            let mut head = self.session_head()?.ok_or_else(closed)?;
+            let mut rows = Rows::default();
+            let mut placed = Placed::default();
+            for frame in frames {
+                self.session_frame_place(&mut head, &mut rows, &mut placed, frame)?;
+            }
+            self.session_head_write(head)?;
+            placed.commit = self.session_commit(rows)?;
+            Ok(placed)
+        })
+    }
+
+    fn session_frame_place(
+        &self,
+        head: &mut Head,
+        rows: &mut Rows,
+        placed: &mut Placed,
+        frame: &Frame,
+    ) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        if frame.author == head.me {
+            placed.skipped += 1;
+            return Ok(());
+        }
+        let last = self
+            .driver
+            .keys(&mut |keys| keys.session_heard(&identity, frame.author))?;
+        if frame.counter <= last {
+            placed.skipped += 1;
+            return Ok(());
+        }
+        self.driver
+            .keys(&mut |keys| keys.session_frame_write(&identity, frame).map(drop))?;
+        head.stamp = head.stamp.max(frame.stamp);
+        placed.frames += 1;
+        let order = Rank {
+            stamp: frame.stamp,
+            author: frame.author,
+            counter: frame.counter,
+        };
+        for (at, image) in frame.images.iter().enumerate() {
+            match image {
+                Image::Deleted { table, row_id } => {
+                    self.session_delete_place(rows, order, table, row_id)?;
+                }
+                Image::Value {
+                    table,
+                    row_id,
+                    value,
+                    creation_time,
+                    ..
+                } => {
+                    let insert = inserts(frame, table, row_id);
+                    let fields = written(frame, at, value);
+                    self.session_value_place(
+                        rows,
+                        placed,
+                        order,
+                        (table, row_id),
+                        &fields,
+                        insert.then_some(*creation_time),
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A delete is final: the row's cell names it, and what the row held before the session's
+    /// writes to it is kept for a retraction or a close to restore.
+    fn session_delete_place(
+        &self,
+        rows: &mut Rows,
+        order: Rank,
+        table: &str,
+        id: &str,
+    ) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        let cells = self
+            .driver
+            .keys(&mut |keys| keys.session_row_cells(&identity, table, id))?;
+        let mut inserted = false;
+        if let Some((_, cell)) = cells.iter().find(|(field, _)| field == ROW) {
+            match cell.did {
+                Did::Deleted if cell.order == order => return Ok(()),
+                Did::Deleted => {
+                    let field = format!("{DELETES}{}.{}", order.author, order.counter);
+                    let also = Cell {
+                        order,
+                        did: Did::Deleted,
+                        base: Base::Absent,
+                        created: 0.0,
+                    };
+                    return self.driver.keys(&mut |keys| {
+                        keys.session_cell_write(&identity, table, id, &field, &also)
+                    });
+                }
+                Did::Inserted => inserted = true,
+                Did::Wrote => {}
+            }
+        }
+        let staged = self.session_staged(rows, table, id)?;
+        let mut base = staged.fields.clone();
+        inserted |= !staged.present;
+        for (field, cell) in &cells {
+            if field == ROW {
+                continue;
+            }
+            match &cell.base {
+                Base::Held(value) => {
+                    base.insert(field.as_str(), value.clone());
+                }
+                Base::Absent => {
+                    base.remove(field);
+                }
+                Base::Inserted => inserted = true,
+            }
+        }
+        let deleted = Cell {
+            order,
+            did: Did::Deleted,
+            base: if inserted {
+                Base::Inserted
+            } else {
+                Base::Held(Value::Object(base))
+            },
+            created: staged.created,
+        };
+        staged.present = false;
+        staged.changed = true;
+        self.driver.keys(&mut |keys| {
+            for (field, _) in &cells {
+                keys.session_cell_delete(&identity, table, id, field)?;
+            }
+            keys.session_cell_write(&identity, table, id, ROW, &deleted)
+        })
+    }
+
+    /// Each field takes the write whose order is greatest; an insert creates its row under its
+    /// author's creation time; a write to a row the member does not hold yet waits as its cells,
+    /// which the row's insert takes where they order above it, so placement is order-independent.
+    fn session_value_place(
+        &self,
+        rows: &mut Rows,
+        placed: &mut Placed,
+        order: Rank,
+        (table, id): (&str, &str),
+        fields: &[(&str, Option<&Value>)],
+        insert: Option<f64>,
+    ) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        let row = self
+            .driver
+            .keys(&mut |keys| keys.session_cell(&identity, table, id, ROW))?;
+        if row.as_ref().is_some_and(|cell| cell.did == Did::Deleted) {
+            placed.lost += fields.len();
+            return Ok(());
+        }
+        let placed_row = row.as_ref().is_some_and(|cell| cell.did == Did::Inserted);
+        let staged = self.session_staged(rows, table, id)?;
+        let inserting = !staged.present && insert.is_some();
+        if let Some(created) = insert.filter(|_| inserting) {
+            staged.present = true;
+            staged.created = created;
+            staged.changed = true;
+            let cell = Cell {
+                order,
+                did: Did::Inserted,
+                base: Base::Absent,
+                created,
+            };
+            self.driver
+                .keys(&mut |keys| keys.session_cell_write(&identity, table, id, ROW, &cell))?;
+        }
+        if !staged.present {
+            placed.waiting += 1;
+        }
+        for (name, value) in fields {
+            let held = self
+                .driver
+                .keys(&mut |keys| keys.session_cell(&identity, table, id, name))?;
+            if held.as_ref().is_some_and(|cell| cell.order >= order) {
+                placed.lost += 1;
+                continue;
+            }
+            placed.won += 1;
+            let base = match held {
+                Some(cell) => cell.base,
+                None if inserting || !staged.present || placed_row => Base::Inserted,
+                None => staged
+                    .fields
+                    .get(name)
+                    .cloned()
+                    .map_or(Base::Absent, Base::Held),
+            };
+            if staged.present {
+                match value {
+                    Some(value) => {
+                        staged.fields.insert(*name, (*value).clone());
+                    }
+                    None => {
+                        staged.fields.remove(name);
+                    }
+                }
+                staged.changed = true;
+            }
+            let cell = Cell {
+                order,
+                did: Did::Wrote,
+                base,
+                created: 0.0,
+            };
+            self.driver
+                .keys(&mut |keys| keys.session_cell_write(&identity, table, id, name, &cell))?;
+        }
+        if !inserting {
+            return Ok(());
+        }
+        let cells = self
+            .driver
+            .keys(&mut |keys| keys.session_row_cells(&identity, table, id))?;
+        for (name, cell) in cells {
+            if name == ROW || cell.order <= order {
+                continue;
+            }
+            self.session_take(cell.order, (table, id), &name, &mut staged.fields)?;
+        }
+        Ok(())
+    }
+
+    /// Takes into `fields` what the frame `rank` names wrote to `field` of the row: its value,
+    /// or its removal for an unset.
+    fn session_take(
+        &self,
+        rank: Rank,
+        (table, id): (&str, &str),
+        field: &str,
+        fields: &mut Object,
+    ) -> Result<(), StorageError> {
+        let Some(frame) = self.session_frame(rank.author, rank.counter)? else {
+            return Ok(());
+        };
+        for (at, image) in frame.images.iter().enumerate() {
+            if let Image::Value {
+                table: written_table,
+                row_id,
+                value,
+                ..
+            } = image
+                && written_table == table
+                && row_id == id
+                && let Some((_, value)) = written(&frame, at, value)
+                    .into_iter()
+                    .find(|(name, _)| *name == field)
+            {
+                match value {
+                    Some(value) => {
+                        fields.insert(field, value.clone());
+                    }
+                    None => {
+                        fields.remove(field);
+                    }
+                }
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    /// The cells the writes of `author` still hold.
+    #[cfg(feature = "bench")]
+    pub(super) fn session_held(&self, author: u32) -> Result<usize, StorageError> {
+        let identity = self.identity_key.read();
+        let cells = self
+            .driver
+            .keys(&mut |keys| keys.session_cells(&identity))?;
+        Ok(cells
+            .iter()
+            .filter(|(_, _, _, cell)| cell.order.author == author)
+            .count())
+    }
+
+    /// The field cells waiting on a row the member holds no insert or delete of and does not
+    /// hold: writes no placement has placed.
+    #[cfg(feature = "bench")]
+    pub(super) fn session_unplaced(&self) -> Result<usize, StorageError> {
+        let identity = self.identity_key.read();
+        let cells = self
+            .driver
+            .keys(&mut |keys| keys.session_cells(&identity))?;
+        let mut rows: BTreeMap<(&str, &str), (bool, usize)> = BTreeMap::new();
+        for (table, id, field, _) in &cells {
+            let entry = rows.entry((table, id)).or_default();
+            if field == ROW {
+                entry.0 = true;
+            } else {
+                entry.1 += 1;
+            }
+        }
+        let mut unplaced = 0;
+        for ((table, id), (named, count)) in rows {
+            if named {
+                continue;
+            }
+            let runtime = self.store().runtime(table)?;
+            if self
+                .documents(&runtime, |documents| documents.read(id))?
+                .is_none()
+            {
+                unplaced += count;
+            }
+        }
+        Ok(unplaced)
+    }
+
+    /// Puts back what `cell` of `field` on the staged row took: a field its base, which on a row
+    /// the session inserted is what the insert wrote, a placed insert out of the store, a placed
+    /// delete's row back.
+    fn session_restore(
+        &self,
+        staged: &mut Staged,
+        (table, id): (&str, &str),
+        field: &str,
+        cell: &Cell,
+    ) -> Result<(), StorageError> {
+        if field == ROW {
+            match (cell.did, &cell.base) {
+                (Did::Inserted, _) => {
+                    staged.present = false;
+                    staged.changed = true;
+                }
+                (Did::Deleted, Base::Held(Value::Object(fields))) => {
+                    staged.fields = fields.clone();
+                    staged.created = cell.created;
+                    staged.present = true;
+                    staged.changed = true;
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+        if !staged.present {
+            return Ok(());
+        }
+        match &cell.base {
+            Base::Held(value) => {
+                staged.fields.insert(field, value.clone());
+            }
+            Base::Absent => {
+                staged.fields.remove(field);
+            }
+            Base::Inserted => {
+                staged.fields.remove(field);
+                let identity = self.identity_key.read();
+                let row = self
+                    .driver
+                    .keys(&mut |keys| keys.session_cell(&identity, table, id, ROW))?;
+                if let Some(row) = row.filter(|row| row.did == Did::Inserted) {
+                    self.session_take(row.order, (table, id), field, &mut staged.fields)?;
+                }
+            }
+        }
+        staged.changed = true;
+        Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the author's verdict frame named its record
+    /// `rejected`, so every cell its writes still hold goes back to what the field held before.
+    pub(super) fn session_retract(
+        &self,
+        author: u32,
+        counter: u64,
+    ) -> Result<Option<CommitResult>, StorageError> {
+        self.atomic(|| {
+            let head = self.session_head()?.ok_or_else(closed)?;
+            if author == head.me {
+                return Ok(None);
+            }
+            let Some(frame) = self.session_frame(author, counter)? else {
+                return Ok(None);
+            };
+            let identity = self.identity_key.read();
+            let mut rows = Rows::default();
+            let mut seen = BTreeSet::new();
+            for image in &frame.images {
+                let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
+                if !seen.insert((table.as_str(), row_id.as_str())) {
+                    continue;
+                }
+                let cells = self
+                    .driver
+                    .keys(&mut |keys| keys.session_row_cells(&identity, table, row_id))?;
+                let inserted = cells.iter().any(|(field, cell)| {
+                    field == ROW
+                        && cell.did == Did::Inserted
+                        && (cell.order.author, cell.order.counter) == (author, counter)
+                });
+                let staged = self.session_staged(&mut rows, table, row_id)?;
+                let mut also = cells.iter().filter(|(field, cell)| {
+                    field.starts_with(DELETES)
+                        && (cell.order.author, cell.order.counter) != (author, counter)
+                });
+                for (field, cell) in &cells {
+                    let own = (cell.order.author, cell.order.counter) == (author, counter);
+                    if !own && !inserted {
+                        continue;
+                    }
+                    let deleted = field == ROW && cell.did == Did::Deleted;
+                    if let Some((other, kept)) = also.next().filter(|_| deleted) {
+                        let promoted = Cell {
+                            order: kept.order,
+                            ..cell.clone()
+                        };
+                        self.driver.keys(&mut |keys| {
+                            keys.session_cell_delete(&identity, table, row_id, other)?;
+                            keys.session_cell_write(&identity, table, row_id, ROW, &promoted)
+                        })?;
+                        continue;
+                    }
+                    if !field.starts_with(DELETES) {
+                        self.session_restore(staged, (table, row_id), field, cell)?;
+                    }
+                    self.driver.keys(&mut |keys| {
+                        keys.session_cell_delete(&identity, table, row_id, field)
+                    })?;
+                }
+            }
+            self.session_commit(rows)
+        })
+    }
+
+    /// docs/spec/sync/peers.yaml, Closed: drops every other member's cell, leaving each row as the
+    /// deployment last answered it and this member's own writes as they stand, and ends the
+    /// session.
+    pub(super) fn session_close(&self) -> Result<Option<CommitResult>, StorageError> {
+        self.atomic(|| {
+            let Some(head) = self.session_head()? else {
+                return Ok(None);
+            };
+            let identity = self.identity_key.read();
+            let cells = self
+                .driver
+                .keys(&mut |keys| keys.session_cells(&identity))?;
+            let mut rows = Rows::default();
+            for (table, id, field, cell) in &cells {
+                if cell.order.author == head.me || field.starts_with(DELETES) {
+                    continue;
+                }
+                let staged = self.session_staged(&mut rows, table, id)?;
+                self.session_restore(staged, (table, id), field, cell)?;
+            }
+            self.driver
+                .keys(&mut |keys| keys.session_clear(&identity))?;
+            self.session_commit(rows)
+        })
+        .inspect(|_| self.store().peers.write(Peers::Closed))
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the deployment answered `row` for the row `id` of
+    /// `table`, which a page writes in this commit. A cell whose field the answer carries is
+    /// released; one it does not carry stays over the answer, which becomes its base; this
+    /// member's own cells are released, its record answered.
+    pub(super) fn session_landed(
+        &self,
+        table: &str,
+        id: &str,
+        row: &mut Option<Value>,
+    ) -> Result<(), StorageError> {
+        let Some(head) = self.session_head()? else {
+            return Ok(());
+        };
+        let identity = self.identity_key.read();
+        let cells = self
+            .driver
+            .keys(&mut |keys| keys.session_row_cells(&identity, table, id))?;
+        if cells.is_empty() {
+            return Ok(());
+        }
+        let runtime = self.store().runtime(table)?;
+        let shown = match self.documents(&runtime, |documents| documents.read(id))? {
+            Some(doc) => Some(runtime.layout.data.decode(doc.data())?),
+            None => None,
+        };
+        for (field, mut cell) in cells {
+            let kept = if cell.order.author == head.me {
+                false
+            } else if field == ROW {
+                if cell.did == Did::Deleted
+                    && let Some(answered) = row.take()
+                {
+                    cell.base = Base::Held(answered);
+                    true
+                } else {
+                    false
+                }
+            } else if let Some(Value::Object(answered)) = row.as_mut() {
+                let placed = shown.as_ref().and_then(|shown| shown.get(&field));
+                if placed == answered.get(&field) {
+                    false
+                } else {
+                    cell.base = answered
+                        .get(&field)
+                        .cloned()
+                        .map_or(Base::Absent, Base::Held);
+                    match placed {
+                        Some(value) => {
+                            answered.insert(field.as_str(), value.clone());
+                        }
+                        None => {
+                            answered.remove(&field);
+                        }
+                    }
+                    true
+                }
+            } else {
+                false
+            };
+            self.driver.keys(&mut |keys| {
+                if kept {
+                    keys.session_cell_write(&identity, table, id, &field, &cell)
+                } else {
+                    keys.session_cell_delete(&identity, table, id, &field)
+                }
+            })?;
+        }
+        Ok(())
+    }
+}

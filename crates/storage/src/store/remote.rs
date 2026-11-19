@@ -1241,6 +1241,7 @@ impl Txn<'_> {
                     let head =
                         Self::projection_head(&record, &local_id, previous, "main".to_owned());
                     let mut row = record.to_mut().row.take();
+                    self.session_landed(&record.table, &local_id, &mut row)?;
                     if let Some(row) = row.as_mut() {
                         self.fields_overlay(&record.table, &local_id, row)?;
                     }

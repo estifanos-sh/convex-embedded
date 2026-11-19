@@ -237,6 +237,7 @@ impl Outbox<'_> {
                         after_images_commit_ts: false,
                         handed: None,
                         declared: Vec::new(),
+                        framed: None,
                     }),
                     changes: CommitChanges::Omit,
                     commit_ts: false,

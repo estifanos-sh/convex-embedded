@@ -1072,6 +1072,188 @@ pub(crate) fn bytes(dir: &Path) -> Result<bool, StorageError> {
     Ok(flat)
 }
 
+/// What a commit cost, counted: allocated bytes and blocks, and the bytes the store's files took.
+#[derive(Clone, Copy, Default)]
+struct Cost {
+    allocated: u64,
+    blocks: u64,
+    written: u64,
+}
+
+impl Cost {
+    fn of(
+        store: &EmbeddedStore,
+        work: &mut dyn FnMut(&EmbeddedStore) -> Result<(), StorageError>,
+    ) -> Result<Self, StorageError> {
+        let before = storage::FILES.read();
+        let (usage, ran) = HEAP.measure(|| work(store));
+        ran?;
+        let after = storage::FILES.read();
+        Ok(Self {
+            allocated: usage.allocated,
+            blocks: usage.blocks,
+            written: (0..before.len())
+                .map(|class| after[class].since(before[class]).bytes)
+                .sum(),
+        })
+    }
+
+    const fn per(self, count: u64) -> Self {
+        Self {
+            allocated: self.allocated / count,
+            blocks: self.blocks / count,
+            written: self.written / count,
+        }
+    }
+}
+
+const BATCH: usize = 100;
+
+/// Author `1 + k % 3`'s frame `k`, patching one of `n` rows.
+fn frame(k: usize, n: usize) -> storage::push::Frame {
+    let mut value = Object::new();
+    value.insert("text", number(k));
+    storage::push::Frame {
+        author: 1 + u32::try_from(k % 3).unwrap_or_default(),
+        counter: (k / 3 + 1) as u64,
+        stamp: (k + 1) as u64,
+        needs: Vec::new(),
+        inserts: Vec::new(),
+        fields: Vec::new(),
+        held: Vec::new(),
+        images: vec![storage::push::Image::Value {
+            table: NOTES.to_owned(),
+            row_id: note((k * 7_919) % n),
+            value: Value::Object(value),
+            collaborative: Vec::new(),
+            creation_time: 1.0,
+        }],
+        unset: Vec::new(),
+    }
+}
+
+/// A store of `n` rows; with a session, `n` frames placed over them first.
+fn sessioned(dir: &Path, n: usize, session: bool) -> Result<EmbeddedStore, StorageError> {
+    let store = open_notes(dir, &format!("scale-session-{n}-{session}"))?;
+    mutate(&store, "rows", n, true)?;
+    if session {
+        store.session().open(0)?;
+        for start in (0..n).step_by(BATCH) {
+            let frames: Vec<_> = (start..(start + BATCH).min(n))
+                .map(|k| frame(k, n))
+                .collect();
+            store.session().place(&frames)?;
+        }
+    }
+    Ok(store)
+}
+
+/// A batch of other members' frames placed in one commit, a frame's share.
+fn placing(dir: &Path, n: usize) -> Result<Cost, StorageError> {
+    let store = sessioned(dir, n, true)?;
+    let frames: Vec<_> = (n..n + BATCH).map(|k| frame(k, n)).collect();
+    let cost = Cost::of(&store, &mut |store| {
+        store.session().place(&frames).map(drop)
+    })?;
+    Ok(cost.per(BATCH as u64))
+}
+
+/// A queuing commit patching one row; with a session open, its frame and cells beside it. Also
+/// the session entries the commit left: its frames and whether a session is open.
+fn queuing(dir: &Path, n: usize, session: bool) -> Result<(Cost, u64), StorageError> {
+    let store = sessioned(dir, n, session)?;
+    let cost = Cost::of(&store, &mut |store| {
+        mutate(store, "queued", 1, false).map(drop)
+    })?;
+    let head = Cost::of(&store, &mut |store| store.session().member().map(drop))?;
+    println!(
+        "{}",
+        serde_json::json!({
+            "table": "E1 session head read",
+            "n": n,
+            "session": session,
+            "allocated": head.allocated,
+            "blocks": head.blocks,
+        })
+    );
+    let entries = store
+        .session()
+        .vector()?
+        .iter()
+        .filter(|(author, _)| *author == 0)
+        .count()
+        + usize::from(store.session().member()?.is_some());
+    Ok((cost, entries as u64))
+}
+
+/// docs/spec/sync/peers.yaml, Placed: a batch of frames placed in one commit over `n` rows the
+/// session already placed `n` frames on, and the queuing commit with a session open and with
+/// none; a store with no session writes no session entry.
+pub(crate) fn sessions(dir: &Path) -> Result<bool, StorageError> {
+    let (n, m) = (1_000, 10_000);
+    let (at, at_m) = (placing(dir, n)?, placing(dir, m)?);
+    let mut flat = true;
+    for (unit, small, large) in [
+        (
+            "bytes allocated a frame placed",
+            at.allocated,
+            at_m.allocated,
+        ),
+        ("allocations a frame placed", at.blocks, at_m.blocks),
+        ("file bytes a frame placed", at.written, at_m.written),
+    ] {
+        flat &= super::flat("E1", "placement", unit, n as u64, small, large);
+    }
+    let ((open, _), (open_m, _)) = (queuing(dir, n, true)?, queuing(dir, m, true)?);
+    let ((none, entries), (none_m, entries_m)) = (queuing(dir, n, false)?, queuing(dir, m, false)?);
+    for (unit, small, large) in [
+        (
+            "bytes allocated a queuing commit, a session open",
+            open.allocated,
+            open_m.allocated,
+        ),
+        (
+            "file bytes a queuing commit, a session open",
+            open.written,
+            open_m.written,
+        ),
+        (
+            "bytes allocated a queuing commit, no session",
+            none.allocated,
+            none_m.allocated,
+        ),
+        (
+            "file bytes a queuing commit, no session",
+            none.written,
+            none_m.written,
+        ),
+    ] {
+        flat &= super::flat("E1", "queuing commit", unit, n as u64, small, large);
+    }
+    flat &= super::none(
+        "E1",
+        "queuing commit, no session",
+        "session entries written",
+        n as u64,
+        entries,
+        entries_m,
+    );
+    println!(
+        "{}",
+        serde_json::json!({
+            "table": "E1 queuing commit",
+            "n": [n, m],
+            "sessionAllocated": [open.allocated, open_m.allocated],
+            "sessionBlocks": [open.blocks, open_m.blocks],
+            "sessionFileBytes": [open.written, open_m.written],
+            "peerlessAllocated": [none.allocated, none_m.allocated],
+            "peerlessBlocks": [none.blocks, none_m.blocks],
+            "peerlessFileBytes": [none.written, none_m.written],
+        })
+    );
+    Ok(flat)
+}
+
 /// The settlement gates: a refused push, and an answer of rows the replica already holds.
 pub(crate) fn settles(dir: &Path) -> Result<bool, StorageError> {
     let mut flat = true;
@@ -1180,7 +1362,7 @@ type Group<'a> = dyn Fn(&Path) -> Result<bool, StorageError> + 'a;
 /// Every gate group `store` runs, in its order; `reverse` runs them last to first, so each one's
 /// lines can be shown not to depend on what ran before it in the process.
 pub(crate) fn run(dir: &Path, reverse: bool) -> Result<(), StorageError> {
-    let mut groups: [&Group<'_>; 5] = [&plans, &counts, &settles, &queues, &bytes];
+    let mut groups: [&Group<'_>; 6] = [&plans, &counts, &settles, &queues, &bytes, &sessions];
     if reverse {
         groups.reverse();
     }

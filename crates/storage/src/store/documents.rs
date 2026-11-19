@@ -312,6 +312,24 @@ pub(super) fn doc_scan_run(
     })
 }
 
+/// Names on each value image the collaborative fields `named` holds for its row.
+fn name(images: &mut [crate::push::Image], named: &FxHashMap<(&str, &str), Vec<String>>) {
+    for image in images {
+        if let crate::push::Image::Value {
+            table,
+            row_id,
+            collaborative,
+            ..
+        } = image
+        {
+            *collaborative = named
+                .get(&(table.as_str(), row_id.as_str()))
+                .cloned()
+                .unwrap_or_default();
+        }
+    }
+}
+
 impl Txn<'_> {
     pub(super) fn read_page(&self, spec: &ReadSpec) -> Result<Page, StorageError> {
         let mut rows = Records::default();
@@ -633,6 +651,14 @@ impl Txn<'_> {
             None if writes.is_empty() => None,
             None => return Err(outside()),
         };
+        let before = match options
+            .push
+            .as_ref()
+            .and_then(|push| push.framed.as_deref())
+        {
+            Some(framed) => self.session_before(framed)?,
+            None => Vec::new(),
+        };
         let mut result = self.commit(batch, &options)?;
         if let (Some(mut push), Some(authored)) = (options.push.take(), authored) {
             let mut named: FxHashMap<(&str, &str), Vec<String>> = FxHashMap::default();
@@ -648,19 +674,9 @@ impl Txn<'_> {
                     .or_default()
                     .push(row.name.clone());
             }
-            for image in &mut push.record.after_images {
-                if let crate::push::Image::Value {
-                    table,
-                    row_id,
-                    collaborative,
-                    ..
-                } = image
-                {
-                    *collaborative = named
-                        .get(&(table.as_str(), row_id.as_str()))
-                        .cloned()
-                        .unwrap_or_default();
-                }
+            name(&mut push.record.after_images, &named);
+            if let Some(framed) = push.framed.as_deref_mut() {
+                name(&mut framed.images, &named);
             }
             drop(named);
             for (place, value) in authored.shown {
@@ -671,6 +687,12 @@ impl Txn<'_> {
             push.record.minted = authored.minted;
             push.record.fields = authored.fields;
             push.record.held = held;
+            if let Some(mut framed) = push.framed.take() {
+                framed.counter = push.record.counter;
+                framed.fields.clone_from(&push.record.fields);
+                framed.held = super::session::held(&framed.images, &push.record.held)?;
+                self.session_queued(&framed, &before)?;
+            }
             self.write_push_envelope(push, &options.mutation, &result)?;
         }
         result.commit_ts = timestamp;

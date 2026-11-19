@@ -1,7 +1,8 @@
 //! The quadratics gates and cost laws, each counted at `n` and `10n` and printed as the `gate`
 //! lines `packages/embedded/bench/run.ts --race scale` reads:
 //!
-//! - `store`: the device store's paths (`store.rs`), with `<dir>` to keep its stores in;
+//! - `store`: the device store's paths (`store.rs`), with `<dir>` to keep its stores in; its
+//!   session's placement and queuing commit alone as `sessions`;
 //! - `fielded`: a field's cost under what the device holds (`fielded.rs`) and a page write's
 //!   dropped members (`exited.rs`), with `<dir>` as `store`;
 //!   `feed` and `rich` its feed alone, `fold <dir>` the field log's own laws (`fold.rs`);
@@ -382,6 +383,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         #[cfg(not(target_arch = "wasm32"))]
         Some("store") => stores(args, &|dir| store::run(dir, reverse(args))),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("sessions") => stores(args, &|dir| {
+            verdict(
+                store::sessions(dir),
+                "a session's placement or queuing commit is not flat",
+            )
+        }),
         #[cfg(not(target_arch = "wasm32"))]
         Some("stays") => stores(args, &|dir| {
             verdict(stays::run(dir), "a replay gate is not held")

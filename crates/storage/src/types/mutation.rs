@@ -31,6 +31,9 @@ pub struct CommitPush {
     /// docs/spec/fields/base.yaml, Device
     pub(crate) handed: Option<u64>,
     pub(crate) declared: Vec<(String, String)>,
+    /// The record's frame while a session is open, which the queuing commit completes with the
+    /// record's counter and rows (docs/spec/sync/peers.yaml, Effects).
+    pub(crate) framed: Option<Box<super::push::Frame>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

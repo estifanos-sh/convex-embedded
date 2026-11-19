@@ -68,7 +68,11 @@
 //!   return (arch/p2p-h/spike-ahead.md): members author against one shared view, then each
 //!   author's rows fold at a deployment that moved on, in commit order, author by author, or gated
 //!   on their dependencies; one line a run and a tally of the runs whose oracle failed: a delete,
-//!   a drop or a move that named nothing (`chunk/session.rs`).
+//!   a drop or a move that named nothing (`chunk/session.rs`);
+//! - `chunk effects <inputs|late|heal|authz|compare|clock|retract> [seeds]` runs the records3
+//!   harness's cases against the real store (docs/spec/sync/peers.yaml, Effects): one view, no
+//!   re-run, no write unplaced, no stamp inversion and no `Date.now` a peer's clock moved; frame
+//!   and field row bytes a report (`chunk/effects.rs`).
 //!
 //! Each prints its report line last, the size beside its counted cause
 //! (`docs/engineering/size.yaml`: size is reported, never gated).
@@ -80,6 +84,8 @@ mod codec;
 mod containers;
 #[cfg(not(target_arch = "wasm32"))]
 mod driver;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod effects;
 #[cfg(not(target_arch = "wasm32"))]
 mod held;
 #[cfg(not(target_arch = "wasm32"))]
@@ -638,6 +644,8 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         }
         #[cfg(not(target_arch = "wasm32"))]
         [command, rest @ ..] if command == "driver" => driver::run(rest),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        [command, rest @ ..] if command == "effects" => effects::run(rest),
         _ => Err(
             "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk ahead | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost | chunk trees <seeds> [cycles] | chunk treecost | chunk keyed <seeds> [unordered] | chunk keyedcost | chunk keyedhostile | chunk kinds <seeds>"
                 .to_owned(),

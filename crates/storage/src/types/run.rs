@@ -124,6 +124,9 @@ pub struct RunEffects {
     /// The files its handler stored, in the order it stored them: each one's metadata, under the
     /// id the device minted, and its bytes.
     pub files: Vec<(super::FileMetadata, Vec<u8>)>,
+    /// The rows its handler read, by table: while a session is open, its frame names the record
+    /// that inserted each one a session placed (docs/spec/sync/peers.yaml, Carried).
+    pub read: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
 /// The revision checkpoints a pushed run takes, and the files its push names: each its handler
@@ -136,6 +139,13 @@ pub struct RunPushed {
 
 /// How a run's handler ended.
 #[derive(Debug, Clone)]
+#[cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::large_enum_variant,
+        reason = "one a run, moved once into the store: boxing would allocate a run"
+    )
+)]
 pub enum RunFinish {
     /// `result` is kept for a call a worker may replay; `commit_ts` says it holds a pending
     /// commit timestamp; `changes`, that the commit answers each row it changed.
