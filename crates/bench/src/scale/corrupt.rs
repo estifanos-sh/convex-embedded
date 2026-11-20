@@ -1,5 +1,5 @@
-//! `corrupt`: a segment block flipped after open, a log frame a later one vouches for, a torn
-//! tail and an arena record, each with `n` and `10n` calls queued and as many applied
+//! `corrupt`: a segment block flipped after open, a log frame a later one vouches for, the salt a
+//! run's first frame carries with a later one vouching for it, a torn tail and an arena record, each with `n` and `10n` calls queued and as many applied
 //! (docs/spec/storage/end.md, Corrupt and Torn).
 use std::path::Path;
 
@@ -37,6 +37,7 @@ fn equal(
     pass
 }
 
+#[expect(clippy::too_many_lines, reason = "one harness, its flaws in one table")]
 pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let n = 8;
     let mut pass = true;
@@ -50,6 +51,7 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
             true,
         ),
         (Flaw::Frame, "frame", None, 1, true, true),
+        (Flaw::Salt, "salt", None, 1, true, true),
         (Flaw::Tail, "tail", None, 1, false, false),
         (
             Flaw::Arena,
@@ -90,6 +92,14 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
             size,
             (small.opens, large.opens),
             (opens, opens),
+        );
+        printed(
+            item,
+            &format!("corrupt {name}: the open that serves again emptied the store"),
+            "opens",
+            size,
+            u64::from(small.emptied),
+            u64::from(large.emptied),
         );
         let held = if emptied { (size, 10 * size) } else { (0, 0) };
         pass &= equal(

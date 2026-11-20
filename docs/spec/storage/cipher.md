@@ -79,6 +79,12 @@ segment and offset, an arena record's arena and offset, a manifest slot's slot a
 reads in another's place, at another offset, in another segment or in another store sealed under the
 same key.
 
+Where a unit lies is all it binds, not when it was written: an older copy of a unit put back in its
+own place (a manifest slot, a log frame that carries its salt at its sequence, a segment's file
+under its id, an arena record at its offset) opens, as an older copy of the whole store does. The
+cipher keeps a store's bytes secret and in place, not fresh; whoever can write the files can make
+it end (Tamper) or stand on an earlier state, never read it.
+
 ## Store
 
 A store's id is sixteen bytes of the entropy of the open that created it, held in its manifest. Every

@@ -35,10 +35,16 @@ and would leave a device with one bad write unusable.
 
 ## Torn
 
-Each log frame records the first frame no completed sync had covered when it was written. A frame
-that fails where the next one records a sync that covered it is corrupt (Corrupt); any other failed
-frame is a torn tail, cut with what follows. A garbled length field leaves no next frame to find,
-so it reads as a torn tail.
+Each log frame records the first frame no completed sync had covered when it was written, never one
+past itself. A frame that fails where a frame after it records a sync that covered it is corrupt
+(Corrupt); any other failed frame is a torn tail, cut with what follows. The frames after it are
+those that follow it whole, each the next sequence, and each is read by its header alone, not its
+tag: they are sealed under their run's salt, which the failed frame may be the one to carry
+(storage/cipher.md, Nonce), so rot in that salt is corrupt, never a tail cut with every durable
+frame of the run; and a frame written before the sync that made the failed one durable vouches for
+nothing, so the ones after it are read on. A garbled length field or salt mark leaves no next frame
+to find, so it reads as a torn tail, as does damage to a durable frame no frame after it vouches
+for.
 
 ## Watches
 

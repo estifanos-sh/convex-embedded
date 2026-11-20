@@ -182,6 +182,14 @@ pub(crate) fn salt(bytes: &[u8]) -> Option<[u8; NONCE]> {
     (headed(bytes)? == SALTED).then_some(*bytes.get(HEADER..)?.first_chunk()?)
 }
 
+/// The sequence the frame at the start of `bytes` names and the sync it records, read from its
+/// header without its tag (docs/spec/storage/end.md, Torn).
+pub(crate) fn stamped(bytes: &[u8]) -> Option<(u64, u64)> {
+    let sequence = u64::from_le_bytes(*bytes.get(4..)?.first_chunk()?);
+    let synced = u64::from_le_bytes(*bytes.get(12..)?.first_chunk()?) & !CARRIES;
+    Some((sequence, synced))
+}
+
 /// The bytes a frame spans, its header, payload and tag, read from its header.
 pub(crate) fn spans(bytes: &[u8]) -> Option<usize> {
     let size = u32::from_le_bytes(*bytes.first_chunk()?);

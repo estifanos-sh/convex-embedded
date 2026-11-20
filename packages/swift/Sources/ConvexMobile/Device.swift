@@ -555,7 +555,15 @@ final class Device: CorePerformer, @unchecked Sendable {
   private static func key(_ path: String) throws -> [UInt8] {
     let name = Core.storeSlot(path)
     do {
-      if let held = try Slot().read(name) { return held }
+      if let held = try Slot().read(name) {
+        // `cem_open_path` reads 32 bytes from the key, and a Keychain item no fill wrote whole
+        // cannot be filled again: its add is a duplicate.
+        guard held.count == 32 else {
+          Slot.wipe(held)
+          throw Slot.Refused(status: errSecDecode)
+        }
+        return held
+      }
       var drawn = [UInt8](repeating: 0, count: 32)
       let status = SecRandomCopyBytes(kSecRandomDefault, drawn.count, &drawn)
       guard status == errSecSuccess else { throw Slot.Refused(status: status) }

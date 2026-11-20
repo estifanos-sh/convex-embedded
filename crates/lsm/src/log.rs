@@ -107,7 +107,6 @@ impl Log {
         let mut salt = None;
         while let Some(bytes) = window.frame(file.as_ref(), end, size)? {
             let spans = frame::spans(bytes).unwrap_or(usize::MAX) as u64;
-            let carried = frame::salt(bytes).or(salt);
             let Some((ops, length, synced)) = frame::decode(bytes, next, &mut salt, cipher) else {
                 if Self::covered(
                     &mut window,
@@ -115,12 +114,10 @@ impl Log {
                     end.saturating_add(spans),
                     next,
                     size,
-                    cipher,
-                    carried,
                 )? {
                     return Err(Error::corrupt(
                         "log frame",
-                        format!("frame {next} of {name} fails, and the next one's sync covered it"),
+                        format!("frame {next} of {name} fails, and a later one's sync covered it"),
                     ));
                 }
                 break;
@@ -153,22 +150,34 @@ impl Log {
         })
     }
 
-    /// Whether the frame after the one `failed` names opens, under the salt the failed one
-    /// carries or else `salt`, and its sync covered the failed one.
+    /// Whether a frame after the one `failed` records a sync that covered it: the frames from `at`
+    /// on that are whole and number on from it, each read by its header ([`frame::stamped`]). A
+    /// frame records the first one no completed sync covered, never past itself, so one that
+    /// records a later one was written after a sync made `failed` durable.
     fn covered(
         window: &mut Window,
         file: &dyn File,
-        at: u64,
+        mut at: u64,
         failed: u64,
         size: u64,
-        cipher: &Cipher,
-        mut salt: Option<[u8; NONCE]>,
     ) -> Result<bool, Error> {
-        let Some(bytes) = window.frame(file, at, size)? else {
-            return Ok(false);
-        };
-        Ok(frame::decode(bytes, failed + 1, &mut salt, cipher)
-            .is_some_and(|(_, _, synced)| synced > failed))
+        let mut next = failed.saturating_add(1);
+        while let Some(bytes) = window.frame(file, at, size)? {
+            let (Some((sequence, synced)), Some(spans)) =
+                (frame::stamped(bytes), frame::spans(bytes))
+            else {
+                break;
+            };
+            if sequence != next || synced > sequence {
+                break;
+            }
+            if synced > failed {
+                return Ok(true);
+            }
+            at = at.saturating_add(spans as u64);
+            next = next.saturating_add(1);
+        }
+        Ok(false)
     }
 
     /// Appends `ops`, whose payload is `size` bytes, as one frame. A failed write answers `Withdrawn` once its frame is cut, and

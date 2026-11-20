@@ -3059,6 +3059,8 @@ pub(super) fn retyping(dir: &Path, held: usize) -> Result<u64, StorageError> {
 pub(super) enum Flaw {
     Block,
     Frame,
+    /// The salt a run's first frame carries, a frame after it vouching for it.
+    Salt,
     Tail,
     Arena,
 }
@@ -3069,6 +3071,8 @@ pub(super) struct Recovery {
     pub(super) held: u64,
     pub(super) applied: u64,
     pub(super) refused: bool,
+    /// Whether the instance that served again opened emptied.
+    pub(super) emptied: bool,
     pub(super) work: lsm::counted::Tally,
 }
 
@@ -3174,7 +3178,7 @@ fn damage(
     flaw: Flaw,
     image: &str,
 ) -> Result<String, StorageError> {
-    let path = if matches!(flaw, Flaw::Frame | Flaw::Tail) {
+    let path = if matches!(flaw, Flaw::Frame | Flaw::Salt | Flaw::Tail) {
         let image = fresh(dir, image);
         for entry in std::fs::read_dir(Path::new(written).parent().unwrap_or(dir))
             .map_err(|error| io(&error))?
@@ -3194,7 +3198,7 @@ fn damage(
     };
     drop(store);
     match flaw {
-        Flaw::Frame | Flaw::Tail => {
+        Flaw::Frame | Flaw::Salt | Flaw::Tail => {
             let logs = slots(&path, "store.log.");
             let (file, mut bytes) = logs
                 .iter()
@@ -3226,12 +3230,22 @@ fn damage(
                 .filter(|pair| pair[1].2 > pair[0].1)
                 .map(|pair| &pair[0])
                 .collect();
-            let target = match flaw {
-                Flaw::Tail => frames.last(),
-                _ => vouched.get(vouched.len() / 2).copied(),
-            }
-            .ok_or_else(|| StorageError::Invariant("the log holds no frame".to_owned()))?;
-            flip(&file, &mut bytes, target.0 + target.3)?;
+            let (target, into) = match flaw {
+                Flaw::Tail => (frames.last(), None),
+                Flaw::Salt => (
+                    frames.iter().find(|frame| {
+                        frame.3 > FRAMED
+                            && frames
+                                .iter()
+                                .any(|later| later.1 > frame.1 && later.2 > frame.1)
+                    }),
+                    Some(FRAMED),
+                ),
+                _ => (vouched.get(vouched.len() / 2).copied(), None),
+            };
+            let target = target
+                .ok_or_else(|| StorageError::Invariant("the log holds no frame".to_owned()))?;
+            flip(&file, &mut bytes, target.0 + into.unwrap_or(target.3))?;
         }
         Flaw::Arena => arena(&path)?,
         Flaw::Block => {}
@@ -3254,10 +3268,12 @@ fn keyed(
 }
 
 /// The core's close and reopen of an ended instance, played with the instance still held.
+#[expect(clippy::too_many_lines, reason = "one harness, its flaws in one table")]
 pub(super) fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, StorageError> {
     let label = match flaw {
         Flaw::Block => "block",
         Flaw::Frame => "frame",
+        Flaw::Salt => "salt",
         Flaw::Tail => "tail",
         Flaw::Arena => "arena",
     };
@@ -3302,7 +3318,7 @@ pub(super) fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, Stor
             store.outbox().carry().err()
         }
         Flaw::Arena => chunk(&store, content).err(),
-        Flaw::Frame | Flaw::Tail => None,
+        Flaw::Frame | Flaw::Salt | Flaw::Tail => None,
     };
     if let Some(error) = met {
         answered = Some(error.code());
@@ -3318,6 +3334,7 @@ pub(super) fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, Stor
         drop(ended);
         opens += 1;
     }
+    let emptied = store.emptied();
     let calls = store.outbox().carry()?;
     let after = storage::FILES.read();
     let work =
@@ -3351,6 +3368,7 @@ pub(super) fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, Stor
         held: carried(&calls, "held"),
         applied: carried(&calls, "done"),
         refused,
+        emptied,
         work,
     })
 }
