@@ -230,7 +230,9 @@ impl Arenas {
     /// Appends the `len` bytes of the record at `at` of `arena` to `out`, once its tag holds,
     /// opened in place: the nonce lands in the [`ROOM`] bytes `out` ends with, which are held
     /// aside meanwhile, and the tag past its end, so the payload is never copied. An `out` shorter
-    /// than that is read through the scratch buffer.
+    /// than that lends what it ends with and the payload opens past its end, then moves down
+    /// within `out`: the outbox reads a kept file's chunks behind an 8-byte frame, and a second
+    /// buffer of a chunk would double what a keep holds.
     pub(crate) fn read_into(
         &self,
         arena: u8,
@@ -239,19 +241,19 @@ impl Arenas {
         out: &mut Vec<u8>,
     ) -> Result<(), lsm::Error> {
         let start = out.len();
-        if start < ROOM {
-            return self.read(arena, at, len, &mut |payload| {
-                out.extend_from_slice(payload);
-            });
-        }
         let len = usize::try_from(len).map_err(|_| Self::long())?;
+        let lent = start.min(ROOM);
+        let past = ROOM - lent;
         let mut held = [0; ROOM];
-        held.copy_from_slice(&out[start - ROOM..start]);
-        out.resize(start + len + TAG, 0);
-        let record = &mut out[start - ROOM..];
+        held[..lent].copy_from_slice(&out[start - lent..start]);
+        out.resize(start + past + len + TAG, 0);
+        let record = &mut out[start - lent..];
         let read = self.files[usize::from(arena)].read(at, record)?;
         let holds = self.holds(arena, at, record, read);
-        record[..ROOM].copy_from_slice(&held);
+        record[..lent].copy_from_slice(&held[..lent]);
+        if holds && past > 0 {
+            out.copy_within(start + past..start + past + len, start);
+        }
         out.truncate(start + if holds { len } else { 0 });
         if !holds {
             return Err(Self::corrupt(at));
