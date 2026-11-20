@@ -24,6 +24,12 @@ export interface RunOptions {
    * is told: before any later turn's publication.
    */
   landing?: (landed: number) => void;
+  /**
+   * The watch's subscriber reads an answer handed with its patch as the patch alone and keeps no
+   * part of the value, as the worker's leader does, which posts the patch on: the host lands the
+   * next patch over its own copy of the answer in place.
+   */
+  patched?: boolean;
 }
 
 export interface RunMutationOptions extends RunOptions {

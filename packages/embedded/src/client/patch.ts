@@ -38,10 +38,16 @@ export class Patch {
   /**
    * `value` with `patch` applied, sharing every container no edit reaches. The core addresses the
    * splices of one array left to right, each in the positions the ones before it leave, so the
-   * array is built once across all of them.
+   * array is built once across all of them. `owned` holds the containers of `value` it may write
+   * in place, and gains every one it makes; by default it writes none.
    */
-  static apply(value: unknown, patch: WatchPatch, removed?: (old: unknown) => void): unknown {
-    const landing = new Patch(new WeakSet<object>(), removed);
+  static apply(
+    value: unknown,
+    patch: WatchPatch,
+    removed?: (old: unknown) => void,
+    owned = new WeakSet<object>(),
+  ): unknown {
+    const landing = new Patch(owned, removed);
     let root = value;
     for (const edit of patch.edits) root = landing.edit(root, edit, 0);
     for (const [built, cursor] of landing.cursors) landing.reach(built, cursor, Infinity);

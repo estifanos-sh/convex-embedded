@@ -23,7 +23,9 @@ import { FileSlot } from "../../src/node/slot";
 import { Host } from "../../src/storage/host";
 import { Answers } from "../../src/client/answers";
 import { Objects } from "../../src/client/objects";
+import type { RunOptions } from "../../src/client/runner";
 import { Watch } from "../../src/client/watch";
+import { Patch } from "../../src/client/patch";
 import { PatchCost } from "./patched";
 import { Reader } from "../../src/lib/reader";
 import { Transition } from "../../src/lib/transition";
@@ -41,6 +43,8 @@ interface Counts {
   holds: number;
   releases: number;
 }
+
+const FILE = "http://localhost/__convex_embedded/file/";
 
 const unused = (): never => {
   throw new EmbeddedInvariantError("the publish gate's store serves only watches and files");
@@ -171,6 +175,52 @@ export class PublishCost {
   }
 
   /**
+   * Elements the worker's `Watch` moves landing a one-field change for a subscriber that reads
+   * only the edits, as the worker's leader does: the answer of `rows` rows is published whole,
+   * then two rows changed, then two others, counting the last.
+   */
+  static copied(rows: number): number {
+    let handler: WatchHandler | undefined;
+    const store = PublishCost.store(
+      { decodes: 0, names: 0, reads: 0, bytes: 0, holds: 0, releases: 0 },
+      {
+        open: (opened: WatchHandler) => {
+          handler = opened;
+          return 1;
+        },
+        close: () => undefined,
+        unheld: () => undefined,
+        commit: () => Promise.resolve(0),
+      },
+      { write: () => Promise.resolve(undefined), delete: () => undefined },
+    );
+    const options: RunOptions = { patched: true };
+    PublishCost.watch(store).open(
+      makeFunctionReference<"query">("watch:window"),
+      {},
+      () => undefined,
+      undefined,
+      options,
+    );
+    const value = Array.from({ length: rows }, (_, index) => ({ _id: `row${index}`, title: "t" }));
+    const publish = (changed?: readonly number[]): void => {
+      void handler?.publish({
+        answer: changed === undefined ? PublishCost.encoded(value) : undefined,
+        edits: changed?.map((row): WatchEdit => ({ kind: "set", path: [String(row), "title"] })),
+        puts:
+          changed === undefined
+            ? undefined
+            : Writer.encode((out) => out.value(changed.map(() => "changed")), 32),
+        recipients: 1,
+        transition: new Transition(),
+      });
+    };
+    publish();
+    publish([2, Math.floor(rows * 0.9)]);
+    return PatchCost.moved(() => publish([3, Math.floor(rows * 0.8)]));
+  }
+
+  /**
    * Cases of random subscribers of one watch, opening, closing, joining with the answer whole and
    * handed edits that name, drop and move files, after any step of which the URLs held differ from
    * those the open subscribers' answers name, or one of those was given up ({@link Urls}).
@@ -215,9 +265,9 @@ export class PublishCost {
     const watch = PublishCost.watch(store);
     const query = makeFunctionReference<"query">("watch:window");
     const shown = new Map<number, unknown>();
+    const wholes: Array<{ value: unknown; text: string }> = [];
     const stops = new Map<number, () => void>();
-    const file = (): string | null =>
-      draw(3) === 0 ? null : `http://localhost/__convex_embedded/file/f${draw(6)}`;
+    const file = (): string | null => (draw(3) === 0 ? null : `${FILE}f${draw(6)}`);
     const row = (): Record<string, unknown> => ({
       _id: `r${draw(1_000)}`,
       file: file(),
@@ -226,7 +276,22 @@ export class PublishCost {
     let answer: Array<Record<string, unknown>> = Array.from({ length: draw(6) }, row);
     const open = (): number => {
       let id = 0;
-      const stop = watch.open(query, {}, (value) => shown.set(id, value));
+      const patched = draw(2) === 0;
+      const options: RunOptions = { patched };
+      const stop = watch.open(
+        query,
+        {},
+        (value, info) => {
+          if (patched && info?.patch !== undefined)
+            shown.set(id, Patch.apply(shown.get(id), info.patch));
+          else {
+            shown.set(id, patched ? structuredClone(value) : value);
+            wholes.push({ value, text: JSON.stringify(value) });
+          }
+        },
+        undefined,
+        options,
+      );
       id = ids;
       stops.set(id, stop);
       return id;
@@ -249,7 +314,34 @@ export class PublishCost {
             const url: unknown = Reflect.get(Object(item), "file");
             if (typeof url === "string") named.add(url);
           }
-      return named.size === live.size && [...named].every((url) => live.has(url));
+      const text = JSON.stringify(answer).replaceAll(FILE, "blob:");
+      return (
+        named.size === live.size &&
+        [...named].every((url) => live.has(url)) &&
+        [...shown.values()].every((value) => JSON.stringify(value) === text) &&
+        wholes.every(({ value, text: handed }) => JSON.stringify(value) === handed)
+      );
+    };
+    const patch = (to: readonly number[]): Promise<void> => {
+      const edits: WatchEdit[] = [];
+      const puts: unknown[] = [];
+      if (answer.length > 0 && draw(2) === 0)
+        for (let at = draw(answer.length); at < answer.length; at += 1 + draw(3)) {
+          const key = draw(2) === 0 ? "file" : "title";
+          const put = key === "file" ? file() : `t${draw(1_000)}`;
+          edits.push({ kind: "set", path: [String(at), key] });
+          puts.push(put);
+          answer = answer.map((item, index) => (index === at ? { ...item, [key]: put } : item));
+        }
+      else {
+        const at = draw(answer.length + 1);
+        const cut = draw(answer.length - at + 1);
+        const insert = Array.from({ length: draw(3) }, row);
+        edits.push({ kind: "splice", path: [], at, cut, put: insert.length });
+        puts.push(...insert);
+        answer = [...answer.slice(0, at), ...insert, ...answer.slice(at + cut)];
+      }
+      return publish(to, edits, puts);
     };
     const first = Array.from({ length: 1 + draw(3) }, open);
     await publish(first);
@@ -264,24 +356,7 @@ export class PublishCost {
         shown.delete(id);
       } else if (pick === 1) await publish([open()]);
       else if (subscribers.length > 0) {
-        const edits: WatchEdit[] = [];
-        const puts: unknown[] = [];
-        if (answer.length > 0 && draw(2) === 0)
-          for (let at = draw(answer.length); at < answer.length; at += 1 + draw(3)) {
-            const put = file();
-            edits.push({ kind: "set", path: [String(at), "file"] });
-            puts.push(put);
-            answer = answer.map((item, index) => (index === at ? { ...item, file: put } : item));
-          }
-        else {
-          const at = draw(answer.length + 1);
-          const cut = draw(answer.length - at + 1);
-          const insert = Array.from({ length: draw(3) }, row);
-          edits.push({ kind: "splice", path: [], at, cut, put: insert.length });
-          puts.push(...insert);
-          answer = [...answer.slice(0, at), ...insert, ...answer.slice(at + cut)];
-        }
-        await publish(subscribers, edits, puts);
+        await Promise.all(Array.from({ length: 1 + draw(3) }, () => patch(subscribers)));
       }
       kept = held();
     }
@@ -319,7 +394,17 @@ export class PublishCost {
     const lived = await PublishCost.urls(n / 10);
     const livedM = await PublishCost.urls(n);
     lines.push(
-      `gate ${JSON.stringify({ item: "S2", gate: "publish URLs (TS)", unit: "random subscriber histories holding other URLs than their answers name", n: n / 10, m: n, at: lived, atM: livedM, bound: "= 0", pass: lived === 0 && livedM === 0 })}`,
+      `gate ${JSON.stringify({ item: "S2", gate: "publish URLs (TS)", unit: "random subscriber histories holding other URLs than their answers name, or answering or keeping other values", n: n / 10, m: n, at: lived, atM: livedM, bound: "= 0", pass: lived === 0 && livedM === 0 })}`,
+    );
+    const copied = PublishCost.copied(n);
+    const copiedM = PublishCost.copied(10 * n);
+    lines.push(
+      `gate ${JSON.stringify({ item: "S4", gate: "publish worker copy (TS)", unit: "elements the worker moves landing a one-field change", n, m: 10 * n, at: copied, atM: copiedM, ratio: copiedM / Math.max(copied, 1), bound: "<= 2x", pass: copiedM <= 2 * Math.max(copied, 1) })}`,
+    );
+    const chained = PatchCost.chained(n);
+    const chainedM = PatchCost.chained(10 * n);
+    lines.push(
+      `gate ${JSON.stringify({ item: "S4", gate: "publish chained (TS)", unit: "random patch chains landed in place other than from scratch", n, m: 10 * n, at: chained, atM: chainedM, bound: "= 0", pass: chained === 0 && chainedM === 0 })}`,
     );
     const spliced = PatchCost.splices(n);
     const splicedM = PatchCost.splices(10 * n);

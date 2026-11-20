@@ -494,7 +494,7 @@ export class Leader {
             { error: serializeError(error), watchId: request.watchId },
             info?.transition,
           ),
-        { hosted: runner.remoteConfigured, provider },
+        { hosted: runner.remoteConfigured, patched: true, provider },
       ),
     });
   }

@@ -750,9 +750,15 @@ as the core addresses them, at most twice the rows and what they put; and random
 text edits in any order, landed against a from-scratch apply of each edit in turn, none differing in
 a value, in which containers keep their identity or the values handed to `removed`. `S2`: the URL
 holds and releases of the two-row change, which names no new file, at most twice at `10n` what they
-are at `n`; and random histories of subscribers of one watch opening, closing, joining with the
-answer whole and handed edits that name, drop and move files, after no step of which the URLs held
-differ from those the open subscribers' answers name (docs/spec/queries/watches.yaml, Urls).
+are at `n`; and random histories of subscribers of one watch, each reading only the edits as the
+worker's leader does or keeping the value, opening, closing, joining with the answer whole and
+handed up to three answers at once whose edits name, drop and move files, after no step of which
+the URLs held differ from those the open subscribers' answers name (docs/spec/queries/watches.yaml,
+Urls), an answer differs from the core's or an answer handed whole has changed since. `S4`: the
+elements the worker's `Watch` moves landing a one-field change for a subscriber that reads only the
+edits, at most twice at `10n` what they are at `n`; and random chains of patches landed in place
+over one set of owned containers, as the worker lands them, none differing from a from-scratch
+apply or changing the answer first handed in or anything a patch carries.
 
 ### The gap table
 

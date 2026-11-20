@@ -45,6 +45,12 @@ type Shown =
  */
 class Publication {
   private holders: number;
+  private undelivered: number;
+  /**
+   * The containers of its answer no recipient was handed, which the answer landed over it writes
+   * in place: none once a recipient that keeps the value was handed it.
+   */
+  owned: WeakSet<object> | undefined;
   /** A later answer was landed over this one, taking its files' counts: none lands over it again. */
   spent = false;
   /** The answer landed over this one. */
@@ -64,6 +70,18 @@ class Publication {
     readonly dropped: readonly string[] = [],
   ) {
     this.holders = recipients;
+    this.undelivered = recipients;
+  }
+
+  /** Every recipient was handed it. */
+  get handed(): boolean {
+    return this.undelivered === 0;
+  }
+
+  /** One recipient was handed it, keeping its value when `kept`. */
+  delivered(kept: boolean): void {
+    this.undelivered -= 1;
+    if (kept) this.owned = undefined;
   }
 
   release(): void {
@@ -129,6 +147,8 @@ class Subscriber implements WatchHandler {
     private readonly watch: Watch,
     readonly callback: OnUpdateCallback,
     readonly onError: OnUpdateErrorCallback | undefined,
+    /** It reads an answer handed with its patch as the patch alone ({@link RunOptions}). */
+    readonly patched: boolean,
   ) {}
 
   publish(released: Released): Promise<void> | undefined {
@@ -184,7 +204,7 @@ export class Watch {
     onError?: OnUpdateErrorCallback,
     options: RunOptions = {},
   ): Stop {
-    const subscriber = new Subscriber(this, callback, onError);
+    const subscriber = new Subscriber(this, callback, onError, options.patched === true);
     subscriber.id = this.core.store.watch.open(
       subscriber,
       options.provider ?? 0,
@@ -306,11 +326,13 @@ export class Watch {
     const shown = (value: unknown): Publication => {
       const files = over?.files ?? new Map<string, number>();
       const counted = new Files(files);
+      const owned = (over?.handed === true ? over.owned : undefined) ?? new WeakSet<object>();
+      if (over !== undefined) over.owned = undefined;
       try {
         const next =
           patch === undefined || held === undefined
             ? value
-            : Patch.apply(held.value, patch, (old) => this.forget(old, counted));
+            : Patch.apply(held.value, patch, (old) => this.forget(old, counted), owned);
         for (const spot of decoded.spots) {
           const url = spot.holder === undefined ? value : Reflect.get(spot.holder, spot.key);
           if (typeof url === "string") counted.add(Answers.file(spot), 1);
@@ -328,6 +350,7 @@ export class Watch {
           { value: next },
           dropped,
         );
+        if (patch !== undefined) publication.owned = owned;
         if (over !== undefined) {
           over.successor = publication;
           over.heir = undefined;
@@ -354,8 +377,12 @@ export class Watch {
   }
 
   private deliver(subscriber: Subscriber, publication: Publication): void {
-    if (subscriber.closed) return publication.release();
+    if (subscriber.closed) {
+      publication.delivered(false);
+      return publication.release();
+    }
     if (publication.shown.kind === "unlanded") {
+      publication.delivered(false);
       publication.release();
       if (subscriber.unheld) return;
       subscriber.unheld = true;
@@ -368,6 +395,7 @@ export class Watch {
     subscriber.held = publication;
     const { shown, transition } = publication;
     const patch = whole ? undefined : publication.patch;
+    publication.delivered(patch === undefined || !subscriber.patched);
     if (shown.kind === "error") {
       if (subscriber.onError) callSafely(() => subscriber.onError?.(shown.error, { transition }));
       return;

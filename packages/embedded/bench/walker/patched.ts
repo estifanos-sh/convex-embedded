@@ -10,6 +10,9 @@
  *   landed by `Patch.apply` and by a from-scratch apply of each edit in turn: the same values, every
  *   container no edit reaches kept by reference, every one an edit reaches new, the answer handed
  *   in left as it was, and the same values handed to `removed` in the same order.
+ * - `chained`: random chains of such patches landed in place, each over the last, through one
+ *   set of the containers the landing owns, as the worker lands them for its leader: the same
+ *   values as a from-scratch apply, and neither the answer first handed in nor any patch changed.
  */
 import { Patch, type WatchEdit } from "../../src/client/patch";
 import type { Shared } from "../../../../docs/spec/queries/watches.yaml";
@@ -44,6 +47,47 @@ export class PatchCost {
     let differ = 0;
     for (let at = 0; at < cases; at++) if (!draws.case()) differ += 1;
     return differ;
+  }
+
+  /**
+   * Cases of random chains of patches, each landed in place over the last as the worker lands
+   * them, whose value differs from a from-scratch apply of every edit in turn, or that changed the
+   * answer first handed in or anything a patch carries, which the worker posts on after landing it.
+   */
+  static chained(cases: number): number {
+    const draws = new PatchCost();
+    let differ = 0;
+    for (let at = 0; at < cases; at++) if (!draws.chain()) differ += 1;
+    return differ;
+  }
+
+  private chain(): boolean {
+    const base: Node = Array.from({ length: this.draw(24) }, (_, index) => this.row(`r${index}`));
+    const handed = [JSON.stringify(base)];
+    const carried: WatchEdit[][] = [];
+    const owned = new WeakSet<object>();
+    let landed = base;
+    let current = base;
+    let same = true;
+    for (let patches = 1 + this.draw(5); patches > 0 && same; patches--) {
+      const edits: WatchEdit[] = [];
+      for (let count = 1 + this.draw(8); count > 0; count--) {
+        const edit = this.edit(current);
+        if (edit === undefined) continue;
+        edits.push(edit);
+        current = PatchCost.scratch(current, edit, 0, []);
+      }
+      carried.push(edits);
+      handed.push(JSON.stringify(edits));
+      landed = Patch.apply(landed, { edits }, () => undefined, owned);
+      same = JSON.stringify(landed) === JSON.stringify(current);
+    }
+    return (
+      same &&
+      [JSON.stringify(base), ...carried.map((edits) => JSON.stringify(edits))].every(
+        (text, at) => text === handed[at],
+      )
+    );
   }
 
   private case(): boolean {
@@ -161,7 +205,7 @@ export class PatchCost {
   }
 
   /** Elements `run` moved through the array methods and the array iterator. */
-  private static moved(run: () => unknown): number {
+  static moved(run: () => unknown): number {
     let moved = 0;
     const array = Array.prototype;
     const { slice, push, splice, concat } = array;
