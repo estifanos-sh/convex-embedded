@@ -639,6 +639,16 @@ verdict still reads its values from the store offline. The bench lives in
 `packages/embedded/bench` with its own `bench/vite.config.ts`; vitest and Playwright remain in the
 workspace for it alone.
 
+### The deployment's shell gates
+
+`--race scale` runs the deployment-side rows of the shell audit's quadratics (`walker <row>`), each
+counting work at n and 10n and red past its bound: `walker bound`, the map and set elements one
+record of a push call touches in its lineage lookups (`clear`, `find`, `bind`) after 200, then
+2,000, earlier records each named a minted id, one the deployment does not hold yet and one a
+lookup finds, within 2x (docs/spec/storage/ids.md, Behind; docs/spec/fields/lineage.yaml, Shared,
+`bench/walker/bound.ts`). Elements are counted by `bench/walker/touches.ts`, which patches the `Map`
+and `Set` prototypes around the operation measured.
+
 ### Shapes
 
 `--workloads shapes` (`--host node --venue backend --subjects embedded-heap`, named only, never in a

@@ -50,6 +50,8 @@
  *   over a held page of `n` and `10n` rows, as `walker/known.ts` does;
  * - `addressed` counts the `normalizeId` calls a bare-id read and patch make over `n` and `10n`
  *   tables, as `walker/addressed.ts` does;
+ * - `bound` counts what one record's lineage lookups touch after `m` and `10m` records named a
+ *   minted id each, as `walker/bound.ts` does (S10);
  * - `split` opens a page whose rows exceed one transaction's reads or one return and reads its
  *   pending pieces, counting each run's and read's return, as `walker/split.ts` does;
  * - `failover` counts what a leader change with `n` and `10n` followers and `k` mutations in flight
@@ -86,6 +88,7 @@ import { ShellCost } from "./walker/shells";
 import { RunsCost } from "./walker/runs";
 import { CaughtCost } from "./walker/caught";
 import { PushingCost } from "./walker/pushing";
+import { BoundCost } from "./walker/bound";
 import { WalkCost } from "./walker/walkcost";
 import { WalkParity } from "./walker/walkparity";
 import { HostedCost } from "./walker/hosted";
@@ -209,6 +212,10 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
   if (!flat) process.exitCode = 1;
 } else if (command === "addressed") {
   const { lines, flat } = await AddressCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "bound") {
+  const { lines, flat } = await BoundCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "split") {
