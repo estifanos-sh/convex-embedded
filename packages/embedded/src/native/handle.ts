@@ -43,12 +43,17 @@ export class StoreHandle implements Transport {
     host: Host,
     path: string,
     defaultIdentityKey: string,
+    keychainAccessGroup: string | undefined,
   ): Promise<StoreHandle> {
     const handle = new StoreHandle(native, host);
     try {
-      handle.id = await native.open(path, path, defaultIdentityKey, {
-        effects: (reply: ArrayBuffer) => handle.client.receive(new Uint8Array(reply)),
-      });
+      handle.id = await native.open(
+        path,
+        path,
+        defaultIdentityKey,
+        { effects: (reply: ArrayBuffer) => handle.client.receive(new Uint8Array(reply)) },
+        keychainAccessGroup ?? null,
+      );
     } catch (error) {
       handle.background.remove();
       throw error;

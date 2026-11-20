@@ -28,6 +28,14 @@ export interface ConvexEmbeddedClientOptions extends ConvexOptions {
    * it as `<path>.pack`. @defaultValue `"embedded.store"`
    */
   path?: string;
+  /**
+   * The Keychain access group both of the store's secret slots, its own key and the device's key,
+   * are read and filled in on iOS, as Swift's `keychainAccessGroup`: an app and its extensions
+   * that share the group and the store's App Group container share one key. A group the
+   * application's entitlements do not grant refuses the open `EMBEDDED_STORAGE`. Android ignores
+   * it. @defaultValue the application's default Keychain access group
+   */
+  keychainAccessGroup?: string;
 }
 
 /**
@@ -71,7 +79,7 @@ export class ConvexEmbeddedClient extends ProcessClient {
         place: () => runtime.place(`${path}.pack`, pack),
         schema: embeddedSchema.runtimeStoreSchema,
         delete: () => runtime.delete(path),
-        open: () => runtime.store(path),
+        open: () => runtime.store(path, options.keychainAccessGroup),
       },
     });
   }

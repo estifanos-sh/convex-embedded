@@ -229,6 +229,27 @@ performed::HostFailure refused(const std::string &error) {
 /// The bytes of a store's key.
 constexpr size_t kKey = 32;
 
+/// `message` as the typed failure record (`{"code", "message"}`) a store's open rejects with, which
+/// JavaScript decodes as an `EMBEDDED_STORAGE` error (docs/spec/storage/cipher.md, Key).
+std::string storageFailure(const std::string &message) {
+  std::string record = R"({"code":"EMBEDDED_STORAGE","message":")";
+  for (unsigned char at : message) {
+    if (at == '"' || at == '\\') {
+      record += '\\';
+      record += static_cast<char>(at);
+    } else if (at < 0x20) {
+      static constexpr char kHex[] = "0123456789abcdef";
+      record += "\\u00";
+      record += kHex[at >> 4];
+      record += kHex[at & 0xf];
+    } else {
+      record += static_cast<char>(at);
+    }
+  }
+  record += "\"}";
+  return record;
+}
+
 /// Zeroes a seed's bytes where they lie, through a volatile write the compiler cannot drop as a
 /// store nothing reads (docs/spec/sync/keys.yaml, Slot).
 void wipe(std::vector<uint8_t> &bytes) noexcept {
@@ -251,6 +272,8 @@ class Performing final : public performed::Performer,
   std::atomic<uint64_t> handle{0};
   /// The store's resolved path, beside which its secret slots lie.
   std::string store;
+  /// The Keychain access group its slots are read and filled in, on iOS; none for the default.
+  std::optional<std::string> group;
 
   void connect(uint32_t socket, std::string url, std::string convexClientHeader) override {
     {
@@ -332,7 +355,7 @@ class Performing final : public performed::Performer,
   void slot(uint32_t op, std::string name) override {
     std::shared_ptr<Performing> self = shared_from_this();
     try {
-      platform->slotRead(store, name,
+      platform->slotRead(store, name, group,
                          [self, op](std::string error, std::optional<std::vector<uint8_t>> secret) {
                            std::vector<uint8_t> input =
                                error.empty() ? performed::slotted(op, secret, std::nullopt)
@@ -351,7 +374,7 @@ class Performing final : public performed::Performer,
   void fill(uint32_t op, std::string name, std::vector<uint8_t> secret) override {
     std::shared_ptr<Performing> self = shared_from_this();
     try {
-      platform->slotFill(store, name, secret, [self, op](std::string error) {
+      platform->slotFill(store, name, group, secret, [self, op](std::string error) {
         self->give(performed::filled(
             op, error.empty() ? std::nullopt : std::optional<performed::HostFailure>(refused(error))));
       });
@@ -636,7 +659,8 @@ void NativeConvexEmbedded::admit(jsi::Runtime &rt, std::string bridge, std::stri
 }
 
 jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::string selectorKey,
-                                      std::string defaultIdentityKey, jsi::Object performer) {
+                                      std::string defaultIdentityKey, jsi::Object performer,
+                                      std::optional<std::string> keychainAccessGroup) {
   auto listener = std::make_shared<Listener>(Listener{performer.getPropertyAsFunction(rt, "effects")});
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
     std::string resolved;
@@ -653,6 +677,7 @@ jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::s
     performing->listeners = listeners_;
     performing->listener = listener;
     performing->store = resolved;
+    performing->group = keychainAccessGroup;
     CemPerformer table{
         .context = std::make_unique<std::shared_ptr<Performing>>(performing).release(),
         .perform = perform,
@@ -668,40 +693,44 @@ jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::s
                     &table, handOver(*opening), opened);
       wipe(key);
     };
-    auto refuse = [settle, context = table.context](const std::string &error) {
+    // `record` is a typed failure record: the platform's refused read is one already.
+    auto refuse = [settle, context = table.context](const std::string &record) {
       release(context);
-      settle.reject(error);
+      settle.reject(record);
     };
     CemBuffer slot = cem_store_slot(resolved.c_str());
     std::string name = consume(slot, "");
-    if (name.empty()) return refuse("the store's path names no slot");
+    if (name.empty()) return refuse(storageFailure("the store's path names no slot"));
     try {
       platform_->slotRead(
-          resolved, name,
-          [start, refuse, resolved, name, platform = platform_](
+          resolved, name, keychainAccessGroup,
+          [start, refuse, resolved, name, group = keychainAccessGroup, platform = platform_](
               std::string error, std::optional<std::vector<uint8_t>> held) {
             if (!error.empty()) return refuse(error);
+            // A Keychain item no fill wrote whole cannot be filled again: its add is a duplicate.
             if (held && held->size() != kKey) {
               wipe(*held);
-              return refuse("the store's slot holds no whole key");
+              return refuse(storageFailure("the store's slot holds no whole key"));
             }
             if (held) return start(std::move(*held));
             std::vector<uint8_t> drawn(kKey);
             arc4random_buf(drawn.data(), drawn.size());
             try {
-              platform->slotFill(resolved, name, drawn,
+              platform->slotFill(resolved, name, group, drawn,
                                  [start, refuse, drawn](std::string error) mutable {
                                    if (error.empty()) return start(std::move(drawn));
                                    wipe(drawn);
-                                   refuse(error);
+                                   refuse(storageFailure(
+                                       "the store's slot could not be filled: " + error));
                                  });
             } catch (const std::exception &failure) {
-              refuse(failure.what());
+              refuse(storageFailure(std::string("the store's slot could not be filled: ") +
+                                    failure.what()));
             }
             wipe(drawn);
           });
     } catch (const std::exception &error) {
-      refuse(error.what());
+      refuse(storageFailure(std::string("the store's slot could not be read: ") + error.what()));
     }
   });
 }

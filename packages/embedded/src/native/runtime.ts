@@ -97,7 +97,11 @@ export class MobileRuntime {
     }
   }
 
-  async store(path: string): Promise<NativeStore> {
+  /**
+   * Opens the store at `path`, its slots in the Keychain access group `keychainAccessGroup` on iOS
+   * when one is given.
+   */
+  async store(path: string, keychainAccessGroup?: string): Promise<NativeStore> {
     try {
       const host = new Host();
       const native = await StoreHandle.open(
@@ -105,6 +109,7 @@ export class MobileRuntime {
         host,
         path,
         EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+        keychainAccessGroup,
       );
       return new NativeStore(native, host, this.rows, new MobileBlobs(native));
     } catch (error) {

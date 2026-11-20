@@ -234,18 +234,15 @@ public final class ConvexEmbeddedApple: NSObject {
     delegateQueue: nil
   )
 
-  #if CONVEX_EMBEDDED_DIAGNOSTICS
-  /// `task_info(TASK_VM_INFO)`'s `phys_footprint` and `ledger_phys_footprint_peak`, in bytes, or
-  /// nothing when the call fails. They are what the system's memory limit acts on.
   /// What the secret slot `name` holds (docs/spec/sync/keys.yaml, Slot), nil when it is empty: the
-  /// Keychain item `Slot.swift` reads, one an app whichever store asks. The seed is lent to `done`
-  /// for the call, then wiped.
+  /// Keychain item `Slot.swift` reads, in the access group `group` when one is given. The seed is
+  /// lent to `done` for the call, then wiped.
   @objc public func slotRead(
-    _ store: String, name: String, done: @escaping (String?, NSMutableData?) -> Void
+    _ store: String, name: String, group: String?, done: @escaping (String?, NSMutableData?) -> Void
   ) {
     Self.storeQueue.async {
       do {
-        guard let secret = try Slot().read(name) else { return done(nil, nil) }
+        guard let secret = try Slot(group: group).read(name) else { return done(nil, nil) }
         let lent = NSMutableData(bytes: secret, length: secret.count)
         Slot.wipe(secret)
         done(nil, lent)
@@ -257,30 +254,36 @@ public final class ConvexEmbeddedApple: NSObject {
   }
 
   /// A slot read's refusal as the typed failure record the store's open rejects with: the
-  /// Keychain's every answer but `errSecItemNotFound` is `EMBEDDED_STORAGE`.
+  /// Keychain's every answer but `errSecItemNotFound`, `errSecMissingEntitlement` for a group the
+  /// entitlements do not grant among them, is `EMBEDDED_STORAGE`.
   private static func refused(_ error: Error) -> String {
-    let record = ["code": "EMBEDDED_STORAGE", "message": text(error)]
+    let record = ["code": "EMBEDDED_STORAGE", "message": String(describing: error)]
     guard let data = try? JSONSerialization.data(withJSONObject: record) else { return text(error) }
     return String(decoding: data, as: UTF8.self)
   }
 
-  /// Writes `secret` to the empty slot `name`, wiping `secret` and the copy made of it once written.
+  /// Writes `secret` to the empty slot `name` in the access group `group` when one is given,
+  /// wiping `secret` and the copy made of it once written.
   @objc public func slotFill(
-    _ store: String, name: String, secret: NSMutableData, done: @escaping (String?) -> Void
+    _ store: String, name: String, group: String?, secret: NSMutableData,
+    done: @escaping (String?) -> Void
   ) {
     Self.storeQueue.async {
       let bytes = [UInt8](UnsafeRawBufferPointer(start: secret.bytes, count: secret.length))
       secret.resetBytes(in: NSRange(location: 0, length: secret.length))
       defer { Slot.wipe(bytes) }
       do {
-        try Slot().fill(name, bytes)
+        try Slot(group: group).fill(name, bytes)
         done(nil)
       } catch {
-        done(Self.text(error))
+        done(String(describing: error))
       }
     }
   }
 
+  #if CONVEX_EMBEDDED_DIAGNOSTICS
+  /// `task_info(TASK_VM_INFO)`'s `phys_footprint` and `ledger_phys_footprint_peak`, in bytes, or
+  /// nothing when the call fails. They are what the system's memory limit acts on.
   @objc public func memory() -> [Double] {
     var info = task_vm_info_data_t()
     var count = mach_msg_type_number_t(

@@ -524,8 +524,13 @@ private class Socket(private val frame: (String) -> String?, private var opened:
   private var waiting: Long? = null
   var ended: (() -> Unit)? = null
 
+  /** A socket OkHttp refuses to start ends at once, so no caller is left holding its token. */
   fun start(request: Request) {
-    socket = OkHttpClientProvider.getOkHttpClient().newWebSocket(request, this)
+    try {
+      socket = OkHttpClientProvider.getOkHttpClient().newWebSocket(request, this)
+    } catch (error: RuntimeException) {
+      finish("websocket error: ${error.message ?: error.javaClass.simpleName}")
+    }
   }
 
   override fun onOpen(webSocket: WebSocket, response: Response) {

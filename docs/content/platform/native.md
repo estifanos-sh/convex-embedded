@@ -47,7 +47,12 @@ await client.open();
 The client takes `path` (default `embedded.store`), the store's file, resolved under
 `ConvexEmbedded/` in Application Support on iOS and under `convex-embedded/` in the app's files
 directory on Android, with the pack placed beside it as `<path>.pack`; open one client per path. An
-empty path is refused `EMBEDDED_INVALID_ARGUMENT`. `otel` is your `@opentelemetry/api` module, as
+empty path is refused `EMBEDDED_INVALID_ARGUMENT`. `keychainAccessGroup` (default none, the app's
+own items) is the Keychain access group the store's key and the device's key are kept in on iOS, as
+Swift's `keychainAccessGroup`: an app extension sharing the store's App Group container passes the
+group the app does, or it reads no key and cannot open the store. A group the app's entitlements
+do not grant refuses the open with `EMBEDDED_STORAGE`; Android ignores the option. `otel` is your
+`@opentelemetry/api` module, as
 on every client ([Client](/guide/client#options)). The module needs iOS 15.1 and, by default,
 Android API 24.
 

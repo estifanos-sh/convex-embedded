@@ -250,9 +250,11 @@ class ApplePlatform final : public Platform {
   }
 
   void slotRead(const std::string &store, const std::string &name,
+                const std::optional<std::string> &group,
                 Answer<std::optional<std::vector<uint8_t>>> done) override {
     [swift_ slotRead:ns(store)
                 name:ns(name)
+               group:group ? ns(*group) : nil
                 done:^(NSString *error, NSMutableData *secret) {
                   if (secret == nil) return done(text(error), std::nullopt);
                   const auto *bytes = static_cast<const uint8_t *>(secret.bytes);
@@ -261,9 +263,16 @@ class ApplePlatform final : public Platform {
   }
 
   void slotFill(const std::string &store, const std::string &name,
-                const std::vector<uint8_t> &secret, Done done) override {
+                const std::optional<std::string> &group, const std::vector<uint8_t> &secret,
+                Done done) override {
     NSMutableData *lent = [NSMutableData dataWithBytes:secret.data() length:secret.size()];
-    [swift_ slotFill:ns(store) name:ns(name) secret:lent done:^(NSString *error) { done(text(error)); }];
+    [swift_ slotFill:ns(store)
+                name:ns(name)
+               group:group ? ns(*group) : nil
+              secret:lent
+                done:^(NSString *error) {
+                  done(text(error));
+                }];
   }
 
   void fetch(const std::string &method, const std::string &url, const Headers &headers,

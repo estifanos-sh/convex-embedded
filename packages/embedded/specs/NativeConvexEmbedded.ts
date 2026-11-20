@@ -16,12 +16,15 @@ export interface Spec extends TurboModule {
    * Opens the store at `path`. `performer` is `{ effects }`: `effects(reply)` is handed each turn's
    * reply, an `ArrayBuffer` of every effect the platform does not perform itself (a token
    * provider's read among them), on the JavaScript thread, in the order the core released them.
+   * `keychainAccessGroup` names the Keychain access group the store's slots are read and filled in
+   * on iOS, null for the application's default; Android ignores it.
    */
   open(
     path: string,
     selectorKey: string,
     defaultIdentityKey: string,
     performer: UnsafeObject,
+    keychainAccessGroup: string | null,
   ): Promise<number>;
   remove(path: string): Promise<void>;
   /** Posts the core's thread the encoded calls in `request`, a `Uint8Array`; settles an `ArrayBuffer`. */

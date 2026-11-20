@@ -3,6 +3,7 @@
 #include <ConvexEmbeddedSpecsJSI.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "ConvexEmbeddedPlatform.h"
@@ -31,7 +32,8 @@ class NativeConvexEmbedded : public NativeConvexEmbeddedCxxSpec<NativeConvexEmbe
 
   void admit(jsi::Runtime &rt, std::string bridge, std::string wire, std::string storage);
   jsi::Value open(jsi::Runtime &rt, std::string path, std::string selectorKey,
-                  std::string defaultIdentityKey, jsi::Object performer);
+                  std::string defaultIdentityKey, jsi::Object performer,
+                  std::optional<std::string> keychainAccessGroup);
   jsi::Value remove(jsi::Runtime &rt, std::string path);
   jsi::Value call(jsi::Runtime &rt, double handle, jsi::Object request);
   void give(jsi::Runtime &rt, double handle, jsi::Object inputs);

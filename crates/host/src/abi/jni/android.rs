@@ -1,8 +1,9 @@
 //! React Native Android's platform: the Kotlin `ConvexEmbeddedPlatform` the package attaches
 //! (`Native.attach`), which the module's C++ reaches through these functions, and which ends each
 //! operation through `Native.settle` or `Native.fetched` from whichever thread finished it. A
-//! function that fails writes the failure's UTF-8 text to a non-null `error` and answers `false`;
-//! the text is the host's to free with `cem_buffer_free`.
+//! function that fails writes the failure's UTF-8 text to a non-null `error` and answers `false`,
+//! never calling the callback it was handed, whose context is the caller's again; the text is the
+//! host's to free with `cem_buffer_free`.
 
 use std::{
     ffi::c_void,
@@ -103,6 +104,25 @@ unsafe fn ending<F>(token: jlong) -> Box<Ending<F>> {
     let pointer = ptr::with_exposed_provenance_mut::<Ending<F>>(address as usize);
     // SAFETY: the caller's contract above.
     unsafe { Box::from_raw(pointer) }
+}
+
+/// Calls `call` with a token for `callback`, taking the token back unrun when the call fails, so a
+/// function that answers `false` leaves `context` the caller's and never calls `callback`. The
+/// platform holds a token only once its method returns: each hands it on (to a queue, a socket or a
+/// settle) as its last step, so a method that throws threw before it held one.
+fn handed<F>(
+    context: *mut c_void,
+    callback: F,
+    call: &mut dyn FnMut(jlong) -> jni::errors::Result<()>,
+) -> jni::errors::Result<()> {
+    let held = token(context, callback);
+    let result = call(held);
+    if result.is_err() {
+        // SAFETY: `held` was made by `token::<F>` above, and the platform, whose method threw, never
+        // took it.
+        drop(unsafe { ending::<F>(held) });
+    }
+    result
 }
 
 pub(crate) fn settle(token: jlong, ok: bool, text: Option<&str>, number: f64) {
@@ -415,20 +435,22 @@ pub unsafe extern "C" fn cem_android_socket_open(
     decoded(error, read, &mut |env, attached, (url, headers)| {
         let url = string(env, url)?;
         let (names, values) = pairs(env, headers)?;
-        env.call_method(
-            &attached.platform,
-            jni_str!("socketOpen"),
-            jni_sig!("(JILjava/lang/String;[Ljava/lang/String;[Ljava/lang/String;J)V"),
-            &[
-                JValue::Long(long(handle)),
-                JValue::Int(int(socket)),
-                JValue::Object(&url),
-                JValue::Object(&names),
-                JValue::Object(&values),
-                JValue::Long(token(context, settled)),
-            ],
-        )?;
-        Ok(())
+        handed(context, settled, &mut |token| {
+            env.call_method(
+                &attached.platform,
+                jni_str!("socketOpen"),
+                jni_sig!("(JILjava/lang/String;[Ljava/lang/String;[Ljava/lang/String;J)V"),
+                &[
+                    JValue::Long(long(handle)),
+                    JValue::Int(int(socket)),
+                    JValue::Object(&url),
+                    JValue::Object(&names),
+                    JValue::Object(&values),
+                    JValue::Long(token),
+                ],
+            )?;
+            Ok(())
+        })
     })
 }
 
@@ -446,17 +468,19 @@ pub unsafe extern "C" fn cem_android_socket_gone(
     error: *mut CemBuffer,
 ) -> bool {
     run(error, &mut |env, attached| {
-        env.call_method(
-            &attached.platform,
-            jni_str!("socketGone"),
-            jni_sig!("(JIJ)V"),
-            &[
-                JValue::Long(long(handle)),
-                JValue::Int(int(socket)),
-                JValue::Long(token(context, settled)),
-            ],
-        )?;
-        Ok(())
+        handed(context, settled, &mut |token| {
+            env.call_method(
+                &attached.platform,
+                jni_str!("socketGone"),
+                jni_sig!("(JIJ)V"),
+                &[
+                    JValue::Long(long(handle)),
+                    JValue::Int(int(socket)),
+                    JValue::Long(token),
+                ],
+            )?;
+            Ok(())
+        })
     })
 }
 
@@ -545,19 +569,21 @@ pub unsafe extern "C" fn cem_android_export_file(
     let read = || unsafe { optional_text(content_type) };
     decoded(error, read, &mut |env, attached, content_type| {
         let content_type = maybe(env, content_type.as_deref())?;
-        env.call_method(
-            &attached.platform,
-            jni_str!("exportFile"),
-            jni_sig!("(JIJLjava/lang/String;J)V"),
-            &[
-                JValue::Long(long(handle)),
-                JValue::Int(int(op)),
-                JValue::Long(long(size)),
-                JValue::Object(&content_type),
-                JValue::Long(token(context, settled)),
-            ],
-        )?;
-        Ok(())
+        handed(context, settled, &mut |token| {
+            env.call_method(
+                &attached.platform,
+                jni_str!("exportFile"),
+                jni_sig!("(JIJLjava/lang/String;J)V"),
+                &[
+                    JValue::Long(long(handle)),
+                    JValue::Int(int(op)),
+                    JValue::Long(long(size)),
+                    JValue::Object(&content_type),
+                    JValue::Long(token),
+                ],
+            )?;
+            Ok(())
+        })
     })
 }
 
@@ -607,21 +633,23 @@ pub unsafe extern "C" fn cem_android_import_blob(
         || unsafe { text(blob) },
         &mut |env, attached, blob| {
             let blob = string(env, blob)?;
-            env.call_method(
-                &attached.platform,
-                jni_str!("importBlob"),
-                jni_sig!("(JLjava/lang/String;JJIIJ)V"),
-                &[
-                    JValue::Long(long(handle)),
-                    JValue::Object(&blob),
-                    JValue::Long(long(offset)),
-                    JValue::Long(long(size)),
-                    JValue::Int(int(op)),
-                    JValue::Int(int(chunk)),
-                    JValue::Long(token(context, settled)),
-                ],
-            )?;
-            Ok(())
+            handed(context, settled, &mut |token| {
+                env.call_method(
+                    &attached.platform,
+                    jni_str!("importBlob"),
+                    jni_sig!("(JLjava/lang/String;JJIIJ)V"),
+                    &[
+                        JValue::Long(long(handle)),
+                        JValue::Object(&blob),
+                        JValue::Long(long(offset)),
+                        JValue::Long(long(size)),
+                        JValue::Int(int(op)),
+                        JValue::Int(int(chunk)),
+                        JValue::Long(token),
+                    ],
+                )?;
+                Ok(())
+            })
         },
     )
 }
@@ -643,18 +671,20 @@ pub unsafe extern "C" fn cem_android_export_blob(
     error: *mut CemBuffer,
 ) -> bool {
     run(error, &mut |env, attached| {
-        env.call_method(
-            &attached.platform,
-            jni_str!("exportBlob"),
-            jni_sig!("(JIJJ)V"),
-            &[
-                JValue::Long(long(handle)),
-                JValue::Int(int(op)),
-                JValue::Long(long(size)),
-                JValue::Long(token(context, settled)),
-            ],
-        )?;
-        Ok(())
+        handed(context, settled, &mut |token| {
+            env.call_method(
+                &attached.platform,
+                jni_str!("exportBlob"),
+                jni_sig!("(JIJJ)V"),
+                &[
+                    JValue::Long(long(handle)),
+                    JValue::Int(int(op)),
+                    JValue::Long(long(size)),
+                    JValue::Long(token),
+                ],
+            )?;
+            Ok(())
+        })
     })
 }
 
@@ -680,20 +710,22 @@ pub unsafe extern "C" fn cem_android_upload(
     decoded(error, read, &mut |env, attached, (url, content_type)| {
         let url = string(env, url)?;
         let content_type = maybe(env, content_type.as_deref())?;
-        env.call_method(
-            &attached.platform,
-            jni_str!("upload"),
-            jni_sig!("(JLjava/lang/String;Ljava/lang/String;IJJ)V"),
-            &[
-                JValue::Long(long(handle)),
-                JValue::Object(&url),
-                JValue::Object(&content_type),
-                JValue::Int(int(op)),
-                JValue::Long(long(size)),
-                JValue::Long(token(context, settled)),
-            ],
-        )?;
-        Ok(())
+        handed(context, settled, &mut |token| {
+            env.call_method(
+                &attached.platform,
+                jni_str!("upload"),
+                jni_sig!("(JLjava/lang/String;Ljava/lang/String;IJJ)V"),
+                &[
+                    JValue::Long(long(handle)),
+                    JValue::Object(&url),
+                    JValue::Object(&content_type),
+                    JValue::Int(int(op)),
+                    JValue::Long(long(size)),
+                    JValue::Long(token),
+                ],
+            )?;
+            Ok(())
+        })
     })
 }
 
@@ -716,19 +748,21 @@ pub unsafe extern "C" fn cem_android_download(
     // SAFETY: the caller's contract above.
     decoded::<String>(error, || unsafe { text(url) }, &mut |env, attached, url| {
         let url = string(env, url)?;
-        env.call_method(
-            &attached.platform,
-            jni_str!("download"),
-            jni_sig!("(JLjava/lang/String;IIJ)V"),
-            &[
-                JValue::Long(long(handle)),
-                JValue::Object(&url),
-                JValue::Int(int(op)),
-                JValue::Int(int(chunk)),
-                JValue::Long(token(context, settled)),
-            ],
-        )?;
-        Ok(())
+        handed(context, settled, &mut |token| {
+            env.call_method(
+                &attached.platform,
+                jni_str!("download"),
+                jni_sig!("(JLjava/lang/String;IIJ)V"),
+                &[
+                    JValue::Long(long(handle)),
+                    JValue::Object(&url),
+                    JValue::Int(int(op)),
+                    JValue::Int(int(chunk)),
+                    JValue::Long(token),
+                ],
+            )?;
+            Ok(())
+        })
     })
 }
 
@@ -777,17 +811,19 @@ pub unsafe extern "C" fn cem_android_slot_read(
         &mut |env, attached, (store, name)| {
             let store = string(env, store)?;
             let name = string(env, name)?;
-            env.call_method(
-                &attached.platform,
-                jni_str!("slotRead"),
-                jni_sig!("(Ljava/lang/String;Ljava/lang/String;J)V"),
-                &[
-                    JValue::Object(&store),
-                    JValue::Object(&name),
-                    JValue::Long(token(context, settled)),
-                ],
-            )?;
-            Ok(())
+            handed(context, settled, &mut |token| {
+                env.call_method(
+                    &attached.platform,
+                    jni_str!("slotRead"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;J)V"),
+                    &[
+                        JValue::Object(&store),
+                        JValue::Object(&name),
+                        JValue::Long(token),
+                    ],
+                )?;
+                Ok(())
+            })
         },
     )
 }
@@ -815,18 +851,20 @@ pub unsafe extern "C" fn cem_android_slot_fill(
             let store = string(env, store)?;
             let name = string(env, name)?;
             let secret = env.byte_array_from_slice(secret)?;
-            env.call_method(
-                &attached.platform,
-                jni_str!("slotFill"),
-                jni_sig!("(Ljava/lang/String;Ljava/lang/String;[BJ)V"),
-                &[
-                    JValue::Object(&store),
-                    JValue::Object(&name),
-                    JValue::Object(&secret),
-                    JValue::Long(token(context, settled)),
-                ],
-            )?;
-            Ok(())
+            handed(context, settled, &mut |token| {
+                env.call_method(
+                    &attached.platform,
+                    jni_str!("slotFill"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;[BJ)V"),
+                    &[
+                        JValue::Object(&store),
+                        JValue::Object(&name),
+                        JValue::Object(&secret),
+                        JValue::Long(token),
+                    ],
+                )?;
+                Ok(())
+            })
         },
     )
 }
@@ -884,20 +922,22 @@ pub unsafe extern "C" fn cem_android_fetch(
                 || Ok(JObject::null()),
                 |body| env.byte_array_from_slice(body).map(JObject::from),
             )?;
-            env.call_method(
-            &attached.platform,
-            jni_str!("fetch"),
-            jni_sig!("(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;[BJ)V"),
-            &[
-                JValue::Object(&method),
-                JValue::Object(&url),
-                JValue::Object(&names),
-                JValue::Object(&values),
-                JValue::Object(&body),
-                JValue::Long(token(context, fetched)),
-            ],
-        )?;
-            Ok(())
+            handed(context, fetched, &mut |token| {
+                env.call_method(
+                &attached.platform,
+                jni_str!("fetch"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;[BJ)V"),
+                &[
+                    JValue::Object(&method),
+                    JValue::Object(&url),
+                    JValue::Object(&names),
+                    JValue::Object(&values),
+                    JValue::Object(&body),
+                    JValue::Long(token),
+                ],
+            )?;
+                Ok(())
+            })
         },
     )
 }

@@ -78,13 +78,23 @@ void check(bool ok, CemBuffer &error) {
   throw std::runtime_error(reason);
 }
 
-/// Hands `done` to `call`, which settles it once. A call that refused may already have handed the
-/// platform its token, so `done` is not taken back then.
+/// Hands `done` to `call` as its callback's context, which that callback frees once it ends the
+/// operation. A call that answers `false` never calls it, so the context is freed here instead.
+template <typename Context, typename Call>
+void hand(Context done, Call call) {
+  auto context = std::make_unique<Context>(std::move(done));
+  CemBuffer error{nullptr, 0, 0};
+  if (call(context.get(), &error)) {
+    context.release();
+    return;
+  }
+  check(false, error);
+}
+
+/// `hand` for an operation `settled` ends.
 template <typename Call>
 void start(Settled done, Call call) {
-  CemBuffer error{nullptr, 0, 0};
-  bool ok = call(std::make_unique<Settled>(std::move(done)).release(), &error);
-  check(ok, error);
+  hand<Settled>(std::move(done), call);
 }
 
 std::vector<CemHeader> headers(const Headers &values) {
@@ -243,23 +253,22 @@ class AndroidPlatform final : public Platform {
              std::optional<std::string> body, Answer<Fetched> done) override {
     std::vector<CemHeader> named = headers(values);
     CemFetchRequest request{slice(url), slice(method), named.data(), named.size(), slice(body)};
-    CemBuffer error{nullptr, 0, 0};
-    bool ok = cem_android_fetch(&request,
-                                std::make_unique<Answer<Fetched>>(std::move(done)).release(),
-                                fetched, &error);
-    check(ok, error);
+    hand<Answer<Fetched>>(std::move(done), [&](void *context, CemBuffer *error) {
+      return cem_android_fetch(&request, context, fetched, error);
+    });
   }
 
-  void slotRead(const std::string &store, const std::string &name, Slotted done) override {
-    CemBuffer error{nullptr, 0, 0};
-    bool ok = cem_android_slot_read(slice(store), slice(name),
-                                    std::make_unique<Slotted>(std::move(done)).release(), slotted,
-                                    &error);
-    check(ok, error);
+  /// Android keeps no Keychain access group: `group` is iOS's alone.
+  void slotRead(const std::string &store, const std::string &name,
+                const std::optional<std::string> &, Slotted done) override {
+    hand<Slotted>(std::move(done), [&](void *context, CemBuffer *error) {
+      return cem_android_slot_read(slice(store), slice(name), context, slotted, error);
+    });
   }
 
   void slotFill(const std::string &store, const std::string &name,
-                const std::vector<uint8_t> &secret, Done done) override {
+                const std::optional<std::string> &, const std::vector<uint8_t> &secret,
+                Done done) override {
     start([done](bool ok, std::optional<std::string> error,
                  double) { done(ok ? std::string() : error.value_or("")); },
           [&](void *context, CemBuffer *error) {

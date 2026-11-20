@@ -139,9 +139,10 @@ Slot:
     Keychain access group, both slots, the store's and the device's, are read, added and filled in
     that group and no other, so a process sharing the group sees one key; a group the entitlements
     do not grant is answered `errSecMissingEntitlement`, which is unavailable, never absent: the open
-    is refused `EMBEDDED_STORAGE` and no key is minted. Absent means the platform
-    says it holds no such item (`ENOENT`, `errSecItemNotFound`, OPFS's `NotFoundError`) and nothing
-    else: a read the platform fails otherwise (a Keychain not yet unlocked since the device started,
+    is refused `EMBEDDED_STORAGE` and no key is minted. React Native's module is given its group as
+    its client's `keychainAccessGroup` on iOS, and its Android module ignores it. Absent means the
+    platform says it holds no such item (`ENOENT`, `errSecItemNotFound`, OPFS's `NotFoundError`)
+    and nothing else: a read the platform fails otherwise (a Keychain not yet unlocked since the device started,
     a Keystore not yet usable, an IndexedDB or OPFS error, a file the host may not read) refuses
     `EMBEDDED_STORAGE`, writing and emptying nothing, so the host's next open, on its unlock or
     whatever event ends the failure, reads the slot whole; and a slot sealed under a wrapping key
