@@ -10,9 +10,10 @@ import type {
 } from "convex/server";
 import { asObjectValidator } from "convex/values";
 
-import { declaredKinds } from "../../schema/meta";
+import { declaredKinds, redactedFields, sealedArguments } from "../../schema/meta";
 import type { Installation } from "../installation";
 import type { MutationDefinition } from "../mutation";
+import { SealedArgs } from "../sealed";
 import type { QueryDefinition } from "../query";
 import type { Registrar } from "../replicated";
 
@@ -59,15 +60,23 @@ export class Device implements Registrar {
     // The overload typed the handler's context by the application's data model.
     const handler = definition.handler as MutationHandler;
     const args = asObjectValidator(definition.args ?? {});
+    const sealed = args.kind === "object" ? new SealedArgs(args.fields) : undefined;
     const registered = base({
-      args: definition.args ?? {},
+      args: args.kind === "object" ? redactedFields(args.fields) : (definition.args ?? {}),
       ...(definition.returns === undefined ? {} : { returns: definition.returns }),
       handler,
     });
     return Object.assign(registered, {
-      __embeddedHandler: definition.handler,
+      __embeddedHandler:
+        sealed === undefined
+          ? definition.handler
+          : (ctx: Parameters<MutationHandler>[0], authored: Record<string, unknown>) => {
+              sealed.ensure(authored);
+              return handler(ctx, authored);
+            },
       __embeddedPlacement: "replicated" as const,
       __embeddedDeclared: args.kind === "object" ? declaredKinds(args.fields) : {},
+      __embeddedSealed: args.kind === "object" ? sealedArguments(args.fields) : {},
     });
   }
 }

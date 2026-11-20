@@ -27,12 +27,14 @@ function decodePlacements(value: unknown): EmbeddedSchemaPlacements | undefined 
   const remoteTables = strings(placements?.remoteTables);
   const localTables = strings(placements?.localTables);
   const merge = record(placements?.merge);
+  const sealed = record(placements?.sealed);
   const indexes = record(placements?.indexes);
   if (
     replicatedTables === undefined ||
     remoteTables === undefined ||
     localTables === undefined ||
     merge === undefined ||
+    sealed === undefined ||
     indexes === undefined
   )
     return undefined;
@@ -41,13 +43,18 @@ function decodePlacements(value: unknown): EmbeddedSchemaPlacements | undefined 
     remoteTables,
     localTables,
     merge: {},
+    sealed: {},
     indexes: {},
   };
-  for (const [table, fields] of Object.entries(merge)) {
-    const named = strings(fields);
-    if (named === undefined) return undefined;
-    placed.merge[table] = named;
-  }
+  for (const [into, held] of [
+    [placed.merge, merge],
+    [placed.sealed, sealed],
+  ] as const)
+    for (const [table, fields] of Object.entries(held)) {
+      const named = strings(fields);
+      if (named === undefined) return undefined;
+      into[table] = named;
+    }
   for (const [table, held] of Object.entries(indexes)) {
     const index = decodeIndexPlacements(held);
     if (index === undefined) return undefined;

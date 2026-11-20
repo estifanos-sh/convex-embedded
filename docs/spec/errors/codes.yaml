@@ -97,6 +97,15 @@ Mismatch:
     Refused).
   from: [Typed, principles.NoCompat]
 
+Sealed:
+  rule: >-
+    `EMBEDDED_SEALED` is a sealed value a device holds the key of that did not open, with
+    `data.reason` `forged` (its envelope does not authenticate under the keyring its row names, or
+    no sender its log admits sealed it) or `shape` (its plaintext is not what its field's validator
+    declares); the answer carrying it refuses, and nothing stands in for the value
+    (fields/sealed.yaml, Delivered).
+  from: [Typed, principles.Deterministic]
+
 PeerRefused:
   rule: >-
     `EMBEDDED_PEER_REFUSED` is a peer link or a directory row refused, with `data.reason` one of

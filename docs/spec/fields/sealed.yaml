@@ -25,12 +25,15 @@ Envelope:
 Bound:
   rule: >-
     An envelope's additional data is one digest of its keyring's root, the table and the field its
-    validator sits at, then, for a value, the row id when the call names one as an argument, and,
-    for a log row, its row id, its writer, its counter and a digest of the frontier its writer
-    authored it at, each under its own label, then its header; a value or row moved to another
-    keyring, field, named row or dot, or replayed at another frontier, does not open. Binding any
-    other plain field is a stated limit with no option; a table past Convex's longest identifier, a
-    field past its longest field name or a row id past its longest id is refused `limitExceeded`.
+    validator sits at, then, for a log row, its row id, its writer, its counter and a digest of the
+    frontier its writer authored it at, each under its own label, then its header; a value or row
+    moved to another keyring or field, or a row to another dot or frontier, does not open. A value
+    binds no row: the call seals it before its handler runs, when an insert's row has no id, and a
+    member other than its writer holds only the row's hosted id, never the id its writer minted
+    (storage/ids.md, Named), so a deployment can move a sealed value between rows of one table and
+    field, a stated limit. Binding any other plain field is a stated limit with no option; a table
+    past Convex's longest identifier, a field past its longest field name or a row id past its
+    longest id is refused `limitExceeded`.
   from: [Envelope, sync/keys.Rooted, principles.OnePath]
 
 Padded:
@@ -54,3 +57,78 @@ Frozen:
     reads each version, and no contract rotation makes one unreadable; beside storage/outbox.md's Frozen, the second of
     Principle 9's two exceptions.
   from: [principles.NoCompat, principles.NoLoss]
+
+Audience:
+  rule: >-
+    `e.sealed(validator, audience)` names, in its own table, a required `v.id` of a replicated table
+    whose rows a membership table's one `e.readers(audience, { verified })` field makes the user it
+    names a member of; each is a top-level field of a replicatedTable object, never of a union, a
+    `localTable` or below another field, and the bundler refuses any other shape
+    `EMBEDDED_DEFINITION`.
+  from: [principles.Authorization, principles.Typed]
+
+Unindexed:
+  rule: >-
+    A sealed field holds a plain value: `e.sealed` of a collaborative kind, or of any validator an
+    `e.*` annotation sits inside, and an index, search index or vector index reading a sealed field,
+    are refused `EMBEDDED_DEFINITION`, since the deployment holds only the envelope.
+  from: [Envelope, principles.Typed]
+
+Call:
+  rule: >-
+    A replicated mutation's sealed arguments, the ones its argument validator declares `e.sealed`,
+    are sealed by the device at the call, before its handler runs: each plaintext is checked
+    against the inner validator (a value it refuses is `EMBEDDED_INVALID_ARGUMENT`, never quoting
+    it), encoded in the binary codec and sealed to the keyring the named audience argument's row
+    roots, under this device's sender key of its newest generation; the record, the outbox and
+    every replay carry only the envelope, and a record replayed is never sealed again. A nested
+    call never seals: a plaintext there is a literal of code the deployment holds.
+  from: [Envelope, Blind, principles.NoLoss]
+
+Pending:
+  rule: >-
+    A call whose sealed argument names an audience whose verified log, newest generation or own
+    sender key the device does not hold refuses `EMBEDDED_PENDING`, online and offline alike,
+    committing nothing, since plaintext has no home to wait in; the device asks for that keyring
+    then. A read whose sealed value's key the device does not hold loads while the deployment has
+    not answered for it, and refuses `EMBEDDED_PENDING` once the deployment answered that no
+    keyring roots its row for this device's account, or none wraps its generation to it, online
+    and offline alike: that answer is the event the wait ends on, and a wrap arriving later is the
+    event that delivers it again.
+  from: [Call, Delivered, errors/codes.Pending, principles.Events]
+
+Blind:
+  rule: >-
+    Every replicated handler, on the device and on the deployment alike, sees a sealed value as
+    the same opaque `Sealed<T>`, its envelope's bytes, which it stores, copies into a sealed field
+    of the same audience, or returns; the application passes `T` at the call and reads `T` in each
+    answer, so the deployment's run of a record decides as the device's did.
+  from: [principles.Deterministic, principles.Convex]
+
+Delivered:
+  rule: >-
+    Each document an answer carries, an object whose `_id` names a row of a table with sealed
+    fields, has each sealed field opened before the application sees it, under the keyring its
+    audience field's row roots, whether the answer is the deployment's copy online or the device's
+    run offline; a sealed value an answer carries apart from its document is handed on as its
+    envelope's bytes. A value that does not authenticate, or whose sender the log does not admit,
+    refuses the answer `EMBEDDED_SEALED` `forged`, and one whose plaintext its inner validator
+    refuses `EMBEDDED_SEALED` `shape`; a value whose key the device does not hold is Pending's.
+  from: [Envelope, sync/keys.Sender, principles.Deterministic, principles.Typed]
+
+Redacted:
+  rule: >-
+    Convex registers a sealed argument as `v.any()`, so its argument validation never prints a
+    value at it, and the deployment decodes each one as an envelope of this layout before the
+    handler runs, a hosted call's and a record's replay alike: anything else is refused
+    `EMBEDDED_INVALID_ARGUMENT` with a message that never quotes it, storing and scheduling
+    nothing. A plain Convex caller (an HTTP client, `npx convex run`, a hosted function) cannot
+    seal, so a sealed mutation is called from an Embedded client.
+  from: [Call, principles.Typed]
+
+Signed:
+  rule: >-
+    A schema with any sealed field is built with `pack: { signingKey }`, or the bundler refuses it
+    `EMBEDDED_DEFINITION`, since a device's `local` functions read its plaintext; its devices hold
+    the trusted key and refuse an unsigned or foreign pack (runtime/pack/signing.yaml, Refused).
+  from: [principles.Authorization]

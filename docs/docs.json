@@ -102,6 +102,10 @@
           "slug": "/features/collaborative-fields"
         },
         {
+          "title": "Sealed fields",
+          "slug": "/features/sealed-fields"
+        },
+        {
           "title": "Revisions",
           "slug": "/features/revisions"
         },

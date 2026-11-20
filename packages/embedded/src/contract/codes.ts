@@ -32,6 +32,8 @@ export const EMBEDDED_ERROR_CODES = {
   EMBEDDED_REPLAY_RECLAIMED: "the deployment already settled and reclaimed the write",
   EMBEDDED_PEER_REFUSED:
     "a peer's link or a carried batch was refused, `data.reason` naming why; nothing was written",
+  EMBEDDED_SEALED:
+    "a sealed value did not open: `data.reason` is `forged` (it does not authenticate, or no admitted sender sealed it) or `shape` (its plaintext is not what its validator declares)",
   EMBEDDED_HOSTED_INDETERMINATE:
     "a hosted write returned no definitive result; the deployment may have committed it",
 } as const;

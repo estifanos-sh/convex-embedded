@@ -82,6 +82,7 @@ Kinds:
   rule: >-
     A collaborative kind is named for the Convex validator its value is (`e.object` a `v.object`,
     `e.text` a `v.string`, `e.count` a `v.number`), or for its merge where no validator names it
-    (`e.rich`, `e.list`, `e.tree`, `e.set`); "document" means a row, as in Convex, never a field's
-    value.
+    (`e.rich`, `e.list`, `e.tree`, `e.set`); `e.` also holds the field annotations that are no kind,
+    `e.sealed` (a value only its audience reads, `Sealed<T>` to a handler) and `e.readers` (a
+    membership table's principal); "document" means a row, as in Convex, never a field's value.
   from: [principles.Convex]

@@ -22,6 +22,7 @@ import type { Registration } from "./evaluate";
 import { DEVICE_SERVER_ENTRY } from "./virtual";
 import type { Owned } from "../../../../docs/spec/runtime/handlers.yaml";
 import type { Signed } from "../../../../docs/spec/runtime/pack/signing.yaml";
+import type { Signed as SignedSealed } from "../../../../docs/spec/fields/sealed.yaml";
 
 const run = promisify(execFile);
 
@@ -118,7 +119,8 @@ export class Packer {
 
   /**
    * The pack `bundle` compiles to, written to the directory `dir`, its manifest signed with
-   * `signingKey` when one is given ({@link Signed}).
+   * `signingKey` when one is given ({@link Signed}), which a schema with a sealed field requires
+   * ({@link SignedSealed}).
    */
   static async pack(
     bundle: Bundle,
@@ -126,6 +128,11 @@ export class Packer {
     dir: string,
     signingKey?: string,
   ): Promise<Packed> {
+    const sealed = Object.keys(bundle.project.analysis.placements.sealed);
+    if (signingKey === undefined && sealed.length > 0)
+      throw new EmbeddedDefinitionError(
+        `A schema with a sealed field (in ${sealed.join(", ")}) is built with \`pack: { signingKey }\`: a device's local functions read its plaintext, so its packs are signed.`,
+      );
     const signing = signingKey === undefined ? undefined : Packer.#signing(signingKey);
     const seed = signing?.seed;
     const schema = new RuntimeSchema(bundle.project.analysis.storeSchema);

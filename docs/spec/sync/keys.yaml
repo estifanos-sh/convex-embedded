@@ -175,9 +175,24 @@ Appended:
     account roots the log names a current member, read from the log's own `Add` and `Remove`
     entries as the deployment decodes them with the generated layout, or, for an account's log, by
     the user it names. A member reads its keyring's entries, its own wrap and the sender records of
-    every generation, and the account logs of the members of a keyring it is a member of; nothing
-    else is disclosed. Each append and each read is one call into the component.
+    every generation, and the account logs of the members of a keyring it is a member of. Any
+    signed-in user also finds a user's account root by that user and reads an account log's root
+    and `Key` entries, a directory of public keys each device trusts on first use, so it can add
+    that user to an audience; a signed-out caller reads nothing, and no membership, wrap or sender
+    record of another account's keyrings is disclosed. Each append and each read is one call into
+    the component.
   from: [Keyring, Split, principles.Authorization, principles.Convex]
+
+Added:
+  rule: >-
+    A membership row's insert, its `e.readers` field naming a user, adds that user to the audience
+    its audience field names: the inserting device, a current member, appends to that audience's
+    keyring an `Add` of the user's newest account root and a wrap of the newest generation to each
+    device key that root's log admits, after its write commits; a removed membership row's delete
+    appends a `Remove` and a fresh generation wrapped to every remaining member. The first
+    membership row of an audience row with no keyring roots one, with its creator as its first
+    member; `verified: true` refuses an account root whose key this device has not verified.
+  from: [Keyring, Rooted, Generation, fields/sealed.Audience]
 
 Retained:
   rule: >-

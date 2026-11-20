@@ -1,4 +1,4 @@
-import { convexToJson } from "convex/values";
+import { convexToJson, v } from "convex/values";
 
 import type { Container } from "./shape";
 import type {
@@ -102,6 +102,44 @@ export function encodeFields(fields: PropertyValidators): Record<string, ObjectF
 }
 
 export const fieldMeta = new Annotated<EmbeddedFieldMeta>("convex-embedded:field");
+
+/** An `e.sealed` field: the validator its plaintext meets and the field naming its audience row. */
+export interface Sealing {
+  readonly validator: GenericValidator;
+  readonly audience: string;
+}
+
+export const sealedMeta = new Annotated<Sealing>("convex-embedded:sealed");
+
+/** An `e.readers` field: the field naming the audience row it makes its principal a member of. */
+export interface Readers {
+  readonly audience: string;
+  readonly verified: boolean;
+}
+
+export const readersMeta = new Annotated<Readers>("convex-embedded:readers");
+
+/** Each argument a replicated mutation declares sealed, by the argument naming its audience row:
+ * the arguments a device seals at the call (docs/spec/fields/sealed.yaml, Call). */
+export function sealedArguments(fields: PropertyValidators): Record<string, string> {
+  const sealed: Record<string, string> = {};
+  for (const [name, field] of Object.entries(fields)) {
+    const audience = sealedMeta.decode(field)?.audience;
+    if (audience !== undefined) sealed[name] = audience;
+  }
+  return sealed;
+}
+
+/** The argument fields Convex registers: each sealed one `v.any()`, as optional as declared, so
+ * Convex's own validation never prints a value at it (docs/spec/fields/sealed.yaml, Redacted). */
+export function redactedFields(fields: PropertyValidators): PropertyValidators {
+  const sealed = Object.keys(sealedArguments(fields));
+  if (sealed.length === 0) return fields;
+  const registered: Record<string, GenericValidator> = { ...fields };
+  for (const name of sealed)
+    registered[name] = fields[name]?.isOptional === "optional" ? v.optional(v.any()) : v.any();
+  return registered;
+}
 
 /** Each argument a replicated mutation declares a collaborative whole value, by its merge kind:
  * the arguments a device diffs its held fields against, and the deployment rewrites. */

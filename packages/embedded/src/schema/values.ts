@@ -14,11 +14,18 @@ import type {
 import { mapOf, type Shape } from "./shape";
 import { convexValidator } from "./table";
 import {
+  Annotated,
   fieldMeta,
+  readersMeta,
+  sealedMeta,
   type EmbeddedAnnotatedValidator,
   type EmbeddedFieldMeta,
   encodeValidator,
 } from "./meta";
+import type { SealedValidator } from "./sealed";
+import type { Unindexed } from "../../../../docs/spec/fields/sealed.yaml";
+
+export type { Opened, Sealed, SealedValidator } from "./sealed";
 
 /**
  * A Convex validator annotated as a collaborative field and its declared merge kind.
@@ -174,6 +181,102 @@ function tree<T extends VObject<Record<string, unknown>, PropertyValidators>>(
   });
 }
 
+// `optional()` builds the optional copy through Convex's own; the mark is written again on it so
+// `v.optional(e.sealed(...))` keeps it, as `annotate` keeps a kind's.
+function marked<T extends GenericValidator, Meta, Marked extends object>(
+  validator: T,
+  mark: Annotated<Meta>,
+  meta: Meta,
+): Marked {
+  const base: unknown = Reflect.get(validator, "optional");
+  if (typeof base !== "function") throw new EmbeddedDefinitionError("validator has no optional");
+  const optional = () => marked(base.call(validator), mark, meta);
+  Object.defineProperty(validator, "asOptional", { value: optional });
+  Object.defineProperty(validator, "optional", { value: optional });
+  return mark.write(validator, Object.freeze(meta));
+}
+
+/** The first Embedded annotation anywhere inside `validator`, or `undefined`. */
+function annotated(validator: GenericValidator): string | undefined {
+  if (fieldMeta.decode(validator) !== undefined) return "a collaborative kind";
+  if (sealedMeta.decode(validator) !== undefined) return "e.sealed";
+  if (readersMeta.decode(validator) !== undefined) return "e.readers";
+  switch (validator.kind) {
+    case "object":
+      return Object.values(validator.fields)
+        .map(annotated)
+        .find((found) => found !== undefined);
+    case "array":
+      return annotated(validator.element);
+    case "union":
+      return validator.members.map(annotated).find((found) => found !== undefined);
+    case "record":
+      return annotated(validator.value);
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * A sealed field: a plain value only the devices of its audience's members read. Every other
+ * party, the deployment included, holds an envelope it stores, orders and authorizes on without
+ * reading. A replicated handler sees it as `Sealed<T>` on both sides; the application passes `T`
+ * at the call and reads `T` from each answer. Reuse the one validator in the table and in the
+ * arguments of the mutations that write it.
+ *
+ * A sealed field holds plain values: a collaborative kind (`e.text`, `e.rich`, and the rest)
+ * inside it, and an index or search index over it, are `EMBEDDED_DEFINITION` ({@link Unindexed}).
+ * The envelope binds its audience's keyring, its table and its field, never its row: a deployment
+ * can move a sealed value between rows of one table and field.
+ *
+ * @param validator The plaintext's validator.
+ * @param audience The field of the row (and the argument of a mutation writing it) holding the id
+ * of the audience row, a row of a table with an {@link e.readers} membership table.
+ * @example
+ * ```ts
+ * const title = e.sealed(v.string(), "team");
+ *
+ * export default defineEmbeddedSchema({
+ *   teams: replicatedTable({ name: v.string() }),
+ *   members: replicatedTable({ team: v.id("teams"), user: e.readers("team") }).index(
+ *     "by_team_and_user",
+ *     ["team", "user"],
+ *   ),
+ *   notes: replicatedTable({ team: v.id("teams"), title }).index("by_team", ["team"]),
+ * });
+ * ```
+ */
+function sealed<T extends GenericValidator & { isOptional: "required" }>(
+  validator: T,
+  audience: string,
+): SealedValidator<T["type"]> {
+  if (!convexValidator(validator))
+    throw new EmbeddedDefinitionError("e.sealed takes a Convex validator");
+  if (validator.isOptional === "optional")
+    throw new EmbeddedDefinitionError("e.sealed takes a required validator; wrap it in v.optional");
+  const inside = annotated(validator);
+  if (inside !== undefined)
+    throw new EmbeddedDefinitionError(
+      `e.sealed holds plain values only, not ${inside}: a collaborative or annotated field cannot be sealed`,
+    );
+  if (audience.length === 0) throw new EmbeddedDefinitionError("e.sealed names no audience field");
+  return marked(v.bytes(), sealedMeta, { validator, audience });
+}
+
+/**
+ * The principal field of a membership table: each row makes the user it names a member of the
+ * audience row its `audience` field names, so the devices of that user's account read that row's
+ * sealed fields. A member's device turns its own run's insert of a row into the audience keyring's
+ * `Add`, and a deletion into its `Remove`; a row the deployment writes by itself grants no key.
+ *
+ * @param audience The membership table's field holding the audience row's id.
+ * @param options `verified`: a member's key is used only once a member checked its fingerprint.
+ */
+function readers(audience: string, options?: { verified?: boolean }): VString {
+  if (audience.length === 0) throw new EmbeddedDefinitionError("e.readers names no audience field");
+  return marked(v.string(), readersMeta, { audience, verified: options?.verified === true });
+}
+
 /**
  * Collaborative field validators for `replicatedTable` fields: a field declared with one is
  * read and written as a plain value, and its kind decides how concurrent writes merge.
@@ -191,4 +294,4 @@ function tree<T extends VObject<Record<string, unknown>, PropertyValidators>>(
  * });
  * ```
  */
-export const e = Object.freeze({ count, list, object, rich, set, text, tree });
+export const e = Object.freeze({ count, list, object, readers, rich, sealed, set, text, tree });

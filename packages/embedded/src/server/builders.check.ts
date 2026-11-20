@@ -3,12 +3,15 @@
  * assignable to Convex's builder for its kind and visibility, convex-helpers' `customQuery` and
  * `customMutation` wrap it directly and infer the replicated data model, a handler of the wrapped
  * builder or of the builder itself cannot reach a hosted-only table, a bare handler registers as
- * in Convex, and an args validator's type reaches the handler of the object form.
+ * in Convex, an args validator's type reaches the handler of the object form, and a sealed field
+ * is `Sealed<T>` to the handler and `T` to the caller and reader.
  */
 import { customMutation, customQuery } from "convex-helpers/server/customFunctions";
 import {
   defineTable,
   type DataModelFromSchemaDefinition,
+  type RegisteredMutation,
+  type RegisteredQuery,
   type GenericMutationCtx,
   type GenericQueryCtx,
   type MutationBuilder,
@@ -18,11 +21,16 @@ import { v } from "convex/values";
 
 import { defineEmbeddedSchema, type ReplicatedDataModel } from "../schema/define";
 import { replicatedTable } from "../schema/table";
+import { e, type Sealed } from "../schema/values";
 import type { Replicated } from "./replicated";
 
+const title = e.sealed(v.string(), "team");
 const schema = defineEmbeddedSchema({
   notes: replicatedTable({ body: v.string() }),
   secrets: defineTable({ value: v.string() }),
+  teams: replicatedTable({ name: v.string() }),
+  members: replicatedTable({ team: v.id("teams"), user: e.readers("team") }),
+  sealed: replicatedTable({ team: v.id("teams"), title }),
 });
 type Replica = ReplicatedDataModel<typeof schema>;
 type Full = DataModelFromSchemaDefinition<typeof schema>;
@@ -123,4 +131,26 @@ export const contextualReturns = replicated.query({
   returns: v.string(),
   // @ts-expect-error the returns validator types the handler's value as a string
   handler: async () => 1,
+});
+
+export const sealedWrite = replicated.mutation({
+  args: { team: v.id("teams"), title },
+  handler: async (ctx, args) => {
+    // @ts-expect-error a handler cannot read a sealed value's plaintext
+    void args.title.trim();
+    const kept: Sealed<string> = args.title;
+    return ctx.db.insert("sealed", { team: args.team, title: kept });
+  },
+});
+export const sealedRead = replicated.query({
+  args: {},
+  handler: async (ctx) => ctx.db.query("sealed").collect(),
+});
+type Called<F> = F extends RegisteredMutation<"public", infer Args, unknown> ? Args : never;
+type Answered<F> = F extends RegisteredQuery<"public", never, infer Value> ? Awaited<Value> : never;
+export const sealedCall: Called<typeof sealedWrite>["title"] = "plaintext at the call";
+export const sealedAnswer: Answered<typeof sealedRead>[number]["title"] = "plaintext answered";
+export const wrappedSealed = wrappedMutation({
+  args: { team: v.id("teams"), title },
+  handler: async (ctx, args) => ctx.db.insert("sealed", { team: args.team, title: args.title }),
 });

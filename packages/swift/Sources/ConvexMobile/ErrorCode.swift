@@ -42,6 +42,8 @@ public enum EmbeddedErrorCode: String, Sendable, Hashable, CaseIterable {
   case replayReclaimed = "EMBEDDED_REPLAY_RECLAIMED"
   /// a peer's link or a carried batch was refused, `data.reason` naming why; nothing was written.
   case peerRefused = "EMBEDDED_PEER_REFUSED"
+  /// a sealed value did not open: `data.reason` is `forged` (it does not authenticate, or no admitted sender sealed it) or `shape` (its plaintext is not what its validator declares).
+  case sealed = "EMBEDDED_SEALED"
   /// a hosted write returned no definitive result; the deployment may have committed it.
   case hostedIndeterminate = "EMBEDDED_HOSTED_INDETERMINATE"
 }

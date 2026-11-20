@@ -31,7 +31,7 @@ import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { hashValue } from "../lib/hash";
 import { type HostedIds, validateJson } from "../client/validate";
-import { declaredKinds, encodeValidator } from "../schema/meta";
+import { declaredKinds, encodeValidator, redactedFields, sealedArguments } from "../schema/meta";
 import { fieldValue } from "../schema/field";
 import { Writer } from "../sequence/id";
 import {
@@ -55,6 +55,7 @@ import type { Installation } from "./installation";
 import { Inserts } from "./inserts";
 import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
+import { SealedArgs } from "./sealed";
 import { Settle } from "./settle";
 import { Schema } from "../sequence/schema";
 import { entryOf, Folds, valueOf, type Wake } from "./folds";
@@ -133,22 +134,26 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
   const returns =
     definition.returns === undefined ? undefined : asObjectValidator(definition.returns);
   const declared = declaredKinds(args.fields);
+  const sealed = new SealedArgs(args.fields);
+  const redacted = v.object(redactedFields(args.fields));
   const run = new Mutation(
     installation,
     handler,
     returns && encodeValidator(returns),
-    encodeValidator(args),
+    encodeValidator(redacted),
     declared,
   );
   const registered = base({
-    args,
+    args: redacted,
     ...(returns === undefined ? {} : { returns }),
-    handler: (ctx: Ctx, authored: Record<string, unknown>) =>
-      run.hosted(Meter.guard(ctx), authored),
+    handler: (ctx: Ctx, authored: Record<string, unknown>) => {
+      sealed.ensure(authored);
+      return run.hosted(Meter.guard(ctx), authored);
+    },
   });
   const replayable = "isPublic" in registered && registered.isPublic === true;
   const transport = internalMutationGeneric({
-    args: args.extend({ [Transport.FIELD]: mutationTransportValidator }),
+    args: redacted.extend({ [Transport.FIELD]: mutationTransportValidator }),
     returns: v.union(replayedValidator, deferredValidator, joinedValidator, forwardedValidator),
     handler: async (
       ctx: Ctx,
@@ -157,6 +162,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
         ...authored
       }: Record<string, unknown> & { [Transport.FIELD]: MutationTransport },
     ): Promise<Replayed | Pending | Joined | Forwarded> => {
+      sealed.ensure(authored);
       const opened: Opened =
         "replay" in transport
           ? { count: 1, room: transport.replay.room }
@@ -178,6 +184,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
     __embeddedHandler: definition.handler,
     __embeddedPlacement: "replicated" as const,
     __embeddedDeclared: declared,
+    __embeddedSealed: sealedArguments(args.fields),
     [Transport.KEY]: transport,
     ...(replayable ? { [Transport.REPLAY]: run } : {}),
   });

@@ -33,7 +33,7 @@ import type {
   VId,
   VObject,
 } from "convex/values";
-import { Annotated, fieldMeta, type EmbeddedMergeValidator } from "./meta";
+import { Annotated, fieldMeta, readersMeta, sealedMeta, type EmbeddedMergeValidator } from "./meta";
 import {
   convexValidator,
   tableMark,
@@ -43,6 +43,7 @@ import {
 } from "./table";
 import type { StoreSchema, TableDef } from "../storage/types";
 import type { Rendered } from "../../../../docs/spec/fields/log.yaml";
+import type { Audience, Unindexed } from "../../../../docs/spec/fields/sealed.yaml";
 
 type SourceTableTypes<Schema> = Schema extends EmbeddedSchema<infer Tables> ? Tables : never;
 type IsCollaborative<Value> = Value extends EmbeddedMergeValidator ? true : false;
@@ -139,6 +140,8 @@ export interface EmbeddedSchemaPlacements {
   localTables: string[];
   /** The collaborative fields of each table, sorted. */
   merge: Record<string, string[]>;
+  /** The sealed fields of each table that declares one, sorted. */
+  sealed: Record<string, string[]>;
   indexes: Record<string, EmbeddedIndexPlacements>;
 }
 
@@ -289,8 +292,10 @@ function place(
     merge: {},
     remoteTables: [],
     replicatedTables: [],
+    sealed: {},
   };
   const stored: TableDef[] = [];
+  ensureAudiences(tables);
   for (const [name, table] of Object.entries(tables)) {
     const placement = tableMark.decode(table) ?? unmarked;
     placements[`${placement}Tables`].push(name);
@@ -307,6 +312,11 @@ function place(
     }
     for (const list of Object.values(indexes)) list.sort();
     placements.merge[name] = merge.map(({ field }) => field).sort();
+    const sealed = Object.entries(tryObjectFields(table) ?? {})
+      .filter(([, field]) => sealedMeta.decode(field) !== undefined)
+      .map(([field]) => field)
+      .sort();
+    if (sealed.length > 0) placements.sealed[name] = sealed;
     placements.indexes[name] = indexes;
     if (placement === "remote") continue;
     stored.push(storeTable(name, placement, exported, indexes.remote, merge));
@@ -321,7 +331,60 @@ function place(
   return { placements, store: { tables: stored } };
 }
 
+/**
+ * {@link Audience}: each sealed field names, in its own table, an id of a replicated table some
+ * membership table's `e.readers` field names as its audience, and each membership table one
+ * `e.readers` field over an id of a replicated table; and no index of any kind reads a sealed field
+ * ({@link Unindexed}).
+ */
+function ensureAudiences(tables: GenericSchema): void {
+  const replicated = (name: string) => tableMark.decode(tables[name]) === "replicated";
+  const idOf = (fields: Record<string, GenericValidator>, field: string): string | undefined => {
+    const validator = fields[field];
+    return validator?.kind === "id" && validator.isOptional === "required"
+      ? validator.tableName
+      : undefined;
+  };
+  const audiences = new Set<string>();
+  for (const [name, table] of Object.entries(tables)) {
+    const fields = tryObjectFields(table);
+    if (fields === undefined) continue;
+    const readers = Object.entries(fields).flatMap(([field, validator]) => {
+      const meta = readersMeta.decode(validator);
+      return meta === undefined ? [] : [{ field, ...meta }];
+    });
+    const [members, second] = readers;
+    if (second !== undefined)
+      throw new EmbeddedDefinitionError(`membership table ${name} declares two e.readers fields`);
+    if (members === undefined) continue;
+    const audience = idOf(fields, members.audience);
+    if (audience === undefined || !replicated(audience))
+      throw new EmbeddedDefinitionError(
+        `e.readers field ${name}.${members.field} names audience field ${members.audience}, which is not a required v.id of a replicated table`,
+      );
+    audiences.add(audience);
+  }
+  for (const [name, table] of Object.entries(tables)) {
+    const fields = tryObjectFields(table) ?? {};
+    for (const [field, validator] of Object.entries(fields)) {
+      const sealing = sealedMeta.decode(validator);
+      if (sealing === undefined) continue;
+      const audience = idOf(fields, sealing.audience);
+      if (audience === undefined || !audiences.has(audience))
+        throw new EmbeddedDefinitionError(
+          `sealed field ${name}.${field} names audience field ${sealing.audience}, which is not a required v.id of a table an e.readers membership table names`,
+        );
+      for (const index of exportedIndexes(exportDefinition<ExportedTableDefinition>(table)))
+        if (index.paths.some((path) => root(path) === field))
+          throw new EmbeddedDefinitionError(
+            `index ${name}.${index.name} cannot contain sealed field ${field}: the deployment holds only its envelope`,
+          );
+    }
+  }
+}
+
 function host(tables: GenericSchema, unmarked: "remote" | "replicated"): GenericSchema {
+  ensureAudiences(tables);
   const hosted: GenericSchema = {};
   for (const [name, table] of Object.entries(tables)) {
     const marked = tableMark.decode(table);

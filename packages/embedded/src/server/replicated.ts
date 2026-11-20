@@ -5,6 +5,7 @@ import {
   queryGeneric,
   type ArgsArrayForOptionalValidator,
   type ArgsArrayToObject,
+  type DefaultFunctionArgs,
   type DefaultArgsForOptionalValidator,
   type DocumentByName,
   type FunctionVisibility,
@@ -27,6 +28,7 @@ import type { Internal } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Installation } from "./installation";
 import type { MutationDefinition } from "./mutation";
 import type { QueryDefinition } from "./query";
+import type { Opened, Plain } from "../schema/sealed";
 
 type TableName<DataModel extends GenericDataModel> = TableNamesInDataModel<DataModel>;
 
@@ -111,7 +113,14 @@ type Definition<
 /** A replicated function's bare handler, Convex's second form: no validators, the context and arguments alone. */
 type Handler<Ctx, Value, Rest extends unknown[]> = (ctx: Ctx, ...args: Rest) => Value;
 
-/** Convex's generic builder signature over a replicated definition or a bare handler. */
+/** A function's arguments with each sealed one as its plaintext: only a top-level one is sealed. */
+type OpenedArgs<Args extends DefaultFunctionArgs> = { [Key in keyof Args]: Plain<Args[Key]> };
+
+/**
+ * Convex's generic builder signature over a replicated definition or a bare handler. The handler
+ * sees each sealed value as `Sealed<T>`; the registered function takes and answers `T`, which an
+ * Embedded client seals at the call and opens at delivery (docs/spec/fields/sealed.yaml, Blind).
+ */
 type Signature<
   Ctx,
   Registered extends "query" | "mutation",
@@ -125,8 +134,8 @@ type Signature<
 >(
   definition: (Definition<Ctx, Args, Returns, Value, Rest> | Handler<Ctx, Value, Rest>) & Accepted,
 ) => Registered extends "query"
-  ? RegisteredQuery<Visibility, ArgsArrayToObject<Rest>, Value>
-  : RegisteredMutation<Visibility, ArgsArrayToObject<Rest>, Value>;
+  ? RegisteredQuery<Visibility, OpenedArgs<ArgsArrayToObject<Rest>>, Opened<Value>>
+  : RegisteredMutation<Visibility, OpenedArgs<ArgsArrayToObject<Rest>>, Opened<Value>>;
 
 declare const unreachable: unique symbol;
 
