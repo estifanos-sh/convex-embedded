@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as carried from "../carried.js";
 import type * as chunked_addressed from "../chunked/addressed.js";
 import type * as chunked_answer from "../chunked/answer.js";
 import type * as chunked_authors from "../chunked/authors.js";
@@ -37,6 +38,7 @@ import type * as directory from "../directory.js";
 import type * as fields from "../fields.js";
 import type * as keyring from "../keyring.js";
 import type * as keyrings from "../keyrings.js";
+import type * as listed from "../listed.js";
 import type * as local from "../local.js";
 import type * as meter from "../meter.js";
 import type * as model from "../model.js";
@@ -45,6 +47,7 @@ import type * as pass from "../pass.js";
 import type * as protocol from "../protocol.js";
 import type * as pushed from "../pushed.js";
 import type * as receipts from "../receipts.js";
+import type * as replicaid from "../replicaid.js";
 import type * as replicas from "../replicas.js";
 import type * as reset from "../reset.js";
 import type * as rev from "../rev.js";
@@ -102,6 +105,7 @@ import type {
 import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
+  carried: typeof carried;
   "chunked/addressed": typeof chunked_addressed;
   "chunked/answer": typeof chunked_answer;
   "chunked/authors": typeof chunked_authors;
@@ -131,6 +135,7 @@ const fullApi: ApiFromModules<{
   fields: typeof fields;
   keyring: typeof keyring;
   keyrings: typeof keyrings;
+  listed: typeof listed;
   local: typeof local;
   meter: typeof meter;
   model: typeof model;
@@ -139,6 +144,7 @@ const fullApi: ApiFromModules<{
   protocol: typeof protocol;
   pushed: typeof pushed;
   receipts: typeof receipts;
+  replicaid: typeof replicaid;
   replicas: typeof replicas;
   reset: typeof reset;
   rev: typeof rev;

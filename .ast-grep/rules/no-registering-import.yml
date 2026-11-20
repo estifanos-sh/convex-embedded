@@ -1,0 +1,19 @@
+id: no-registering-import
+language: typescript
+severity: error
+message: A file under `server/` imports a component module that registers functions; move what it takes into a module that registers nothing.
+note: |
+  A device function reaches `server/`, and the bundler places a chunk remote when it imports a module
+  that registers a hosted function (`bundler/graph.ts`), which Metro then refuses. The modules
+  below register functions through `component/server.ts`; a validator, a class or a constant they
+  export and `server/` needs lives in a module of its own (`component/listed.ts`, `carried.ts`,
+  `replicaid.ts`). A type-only import is erased and stays allowed.
+files:
+  - packages/embedded/src/server/**/*.ts
+rule:
+  kind: import_statement
+  not:
+    regex: "^import type "
+  has:
+    kind: string
+    regex: '/component/(chunks|contracts|directory|fields|keyrings|protocol|receipts|replicas|rev|rows|steps)["'']$'

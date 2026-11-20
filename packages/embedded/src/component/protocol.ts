@@ -1,12 +1,8 @@
 import { v } from "convex/values";
 
 import { epochValidator } from "./sequenced/answers";
-import {
-  Uploads,
-  bindRequestValidator,
-  carriedValidator,
-  reserveRequestValidator,
-} from "./uploads";
+import { carriedValidator } from "./carried";
+import { Uploads, bindRequestValidator, reserveRequestValidator } from "./uploads";
 import { mutation, query } from "./server";
 import { Stamp } from "./stamp";
 

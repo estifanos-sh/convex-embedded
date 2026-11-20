@@ -6,7 +6,7 @@ import {
   type RegisteredMutation,
 } from "convex/server";
 
-import { ReplicaId } from "../component/replicas";
+import { ReplicaId } from "../component/replicaid";
 import { Meter, type Opened } from "../component/meter";
 import type { Dropped } from "../component/sequenced/collect";
 import { Lineage } from "../component/sequenced/lineage";

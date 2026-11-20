@@ -1,7 +1,7 @@
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import type { Carried } from "../component/uploads";
+import type { Carried } from "../component/carried";
 import type { Filed } from "./batch";
 import { Frames } from "./frames";
 import { base64 } from "../lib/base64";

@@ -1,19 +1,9 @@
 import { v, type Infer } from "convex/values";
 
 import { hostedError } from "../lib/error";
+import { type Carried } from "./carried";
 import type { MutationCtx, QueryCtx } from "./server";
 import type { Bind, Elsewhere } from "../../../../docs/spec/files/upload.yaml";
-
-/**
- * A file a replay carries as one its device's run stored, as the upload its replica bound it to
- * reserved it: its digest, lowercase hex, and size.
- */
-export const carriedValidator = v.object({
-  storageId: v.string(),
-  sha256: v.string(),
-  size: v.number(),
-});
-export type Carried = Infer<typeof carriedValidator>;
 
 /** The upload of one file a replica stored, as its identity names it. */
 const uploadKey = {

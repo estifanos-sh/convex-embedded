@@ -14,7 +14,7 @@ import {
 } from "../contract/wire";
 import { digest, versionValidator } from "../component/chunked/version";
 import { Lineage } from "../component/sequenced/lineage";
-import { listedValidator } from "../component/directory";
+import { listedValidator } from "../component/listed";
 import { hostedError } from "../lib/error";
 import { runtimeRequestValidator, startedValidator } from "./batch";
 import { entryOf, placeArgs, valueOf } from "./folds";

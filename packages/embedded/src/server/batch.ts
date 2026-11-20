@@ -8,7 +8,7 @@ import { namedValidator } from "../component/sequenced/lineage";
 import { checkpointValidator, frameValidator } from "../component/viewed";
 import { tailValidator } from "../component/sequenced/tail";
 import { pushedValidator as loggingValidator, tailsValidator } from "../component/pushed";
-import { carriedValidator } from "../component/uploads";
+import { carriedValidator } from "../component/carried";
 import { pairValidator, versionValidator } from "../component/chunked/version";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
 import type { Carried as CarriedLaw, Claim } from "../../../../docs/spec/mutations/admission.yaml";

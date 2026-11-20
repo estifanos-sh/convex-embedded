@@ -3,12 +3,10 @@ import { v } from "convex/values";
 import { peerRefused } from "../lib/error";
 import { Writer } from "../sequence/id";
 import { Replicas } from "./sequenced/replicas";
+import { listedValidator } from "./listed";
 import { mutation, query } from "./server";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
-
-/** A row as its principal's devices read it ({@link Members}). */
-export const listedValidator = v.object({ key: v.string(), relay: v.optional(v.string()) });
 
 /**
  * {@link Members}: the row of the device key `key`, which the caller proved it holds under its live

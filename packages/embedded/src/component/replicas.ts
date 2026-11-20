@@ -4,15 +4,6 @@ import { Writer } from "../sequence/id";
 import { internalMutation } from "./server";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
 
-/** A replica's id as every request names it: 32 lowercase hex digits, never all zero. */
-export class ReplicaId {
-  static decode(this: void, input: string): string | undefined {
-    return /^[0-9a-f]{32}$/.test(input) && input !== "00000000000000000000000000000000"
-      ? input
-      : undefined;
-  }
-}
-
 /**
  * {@link Retired}: the operator's retire of one replica, one fact: a `retired` row of its writer
  * and of each key its directory rows named, which replace them, so neither the replica nor that key
