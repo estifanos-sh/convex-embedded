@@ -4,7 +4,7 @@ pub const CURRENT_WIRE_CONTRACT_ID: &str =
 pub const CURRENT_HOST_BRIDGE_CONTRACT_ID: &str =
     "sha256:a48055511cb20e1a7022d22c6531e8dd2698c458143addff6faeb4785517a6f9";
 pub const CURRENT_STORAGE_BINDING_CONTRACT_ID: &str =
-    "sha256:01058d1c0cc06e303b9262d884cfdc12de7f3af18734176cfe467b0ab642f171";
+    "sha256:61991bc90ff6d05dcc5ffbde412d3e8cba430bfb35e9dc9342aa51c0572a0f17";
 pub const WIRE_REASON_CHARS: usize = 512;
 pub const WIRE_ENDPOINT_PULL: &str = "embedded:pull";
 pub const WIRE_ENDPOINT_PUSH: &str = "embedded:push";
