@@ -233,8 +233,9 @@ spki = { version = "0.8", features = ["alloc"] }
 x25519-dalek = { version = "3", default-features = false, features = ["static_secrets"] }
 
 # Sealing (`crates/seal`): HPKE (RFC 9180) over the runtime's own x25519-dalek, hkdf and sha2, and
-# XChaCha20-Poly1305, the one AEAD of sealed values (docs/spec/fields/sealed.yaml, Envelope).
-chacha20poly1305 = { version = "0.11", default-features = false, features = ["zeroize"] }
+# AES-256-GCM-SIV (RFC 8452) over the store cipher's aes and polyval, the one AEAD of sealed values
+# (docs/spec/fields/sealed.yaml, Envelope).
+aes-gcm-siv = { version = "0.12.1", default-features = false, features = ["aes", "zeroize"] }
 hpke = { version = "0.15.1", default-features = false, features = ["x25519", "chacha"] }
 zeroize = { version = "1.9", default-features = false }
 

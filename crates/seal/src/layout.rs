@@ -100,7 +100,7 @@ impl Name {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Link {
-    pub nonce: [u8; 24],
+    pub nonce: [u8; 12],
     pub sealed: [u8; 48],
 }
 
@@ -112,7 +112,7 @@ impl Link {
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
-            nonce: input.array::<24>()?,
+            nonce: input.array::<12>()?,
             sealed: input.array::<48>()?,
         })
     }
@@ -292,6 +292,7 @@ impl Wrap {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sender {
     pub signer: [u8; 32],
+    pub writer: [u8; 16],
     pub wrap: Wrap,
     pub signature: [u8; 64],
 }
@@ -299,6 +300,7 @@ pub struct Sender {
 impl Sender {
     pub fn encode(&self, out: &mut Writer) {
         out.raw(&self.signer);
+        out.raw(&self.writer);
         self.wrap.encode(out);
         out.raw(&self.signature);
     }
@@ -306,6 +308,7 @@ impl Sender {
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             signer: input.array::<32>()?,
+            writer: input.array::<16>()?,
             wrap: Wrap::decode(input)?,
             signature: input.array::<64>()?,
         })
@@ -315,22 +318,39 @@ impl Sender {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Header {
     pub version: u32,
-    pub key: [u8; 16],
-    pub nonce: [u8; 24],
+    pub generation: u32,
 }
 
 impl Header {
     pub fn encode(&self, out: &mut Writer) {
         out.u32(self.version);
-        out.raw(&self.key);
-        out.raw(&self.nonce);
+        out.u32(self.generation);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             version: input.u32()?,
-            key: input.array::<16>()?,
-            nonce: input.array::<24>()?,
+            generation: input.u32()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Named {
+    pub sender: [u8; 8],
+    pub nonce: [u8; 12],
+}
+
+impl Named {
+    pub fn encode(&self, out: &mut Writer) {
+        out.raw(&self.sender);
+        out.raw(&self.nonce);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            sender: input.array::<8>()?,
+            nonce: input.array::<12>()?,
         })
     }
 }

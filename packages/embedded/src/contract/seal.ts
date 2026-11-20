@@ -3,7 +3,7 @@ import type { Keyring } from "../../../../docs/spec/sync/keys.yaml";
 
 /**
  * The sealed layouts, the one declaration of them: a keyring's log entries and their ops, a wrap,
- * a sender record and an envelope's header ({@link Keyring}). `tools/generate.ts` generates their
+ * a sender record, an envelope's header and what a value's envelope names beside it ({@link Keyring}). `tools/generate.ts` generates their
  * types and binary codecs (`crates/seal/src/layout.rs`) and folds them into the `storage` and
  * `host` identities.
  *
@@ -24,7 +24,7 @@ export const SEAL_DECLARATION = {
       tag: "kind",
       variants: { account: { user: "str" }, audience: { table: "str", row: "str" } },
     },
-    Link: { fields: { nonce: "b24", sealed: "b48" } },
+    Link: { fields: { nonce: "b12", sealed: "b48" } },
     Op: {
       tag: "op",
       variants: {
@@ -40,7 +40,8 @@ export const SEAL_DECLARATION = {
     Body: { fields: { prev: "b32", signer: "b32", op: "Op" } },
     Entry: { fields: { body: "Body", signature: "b64" } },
     Wrap: { fields: { enc: "b32", sealed: "b48" } },
-    Sender: { fields: { signer: "b32", wrap: "Wrap", signature: "b64" } },
-    Header: { fields: { version: "u32", key: "b16", nonce: "b24" } },
+    Sender: { fields: { signer: "b32", writer: "b16", wrap: "Wrap", signature: "b64" } },
+    Header: { fields: { version: "u32", generation: "u32" } },
+    Named: { fields: { sender: "b8", nonce: "b12" } },
   },
 };

@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use seal::layout::{Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
-use seal::{Bound, Device, Entropy, Held, KEY_ID, Key, Log, Recipient, SealError};
+use seal::{Bound, Device, Entropy, HANDLE, Held, KEY_ID, Key, Log, Place, Recipient, SealError};
 use value::{Digest, Value};
 
 const BODY: usize = 300;
@@ -117,7 +117,8 @@ impl Acts {
         let seed = self.entropy.draw();
         Bound::new(root, "_embedded", "link")?.seal(
             &mut self.entropy,
-            None,
+            &Place::Value(None),
+            0,
             key,
             &seed,
             &mut out,
@@ -134,7 +135,8 @@ impl Acts {
         generation: (&[u8; KEY_ID], &[u8; 32]),
     ) -> Result<(Key, Sender), SealError> {
         let key = Key::fresh(&mut self.entropy)?;
-        let record = Sender::signed(device, &mut self.entropy, root, generation, &key)?;
+        let writer: [u8; 16] = self.entropy.bytes();
+        let record = Sender::signed(device, &mut self.entropy, root, generation, &writer, &key)?;
         self.count.sign += 1;
         self.count.scalar += 2;
         self.count.aead += 1;
@@ -515,7 +517,8 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         let mut envelope = Vec::new();
         bound.seal(
             &mut acts.entropy,
-            None,
+            &Place::Value(None),
+            0,
             &senders[note % writers].0,
             &body,
             &mut envelope,
@@ -575,17 +578,20 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         read.verify += 1;
         read.scalar += 1;
         read.aead += 1;
-        opened.insert(*sender.id(), sender);
+        opened.insert(handle(&sender), sender);
     }
     let mut plain = Vec::with_capacity(BODY + seal::OVERHEAD);
     for envelope in &envelopes {
-        let id = seal::sealed_under(envelope)
+        let (generation, under) = seal::sealed_under(envelope)
             .ok_or_else(|| SealError::malformed("an envelope's header"))?;
+        if team_log.generation(generation).map(|(id, _)| id) != Some(team_key.id()) {
+            return Err(SealError::unadmitted("a value under no held generation"));
+        }
         let sender = opened
-            .get(&id)
+            .get(&under)
             .ok_or_else(|| SealError::unadmitted("a value under no admitted sender"))?;
         plain.clear();
-        let opened = bound.open(None, sender, envelope, &mut plain)?;
+        let opened = bound.open(&Place::Value(None), sender, envelope, &mut plain)?;
         read.aead += 1;
         if opened.get(..body.len()) != Some(&body[..]) {
             return Err(SealError::forged("a note"));
@@ -793,7 +799,12 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         ),
     ] {
         plain.clear();
-        let verdict = Bound::new(&root, "notes", field)?.open(row, sender, envelope, &mut plain);
+        let verdict = Bound::new(&root, "notes", field)?.open(
+            &Place::Value(row),
+            sender,
+            envelope,
+            &mut plain,
+        );
         refusals.push((name, matches!(verdict, Err(SealError::Forged(_)))));
     }
     let sealer = acts.device()?;
@@ -889,7 +900,8 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         matches!(
             bound.seal(
                 &mut acts.entropy,
-                None,
+                &Place::Value(None),
+                0,
                 &senders[0].0,
                 &large,
                 &mut envelope
@@ -908,7 +920,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
             recipient: reused_key.1,
             members: seal::committed(&reused)?,
             prev: Some(Link {
-                nonce: [0; 24],
+                nonce: [0; 12],
                 sealed: [0; 48],
             }),
         },
@@ -1046,6 +1058,262 @@ fn relay(seed: Digest, devices: usize, exchanges: usize) -> Result<Sized, SealEr
     })
 }
 
+/// The handle a value's envelope names `sender` by.
+fn handle(sender: &Key) -> [u8; HANDLE] {
+    let mut handle = [0; HANDLE];
+    handle.copy_from_slice(&sender.id()[..HANDLE]);
+    handle
+}
+
+/// Version 1's envelope before AES-256-GCM-SIV: a 16-byte key id, a 24-byte nonce, the version
+/// byte and the tag over the same padded plaintext.
+const XCHACHA_OVERHEAD: u64 = 1 + 16 + 24 + 16;
+
+/// The envelope's own gates: a sealed string, number and object and a log row, each opened and
+/// each refused under every single-byte flip; the bytes each value takes over its codec value; and
+/// a restored device's two rows at one dot.
+struct Envelopes {
+    /// Each value: its name, its codec bytes, its envelope's bytes and its padded length.
+    sizes: Vec<(&'static str, u64, u64, u64)>,
+    /// Each envelope: its name, its bytes, the flips that opened and whether it opened untouched.
+    flips: Vec<(&'static str, u64, u64, bool)>,
+    refusals: Vec<(&'static str, bool)>,
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one envelope after another, as the gates read them"
+)]
+fn envelopes(seed: Digest) -> Result<Envelopes, SealError> {
+    let mut entropy = Entropy::new(seed);
+    let key = Key::fresh(&mut entropy)?;
+    let other = Key::fresh(&mut entropy)?;
+    let bound = Bound::new(&[7; 32], "notes", "body")?;
+    let mut object = value::Object::with_capacity(3);
+    object.insert("title", Value::String("Groceries".to_owned()));
+    object.insert("done", Value::Boolean(false));
+    object.insert("count", Value::Float64(12.0));
+    let writer = [3; 16];
+    let frontier = [9; 40];
+    let row = "k57a2rxtq5ah8sx7cn1n6jd2hd7rprh0";
+    let dot = |counter, frontier| Place::Row {
+        row,
+        writer: &writer,
+        counter,
+        frontier,
+    };
+    let mut sizes = Vec::new();
+    let mut flips = Vec::new();
+    let mut plain = Vec::new();
+    let ops = Value::String("a typed character".to_owned()).encode();
+    for (name, value, place) in [
+        (
+            "a string",
+            Value::String("hello world".to_owned()).encode(),
+            Place::Value(None),
+        ),
+        ("a number", Value::Float64(1.5).encode(), Place::Value(None)),
+        (
+            "an object",
+            Value::Object(object).encode(),
+            Place::Value(Some(row)),
+        ),
+        ("a log row", ops, dot(7, &frontier)),
+    ] {
+        let mut envelope = Vec::new();
+        bound.seal(&mut entropy, &place, 0, &key, &value, &mut envelope)?;
+        plain.clear();
+        let whole = bound
+            .open(&place, &key, &envelope, &mut plain)
+            .is_ok_and(|opened| opened.get(..value.len()) == Some(&value[..]));
+        let mut opened = 0;
+        for at in 0..envelope.len() {
+            let mut flipped = envelope.clone();
+            flipped[at] ^= 1;
+            plain.clear();
+            if bound.open(&place, &key, &flipped, &mut plain).is_ok() {
+                opened += 1;
+            }
+        }
+        let bytes = u64::try_from(envelope.len()).unwrap_or(u64::MAX);
+        flips.push((name, bytes, opened, whole));
+        if matches!(place, Place::Value(_)) {
+            let codec = u64::try_from(value.len()).unwrap_or(u64::MAX);
+            let padded = bytes - u64::try_from(seal::OVERHEAD).unwrap_or(0);
+            sizes.push((name, codec, bytes, padded));
+        }
+    }
+
+    let first = Value::String("typed: a".to_owned()).encode();
+    let second = Value::String("typed: b".to_owned()).encode();
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    let mut again = Vec::new();
+    bound.seal(
+        &mut entropy,
+        &dot(8, &frontier),
+        0,
+        &key,
+        &first,
+        &mut before,
+    )?;
+    bound.seal(
+        &mut entropy,
+        &dot(8, &frontier),
+        0,
+        &key,
+        &second,
+        &mut after,
+    )?;
+    bound.seal(
+        &mut entropy,
+        &dot(8, &frontier),
+        0,
+        &key,
+        &first,
+        &mut again,
+    )?;
+    let mut opens = |envelope: &[u8], expected: &[u8]| {
+        plain.clear();
+        bound
+            .open(&dot(8, &frontier), &key, envelope, &mut plain)
+            .is_ok_and(|opened| opened.get(..expected.len()) == Some(expected))
+    };
+    let both = opens(&before, &first) && opens(&after, &second);
+    let header = 2;
+    let body = |envelope: &[u8]| {
+        envelope
+            .get(header..envelope.len() - seal::TAG)
+            .unwrap_or(&[])
+            .to_vec()
+    };
+    let streams = body(&before)
+        .iter()
+        .zip(body(&after))
+        .map(|(a, b)| a ^ b)
+        .ne(first.iter().zip(&second).map(|(a, b)| a ^ b));
+    let mut refusals = vec![
+        ("a restored row and the row it repeats both opening", both),
+        (
+            "a restored row's keystream independent of the row it repeats",
+            before != after && streams,
+        ),
+        (
+            "a row resent at its dot leaking only that it is the same",
+            before == again,
+        ),
+    ];
+    for (name, place) in [
+        ("a row replayed at another counter", dot(9, &frontier)),
+        ("a row replayed at another frontier", dot(8, &[8; 40])),
+        ("a row moved into a value's place", Place::Value(Some(row))),
+    ] {
+        plain.clear();
+        let verdict = bound.open(&place, &key, &before, &mut plain);
+        refusals.push((name, verdict.is_err() && plain.is_empty()));
+    }
+    let mut value = Vec::new();
+    bound.seal(
+        &mut entropy,
+        &Place::Value(None),
+        0,
+        &key,
+        &first,
+        &mut value,
+    )?;
+    plain.clear();
+    refusals.push((
+        "a value under another sender key",
+        bound
+            .open(&Place::Value(None), &other, &value, &mut plain)
+            .is_err(),
+    ));
+    let mut repeat = Vec::new();
+    bound.seal(
+        &mut entropy,
+        &Place::Value(None),
+        0,
+        &key,
+        &first,
+        &mut repeat,
+    )?;
+    refusals.push((
+        "a value sealed twice under fresh nonces sealing apart",
+        value != repeat,
+    ));
+    let mut later = Vec::new();
+    bound.seal(
+        &mut entropy,
+        &Place::Value(None),
+        200,
+        &key,
+        &first,
+        &mut later,
+    )?;
+    refusals.push((
+        "a value's generation named in its envelope",
+        seal::sealed_under(&later) == Some((200, handle(&key)))
+            && seal::generation(&before) == Some(0),
+    ));
+    Ok(Envelopes {
+        sizes,
+        flips,
+        refusals,
+    })
+}
+
+/// The envelope's gate lines, and whether every one holds.
+fn envelope_lines(envelopes: &Envelopes, lines: &mut Vec<String>) -> bool {
+    let mut pass = true;
+    for (name, codec, sealed, padded) in &envelopes.sizes {
+        let overhead = sealed - codec;
+        let held = sealed - padded == seal::OVERHEAD as u64;
+        pass &= held;
+        lines.push(super::gate(
+            format!("seal: envelope overhead, {name}"),
+            "bytes",
+            "bytes",
+            (10, 100),
+            (*sealed, *sealed),
+            "= padded + 38",
+            held,
+        ));
+        lines.push(format!(
+            "seal: envelope overhead, {name}: codec {codec} B, padded {padded} B, sealed {sealed} B ({overhead} B over the codec); version 1 {} B",
+            padded + XCHACHA_OVERHEAD
+        ));
+    }
+    for (name, bytes, opened, whole) in &envelopes.flips {
+        let held = *whole && *opened == 0;
+        pass &= held;
+        lines.push(super::gate(
+            format!("seal: envelope round trip and tamper, {name}"),
+            "opened",
+            "flips",
+            (10, 100),
+            (*opened, *opened),
+            "= 0",
+            held,
+        ));
+        lines.push(format!(
+            "seal: envelope round trip and tamper, {name}: {bytes} B, opened untouched {whole}, {bytes} single-byte flips, {opened} opened"
+        ));
+    }
+    for (name, refused) in &envelopes.refusals {
+        pass &= refused;
+        lines.push(super::gate(
+            format!("seal: envelope: {name}"),
+            "refused",
+            "check",
+            (10, 100),
+            (u64::from(*refused), u64::from(*refused)),
+            "= 1",
+            *refused,
+        ));
+    }
+    pass
+}
+
 /// Every act's counters at `n` and `10n` as gate lines, then each act's absolute counts: an act the
 /// design holds fixed (sealing, linking, adding) is held flat, the rest linear.
 pub(crate) fn run() -> Result<Vec<String>, String> {
@@ -1135,6 +1403,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
             *refused,
         ));
     }
+    pass &= envelope_lines(&envelopes([5; 32]).map_err(fail)?, &mut lines);
     if pass {
         Ok(lines)
     } else {

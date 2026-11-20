@@ -196,6 +196,11 @@ export const DIGEST_DECLARATION = {
     hash: "sha256",
     about: "What a sealed value is bound to: its keyring, table and field.",
   },
+  sealFrontier: {
+    path: "seal/frontier",
+    hash: "sha256",
+    about: "The frontier a sealed log row's writer authored it at, which its envelope binds.",
+  },
   sealDraw: {
     path: "seal/draw",
     hash: "hmac",

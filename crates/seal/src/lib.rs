@@ -1,8 +1,8 @@
 //! End-to-end sealing on the device: a device's keys from its replica's Ed25519 seed; keyrings,
 //! each a signed hash-chain log of members and generations of an X25519 key; HPKE wraps (RFC
-//! 9180) of a generation to each member; sender records, each a sender key a device drew wrapped
-//! to a generation and signed; and sealed values, XChaCha20-Poly1305 envelopes of Padmé-padded
-//! codec values (docs/spec/fields/sealed.yaml; docs/spec/sync/keys.yaml).
+//! 9180) of a generation to each member; sender records, each a sender key a writer drew wrapped
+//! to a generation, naming the writer, and signed; and sealed values and log rows, AES-256-GCM-SIV
+//! envelopes of Padmé-padded plaintexts (docs/spec/fields/sealed.yaml; docs/spec/sync/keys.yaml).
 //!
 //! Every key, nonce and HPKE ephemeral comes from the ratcheted sealing stream ([`Entropy`]); no
 //! call reads the OS. Every layout is generated (`layout`, from
@@ -19,7 +19,9 @@ mod seed;
 mod wrap;
 
 pub use entropy::Entropy;
-pub use envelope::{Bound, NONCE, OVERHEAD, TAG, VERSION, link, sealed_under, unlink};
+pub use envelope::{
+    Bound, HANDLE, NONCE, OVERHEAD, Place, TAG, VERSION, generation, link, sealed_under, unlink,
+};
 pub use error::SealError;
 pub use key::{Device, Holder, KEY_ID, Key, agreement};
 pub use log::{Held, Log, Recipient, committed};

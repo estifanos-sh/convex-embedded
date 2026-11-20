@@ -508,6 +508,14 @@ impl Log {
         self.pins.contains(root)
     }
 
+    /// The generation an envelope names by its ordinal among the log's `Key` entries: its id and
+    /// public half (docs/spec/fields/sealed.yaml, Envelope).
+    #[must_use]
+    pub fn generation(&self, at: u32) -> Option<(&[u8; KEY_ID], &[u8; 32])> {
+        let generation = self.generations.get(usize::try_from(at).ok()?)?;
+        Some((&generation.id, &generation.recipient))
+    }
+
     /// Opens the newest generation's wrap to `holder`, checking its id and that its public half is
     /// the one the log names (docs/spec/sync/keys.yaml, Recipient).
     ///
@@ -548,7 +556,7 @@ impl Log {
             .ok_or_else(|| SealError::unadmitted("a sender record of no generation"))?;
         verify(
             &record.signer,
-            &sender_message(&self.root, key.id(), id, &record.wrap)?,
+            &sender_message(&self.root, key.id(), id, &record.writer, &record.wrap)?,
             &record.signature,
         )?;
         if !admits.admits(held, &record.signer) {
@@ -611,6 +619,7 @@ fn sender_message(
     root: &Digest,
     generation: &[u8; KEY_ID],
     sender: &[u8; KEY_ID],
+    writer: &[u8; 16],
     wrap: &Wrap,
 ) -> Result<Message, SealError> {
     let mut hash = Hasher::new(Domain::SEAL_WRAP);
@@ -620,6 +629,7 @@ fn sender_message(
         out.raw(root);
         out.raw(generation);
         out.raw(sender);
+        out.raw(writer);
         out.raw(&wrapped);
     })
 }
@@ -667,8 +677,9 @@ impl Entry {
 }
 
 impl Sender {
-    /// The sender record `device` signs for the sender key it drew for `generation` of the keyring
-    /// `root`: the key wrapped to the generation's public half (docs/spec/sync/keys.yaml, Sender).
+    /// The sender record `device` signs for the sender key its `writer` drew for `generation` of
+    /// the keyring `root`: the key wrapped to the generation's public half, naming the writer whose
+    /// log rows it seals (docs/spec/sync/keys.yaml, Sender).
     ///
     /// # Errors
     /// A generation public half that is not a key.
@@ -677,13 +688,15 @@ impl Sender {
         entropy: &mut Entropy,
         root: &Digest,
         generation: (&[u8; KEY_ID], &[u8; 32]),
+        writer: &[u8; 16],
         sender: &Key,
     ) -> Result<Self, SealError> {
         let (id, recipient) = generation;
         let wrap = wrap(entropy, root, recipient, sender)?;
-        let signature = device.sign(&sender_message(root, id, sender.id(), &wrap)?);
+        let signature = device.sign(&sender_message(root, id, sender.id(), writer, &wrap)?);
         Ok(Self {
             signer: device.key(),
+            writer: *writer,
             wrap,
             signature,
         })

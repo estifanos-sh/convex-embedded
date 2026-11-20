@@ -1,4 +1,4 @@
-use chacha20poly1305::{KeyInit as _, XChaCha20Poly1305};
+use aes_gcm_siv::{Aes256GcmSiv, KeyInit as _};
 use hkdf::Hkdf;
 use hpke::{Deserializable as _, Serializable as _};
 use sha2::Sha256;
@@ -61,9 +61,9 @@ impl Key {
         Holder::new(private?)
     }
 
-    pub(crate) fn aead(&self) -> Result<XChaCha20Poly1305, SealError> {
+    pub(crate) fn aead(&self) -> Result<Aes256GcmSiv, SealError> {
         let mut key = Self::expand(&self.secret, AEAD)?;
-        let cipher = XChaCha20Poly1305::new((&key).into());
+        let cipher = Aes256GcmSiv::new((&key).into());
         key.zeroize();
         Ok(cipher)
     }

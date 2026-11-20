@@ -37,12 +37,16 @@ export interface Wrap {
 }
 export interface Sender {
   signer: Uint8Array;
+  writer: Uint8Array;
   wrap: Wrap;
   signature: Uint8Array;
 }
 export interface Header {
   version: number;
-  key: Uint8Array;
+  generation: number;
+}
+export interface Named {
+  sender: Uint8Array;
   nonce: Uint8Array;
 }
 
@@ -126,7 +130,7 @@ export function writeLink(out: Writer, value: Link): void {
   out.raw(value.sealed);
 }
 export function readLink(input: Reader): Link {
-  const $nonce = input.take(24);
+  const $nonce = input.take(12);
   const $sealed = input.take(48);
   const result: Link = { nonce: $nonce, sealed: $sealed };
   return result;
@@ -261,25 +265,35 @@ export function readWrap(input: Reader): Wrap {
 }
 export function writeSender(out: Writer, value: Sender): void {
   out.raw(value.signer);
+  out.raw(value.writer);
   writeWrap(out, value.wrap);
   out.raw(value.signature);
 }
 export function readSender(input: Reader): Sender {
   const $signer = input.take(32);
+  const $writer = input.take(16);
   const $wrap = readWrap(input);
   const $signature = input.take(64);
-  const result: Sender = { signer: $signer, wrap: $wrap, signature: $signature };
+  const result: Sender = { signer: $signer, writer: $writer, wrap: $wrap, signature: $signature };
   return result;
 }
 export function writeHeader(out: Writer, value: Header): void {
   out.u32(value.version);
-  out.raw(value.key);
-  out.raw(value.nonce);
+  out.u32(value.generation);
 }
 export function readHeader(input: Reader): Header {
   const $version = input.u32();
-  const $key = input.take(16);
-  const $nonce = input.take(24);
-  const result: Header = { version: $version, key: $key, nonce: $nonce };
+  const $generation = input.u32();
+  const result: Header = { version: $version, generation: $generation };
+  return result;
+}
+export function writeNamed(out: Writer, value: Named): void {
+  out.raw(value.sender);
+  out.raw(value.nonce);
+}
+export function readNamed(input: Reader): Named {
+  const $sender = input.take(8);
+  const $nonce = input.take(12);
+  const result: Named = { sender: $sender, nonce: $nonce };
   return result;
 }
