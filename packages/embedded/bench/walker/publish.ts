@@ -23,6 +23,7 @@ import { FileSlot } from "../../src/node/slot";
 import { Host } from "../../src/storage/host";
 import { Answers } from "../../src/client/answers";
 import { Watch } from "../../src/client/watch";
+import { PatchCost } from "./patched";
 import { Reader } from "../../src/lib/reader";
 import { Transition } from "../../src/lib/transition";
 import { Writer } from "../../src/lib/writer";
@@ -178,6 +179,16 @@ export class PublishCost {
         `gate ${JSON.stringify({ item: "W4", gate: `publish ${name} (TS)`, unit, n, m: 10 * n, at, atM, bound: "= 0", pass })}`,
       );
     }
+    const spliced = PatchCost.splices(n);
+    const splicedM = PatchCost.splices(10 * n);
+    lines.push(
+      `gate ${JSON.stringify({ item: "S1", gate: "publish splices (TS)", unit: "elements moved landing rows / 100 splices", n, m: 10 * n, at: spliced.moved, atM: splicedM.moved, ratio: splicedM.moved / spliced.moved, bound: `<= 2 (rows + put): ${spliced.bound}, ${splicedM.bound}`, pass: spliced.moved <= spliced.bound && splicedM.moved <= splicedM.bound })}`,
+    );
+    const differ = PatchCost.landed(n);
+    const differM = PatchCost.landed(10 * n);
+    lines.push(
+      `gate ${JSON.stringify({ item: "S1", gate: "publish landed (TS)", unit: "random edit sets landing other than from scratch", n, m: 10 * n, at: differ, atM: differM, bound: "= 0", pass: differ === 0 && differM === 0 })}`,
+    );
     return { lines, flat: lines.every((line) => line.includes('"pass":true')) };
   }
 

@@ -727,6 +727,17 @@ C ABI `cem_give`, the core thread's pass starting (its first allocation after th
 returned), the performer's entry and exit, the caller waking and `cem_frame`; and per turn its
 wall and thread CPU time, instructions retired and cycles.
 
+### The publish gates
+
+`walker publish` (`bench/walker/publish.ts`, a row of `--race scale`) lands a watch's answers through
+the host's `Watch` and `Patch` (docs/spec/queries/watches.yaml, Shared), each gate at `n` and `10n`:
+the decodes, edit bytes, name characters and file reads of a two-row change (`H1`, `H8`, `H7`), and
+the URLs two racing subscribers are handed and keep (`W4`). From `bench/walker/patched.ts`, `S1`:
+the elements the array methods and iterators move landing `rows / 100` scattered splices, addressed
+as the core addresses them, at most twice the rows and what they put; and random splice, set and
+text edits in any order, landed against a from-scratch apply of each edit in turn, none differing in
+a value, in which containers keep their identity or the values handed to `removed`.
+
 ### The gap table
 
 `gap` prints one table, medians over 20 interleaved rounds, ratio ours over plain Convex (below 1x is
