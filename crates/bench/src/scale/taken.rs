@@ -377,7 +377,29 @@ fn typed(pack: &str, dir: &Path) -> Result<bool, String> {
         || Ok(()),
     ));
     stopping.recv_timeout(HANG).ok();
-    Ok(lacking == 0 && ended == "abc")
+    let lost = u64::from(ended != "abc");
+    for (name, unit, count) in [
+        (
+            "answers handed after a later write that lack it",
+            "answers",
+            u64::try_from(lacking).unwrap_or(u64::MAX),
+        ),
+        ("notes not ending as typed", "notes", lost),
+    ] {
+        println!(
+            "{}",
+            super::gate(
+                "Taken",
+                name,
+                unit,
+                (1, 1),
+                (count, count),
+                "= 0",
+                count == 0
+            )
+        );
+    }
+    Ok(lacking == 0 && lost == 0)
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {

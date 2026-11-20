@@ -19,9 +19,20 @@ use super::driver::{prepare, store};
 const TABLE: &str = "notes";
 const FIELD: &str = "items";
 
+/// A list whose items hold a text, which the field log keeps: a list of plain values or plain
+/// maps is held, and a held record mints no clock.
 fn list() -> Value {
-    let mut shape = Object::new();
-    shape.insert("kind", Value::String("list".to_owned()));
+    let kind = |kind: &str| Object::from([("kind".to_owned(), Value::String(kind.to_owned()))]);
+    let mut item = kind("map");
+    item.insert(
+        "keys",
+        Value::Object(Object::from([(
+            "title".to_owned(),
+            Value::Object(kind("text")),
+        )])),
+    );
+    let mut shape = kind("list");
+    shape.insert("item", Value::Object(item));
     Value::Object(shape)
 }
 

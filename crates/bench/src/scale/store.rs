@@ -2820,8 +2820,11 @@ pub(super) fn doubled(dir: &Path, held: usize) -> Result<u64, StorageError> {
     Ok(older)
 }
 
-/// docs/spec/storage/outbox.md, Restored
+/// docs/spec/storage/outbox.md, Restored. The disk fills between the copies: every write past
+/// [`FULL`] fails, which the older copy's small rows never make and the newer copy's rows, whose
+/// frames the log writes a window at a time, each do.
 pub(super) fn doubled_full(dir: &Path, held: usize) -> Result<u64, StorageError> {
+    const FULL: usize = storage::STEP / 16;
     let path = fresh(dir, &format!("scale-doubled-full-{held}"));
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
     let store = EmbeddedStore::open(
@@ -2833,7 +2836,7 @@ pub(super) fn doubled_full(dir: &Path, held: usize) -> Result<u64, StorageError>
         inputs.now,
     )?;
     store.migration().prepare(&keeping())?;
-    drafted(&store, held, true, 1, storage::STEP)?;
+    drafted(&store, held, true, 1, FULL / 16)?;
     store.outbox().keep()?;
     drafted(&store, held, false, 2, 2 * storage::STEP)?;
     store.outbox().keep()?;
@@ -2841,7 +2844,7 @@ pub(super) fn doubled_full(dir: &Path, held: usize) -> Result<u64, StorageError>
     drop(store);
     let store = reopen(&path, true)?;
     store.migration().prepare(&keeping())?;
-    storage::FILES.fill(3 * storage::STEP as u64 / 2);
+    storage::FILES.fill(FULL as u64);
     let failed = store.outbox().restore().is_err();
     storage::FILES.fill(0);
     store.outbox().restore()?;

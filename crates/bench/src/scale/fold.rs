@@ -1,7 +1,8 @@
 //! `fold [dir]`: the device's field log against a deployment played in process
 //! (docs/spec/fields/log.yaml, Flipped; docs/spec/fields/merge.yaml, Pending, Ready, Carried), on
-//! the kinds it still holds: a tree's nests and moves (`deep`). A text is held
-//! (`storage::held`), and its rows count on the held path in `bench merge chunk held`.
+//! the kinds it still holds: a tree's nests and moves (`deep`), the tree's nodes holding a text so
+//! the log keeps it. A text, and a tree of plain maps, is held (`storage::held`), and its rows
+//! count on the held path in `bench merge chunk held`.
 
 #![expect(
     clippy::use_debug,
@@ -31,6 +32,7 @@ pub(super) const BODY: &str = "body";
 pub(super) const KINDS: &str = "kinds";
 pub(super) const OUTLINES: &str = "outlines";
 const OUTLINE: &str = "outline";
+const LABEL: &str = "label";
 pub(super) const NOTE: &str = "note";
 pub(super) const PAGES: &str = "pages";
 pub(super) const DOC: &str = "doc";
@@ -138,10 +140,19 @@ pub(super) fn schema() -> StoreSchema {
                             ("kind".to_owned(), Value::String("tree".to_owned())),
                             (
                                 "item".to_owned(),
-                                Value::Object(Object::from([(
-                                    "kind".to_owned(),
-                                    Value::String("map".to_owned()),
-                                )])),
+                                Value::Object(Object::from([
+                                    ("kind".to_owned(), Value::String("map".to_owned())),
+                                    (
+                                        "keys".to_owned(),
+                                        Value::Object(Object::from([(
+                                            LABEL.to_owned(),
+                                            Value::Object(Object::from([(
+                                                "kind".to_owned(),
+                                                Value::String("text".to_owned()),
+                                            )])),
+                                        )])),
+                                    ),
+                                ])),
                             ),
                         ])))),
                         member: None,
@@ -739,6 +750,12 @@ impl Device {
     }
 }
 
+/// The outline's kind: a tree whose nodes may hold a text, which the field log keeps; a tree of
+/// plain maps is held (`storage::held`).
+fn outlined() -> Kind {
+    Kind::Tree(Box::new(Kind::Map(vec![(LABEL.to_owned(), Kind::Text)])))
+}
+
 fn chain(levels: usize) -> Value {
     let node = |children| {
         Value::Object(Object::from([(
@@ -874,7 +891,7 @@ pub(super) fn unshown(dir: &Path) -> Result<usize, Failed> {
     const CHAIN: usize = 4;
     const PLACED: usize = 6;
     let mut device = Device::open_on(dir, "fold-unshown", OUTLINES, OUTLINE)?;
-    let kind = Kind::Tree(Box::new(Kind::Map(Vec::new())));
+    let kind = outlined();
     let mut model = Fold::new(kind.clone(), Fold::TOP);
     let mut moving = Fold::new(kind, Fold::TOP);
     let first = device.put(outline(Value::Array(vec![chain(CHAIN), chain(1)])))?;
@@ -946,7 +963,7 @@ fn deep(dir: &Path, how: Deep) -> Result<bool, Failed> {
         Deep::Rotated => "rotated",
     };
     let mut device = Device::open_on(dir, &format!("fold-deep-{label}"), OUTLINES, OUTLINE)?;
-    let kind = Kind::Tree(Box::new(Kind::Map(Vec::new())));
+    let kind = outlined();
     let other = Writer([7; sequence::WRITER]);
     let mut model = Fold::new(kind, Fold::TOP);
     let first = device.put(outline(Value::Array(vec![chain(CHAIN), chain(1)])))?;
@@ -1076,7 +1093,7 @@ fn deep(dir: &Path, how: Deep) -> Result<bool, Failed> {
 fn deep_pushed(dir: &Path) -> Result<bool, Failed> {
     let mut device = Device::open_on(dir, "fold-deep-pushed", OUTLINES, OUTLINE)?;
     let other = Writer([7; sequence::WRITER]);
-    let mut model = Fold::new(Kind::Tree(Box::new(Kind::Map(Vec::new()))), Fold::TOP);
+    let mut model = Fold::new(outlined(), Fold::TOP);
     let first = device.put(outline(Value::Array(vec![chain(4), chain(1)])))?;
     device.merged(&first)?;
     let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
@@ -1141,7 +1158,7 @@ fn deep_pushed(dir: &Path) -> Result<bool, Failed> {
 fn deep_foreign(dir: &Path) -> Result<bool, Failed> {
     let mut device = Device::open_on(dir, "fold-deep-foreign", OUTLINES, OUTLINE)?;
     let other = Writer([7; sequence::WRITER]);
-    let mut model = Fold::new(Kind::Tree(Box::new(Kind::Map(Vec::new()))), 0);
+    let mut model = Fold::new(outlined(), 0);
     let first = device.put(outline(Value::Array(vec![chain(1)])))?;
     device.merged(&first)?;
     let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
@@ -1193,7 +1210,7 @@ fn deep_foreign(dir: &Path) -> Result<bool, Failed> {
 fn deep_shared(dir: &Path) -> Result<bool, Failed> {
     let mut device = Device::open_on(dir, "fold-deep-shared", OUTLINES, OUTLINE)?;
     let other = Writer([7; sequence::WRITER]);
-    let mut model = Fold::new(Kind::Tree(Box::new(Kind::Map(Vec::new()))), Fold::TOP);
+    let mut model = Fold::new(outlined(), Fold::TOP);
     let first = device.put(outline(Value::Array(vec![chain(4), chain(1)])))?;
     device.merged(&first)?;
     let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
@@ -1250,7 +1267,7 @@ fn deep_shared(dir: &Path) -> Result<bool, Failed> {
 fn deep_headed(dir: &Path) -> Result<bool, Failed> {
     let mut device = Device::open_on(dir, "fold-deep-headed", OUTLINES, OUTLINE)?;
     let other = Writer([7; sequence::WRITER]);
-    let mut model = Fold::new(Kind::Tree(Box::new(Kind::Map(Vec::new()))), Fold::TOP);
+    let mut model = Fold::new(outlined(), Fold::TOP);
     let first = device.put(outline(Value::Array(vec![chain(4), chain(1)])))?;
     device.merged(&first)?;
     let Some(base) = first.row.map(|row| stamped(&row, 1)) else {

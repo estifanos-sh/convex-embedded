@@ -45,6 +45,7 @@ const TEXTS: &str = "texts";
 const RICHES: &str = "riches";
 const MAPS: &str = "maps";
 const TREE: &str = "tree";
+const LABEL: &str = "label";
 
 pub(super) fn kinds() -> Vec<MergeFieldDef> {
     let list = |field, item: &str| {
@@ -61,7 +62,7 @@ pub(super) fn kinds() -> Vec<MergeFieldDef> {
         shaped(
             TREE,
             MergeFieldKind::Tree,
-            Some(r#"{"kind":"tree","item":{"kind":"map"}}"#),
+            Some(r#"{"kind":"tree","item":{"kind":"map","keys":{"label":{"kind":"text"}}}}"#),
         ),
         shaped(COUNT, MergeFieldKind::Count, None),
         shaped(SET, MergeFieldKind::Set, None),
@@ -360,54 +361,38 @@ pub(super) fn text() -> Edited {
     }
 }
 
-fn edited() -> [Edited; 4] {
+/// The kinds the field log keeps, each rewritten in place at a fixed size: lists whose items hold
+/// a text or a rich text. A count, a set, a map, and a list or tree of plain values or
+/// maps are held (`storage::held`), and their records count on the held path in
+/// `bench merge chunk held`.
+fn edited() -> [Edited; 2] {
     const SLOTS: usize = 8;
     [
         Edited {
-            name: "count ",
+            name: "list of texts ",
             table: KINDS,
-            field: COUNT,
-            kind: Kind::Count,
-            start: |_| Value::Float64(0.0),
-            next: |value, _| counted(value, 0),
-        },
-        Edited {
-            name: "list ",
-            table: KINDS,
-            field: LIST,
-            kind: Kind::List(Box::new(Kind::Value)),
-            start: |_| Value::Array((0..SLOTS).map(plain).collect()),
+            field: TEXTS,
+            kind: Kind::List(Box::new(texted(Kind::Text))),
+            start: |_| Value::Array((0..SLOTS).map(word).collect()),
             next: |value, at| {
                 if let Value::Array(items) = value
                     && let Some(slot) = items.get_mut(at % SLOTS)
                 {
-                    *slot = plain(SLOTS + at);
+                    *slot = word(SLOTS + at);
                 }
             },
         },
         Edited {
-            name: "map ",
+            name: "list of rich texts ",
             table: KINDS,
-            field: MAP,
-            kind: Kind::Map(Vec::new()),
-            start: |_| Value::Object(Object::from([("n".to_owned(), plain(0))])),
-            next: |value, at| {
-                if let Value::Object(object) = value {
-                    object.insert("n", plain(at));
-                }
-            },
-        },
-        Edited {
-            name: "set ",
-            table: KINDS,
-            field: SET,
-            kind: Kind::Set,
-            start: |_| Value::Array(vec![Value::String("a".to_owned())]),
+            field: RICHES,
+            kind: Kind::List(Box::new(texted(Kind::Rich))),
+            start: |_| Value::Array((0..SLOTS).map(marked).collect()),
             next: |value, at| {
                 if let Value::Array(items) = value
-                    && let Some(slot) = items.last_mut()
+                    && let Some(slot) = items.get_mut(at % SLOTS)
                 {
-                    *slot = Value::String(format!("m{at:08}"));
+                    *slot = marked(SLOTS + at);
                 }
             },
         },
@@ -473,8 +458,7 @@ fn applied(dir: &Path, edit: &Edited, size: usize, n: usize, own: bool) -> Resul
     })
 }
 
-/// An answer applied to each kind the field log holds, its own or another writer's rows. A text
-/// is held (`storage::held`): its rows count on the held path in `bench merge chunk held`.
+/// An answer applied to each kind the field log holds, its own or another writer's rows.
 fn texts(dir: &Path) -> Result<bool, Failed> {
     let (n, chars) = (500, 100);
     let mut held = true;
@@ -498,41 +482,6 @@ fn texts(dir: &Path) -> Result<bool, Failed> {
         }
     }
     Ok(held)
-}
-
-fn tally() -> Edited {
-    Edited {
-        name: "tally ",
-        table: KINDS,
-        field: COUNT,
-        kind: Kind::Count,
-        start: |_| Value::Float64(0.0),
-        next: |value, _| counted(value, 0),
-    }
-}
-
-fn keyed() -> Edited {
-    Edited {
-        name: "keyed ",
-        table: KINDS,
-        field: MAP,
-        kind: Kind::Map(Vec::new()),
-        start: |_| Value::Object(Object::new()),
-        next: |value, at| {
-            if let Value::Object(object) = value {
-                object.insert(format!("k{at}"), plain(at));
-            }
-        },
-    }
-}
-
-fn refused_on(dir: &Path, edit: &Edited, chars: usize, n: usize) -> Result<(u64, u64), Failed> {
-    let label = format!("fielded-refusal-{}{chars}-{n}", edit.name.trim_end());
-    let (landed, sent) = offline(dir, &label, edit, chars, n)?;
-    let first = sent.first().ok_or_else(|| failed("no write is held"))?;
-    let (usage, settled) = HEAP.measure(|| landed.device.rejected(first));
-    settled?;
-    Ok((usage.blocks, usage.allocated))
 }
 
 struct Appended {
@@ -571,27 +520,20 @@ fn appended(
     })
 }
 
-fn listed(value: &mut Value, at: usize) {
-    let item = Value::Object(Object::from([("n".to_owned(), Value::Float64(at as f64))]));
+fn worded(value: &mut Value, at: usize) {
+    let item = word(at);
     match value {
         Value::Array(items) => items.push(item),
         _ => *value = Value::Array(vec![item]),
     }
 }
 
-fn counted(value: &mut Value, _: usize) {
-    *value = match value {
-        Value::Float64(count) => Value::Float64(*count + 1.0),
-        _ => Value::Float64(1.0),
-    };
-}
-
 fn appends(dir: &Path) -> Result<bool, Failed> {
     let n = 500;
-    let list = || Kind::List(Box::new(Kind::Value));
+    let list = || Kind::List(Box::new(texted(Kind::Text)));
     let (small, large) = (
-        appended(dir, LIST, list(), listed, n)?,
-        appended(dir, LIST, list(), listed, 10 * n)?,
+        appended(dir, TEXTS, list(), worded, n)?,
+        appended(dir, TEXTS, list(), worded, 10 * n)?,
     );
     let at = n as u64;
     let mut held = super::linear(
@@ -618,26 +560,6 @@ fn appends(dir: &Path) -> Result<bool, Failed> {
         small.peak,
         large.peak,
     );
-    let (small, large) = (
-        appended(dir, COUNT, Kind::Count, counted, n)?,
-        appended(dir, COUNT, Kind::Count, counted, 10 * n)?,
-    );
-    held &= super::flat(
-        "append",
-        "count append",
-        "allocations a read and write",
-        at,
-        small.blocks,
-        large.blocks,
-    );
-    held &= super::flat(
-        "append",
-        "pending counts peak",
-        "peak bytes",
-        at,
-        small.peak,
-        large.peak,
-    );
     Ok(held)
 }
 
@@ -646,14 +568,6 @@ struct Shaped {
     field: &'static str,
     kind: Kind,
     item: fn(usize) -> Value,
-}
-
-fn plain(at: usize) -> Value {
-    Value::Float64(at as f64)
-}
-
-fn mapped(at: usize) -> Value {
-    Value::Object(Object::from([("n".to_owned(), plain(at))]))
 }
 
 fn word(at: usize) -> Value {
@@ -676,7 +590,7 @@ fn marked(at: usize) -> Value {
 fn node(at: usize) -> Value {
     Value::Object(Object::from([
         ("children".to_owned(), Value::Array(Vec::new())),
-        ("n".to_owned(), plain(at)),
+        (LABEL.to_owned(), Value::String(format!("item {at}"))),
     ]))
 }
 
@@ -765,18 +679,6 @@ fn edits(dir: &Path) -> Result<bool, Failed> {
     let list = |item| Kind::List(Box::new(item));
     let shapes = [
         Shaped {
-            name: "list",
-            field: LIST,
-            kind: list(Kind::Value),
-            item: plain,
-        },
-        Shaped {
-            name: "list of maps",
-            field: MAPS,
-            kind: list(Kind::Map(Vec::new())),
-            item: mapped,
-        },
-        Shaped {
             name: "list of texts",
             field: TEXTS,
             kind: list(texted(Kind::Text)),
@@ -791,7 +693,7 @@ fn edits(dir: &Path) -> Result<bool, Failed> {
         Shaped {
             name: "tree",
             field: TREE,
-            kind: Kind::Tree(Box::new(Kind::Map(Vec::new()))),
+            kind: Kind::Tree(Box::new(Kind::Map(vec![(LABEL.to_owned(), Kind::Text)]))),
             item: node,
         },
     ];
@@ -817,61 +719,8 @@ fn edits(dir: &Path) -> Result<bool, Failed> {
     Ok(held)
 }
 
-fn refused_all_on(dir: &Path, edit: &Edited, chars: usize, n: usize) -> Result<u64, Failed> {
-    let label = format!("fielded-refused-all-{}{chars}-{n}", edit.name.trim_end());
-    let (landed, sent) = offline(dir, &label, edit, chars, n)?;
-    let (usage, settled) = HEAP.measure(|| -> Result<(), Failed> {
-        for one in &sent {
-            landed.device.rejected(one)?;
-        }
-        Ok(())
-    });
-    settled?;
-    Ok(usage.blocks)
-}
-
-fn independent(dir: &Path) -> Result<bool, Failed> {
-    let mut held = true;
-    held &= super::flat(
-        3,
-        "refusal of a row nothing stands on",
-        "allocations",
-        500,
-        refused_on(dir, &tally(), 0, 500)?.0,
-        refused_on(dir, &tally(), 0, 5_000)?.0,
-    );
-    held &= super::linear(
-        3,
-        "refusal of every pending count",
-        "allocations",
-        500,
-        refused_all_on(dir, &tally(), 0, 500)?,
-        refused_all_on(dir, &tally(), 0, 5_000)?,
-    );
-    let (small, large) = (
-        refused_all_on(dir, &keyed(), 0, 100)?,
-        refused_all_on(dir, &keyed(), 0, 1_000)?,
-    );
-    let pass = large <= 200 * small.max(1);
-    println!(
-        "{}",
-        super::gate(
-            3,
-            "refusal of every pending key, a render of the value each",
-            "allocations",
-            (100, 1_000),
-            (small, large),
-            "<= 200x",
-            pass
-        )
-    );
-    held &= pass;
-    Ok(held)
-}
-
 pub(super) fn run(dir: &Path) -> Result<bool, Failed> {
     let mut held = texts(dir)?;
-    held &= independent(dir)?;
     held &= appends(dir)?;
     held &= edits(dir)?;
     held &= super::exited::run(dir)?;
