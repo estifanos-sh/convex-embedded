@@ -858,27 +858,21 @@ impl Containers {
     }
 
     /// Each record that read retired chunk `inc` of container `at` reads, of its parts `incs`,
-    /// those its ops' keys translate into: each span it names and each item's key in the view's
-    /// index, or in the head's where the view's no longer holds it (the record's own drop); a key
-    /// that names a part already reads that part.
+    /// those its ops' spans translate into. A record that names an item by id reads every part:
+    /// the item's entry now may stand apart from where it stood when the record folded (a pending
+    /// move out of `inc`), so only the whole chunk's parts keep the record's read of it.
     fn reread(&mut self, at: usize, inc: Inc, incs: &[Inc]) -> Result<(), StorageError> {
         let doc = (at, Read::Chunk(inc));
         let Some(readers) = self.readers.remove(&doc) else {
             return Ok(());
         };
         let own = self.own_index();
-        let (Some(address), Some(head), Some(view)) =
-            (self.addresses.get(at), self.head.get(at), self.view.get(at))
-        else {
+        let (Some(address), Some(head)) = (self.addresses.get(at), self.head.get(at)) else {
             return Err(lost("container"));
-        };
-        let index = if view.index.shelves().is_empty() {
-            &head.index
-        } else {
-            &view.index
         };
         for counter in readers {
             let mut spans: Vec<Span> = Vec::new();
+            let mut whole = false;
             let ops = self
                 .records
                 .get(&counter)
@@ -888,24 +882,13 @@ impl Containers {
                 .flat_map(|edited| edited.ops.iter());
             for op in ops {
                 spans.extend(op.spans().iter().cloned());
-                for id in named(op) {
-                    let id = id.resolved(&[own]).map_err(crate::fields::engine)?;
-                    let number = index.find(&id).map_err(crate::fields::engine)?;
-                    let mut placed = view.ids.get(&number).and_then(|ids| ids.get(&id));
-                    if placed.is_none() {
-                        let number = head.index.find(&id).map_err(crate::fields::engine)?;
-                        placed = head.ids.get(&number).and_then(|ids| ids.get(&id));
-                    }
-                    if let Some(placed) = placed {
-                        spans.push(Span {
-                            run: Run::clone(&placed.run),
-                            off: placed.off,
-                            len: 1,
-                        });
-                    }
-                }
+                whole |= names(op);
             }
-            let reached = reached(&head.maps, inc, incs, spans, own)?;
+            let reached = if whole {
+                incs.to_vec()
+            } else {
+                reached(&head.maps, inc, incs, spans, own)?
+            };
             let reads = self.reads.entry(counter).or_default();
             reads.retain(|read| *read != doc);
             for part in reached {
@@ -1879,7 +1862,7 @@ fn reached(
             let lo = incs.iter().position(|part| *part == first);
             let hi = incs.iter().position(|part| *part == last);
             let (Some(lo), Some(hi)) = (lo, hi) else {
-                continue;
+                return Ok(incs.to_vec());
             };
             incs.get(lo..=hi).unwrap_or_default().to_vec()
         } else if maps.holds(standing) {
@@ -1893,7 +1876,7 @@ fn reached(
             }
             parts
         } else {
-            continue;
+            return Ok(incs.to_vec());
         };
         for part in parts {
             if incs.contains(&part) && !reached.contains(&part) {
@@ -1905,17 +1888,16 @@ fn reached(
 }
 
 /// The items an op names by id: the one it drops, moves, sets or hangs, and a node's parent.
-fn named(op: &Op) -> Vec<ItemId> {
+fn names(op: &Op) -> bool {
     match op {
-        Op::Drop { id } | Op::Move { id, .. } | Op::Set { id, .. } => vec![*id],
-        Op::Hang { id, parent, .. } => std::iter::once(*id).chain(*parent).collect(),
-        Op::Nest { parent, .. } => parent.iter().copied().collect(),
-        Op::Ahead(inner) => named(inner),
+        Op::Drop { .. } | Op::Move { .. } | Op::Set { .. } | Op::Hang { .. } => true,
+        Op::Nest { parent, .. } => parent.is_some(),
+        Op::Ahead(inner) => names(inner),
         Op::Insert { .. }
         | Op::Delete { .. }
         | Op::Mark { .. }
         | Op::Put { .. }
-        | Op::Keyed { .. } => Vec::new(),
+        | Op::Keyed { .. } => false,
     }
 }
 
