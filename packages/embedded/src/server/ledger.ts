@@ -47,6 +47,8 @@ const key = (table: string, id: string): string => `${table}\u0000${id}`;
 export class Ledger {
   readonly #rows = new Map<string, Touched>();
   readonly #values = new Map<string, Written>();
+  /** The rows of `#values` that may hold a value their row does not, which a seat walks alone. */
+  readonly #unseated = new Set<string>();
   #order = 0;
   #inserts = 0;
   /** How many rows of each table the run and its nested calls inserted. */
@@ -96,6 +98,7 @@ export class Ledger {
     const { fields } = this.#written(table, id);
     const order = fields.get(field)?.order ?? this.#order++;
     fields.set(field, { value, known: true, seated, order });
+    if (!seated) this.#unseated.add(key(table, id));
   }
 
   /** The value an insert of row `id` wrote: the row holds it, until `write` replaces it. */
@@ -106,6 +109,7 @@ export class Ledger {
   /** Row `id` was deleted: the values the run wrote to it are gone with it, as Convex's are. */
   drop(table: string, id: string): void {
     this.#values.delete(key(table, id));
+    this.#unseated.delete(key(table, id));
   }
 
   #written(table: string, id: string): Written {
@@ -190,12 +194,17 @@ export class Ledger {
   unseated(
     inserted: boolean,
   ): Array<{ table: string; id: string; fields: Array<{ field: string; value: unknown }> }> {
-    return [...this.#values].flatMap(([row, { table, id, fields }]) => {
+    return [...this.#unseated].flatMap((row) => {
+      const written = this.#values.get(row);
       if (inserted && this.#rows.get(row)?.inserted !== true) return [];
-      const unseated = [...fields].flatMap(([field, { value, seated }]) =>
+      const unseated = [...(written?.fields ?? [])].flatMap(([field, { value, seated }]) =>
         seated ? [] : [{ field, value }],
       );
-      return unseated.length === 0 ? [] : [{ table, id, fields: unseated }];
+      if (written === undefined || unseated.length === 0) {
+        this.#unseated.delete(row);
+        return [];
+      }
+      return [{ table: written.table, id: written.id, fields: unseated }];
     });
   }
 
@@ -203,6 +212,7 @@ export class Ledger {
   seated(table: string, id: string): void {
     for (const entry of this.#values.get(key(table, id))?.fields.values() ?? [])
       entry.seated = true;
+    this.#unseated.delete(key(table, id));
   }
 
   /** What a nested call reports up to its caller: each row and each field it and its calls wrote. */

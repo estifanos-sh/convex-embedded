@@ -646,7 +646,9 @@ counting work at n and 10n and red past its bound: `walker bound`, the map and s
 record of a push call touches in its lineage lookups (`clear`, `find`, `bind`) after 200, then
 2,000, earlier records each named a minted id, one the deployment does not hold yet and one a
 lookup finds, within 2x (docs/spec/storage/ids.md, Behind; docs/spec/fields/lineage.yaml, Shared,
-`bench/walker/bound.ts`). Elements are counted by `bench/walker/touches.ts`, which patches the `Map`
+`bench/walker/bound.ts`); `walker seats`, the elements one nested call's write of a row and its
+seat touch of the run's ledger after 200, then 2,000, rows each written and seated before a
+nested call, within 2x (docs/spec/mutations/nested.yaml, Seated, `bench/walker/seats.ts`). Elements are counted by `bench/walker/touches.ts`, which patches the `Map`
 and `Set` prototypes around the operation measured.
 
 ### Shapes
