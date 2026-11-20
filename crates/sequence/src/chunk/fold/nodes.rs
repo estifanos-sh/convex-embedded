@@ -224,7 +224,8 @@ impl Fold<'_> {
         let node = self.placed(id, docs)?;
         if let Some(key) = self.locate(id, docs)? {
             let chunk = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
-            chunk.take(&self.router, &key)?;
+            let journal = self.journal.as_mut().map(|journal| &mut journal.patches);
+            chunk.take(&self.router, &key, journal)?;
             self.entry(id, docs)?.remove(id);
             self.regrow(node.parent, node.height(), 0, docs)?;
         }

@@ -256,6 +256,33 @@ pub fn read_spans(reader: &mut Reader<'_>, names: Names) -> Result<Vec<Span>, Re
     Ok(spans)
 }
 
+/// What takes a list chunk back over one put, take or change of an item: the segments a put or a
+/// take replaced, `lo..lo + len` now, as they stood, and the items as they stood. A fold keeps
+/// one for each change of a record it may put back whole, so what it keeps is what the record
+/// changed, never the chunk it changed it in.
+#[derive(Debug)]
+pub struct Patch {
+    inc: Inc,
+    lo: usize,
+    len: usize,
+    segs: Vec<Seg>,
+    items: Was,
+}
+
+#[derive(Debug)]
+enum Was {
+    Put { at: usize, count: usize },
+    Taken { at: usize, item: Item },
+    Changed { at: usize, item: Item },
+}
+
+impl Patch {
+    #[must_use]
+    pub const fn inc(&self) -> Inc {
+        self.inc
+    }
+}
+
 /// One chunk: an incarnation's live text and its marks, or a list's keys and their items, its
 /// segments then holding no text.
 #[derive(Clone, Debug, Default)]
@@ -299,17 +326,29 @@ impl Chunk {
     }
 
     /// Places items at the keys of `keys`, a segment holding no text; a key held already is left
-    /// as it is. Answers whether it placed them.
+    /// as it is. Answers whether it placed them; `journal` takes what takes it back.
     pub fn put(
         &mut self,
         router: &Router,
         keys: Seg,
         items: Vec<Item>,
+        journal: Option<&mut Vec<Patch>>,
     ) -> Result<bool, crate::Error> {
         self.listed()?;
+        let window = match journal {
+            Some(_) => {
+                let at = self.text.upper(router, &keys.key())?;
+                let lo = at.saturating_sub(1);
+                let hi = (at + 1).min(self.text.segs.len());
+                let segs = self.text.segs.get(lo..hi).unwrap_or_default().to_vec();
+                Some((lo, segs, self.text.segs.len()))
+            }
+            None => None,
+        };
         let Some(at) = self.text.place(router, keys)? else {
             return Ok(false);
         };
+        let count = items.len();
         let list = &mut self.listed()?.list;
         if at > list.len() {
             return Err(crate::Error::mismatch(
@@ -317,29 +356,119 @@ impl Chunk {
             ));
         }
         list.splice(at..at, items);
+        if let (Some(journal), Some((lo, segs, before))) = (journal, window) {
+            let len = segs.len() + self.text.segs.len() - before;
+            journal.push(Patch {
+                inc: self.inc,
+                lo,
+                len,
+                segs,
+                items: Was::Put { at, count },
+            });
+        }
         Ok(true)
     }
 
-    /// The item at `key`, taken out with its key; none when no item stands there.
-    pub fn take(&mut self, router: &Router, key: &Span) -> Result<Option<Item>, crate::Error> {
+    /// The item at `key`, taken out with its key; none when no item stands there. `journal`
+    /// takes what takes it back.
+    pub fn take(
+        &mut self,
+        router: &Router,
+        key: &Span,
+        journal: Option<&mut Vec<Patch>>,
+    ) -> Result<Option<Item>, crate::Error> {
         self.listed()?;
-        let held = self.text.strike(router, key)?;
-        let Some(piece) = held.pieces.first() else {
+        let held = self.text.held(router, key)?;
+        let (Some(piece), Some(last)) = (held.pieces.first(), held.pieces.last()) else {
             return Ok(None);
         };
-        let list = &mut self.listed()?.list;
-        if piece.at >= list.len() {
+        let (lo, at) = (piece.index, piece.at);
+        let window = journal.is_some().then(|| {
+            let segs = self
+                .text
+                .segs
+                .get(lo..=last.index)
+                .unwrap_or_default()
+                .to_vec();
+            (segs, self.text.segs.len())
+        });
+        if at >= self.listed()?.list.len() {
             return Err(unlisted());
         }
-        Ok(Some(list.remove(piece.at)))
+        self.text.remove(&held);
+        let item = self.listed()?.list.remove(at);
+        if let (Some(journal), Some((segs, before))) = (journal, window) {
+            let len = segs.len() + self.text.segs.len() - before;
+            journal.push(Patch {
+                inc: self.inc,
+                lo,
+                len,
+                segs,
+                items: Was::Taken {
+                    at,
+                    item: item.clone(),
+                },
+            });
+        }
+        Ok(Some(item))
     }
 
-    /// The item at `key`, if one stands there.
-    pub fn item(&mut self, router: &Router, key: &Span) -> Result<Option<&mut Item>, crate::Error> {
+    /// The item at `key`, if one stands there; `journal` takes it as it stands, for a change of it.
+    pub fn item(
+        &mut self,
+        router: &Router,
+        key: &Span,
+        journal: Option<&mut Vec<Patch>>,
+    ) -> Result<Option<&mut Item>, crate::Error> {
         let held = self.text.held(router, key)?;
         let at = held.pieces.first().map(|piece| piece.at);
+        let inc = self.inc;
         let list = &mut self.listed()?.list;
-        Ok(at.and_then(|at| list.get_mut(at)))
+        let Some(at) = at else {
+            return Ok(None);
+        };
+        if let (Some(journal), Some(item)) = (journal, list.get(at)) {
+            journal.push(Patch {
+                inc,
+                lo: 0,
+                len: 0,
+                segs: Vec::new(),
+                items: Was::Changed {
+                    at,
+                    item: item.clone(),
+                },
+            });
+        }
+        Ok(list.get_mut(at))
+    }
+
+    /// The chunk as it stood before the change `patch` took back.
+    pub fn revert(&mut self, patch: Patch) -> Result<(), crate::Error> {
+        let list = &mut self.listed()?.list;
+        match patch.items {
+            Was::Put { at, count } => {
+                if at + count > list.len() {
+                    return Err(unlisted());
+                }
+                list.drain(at..at + count);
+            }
+            Was::Taken { at, item } => {
+                if at > list.len() {
+                    return Err(unlisted());
+                }
+                list.insert(at, item);
+            }
+            Was::Changed { at, item } => {
+                *list.get_mut(at).ok_or_else(unlisted)? = item;
+            }
+        }
+        if patch.lo + patch.len > self.text.segs.len() {
+            return Err(unlisted());
+        }
+        self.text
+            .segs
+            .splice(patch.lo..patch.lo + patch.len, patch.segs);
+        Ok(())
     }
 
     /// Places an insert's chars, unmarked (docs/spec/fields/conflicts.yaml, Marks): a char an

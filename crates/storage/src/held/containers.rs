@@ -13,7 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::fold::{self, Bound, Chunks, Content, Doc as Read, Edited, Fold, View, Views};
+use sequence::chunk::fold::{
+    self, Bound, Chunks, Content, Doc as Read, Edited, Fold, Unchanged, View, Views,
+};
 use sequence::chunk::items::{Ids, Index, ItemId, Items, Placed};
 use sequence::chunk::key::{Author, El, Inc, Who};
 use sequence::chunk::keyed::{Directory, Slots};
@@ -91,24 +93,33 @@ impl Chunks for Docs {
     }
 }
 
-/// What a fold over the view reads: the view's docs where the pending records changed them, the
-/// head's elsewhere.
+/// What a fold over the view reads: the view's docs where the pending records changed them,
+/// moved out of the view rather than copied and handed back as the fold leaves them, the head's
+/// elsewhere. A fold over it that fails leaves the view without what it moved: the view is then
+/// stale.
 struct Over<'a> {
-    view: &'a Docs,
+    view: &'a mut Docs,
     head: &'a Docs,
+    moved: FxHashSet<Read>,
 }
 
 impl Chunks for Over<'_> {
     fn read(&mut self, inc: Inc) -> Result<Chunk, sequence::Error> {
-        match self.view.chunks.get(&inc) {
-            Some(chunk) => Ok(chunk.clone()),
+        match self.view.chunks.remove(&inc) {
+            Some(chunk) => {
+                self.moved.insert(Read::Chunk(inc));
+                Ok(chunk)
+            }
             None => Ok(self.head.clone_read(inc)),
         }
     }
 
     fn ids(&mut self, number: Inc) -> Result<Ids, sequence::Error> {
-        match self.view.ids.get(&number) {
-            Some(ids) => Ok(ids.clone()),
+        match self.view.ids.remove(&number) {
+            Some(ids) => {
+                self.moved.insert(Read::Ids(number));
+                Ok(ids)
+            }
             None => Ok(self
                 .head
                 .ids
@@ -119,14 +130,37 @@ impl Chunks for Over<'_> {
     }
 
     fn slots(&mut self, number: Inc) -> Result<Slots, sequence::Error> {
-        match self.view.slots.get(&number) {
-            Some(slots) => Ok(slots.clone()),
+        match self.view.slots.remove(&number) {
+            Some(slots) => {
+                self.moved.insert(Read::Slots(number));
+                Ok(slots)
+            }
             None => Ok(self
                 .head
                 .slots
                 .get(&number)
                 .cloned()
                 .unwrap_or_else(|| Slots::new(number, Vec::new()))),
+        }
+    }
+
+    fn unchanged(&mut self, doc: Unchanged) {
+        match doc {
+            Unchanged::Chunk(chunk) => {
+                if self.moved.remove(&Read::Chunk(chunk.inc)) {
+                    self.view.chunks.insert(chunk.inc, chunk);
+                }
+            }
+            Unchanged::Ids(ids) => {
+                if self.moved.remove(&Read::Ids(ids.number)) {
+                    self.view.ids.insert(ids.number, ids);
+                }
+            }
+            Unchanged::Slots(slots) => {
+                if self.moved.remove(&Read::Slots(slots.number)) {
+                    self.view.slots.insert(slots.number, slots);
+                }
+            }
         }
     }
 }
@@ -224,6 +258,10 @@ pub struct Folds {
     /// Records the view folded, and the folds it ran again from the head.
     pub records: u64,
     pub rebuilt: u64,
+    /// Of the records a closure folded again, those that read a document a jump or a leaving
+    /// record moved, and those that read one a record folded again had read.
+    pub moved: u64,
+    pub spread: u64,
 }
 
 pub struct Containers {
@@ -464,23 +502,27 @@ impl Containers {
             let router = if docs.router.entries().is_empty() && content != Content::Keyed {
                 head.router.clone()
             } else {
-                docs.router.clone()
+                std::mem::take(&mut docs.router)
             };
             let index = if docs.index.shelves().is_empty() {
                 head.index.clone()
             } else {
-                docs.index.clone()
+                std::mem::take(&mut docs.index)
             };
             let directory = if docs.directory.shelves().is_empty() {
                 head.directory.clone()
             } else {
-                docs.directory.clone()
+                std::mem::take(&mut docs.directory)
             };
             let maps = before
                 .get(at)
                 .and_then(Option::as_ref)
                 .map_or(&head.maps, |was| &was.maps);
-            let mut reader = Over { view: docs, head };
+            let mut reader = Over {
+                view: docs,
+                head,
+                moved: FxHashSet::default(),
+            };
             let mut fold = Fold::new(content, router, maps, &mut reader).tracing();
             fold = match content {
                 Content::List => fold.indexed(index),
@@ -546,6 +588,12 @@ impl Containers {
         }
         let mut docs = std::mem::take(&mut self.dirty);
         let mut seeds: Vec<(usize, Read)> = docs.iter().copied().collect();
+        let moved: BTreeSet<i64> = seeds
+            .iter()
+            .filter_map(|doc| self.readers.get(doc))
+            .flatten()
+            .copied()
+            .collect();
         let mut again = BTreeSet::new();
         let mut reshaped = std::mem::take(&mut self.reshaped);
         loop {
@@ -580,6 +628,7 @@ impl Containers {
             let mut view = std::mem::take(&mut self.view);
             let folded = self.fold_into(&[], &mut view, &records, &mut traced);
             self.view = view;
+            self.stale |= folded.is_err();
             folded?;
             self.folds.records += records.len() as u64;
             self.folds.rebuilt += 1;
@@ -592,6 +641,8 @@ impl Containers {
             }
             if seeds.is_empty() {
                 self.note(traced);
+                self.folds.moved += moved.len() as u64;
+                self.folds.spread += again.len().saturating_sub(moved.len()) as u64;
                 return Ok(());
             }
         }
@@ -978,6 +1029,27 @@ impl Containers {
         Ok(edits)
     }
 
+    /// What [`Containers::write`] folds again before its diff, alone: what a gate counts apart.
+    #[cfg(feature = "bench")]
+    pub fn freshen(&mut self) -> Result<(), StorageError> {
+        self.fresh()
+    }
+
+    /// The diff [`Containers::write`] folds, alone and minting nothing: what a gate counts apart
+    /// from its fold.
+    #[cfg(feature = "bench")]
+    pub fn diffed(
+        &mut self,
+        written: &Value,
+        version: u64,
+        client: u32,
+    ) -> Result<Vec<Edited>, StorageError> {
+        let offs = self.offs;
+        let edits = self.edits(written, version, client);
+        self.offs = offs;
+        edits
+    }
+
     /// Writes the whole value `written` as `client`'s call in `mutation`, against its base at
     /// `version`: a record of the diff, or none when it changes nothing. Its keys and ids are
     /// minted now.
@@ -1000,6 +1072,7 @@ impl Containers {
         let mut traced = Vec::new();
         let folded = self.fold_into(&[], &mut view, &[&record], &mut traced);
         self.view = view;
+        self.stale |= folded.is_err();
         if let Some(refused) = folded? {
             self.counter -= 1;
             self.sequence -= 1;

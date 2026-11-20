@@ -325,6 +325,8 @@ fn row(name: &str, writes: usize) -> Out<Value> {
     let mut last = field.read().map_err(held)?;
     let (mut flushes, mut records_written, mut bytes_written) = (0usize, 0usize, 0usize);
     let (mut jumps, mut jumped_wrong, mut folded) = (0usize, 0usize, 0usize);
+    let (mut diff_bytes, mut write_bytes, mut fold_bytes, mut refold_bytes) =
+        (0u64, 0u64, 0u64, 0u64);
     let mut flush = |field: &mut Containers, store: &EmbeddedStore| -> Out<()> {
         let flush = field.flush().map_err(held)?;
         flushes += 1;
@@ -345,9 +347,17 @@ fn row(name: &str, writes: usize) -> Out<Value> {
     for index in 0..writes {
         let written = next(name, &mut random, &mut items, &last, index);
         let version = field.sequence;
-        field
-            .write(&written, version, 0, storage::held::Mutation::default())
-            .map_err(held)?;
+        let (refold, freshened) = crate::HEAP.measure(|| field.freshen());
+        freshened.map_err(held)?;
+        let (diff, diffed) = crate::HEAP.measure(|| field.diffed(&written, version, 0));
+        diffed.map_err(held)?;
+        let (usage, wrote) = crate::HEAP
+            .measure(|| field.write(&written, version, 0, storage::held::Mutation::default()));
+        wrote.map_err(held)?;
+        refold_bytes += refold.allocated;
+        diff_bytes += diff.allocated;
+        write_bytes += refold.allocated + usage.allocated;
+        fold_bytes += usage.allocated.saturating_sub(diff.allocated);
         last = if name == "tree" {
             field.read().map_err(held)?
         } else {
@@ -413,7 +423,13 @@ fn row(name: &str, writes: usize) -> Out<Value> {
         "recordsWritten/write": ratio(records_written, writes),
         "bytesWritten/write": ratio(bytes_written, writes),
         "folds/write": per(live_folds.records),
+        "diffBytes/write": per(diff_bytes),
+        "writeBytes/write": per(write_bytes),
+        "foldBytes/write": per(fold_bytes),
+        "refoldBytes/write": per(refold_bytes),
         "rebuilt": live_folds.rebuilt,
+        "movedFolds/write": per(live_folds.moved),
+        "spreadFolds/write": per(live_folds.spread),
         "reopenFolds/write": per(opened.folds.records),
         "storedBytes/write": ratio(stored_bytes, writes),
         "docsRead": stored.docs.len(),
@@ -1076,7 +1092,11 @@ fn crowded(red: &mut Vec<String>) {
 }
 
 /// Each kind's rows at N and 10N; a kind the engine does not fold yet answers its refusal.
-pub(super) fn run(red: &mut Vec<String>) {
+pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
+    if let Some(name) = only {
+        alone(red, name);
+        return;
+    }
     for landing in [
         Landing::WithStatus,
         Landing::BeforeStatus,
@@ -1122,45 +1142,52 @@ pub(super) fn run(red: &mut Vec<String>) {
         }
     }
     for name in ["text", "rich", "list", "tree", "map", "set", "count"] {
-        let rows = row(name, 1000).and_then(|small| Ok((small, row(name, 10_000)?)));
-        let (small, large) = match rows {
-            Ok(rows) => rows,
-            Err(refused) => {
-                println!(
-                    "{}",
-                    json!({ "held": "kinds", "kind": name, "refused": refused })
-                );
-                if name == "text" {
-                    red.push(format!("kinds {name}: {refused}"));
-                }
-                continue;
+        alone(red, name);
+    }
+}
+
+/// A lone writer's rows of kind `name` at N and 10N: red where a count per write grows past 3x,
+/// a reopen reads another value, or a clean jump moved what the device wrote.
+fn alone(red: &mut Vec<String>, name: &str) {
+    let rows = row(name, 1000).and_then(|small| Ok((small, row(name, 10_000)?)));
+    let (small, large) = match rows {
+        Ok(rows) => rows,
+        Err(refused) => {
+            println!(
+                "{}",
+                json!({ "held": "kinds", "kind": name, "refused": refused })
+            );
+            if name == "text" {
+                red.push(format!("kinds {name}: {refused}"));
             }
-        };
-        println!("{small}\n{large}");
-        super::held::grown(
-            red,
-            &format!("kinds {name}"),
-            &small,
-            &large,
-            &[
-                "recordsWritten/write",
-                "bytesWritten/write",
-                "folds/write",
-                "reopenFolds/write",
-                "storedBytes/write",
-            ],
-        );
-        for line in [&small, &large] {
-            if line.get("same") != Some(&Value::Bool(true)) {
-                red.push(format!(
-                    "kinds {name}: a reopen read other than the live field"
-                ));
-            }
-            if line.get("jumpedWrong") != Some(&json!(0)) {
-                red.push(format!(
-                    "kinds {name}: a clean jump moved the value the device wrote"
-                ));
-            }
+            return;
+        }
+    };
+    println!("{small}\n{large}");
+    super::held::grown(
+        red,
+        &format!("kinds {name}"),
+        &small,
+        &large,
+        &[
+            "recordsWritten/write",
+            "bytesWritten/write",
+            "folds/write",
+            "foldBytes/write",
+            "reopenFolds/write",
+            "storedBytes/write",
+        ],
+    );
+    for line in [&small, &large] {
+        if line.get("same") != Some(&Value::Bool(true)) {
+            red.push(format!(
+                "kinds {name}: a reopen read other than the live field"
+            ));
+        }
+        if line.get("jumpedWrong") != Some(&json!(0)) {
+            red.push(format!(
+                "kinds {name}: a clean jump moved the value the device wrote"
+            ));
         }
     }
 }

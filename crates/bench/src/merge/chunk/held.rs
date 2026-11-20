@@ -693,9 +693,9 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         [command, rest @ ..] if command == "base" => {
             return super::base::run(rest.first().map(String::as_str));
         }
-        [command] if command == "kinds" => {
+        [command, only @ ..] if command == "kinds" && only.len() <= 1 => {
             let mut red = Vec::new();
-            super::heldkinds::run(&mut red);
+            super::heldkinds::run(&mut red, only.first().map(String::as_str));
             return if red.is_empty() {
                 Ok(())
             } else {
@@ -710,7 +710,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         }
         _ => {
             return Err(
-                "usage: bench merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds]"
+                "usage: bench merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds [<kind>]]"
                     .to_owned(),
             )
         }
@@ -814,7 +814,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
     if control.is_empty() {
         red.push("the mint-at-authoring control held its nest flat".to_owned());
     }
-    super::heldkinds::run(&mut red);
+    super::heldkinds::run(&mut red, None);
     let (d1, d2) = (drain(10_000, false)?, drain(10_000, true)?);
     println!("{d1}\n{d2}");
     if super::ratio(&d1, "largestCall") > super::ratio(&d1, "bound") {

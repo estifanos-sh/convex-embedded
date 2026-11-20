@@ -17,7 +17,7 @@ use value::{Object, Value};
 
 use crate::error::Error;
 
-use super::codec::Chunk;
+use super::codec::{Chunk, Patch};
 use super::items::{Hung, Ids, Index, Item, ItemId, Items, Kept, Node, Placed, Shelf, Then};
 use super::key::{El, Inc, Key, Run, author, resolve};
 use super::keyed::{Directory, Edit, Slots};
@@ -236,9 +236,22 @@ pub struct Edited {
     pub ops: Vec<Op>,
 }
 
-/// What a fold reads a container's chunks through, and a list's index chunks.
+/// A document a fold read and writes nothing to, handed back to its reader by [`Fold::finish`].
+pub enum Unchanged {
+    Chunk(Chunk),
+    Ids(Ids),
+    Slots(Slots),
+}
+
+/// What a fold reads a container's chunks through, and a list's index chunks. A reader may move
+/// each document out rather than copy it: [`Fold::finish`] answers every one it read, written
+/// in [`Folded`] or handed back through [`Chunks::unchanged`].
 pub trait Chunks {
     fn read(&mut self, inc: Inc) -> Result<Chunk, Error>;
+
+    fn unchanged(&mut self, doc: Unchanged) {
+        drop(doc);
+    }
 
     fn ids(&mut self, number: Inc) -> Result<Ids, Error> {
         let _ = number;
@@ -274,6 +287,19 @@ pub struct Bound {
 impl Bound {
     /// docs/spec/fields/log.yaml, Paged
     pub const RUNS: usize = 256;
+
+    /// Whether a document whose encoded length `encoded` answers passes its bytes, encoded only
+    /// where it can: no encoding is longer than `usize::MAX` bytes, the bound of a device's fold,
+    /// which never splits, so a device's view encodes nothing it folds.
+    pub(super) fn passed(
+        &self,
+        encoded: impl FnOnce() -> Result<usize, Error>,
+    ) -> Result<bool, Error> {
+        if self.bytes == usize::MAX {
+            return Ok(false);
+        }
+        Ok(encoded()? > self.bytes)
+    }
 }
 
 /// What a fold wrote: the chunks it touched as they now stand, the maps its re-keys made, and the
@@ -311,11 +337,14 @@ pub struct Folded {
     pub met: usize,
 }
 
-/// What a record of a tree touched, as it stood before, so a record past Depth is put back whole.
+/// What a record of a tree changed, as it stood before, so a record past Depth is put back whole:
+/// each change of a chunk in order, and each item's entry and what was kept for it before the
+/// record first changed them, by the index chunk that holds them.
 #[derive(Default)]
 struct Journal {
-    chunks: FxHashMap<Inc, Chunk>,
-    ids: FxHashMap<Inc, Ids>,
+    patches: Vec<Patch>,
+    entries: Vec<(Inc, ItemId, Option<Placed>, Option<Kept>)>,
+    named: FxHashSet<ItemId>,
     changed: Vec<Inc>,
     kept: usize,
     met: usize,
@@ -559,11 +588,6 @@ impl<'a> Fold<'a> {
             self.held.insert(inc, chunk);
             self.touched.push(inc);
         }
-        if let Some(journal) = self.journal.as_mut()
-            && let (false, Some(chunk)) = (journal.chunks.contains_key(&inc), self.held.get(&inc))
-        {
-            journal.chunks.insert(inc, chunk.clone());
-        }
         Ok(())
     }
 
@@ -614,8 +638,23 @@ impl<'a> Fold<'a> {
         if deepest <= self.levels {
             return Ok(None);
         }
-        self.held.extend(journal.chunks);
-        self.ids.extend(journal.ids);
+        for patch in journal.patches.into_iter().rev() {
+            self.held
+                .get_mut(&patch.inc())
+                .ok_or_else(unread)?
+                .revert(patch)?;
+        }
+        for (number, id, placed, kept) in journal.entries {
+            let ids = self.ids.get_mut(&number).ok_or_else(unread)?;
+            match placed {
+                Some(placed) => ids.set(placed),
+                None => ids.remove(&id),
+            }
+            match kept {
+                Some(kept) => ids.keep(kept),
+                None => drop(ids.met(&id)),
+            }
+        }
         self.kept = journal.kept;
         self.met = journal.met;
         for number in journal.changed {
@@ -795,7 +834,19 @@ impl<'a> Fold<'a> {
         {
             journal.changed.push(number);
         }
-        self.shelf(id, docs)
+        self.shelf(id, docs)?;
+        let ids = self
+            .ids
+            .get_mut(&number)
+            .ok_or_else(|| Error::mismatch("an index chunk the fold read"))?;
+        if let Some(journal) = self.journal.as_mut()
+            && journal.named.insert(*id)
+        {
+            journal
+                .entries
+                .push((number, *id, ids.get(id).cloned(), ids.awaits(id).cloned()));
+        }
+        Ok(ids)
     }
 
     fn shelf(&mut self, id: &ItemId, docs: &mut FxHashSet<Doc>) -> Result<&mut Ids, Error> {
@@ -811,11 +862,6 @@ impl<'a> Fold<'a> {
             };
             self.ids.insert(number, ids);
             self.shelved.push(number);
-        }
-        if let Some(journal) = self.journal.as_mut()
-            && let (false, Some(ids)) = (journal.ids.contains_key(&number), self.ids.get(&number))
-        {
-            journal.ids.insert(number, ids.clone());
         }
         self.ids
             .get_mut(&number)
@@ -872,7 +918,8 @@ impl<'a> Fold<'a> {
             let held = self.held.get(&into).ok_or_else(unread)?;
             if held.text.held(&self.router, &to)?.pieces.is_empty() {
                 let from = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
-                if let Some(item) = from.take(&self.router, &key)? {
+                let journal = self.journal.as_mut().map(|journal| &mut journal.patches);
+                if let Some(item) = from.take(&self.router, &key, journal)? {
                     let keys = Seg {
                         run: Run::clone(&to.run),
                         off: to.off,
@@ -880,7 +927,8 @@ impl<'a> Fold<'a> {
                         text: String::new(),
                     };
                     let chunk = self.held.get_mut(&into).ok_or_else(unread)?;
-                    chunk.put(&self.router, keys, vec![item])?;
+                    let journal = self.journal.as_mut().map(|journal| &mut journal.patches);
+                    chunk.put(&self.router, keys, vec![item], journal)?;
                     let ids = self.entry(id, docs)?;
                     let node = ids.get(id).and_then(|placed| placed.node.clone());
                     ids.set(Placed {
@@ -997,7 +1045,8 @@ impl<'a> Fold<'a> {
             )]
             let ids: Vec<ItemId> = group.iter().map(|item| item.id).collect();
             let from = keys.off;
-            if !chunk.put(&self.router, keys, group)? {
+            let journal = self.journal.as_mut().map(|journal| &mut journal.patches);
+            if !chunk.put(&self.router, keys, group, journal)? {
                 continue;
             }
             any = true;
@@ -1101,7 +1150,8 @@ impl<'a> Fold<'a> {
                 let id = id.resolved(names)?;
                 if let Some(key) = self.locate(&id, &mut docs)? {
                     let chunk = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
-                    chunk.take(&self.router, &key)?;
+                    let journal = self.journal.as_mut().map(|journal| &mut journal.patches);
+                    chunk.take(&self.router, &key, journal)?;
                     self.entry(&id, &mut docs)?.remove(&id);
                 }
             }
@@ -1116,7 +1166,8 @@ impl<'a> Fold<'a> {
                     let id = id.resolved(names)?;
                     if let Some(key) = self.locate(&id, &mut docs)? {
                         let chunk = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
-                        chunk.take(&self.router, &key)?;
+                        let journal = self.journal.as_mut().map(|journal| &mut journal.patches);
+                        chunk.take(&self.router, &key, journal)?;
                         self.entry(&id, &mut docs)?.remove(&id);
                     } else {
                         self.keep(&id, Then::Drop, &mut docs)?;
@@ -1156,7 +1207,8 @@ impl<'a> Fold<'a> {
     ) -> Result<(), Error> {
         if let Some(at) = self.locate(id, docs)? {
             let chunk = self.held.get_mut(&inc_of(&at.run)?).ok_or_else(unread)?;
-            if let Some(item) = chunk.item(&self.router, &at)? {
+            let journal = self.journal.as_mut().map(|journal| &mut journal.patches);
+            if let Some(item) = chunk.item(&self.router, &at, journal)? {
                 let Value::Object(object) = &mut item.value else {
                     return Err(Error::mismatch("a set on an item that is not an object"));
                 };
@@ -1199,10 +1251,9 @@ impl<'a> Fold<'a> {
             let Some(chunk) = self.held.remove(&inc) else {
                 continue;
             };
-            let bytes = chunk.encode()?.len();
             let chars = chunk.text.chars();
             let (runs, deep) = chunk.runs();
-            let over = bytes > bound.bytes || chars > bound.chars;
+            let over = chars > bound.chars || bound.passed(|| Ok(chunk.encode()?.len()))?;
             let flat = chunk.text.segs.len() <= 1
                 && chunk
                     .text
@@ -1246,6 +1297,15 @@ impl<'a> Fold<'a> {
         let (ids, mut splits) =
             shelve(&mut self.index, &mut self.ids, queue, bound, next, version)?;
         let slots = self.restock(bound, next, version, &mut splits)?;
+        for (_, chunk) in self.seen.drain() {
+            self.reader.unchanged(Unchanged::Chunk(chunk));
+        }
+        for (_, ids) in self.ids.drain().chain(self.seen_ids.drain()) {
+            self.reader.unchanged(Unchanged::Ids(ids));
+        }
+        for (_, slots) in self.slots.drain().chain(self.seen_slots.drain()) {
+            self.reader.unchanged(Unchanged::Slots(slots));
+        }
         Ok(Folded {
             router: self.router,
             chunks,
@@ -1323,7 +1383,7 @@ pub(super) fn shelve(
         let Some(mut ids) = held.remove(&number) else {
             continue;
         };
-        if ids.entries.len() + ids.kept.len() >= 2 && ids.encode()?.len() > bound.bytes {
+        if ids.entries.len() + ids.kept.len() >= 2 && bound.passed(|| Ok(ids.encode()?.len()))? {
             // The middle of its entries and its kept ops together: a writer's kept ops lie past
             // its last put, so the entries' middle alone would leave every one in the upper half.
             let mut all: Vec<ItemId> = ids
