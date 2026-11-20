@@ -659,6 +659,16 @@ transaction, every record answered and the row holding the last, within 2x
 (docs/spec/mutations/replay.yaml, Runs, `bench/walker/written.ts`). Elements are counted by `bench/walker/touches.ts`, which patches the `Map`
 and `Set` prototypes around the operation measured.
 
+The core's wrong-answer gates (`--race scale`), each held to none at n and 10n rows, run a local
+table through the kernel's own plans: `scale found` C1, every range of `by_creation_time` on
+`_creationTime` (`gt`, `gte`, `lt`, `lte`, `eq`, each way and paged) read against the creation times
+sorted, 100, then 1,000, rows (docs/spec/principles.yaml, Convex, `crates/bench/src/scale/found.rs`);
+`scale found` C2, a mutation patching every second stored row in descending id order and searching reads each row as it left it,
+16, then 160, rows (docs/spec/search/consistency.yaml,
+Staged); and `scale search` C3, a mutation inserting rows into a table with no committed row ranks
+each of them in a search of their term, 16, then 160, rows (docs/spec/search/consistency.yaml,
+Staged, `crates/bench/src/scale/search.rs`).
+
 ### Shapes
 
 `--workloads shapes` (`--host node --venue backend --subjects embedded-heap`, named only, never in a

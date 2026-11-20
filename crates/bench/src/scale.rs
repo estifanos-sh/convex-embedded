@@ -124,6 +124,8 @@ pub(crate) mod floor;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod fold;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod found;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod fresh;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod host;
@@ -533,6 +535,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("slid") => slid::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("members") => members::run(&args[1..]),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("found") => found::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("stand") => stand::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]

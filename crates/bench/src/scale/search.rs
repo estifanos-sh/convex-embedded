@@ -8,12 +8,15 @@
 //!   each name one row, beside sixteen more terms the last token prefixes, past what the search
 //!   scores, that `n` rows hold between them. Choosing the terms reads a key a term, never their
 //!   postings.
+//! - `own rows` (C3): a mutation inserting `n` rows into a table that holds no committed row,
+//!   then searching a term they hold: it ranks each of them
+//!   (docs/spec/search/consistency.yaml, Staged).
 
 use std::path::Path;
 
 use storage::{
-    EmbeddedStore, IndexDef, RunEffects, RunFinish, RunRoom, RunStart, RunWrite, SearchSpec,
-    StorageError, StoreSchema, TableDef, TablePlacement, Value,
+    EmbeddedStore, IndexDef, RunEffects, RunFinish, RunRoom, RunStart, RunWrite, SearchRow,
+    SearchSpec, StorageError, StoreSchema, TableDef, TablePlacement, Value,
 };
 use value::Object;
 
@@ -183,6 +186,46 @@ fn prefixed(dir: &Path, n: usize) -> Result<u64, StorageError> {
     Ok(work)
 }
 
+/// How many of the `n` rows a mutation inserted into a table with no committed row its search of
+/// their term fails to rank.
+fn unranked(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let store = open(dir, &format!("scale-search-own-{n}"))?;
+    start(&store)?;
+    for at in 0..n {
+        insert(&store, at, "needle".to_owned())?;
+    }
+    let overlay = store.run().overlay(NOTES)?;
+    let encoded: Vec<(String, f64, Vec<u8>)> = overlay
+        .rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.id,
+                row.creation_time,
+                Value::Object(row.fields).encode(),
+            )
+        })
+        .collect();
+    let spec = SearchSpec {
+        table: NOTES.to_owned(),
+        index: INDEX.to_owned(),
+        query: "needle".to_owned(),
+        staged: encoded
+            .iter()
+            .map(|(id, time, bytes)| SearchRow {
+                id: id.clone(),
+                creation_time: *time,
+                fields: bytes,
+            })
+            .collect(),
+        deleted: overlay.deleted,
+        ..SearchSpec::default()
+    };
+    let ranked = store.doc().search().read(&spec, 0)?.ids.len();
+    store.run().finish(RunFinish::Threw)?;
+    Ok(n.saturating_sub(ranked) as u64)
+}
+
 pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
     let unit = "lookups, scans and entries stepped";
     let mut flat = super::flat(
@@ -201,7 +244,15 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
         prefixed(dir, 1_000)?,
         prefixed(dir, 10_000)?,
     );
-    if flat {
+    let owned = super::none(
+        "C3",
+        "own rows",
+        "staged rows a mutation's search leaves unranked",
+        16,
+        unranked(dir, 16)?,
+        unranked(dir, 160)?,
+    );
+    if flat && owned {
         Ok(())
     } else {
         Err(StorageError::Invariant(
