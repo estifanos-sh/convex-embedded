@@ -7,7 +7,7 @@ import type { Objects } from "./objects";
  * run, errored, stale, or of a closed watch) releases it.
  */
 export class Lease {
-  private readonly locals = new Set<string>();
+  private locals = new Set<string>();
 
   constructor(private readonly objects: Objects) {}
 
@@ -15,6 +15,28 @@ export class Lease {
     if (this.locals.has(local)) return;
     this.locals.add(local);
     this.objects.hold([local]);
+  }
+
+  /**
+   * Takes over what `from` holds, letting go of `dropped` instead, and leaves `from` holding
+   * nothing: the smaller of the two is merged into the larger, so a lease handed down an answer's
+   * edits costs what they touched.
+   */
+  adopt(from: Lease, dropped: Iterable<string>): void {
+    from.drop(dropped);
+    const [small, large] =
+      from.locals.size < this.locals.size ? [from.locals, this.locals] : [this.locals, from.locals];
+    for (const local of small) {
+      if (large.has(local)) this.objects.release([local]);
+      else large.add(local);
+    }
+    this.locals = large;
+    from.locals = new Set();
+  }
+
+  /** Lets go of each of `locals` the lease holds. */
+  drop(locals: Iterable<string>): void {
+    for (const local of locals) if (this.locals.delete(local)) this.objects.release([local]);
   }
 
   /** Lets go of every URL the lease holds; releasing it again does nothing. */

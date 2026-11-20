@@ -11,7 +11,7 @@ import type { Released, WatchHandler } from "../storage/types";
 import type { FunctionReference } from "./functions";
 import { Functions } from "./described";
 import { Patch, type WatchPatch } from "./patch";
-import type { Shared, Unheld } from "../../../../docs/spec/queries/watches.yaml";
+import type { Shared, Unheld, Urls } from "../../../../docs/spec/queries/watches.yaml";
 import type { Transition } from "../lib/transition";
 
 export type OnUpdateCallback = (value: unknown, info?: WatchUpdateInfo) => void;
@@ -36,9 +36,21 @@ type Shown =
  * recipients is yet to be handed it: each recipient's hold is taken up by its delivery, or let go
  * when it closed first, so one that closes mid-batch revokes no URL a later one is handed, and
  * one that reaches no subscriber gives its URLs up.
+ *
+ * An answer landed over another holds only the files its edits added, and its files' counts are
+ * the other's, moved on: the other's lease covers the rest while it is held, and is handed down to
+ * the first answer landed after it that is still held when it is let go, less the files dropped on
+ * the way. So a publish holds and releases the files its edits touched, not every file the answer
+ * names ({@link Urls}).
  */
 class Publication {
   private holders: number;
+  /** A later answer was landed over this one, taking its files' counts: none lands over it again. */
+  spent = false;
+  /** The answer landed over this one. */
+  successor: Publication | undefined;
+  /** The lease of the answer being landed over this one, until it lands or fails. */
+  heir: Lease | undefined;
 
   constructor(
     readonly shown: Shown,
@@ -46,15 +58,61 @@ class Publication {
     readonly transition: Transition | undefined,
     private readonly lease: Lease | undefined,
     recipients: number,
-    readonly files: ReadonlyMap<string, number> = new Map(),
-    readonly held?: { value: unknown },
+    readonly files: Map<string, number> = new Map(),
+    public held?: { value: unknown },
+    /** The files the answer it was landed over named and it names no more. */
+    readonly dropped: readonly string[] = [],
   ) {
     this.holders = recipients;
   }
 
   release(): void {
     this.holders -= 1;
-    if (this.holders === 0) callSafely(() => this.lease?.release());
+    if (this.holders > 0) return;
+    this.held = undefined;
+    callSafely(() => this.handOver());
+  }
+
+  private handOver(): void {
+    const dropped: string[] = [];
+    let heir = this.heir;
+    for (let next = this.successor; next !== undefined; next = next.successor) {
+      for (const local of next.dropped) dropped.push(local);
+      heir = next.holders > 0 ? next.lease : next.heir;
+      if (next.holders > 0) break;
+    }
+    if (heir === undefined || this.lease === undefined) return this.lease?.release();
+    heir.adopt(this.lease, dropped);
+  }
+}
+
+/** How often an answer names each file, as one landing moves the counts: what it added and dropped. */
+class Files {
+  private readonly before = new Map<string, number>();
+
+  constructor(private readonly counts: Map<string, number>) {}
+
+  get added(): string[] {
+    return [...this.before].flatMap(([local, was]) =>
+      was === 0 && this.counts.has(local) ? [local] : [],
+    );
+  }
+
+  get dropped(): string[] {
+    return [...this.before].flatMap(([local, was]) =>
+      was > 0 && !this.counts.has(local) ? [local] : [],
+    );
+  }
+
+  has(local: string): boolean {
+    return this.counts.has(local);
+  }
+
+  add(local: string, by: number): void {
+    const count = this.counts.get(local) ?? 0;
+    if (!this.before.has(local)) this.before.set(local, count);
+    if (count + by > 0) this.counts.set(local, count + by);
+    else this.counts.delete(local);
   }
 }
 
@@ -233,22 +291,34 @@ export class Watch {
     } catch (error) {
       return failed(error);
     }
+    const over = patch === undefined ? undefined : base;
+    if (over?.spent === true) return failed(undefined);
     const lease = this.core.objects.lease();
-    const landed = (value: unknown, files: Map<string, number>): unknown =>
-      patch === undefined || held === undefined
-        ? value
-        : Patch.apply(held.value, patch, (old) => this.forget(old, files));
+    if (over !== undefined) {
+      over.spent = true;
+      over.heir = lease;
+    }
+    const unlanded = (error: unknown): Publication => {
+      if (over !== undefined) over.heir = undefined;
+      callSafely(() => lease.release());
+      return failed(error);
+    };
     const shown = (value: unknown): Publication => {
-      const files = new Map(patch === undefined ? undefined : base?.files);
+      const files = over?.files ?? new Map<string, number>();
+      const counted = new Files(files);
       try {
-        const next = landed(value, files);
+        const next =
+          patch === undefined || held === undefined
+            ? value
+            : Patch.apply(held.value, patch, (old) => this.forget(old, counted));
         for (const spot of decoded.spots) {
           const url = spot.holder === undefined ? value : Reflect.get(spot.holder, spot.key);
-          const local = Answers.file(spot);
-          if (typeof url === "string") files.set(local, (files.get(local) ?? 0) + 1);
+          if (typeof url === "string") counted.add(Answers.file(spot), 1);
         }
-        for (const local of files.keys()) lease.take(local);
-        return new Publication(
+        const dropped = counted.dropped;
+        lease.drop(dropped);
+        for (const local of counted.added) lease.take(local);
+        const publication = new Publication(
           { kind: "value", value: next },
           patch,
           transition,
@@ -256,26 +326,25 @@ export class Watch {
           recipients,
           files,
           { value: next },
+          dropped,
         );
+        if (over !== undefined) {
+          over.successor = publication;
+          over.heir = undefined;
+        }
+        return publication;
       } catch (error) {
-        callSafely(() => lease.release());
-        return failed(error);
+        return unlanded(error);
       }
     };
     if (decoded.spots.length === 0) return shown(decoded.value);
-    return this.answers.swapped(decoded, lease).then(shown, (error: unknown) => {
-      callSafely(() => lease.release());
-      return failed(error);
-    });
+    return this.answers.swapped(decoded, lease).then(shown, unlanded);
   }
 
-  private forget(old: unknown, files: Map<string, number>): void {
+  private forget(old: unknown, files: Files): void {
     if (typeof old === "string") {
       const local = this.core.objects.named(old);
-      const count = local === undefined ? undefined : files.get(local);
-      if (local === undefined || count === undefined) return;
-      if (count > 1) files.set(local, count - 1);
-      else files.delete(local);
+      if (local !== undefined && files.has(local)) files.add(local, -1);
     } else if (Array.isArray(old)) for (const item of old) this.forget(item, files);
     else {
       const fields = Value.plain(old);

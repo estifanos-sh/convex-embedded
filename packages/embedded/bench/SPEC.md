@@ -736,7 +736,11 @@ the URLs two racing subscribers are handed and keep (`W4`). From `bench/walker/p
 the elements the array methods and iterators move landing `rows / 100` scattered splices, addressed
 as the core addresses them, at most twice the rows and what they put; and random splice, set and
 text edits in any order, landed against a from-scratch apply of each edit in turn, none differing in
-a value, in which containers keep their identity or the values handed to `removed`.
+a value, in which containers keep their identity or the values handed to `removed`. `S2`: the URL
+holds and releases of the two-row change, which names no new file, at most twice at `10n` what they
+are at `n`; and random histories of subscribers of one watch opening, closing, joining with the
+answer whole and handed edits that name, drop and move files, after no step of which the URLs held
+differ from those the open subscribers' answers name (docs/spec/queries/watches.yaml, Urls).
 
 ### The gap table
 
