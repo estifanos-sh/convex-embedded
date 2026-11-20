@@ -328,6 +328,7 @@ fn row(name: &str, writes: usize) -> Out<Value> {
     let (mut diff_bytes, mut write_bytes, mut fold_bytes, mut refold_bytes) =
         (0u64, 0u64, 0u64, 0u64);
     let mut rekey_bytes = 0u64;
+    let (mut rebases, mut rebase_bytes, mut rebase_fold_bytes) = (0usize, 0u64, 0u64);
     let mut flush = |field: &mut Containers, store: &EmbeddedStore| -> Out<()> {
         let flush = field.flush().map_err(held)?;
         flushes += 1;
@@ -359,6 +360,21 @@ fn row(name: &str, writes: usize) -> Out<Value> {
         diff_bytes += diff.allocated;
         write_bytes += refold.allocated + usage.allocated;
         fold_bytes += usage.allocated.saturating_sub(diff.allocated);
+        if index % 64 == 32 {
+            let (whole, done) = crate::HEAP.measure(|| field.rebase(&written, version, 0));
+            done.map_err(held)?;
+            let (based, done) = crate::HEAP.measure(|| field.based(version, 0));
+            done.map_err(held)?;
+            let (diff, done) = crate::HEAP.measure(|| field.diffed(&written, version, 0));
+            done.map_err(held)?;
+            let (read, done) = crate::HEAP.measure(|| field.read());
+            done.map_err(held)?;
+            rebases += 1;
+            rebase_bytes += whole.allocated;
+            rebase_fold_bytes += whole
+                .allocated
+                .saturating_sub(based.allocated + diff.allocated + read.allocated);
+        }
         last = if name == "tree" {
             field.read().map_err(held)?
         } else {
@@ -436,6 +452,8 @@ fn row(name: &str, writes: usize) -> Out<Value> {
         "foldBytes/write": per(fold_bytes),
         "refoldBytes/write": per(refold_bytes),
         "rekeyRefoldBytes/write": per(rekey_bytes),
+        "rebaseBytes/call": ratio(usize::try_from(rebase_bytes).unwrap_or(usize::MAX), rebases),
+        "rebaseFoldBytes/call": ratio(usize::try_from(rebase_fold_bytes).unwrap_or(usize::MAX), rebases),
         "rebuilt": live_folds.rebuilt,
         "movedFolds/write": per(live_folds.moved),
         "spreadFolds/write": per(live_folds.spread),
@@ -1184,6 +1202,7 @@ fn alone(red: &mut Vec<String>, name: &str) {
             "folds/write",
             "foldBytes/write",
             "refoldBytes/write",
+            "rebaseFoldBytes/call",
             "reopenFolds/write",
             "storedBytes/write",
         ],
