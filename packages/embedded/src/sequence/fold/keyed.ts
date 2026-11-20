@@ -71,7 +71,8 @@ export class Register {
 
   push(rows: Rows, row: number, index: number, value: Value | undefined): void {
     const at = point(this.entries, (entry) => rows.order(entry.row, entry.index, row, index) < 0);
-    this.entries.splice(at, 0, { row, index, value });
+    if (this.entries.length === 0) this.entries = [{ row, index, value }];
+    else this.entries.splice(at, 0, { row, index, value });
   }
 
   #span(rows: Rows, row: number): readonly [number, number] {

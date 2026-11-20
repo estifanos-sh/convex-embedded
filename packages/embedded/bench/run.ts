@@ -1306,7 +1306,9 @@ const kindsParity = async (runner: string, prefix: string): Promise<void> => {
  * Hold the order-independent fold to its laws and its two ports to one output: the Rust gate
  * folds every causal order alike, filters to exactly a frontier's fold and refuses exactly the
  * closure of its roots at `n` and `10n` with 2, 3 and 10 writers, typing at a text's and a list's
- * end and front costs one log factor at `n` and `10n`, every line of each trace both ports
+ * end and front costs one log factor at `n` and `10n`, a rich text replayed from its log at `n`
+ * and `10n` with 2 and 8 writers reaches its writers' one view (its resident bytes, allocations and
+ * parts a report), every line of each trace both ports
  * replay must match, and a text's seed read in parts from the component's pages joins to the
  * engine's encode byte for byte (`bench/walker/parts.ts`).
  */
@@ -1318,6 +1320,9 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
   const typing = workspace.read(harness, ["merge", "fold", "typing", "2000"]);
   writeFileSync(at(prefix, "fold-typing.jsonl"), typing);
   console.log(typing.trim());
+  const resident = workspace.outcome(harness, ["merge", "resident", "2000"]);
+  writeFileSync(at(prefix, "fold-resident.jsonl"), resident.output);
+  console.log(resident.output.trim());
   const folder = join(workspace.scratch, "folds");
   mkdirSync(folder, { recursive: true });
   const seeded = workspace.outcome(harness, ["merge", "seed", "gate", "4", "300", folder]);
@@ -1373,7 +1378,7 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
   const folds = new Folds(rust, typescript);
   console.log(folds.table().text);
   fail("the fold's ports part", folds.failures);
-  return [gate.code, seeded.code, parted.code].find((code) => code !== 0) ?? 0;
+  return [gate.code, resident.code, seeded.code, parted.code].find((code) => code !== 0) ?? 0;
 };
 
 /**

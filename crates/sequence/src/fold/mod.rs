@@ -2,11 +2,14 @@
 
 mod field;
 mod keyed;
+mod keys;
 mod list;
 mod positions;
+mod reach;
 mod row;
 mod rows;
 mod text;
+mod touched;
 mod view;
 
 pub use field::Fold;

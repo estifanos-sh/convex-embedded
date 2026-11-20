@@ -13,9 +13,11 @@ use crate::values::Values;
 
 use super::Work;
 use super::keyed::{Entry, Register};
+use super::keys::Keys;
 use super::positions::{Positions, ROOT, Shifts};
 use super::row::{Form, Frontier, Side};
 use super::rows::{Dot, FLOOR, NONE, Rows, Scope, Seen};
+use super::touched::Touched;
 
 pub(super) type Lifted = Vec<(u32, Arc<str>, Vec<Entry>)>;
 
@@ -147,8 +149,8 @@ pub(super) struct Text {
     pub(super) pos: Positions,
     scalars: Vec<char>,
     deleters: FxHashMap<u32, Vec<u32>>,
-    marks: FxHashMap<u32, BTreeMap<Arc<str>, Register>>,
-    touched: FxHashMap<u32, Vec<(u32, u32)>>,
+    marks: FxHashMap<u32, Keys>,
+    touched: Touched,
     covers: FxHashMap<u32, Vec<Cover>>,
     ranges: FxHashMap<Cover, Range>,
     shifts: Vec<Shifts>,
@@ -168,7 +170,7 @@ impl Text {
             scalars: vec!['\0'],
             deleters: FxHashMap::default(),
             marks: FxHashMap::default(),
-            touched: FxHashMap::default(),
+            touched: Touched::default(),
             covers: FxHashMap::default(),
             ranges: FxHashMap::default(),
             shifts: Vec::new(),
@@ -192,7 +194,7 @@ impl Text {
                 sown.push(Sowing::new(minted));
             }
             gap = 0;
-            for (key, register) in self.marks.get(&node).into_iter().flatten() {
+            for (key, register) in self.marks.get(&node).into_iter().flat_map(Keys::iter) {
                 if let Some(entry) = register.top() {
                     marks.entry(key).or_default().mark(entry, ordinal);
                 }
@@ -250,7 +252,7 @@ impl Text {
                 continue;
             }
             live.push(self.scalars[node as usize]);
-            for (key, register) in self.marks.get(&node).into_iter().flatten() {
+            for (key, register) in self.marks.get(&node).into_iter().flat_map(Keys::iter) {
                 let Some(value) = register.winner() else {
                     continue;
                 };
@@ -485,11 +487,7 @@ impl Text {
     }
 
     fn touch(&mut self, row: u32, node: u32, len: u32) {
-        let spans = self.touched.entry(row).or_default();
-        match spans.last_mut() {
-            Some((first, held)) if *first + *held == node => *held += len,
-            _ => spans.push((node, len)),
-        }
+        self.touched.touch(row, node, len);
     }
 
     fn open(&mut self, dot: Cover) {
@@ -606,10 +604,10 @@ impl Text {
         row: u32,
         work: &mut Work,
     ) {
-        let Some(spans) = self.touched.get(&row).cloned() else {
+        let Some((first, more)) = self.touched.spans(row) else {
             return;
         };
-        for (first, len) in spans {
+        for (first, len) in std::iter::once(first).chain(more) {
             for node in first..first + len {
                 if self.pos.live(node) {
                     self.refreshed(rows, at, seen, node, work);
@@ -619,7 +617,7 @@ impl Text {
     }
 
     pub(super) fn forget(&mut self, row: u32) {
-        self.touched.remove(&row);
+        self.touched.remove(row);
     }
 
     pub(super) fn blur(&mut self) {
@@ -842,8 +840,7 @@ impl Text {
             self.marks
                 .entry(node)
                 .or_default()
-                .entry(Arc::from(key.as_str()))
-                .or_default()
+                .slot(Arc::from(key.as_str()))
                 .push(rows, by, index, value.clone());
         } else if !visible && marked {
             self.disown(node, (by, index));
@@ -967,8 +964,7 @@ impl Text {
                 self.marks
                     .entry(node)
                     .or_default()
-                    .entry(Arc::clone(&key))
-                    .or_default()
+                    .slot(Arc::clone(&key))
                     .push(scope.rows, row, index, value.cloned());
             }
         }
@@ -982,7 +978,7 @@ impl Text {
         for node in range.nodes {
             work.walked += 1;
             if let Some(held) = self.marks.get_mut(&node) {
-                held.retain(|_, register| {
+                held.retain(&mut |register| {
                     register.drop(rows, row, index);
                     !register.is_empty()
                 });
@@ -1007,7 +1003,12 @@ impl Text {
     ) -> Lifted {
         let mut lifted = Vec::new();
         for node in self.range(first, last, work) {
-            for (key, register) in self.marks.get_mut(&node).into_iter().flatten() {
+            for (key, register) in self
+                .marks
+                .get_mut(&node)
+                .into_iter()
+                .flat_map(Keys::iter_mut)
+            {
                 let taken = register.take(rows, row);
                 if !taken.is_empty() {
                     lifted.push((node, Arc::clone(key), taken));
@@ -1022,8 +1023,7 @@ impl Text {
             self.marks
                 .entry(node)
                 .or_default()
-                .entry(key)
-                .or_default()
+                .slot(key)
                 .put(rows, entries);
         }
     }
@@ -1131,7 +1131,7 @@ impl Text {
             let marked = rich.then(|| self.marks.get(&at)).flatten();
             if marked.is_some() || !open.is_empty() {
                 winners.clear();
-                for (key, register) in marked.into_iter().flatten() {
+                for (key, register) in marked.into_iter().flat_map(Keys::iter) {
                     if let Some(value) = register.value(rows, seen, work) {
                         winners.push((key, value));
                     }
@@ -1190,7 +1190,7 @@ impl Text {
 
     /// docs/spec/fields/merge.yaml, Purged
     pub(super) fn purge(&mut self, covered: &dyn Fn(u32) -> bool) {
-        self.touched.retain(|row, _| !covered(*row));
+        self.touched.retain(&|row| !covered(row));
         for deleters in self.deleters.values_mut() {
             if let Some(kept) = deleters.iter().copied().find(|row| covered(*row)) {
                 deleters.retain(|row| *row == kept || !covered(*row));
@@ -1206,6 +1206,22 @@ impl Text {
 
 #[cfg(feature = "bench")]
 impl Text {
+    pub(super) fn shed(&mut self, each: &mut dyn FnMut(&'static str)) {
+        drop(std::mem::take(&mut self.scalars));
+        each("scalars");
+        drop(std::mem::take(&mut self.deleters));
+        each("deleters");
+        drop(std::mem::take(&mut self.marks));
+        each("marks");
+        drop(std::mem::take(&mut self.touched));
+        each("touched");
+        drop(std::mem::take(&mut self.covers));
+        drop(std::mem::take(&mut self.ranges));
+        drop(std::mem::take(&mut self.shifts));
+        each("covers");
+        self.pos.shed(each);
+    }
+
     pub(super) fn shape(&self, rows: &Rows, out: &mut value::Writer) {
         for at in self.pos.ordered() {
             let (parent, side) = self.pos.parent(at);
@@ -1228,7 +1244,7 @@ impl Text {
                 .marks
                 .get(&at)
                 .into_iter()
-                .flatten()
+                .flat_map(Keys::iter)
                 .flat_map(|(key, register)| {
                     register.entries().iter().map(move |entry| {
                         (

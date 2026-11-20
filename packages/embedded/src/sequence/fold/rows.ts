@@ -117,8 +117,9 @@ export class Rows {
   readonly #metas: Meta[] = [];
   readonly #sown = new Map<number, readonly [number, boolean]>();
   readonly #minted: { writer: number; counter: number } = { writer: NONE, counter: 0 };
-  readonly #dots = new Map<string, number>();
   readonly #counters: number[][] = [];
+  /** Beside each writer's counters, the row each names, or `NONE` for one only the floor names. */
+  readonly #held: number[][] = [];
   readonly #spent = new Map<string, readonly [Writer, number]>();
   readonly #answered = new Map<string, number>();
   readonly #free: number[] = [];
@@ -135,7 +136,8 @@ export class Rows {
     writeCounters(out, ids, spent);
     if (!stamped) return;
     let stamp = this.#ground;
-    for (const row of this.#dots.values()) stamp = Math.max(stamp, this.meta(row).stamp);
+    for (const held of this.#held)
+      for (const row of held) if (row !== NONE) stamp = Math.max(stamp, this.meta(row).stamp);
     out.count(stamp);
   }
 
@@ -143,8 +145,11 @@ export class Rows {
     const rows = new Rows();
     const writer = rows.slot(new Writer(new Uint8Array(WRITER)));
     const floor = readCounters(reader, ids);
-    for (const [named, counter] of floor)
-      (rows.#counters[rows.slot(named)] ?? missing()).push(counter);
+    for (const [named, counter] of floor) {
+      const slot = rows.slot(named);
+      (rows.#counters[slot] ?? missing()).push(counter);
+      (rows.#held[slot] ?? missing()).push(NONE);
+    }
     for (const [named, counter] of readCounters(reader, ids)) rows.spend(named, counter);
     if (stamped) rows.#ground = Codec.number(reader, "a stamp");
     rows.#metas.push({ writer, counter: 0, stamp: rows.#ground, sum: 0, pending: false });
@@ -209,12 +214,20 @@ export class Rows {
     this.#writers.push(writer);
     this.#slots.set(writer.hex, slot);
     this.#counters.push([]);
+    this.#held.push([]);
     return slot;
   }
 
   find(writer: Writer, counter: number): number | undefined {
     const slot = this.#slots.get(writer.hex);
-    return slot === undefined ? undefined : this.#dots.get(`${slot}:${counter}`);
+    return slot === undefined ? undefined : this.#row(slot, counter);
+  }
+
+  #row(slot: number, counter: number): number | undefined {
+    const held = this.#counters[slot] ?? [];
+    const at = past(held, counter) - 1;
+    const row = held[at] === counter ? this.#held[slot]?.[at] : undefined;
+    return row === NONE ? undefined : row;
   }
 
   highest(writer: Writer): number {
@@ -248,18 +261,21 @@ export class Rows {
     const freed = this.#free.pop();
     const row = freed ?? this.#metas.length;
     this.#metas[row] = meta;
-    this.#dots.set(`${slot}:${counter}`, row);
     const held = this.#counters[slot] ?? missing();
-    held.splice(past(held, counter), 0, counter);
+    const at = past(held, counter);
+    held.splice(at, 0, counter);
+    (this.#held[slot] ?? missing()).splice(at, 0, row);
     return row;
   }
 
   forget(row: number): void {
     const meta = this.meta(row);
-    this.#dots.delete(`${meta.writer}:${meta.counter}`);
     const held = this.#counters[meta.writer] ?? missing();
     const at = past(held, meta.counter) - 1;
-    if (held[at] === meta.counter) held.splice(at, 1);
+    if (held[at] === meta.counter) {
+      held.splice(at, 1);
+      (this.#held[meta.writer] ?? missing()).splice(at, 1);
+    }
     this.#free.push(row);
   }
 
@@ -318,9 +334,10 @@ export class Rows {
       const [from, to] = [old[slot] ?? 0, next[slot] ?? 0];
       if (from === to) continue;
       const [low, high, into] = from < to ? [from, to, entering] : [to, from, leaving];
+      const rows = this.#held[slot] ?? [];
       for (let at = past(held, low); at < held.length && (held[at] ?? 0) <= high; at++) {
-        const row = this.#dots.get(`${slot}:${held[at]}`);
-        if (row !== undefined) into.push(row);
+        const row = rows[at];
+        if (row !== undefined && row !== NONE) into.push(row);
       }
     }
   }
@@ -338,7 +355,8 @@ export class Rows {
       if (writer === undefined) continue;
       const at = past(held, frontier.get(writer));
       if (at === held.length) continue;
-      if (at < held.length - 1 || this.#dots.get(`${slot}:${held[at]}`) !== own) return false;
+      const row = this.#held[slot]?.[at];
+      if (at < held.length - 1 || row === NONE || row !== own) return false;
     }
     return true;
   }
@@ -372,9 +390,10 @@ export class Rows {
     const unknown: number[] = [];
     let low = NONE;
     for (const [slot, held] of this.#counters.entries()) {
+      const rows = this.#held[slot] ?? [];
       for (let at = past(held, through[slot] ?? 0); at < held.length; at++) {
-        const row = this.#dots.get(`${slot}:${held[at]}`);
-        if (row === undefined || row === own) continue;
+        const row = rows[at];
+        if (row === undefined || row === NONE || row === own) continue;
         if (low === NONE || this.order(row, 0, low, 0) < 0) low = row;
         unknown.push(row);
       }

@@ -1,5 +1,4 @@
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
 
 use rustc_hash::FxHashMap;
 use value::{Reader, Refusal, Writer as Bytes};
@@ -31,8 +30,7 @@ pub(super) struct Rows {
     writers: Vec<Writer>,
     slots: FxHashMap<Writer, u32>,
     pub(super) metas: Vec<Meta>,
-    dots: FxHashMap<(u32, u64), u32>,
-    counters: Vec<BTreeSet<u64>>,
+    counters: Vec<Counters>,
     spent: FxHashMap<Writer, u64>,
     answered: FxHashMap<Writer, u64>,
     free: Vec<u32>,
@@ -65,6 +63,57 @@ pub(super) type Order = (u64, Writer, u64, u32);
 pub(super) type Dot = (u32, u64);
 
 pub(super) const NOBODY: Dot = (NONE, 0);
+
+/// A writer's counters the fold holds, ascending, each with its row, or `NONE` for a counter only
+/// the floor names: one sorted vector a writer, where a writer's rows arrive in counter order.
+#[derive(Default)]
+struct Counters(Vec<(u64, u32)>);
+
+impl Counters {
+    fn at(&self, counter: u64) -> Result<usize, usize> {
+        self.0.binary_search_by(|(held, _)| held.cmp(&counter))
+    }
+
+    fn row(&self, counter: u64) -> Option<u32> {
+        let at = self.at(counter).ok()?;
+        self.0
+            .get(at)
+            .map(|(_, row)| *row)
+            .filter(|row| *row != NONE)
+    }
+
+    fn insert(&mut self, counter: u64, row: u32) {
+        match self.at(counter) {
+            Ok(at) if row != NONE => self.0[at].1 = row,
+            Ok(_) => {}
+            Err(at) => self.0.insert(at, (counter, row)),
+        }
+    }
+
+    fn remove(&mut self, counter: u64) {
+        if let Ok(at) = self.at(counter) {
+            self.0.remove(at);
+        }
+    }
+
+    fn last(&self) -> Option<u64> {
+        self.0.last().map(|(counter, _)| *counter)
+    }
+
+    /// The counters above `low` and through `high`, each with its row.
+    fn range(&self, low: u64, high: u64) -> &[(u64, u32)] {
+        let from = self.0.partition_point(|(counter, _)| *counter <= low);
+        let to = self.0.partition_point(|(counter, _)| *counter <= high);
+        &self.0[from..to.max(from)]
+    }
+
+    fn rows(&self) -> impl Iterator<Item = u32> + '_ {
+        self.0
+            .iter()
+            .map(|(_, row)| *row)
+            .filter(|row| *row != NONE)
+    }
+}
 
 fn write_counters(out: &mut Bytes, ids: &mut Writers, counters: &[(Writer, u64)]) {
     out.count(counters.len());
@@ -102,9 +151,10 @@ impl Rows {
         write_counters(out, ids, &spent);
         if stamped {
             let stamp = self
-                .dots
-                .values()
-                .map(|row| self.metas[*row as usize].stamp)
+                .counters
+                .iter()
+                .flat_map(Counters::rows)
+                .map(|row| self.metas[row as usize].stamp)
                 .max()
                 .unwrap_or(0);
             out.u64(stamp.max(self.ground));
@@ -121,7 +171,7 @@ impl Rows {
         let floor = read_counters(reader, ids)?;
         for (named, counter) in &floor {
             let slot = rows.slot(named);
-            rows.counters[slot as usize].insert(*counter);
+            rows.counters[slot as usize].insert(*counter, NONE);
         }
         for (named, counter) in read_counters(reader, ids)? {
             rows.spend(&named, counter);
@@ -211,7 +261,7 @@ impl Rows {
         let slot = u32::try_from(self.writers.len()).unwrap_or(NONE);
         self.writers.push(*writer);
         self.slots.insert(*writer, slot);
-        self.counters.push(BTreeSet::new());
+        self.counters.push(Counters::default());
         slot
     }
 
@@ -221,7 +271,7 @@ impl Rows {
 
     pub(super) fn find(&self, writer: &Writer, counter: u64) -> Option<u32> {
         let slot = self.slots.get(writer)?;
-        self.dots.get(&(*slot, counter)).copied()
+        self.counters.get(*slot as usize)?.row(counter)
     }
 
     /// docs/spec/fields/merge.yaml, Withheld
@@ -243,7 +293,7 @@ impl Rows {
         let held = self
             .slots
             .get(writer)
-            .and_then(|slot| self.counters[*slot as usize].last().copied());
+            .and_then(|slot| self.counters[*slot as usize].last());
         held.unwrap_or(0)
             .max(self.spent.get(writer).copied().unwrap_or(0))
     }
@@ -269,15 +319,13 @@ impl Rows {
             self.metas.push(meta);
             u32::try_from(self.metas.len() - 1).unwrap_or(NONE)
         };
-        self.dots.insert((slot, counter), row);
-        self.counters[slot as usize].insert(counter);
+        self.counters[slot as usize].insert(counter, row);
         row
     }
 
     pub(super) fn forget(&mut self, row: u32) {
         let meta = self.metas[row as usize];
-        self.dots.remove(&(meta.writer, meta.counter));
-        self.counters[meta.writer as usize].remove(&meta.counter);
+        self.counters[meta.writer as usize].remove(meta.counter);
         self.free.push(row);
     }
 
@@ -285,6 +333,21 @@ impl Rows {
     pub(super) fn covered(&self, row: u32, floor: &Frontier) -> bool {
         let meta = &self.metas[row as usize];
         !meta.pending && meta.counter <= floor.get(&self.writers[meta.writer as usize])
+    }
+
+    #[cfg(feature = "bench")]
+    pub(super) fn shed(&mut self, each: &mut dyn FnMut(&'static str)) {
+        drop(std::mem::take(&mut self.metas));
+        each("metas");
+        drop(std::mem::take(&mut self.counters));
+        each("counters");
+        drop(std::mem::take(&mut self.sown));
+        drop(std::mem::take(&mut self.writers));
+        drop(std::mem::take(&mut self.slots));
+        drop(std::mem::take(&mut self.spent));
+        drop(std::mem::take(&mut self.answered));
+        drop(std::mem::take(&mut self.free));
+        each("rows");
     }
 
     #[cfg(feature = "bench")]
@@ -298,7 +361,7 @@ impl Rows {
             self.writers
                 .iter()
                 .zip(&self.counters)
-                .filter_map(|(writer, held)| held.last().map(|counter| (*writer, *counter)))
+                .filter_map(|(writer, held)| held.last().map(|counter| (*writer, counter)))
                 .collect(),
         )
     }
@@ -348,7 +411,7 @@ impl Rows {
                 through: Some(
                     self.counters
                         .iter()
-                        .map(|held| held.last().copied().unwrap_or(0))
+                        .map(|held| held.last().unwrap_or(0))
                         .collect(),
                 ),
                 own: NOBODY,
@@ -372,29 +435,31 @@ impl Rows {
             if from == to {
                 continue;
             }
-            let writer = u32::try_from(slot).unwrap_or(NONE);
             let (low, high, into) = if from < to {
                 (from, to, &mut *entering)
             } else {
                 (to, from, &mut *leaving)
             };
-            for counter in held.range(low + 1..=high) {
-                if let Some(row) = self.dots.get(&(writer, *counter)) {
-                    into.push(*row);
-                }
-            }
+            into.extend(
+                held.range(low, high)
+                    .iter()
+                    .map(|(_, row)| *row)
+                    .filter(|row| *row != NONE),
+            );
         }
     }
 
     pub(super) fn names_all(&self, frontier: &Frontier, own: u32) -> bool {
-        (0u32..)
-            .zip(self.counters.iter().zip(&self.writers))
-            .all(|(slot, (held, writer))| {
-                let mut above = held.range(frontier.get(writer) + 1..);
-                above.next().is_none_or(|counter| {
-                    self.dots.get(&(slot, *counter)) == Some(&own) && above.next().is_none()
-                })
-            })
+        self.counters
+            .iter()
+            .zip(&self.writers)
+            .all(
+                |(held, writer)| match held.range(frontier.get(writer), u64::MAX) {
+                    [] => true,
+                    [(_, row)] => *row != NONE && *row == own,
+                    _ => false,
+                },
+            )
     }
 
     pub(super) fn knows(&self, frontier: &Frontier, own: u32) -> Seen {
@@ -418,12 +483,12 @@ impl Rows {
         let through = self.through(frontier);
         let mut unknown = Vec::new();
         let mut low = NONE;
-        for (slot, (held, known)) in self.counters.iter().zip(&through).enumerate() {
-            let slot = u32::try_from(slot).unwrap_or(NONE);
-            for counter in held.range(known + 1..) {
-                let Some(row) = self.dots.get(&(slot, *counter)).copied() else {
+        for (held, known) in self.counters.iter().zip(&through) {
+            for (_, row) in held.range(*known, u64::MAX) {
+                let row = *row;
+                if row == NONE {
                     continue;
-                };
+                }
                 if row == own {
                     continue;
                 }

@@ -18,6 +18,7 @@ import { Jobs, type Standing } from "./jobs";
 import { Count, Mapping, Members, Register } from "./keyed";
 import { List } from "./list";
 import type { Placed } from "./positions";
+import { Reach } from "./reach";
 import { type Form, type Frontier, type Op, Ops, type Row, type Side } from "./row";
 import { type Dot, type Lens, NOBODY, NONE, PENDING, Rows, type Scope, Seen } from "./rows";
 import type { Overlay } from "./stance";
@@ -215,7 +216,7 @@ export class Fold {
   readonly #named = new Sorted<Naming>(namings);
   readonly #knowers = new Map<number, Sorted<Knower>>();
   readonly #out = new Map<number, Sorted<number>>();
-  readonly #reach = new Map<number, string[]>();
+  readonly #reach = new Reach();
   readonly #lenses: Lens[] = [];
   #order = 0;
   readonly work = new Work();
@@ -430,12 +431,11 @@ export class Fold {
   }
 
   #forget(at: number): void {
-    for (const key of this.#reach.get(at) ?? []) {
+    for (const key of this.#reach.take(at)) {
       const held = this.#containers.get(key)?.container;
       if (held?.kind === "text") held.text.forget(at);
       if (held?.kind === "list") held.list.forget(at);
     }
-    this.#reach.delete(at);
     this.#rows.forget(at);
   }
 
@@ -734,7 +734,7 @@ export class Fold {
     const lists = new Map<string, readonly [number[], number[]]>();
     const group = (rows: readonly number[], joining: boolean): void => {
       for (const row of rows)
-        for (const key of this.#reach.get(row) ?? []) {
+        for (const key of this.#reach.get(row)) {
           let sides = lists.get(key);
           if (sides === undefined) {
             sides = [[], []];
@@ -1347,7 +1347,7 @@ export class Fold {
     this.#lenses.length = 0;
     const rows = this.#rows;
     const covered = (row: number): boolean => rows.covered(row, floor);
-    for (const row of this.#reach.keys()) if (covered(row)) this.#reach.delete(row);
+    this.#reach.retain((row) => !covered(row));
     for (const { container } of this.#containers.values())
       switch (container.kind) {
         case "text":
@@ -1604,20 +1604,7 @@ export class Fold {
     const container = this.#container(op.path);
     const work = this.work;
     const rows = this.#rows;
-    if (container.kind === "text" || container.kind === "list") {
-      const key = slot(op.path);
-      const paths = this.#reach.get(row);
-      if (paths === undefined) this.#reach.set(row, [key]);
-      else {
-        let [low, high] = [0, paths.length];
-        while (low < high) {
-          const middle = (low + high) >>> 1;
-          if ((paths[middle] ?? "") < key) low = middle + 1;
-          else high = middle;
-        }
-        if (paths[low] !== key) paths.splice(low, 0, key);
-      }
-    }
+    if (container.kind === "text" || container.kind === "list") this.#reach.add(row, slot(op.path));
     const scope: Scope = { rows, lenses: this.#lenses, work };
     switch (form.kind) {
       case "insert":

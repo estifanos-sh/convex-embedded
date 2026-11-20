@@ -18,6 +18,14 @@ pub(super) struct Entry {
 #[derive(Default)]
 pub(super) struct Register(Vec<Entry>);
 
+/// Room for one more, doubling from one: a `Vec`'s own first growth opens four slots, and most
+/// registers and marked scalars never hold a second.
+pub(super) fn grow<T>(held: &mut Vec<T>) {
+    if held.len() == held.capacity() {
+        held.reserve_exact(held.len().max(1));
+    }
+}
+
 fn span<T>(entries: &[T], rows: &Rows, row: u32, dot: &dyn Fn(&T) -> (u32, u32)) -> (usize, usize) {
     let low = entries.partition_point(|entry| rows.order(dot(entry), (row, 0)) == Ordering::Less);
     let high = entries
@@ -72,6 +80,7 @@ impl Register {
         let at = self.0.partition_point(|entry| {
             rows.order((entry.row, entry.index), (row, index)) == Ordering::Less
         });
+        grow(&mut self.0);
         self.0.insert(at, Entry { row, index, value });
     }
 

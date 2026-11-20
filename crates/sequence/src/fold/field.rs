@@ -18,6 +18,7 @@ use crate::values::Values;
 use super::Work;
 use super::keyed::{Count, Entry, Map, Register, Set};
 use super::list::{List, Move, Overlay};
+use super::reach::Reach;
 use super::row::{Form, Frontier, Op, Row, Side};
 use super::rows::{Dot, Lens, NOBODY, NONE, PENDING, Rows, Scope, Seen};
 use super::text::Lifted as Marks;
@@ -135,7 +136,7 @@ pub struct Fold {
     out: BTreeSet<Dot>,
     /// The rows in the fold a row out of it can hold out: never an authored one.
     liable: BTreeSet<Dot>,
-    reach: FxHashMap<u32, Vec<Path>>,
+    reach: Reach,
     lenses: Vec<Lens>,
     order: u64,
     pub work: Work,
@@ -170,7 +171,7 @@ impl Fold {
             knowers: BTreeSet::new(),
             out: BTreeSet::new(),
             liable: BTreeSet::new(),
-            reach: FxHashMap::default(),
+            reach: Reach::default(),
             lenses: Vec::new(),
             order: 0,
             work: Work::default(),
@@ -470,7 +471,7 @@ impl Fold {
     }
 
     fn forget(&mut self, at: u32) {
-        for path in self.reach.remove(&at).into_iter().flatten() {
+        for path in self.reach.take(at) {
             match self.containers.get_mut(&path) {
                 Some(Container::Text(text)) => text.forget(at),
                 Some(Container::List(list)) => list.forget(at),
@@ -897,7 +898,7 @@ impl Fold {
         let held = &lenses[lens];
         for (rows_at, joining) in [(entering, true), (leaving, false)] {
             for row in rows_at {
-                for path in reach.get(row).into_iter().flatten() {
+                for path in reach.get(*row) {
                     let (into, out) = lists.entry(path).or_default();
                     if joining {
                         into.push(*row);
@@ -1829,12 +1830,36 @@ impl Fold {
         self.rows.frontier()
     }
 
+    /// Drops each structure in turn, `each` naming it once it is gone, so a caller reading its
+    /// allocator between calls sees what each one held.
+    #[cfg(feature = "bench")]
+    pub fn shed(&mut self, each: &mut dyn FnMut(&'static str)) {
+        drop(std::mem::take(&mut self.held));
+        drop(std::mem::take(&mut self.named));
+        drop(std::mem::take(&mut self.knowers));
+        drop(std::mem::take(&mut self.out));
+        drop(std::mem::take(&mut self.liable));
+        each("held");
+        drop(std::mem::take(&mut self.reach));
+        each("reach");
+        drop(std::mem::take(&mut self.lenses));
+        each("lenses");
+        self.rows.shed(each);
+        for container in self.containers.values_mut() {
+            if let Container::Text(text) = container {
+                text.shed(each);
+            }
+        }
+        drop(std::mem::take(&mut self.containers));
+        each("containers");
+    }
+
     /// docs/spec/fields/merge.yaml, Purged
     pub fn purge(&mut self, floor: &Frontier) {
         self.lenses.clear();
         let rows = &self.rows;
         let covered = |row: u32| rows.covered(row, floor);
-        self.reach.retain(|row, _| !covered(*row));
+        self.reach.retain(&|row| !covered(row));
         for container in self.containers.values_mut() {
             match container {
                 Container::Text(text) => {
@@ -2246,10 +2271,7 @@ impl Fold {
             Some((&by.frontier, &by.ops.get(index as usize)?.form))
         };
         if matches!(container, Container::Text(_) | Container::List(_)) {
-            let paths = reach.entry(row).or_default();
-            if let Err(at) = paths.binary_search(&op.path) {
-                paths.insert(at, op.path.clone());
-            }
+            reach.add(row, &op.path);
         }
         let mut scope = Scope { rows, lenses, work };
         match (&op.form, container) {

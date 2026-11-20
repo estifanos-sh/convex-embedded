@@ -10,10 +10,12 @@ import { refuse } from "../fits";
 import { Codec, type Writers } from "../v2/codec";
 import { Values } from "../values";
 import { type Covered, type Entry, Register } from "./keyed";
+import { Keys } from "./keys";
 import { Positions, ROOT } from "./positions";
 import type { Form, Frontier, Side } from "./row";
 import { type Dot, FLOOR, NONE, type Rows, type Scope, type Seen } from "./rows";
 import { Shifts } from "./shifts";
+import { Touched } from "./touched";
 import type { Work } from "./work";
 import type { Marks, Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type {
@@ -148,8 +150,8 @@ export class Text {
   pos = new Positions();
   readonly #scalars: string[] = ["\0"];
   readonly #deleters = new Map<number, number[]>();
-  readonly #marks = new Map<number, Map<string, Register>>();
-  readonly #touched = new Map<number, [number, number][]>();
+  readonly #marks = new Map<number, Keys>();
+  readonly #touched = new Touched();
   readonly #covers = new Map<number, Cover[]>();
   readonly #ranges = new Map<string, Range>();
   readonly #shifts: Shifts[] = [];
@@ -248,12 +250,7 @@ export class Text {
         const [row, index, value] = entries[reader.u32()] ?? reader.refuse("a mark over live text");
         for (let ordinal = start; ordinal < stop; ordinal++) {
           const node = live[ordinal] ?? reader.refuse("a mark over live text");
-          let held = out.#marks.get(node);
-          if (held === undefined) {
-            held = new Map();
-            out.#marks.set(node, held);
-          }
-          held.set(key, Register.at(row, index, value));
+          out.#keys(node).set(key, Register.at(row, index, value));
         }
         end = stop;
       }
@@ -325,14 +322,16 @@ export class Text {
   }
 
   #touch(row: number, node: number, length: number): void {
-    const spans = this.#touched.get(row);
-    if (spans === undefined) {
-      this.#touched.set(row, [[node, length]]);
-      return;
+    this.#touched.touch(row, node, length);
+  }
+
+  #keys(node: number): Keys {
+    let held = this.#marks.get(node);
+    if (held === undefined) {
+      held = new Keys();
+      this.#marks.set(node, held);
     }
-    const last = spans.at(-1);
-    if (last !== undefined && last[0] + last[1] === node) last[1] += length;
-    else spans.push([node, length]);
+    return held;
   }
 
   #open(dot: Cover): void {
@@ -420,9 +419,7 @@ export class Text {
   }
 
   absorb(rows: Rows, at: number, seen: Seen, row: number, work: Work): void {
-    const spans = this.#touched.get(row);
-    if (spans === undefined) return;
-    for (const [first, length] of spans)
+    for (const [first, length] of this.#touched.spans(row) ?? [])
       for (let node = first; node < first + length; node++)
         if (this.pos.live(node)) this.#refreshed(rows, at, seen, node, work);
   }
@@ -558,7 +555,7 @@ export class Text {
     if (marks === undefined || register === undefined) return;
     register.drop(rows, by, index);
     if (register.empty) marks.delete(key);
-    if (marks.size === 0) this.#marks.delete(node);
+    if (marks.empty) this.#marks.delete(node);
   }
 
   #strike(node: number, [row, index]: Cover, scope: Scope): void {
@@ -591,17 +588,7 @@ export class Text {
     const marked = this.#marks.get(node)?.get(form.key)?.holds(rows, by, index) === true;
     if (visible && !marked) {
       this.#own(node, dot);
-      let marks = this.#marks.get(node);
-      if (marks === undefined) {
-        marks = new Map();
-        this.#marks.set(node, marks);
-      }
-      let register = marks.get(form.key);
-      if (register === undefined) {
-        register = new Register();
-        marks.set(form.key, register);
-      }
-      register.push(rows, by, index, form.value);
+      this.#keys(node).slot(form.key).push(rows, by, index, form.value);
     } else if (!visible && marked) {
       this.#disown(node, dot);
       this.#unmarked(node, form.key, dot, rows);
@@ -701,17 +688,7 @@ export class Text {
       if (pending) this.#cover(node, [row, index]);
       if (!this.#visible(rows, seen, node)) continue;
       this.#own(node, [row, index]);
-      let held = this.#marks.get(node);
-      if (held === undefined) {
-        held = new Map();
-        this.#marks.set(node, held);
-      }
-      let register = held.get(key);
-      if (register === undefined) {
-        register = new Register();
-        held.set(key, register);
-      }
-      register.push(rows, row, index, value);
+      this.#keys(node).slot(key).push(rows, row, index, value);
     }
   }
 
@@ -720,11 +697,11 @@ export class Text {
       work.walked += 1;
       const held = this.#marks.get(node);
       if (held === undefined) continue;
-      for (const [key, register] of held) {
+      held.retain((register) => {
         register.drop(rows, row, index);
-        if (register.empty) held.delete(key);
-      }
-      if (held.size === 0) this.#marks.delete(node);
+        return !register.empty;
+      });
+      if (held.empty) this.#marks.delete(node);
     }
   }
 
@@ -744,19 +721,7 @@ export class Text {
   }
 
   land(rows: Rows, lifted: Lifted): void {
-    for (const [node, key, entries] of lifted) {
-      let held = this.#marks.get(node);
-      if (held === undefined) {
-        held = new Map();
-        this.#marks.set(node, held);
-      }
-      let register = held.get(key);
-      if (register === undefined) {
-        register = new Register();
-        held.set(key, register);
-      }
-      register.put(rows, entries);
-    }
+    for (const [node, key, entries] of lifted) this.#keys(node).slot(key).put(rows, entries);
   }
 
   /** {@link Filter} */
@@ -832,7 +797,7 @@ export class Text {
 
   /** {@link Purged} */
   purge(covered: Covered): void {
-    for (const row of this.#touched.keys()) if (covered(row)) this.#touched.delete(row);
+    this.#touched.retain((row) => !covered(row));
     for (const [node, deleters] of this.#deleters) {
       const kept = deleters.find(covered);
       if (kept !== undefined)
@@ -842,7 +807,7 @@ export class Text {
         );
     }
     for (const marks of this.#marks.values())
-      for (const register of marks.values()) register.purge(covered);
+      for (const [, register] of marks) register.purge(covered);
   }
 
   shape(rows: Rows, out: Bytes): void {

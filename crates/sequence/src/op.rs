@@ -34,7 +34,7 @@ pub struct Own {
     pub resolved: Vec<crate::v2::Edit>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Ord, PartialOrd)]
 pub enum Step {
     Key(String),
     Item(Id),
