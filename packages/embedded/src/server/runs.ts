@@ -78,7 +78,9 @@ export class Runs {
     const meter = new Meter(this.ctx);
     const answers: Replayed[] = [];
     const pending: Pending[] = [];
-    let { written, woken, named, numbers, unmetered } = common;
+    let { named, numbers, unmetered } = common;
+    const written = new Set(common.written.map((row) => Runs.#key(row)));
+    const woken = new Map(common.woken.map(({ field, job }) => [field, job]));
     let owed: Partial<Usage> = {};
     const reserved = new Set<string>();
     const answered = { bytes: 0, largest: 0 };
@@ -222,8 +224,11 @@ export class Runs {
           const held = from.find((entry) => entry.field === field)?.value;
           chain.set(field, Cuts.apply(Cuts.apply(held, seen.cuts), seen.through ?? []));
         }
-        written = [...written, ...replayed.written];
-        woken = [...woken, ...("deferred" in replayed ? replayed.deferred.woken : replayed.woken)];
+        for (const row of replayed.written) written.add(Runs.#key(row));
+        for (const { field, job } of "deferred" in replayed
+          ? replayed.deferred.woken
+          : replayed.woken)
+          woken.set(field, job);
         named = replayed.named;
         numbers = replayed.numbers;
         unmetered = Meter.more(unmetered, replayed.unmetered);

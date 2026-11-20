@@ -652,7 +652,11 @@ nested call, within 2x (docs/spec/mutations/nested.yaml, Seated, `bench/walker/s
 `walker sliced`, the tombstones a reset's slice walks before its first delete, the most of any
 slice, clearing 40,000, then 400,000, rows over a model of Convex's index that keeps a deleted
 row's tombstone where it was and meters each delete as a read and a write, within 2x, every
-cleared table empty at its end (docs/spec/sync/reset.md, Slices, `bench/walker/sliced.ts`). Elements are counted by `bench/walker/touches.ts`, which patches the `Map`
+cleared table empty at its end (docs/spec/sync/reset.md, Slices, `bench/walker/sliced.ts`);
+`walker written`, the elements one shared run (`Runs.run`) touches a record, 64, then 640,
+records of one replicated mutation each patching the same row over a model of the run's
+transaction, every record answered and the row holding the last, within 2x
+(docs/spec/mutations/replay.yaml, Runs, `bench/walker/written.ts`). Elements are counted by `bench/walker/touches.ts`, which patches the `Map`
 and `Set` prototypes around the operation measured.
 
 ### Shapes

@@ -11,7 +11,7 @@ import { Value } from "../client/value";
 import { Allocations } from "./allocation";
 import { Meter, type Opened, type Read } from "../component/meter";
 import { Bases } from "./bases";
-import type { Counters, Filed, Join, Joined, JoinReplay, Replay } from "./batch";
+import type { Counters, Filed, Join, Joined, JoinReplay, Replaying } from "./batch";
 import { Capture } from "./capture";
 import { applicationName, componentPath } from "./hosted";
 import type { Named } from "../component/sequenced/lineage";
@@ -37,7 +37,7 @@ type Ctx = GenericMutationCtx<GenericDataModel>;
 type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
 
 export interface Replayed {
-  readonly replay: Replay;
+  readonly replay: Replaying;
   /** Each file the record carries as its device's run stored it, by ordinal. */
   readonly files: readonly Filed[];
   /** {@link Runs} */

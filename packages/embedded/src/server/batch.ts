@@ -266,6 +266,16 @@ export const replayValidator = v.object({
 });
 export type Replay = Infer<typeof replayValidator>;
 
+/**
+ * A record's replay as its run reads it: the rows its call's earlier records wrote, by
+ * `table\u0000rowId`, and the job each field they woke runs ({@link Runs}). A shared run holds
+ * one of each for all its records and adds to them as each returns.
+ */
+export type Replaying = Omit<Replay, "written" | "woken"> & {
+  readonly written: ReadonlySet<string>;
+  readonly woken: ReadonlyMap<string, string>;
+};
+
 const usageValidator = v.object({
   documentsRead: v.optional(v.number()),
   bytesRead: v.optional(v.number()),

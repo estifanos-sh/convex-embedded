@@ -47,7 +47,7 @@ import {
   type Pushed,
   type Replayed,
   replayedValidator,
-  type Replay,
+  type Replaying,
 } from "./batch";
 import type { Bases } from "./bases";
 import type { Capture, Render } from "./capture";
@@ -177,7 +177,18 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
           `Embedded mutation replication cannot invoke internal mutation ${name}.`,
         );
       if ("forward" in transport) return await run.forwarded(guarded, authored);
-      return await run.replay(guarded, name, authored, transport.replay, opened);
+      const { replay } = transport;
+      return await run.replay(
+        guarded,
+        name,
+        authored,
+        {
+          ...replay,
+          written: new Set(replay.written.map(({ table, rowId }) => `${table}\u0000${rowId}`)),
+          woken: new Map(replay.woken.map(({ field, job }) => [field, job])),
+        },
+        opened,
+      );
     },
   });
   return Object.assign(registered, {
@@ -334,7 +345,7 @@ export class Mutation {
     ctx: Ctx,
     functionName: string,
     authored: Record<string, unknown>,
-    replay: Replay,
+    replay: Replaying,
     opened: Opened,
     log?: (record?: Logging) => Promise<Logs>,
     marks?: Marks,
@@ -410,14 +421,10 @@ export class Mutation {
     const merged = new Map<string, Merged>();
     const prepared = replay.run;
     const viewed = await this.#viewed(rendering, verdicts, run);
-    const woken = new Map(replay.woken.map(({ field, job }) => [field, job]));
-    const fresh: { field: string; job: string }[] = [];
+    const fresh = new Map<string, string>();
     for (const { ref } of [...verdicts, ...(run.source?.adopted ?? [])])
-      if (!woken.has(ref)) {
-        const job = await Settle.wake(ctx, ref);
-        woken.set(ref, job);
-        fresh.push({ field: ref, job });
-      }
+      if (!replay.woken.has(ref) && !fresh.has(ref)) fresh.set(ref, await Settle.wake(ctx, ref));
+    const woken = (ref: string): string | undefined => replay.woken.get(ref) ?? fresh.get(ref);
     const args: Logging = {
       writer,
       ...(identity === undefined ? {} : { identity }),
@@ -452,7 +459,7 @@ export class Mutation {
             verdict.verdict === "head" ? await author.hosting(verdict) : undefined,
             cuts,
             rendering ? await this.#held(capture, run.source, verdict, cuts, merged) : undefined,
-            woken.get(verdict.ref),
+            woken(verdict.ref),
           );
         }),
       ),
@@ -469,7 +476,7 @@ export class Mutation {
     };
     const deferred = {
       push: args,
-      woken: fresh,
+      woken: [...fresh].map(([field, job]) => ({ field, job })),
       kinds: verdicts.map(({ ref, kind }) => ({ field: ref, kind })),
       fresh: [...(run.source?.fresh(names) ?? [])].map(([field, tail]) => ({
         field,

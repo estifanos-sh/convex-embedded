@@ -112,7 +112,7 @@ export class Bases {
     private readonly installation: Installation,
     fields: readonly RecordField[],
     held: readonly { table: string; rowId: string }[],
-    written: readonly { table: string; rowId: string }[],
+    written: ReadonlySet<string>,
     private readonly hosting: (table: string, field: string, value: Value) => Promise<Value>,
     private readonly placed: (
       table: string,
@@ -132,7 +132,7 @@ export class Bases {
       const at = key(held.table, held.rowId);
       this.#fields.set(at, [...(this.#fields.get(at) ?? []), held]);
     }
-    this.#written = new Set(written.map(({ table, rowId }) => key(table, rowId)));
+    this.#written = written;
     this.#held = new Map(held.map(({ table, rowId }) => [key(table, rowId), { table, rowId }]));
   }
 
