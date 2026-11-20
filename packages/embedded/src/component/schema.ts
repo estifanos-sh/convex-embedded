@@ -220,12 +220,15 @@ export default defineSchema({
 
   /**
    * The reset's progress, one document beside the `stamp` it runs under (`Stamp.start`): its next
-   * slice `job` and the `slice` it counted, the one that runs.
+   * slice `job`, the `slice` it counted, the one that runs, and where that slice `resume`s: the
+   * cleared table the slice before it was deleting and the creation time of the last row it
+   * deleted there.
    */
   slices: defineTable({
     stamp: v.id("contracts"),
     job: v.id("_scheduled_functions"),
     slice: v.number(),
+    resume: v.optional(v.object({ table: v.string(), after: v.number() })),
   }),
 
   /**

@@ -648,7 +648,11 @@ record of a push call touches in its lineage lookups (`clear`, `find`, `bind`) a
 lookup finds, within 2x (docs/spec/storage/ids.md, Behind; docs/spec/fields/lineage.yaml, Shared,
 `bench/walker/bound.ts`); `walker seats`, the elements one nested call's write of a row and its
 seat touch of the run's ledger after 200, then 2,000, rows each written and seated before a
-nested call, within 2x (docs/spec/mutations/nested.yaml, Seated, `bench/walker/seats.ts`). Elements are counted by `bench/walker/touches.ts`, which patches the `Map`
+nested call, within 2x (docs/spec/mutations/nested.yaml, Seated, `bench/walker/seats.ts`);
+`walker sliced`, the tombstones a reset's slice walks before its first delete, the most of any
+slice, clearing 40,000, then 400,000, rows over a model of Convex's index that keeps a deleted
+row's tombstone where it was and meters each delete as a read and a write, within 2x, every
+cleared table empty at its end (docs/spec/sync/reset.md, Slices, `bench/walker/sliced.ts`). Elements are counted by `bench/walker/touches.ts`, which patches the `Map`
 and `Set` prototypes around the operation measured.
 
 ### Shapes

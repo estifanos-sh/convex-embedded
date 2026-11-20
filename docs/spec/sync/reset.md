@@ -66,7 +66,11 @@ device waits on a reset's end (Begin).
 ## Slices
 
 The reset is metered mutations, each deleting what its meter allows and scheduling the next until no
-cleared table holds a row, finding the rest by the same read, with no cursor. One slice runs at a
+cleared table holds a row. Each slice resumes where the one before it stopped: the slice's row
+names the cleared table it was deleting and the creation time of the last row it deleted there, and
+the next reads that table's `by_creation_time` index from that time on, so no slice walks again
+the rows an earlier one deleted, which Convex's index keeps as tombstones until its retention passes
+them (convex-backend `crates/common/src/knobs.rs`, `INDEX_RETENTION_DELAY`). One slice runs at a
 time: the slice scheduled last is named by its stamp's row and a count (Job), and a slice no longer
 named, scheduled under a stamp since written again (an operator's import), ends having done nothing,
 so no two slices run together and none waits on another's conflict.

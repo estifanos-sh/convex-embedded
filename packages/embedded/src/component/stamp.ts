@@ -14,9 +14,16 @@ import type {
   Hosted,
   Job,
   Pushed,
+  Slices,
   Stamp as StampLaw,
 } from "../../../../docs/spec/sync/reset.md";
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
+
+/** {@link Slices}: where a reset's next slice resumes. */
+export interface Resume {
+  readonly table: string;
+  readonly after: number;
+}
 
 export const CLEARED = [
   "fieldControl",
@@ -150,14 +157,14 @@ export class Stamp {
     return true;
   }
 
-  /** {@link Job} */
-  static async start(this: void, ctx: MutationCtx): Promise<void> {
+  /** {@link Job}: the next slice, which resumes at `resume`, or where a reset begins. */
+  static async start(this: void, ctx: MutationCtx, resume?: Resume): Promise<void> {
     const row = await ctx.db.query("contracts").first();
     if (row === null) return;
     const held = await ctx.db.query("slices").first();
     const slice = (held?.stamp === row._id ? held.slice : 0) + 1;
     const job = await ctx.scheduler.runAfter(0, internal.steps.reset, { stamp: row._id, slice });
-    const named = { stamp: row._id, job, slice };
+    const named = { stamp: row._id, job, slice, ...(resume === undefined ? {} : { resume }) };
     if (held === null) await ctx.db.insert("slices", named);
     else await ctx.db.replace("slices", held._id, named);
   }
@@ -183,8 +190,10 @@ export class Stamp {
     return job === null || (job.state.kind !== "pending" && job.state.kind !== "inProgress");
   }
 
+  /** A stalled reset's next slice, resuming where the stalled one would have. */
   static async revive(this: void, ctx: MutationCtx): Promise<void> {
-    if (await Stamp.stalled(ctx.db)) await Stamp.start(ctx);
+    if (await Stamp.stalled(ctx.db))
+      await Stamp.start(ctx, (await ctx.db.query("slices").first())?.resume);
   }
 
   /**

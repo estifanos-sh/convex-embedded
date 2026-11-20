@@ -54,6 +54,8 @@
  *   minted id each, as `walker/bound.ts` does (S10);
  * - `seats` counts what seating one nested call touches of a ledger after `v` and `10v` rows, as
  *   `walker/seats.ts` does (S9);
+ * - `sliced` counts the tombstones each slice of a reset clearing `d` and `10d` rows walks, as
+ *   `walker/sliced.ts` does (S12);
  * - `split` opens a page whose rows exceed one transaction's reads or one return and reads its
  *   pending pieces, counting each run's and read's return, as `walker/split.ts` does;
  * - `failover` counts what a leader change with `n` and `10n` followers and `k` mutations in flight
@@ -92,6 +94,7 @@ import { CaughtCost } from "./walker/caught";
 import { PushingCost } from "./walker/pushing";
 import { BoundCost } from "./walker/bound";
 import { SeatCost } from "./walker/seats";
+import { SliceCost } from "./walker/sliced";
 import { WalkCost } from "./walker/walkcost";
 import { WalkParity } from "./walker/walkparity";
 import { HostedCost } from "./walker/hosted";
@@ -223,6 +226,10 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
   if (!flat) process.exitCode = 1;
 } else if (command === "seats") {
   const { lines, flat } = SeatCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "sliced") {
+  const { lines, flat } = await SliceCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "split") {
