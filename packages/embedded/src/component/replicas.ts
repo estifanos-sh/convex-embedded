@@ -1,7 +1,6 @@
 import { v } from "convex/values";
 
 import { Writer } from "../sequence/id";
-import { Replicas } from "./sequenced/replicas";
 import { internalMutation } from "./server";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
 
@@ -15,21 +14,31 @@ export class ReplicaId {
 }
 
 /**
- * {@link Retired}: the operator's retire of one replica, one fact: its admission row is marked and
- * its directory row deleted, so no member wants its device again; its own pushes stay its own.
+ * {@link Retired}: the operator's retire of one replica, one fact: a `retired` row of its writer
+ * and of each key its directory rows named, which replace them, so neither the replica nor that key
+ * lists again and no member wants its device again; its own pushes stay its own.
  */
 export const retire = internalMutation({
   args: { replica: v.string() },
   returns: v.null(),
   handler: async (ctx, { replica }) => {
     const writer = Writer.replica(replica).hex;
-    const row = await Replicas.row(ctx.db, writer);
-    if (row !== null) await ctx.db.patch("admissions", row._id, { retired: true });
-    for (const listed of await ctx.db
+    const listed = await ctx.db
       .query("directory")
       .withIndex("by_writer", (q) => q.eq("writer", writer))
-      .collect())
-      await ctx.db.delete("directory", listed._id);
+      .collect();
+    for (const { _id, key } of listed) {
+      await ctx.db.delete("directory", _id);
+      await ctx.db.insert("retired", { writer, key });
+    }
+    if (
+      listed.length === 0 &&
+      (await ctx.db
+        .query("retired")
+        .withIndex("by_writer", (q) => q.eq("writer", writer))
+        .first()) === null
+    )
+      await ctx.db.insert("retired", { writer });
     return null;
   },
 });

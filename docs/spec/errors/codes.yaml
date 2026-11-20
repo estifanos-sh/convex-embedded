@@ -103,7 +103,8 @@ PeerRefused:
     `contract` (another wire contract), `schema` (another schema), `identity` (a key no member list
     names, a handshake TLS refused with any alert but `no_application_protocol`, the dialed key
     among them, a directory row whose key's proof does not hold for the caller's principal, a
-    signed-out caller, a retired replica or one of another principal, two frames at one counter) and
+    signed-out caller, a retired replica or a key one listed, a replica of another principal, two
+    frames at one counter) and
     `limit` (a frame past a bound); a link closes and a refused row writes nothing, and both keep the
     records of the device.
   from: [Typed, principles.NoLoss]

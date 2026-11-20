@@ -13,8 +13,8 @@ export const listedValidator = v.object({ key: v.string(), relay: v.optional(v.s
 /**
  * {@link Members}: the row of the device key `key`, which the caller proved it holds under its live
  * token as `principal`; one row a device, so the replica's row under an earlier key goes, and a
- * row that already says this writes nothing. A replica retired, or bound to another principal,
- * holds none ({@link Retired}).
+ * row that already says this writes nothing. A replica retired, a key one listed, or a replica
+ * bound to another principal holds none ({@link Retired}).
  */
 export const write = mutation({
   args: {
@@ -26,8 +26,17 @@ export const write = mutation({
   returns: v.null(),
   handler: async (ctx, { principal, key, relay, replica }) => {
     const writer = Writer.replica(replica).hex;
+    const retiredWriter = await ctx.db
+      .query("retired")
+      .withIndex("by_writer", (q) => q.eq("writer", writer))
+      .first();
+    const retiredKey = await ctx.db
+      .query("retired")
+      .withIndex("by_key", (q) => q.eq("key", key))
+      .first();
+    if (retiredWriter !== null || retiredKey !== null)
+      throw peerRefused("A retired replica, or a key one listed, holds no directory row.");
     const admission = await Replicas.row(ctx.db, writer);
-    if (admission?.retired === true) throw peerRefused("A retired replica holds no directory row.");
     if (admission !== null && admission.identity !== principal)
       throw peerRefused("A directory row names a replica of another principal.");
     for (const earlier of await ctx.db

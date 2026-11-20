@@ -7,6 +7,9 @@
 //!   the directory already names, one for the relay that moved.
 //! - `retire`: another device of the principal listed, then retired: the core wants it, and the
 //!   turn that takes the directory answer no longer naming it is the one whose `browse` drops it.
+//! - `moved`: a row write the deployment refuses, answered only after the relay moved again: the
+//!   refusal is the old listing's, so the new one is written on that answer (2 writes, the row at
+//!   the new relay), not held refused until the next listing.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -36,6 +39,9 @@ struct Directory {
     version: (u64, u64),
     writes: u64,
     subscribed: u64,
+    /// The next row write is refused, and its answer held back until released.
+    refusing: bool,
+    held: Vec<String>,
 }
 
 impl Directory {
@@ -101,9 +107,15 @@ impl Directory {
             Some("Mutation") if frame["args"][0]["request"]["kind"] == "directory" => {
                 let request = &frame["args"][0]["request"];
                 self.writes += 1;
+                let id = frame["requestId"].as_u64().unwrap_or(0);
+                if std::mem::take(&mut self.refusing) {
+                    self.held.push(format!(
+                        r#"{{"type":"MutationResponse","requestId":{id},"success":false,"result":"refused","errorData":{{"code":"EMBEDDED_PEER_REFUSED","reason":"identity","message":"refused"}},"logLines":[]}}"#
+                    ));
+                    return Ok(Vec::new());
+                }
                 self.rows
                     .insert(hex(own), request["relay"].as_str().map(str::to_owned));
-                let id = frame["requestId"].as_u64().unwrap_or(0);
                 let ts = self.version.1 + 1;
                 let mut frames = vec![format!(
                     r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":null,"ts":"{}","logLines":[]}}"#,
@@ -220,6 +232,21 @@ impl Device {
         Ok(self.directory.writes - before)
     }
 
+    /// The row write answers held back, handed to the core.
+    fn release(&mut self) -> Result<u64, String> {
+        let before = self.directory.writes;
+        let socket = self.directory.socket;
+        let frames = std::mem::take(&mut self.directory.held)
+            .into_iter()
+            .map(|text| CoreInput::Frame {
+                socket,
+                text: text.into(),
+            })
+            .collect();
+        self.drive(frames)?;
+        Ok(self.directory.writes - before)
+    }
+
     /// The directory's rows moved by `change`, answered to the core as a transition.
     fn change(
         &mut self,
@@ -264,11 +291,24 @@ fn gate(pack: &str, dir: &Path) -> Result<(), String> {
     device.endpoint(false, None)?;
     let twice = device.endpoint(true, Some("https://a.relay"))?;
     let moved = device.endpoint(true, Some("https://b.relay"))?;
+    let writes = [first, again, twice, moved];
     println!(
-        "gate members writes: {first} for the first open, {again} and {twice} for two reopens at one relay, {moved} for the relay that moved ({} row writes in all, {} directory reads subscribed)",
+        "members writes: {first} for the first open, {again} and {twice} for two reopens at one relay, {moved} for the relay that moved ({} row writes in all, {} directory reads subscribed)",
         device.directory.writes, device.directory.subscribed
     );
-    let red = [first, again, twice, moved] != [1, 0, 0, 1];
+    let mut pass = writes == [1, 0, 0, 1];
+    println!(
+        "{}",
+        super::gate(
+            "members",
+            "row writes: first open, reopen, reopen, moved relay",
+            "row writes",
+            (1, 4),
+            (format!("\"{writes:?}\""), "\"[1, 0, 0, 1]\"".to_owned()),
+            "= [1, 0, 0, 1]",
+            pass,
+        )
+    );
 
     let peer = hex(&PEER);
     device.change(|rows| {
@@ -289,10 +329,55 @@ fn gate(pack: &str, dir: &Path) -> Result<(), String> {
         .ok_or("the core browsed nothing")?;
     let dropped = keys.is_empty() && step == at;
     println!(
-        "gate members retire: the listed peer wanted {listed}; the answer without it browsed {} keys in the turn that took the frame ({dropped})",
+        "members retire: the listed peer wanted {listed}; the answer without it browsed {} keys in the turn that took the frame ({dropped})",
         keys.len(),
     );
-    if red || !listed || !dropped {
+    pass &= listed && dropped;
+    println!(
+        "{}",
+        super::gate(
+            "members",
+            "a retired member leaves wanted in the turn its answer lands",
+            "browsed keys",
+            (1, 0),
+            (
+                u64::from(listed),
+                u64::try_from(keys.len()).unwrap_or(u64::MAX)
+            ),
+            "1 then 0, same turn",
+            listed && dropped,
+        )
+    );
+
+    device.directory.refusing = true;
+    let sent = device.endpoint(true, Some("https://c.relay"))?;
+    let during = device.endpoint(true, Some("https://d.relay"))?;
+    let after = device.release()?;
+    let at = device
+        .directory
+        .rows
+        .get(&hex(&device.own))
+        .cloned()
+        .flatten();
+    let rewritten = [sent, during, after] == [1, 0, 1] && at.as_deref() == Some("https://d.relay");
+    println!(
+        "members moved: {sent} write for a relay the deployment refuses, {during} while that write is in flight and the relay moves, {after} once its refusal lands; the row at {}",
+        at.as_deref().unwrap_or("none")
+    );
+    pass &= rewritten;
+    println!(
+        "{}",
+        super::gate(
+            "members",
+            "a refusal of a listing since moved holds the new one back",
+            "row writes",
+            (1, 2),
+            (sent, sent + during + after),
+            "1 then 2, row at the new relay",
+            rewritten,
+        )
+    );
+    if !pass {
         return Err("a directory write or the wanted set did not follow its event".to_owned());
     }
     Ok(())

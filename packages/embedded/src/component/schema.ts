@@ -11,7 +11,13 @@ import {
   revisionStatusValidator,
 } from "../contract/revision";
 import type { Carried } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Bound, Clock, Counter, Resend } from "../../../../docs/spec/mutations/admission.yaml";
+import type {
+  Bound,
+  Clock,
+  Counter,
+  Resend,
+  Retired,
+} from "../../../../docs/spec/mutations/admission.yaml";
 import type { Protocol } from "../../../../docs/spec/storage/component/tables.md";
 import type {
   Control,
@@ -29,7 +35,7 @@ import type { Appended, Retained } from "../../../../docs/spec/sync/keys.yaml";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 import { recipientValidator } from "./keyring";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained}, {@link Members} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained}, {@link Members}, {@link Retired} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -183,8 +189,6 @@ export default defineSchema({
     /** The newest counter a call of the writer logged on a chunked field: a check whose stale
      * snapshot holds another predates the writer's last call (`chunked/`). */
     logged: v.optional(v.number()),
-    /** Set by `replicas:retire`: no directory row names the replica again. */
-    retired: v.optional(v.boolean()),
   }).index("by_writer", ["writer"]),
   /**
    * A writer's receipt its device has not acknowledged, one a record in flight.
@@ -392,6 +396,13 @@ export default defineSchema({
     .index("by_key", ["key"])
     .index("by_principal", ["principal"])
     .index("by_writer", ["writer"]),
+  /**
+   * A replica `replicas:retire` retired ({@link Retired}): its writer, and the key its directory
+   * row named when it had one. Neither lists again, and no reset clears it.
+   */
+  retired: defineTable({ writer: v.string(), key: v.optional(v.string()) })
+    .index("by_writer", ["writer"])
+    .index("by_key", ["key"]),
 
   /**
    * A keyring's head ({@link Appended}): its root entry's digest, the name the root gives it (an

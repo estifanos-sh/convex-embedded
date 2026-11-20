@@ -89,9 +89,11 @@ Retired:
     A push retires at most two receipts its acknowledgement passed, so a replica's backlog drains in
     a bounded transaction each, faster than a push adds one, and a retired counter answers `acked`
     before and after alike; a carried batch names no `acked` and retires none, so the receipts it
-    filed wait for its author's own `acked`. `replicas:retire` is one fact: it marks the replica's
-    admission row retired and deletes its directory row, so no member wants its device again
-    (sync/peers.yaml, Members), and its own pushes stay its own.
+    filed wait for its author's own `acked`. `replicas:retire` is one fact: a retired row of the
+    replica's writer and of the key its directory row named, which replaces that row, so neither the
+    replica nor that key lists again, under any replica, and no member wants its device again
+    (sync/peers.yaml, Members); no reset clears it, as none clears the directory, and its own pushes
+    stay its own.
   from: [Resend, Carried, principles.Cost]
 
 Carried:

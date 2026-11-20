@@ -45,7 +45,13 @@ interface NativeCore {
 }
 
 interface Addon {
-  openStore(path: string, entropy: Uint8Array, mono: number, wall: number): NativeCore;
+  openStore(
+    path: string,
+    entropy: Uint8Array,
+    key: Uint8Array,
+    mono: number,
+    wall: number,
+  ): NativeCore;
   openEndpoint(
     store: NativeCore,
     runtime: Runtime,
@@ -123,8 +129,8 @@ function decodeAddon(value: unknown): Addon | undefined {
   const endpoint = method(module?.Endpoint, "open");
   if (store === undefined || endpoint === undefined) return undefined;
   return {
-    openStore: (path, entropy, mono, wall) => {
-      const core = decodeCore(store(path, entropy, mono, wall));
+    openStore: (path, entropy, key, mono, wall) => {
+      const core = decodeCore(store(path, entropy, key, mono, wall));
       if (core === undefined) throw new Error("nearby: the addon opened no store");
       return core;
     },
@@ -295,7 +301,9 @@ if (addonPath === undefined || relay === undefined || path === undefined) {
   if (addon === undefined) {
     process.exitCode = 2;
   } else {
-    const core = addon.openStore(path, randomBytes(32), getTimerTime(), getWallTime());
+    // The store key `bench book lay` and `members` open this store under (crates/bench, `KEY`).
+    const key = new Uint8Array(32).fill(5);
+    const core = addon.openStore(path, randomBytes(32), key, getTimerTime(), getWallTime());
     const subject = await Subject.open(core, addon, relay, new FileSlot(path));
     process.on("message", (message) => {
       const order = decodeOrder(message);

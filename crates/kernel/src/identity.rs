@@ -374,7 +374,7 @@ impl Identity {
         refresh: bool,
         stage: &mut Stage<'_>,
     ) -> Result<(), StorageError> {
-        if !refresh && stage.store.identity().key() == stage.calls.standing().key {
+        if !refresh && stage.store.identity().named(&stage.calls.standing().key) {
             return Ok(());
         }
         let mut read = Err(StorageError::Ended);

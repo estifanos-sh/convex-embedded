@@ -561,9 +561,14 @@ impl Pending<'_> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
             txn.driver.keys(&mut |keys| {
+                let count = keys.remote_pending(&identity)?;
                 Ok(Queued {
-                    count: keys.remote_pending(&identity)?,
-                    since: keys.remote_oldest(&identity)?,
+                    count,
+                    since: if count == 0 {
+                        None
+                    } else {
+                        keys.remote_oldest(&identity)?
+                    },
                 })
             })
         })

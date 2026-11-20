@@ -66,10 +66,11 @@ Members:
     writes through `embedded:push` under its live token with its key's signature of that partition
     key and the key (domain `directory`). A row replayed under another principal's token, or from a
     key its caller does not hold, is refused `EMBEDDED_PEER_REFUSED` with reason `identity` and
-    writes nothing, and a signed-out caller, a retired replica (mutations/admission.yaml, Retired)
-    or a replica bound to another principal holds none. A device writes its row only when the
-    directory it reads lacks its key at its endpoint's relay: once, and again when the relay changes,
-    never on a reopen that changed neither; `replicas:retire` deletes it. A device reads its own
+    writes nothing, and a signed-out caller, a retired replica or a key one listed
+    (mutations/admission.yaml, Retired), or a replica bound to another principal, holds none. A
+    device writes its row only when the directory it reads lacks its key at its endpoint's relay:
+    once, and again when the relay changes, never on a reopen that changed neither, and a refusal
+    holds only for the listing it answered; `replicas:retire` deletes it. A device reads its own
     principal's rows alone, through `embedded:pull`, while its endpoint is open, and the book keeps
     them for when the deployment is out of reach. The device's wanted set is derived from them: the
     members of its open session, the principal the store stands in, less this device, and none while

@@ -28,8 +28,8 @@ pub struct Listing {
 pub(crate) struct Directory {
     listing: Option<Listing>,
     watch: Option<Watch>,
-    /// A row write is in flight.
-    writing: bool,
+    /// The listing a row write in flight was sent for.
+    writing: Option<Listing>,
     /// The deployment refused the listing's row, which is not sent again until the listing changes.
     refused: bool,
     /// The book's members changed since the core last took them.
@@ -94,7 +94,7 @@ impl Directory {
         let listed = members
             .iter()
             .any(|(key, relay)| *key == listing.key && *relay == listing.relay);
-        if listed || self.writing || self.refused || principal != listing.principal {
+        if listed || self.writing.is_some() || self.refused || principal != listing.principal {
             return Ok(());
         }
         let mut row = Object::default()
@@ -107,17 +107,24 @@ impl Directory {
             row = row.text("relay", relay);
         }
         session.mutation(Waiter::Directory, protocol::push_function()?, row.request())?;
-        self.writing = true;
+        self.writing = Some(listing.clone());
         Ok(())
     }
 
-    /// The row write was answered: a refusal holds until the listing changes, and the watch
-    /// answering again with the row is what a success ends on.
+    /// The row write was answered: a refusal of the listing in hand holds until the listing
+    /// changes, and the watch answering again with the row is what a success ends on. A refusal
+    /// of a listing since moved has the answer in hand checked against the new one again, as no
+    /// other answer is owed.
     pub(crate) fn answered(&mut self, result: &FunctionResult, tick: &mut RemoteTick) {
-        self.writing = false;
-        if !matches!(result, FunctionResult::Value(_)) {
+        let sent = self.writing.take();
+        if matches!(result, FunctionResult::Value(_)) {
+            return;
+        }
+        tick.notice(function_result_error(WIRE_ENDPOINT_PUSH, result).cause());
+        if sent == self.listing {
             self.refused = true;
-            tick.notice(function_result_error(WIRE_ENDPOINT_PUSH, result).cause());
+        } else if let Some(watch) = &mut self.watch {
+            watch.taken = None;
         }
     }
 

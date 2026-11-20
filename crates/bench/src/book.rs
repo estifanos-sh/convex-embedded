@@ -6,6 +6,7 @@
 //!   directory member and so wanted once the core holds its key and the endpoint is open
 //!   (docs/spec/sync/peers.yaml, Members), and the store's write alone (`store.book()`). Each
 //!   report kind is averaged over every peer of the book, so no number is one key's.
+//!   Then the member replace a directory answer costs the book, at 8 and 80 members.
 //! - `lay <path>`: a store laid out with no tables, which the `nearby` check's devices open, since
 //!   a store nothing laid out writes nothing.
 //! - `members <path> <principal> <key>...`: the keys, in hex, as the directory of the partition
@@ -349,5 +350,60 @@ fn gate() -> Result<(), String> {
             );
         }
     }
+    for kind in ["same", "moved", "dropped"] {
+        let [small, large] = PEERS.map(|peers| replaced(peers, kind));
+        let (small, large) = (small?, large?);
+        println!(
+            "gate book members {kind}: allocs {} -> {}, bytes {} -> {}, store operations {} -> {}, entries stepped {} -> {}, {} -> {} members",
+            small.0,
+            large.0,
+            small.1,
+            large.1,
+            small.2,
+            large.2,
+            small.3,
+            large.3,
+            PEERS[0],
+            PEERS[1]
+        );
+    }
     Ok(())
+}
+
+/// What one directory answer costs the book's member replace (docs/spec/sync/peers.yaml, Book):
+/// the answer the book holds again (`same`), with one member's relay moved (`moved`), or with one
+/// member gone (`dropped`); allocations, bytes, store operations and entries stepped.
+fn replaced(peers: u32, kind: &str) -> Result<(u64, u64, u64, u64), String> {
+    let path = laid(&format!("members-{peers}-{kind}"), peers)?;
+    let store = EmbeddedStore::open(&path, "", SIGNED_OUT, [9; 32], crate::KEY, now(2))
+        .map_err(|error| error.to_string())?;
+    let principal = store.identity().key();
+    let mut answer = members(peers);
+    match kind {
+        "moved" => {
+            if let Some((_, relay)) = answer.first_mut() {
+                *relay = Some("https://moved.relay".to_owned());
+            }
+        }
+        "dropped" => {
+            answer.pop();
+        }
+        _ => {}
+    }
+    let before = store.maintenance().counters();
+    let (usage, changed) = HEAP.measure(|| store.book().members(&principal, &answer));
+    let after = store.maintenance().counters();
+    let changed = changed.map_err(|error| error.to_string())?;
+    if changed != (kind != "same") {
+        return Err(format!(
+            "members {kind}: the book answered changed {changed}"
+        ));
+    }
+    store.close().map_err(|error| error.to_string())?;
+    Ok((
+        usage.blocks,
+        usage.allocated,
+        after.operations - before.operations,
+        after.steps - before.steps,
+    ))
 }

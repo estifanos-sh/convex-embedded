@@ -43,6 +43,14 @@ class Device {
     return new Device(client, replica, key, pair.privateKey);
   }
 
+  /** Another device of this one's principal: its client, a key and a replica of its own. */
+  async sibling(): Promise<Device> {
+    const pair = await crypto.subtle.generateKey(ED25519, true, ["sign", "verify"]);
+    const key = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+    const replica = Hex.encode(crypto.getRandomValues(new Uint8Array(16)));
+    return new Device(this.client, replica, key, pair.privateKey);
+  }
+
   async read(): Promise<Listed> {
     const answer = record(await this.client.query(pull, { request: { kind: "directory" } }));
     const rows = Array.isArray(answer?.directory) ? answer.directory : [];
@@ -86,7 +94,8 @@ class Device {
  * of one principal each write their directory row and read both; a device of another principal
  * reads none of them; a row replayed under another principal's token is refused
  * `EMBEDDED_PEER_REFUSED`; after `replicas:retire` the retired device's row is gone from its
- * principal's read. Then one device pushes the other's next record, carried, and the documents
+ * principal's read, and neither its replica nor its key lists again; a read touches its principal's
+ * rows alone, at 8 rows and at 80. Then one device pushes the other's next record, carried, and the documents
  * the deployment read and wrote for it are those of the author pushing it itself.
  */
 export class DirectoryCheck {
@@ -110,14 +119,14 @@ export class DirectoryCheck {
     const other = (await c.read()).principal ?? verdict.fail("a signed-in read named no one");
     if (principal === other) verdict.fail("two names read as one principal");
 
-    const usage = async (op: () => Promise<unknown>): Promise<Usage> => {
+    const usage = async (op: () => Promise<unknown>, of = "embedded:push"): Promise<Usage> => {
       const since = await marks.fence(hosted);
       await op();
       const until = await marks.fence(hosted);
       const used: Usage = { calls: 0, read: 0, written: 0 };
       for (const event of marks.lines(since)) {
         if (Number(event.timestamp) >= until) continue;
-        if (String(event.identifier).replace(".js", "") !== "embedded:push") continue;
+        if (String(event.identifier).replace(".js", "") !== of) continue;
         const stats = record(event.usageStats) ?? {};
         used.calls += 1;
         used.read += Number(stats.databaseReadDocuments ?? 0);
@@ -140,6 +149,9 @@ export class DirectoryCheck {
       console.log(`check directory: device ${name} reads ${read} of its principal's 2 rows`);
       if (read !== 2) failures.push(`device ${name} read ${read} of its principal's 2 rows`);
     }
+    const none = (await c.read()).directory.length;
+    console.log(`check directory: a principal with no rows reads ${none}`);
+    if (none !== 0) failures.push(`a principal with no rows read ${none}`);
     const foreign = (await c.read()).directory.filter((row) => keys.has(row.key)).length;
     console.log(`check directory: another principal's device reads ${foreign} of them`);
     if (foreign !== 0) failures.push(`another principal's device read ${foreign} rows`);
@@ -152,6 +164,35 @@ export class DirectoryCheck {
     );
 
     if (again.written !== 0) failures.push(`the same row again wrote ${again.written} documents`);
+
+    // A directory read is its principal's rows alone: another principal growing from 8 rows to 80
+    // moves the documents its own read touches by 72 and those of this one's read by none.
+    const reads: { other: Usage; own: Usage }[] = [];
+    let listed = 0;
+    for (const size of [8, 80]) {
+      for (; listed < size; listed += 1) {
+        const sibling = await c.sibling();
+        const refused = await sibling.write(await sibling.row(other, "https://c.relay"));
+        if (refused !== undefined) verdict.fail(`another principal's row was refused ${refused}`);
+      }
+      // A write to this principal's rows, so its read is run again rather than cached.
+      await a.write(await a.row(principal, `https://a${size}.relay`));
+      reads.push({
+        other: await usage(() => c.read(), "embedded:pull"),
+        own: await usage(() => a.read(), "embedded:pull"),
+      });
+    }
+    const [small, large] = reads;
+    if (small === undefined || large === undefined)
+      verdict.fail("a directory read was not measured");
+    const [other8, own8, other80, own80] = [small.other, small.own, large.other, large.own];
+    console.log(
+      `check directory: a read of 8 rows read ${other8.read} documents, of 80 ${other80.read} (${other80.read - other8.read} more); its 2-row principal's read beside them ${own8.read} and ${own80.read}`,
+    );
+    if (other80.read - other8.read !== 72)
+      failures.push(`a read of 80 rows read ${other80.read - other8.read} more than one of 8`);
+    if (own80.read !== own8.read)
+      failures.push(`another principal's rows moved this one's read ${own8.read} to ${own80.read}`);
 
     // A carried batch is the author's own record pushed by another device of its principal.
     const { epoch } = (await hosted.query(pull, {
@@ -237,6 +278,16 @@ export class DirectoryCheck {
     );
     if (!gone || left.length !== 1)
       failures.push(`after a retire the principal reads ${left.length}`);
+    // Device one never pushed, so no admission row of it holds the retire.
+    const relisted = await a.write(rowA);
+    const renamed = await a.write({ ...rowA, replicaId: (await a.sibling()).replica });
+    console.log(
+      `check directory: the retired device's row again: ${relisted ?? "written"}; its key under a fresh replica: ${renamed ?? "written"}`,
+    );
+    if (relisted !== "EMBEDDED_PEER_REFUSED" || renamed !== "EMBEDDED_PEER_REFUSED")
+      failures.push(
+        `a retired replica listed again (${relisted ?? "written"}, a fresh replica ${renamed ?? "written"})`,
+      );
 
     const report = {
       browser: "node",
