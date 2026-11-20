@@ -4232,15 +4232,31 @@ fn foreign(pack: &str, dir: &Path, count: u32) -> Result<Foreign, String> {
 struct Alone {
     driven: Driven,
     provider: u32,
+    db: String,
+    root: String,
+    plays: bool,
 }
 
 impl Alone {
     /// A core over `pack` at `dir` that runs its jobs itself, and the options its session would
     /// start with.
     fn open(pack: &str, dir: &Path, plays: bool) -> Result<(Self, binding::RemoteOptions), String> {
-        let (mut driven, root) = Driven::prepared(pack, None, dir, plays, &|_| Ok(()))?;
+        let (driven, root) = Driven::prepared(pack, None, dir, plays, &|_| Ok(()))?;
         let options = super::device::remote_options(&root)?;
-        if let Some(failure) = driven.install(root, None, Vec::new())? {
+        let db = dir.join("device.db").to_string_lossy().into_owned();
+        Ok((Self::arrived(driven, db, root, plays)?, options))
+    }
+
+    /// The same device closed and opened again over its store.
+    fn reopened(self) -> Result<Self, String> {
+        let (db, root, plays) = (self.db.clone(), self.root.clone(), self.plays);
+        let step = self.driven.step + 2;
+        self.close()?;
+        Self::arrived(Driven::after(&db, plays, 7, step)?, db, root, plays)
+    }
+
+    fn arrived(mut driven: Driven, db: String, root: String, plays: bool) -> Result<Self, String> {
+        if let Some(failure) = driven.install(root.clone(), None, Vec::new())? {
             return Err(format!("install: {}", failure.message));
         }
         let arrive = driven.next_call();
@@ -4254,7 +4270,13 @@ impl Alone {
         let Some(CoreAnswer::Provider { provider }) = driven.settled(arrive) else {
             return Err("stand: arrive numbered no provider".to_owned());
         };
-        Ok((Self { driven, provider }, options))
+        Ok(Self {
+            driven,
+            provider,
+            db,
+            root,
+            plays,
+        })
     }
 
     fn call(&mut self, kind: CallKind, name: &str, args: &Value) -> Result<Value, String> {
@@ -4487,7 +4509,8 @@ fn schedules(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
 }
 
 /// A scheduled `kinds:put` of `value` to the field `field` of the first of `count` rows, run by a
-/// device that does not replicate: the field as the row shows it after, and the job's failure.
+/// device that does not replicate: the field as the row shows it after, and the job's failure, or
+/// a reopen of the device showing the field otherwise.
 fn kinded(
     pack: &str,
     dir: &Path,
@@ -4512,8 +4535,14 @@ fn kinded(
     )?;
     let failure = alone.ran()?;
     let row = alone.call(CallKind::Query, "kinds:get", &seed(0))?;
+    let mut alone = alone.reopened()?;
+    let reopened = alone.call(CallKind::Query, "kinds:get", &seed(0))?;
     alone.close()?;
-    Ok((row.get(field).cloned().unwrap_or(Value::Null), failure))
+    let shown = row.get(field).cloned().unwrap_or(Value::Null);
+    let failure = failure.or_else(|| {
+        (reopened.get(field) != Some(&shown)).then(|| "a reopen showed it otherwise".to_owned())
+    });
+    Ok((shown, failure))
 }
 
 /// Whether a field as the row shows it holds what a case wrote.

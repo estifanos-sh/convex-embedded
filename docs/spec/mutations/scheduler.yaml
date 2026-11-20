@@ -49,7 +49,11 @@ Unreplicated:
     keyed under the device's writer and landed as no client's call, so nothing of it is pending or
     goes on the wire, a held record pending beside it renders over it in commit order (a char of
     that record the job deletes is no work, as a key the head does not hold is to a fold), and a
-    client handed the field before it lands writes around it (fields/base.yaml, Device). A device
+    client handed the field before it lands writes around it (fields/base.yaml, Device). Its write
+    of a field the log keeps files a row the device folds as the deployment's own, the deployment
+    writer's next in that field, its ids minted from the device's clock: it takes no record
+    counter a later push would, since the deployment admits a writer's counters only in turn, and
+    its ids are final, every later row reading them from the device's log. A device
     that ran a job while not replicating and replicates later lets the deployment run the job
     once, from the scheduling record's replay (Once). The device's own run never reaches the
     deployment: it is the device's offline truth (principles.Deterministic: offline, the store is

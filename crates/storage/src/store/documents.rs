@@ -649,7 +649,11 @@ impl Txn<'_> {
                 Some(authored)
             }
             None if writes.is_empty() => None,
-            None => return Err(outside()),
+            None => {
+                let rendered = self.fields_folded(&fresh, &absent, writes)?;
+                Self::fields_rendered(&mut batch, &rendered)?;
+                None
+            }
         };
         let mut result = self.commit(batch, &options)?;
         if let (Some(mut push), Some(authored)) = (options.push.take(), authored) {
@@ -873,11 +877,4 @@ impl Txn<'_> {
         debug_assert!(Ident::decode(&delete.table).is_ok());
         self.documents(table, |documents| documents.delete(&delete.id).map(drop))
     }
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn outside() -> StorageError {
-    StorageError::Invariant("a collaborative write outside a pushed mutation".to_owned())
 }

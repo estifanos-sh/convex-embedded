@@ -190,6 +190,15 @@ fn refused_settled() -> StorageError {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
+fn unfolded() -> StorageError {
+    StorageError::Invariant(
+        "a job's write of a field whose log this device, not replicating, does not hold".to_owned(),
+    )
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
 fn too_large() -> StorageError {
     StorageError::Inadmissible(
         crate::types::Refusal::LimitExceeded,
@@ -725,6 +734,88 @@ impl Txn<'_> {
             shown: unshown,
             rendered,
         })
+    }
+
+    /// docs/spec/mutations/scheduler.yaml, Unreplicated: a job's writes of field-log fields on a
+    /// device that does not replicate, each folded at once as the deployment folds a record, the
+    /// device its own deployment. The row is the deployment writer's next in its field, so it
+    /// takes no record counter a later push would (the deployment admits a writer's counters
+    /// only in turn), and its ids are minted from this device's clock, so they are final: nothing
+    /// adopts them, and every later row reads them from this log. A field whose log the device
+    /// does not hold has no head here to fold into, and is refused.
+    pub(super) fn fields_folded(
+        &self,
+        fresh: &[RowKey],
+        absent: &[bool],
+        edits: Vec<FieldWrite>,
+    ) -> Result<Vec<(FieldPlace, Value)>, StorageError> {
+        let identity = self.fields_identity();
+        let (mut replica, writer) = self.fields_writer()?;
+        let first = replica.clock;
+        let mut clock = first;
+        let mut commands = 0;
+        let deployment = Writer::deployment();
+        let fresh: FxHashSet<&RowKey> = fresh.iter().collect();
+        let mut rendered = Vec::new();
+        for (write, absent) in edits.into_iter().zip(absent) {
+            let FieldWrite { row, field, value } = write;
+            let place = (row.table, row.document_id, field);
+            let at = at_place(&identity, &place);
+            if value.size() > VALUE_BYTES {
+                return Err(too_large());
+            }
+            let stored = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
+            let starts = stored.is_none()
+                && (*absent
+                    || fresh.contains(&RowKey {
+                        table: place.0.clone(),
+                        document_id: place.1.clone(),
+                    }));
+            if starts && matches!(value, Value::Null) {
+                continue;
+            }
+            let mut meta = match stored {
+                Some(meta) if meta.landed => meta,
+                None if starts => Meta {
+                    landed: true,
+                    ..Meta::default()
+                },
+                _ => return Err(unfolded()),
+            };
+            let kind = self.fields_kind(&place.0, &place.2)?;
+            let ordinal = meta.next;
+            let row = self.fields_fold(&place, &kind, &mut |fold| {
+                let frontier = fold.frontier();
+                let counter = frontier.get(&deployment) + 1;
+                let ops = fold
+                    .write(None, (&deployment, counter), (&writer, clock), &value)
+                    .map_err(engine)?;
+                Ok(Row {
+                    writer: deployment,
+                    counter,
+                    stamp: ordinal + 1,
+                    frontier,
+                    ops,
+                })
+            })?;
+            commands = counted(commands, row.ops.len())?;
+            clock += row.ops.iter().map(Op::minted).sum::<u64>();
+            meta.next += 1;
+            meta.known.raise(deployment, row.counter);
+            replica.landed += 1;
+            meta.shown = replica.landed;
+            let logged = Logged::Settled(row, Frontier::default());
+            self.driver.keys(&mut |keys| {
+                keys.field_row_file(at, ordinal, replica.landed, &logged)?;
+                keys.field_meta_write(at, &meta)
+            })?;
+            self.fields_flipped(&place)?;
+            rendered.extend(self.fields_landed_render(&place, &kind, &value, None)?);
+        }
+        (_, replica.clock) = minted(replica.next, first, clock)?;
+        self.fields_replica_write(&replica)?;
+        self.fields_wrote();
+        Ok(rendered)
     }
 
     /// docs/spec/fields/kinds.yaml, Opaque; docs/spec/fields/base.yaml, Shown: the document
