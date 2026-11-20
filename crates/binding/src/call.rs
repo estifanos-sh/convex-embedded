@@ -835,11 +835,51 @@ impl MergeFieldDef {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct SealedFieldDef {
+    pub field: String,
+    pub audience: String,
+    pub table: String,
+    pub validator: String,
+}
+
+impl SealedFieldDef {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            field: input.str()?,
+            audience: input.str()?,
+            table: input.str()?,
+            validator: input.str()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadersDef {
+    pub field: String,
+    pub audience: String,
+    pub table: String,
+    pub verified: bool,
+}
+
+impl ReadersDef {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            field: input.str()?,
+            audience: input.str()?,
+            table: input.str()?,
+            verified: input.bool()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct TableDef {
     pub name: String,
     pub placement: Placement,
     pub columns: Vec<ColumnDef>,
     pub merge_fields: Option<Vec<MergeFieldDef>>,
+    pub sealed_fields: Option<Vec<SealedFieldDef>>,
+    pub readers: Option<ReadersDef>,
     pub document: Option<String>,
     pub indexes: Vec<IndexDef>,
     pub search_indexes: Option<Vec<String>>,
@@ -853,6 +893,9 @@ impl TableDef {
             columns: input.list(&mut |input| ColumnDef::decode(input))?,
             merge_fields: input
                 .option(&mut |input| input.list(&mut |input| MergeFieldDef::decode(input)))?,
+            sealed_fields: input
+                .option(&mut |input| input.list(&mut |input| SealedFieldDef::decode(input)))?,
+            readers: input.option(&mut |input| ReadersDef::decode(input))?,
             document: input.option(&mut |input| input.str())?,
             indexes: input.list(&mut |input| IndexDef::decode(input))?,
             search_indexes: input.option(&mut |input| input.list(&mut |input| input.str()))?,

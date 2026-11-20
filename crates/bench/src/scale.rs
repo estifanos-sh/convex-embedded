@@ -171,6 +171,8 @@ mod saved;
 mod scheduled;
 #[cfg(not(target_arch = "wasm32"))]
 mod seal;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod sealer;
 #[cfg(not(target_arch = "wasm32"))]
 mod search;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
@@ -442,6 +444,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("engine") => lines(engine::run()),
         #[cfg(not(target_arch = "wasm32"))]
         Some("seal") => lines(seal::run()),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("sealer") => lines(sealer::run()),
         #[cfg(not(target_arch = "wasm32"))]
         Some("lsm") => lsm::run(),
         #[cfg(not(target_arch = "wasm32"))]

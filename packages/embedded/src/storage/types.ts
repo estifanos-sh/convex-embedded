@@ -51,11 +51,30 @@ export interface IndexDef {
 
 export type MergeFieldDef = EmbeddedMergeMeta & { field: string; optional?: true };
 
+/** A sealed field: the field naming its audience row, that row's table, and its plaintext's
+ * validator as `ValidatorJSON` text. */
+export interface SealedFieldDef {
+  field: string;
+  audience: string;
+  table: string;
+  validator: string;
+}
+
+/** A membership table's `e.readers` field, its audience field and that field's table. */
+export interface ReadersDef {
+  field: string;
+  audience: string;
+  table: string;
+  verified: boolean;
+}
+
 export interface TableDef {
   name: string;
   placement: "replicated" | "device";
   columns: ColumnDef[];
   mergeFields?: MergeFieldDef[];
+  sealedFields?: SealedFieldDef[];
+  readers?: ReadersDef;
   document?: ValidatorJSON;
   indexes: IndexDef[];
   /** Full-text indexes: the first field is the one searched, the rest the filter fields. */

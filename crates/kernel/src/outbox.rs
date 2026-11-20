@@ -13,6 +13,7 @@ use storage::EmbeddedStore;
 use crate::edits;
 use crate::fan::{FIRST, Fan};
 use crate::journal::REPLAYED;
+use crate::sealer::{Sealer, Waiting};
 
 /// A client of the core: the provider its host numbered, as its calls stand and its subscribers
 /// were made (`fan.rs`), 0 for one that stands as none.
@@ -69,6 +70,9 @@ pub struct Outbox {
     unjoined: Vec<(u32, CallRequest)>,
     /// The store ended for good: no watch runs again and no landing is read, so nothing waits.
     over: bool,
+    /// docs/spec/fields/sealed.yaml, Delivered: what opens each answer's sealed values before it
+    /// leaves, and holds one whose key loads.
+    pub(crate) sealer: Sealer,
 }
 
 impl Outbox {
@@ -212,6 +216,11 @@ impl Outbox {
             }
             return;
         }
+        let Some(Waiting::Settle { answer, .. }) =
+            self.sealer.deliver(Waiting::Settle { call, answer })
+        else {
+            return;
+        };
         if self.tracked.remove(&call) {
             self.ended.push(call);
         }
@@ -338,6 +347,13 @@ impl Outbox {
     /// its query. A watch of the core's own settles its call with its first answer instead
     /// (docs/spec/queries/watches.yaml, Shared).
     pub(crate) fn publish(&mut self, watch: u32, at: i64, answer: Option<CoreAnswer>) {
+        let answer = match answer {
+            Some(answer) => match self.sealer.deliver(Waiting::Publish { watch, at, answer }) {
+                Some(Waiting::Publish { answer, .. }) => Some(answer),
+                _ => return,
+            },
+            None => None,
+        };
         if let Some(call) = self.firsts.get(&watch).copied() {
             match answer {
                 Some(answer) => {
@@ -382,6 +398,17 @@ impl Outbox {
             self.hand(&effect, Some(client), true);
         }
         self.fan.published(watch, at, answer.or(edited));
+    }
+
+    /// docs/spec/fields/sealed.yaml, Pending: a keyring answer moved, so each delivery a key held
+    /// back is delivered again.
+    pub(crate) fn unsealed(&mut self) {
+        for waiting in self.sealer.unheld() {
+            match waiting {
+                Waiting::Publish { watch, at, answer } => self.publish(watch, at, Some(answer)),
+                Waiting::Settle { call, answer } => self.settle(call, answer),
+            }
+        }
     }
 
     /// Hands `subscriber`, which just joined a watch or holds no answer of it

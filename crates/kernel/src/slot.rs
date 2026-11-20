@@ -242,6 +242,14 @@ impl Slot {
         }
     }
 
+    /// Whether the slot of the store's partition is still to answer, so a key sealed under it may
+    /// yet load.
+    pub(crate) fn answering(&self, store: &EmbeddedStore) -> bool {
+        self.deployment.is_some()
+            && self.seed(store).is_none()
+            && !matches!(self.state, State::Failed { .. })
+    }
+
     fn hold(&mut self, owner: Owner, seed: Seed) {
         let public = seed.key();
         let proof = Box::new(seed.listed(&owner.key));

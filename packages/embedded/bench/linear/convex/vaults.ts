@@ -1,0 +1,79 @@
+import { getAuthUserId } from "@convex-dev/auth/server";
+import { ConvexError, v } from "convex/values";
+
+import { replicated } from "./_embedded/vaults";
+import { pay } from "./schema";
+
+/** A vault of `run`, its caller its first member. */
+export const create = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const user = await getAuthUserId(ctx);
+    if (user === null) throw new ConvexError({ code: "NOT_SIGNED_IN" });
+    const vault = await ctx.db.insert("vaults", { run });
+    await ctx.db.insert("vaultMembers", { vault, user });
+    return vault;
+  },
+});
+
+/** Adds `user` to `vault`, which only a member may. */
+export const add = replicated.mutation({
+  args: { vault: v.id("vaults"), user: v.string() },
+  handler: async (ctx, { vault, user }) => {
+    const caller = await getAuthUserId(ctx);
+    const member = await ctx.db
+      .query("vaultMembers")
+      .withIndex("by_vault_and_user", (q) => q.eq("vault", vault).eq("user", caller ?? ""))
+      .unique();
+    if (member === null) throw new ConvexError({ code: "NOT_A_MEMBER" });
+    await ctx.db.insert("vaultMembers", { vault, user });
+  },
+});
+
+/** The membership rows of `vault`, which a device that lists them is delivered. */
+export const members = replicated.query({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) =>
+    await ctx.db
+      .query("vaultMembers")
+      .withIndex("by_vault_and_user", (q) => q.eq("vault", vault))
+      .collect(),
+});
+
+/** Writes row `n` of `vault`, its pay sealed to the vault's members. */
+export const write = replicated.mutation({
+  args: { vault: v.id("vaults"), n: v.number(), pay },
+  handler: async (ctx, { vault, n, pay }) => await ctx.db.insert("secrets", { vault, n, pay }),
+});
+
+/** The control of `write`: the same pay, plain. */
+export const ledger = replicated.mutation({
+  args: {
+    vault: v.id("vaults"),
+    n: v.number(),
+    pay: v.object({ owner: v.string(), salary: v.number() }),
+  },
+  handler: async (ctx, { vault, n, pay }) => await ctx.db.insert("ledgers", { vault, n, pay }),
+});
+
+/** Every row of `vault` in `n` order. */
+export const list = replicated.query({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) =>
+    await ctx.db
+      .query("secrets")
+      .withIndex("by_vault", (q) => q.eq("vault", vault))
+      .collect(),
+});
+
+/** The vault of `run`, by its hosted id. */
+export const named = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    (
+      await ctx.db
+        .query("vaults")
+        .withIndex("by_run", (q) => q.eq("run", run))
+        .first()
+    )?._id ?? null,
+});

@@ -12,6 +12,7 @@ pub(crate) mod gate;
 pub(crate) mod held;
 pub(crate) mod id;
 pub(crate) mod identity;
+pub(crate) mod keyrings;
 pub(crate) mod maintenance;
 pub(crate) mod migration;
 pub(crate) mod mutation;
@@ -61,6 +62,7 @@ macro_rules! receivers {
 
 receivers! {
     book: book::Book,
+    keyrings: keyrings::Keyrings,
     remote: remote::Remote,
     schedule: schedule::Schedule,
     upload: upload::Upload,

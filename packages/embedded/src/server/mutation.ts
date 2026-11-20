@@ -31,7 +31,7 @@ import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { hashValue } from "../lib/hash";
 import { type HostedIds, validateJson } from "../client/validate";
-import { declaredKinds, encodeValidator, redactedFields, sealedArguments } from "../schema/meta";
+import { declaredKinds, encodeValidator, redactedFields } from "../schema/meta";
 import { fieldValue } from "../schema/field";
 import { Writer } from "../sequence/id";
 import {
@@ -195,7 +195,6 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
     __embeddedHandler: definition.handler,
     __embeddedPlacement: "replicated" as const,
     __embeddedDeclared: declared,
-    __embeddedSealed: sealedArguments(args.fields),
     [Transport.KEY]: transport,
     ...(replayable ? { [Transport.REPLAY]: run } : {}),
   });

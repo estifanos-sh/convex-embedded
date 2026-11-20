@@ -16,7 +16,7 @@ import type { Row } from "./linear/measure";
 import { Marks } from "./marks";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Appended, Retained } from "../../../docs/spec/sync/keys.yaml";
+import type { Added, Appended, Retained } from "../../../docs/spec/sync/keys.yaml";
 
 const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
 const append = makeFunctionReference<"mutation">("_embedded/keyrings:append");
@@ -33,7 +33,7 @@ const ZERO = new Uint8Array(32);
 const SIGNATURE = new Uint8Array(64);
 /** A wrap's and a sender record's layouts: HPKE's encapsulated key and sealed key, and a signer and signature beside one. */
 const WRAPPED = 80;
-const SENDER = 32 + WRAPPED + 64;
+const SENDER = 32 + 16 + WRAPPED + 64;
 
 type Wrapped = {
   key: string;
@@ -86,7 +86,7 @@ class Ring {
       id: this.key,
       recipient: random(32),
       members: random(32),
-      ...(first ? {} : { prev: { nonce: random(24), sealed: random(48) } }),
+      ...(first ? {} : { prev: { nonce: random(12), sealed: random(48) } }),
     };
   }
 
@@ -126,7 +126,8 @@ class Account {
  * rotates {@link ROTATIONS} times. Each op's calls and the documents and bytes they read and wrote
  * come from the function log; the rows and layout bytes the deployment holds from `convex data`.
  * The wraps held after the rotations are one a member, an entry whose `prev` is not the head is
- * refused, a removed member reads no wrap and a non-member no entry, and each op's documents per
+ * refused, a second device's `Add` of a member already added is answered and writes nothing
+ * ({@link Added}), a removed member reads no wrap, any user reads an account's log, and each op's documents per
  * member at 10N stay within {@link LINEAR} of N's.
  */
 export class KeyringsCheck {
@@ -240,6 +241,37 @@ export class KeyringsCheck {
         });
       });
 
+      const heldLength = async (): Promise<number> =>
+        Number(
+          record(await owner.client.query(entries, { root: audience.root, from: 0, count: 1 }))
+            ?.length,
+        );
+      const before = await heldLength();
+      let duplicate: Usage | undefined;
+      try {
+        duplicate = await usage(async () => {
+          await removed.client.mutation(append, {
+            root: audience.root,
+            entries: [
+              KeyringsCheck.entry(stale, {
+                op: "add",
+                member: { kind: "account", key: Hex.decode(joining.root) ?? ZERO },
+                recipient: joining.public,
+              }),
+            ],
+            wraps: [audience.wrap("account", joining.root, joining.public)],
+            senders: [],
+          });
+        });
+      } catch (error) {
+        failures.push(
+          `${members}: a second device's Add of an added member was refused: ${String(error)}`,
+        );
+      }
+      const after = await heldLength();
+      if (after !== before)
+        failures.push(`${members}: a duplicate Add left ${after} entries, not ${before}`);
+
       const remaining = [owner, ...rest];
       const remove = await usage(async () => {
         const chained = audience.chain({
@@ -290,9 +322,13 @@ export class KeyringsCheck {
       await refused("a removed member's wrap", () =>
         removed.client.query(wrap, { root: audience.root, member: removed.root }),
       );
-      await refused("another user's account log, read with no audience", () =>
-        owner.client.query(entries, { root: removed.root, from: 0, count: 10 }),
-      );
+      try {
+        await owner.client.query(entries, { root: removed.root, from: 0, count: 10 });
+      } catch (error) {
+        failures.push(
+          `${members}: another user's account log, a directory, was refused: ${String(error)}`,
+        );
+      }
 
       const read = await usage(async () => {
         const answer: unknown = await joining.client.query(entries, {
@@ -347,7 +383,7 @@ export class KeyringsCheck {
         failures.push(
           `${members}: the audience holds ${wraps} wraps after ${ROTATIONS} rotations, not one each of ${remaining.length} members`,
         );
-      const ops = { account, create, sender, add, remove, rotate, read };
+      const ops = { account, create, sender, add, duplicate, remove, rotate, read };
       measured.push({ members, ops, held, entries: audience.length });
       perMember.push({
         accountRead: account.read / accounts.length,

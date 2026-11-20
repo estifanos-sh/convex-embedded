@@ -1,7 +1,14 @@
 import type { JSONValue, ObjectFieldType, ValidatorJSON } from "convex/values";
 
 import { record, text } from "../lib/record";
-import type { ColumnDef, IndexDef, MergeFieldDef, TableDef } from "../storage/types";
+import type {
+  ColumnDef,
+  IndexDef,
+  MergeFieldDef,
+  ReadersDef,
+  SealedFieldDef,
+  TableDef,
+} from "../storage/types";
 import type {
   EmbeddedIndexPlacements,
   EmbeddedSchemaAnalysis,
@@ -93,6 +100,16 @@ function decodeTable(value: unknown): TableDef | undefined {
     if (mergeFields === undefined) return undefined;
     decoded.mergeFields = mergeFields;
   }
+  if (table.sealedFields !== undefined) {
+    const sealedFields = whole(array(table.sealedFields)?.map(decodeSealedField));
+    if (sealedFields === undefined) return undefined;
+    decoded.sealedFields = sealedFields;
+  }
+  if (table.readers !== undefined) {
+    const readers = decodeReaders(table.readers);
+    if (readers === undefined) return undefined;
+    decoded.readers = readers;
+  }
   if (table.document !== undefined) {
     const document = decodeValidator(table.document);
     if (document === undefined) return undefined;
@@ -104,6 +121,34 @@ function decodeTable(value: unknown): TableDef | undefined {
     decoded.searchIndexes = searchIndexes;
   }
   return decoded;
+}
+
+function decodeSealedField(value: unknown): SealedFieldDef | undefined {
+  const sealed = record(value);
+  const field = text(sealed?.field);
+  const audience = text(sealed?.audience);
+  const table = text(sealed?.table);
+  const validator = text(sealed?.validator);
+  return field === undefined ||
+    audience === undefined ||
+    table === undefined ||
+    validator === undefined
+    ? undefined
+    : { field, audience, table, validator };
+}
+
+function decodeReaders(value: unknown): ReadersDef | undefined {
+  const readers = record(value);
+  const field = text(readers?.field);
+  const audience = text(readers?.audience);
+  const table = text(readers?.table);
+  const verified = readers?.verified;
+  return field === undefined ||
+    audience === undefined ||
+    table === undefined ||
+    typeof verified !== "boolean"
+    ? undefined
+    : { field, audience, table, verified };
 }
 
 function decodeColumn(value: unknown): ColumnDef | undefined {

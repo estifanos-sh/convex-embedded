@@ -42,6 +42,9 @@ pub use fields::{Cursor, Fed, Follow, Followed, Tail, TailRow, Unshown};
 pub use keyspace::book::Addresses;
 #[cfg(feature = "bench")]
 pub use keyspace::documents::keyed;
+pub use keyspace::keyrings::{
+    KeyringEntry, KeyringRecipient, KeyringSender, KeyringWrap, KeyringsHeld,
+};
 pub use keyspace::schedules::SCHEDULED_FUNCTIONS;
 pub use keyspace::session::Rank;
 /// Bytes one bounded step of store work moves, which a reader of many rows pages its reads by:

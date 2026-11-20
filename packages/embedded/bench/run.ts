@@ -153,6 +153,7 @@ const CHECKS = [
   "signin",
   "principal",
   "keyrings",
+  "sealed",
   "directory",
   "refs",
   "owners",

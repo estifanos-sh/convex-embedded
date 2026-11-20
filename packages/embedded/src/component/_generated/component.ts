@@ -1556,7 +1556,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       find: FunctionReference<
         "query",
         "internal",
-        { name?: { row: string; table: string }; principal: string },
+        {
+          name?: { row: string; table: string };
+          principal: string;
+          user?: string;
+        },
         Array<string>,
         Name
       >;

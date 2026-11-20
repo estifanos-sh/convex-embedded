@@ -77,6 +77,15 @@ impl Key {
     }
 }
 
+impl Clone for Key {
+    fn clone(&self) -> Self {
+        Self {
+            id: self.id,
+            secret: self.secret,
+        }
+    }
+}
+
 impl Drop for Key {
     fn drop(&mut self) {
         self.secret.zeroize();

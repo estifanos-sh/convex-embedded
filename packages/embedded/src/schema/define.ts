@@ -33,7 +33,15 @@ import type {
   VId,
   VObject,
 } from "convex/values";
-import { Annotated, fieldMeta, readersMeta, sealedMeta, type EmbeddedMergeValidator } from "./meta";
+import { compare } from "../lib/compare";
+import {
+  Annotated,
+  encodeValidator,
+  fieldMeta,
+  readersMeta,
+  sealedMeta,
+  type EmbeddedMergeValidator,
+} from "./meta";
 import {
   convexValidator,
   tableMark,
@@ -185,6 +193,9 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
   ) {
     this.source = Object.freeze({ ...tables });
     this.schemaValidation = options?.schemaValidation ?? true;
+    for (const [name, table] of Object.entries(this.source))
+      for (const [field, validator] of Object.entries(tryObjectFields(table) ?? {}))
+        sealedMeta.decode(validator)?.place(name, field);
     layoutMark.write(this, new Layout(this.source, unmarked));
     schemaMark.write(this, this);
   }
@@ -312,14 +323,39 @@ function place(
     }
     for (const list of Object.values(indexes)) list.sort();
     placements.merge[name] = merge.map(({ field }) => field).sort();
-    const sealed = Object.entries(tryObjectFields(table) ?? {})
-      .filter(([, field]) => sealedMeta.decode(field) !== undefined)
-      .map(([field]) => field)
-      .sort();
-    if (sealed.length > 0) placements.sealed[name] = sealed;
+    const fields = tryObjectFields(table) ?? {};
+    const sealedFields = Object.entries(fields)
+      .flatMap(([field, validator]) => {
+        const sealing = sealedMeta.decode(validator);
+        const audience = fields[sealing?.audience ?? ""];
+        return sealing === undefined || audience?.kind !== "id"
+          ? []
+          : [
+              {
+                field,
+                audience: sealing.audience,
+                table: audience.tableName,
+                validator: JSON.stringify(encodeValidator(sealing.validator)),
+              },
+            ];
+      })
+      .sort((a, b) => compare(a.field, b.field));
+    if (sealedFields.length > 0) placements.sealed[name] = sealedFields.map(({ field }) => field);
     placements.indexes[name] = indexes;
     if (placement === "remote") continue;
-    stored.push(storeTable(name, placement, exported, indexes.remote, merge));
+    const readers = Object.entries(fields).flatMap(([field, validator]) => {
+      const meta = readersMeta.decode(validator);
+      const audience = fields[meta?.audience ?? ""];
+      return meta === undefined || audience?.kind !== "id"
+        ? []
+        : [{ field, audience: meta.audience, table: audience.tableName, verified: meta.verified }];
+    });
+    const kept = storeTable(name, placement, exported, indexes.remote, merge);
+    stored.push({
+      ...kept,
+      ...(sealedFields.length === 0 ? {} : { sealedFields }),
+      ...(readers[0] === undefined ? {} : { readers: readers[0] }),
+    });
   }
   for (const list of [
     placements.localTables,

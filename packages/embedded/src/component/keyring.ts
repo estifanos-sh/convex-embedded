@@ -64,6 +64,11 @@ export class Keyrings {
       first?.entry.body.op.op === "root"
         ? await this.#root(ctx, call, first.entry, first.digest)
         : await this.#member(call.principal, call.root);
+    if (
+      first?.entry.body.op.op === "add" &&
+      (await this.#added(head, first.entry.body.op.member.key))
+    )
+      return { root: head.root, head: head.head, length: head.length };
     let { length, key, named } = head;
     let tip = head.head;
     const superseded = new Set<string>();
@@ -175,18 +180,19 @@ export class Keyrings {
   }
 
   /**
-   * The roots naming the caller's own account, or the audience root naming a row (its id or the
-   * one its `Named` adopts), disclosed only to a member.
+   * The roots naming the caller's own account or, as a directory, `user`'s, or the audience root
+   * naming a row (its id or the one its `Named` adopts), disclosed only to a member.
    */
   async find(
     principal: string,
     name: { table: string; row: string } | undefined,
+    user: string | undefined,
   ): Promise<string[]> {
     if (name === undefined) {
       const roots: string[] = [];
       for await (const head of this.ctx.db
         .query("keyrings")
-        .withIndex("by_user", (q) => q.eq("user", principal)))
+        .withIndex("by_user", (q) => q.eq("user", user ?? principal)))
         roots.push(head.root);
       return roots;
     }
@@ -242,9 +248,15 @@ export class Keyrings {
     return head;
   }
 
-  /** A keyring the caller may read: one it is a member of, or a member's account log `via` one. */
+  /**
+   * A keyring the caller may read: one it is a member of, any account's log (a directory of
+   * public keys), or a member's account log `via` an audience.
+   */
   async #reader(principal: string, root: string, via: string | undefined): Promise<Head> {
-    if (via === undefined) return this.#member(principal, root);
+    if (via === undefined) {
+      const head = await this.#head(root);
+      return head?.user === undefined ? this.#member(principal, root) : head;
+    }
     const audience = await this.#member(principal, via);
     const head = await this.#head(root);
     const named =
@@ -277,6 +289,18 @@ export class Keyrings {
       if (last?.joined === true) return true;
     }
     return false;
+  }
+
+  /** Whether the keyring's newest entry about `member` joins it. */
+  async #added(head: Head, member: Uint8Array): Promise<boolean> {
+    const last = await this.ctx.db
+      .query("entries")
+      .withIndex("by_keyring_and_member_and_at", (q) =>
+        q.eq("keyring", head._id).eq("member", Hex.encode(member)),
+      )
+      .order("desc")
+      .first();
+    return last?.joined === true;
   }
 
   /** Whether `root` is one of the caller's account roots. */

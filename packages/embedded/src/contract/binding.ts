@@ -171,12 +171,24 @@ export const BINDING_DECLARATION = {
         set: { field: "str", optional: "flag", member: "encoded" },
       },
     },
+    // A sealed field: the field naming its audience row, that row's table, and its plaintext's
+    // validator as `ValidatorJSON` text (docs/spec/fields/sealed.yaml, Delivered).
+    SealedFieldDef: {
+      fields: { field: "str", audience: "str", table: "str", validator: "str" },
+    },
+    // A membership table's `e.readers` field: the field naming its audience row and that row's
+    // table (docs/spec/sync/keys.yaml, Added).
+    ReadersDef: {
+      fields: { field: "str", audience: "str", table: "str", verified: "flag" },
+    },
     TableDef: {
       fields: {
         name: "str",
         placement: "Placement",
         columns: "ColumnDef[]",
         mergeFields: "MergeFieldDef[]?",
+        sealedFields: "SealedFieldDef[]?",
+        readers: "ReadersDef?",
         document: "str?",
         indexes: "IndexDef[]",
         searchIndexes: "str[]?",

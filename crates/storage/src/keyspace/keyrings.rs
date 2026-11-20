@@ -1,0 +1,245 @@
+//! The keyrings a device holds, each as the deployment answered it and the device verified it
+//! (docs/spec/sync/keys.yaml, Held), under the partition key of the principal they were read for:
+//!
+//! - entries: `[Keyrings][0][principal][root][at]` → the entry's bytes, then each recipient a
+//!   `Key` entry's wraps went to: its kind, member and X25519 recipient;
+//! - wraps: `[Keyrings][1][principal][root][key][member]` → the recipient and the wrap's bytes;
+//! - senders: `[Keyrings][2][principal][root][key][sender]` → the sender record's bytes.
+//!
+//! No key a wrap or a sender record holds is kept opened: the device unwraps them under its own
+//! key at each open, so a store copied without its slot opens nothing.
+
+use std::ops::{Bound, ControlFlow};
+
+use super::Keys;
+use super::key::{Fields, Key};
+use super::record::{Record, Values};
+use super::table::Table;
+use crate::error::StorageError;
+
+const ENTRIES: u8 = 0;
+const WRAPS: u8 = 1;
+const SENDERS: u8 = 2;
+
+/// One member a generation was wrapped to, as a `Key` entry's members commitment covers it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringRecipient {
+    pub kind: u8,
+    pub member: [u8; 32],
+    pub recipient: [u8; 32],
+}
+
+/// One entry of a keyring's log, with the recipients the deployment filed beside a `Key`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringEntry {
+    pub bytes: Vec<u8>,
+    pub recipients: Vec<KeyringRecipient>,
+}
+
+/// A generation's wrap to one member.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringWrap {
+    pub root: [u8; 32],
+    pub key: [u8; 16],
+    pub member: [u8; 32],
+    pub recipient: [u8; 32],
+    pub bytes: Vec<u8>,
+}
+
+/// A generation's sender record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringSender {
+    pub root: [u8; 32],
+    pub key: [u8; 16],
+    pub sender: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Everything a principal's partition holds of its keyrings: each log in entry order, by root.
+#[derive(Default, Debug)]
+pub struct KeyringsHeld {
+    pub logs: Vec<([u8; 32], Vec<KeyringEntry>)>,
+    pub wraps: Vec<KeyringWrap>,
+    pub senders: Vec<KeyringSender>,
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn malformed() -> StorageError {
+    StorageError::IncompatibleStore("a keyring entry is not its layout".to_owned())
+}
+
+fn root_of(bytes: &[u8]) -> Result<[u8; 32], StorageError> {
+    <[u8; 32]>::try_from(bytes).map_err(|_| malformed())
+}
+
+/// What each held entry under one tag is handed: its key's fields past the partition, its bytes.
+type Visit<'v> = dyn FnMut(Fields<'_>, &[u8]) -> Result<(), StorageError> + 'v;
+
+impl Keys<'_> {
+    fn keyrings(&self, tag: u8, principal: &str) -> Key {
+        self.table(Table::Keyrings).tag(tag).text(principal)
+    }
+
+    /// Keeps `entries` of the log `root` from its entry `from`, each one the store holds already
+    /// left as it is.
+    pub(crate) fn keyrings_entries(
+        &mut self,
+        principal: &str,
+        root: &[u8; 32],
+        from: u64,
+        entries: &[KeyringEntry],
+    ) {
+        for (at, entry) in (from..).zip(entries) {
+            let key = self
+                .keyrings(ENTRIES, principal)
+                .fixed(root)
+                .ordinal(at)
+                .into_bytes();
+            let mut record = Record::with_capacity(entry.bytes.len() + 72 * entry.recipients.len())
+                .bytes(&entry.bytes)
+                .count(entry.recipients.len());
+            for recipient in &entry.recipients {
+                record = record
+                    .int(i64::from(recipient.kind))
+                    .bytes(&recipient.member)
+                    .bytes(&recipient.recipient);
+            }
+            self.write(key, record.into_bytes());
+        }
+    }
+
+    pub(crate) fn keyrings_wrap(&mut self, principal: &str, wrap: &KeyringWrap) {
+        let key = self
+            .keyrings(WRAPS, principal)
+            .fixed(&wrap.root)
+            .fixed(&wrap.key)
+            .fixed(&wrap.member)
+            .into_bytes();
+        let record = Record::with_capacity(wrap.bytes.len() + 40)
+            .bytes(&wrap.recipient)
+            .bytes(&wrap.bytes);
+        self.write(key, record.into_bytes());
+    }
+
+    pub(crate) fn keyrings_sender(&mut self, principal: &str, sender: &KeyringSender) {
+        let key = self
+            .keyrings(SENDERS, principal)
+            .fixed(&sender.root)
+            .fixed(&sender.key)
+            .text(&sender.sender)
+            .into_bytes();
+        let record = Record::with_capacity(sender.bytes.len() + 4).bytes(&sender.bytes);
+        self.write(key, record.into_bytes());
+    }
+
+    /// Each entry under `tag` in `principal`'s partition, its key's fields past the partition.
+    fn keyrings_visit(
+        &self,
+        tag: u8,
+        principal: &str,
+        visit: &mut Visit<'_>,
+    ) -> Result<(), StorageError> {
+        let prefix = self.keyrings(tag, principal);
+        let (lower, upper) = (prefix.as_bytes().to_vec(), prefix.end());
+        let skip = lower.len();
+        let mut failed = None;
+        self.visit(
+            Bound::Included(&lower),
+            Bound::Excluded(&upper),
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |key, bytes| match visit(Fields::new(key, skip), bytes) {
+                Ok(()) => ControlFlow::Continue(()),
+                Err(error) => {
+                    failed = Some(error);
+                    ControlFlow::Break(())
+                }
+            },
+        )?;
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// Every log, wrap and sender record `principal`'s partition holds.
+    pub(crate) fn keyrings_held(&self, principal: &str) -> Result<KeyringsHeld, StorageError> {
+        let mut held = KeyringsHeld::default();
+        self.keyrings_visit(ENTRIES, principal, &mut |mut fields, bytes| {
+            let root = root_of(fields.fixed(32)?)?;
+            let mut values = Values::new(bytes);
+            let entry = values.bytes()?.to_vec();
+            let mut recipients = Vec::with_capacity(values.count()?);
+            for _ in 0..recipients.capacity() {
+                let kind = u8::try_from(values.int()?).map_err(|_| malformed())?;
+                let member = root_of(values.bytes()?)?;
+                let recipient = root_of(values.bytes()?)?;
+                recipients.push(KeyringRecipient {
+                    kind,
+                    member,
+                    recipient,
+                });
+            }
+            let entry = KeyringEntry {
+                bytes: entry,
+                recipients,
+            };
+            match held.logs.last_mut() {
+                Some((last, entries)) if *last == root => entries.push(entry),
+                _ => held.logs.push((root, vec![entry])),
+            }
+            Ok(())
+        })?;
+        self.keyrings_visit(WRAPS, principal, &mut |mut fields, bytes| {
+            let root = root_of(fields.fixed(32)?)?;
+            let key = <[u8; 16]>::try_from(fields.fixed(16)?).map_err(|_| malformed())?;
+            let member = root_of(fields.fixed(32)?)?;
+            let mut values = Values::new(bytes);
+            let recipient = root_of(values.bytes()?)?;
+            held.wraps.push(KeyringWrap {
+                root,
+                key,
+                member,
+                recipient,
+                bytes: values.bytes()?.to_vec(),
+            });
+            Ok(())
+        })?;
+        self.keyrings_visit(SENDERS, principal, &mut |mut fields, bytes| {
+            let root = root_of(fields.fixed(32)?)?;
+            let key = <[u8; 16]>::try_from(fields.fixed(16)?).map_err(|_| malformed())?;
+            let sender = fields.text()?;
+            held.senders.push(KeyringSender {
+                root,
+                key,
+                sender,
+                bytes: Values::new(bytes).bytes()?.to_vec(),
+            });
+            Ok(())
+        })?;
+        Ok(held)
+    }
+
+    /// How many entries of the log `root` the partition holds.
+    pub(crate) fn keyrings_length(
+        &self,
+        principal: &str,
+        root: &[u8; 32],
+    ) -> Result<u64, StorageError> {
+        let prefix = self.keyrings(ENTRIES, principal).fixed(root);
+        let (lower, upper) = (prefix.as_bytes().to_vec(), prefix.end());
+        let mut length = 0;
+        self.visit(
+            Bound::Included(&lower),
+            Bound::Excluded(&upper),
+            lsm::Order::Desc,
+            1,
+            &mut |key, _| {
+                length = Fields::new(key, lower.len())
+                    .ordinal()
+                    .map_or_default(|at| at + 1);
+                ControlFlow::Break(())
+            },
+        )?;
+        Ok(length)
+    }
+}

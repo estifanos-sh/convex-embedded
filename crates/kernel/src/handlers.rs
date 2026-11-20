@@ -45,6 +45,7 @@ use crate::files::Urls;
 
 use self::ids::Ids;
 pub(crate) use self::query::stood;
+pub(crate) use self::registry::SealedArg;
 use self::registry::{Declared, Function, Placement, Registry, canonical};
 use self::session::{Env, Fault, Requested, Session, fault, thrown_name, typed};
 use self::sleepers::Sleepers;
@@ -108,6 +109,10 @@ pub(crate) struct Context<'a> {
     pub(crate) now: Time,
     /// The partition the store stands in now.
     pub(crate) standing: &'a str,
+    /// docs/spec/fields/sealed.yaml, Call: the keys a call's sealed arguments are sealed under,
+    /// and the sealing stream.
+    pub(crate) sealer: &'a mut crate::sealer::Sealer,
+    pub(crate) sealing: &'a mut seal::Entropy,
 }
 
 /// What a run read, which a watch matches commits against.
@@ -401,6 +406,12 @@ const STORE_SCHEMA: &str = "app/schema";
 /// The store's schema the installed pack at `root` holds, `None` for a pack whose application
 /// declares no table, which carries it empty.
 pub(crate) fn schema(root: &Root) -> Result<Option<storage::StoreSchema>, Failure> {
+    pack_schema(root)?.map(TryInto::try_into).transpose()
+}
+
+/// The schema the installed pack at `root` holds as the packer wrote it, with what the store's
+/// own omits: its sealed and membership fields (docs/spec/fields/sealed.yaml, Call).
+pub(crate) fn pack_schema(root: &Root) -> Result<Option<binding::Schema>, Failure> {
     let name = pack::Name::decode(STORE_SCHEMA)
         .ok_or_else(|| definition(&pack::Error::Malformed(STORE_SCHEMA.to_owned()).to_string()))?;
     let mut pack = installed(root).map_err(|error| definition(&error.to_string()))?;
@@ -412,7 +423,7 @@ pub(crate) fn schema(root: &Root) -> Result<Option<storage::StoreSchema>, Failur
     let mut reader = value::Reader::new(&lease);
     let schema = binding::Schema::decode(&mut reader).map_err(Failure::from)?;
     reader.finish().map_err(Failure::from)?;
-    schema.try_into().map(Some)
+    Ok(Some(schema))
 }
 
 #[cfg(unix)]
@@ -718,10 +729,12 @@ impl Handlers {
     /// device inserted under the ids it minted are swapped for those, held to the declared
     /// validator.
     fn arguments(
-        store: &EmbeddedStore,
+        cx: &mut Context<'_>,
+        seals: bool,
         declared: &Declared,
         call: &Call<'_>,
     ) -> Result<(Value, Vec<u8>), Refused> {
+        let store = cx.store;
         let mut args = Value::decode(call.args).map_err(|_| {
             fault(
                 "EMBEDDED_INVALID_ARGUMENT",
@@ -767,6 +780,18 @@ impl Handlers {
                 });
             }
         }
+        // A replay, a scheduled job and the runtime's own call carry the envelopes the original
+        // call sealed (docs/spec/fields/sealed.yaml, Call).
+        let original =
+            call.options.replay.is_none() && call.options.job.is_none() && !call.options.internal;
+        if seals && original && !declared.sealed.is_empty() {
+            cx.sealer
+                .seal(store, cx.sealing, &declared.sealed, &mut args)
+                .map_err(|failure| Refused {
+                    unheld: failure.code.as_deref() == Some("EMBEDDED_PENDING"),
+                    fault: Box::new(failure),
+                })?;
+        }
         if let Some(validator) = &declared.args
             && let Some(refusal) = validator.refusal(&args, "args", &|table| {
                 store.id().hosted().number(table).ok().flatten()
@@ -809,7 +834,7 @@ impl Handlers {
             Ok(declared) => declared,
             Err(error) => return Ran::failed(typed(error)),
         };
-        let (args, bytes) = match Self::arguments(cx.store, declared, call) {
+        let (args, bytes) = match Self::arguments(cx, true, declared, call) {
             Ok(args) => args,
             Err(refused) => {
                 return Ran {
@@ -1384,7 +1409,7 @@ impl Handlers {
                 })
                 .and_then(|()| self.registry.declared(function).map_err(typed))
                 .and_then(|declared| {
-                    Self::arguments(cx.store, declared, call).map_err(|refused| refused.fault)
+                    Self::arguments(cx, false, declared, call).map_err(|refused| refused.fault)
                 })
                 .map(|args| (args, function.placement)),
         };

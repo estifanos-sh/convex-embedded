@@ -52,6 +52,8 @@ pub(crate) enum Waiter {
     Resolve,
     /// docs/spec/sync/peers.yaml, Members: the device's directory row.
     Directory,
+    /// docs/spec/sync/keys.yaml, Held: the keyring append the core signed, by its number.
+    Keyring { id: u64 },
 }
 
 impl Waiter {

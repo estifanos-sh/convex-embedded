@@ -51,6 +51,17 @@ pub(crate) struct Declared {
     pub(crate) returns: Option<Validator>,
     pub(crate) walk: Option<storage::walk::Walk>,
     pub(crate) returns_walk: Option<storage::walk::Walk>,
+    /// docs/spec/fields/sealed.yaml, Call: each sealed argument, its audience argument, and the
+    /// table field its validator sits at.
+    pub(crate) sealed: Vec<SealedArg>,
+}
+
+/// A sealed argument: its name, its audience argument's, and the table field its validator sits
+/// at, once the schema placed it.
+pub(crate) struct SealedArg {
+    pub(crate) name: String,
+    pub(crate) audience: String,
+    pub(crate) placed: Option<(String, String)>,
 }
 
 pub(crate) struct Registry {
@@ -180,12 +191,32 @@ impl Registry {
                 .collect(),
             _ => Vec::new(),
         };
+        let sealed = match item.get("sealed") {
+            Some(Value::Object(sealed)) => sealed
+                .iter()
+                .filter_map(|(arg, described)| {
+                    let audience = described.get("audience")?.as_str()?.to_owned();
+                    let placed = described
+                        .get("table")
+                        .and_then(Value::as_str)
+                        .zip(described.get("field").and_then(Value::as_str))
+                        .map(|(table, field)| (table.to_owned(), field.to_owned()));
+                    Some(SealedArg {
+                        name: arg.to_owned(),
+                        audience,
+                        placed,
+                    })
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         Ok(function.declared.get_or_init(|| Declared {
             args,
             merged,
             returns,
             walk,
             returns_walk,
+            sealed,
         }))
     }
 

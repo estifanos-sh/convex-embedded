@@ -61,7 +61,8 @@ export const find = query({
   args: {
     principal: v.string(),
     name: v.optional(v.object({ table: v.string(), row: v.string() })),
+    user: v.optional(v.string()),
   },
   returns: v.array(v.string()),
-  handler: async (ctx, { principal, name }) => new Keyrings(ctx).find(principal, name),
+  handler: async (ctx, { principal, name, user }) => new Keyrings(ctx).find(principal, name, user),
 });

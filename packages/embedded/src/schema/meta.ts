@@ -1,6 +1,8 @@
 import { convexToJson, v } from "convex/values";
 
+import { EmbeddedDefinitionError } from "../lib/error";
 import type { Container } from "./shape";
+import type { Sealing } from "./sealing";
 import type {
   GenericValidator,
   ObjectFieldType,
@@ -104,11 +106,6 @@ export function encodeFields(fields: PropertyValidators): Record<string, ObjectF
 export const fieldMeta = new Annotated<EmbeddedFieldMeta>("convex-embedded:field");
 
 /** An `e.sealed` field: the validator its plaintext meets and the field naming its audience row. */
-export interface Sealing {
-  readonly validator: GenericValidator;
-  readonly audience: string;
-}
-
 export const sealedMeta = new Annotated<Sealing>("convex-embedded:sealed");
 
 /** An `e.readers` field: the field naming the audience row it makes its principal a member of. */
@@ -119,15 +116,33 @@ export interface Readers {
 
 export const readersMeta = new Annotated<Readers>("convex-embedded:readers");
 
-/** Each argument a replicated mutation declares sealed, by the argument naming its audience row:
- * the arguments a device seals at the call (docs/spec/fields/sealed.yaml, Call). */
-export function sealedArguments(fields: PropertyValidators): Record<string, string> {
-  const sealed: Record<string, string> = {};
+/** Each argument a replicated mutation declares sealed, by name (docs/spec/fields/sealed.yaml, Call). */
+export function sealedArguments(fields: PropertyValidators): Record<string, Sealing> {
+  const sealed: Record<string, Sealing> = {};
   for (const [name, field] of Object.entries(fields)) {
-    const audience = sealedMeta.decode(field)?.audience;
-    if (audience !== undefined) sealed[name] = audience;
+    const sealing = sealedMeta.decode(field);
+    if (sealing === undefined) continue;
+    if (fields[sealing.audience] === undefined)
+      throw new EmbeddedDefinitionError(
+        `sealed argument ${name} names audience ${sealing.audience}, which the function's arguments do not declare`,
+      );
+    sealed[name] = sealing;
   }
   return sealed;
+}
+
+/**
+ * What the device's core reads of each sealed argument at the call: its audience argument and the
+ * table field its validator sits at, read once every module is evaluated, so a schema that placed
+ * it after the function was defined still did.
+ */
+export function describedSealed(
+  sealed: Record<string, Sealing>,
+): Record<string, { audience: string; table?: string; field?: string }> {
+  const described: Record<string, { audience: string; table?: string; field?: string }> = {};
+  for (const [name, sealing] of Object.entries(sealed))
+    described[name] = { audience: sealing.audience, ...sealing.placed };
+  return described;
 }
 
 /** The argument fields Convex registers: each sealed one `v.any()`, as optional as declared, so

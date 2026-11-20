@@ -1,0 +1,153 @@
+//! docs/spec/sync/keys.yaml, Held: the keyring reads the core wants held and the appends it signed,
+//! carried to `_embedded/keyrings` and answered back as the deployment sent them. The core decides
+//! what to read and verifies every answer; the lane only moves them, each read a subscription the
+//! deployment answers again whenever it changes, each append one mutation, and each wait ends on
+//! that answer.
+
+use std::collections::BTreeMap;
+
+use crate::RemoteResult;
+use crate::config::RemoteFunction;
+use crate::sync::{FunctionResult, SubscriberId, Value};
+
+use super::ops::Waiter;
+use super::session::Session;
+
+/// One read the core wants held: a `_embedded/keyrings` query and its arguments.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyringRead {
+    pub path: String,
+    pub args: ::value::Object,
+}
+
+/// One append the core signed, by the number it answers under.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyringAppend {
+    pub id: u64,
+    pub args: ::value::Object,
+}
+
+/// What the deployment answered: a held read, by the key the core names it with, or an append.
+#[derive(Clone, Debug, PartialEq)]
+pub enum KeyringAnswer {
+    Read {
+        key: String,
+        result: Result<Value, String>,
+    },
+    Appended {
+        id: u64,
+        result: Result<Value, String>,
+    },
+}
+
+const APPEND: &str = "_embedded/keyrings:append";
+
+struct Held {
+    read: KeyringRead,
+    id: Option<SubscriberId>,
+    taken: Option<u64>,
+}
+
+#[derive(Default)]
+pub(crate) struct Keyrings {
+    reads: BTreeMap<String, Held>,
+    gone: Vec<SubscriberId>,
+    appends: Vec<KeyringAppend>,
+    answers: Vec<KeyringAnswer>,
+}
+
+fn result(result: &FunctionResult) -> Result<Value, String> {
+    match result {
+        FunctionResult::Value(value) => Ok(value.clone()),
+        FunctionResult::ErrorMessage(message) => Err(message.clone()),
+        FunctionResult::ConvexError(error) => Err(error.message.clone()),
+    }
+}
+
+impl Keyrings {
+    /// The reads the core wants held now, by key: a read it no longer names is dropped, a new
+    /// one subscribed at the next turn, and one whose arguments moved subscribed afresh. Answers
+    /// whether anything moved, so the driver turns only then.
+    pub(crate) fn want(
+        &mut self,
+        reads: BTreeMap<String, KeyringRead>,
+        appends: Vec<KeyringAppend>,
+    ) -> bool {
+        let unmoved = appends.is_empty()
+            && reads.len() == self.reads.len()
+            && reads
+                .iter()
+                .all(|(key, read)| self.reads.get(key).is_some_and(|held| held.read == *read));
+        if unmoved {
+            return false;
+        }
+        let held = std::mem::take(&mut self.reads);
+        for (key, mut kept) in held {
+            match reads.get(&key) {
+                Some(read) if *read == kept.read => {
+                    self.reads.insert(key, kept);
+                }
+                _ => self.gone.extend(kept.id.take()),
+            }
+        }
+        for (key, read) in reads {
+            self.reads.entry(key).or_insert(Held {
+                read,
+                id: None,
+                taken: None,
+            });
+        }
+        self.appends.extend(appends);
+        true
+    }
+
+    /// Every answer since the core last took them.
+    pub(crate) fn answers(&mut self) -> Vec<KeyringAnswer> {
+        std::mem::take(&mut self.answers)
+    }
+
+    pub(crate) fn turn(&mut self, session: &mut Session) -> RemoteResult<()> {
+        for id in self.gone.drain(..) {
+            session.base.unsubscribe(id);
+        }
+        let mut needed = false;
+        for (key, held) in &mut self.reads {
+            let Some(id) = &held.id else {
+                let path = RemoteFunction::parse(&held.read.path)?.into_udf_path();
+                held.id = Some(session.base.subscribe(path, held.read.args.clone()));
+                needed = true;
+                continue;
+            };
+            let stamp = session.base.latest_results().stamp(id);
+            if stamp.is_none() || stamp == held.taken {
+                continue;
+            }
+            held.taken = stamp;
+            if let Some(answered) = session.base.latest_results().get(id) {
+                self.answers.push(KeyringAnswer::Read {
+                    key: key.clone(),
+                    result: result(answered),
+                });
+            }
+        }
+        for append in self.appends.drain(..) {
+            session.mutation(
+                Waiter::Keyring { id: append.id },
+                RemoteFunction::parse(APPEND)?,
+                append.args,
+            )?;
+        }
+        if needed {
+            session.need()?;
+        }
+        Ok(())
+    }
+
+    /// The append `id` was answered.
+    pub(crate) fn answered(&mut self, id: u64, answered: &FunctionResult) {
+        self.answers.push(KeyringAnswer::Appended {
+            id,
+            result: result(answered),
+        });
+    }
+}

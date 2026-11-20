@@ -187,6 +187,20 @@ impl Client {
         self.driver.listed()
     }
 
+    /// docs/spec/sync/keys.yaml, Held
+    pub(crate) fn keyrings(
+        &mut self,
+        now: Time,
+        reads: BTreeMap<String, remote::KeyringRead>,
+        appends: Vec<remote::KeyringAppend>,
+    ) {
+        self.driver.keyrings(now, reads, appends);
+    }
+
+    pub(crate) fn keyring_answers(&mut self) -> Vec<remote::KeyringAnswer> {
+        self.driver.keyring_answers()
+    }
+
     pub(crate) fn report(&mut self) -> Report {
         std::mem::take(&mut self.report)
     }

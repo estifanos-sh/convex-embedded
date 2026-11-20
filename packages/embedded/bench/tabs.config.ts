@@ -3,6 +3,7 @@ import { defineConfig } from "vite-plus";
 
 import { convexEmbedded } from "../src/bundler/vite.js";
 import { aliases } from "./aliases.js";
+import { signingKey } from "./signing.js";
 import schema from "./linear/convex/schema.js";
 
 /**
@@ -19,6 +20,7 @@ export default defineConfig({
       convexDir: fileURLToPath(new URL("./linear/convex", import.meta.url)),
       local: fileURLToPath(new URL("./linear/local", import.meta.url)),
       schema,
+      pack: { signingKey },
     }),
   ],
   resolve: { alias: aliases },

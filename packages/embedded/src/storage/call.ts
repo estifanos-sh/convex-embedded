@@ -132,11 +132,25 @@ export type MergeFieldDef =
   | { kind: "list"; field: string; optional?: boolean; validator: ConvexValue; shape: ConvexValue }
   | { kind: "tree"; field: string; optional?: boolean; validator: ConvexValue; shape: ConvexValue }
   | { kind: "set"; field: string; optional?: boolean; member: ConvexValue };
+export interface SealedFieldDef {
+  field: string;
+  audience: string;
+  table: string;
+  validator: string;
+}
+export interface ReadersDef {
+  field: string;
+  audience: string;
+  table: string;
+  verified?: boolean;
+}
 export interface TableDef {
   name: string;
   placement: Placement;
   columns: ColumnDef[];
   mergeFields?: MergeFieldDef[];
+  sealedFields?: SealedFieldDef[];
+  readers?: ReadersDef;
   document?: string;
   indexes: IndexDef[];
   searchIndexes?: string[];
@@ -920,6 +934,18 @@ function writeMergeFieldDef(out: Writer, value: MergeFieldDef): void {
       return;
   }
 }
+function writeSealedFieldDef(out: Writer, value: SealedFieldDef): void {
+  out.str(value.field);
+  out.str(value.audience);
+  out.str(value.table);
+  out.str(value.validator);
+}
+function writeReadersDef(out: Writer, value: ReadersDef): void {
+  out.str(value.field);
+  out.str(value.audience);
+  out.str(value.table);
+  out.bool(value.verified === true);
+}
 function writeTableDef(out: Writer, value: TableDef): void {
   out.str(value.name);
   writePlacement(out, value.placement);
@@ -934,6 +960,19 @@ function writeTableDef(out: Writer, value: TableDef): void {
     for (const v0 of value.mergeFields) {
       writeMergeFieldDef(out, v0);
     }
+  }
+  if (value.sealedFields === undefined || value.sealedFields === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.count(value.sealedFields.length);
+    for (const v0 of value.sealedFields) {
+      writeSealedFieldDef(out, v0);
+    }
+  }
+  if (value.readers === undefined || value.readers === null) out.byte(0);
+  else {
+    out.byte(1);
+    writeReadersDef(out, value.readers);
   }
   if (value.document === undefined || value.document === null) out.byte(0);
   else {

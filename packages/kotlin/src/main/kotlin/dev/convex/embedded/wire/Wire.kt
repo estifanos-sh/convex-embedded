@@ -119,7 +119,11 @@ sealed interface MergeFieldDef {
   data class Set(val field: String, val member: dev.convex.embedded.wire.Value, val optional: Boolean = false) : MergeFieldDef
 }
 
-data class TableDef(val name: String, val placement: dev.convex.embedded.wire.Placement, val columns: List<dev.convex.embedded.wire.ColumnDef>, val indexes: List<dev.convex.embedded.wire.IndexDef>, val mergeFields: List<dev.convex.embedded.wire.MergeFieldDef>? = null, val document: String? = null, val searchIndexes: List<String>? = null)
+data class SealedFieldDef(val field: String, val audience: String, val table: String, val validator: String)
+
+data class ReadersDef(val field: String, val audience: String, val table: String, val verified: Boolean = false)
+
+data class TableDef(val name: String, val placement: dev.convex.embedded.wire.Placement, val columns: List<dev.convex.embedded.wire.ColumnDef>, val indexes: List<dev.convex.embedded.wire.IndexDef>, val mergeFields: List<dev.convex.embedded.wire.MergeFieldDef>? = null, val sealedFields: List<dev.convex.embedded.wire.SealedFieldDef>? = null, val readers: dev.convex.embedded.wire.ReadersDef? = null, val document: String? = null, val searchIndexes: List<String>? = null)
 
 data class Schema(val hash: String, val tables: List<dev.convex.embedded.wire.TableDef>)
 
@@ -944,11 +948,43 @@ internal fun readMergeFieldDef(input: Reader): MergeFieldDef {
   }
 }
 
+internal fun writeSealedFieldDef(out: Writer, value: SealedFieldDef) {
+  out.str(value.field)
+  out.str(value.audience)
+  out.str(value.table)
+  out.str(value.validator)
+}
+
+internal fun readSealedFieldDef(input: Reader): SealedFieldDef {
+  val f_field = input.str()
+  val f_audience = input.str()
+  val f_table = input.str()
+  val f_validator = input.str()
+  return SealedFieldDef(field = f_field, audience = f_audience, table = f_table, validator = f_validator)
+}
+
+internal fun writeReadersDef(out: Writer, value: ReadersDef) {
+  out.str(value.field)
+  out.str(value.audience)
+  out.str(value.table)
+  out.bool(value.verified)
+}
+
+internal fun readReadersDef(input: Reader): ReadersDef {
+  val f_field = input.str()
+  val f_audience = input.str()
+  val f_table = input.str()
+  val f_verified = input.bool()
+  return ReadersDef(field = f_field, audience = f_audience, table = f_table, verified = f_verified)
+}
+
 internal fun writeTableDef(out: Writer, value: TableDef) {
   out.str(value.name)
   writePlacement(out, value.placement)
   out.list(value.columns) { v0 -> writeColumnDef(out, v0) }
   out.option(value.mergeFields) { o0 -> out.list(o0) { v1 -> writeMergeFieldDef(out, v1) } }
+  out.option(value.sealedFields) { o0 -> out.list(o0) { v1 -> writeSealedFieldDef(out, v1) } }
+  out.option(value.readers) { o0 -> writeReadersDef(out, o0) }
   out.option(value.document) { o0 -> out.str(o0) }
   out.list(value.indexes) { v0 -> writeIndexDef(out, v0) }
   out.option(value.searchIndexes) { o0 -> out.list(o0) { v1 -> out.str(v1) } }
@@ -959,10 +995,12 @@ internal fun readTableDef(input: Reader): TableDef {
   val f_placement = readPlacement(input)
   val f_columns = input.list { readColumnDef(input) }
   val f_mergeFields = input.option { input.list { readMergeFieldDef(input) } }
+  val f_sealedFields = input.option { input.list { readSealedFieldDef(input) } }
+  val f_readers = input.option { readReadersDef(input) }
   val f_document = input.option { input.str() }
   val f_indexes = input.list { readIndexDef(input) }
   val f_searchIndexes = input.option { input.list { input.str() } }
-  return TableDef(name = f_name, placement = f_placement, columns = f_columns, mergeFields = f_mergeFields, document = f_document, indexes = f_indexes, searchIndexes = f_searchIndexes)
+  return TableDef(name = f_name, placement = f_placement, columns = f_columns, mergeFields = f_mergeFields, sealedFields = f_sealedFields, readers = f_readers, document = f_document, indexes = f_indexes, searchIndexes = f_searchIndexes)
 }
 
 internal fun writeSchema(out: Writer, value: Schema) {

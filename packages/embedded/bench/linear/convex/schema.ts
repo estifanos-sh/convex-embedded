@@ -7,6 +7,12 @@ import { e } from "@estifanos-sh/convex-embedded/values";
 import { defineTable } from "convex/server";
 import { v } from "convex/values";
 
+/**
+ * The `sealed` check's pay (`bench/sealed.ts`): sealed to its vault's members, the row's owner
+ * sealed with the salary so a value moved to another row names the wrong owner.
+ */
+export const pay = e.sealed(v.object({ owner: v.string(), salary: v.number() }), "vault");
+
 export default defineEmbeddedSchema({
   issues: localTable({
     key: v.string(),
@@ -366,4 +372,20 @@ export default defineEmbeddedSchema({
     "run",
     "n",
   ]),
+  /** The `sealed` check's audiences: each vault's members read its rows' pay. */
+  vaults: replicatedTable({ run: v.string() }).index("by_run", ["run"]),
+  vaultMembers: replicatedTable({ vault: v.id("vaults"), user: e.readers("vault") }).index(
+    "by_vault_and_user",
+    ["vault", "user"],
+  ),
+  secrets: replicatedTable({ vault: v.id("vaults"), n: v.number(), pay }).index("by_vault", [
+    "vault",
+    "n",
+  ]),
+  /** The `sealed` check's control: the same pay, plain. */
+  ledgers: replicatedTable({
+    vault: v.id("vaults"),
+    n: v.number(),
+    pay: v.object({ owner: v.string(), salary: v.number() }),
+  }).index("by_vault", ["vault", "n"]),
 });

@@ -44,6 +44,7 @@ mod feeds;
 mod front;
 mod held;
 mod hosted;
+mod keyrings;
 mod ops;
 mod owed;
 pub(crate) mod rows;
@@ -61,6 +62,7 @@ pub use directory::Listing;
 use dispatch::PushLane;
 use downloads::Downloads;
 use hosted::Hosted;
+pub use keyrings::{KeyringAnswer, KeyringAppend, KeyringRead};
 use ops::{Completion, Host, OpId, Retry, Waiter};
 pub use ops::{Lent, Operations};
 use owed::Owed;
@@ -370,6 +372,7 @@ pub struct RemoteDriver {
     hosted: Hosted,
     owed: Owed,
     directory: Directory,
+    keyrings: keyrings::Keyrings,
     /// Scope writes that wait for the rows lane to finish its pass, and whether a pull asked for a
     /// reconcile behind them.
     scopes: VecDeque<RemoteScope>,
@@ -435,6 +438,7 @@ impl RemoteDriver {
             hosted: Hosted::default(),
             owed: Owed::default(),
             directory: Directory::default(),
+            keyrings: keyrings::Keyrings::default(),
             scopes: VecDeque::new(),
             reconcile: false,
             pulled: Vec::new(),
@@ -470,6 +474,24 @@ impl RemoteDriver {
     /// Whether a directory answer moved the book's members since this was last asked.
     pub fn listed(&mut self) -> bool {
         self.directory.moved()
+    }
+
+    /// docs/spec/sync/keys.yaml, Held: the keyring reads the core wants held, and the appends it
+    /// signed since.
+    pub fn keyrings(
+        &mut self,
+        now: value::Time,
+        reads: std::collections::BTreeMap<String, KeyringRead>,
+        appends: Vec<KeyringAppend>,
+    ) {
+        if self.keyrings.want(reads, appends) {
+            self.event(now, Event::Listed);
+        }
+    }
+
+    /// Every keyring answer since the core last took them.
+    pub fn keyring_answers(&mut self) -> Vec<KeyringAnswer> {
+        self.keyrings.answers()
     }
 
     /// The effects the inputs so far asked for, in order.
@@ -1471,6 +1493,7 @@ impl RemoteDriver {
             }
             Waiter::Reset => self.reset_answered(&result, tick),
             Waiter::Directory => self.directory.answered(&result, tick),
+            Waiter::Keyring { id } => self.keyrings.answered(id, &result),
             // While the session authenticates in place, the host's identity read is outstanding
             // and sends the held round trips once it answers which partition they belong to.
             Waiter::Stamp | Waiter::Epoch if self.authenticating => {}
@@ -1599,6 +1622,7 @@ impl RemoteDriver {
         }
         if !mismatched && !self.authenticating {
             self.directory.turn(&mut self.session)?;
+            self.keyrings.turn(&mut self.session)?;
         }
         tick.sent += self.session.flush()?;
         self.tick_release(tick)

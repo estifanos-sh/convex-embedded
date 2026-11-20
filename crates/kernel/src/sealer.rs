@@ -1,0 +1,514 @@
+//! Sealed fields on the device (docs/spec/fields/sealed.yaml, Call, Delivered and Pending): the
+//! keyrings the signed-in user's partition holds, verified once and extended by each answer
+//! (docs/spec/sync/keys.yaml, Held); a call's sealed arguments sealed before its handler runs,
+//! and each answer's sealed fields opened before the host sees it. The deployment is reached only
+//! through the keyring reads this asks the driver to hold and the appends it signs, and each wait
+//! ends on that read's or append's answer.
+
+mod keys;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use binding::{CoreAnswer, Failure};
+use seal::Entropy;
+use storage::EmbeddedStore;
+use value::{Limits, RowId, Validator, Value};
+
+#[cfg(feature = "bench")]
+pub use keys::Bench;
+use keys::{Keys, Unopened};
+
+/// A sealed field as the schema declares it.
+struct Field {
+    name: String,
+    /// The field naming its audience row, and that row's table.
+    audience: String,
+    table: String,
+    validator: Validator,
+}
+
+/// A membership table's `e.readers` field.
+struct Readers {
+    field: String,
+    audience: String,
+    table: String,
+}
+
+/// A delivery whose sealed values wait on a key the deployment has not answered yet.
+pub(crate) enum Waiting {
+    Publish {
+        watch: u32,
+        at: i64,
+        answer: CoreAnswer,
+    },
+    Settle {
+        call: u32,
+        answer: CoreAnswer,
+    },
+}
+
+#[derive(Default)]
+pub(crate) struct Sealer {
+    fields: BTreeMap<String, Vec<Field>>,
+    readers: BTreeMap<String, Readers>,
+    /// The deployment table number of each table with sealed fields, once the store holds one.
+    numbers: BTreeMap<u32, String>,
+    store: Option<Arc<EmbeddedStore>>,
+    keys: Option<Keys>,
+    /// Whether a session runs, so a key not yet answered loads rather than refuses.
+    pub(crate) online: bool,
+    /// Whether the device key's slot is still to answer, so a store's keys may yet load.
+    pub(crate) keying: bool,
+    /// A keyring answer moved: what it lets this device append leaves in the turn this one owes.
+    keyed: bool,
+    waiting: Vec<Waiting>,
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn refused(code: &str, message: &str) -> Failure {
+    Failure::coded(code, message)
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn sealed(reason: &str, message: &str) -> Failure {
+    let mut failure = Failure::coded("EMBEDDED_SEALED", message);
+    failure.refusal = Some(reason.to_owned());
+    failure
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn pending(message: &str) -> Failure {
+    Failure::coded("EMBEDDED_PENDING", message)
+}
+
+impl Sealer {
+    /// The sealed and membership fields `schema` declares.
+    pub(crate) fn new(schema: Option<&binding::Schema>) -> Self {
+        let mut fields: BTreeMap<String, Vec<Field>> = BTreeMap::new();
+        let mut readers = BTreeMap::new();
+        for table in schema.map_or(&[][..], |schema| schema.tables.as_slice()) {
+            for sealed in table.sealed_fields.iter().flatten() {
+                let Ok(json) = Value::parse(&sealed.validator) else {
+                    continue;
+                };
+                fields.entry(table.name.clone()).or_default().push(Field {
+                    name: sealed.field.clone(),
+                    audience: sealed.audience.clone(),
+                    table: sealed.table.clone(),
+                    validator: Validator::compile(&json, &[]),
+                });
+            }
+            if let Some(held) = &table.readers {
+                readers.insert(
+                    table.name.clone(),
+                    Readers {
+                        field: held.field.clone(),
+                        audience: held.audience.clone(),
+                        table: held.table.clone(),
+                    },
+                );
+            }
+        }
+        Self {
+            fields,
+            readers,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the schema seals anything, without which nothing here runs.
+    pub(crate) fn sealing(&self) -> bool {
+        !self.fields.is_empty()
+    }
+
+    /// The keys of the partition `store` stands in, loaded from what it holds when it moved or
+    /// none were: every log verified and every generation opened under `seed` once.
+    pub(crate) fn stand(&mut self, store: &Arc<EmbeddedStore>, seed: Option<&seal::Seed>) -> bool {
+        if !self.sealing() {
+            return false;
+        }
+        if !self
+            .store
+            .as_ref()
+            .is_some_and(|held| Arc::ptr_eq(held, store))
+        {
+            self.store = Some(Arc::clone(store));
+            self.numbers.clear();
+            self.keys = None;
+        }
+        let partition = store.identity().key();
+        if self
+            .keys
+            .as_ref()
+            .is_some_and(|keys| keys.partition() == partition)
+        {
+            return false;
+        }
+        self.keys = None;
+        let (Some(seed), Ok(Some(user))) = (seed, principal(store)) else {
+            return false;
+        };
+        let Ok(held) = store.keyrings().held(&partition) else {
+            return false;
+        };
+        self.keys = Keys::load(partition, user, seed, held).ok();
+        self.keys.is_some()
+    }
+
+    /// docs/spec/fields/sealed.yaml, Call: seals each of `sealed`'s arguments in `args` in place,
+    /// each `(argument, audience argument, table and field)`, refusing the call `EMBEDDED_PENDING`
+    /// when the audience's keyring, its newest generation or this device's sender key is not held.
+    pub(crate) fn seal(
+        &mut self,
+        store: &EmbeddedStore,
+        entropy: &mut Entropy,
+        sealed: &[crate::handlers::SealedArg],
+        args: &mut Value,
+    ) -> Result<(), Failure> {
+        let Value::Object(object) = args else {
+            return Ok(());
+        };
+        for crate::handlers::SealedArg {
+            name: argument,
+            audience,
+            placed,
+        } in sealed
+        {
+            let Some(plain) = object.get(argument) else {
+                continue;
+            };
+            let Some((table, field)) = placed else {
+                return Err(refused(
+                    "EMBEDDED_DEFINITION",
+                    &format!(
+                        "sealed argument {argument}'s e.sealed validator is no table field's: declare it once in the schema and reuse it"
+                    ),
+                ));
+            };
+            let declared = self
+                .fields
+                .get(table)
+                .and_then(|fields| fields.iter().find(|held| held.name == *field))
+                .ok_or_else(|| {
+                    refused(
+                        "EMBEDDED_DEFINITION",
+                        &format!("{table}.{field} is no sealed field of the schema"),
+                    )
+                })?;
+            if declared
+                .validator
+                .refusal(plain, argument, &|table| {
+                    store.id().hosted().number(table).ok().flatten()
+                })
+                .is_some()
+            {
+                return Err(refused(
+                    "EMBEDDED_INVALID_ARGUMENT",
+                    &format!("sealed argument {argument} is not what its validator declares"),
+                ));
+            }
+            let row = object
+                .get(audience)
+                .and_then(Value::as_str)
+                .and_then(|row| hosted(store, &declared.table, row));
+            let Some(row) = row else {
+                return Err(pending(&format!(
+                    "sealed argument {argument} names an audience row of {} the deployment has not filed",
+                    declared.table
+                )));
+            };
+            let keys = self.keys.as_mut().ok_or_else(|| {
+                pending("this device holds no key of the signed-in user's account")
+            })?;
+            let envelope = keys
+                .seal(
+                    entropy,
+                    (&declared.table, &row),
+                    (table, field),
+                    &plain.encode(),
+                )
+                .map_err(|unheld| {
+                    pending(&format!(
+                        "this device holds no {unheld} of audience {}.{row}",
+                        declared.table
+                    ))
+                })?;
+            object.insert(argument.as_str(), Value::Bytes(envelope));
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/sealed.yaml, Delivered: `answer` with every sealed field of each document
+    /// it carries opened, refused, or `None` while a key it waits on loads.
+    fn opened(&mut self, answer: &CoreAnswer) -> Option<CoreAnswer> {
+        let CoreAnswer::Returned { value } = answer else {
+            return Some(answer.clone());
+        };
+        let Some(store) = self.store.clone() else {
+            return Some(answer.clone());
+        };
+        let Ok(mut decoded) = Value::decode(value) else {
+            return Some(answer.clone());
+        };
+        let mut loading = false;
+        match self.walk(&store, &mut decoded, 0, &mut loading) {
+            Err(failure) => Some(CoreAnswer::Failed { failure }),
+            Ok(_) if loading => None,
+            Ok(false) => Some(answer.clone()),
+            Ok(true) => Some(CoreAnswer::Returned {
+                value: decoded.encode(),
+            }),
+        }
+    }
+
+    /// What delivering `waiting` hands on now: `None` while it waits on a key, held here.
+    pub(crate) fn deliver(&mut self, waiting: Waiting) -> Option<Waiting> {
+        if !self.sealing() {
+            return Some(waiting);
+        }
+        let answer = match &waiting {
+            Waiting::Publish { answer, .. } | Waiting::Settle { answer, .. } => self.opened(answer),
+        };
+        let Some(answer) = answer else {
+            self.waiting.push(waiting);
+            return None;
+        };
+        Some(match waiting {
+            Waiting::Publish { watch, at, .. } => Waiting::Publish { watch, at, answer },
+            Waiting::Settle { call, .. } => Waiting::Settle { call, answer },
+        })
+    }
+
+    /// The deliveries held for a key, handed back once a keyring answer moved: each delivers or
+    /// waits again.
+    pub(crate) fn unheld(&mut self) -> Vec<Waiting> {
+        std::mem::take(&mut self.waiting)
+    }
+
+    /// Whether `value` holds a document of a table with sealed fields, each opened in place.
+    fn walk(
+        &mut self,
+        store: &EmbeddedStore,
+        value: &mut Value,
+        depth: usize,
+        loading: &mut bool,
+    ) -> Result<bool, Failure> {
+        if depth > Limits::VALUE_NESTING {
+            return Ok(false);
+        }
+        let mut moved = false;
+        match value {
+            Value::Array(items) => {
+                for item in items {
+                    moved |= self.walk(store, item, depth + 1, loading)?;
+                }
+            }
+            Value::Object(object) => {
+                let table = object
+                    .get("_id")
+                    .and_then(Value::as_str)
+                    .and_then(|id| self.table_of(store, id));
+                if let Some(table) = table {
+                    return self.document(store, &table, object, loading);
+                }
+                for (_, field) in object.iter_mut() {
+                    moved |= self.walk(store, field, depth + 1, loading)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(moved)
+    }
+
+    /// The table with sealed fields `id` names a row of.
+    fn table_of(&mut self, store: &EmbeddedStore, id: &str) -> Option<String> {
+        match RowId::decode(id)? {
+            RowId::Minted { table, .. } => {
+                self.fields.contains_key(table).then(|| table.to_owned())
+            }
+            RowId::Hosted { number, .. } => {
+                if let Some(table) = self.numbers.get(&number) {
+                    return Some(table.clone());
+                }
+                for table in self.fields.keys() {
+                    if let Ok(Some(held)) = store.id().hosted().number(table) {
+                        self.numbers.insert(held, table.clone());
+                    }
+                }
+                self.numbers.get(&number).cloned()
+            }
+        }
+    }
+
+    fn document(
+        &mut self,
+        store: &EmbeddedStore,
+        table: &str,
+        object: &mut value::Object,
+        loading: &mut bool,
+    ) -> Result<bool, Failure> {
+        let Some(fields) = self.fields.get(table) else {
+            return Ok(false);
+        };
+        let mut moved = false;
+        for field in fields {
+            let Some(Value::Bytes(envelope)) = object.get(&field.name) else {
+                continue;
+            };
+            let row = object
+                .get(&field.audience)
+                .and_then(Value::as_str)
+                .and_then(|row| hosted(store, &field.table, row));
+            let named = row.is_some();
+            let (Some(keys), Some(row)) = (self.keys.as_mut(), row) else {
+                if self.keying && named {
+                    *loading = true;
+                    continue;
+                }
+                return Err(pending(&format!(
+                    "this device holds no key of {table}.{}",
+                    field.name
+                )));
+            };
+            let plain = match keys.open(
+                (&field.table, &row),
+                (table, &field.name),
+                envelope,
+                self.online,
+            ) {
+                Ok(plain) => plain,
+                Err(Unopened::Loading) => {
+                    *loading = true;
+                    continue;
+                }
+                Err(Unopened::Pending(what)) => {
+                    return Err(pending(&format!(
+                        "this device holds no {what} of audience {}.{row}",
+                        field.table
+                    )));
+                }
+                Err(Unopened::Forged) => {
+                    return Err(sealed(
+                        "forged",
+                        &format!("{table}.{} does not authenticate", field.name),
+                    ));
+                }
+            };
+            let mut input = value::Reader::new(&plain);
+            let Ok(opened) = Value::read(&mut input) else {
+                return Err(sealed(
+                    "shape",
+                    &format!("{table}.{} holds no value", field.name),
+                ));
+            };
+            if field
+                .validator
+                .refusal(&opened, &field.name, &|table| {
+                    store.id().hosted().number(table).ok().flatten()
+                })
+                .is_some()
+            {
+                return Err(sealed(
+                    "shape",
+                    &format!("{table}.{} is not what its validator declares", field.name),
+                ));
+            }
+            object.insert(field.name.as_str(), opened);
+            moved = true;
+        }
+        Ok(moved)
+    }
+
+    /// Whether `table` holds memberships, whose rows this device may owe an `Add` for.
+    pub(crate) fn readers(&self, table: &str) -> bool {
+        self.keys.is_some() && self.readers.contains_key(table)
+    }
+
+    /// docs/spec/sync/keys.yaml, Added: the audience and user each membership row the commit
+    /// `rows` inserted names, which this device adds once it holds both.
+    pub(crate) fn committed(&mut self, rows: &[binding::WatchedDoc], delivered: bool) {
+        let Some(keys) = self.keys.as_mut() else {
+            return;
+        };
+        for row in rows {
+            let Some(readers) = self.readers.get(&row.table) else {
+                continue;
+            };
+            let Some(doc) = &row.doc else {
+                continue;
+            };
+            let audience = doc.get(&readers.audience).and_then(Value::as_str);
+            let user = doc.get(&readers.field).and_then(Value::as_str);
+            if let (Some(audience), Some(user)) = (audience, user) {
+                keys.owe(&readers.table, audience, user, delivered);
+            }
+        }
+    }
+
+    /// One keyring turn: the deployment's answers taken, what they let this device append signed,
+    /// and whether a key moved.
+    pub(crate) fn turn(
+        &mut self,
+        entropy: &mut Entropy,
+        answers: Vec<remote::KeyringAnswer>,
+    ) -> Result<bool, storage::StorageError> {
+        let (Some(keys), Some(store)) = (self.keys.as_mut(), self.store.as_ref()) else {
+            return Ok(false);
+        };
+        let answered = keys.answered(store, answers)?;
+        let advanced = keys.advance(store, entropy)?;
+        self.keyed |= answered || advanced;
+        Ok(answered || advanced)
+    }
+
+    /// Whether a keyring answer moved since this was last asked.
+    pub(crate) fn keyed(&mut self) -> bool {
+        std::mem::take(&mut self.keyed)
+    }
+
+    /// What the driver holds and sends for the keys, none while no key is held.
+    pub(crate) fn wanted(
+        &mut self,
+    ) -> (
+        BTreeMap<String, remote::KeyringRead>,
+        Vec<remote::KeyringAppend>,
+    ) {
+        match self.keys.as_mut() {
+            Some(keys) => (keys.reads(), keys.appends()),
+            None => (BTreeMap::new(), Vec::new()),
+        }
+    }
+}
+
+/// The hosted id of `table`'s row `id`, once the deployment filed one.
+fn hosted(store: &EmbeddedStore, table: &str, id: &str) -> Option<String> {
+    let row = RowId::decode(id)?;
+    let hosted_id = matches!(row, RowId::Hosted { .. });
+    store
+        .id()
+        .resolve(table, row)
+        .ok()?
+        .hosted()
+        .or_else(|| hosted_id.then(|| id.to_owned()))
+}
+
+/// The name an account root gives the signed-in user, as the deployment's keyrings module does:
+/// its Convex Auth user, else its token's identifier.
+fn principal(store: &EmbeddedStore) -> Result<Option<String>, storage::StorageError> {
+    if let Some(user) = store.identity().user()? {
+        return Ok(Some(user));
+    }
+    let (_, identity) = store.identity().read()?;
+    Ok(identity
+        .as_ref()
+        .and_then(|identity| identity.get("tokenIdentifier"))
+        .and_then(Value::as_str)
+        .map(str::to_owned))
+}

@@ -358,6 +358,8 @@ impl Core {
             urls: &mut self.urls,
             now,
             standing: self.calls.partition(),
+            sealer: &mut self.outbox.sealer,
+            sealing: &mut self.sealing,
         };
         handlers.call(
             &mut cx,
@@ -391,6 +393,7 @@ impl Core {
     }
 
     fn landed(&mut self, commit: &Commit) -> u64 {
+        self.outbox.sealer.committed(&commit.change.rows, false);
         if commit.scheduled {
             self.schedule.stale();
         }
@@ -461,6 +464,8 @@ impl Core {
             urls: &mut self.urls,
             now,
             standing: self.calls.partition(),
+            sealer: &mut self.outbox.sealer,
+            sealing: &mut self.sealing,
         };
         let advanced = handlers.complete(&mut cx, run, effect, &answer);
         self.absorb(now, advanced);
@@ -476,6 +481,8 @@ impl Core {
             urls: &mut self.urls,
             now,
             standing: self.calls.partition(),
+            sealer: &mut self.outbox.sealer,
+            sealing: &mut self.sealing,
         };
         let advanced = handlers.wake_due(&mut cx);
         self.absorb(now, advanced);

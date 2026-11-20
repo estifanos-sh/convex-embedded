@@ -110,6 +110,7 @@ pub(crate) enum Table {
     SessionFrames = 118,
     SessionCells = 119,
     FieldBases = 120,
+    Keyrings = 121,
 }
 
 impl Table {
@@ -123,7 +124,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 63] = [
+    pub(crate) const GENERATION: [Self; 64] = [
         Self::Meta,
         Self::Mutations,
         Self::Revs,
@@ -187,17 +188,18 @@ impl Table {
         Self::Session,
         Self::SessionFrames,
         Self::SessionCells,
+        Self::Keyrings,
     ];
 
     /// What a candidate copies from its source generation entry for entry (its keys name every
     /// partition, table, row and field by ordinals every generation shares, so only the
     /// generation in front changes): the field store, the id mappings with the synced rows' heads
     /// they hold and the rows' lineages, scheduled jobs, uploads, stored files, page memberships and retained results, the
-    /// address book, which no browse rebuilds on a schema change, and a session's state, whose
+    /// address book, which no browse rebuilds on a schema change, the keyrings a device verified, and a session's state, whose
     /// cells stand on the rows the copy carries; and of `Counts`
     /// and `Meta`, only the upload count, the identity state and its results' confirmation. Nothing else of a generation
     /// outlives a schema change.
-    pub(crate) const CARRIED: [Self; 43] = [
+    pub(crate) const CARRIED: [Self; 44] = [
         Self::FieldMeta,
         Self::FieldBases,
         Self::FieldHeld,
@@ -239,6 +241,7 @@ impl Table {
         Self::Session,
         Self::SessionFrames,
         Self::SessionCells,
+        Self::Keyrings,
         Self::Counts,
         Self::Meta,
     ];

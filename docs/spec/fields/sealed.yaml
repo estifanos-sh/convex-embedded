@@ -96,7 +96,8 @@ Pending:
     not answered for it, and refuses `EMBEDDED_PENDING` once the deployment answered that no
     keyring roots its row for this device's account, or none wraps its generation to it, online
     and offline alike: that answer is the event the wait ends on, and a wrap arriving later is the
-    event that delivers it again.
+    event that delivers it again. Until the device key's slot answered, a read loads too, and the
+    slot's answer delivers it.
   from: [Call, Delivered, errors/codes.Pending, principles.Events]
 
 Blind:

@@ -11,6 +11,7 @@ import { aliases } from "./aliases.js";
 import { linearCommands } from "./linear/commands.js";
 import { linearSizes } from "./linear/sizes.js";
 import { mergeCommands } from "./merge/commands.js";
+import { signingKey } from "./signing.js";
 import schema from "./linear/convex/schema.js";
 
 const convexDir = fileURLToPath(new URL("./linear/convex", import.meta.url));
@@ -128,7 +129,7 @@ async function shippedBuild({ path, dir, entries, wasm }: Shipped): Promise<void
           return replaced === code ? null : replaced;
         },
       },
-      convexEmbedded({ convexDir, local: localDir, schema }),
+      convexEmbedded({ convexDir, local: localDir, schema, pack: { signingKey } }),
     ],
     resolve: { alias: aliases },
     worker: { format: "es" },
@@ -177,7 +178,10 @@ const projects = (["chromium", "webkit", "firefox"] as const).map(
           sizes: linearSizes(process.env),
         }),
       },
-      plugins: [convexEmbedded({ convexDir, local: localDir, schema }), shipped()],
+      plugins: [
+        convexEmbedded({ convexDir, local: localDir, schema, pack: { signingKey } }),
+        shipped(),
+      ],
       // The test page is cross-origin isolated, so Chromium measures its memory (`jsBytes`).
       server: {
         headers: {
@@ -292,7 +296,7 @@ const abs = (["chromium", "webkit", "firefox"] as const).map(
           out: process.env.EMBEDDED_AB_OUT ?? null,
         }),
       },
-      plugins: [convexEmbedded({ convexDir, local: localDir, schema })],
+      plugins: [convexEmbedded({ convexDir, local: localDir, schema, pack: { signingKey } })],
       // Isolated for `performance.now()`'s full resolution, which the A/B's timings read.
       server: {
         headers: {
@@ -330,7 +334,7 @@ const slots = (["chromium", "webkit"] as const).map(
       define: {
         __SLOT_BENCH__: JSON.stringify({ browser, out: process.env.EMBEDDED_SLOT_OUT ?? null }),
       },
-      plugins: [convexEmbedded({ convexDir, local: localDir, schema })],
+      plugins: [convexEmbedded({ convexDir, local: localDir, schema, pack: { signingKey } })],
       resolve: { alias: aliases },
       optimizeDeps: { include: ["convex/browser", "convex/server"] },
       worker: { format: "es" },

@@ -78,7 +78,10 @@ export class Keyrings {
 
   /** {@link Appended} */
   readonly find = queryGeneric({
-    args: { name: v.optional(v.object({ table: v.string(), row: v.string() })) },
+    args: {
+      name: v.optional(v.object({ table: v.string(), row: v.string() })),
+      user: v.optional(v.string()),
+    },
     returns: v.array(v.string()),
     handler: async (ctx, read) =>
       ctx.runQuery(this.component.keyrings.find, {

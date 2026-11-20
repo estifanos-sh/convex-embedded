@@ -32,6 +32,7 @@ mod replication;
 pub mod rerun;
 mod schedule;
 mod scope;
+mod sealer;
 #[cfg(unix)]
 mod served;
 mod setup;
@@ -69,6 +70,8 @@ use crate::reads::{Reads, Tally};
 use crate::replication::Replication;
 use crate::schedule::Schedule;
 use crate::scope::{Attaching, Claim, Scope};
+#[cfg(feature = "bench")]
+pub use crate::sealer::Bench as Sealing;
 pub use crate::setup::{Setup, Unit};
 use crate::slot::Slot;
 #[cfg(feature = "bench")]
@@ -695,10 +698,13 @@ impl Core {
         if let Err(error) = self.admit() {
             self.failure.get_or_insert_with(|| error.into());
         }
+        self.stand_keys();
         self.hold();
         self.serve_calls(now);
         self.run_watches(now);
         self.wake_actions(now);
+        self.stand_keys();
+        self.outbox.sealer.online = matches!(self.client, ClientState::Active(_));
         let step = if self.store.gate().held() || self.phase == Phase::Closed {
             self.keep(frames);
             IDLE
@@ -717,8 +723,20 @@ impl Core {
                     let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
                     self.watches.write(&lens, client);
                     client.list(now, self.peers.listing());
+                    let (reads, appends) = self.outbox.sealer.wanted();
+                    client.keyrings(now, reads, appends);
                     client.run(now, &mut self.outbox, &mut self.watches, frames);
                     self.peers.moved(client.listed());
+                    // docs/spec/sync/keys.yaml, Held: what the driver answered, taken in the turn it
+                    // landed; what that lets this device sign leaves in the turn this one owes.
+                    let answers = client.keyring_answers();
+                    match self.outbox.sealer.turn(&mut self.sealing, answers) {
+                        Ok(true) => self.outbox.unsealed(),
+                        Ok(false) => {}
+                        Err(error) => {
+                            self.failure.get_or_insert_with(|| error.into());
+                        }
+                    }
                     let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, Some(&*client));
                     self.watches.took(&lens, &mut self.outbox);
                     self.watches.report(&mut self.outbox);
@@ -756,6 +774,18 @@ impl Core {
         self.reply(step)
     }
 
+    /// The sealed keys of the partition the store stands in, loaded once the device key's slot
+    /// answered, and the deliveries held back for them delivered (docs/spec/fields/sealed.yaml,
+    /// Pending).
+    fn stand_keys(&mut self) {
+        let seed = self.slot.seed(&self.store);
+        let loaded = self.outbox.sealer.stand(&self.store, seed);
+        self.outbox.sealer.keying = self.slot.answering(&self.store);
+        if loaded {
+            self.outbox.unsealed();
+        }
+    }
+
     /// The reply that ends a turn whose step is `step`: the effects the outbox released, the
     /// device key's slot asked or told last, and its owed `fill` after them.
     fn reply(&mut self, mut step: Step) -> Vec<u8> {
@@ -771,6 +801,7 @@ impl Core {
             match self.peers.turn(&self.store, &self.slot, &mut self.outbox) {
                 // The driver takes a moved listing in the turn this one owes.
                 Ok(true) if matches!(self.client, ClientState::Active(_)) => step = Step::Busy,
+                Ok(_) if self.outbox.sealer.keyed() => step = Step::Busy,
                 Ok(_) => {}
                 Err(error) => {
                     self.failure.get_or_insert_with(|| error.into());
@@ -2070,6 +2101,8 @@ impl Core {
         match Handlers::open(root, &mut self.entropy, now, options.as_ref()) {
             Ok(handlers) => {
                 self.handlers = Some(handlers);
+                self.outbox.sealer =
+                    sealer::Sealer::new(handlers::pack_schema(root).ok().flatten().as_ref());
                 let mut active = Ok(None);
                 let read = self
                     .store

@@ -212,20 +212,52 @@ extension Wire {
     case set(field: String, optional: Bool = false, member: Value)
   }
 
+  struct SealedFieldDef {
+    var field: String
+    var audience: String
+    var table: String
+    var validator: String
+
+    init(field: String, audience: String, table: String, validator: String) {
+      self.field = field
+      self.audience = audience
+      self.table = table
+      self.validator = validator
+    }
+  }
+
+  struct ReadersDef {
+    var field: String
+    var audience: String
+    var table: String
+    var verified: Bool
+
+    init(field: String, audience: String, table: String, verified: Bool = false) {
+      self.field = field
+      self.audience = audience
+      self.table = table
+      self.verified = verified
+    }
+  }
+
   struct TableDef {
     var name: String
     var placement: Placement
     var columns: [ColumnDef]
     var mergeFields: [MergeFieldDef]?
+    var sealedFields: [SealedFieldDef]?
+    var readers: ReadersDef?
     var document: String?
     var indexes: [IndexDef]
     var searchIndexes: [String]?
 
-    init(name: String, placement: Placement, columns: [ColumnDef], mergeFields: [MergeFieldDef]? = nil, document: String? = nil, indexes: [IndexDef], searchIndexes: [String]? = nil) {
+    init(name: String, placement: Placement, columns: [ColumnDef], mergeFields: [MergeFieldDef]? = nil, sealedFields: [SealedFieldDef]? = nil, readers: ReadersDef? = nil, document: String? = nil, indexes: [IndexDef], searchIndexes: [String]? = nil) {
       self.name = name
       self.placement = placement
       self.columns = columns
       self.mergeFields = mergeFields
+      self.sealedFields = sealedFields
+      self.readers = readers
       self.document = document
       self.indexes = indexes
       self.searchIndexes = searchIndexes
@@ -1360,11 +1392,43 @@ extension Wire {
     }
   }
 
+  static func writeSealedFieldDef(_ out: Writer, _ value: SealedFieldDef) throws {
+    out.str(value.field)
+    out.str(value.audience)
+    out.str(value.table)
+    out.str(value.validator)
+  }
+
+  static func readSealedFieldDef(_ input: Reader) throws -> SealedFieldDef {
+    let f_field = try input.str()
+    let f_audience = try input.str()
+    let f_table = try input.str()
+    let f_validator = try input.str()
+    return SealedFieldDef(field: f_field, audience: f_audience, table: f_table, validator: f_validator)
+  }
+
+  static func writeReadersDef(_ out: Writer, _ value: ReadersDef) throws {
+    out.str(value.field)
+    out.str(value.audience)
+    out.str(value.table)
+    out.bool(value.verified)
+  }
+
+  static func readReadersDef(_ input: Reader) throws -> ReadersDef {
+    let f_field = try input.str()
+    let f_audience = try input.str()
+    let f_table = try input.str()
+    let f_verified = try input.bool()
+    return ReadersDef(field: f_field, audience: f_audience, table: f_table, verified: f_verified)
+  }
+
   static func writeTableDef(_ out: Writer, _ value: TableDef) throws {
     out.str(value.name)
     try Wire.writePlacement(out, value.placement)
     try out.list(value.columns) { v0 in try Wire.writeColumnDef(out, v0) }
     try out.option(value.mergeFields) { o0 in try out.list(o0) { v1 in try Wire.writeMergeFieldDef(out, v1) } }
+    try out.option(value.sealedFields) { o0 in try out.list(o0) { v1 in try Wire.writeSealedFieldDef(out, v1) } }
+    try out.option(value.readers) { o0 in try Wire.writeReadersDef(out, o0) }
     try out.option(value.document) { o0 in out.str(o0) }
     try out.list(value.indexes) { v0 in try Wire.writeIndexDef(out, v0) }
     try out.option(value.searchIndexes) { o0 in try out.list(o0) { v1 in out.str(v1) } }
@@ -1375,10 +1439,12 @@ extension Wire {
     let f_placement = try Wire.readPlacement(input)
     let f_columns = try input.list { try Wire.readColumnDef(input) }
     let f_mergeFields = try input.option { try input.list { try Wire.readMergeFieldDef(input) } }
+    let f_sealedFields = try input.option { try input.list { try Wire.readSealedFieldDef(input) } }
+    let f_readers = try input.option { try Wire.readReadersDef(input) }
     let f_document = try input.option { try input.str() }
     let f_indexes = try input.list { try Wire.readIndexDef(input) }
     let f_searchIndexes = try input.option { try input.list { try input.str() } }
-    return TableDef(name: f_name, placement: f_placement, columns: f_columns, mergeFields: f_mergeFields, document: f_document, indexes: f_indexes, searchIndexes: f_searchIndexes)
+    return TableDef(name: f_name, placement: f_placement, columns: f_columns, mergeFields: f_mergeFields, sealedFields: f_sealedFields, readers: f_readers, document: f_document, indexes: f_indexes, searchIndexes: f_searchIndexes)
   }
 
   static func writeSchema(_ out: Writer, _ value: Schema) throws {

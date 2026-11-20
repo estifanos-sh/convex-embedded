@@ -10,7 +10,7 @@ import type {
 } from "convex/server";
 import { asObjectValidator } from "convex/values";
 
-import { declaredKinds, redactedFields, sealedArguments } from "../../schema/meta";
+import { declaredKinds, describedSealed, redactedFields, sealedArguments } from "../../schema/meta";
 import type { Installation } from "../installation";
 import type { MutationDefinition } from "../mutation";
 import { SealedArgs } from "../sealed";
@@ -66,7 +66,8 @@ export class Device implements Registrar {
       ...(definition.returns === undefined ? {} : { returns: definition.returns }),
       handler,
     });
-    return Object.assign(registered, {
+    const sealing = args.kind === "object" ? sealedArguments(args.fields) : {};
+    const described = Object.assign(registered, {
       __embeddedHandler:
         sealed === undefined
           ? definition.handler
@@ -76,7 +77,9 @@ export class Device implements Registrar {
             },
       __embeddedPlacement: "replicated" as const,
       __embeddedDeclared: args.kind === "object" ? declaredKinds(args.fields) : {},
-      __embeddedSealed: args.kind === "object" ? sealedArguments(args.fields) : {},
+    });
+    return Object.defineProperty(described, "__embeddedSealed", {
+      get: () => describedSealed(sealing),
     });
   }
 }

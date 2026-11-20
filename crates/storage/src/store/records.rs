@@ -709,6 +709,40 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 ],
             )?;
         }
+        Table::Keyrings => {
+            keys.keyrings_entries(
+                IDENTITY,
+                &[7; 32],
+                0,
+                &[crate::KeyringEntry {
+                    bytes: vec![1, 2, 3],
+                    recipients: vec![crate::KeyringRecipient {
+                        kind: 3,
+                        member: [8; 32],
+                        recipient: [9; 32],
+                    }],
+                }],
+            );
+            keys.keyrings_wrap(
+                IDENTITY,
+                &crate::KeyringWrap {
+                    root: [7; 32],
+                    key: [6; 16],
+                    member: [8; 32],
+                    recipient: [9; 32],
+                    bytes: vec![4, 5],
+                },
+            );
+            keys.keyrings_sender(
+                IDENTITY,
+                &crate::KeyringSender {
+                    root: [7; 32],
+                    key: [6; 16],
+                    sender: "00".repeat(16),
+                    bytes: vec![6],
+                },
+            );
+        }
         Table::Origin => {
             let mut at = 0_u8;
             let mut origin_write = |kind: OriginKind, flags: i64, payload: Vec<u8>| {

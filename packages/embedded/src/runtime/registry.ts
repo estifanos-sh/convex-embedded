@@ -90,6 +90,22 @@ export class Registered {
     return Object.keys(out).length === 0 ? null : out;
   }
 
+  /** Each argument a replicated mutation declared sealed: its audience argument, and the table
+   * field its validator sits at (docs/spec/fields/sealed.yaml, Call). */
+  get sealed(): Record<string, Record<string, string>> | null {
+    const sealed: unknown = Reflect.get(this.value, "__embeddedSealed");
+    if (typeof sealed !== "object" || sealed === null) return null;
+    const out: Record<string, Record<string, string>> = {};
+    for (const [name, described] of Object.entries(sealed)) {
+      if (typeof described !== "object" || described === null) continue;
+      const fields: Record<string, string> = {};
+      for (const [key, value] of Object.entries(described))
+        if (typeof value === "string") fields[key] = value;
+      out[name] = fields;
+    }
+    return Object.keys(out).length === 0 ? null : out;
+  }
+
   /** The declared return value's validator, as the text `exportReturns` prints. */
   get returns(): string | null {
     return typeof this.value === "function"
@@ -163,6 +179,7 @@ export class Registry {
         args: registered.args,
         returns: registered.returns,
         declared: registered.declared,
+        sealed: registered.sealed,
       })),
       ...Object.entries(this.hosted.functions).map(([name, kind]) => ({
         name,
