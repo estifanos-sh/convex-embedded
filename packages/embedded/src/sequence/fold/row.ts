@@ -11,6 +11,7 @@ import type {
   Floor,
   Frontier as FrontierLaw,
   Merged,
+  Named,
   Row as RowLaw,
 } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Origins } from "../../../../../docs/spec/fields/conflicts.yaml";
@@ -452,6 +453,38 @@ export class Row {
         ids.writer(out, writer);
         counter(highest);
       }
+      out.count(this.ops.length);
+      for (const op of this.ops) Ops.write(op, out, ids);
+    });
+  }
+
+  /** This row spelled against `base`, its writer's last logged row: {@link Named}. */
+  spell(base: Row | undefined): Uint8Array {
+    const stands =
+      base !== undefined && base.counter > 0 && base.counter < this.counter ? base : undefined;
+    const entries = stands?.frontier.entries ?? [];
+    const prior = (writer: Writer): number => {
+      const held = stands?.frontier.get(writer) ?? 0;
+      return writer.hex === this.writer.hex ? Math.max(held, stands?.counter ?? 0) : held;
+    };
+    const raised = this.frontier.entries.filter(([writer, known]) => known > prior(writer));
+    return Bytes.encode((out) => {
+      out.raw(this.writer.bytes);
+      out.count(this.counter);
+      out.count(stands === undefined ? 0 : this.counter - stands.counter);
+      out.i64(this.stamp - (stands?.stamp ?? 0));
+      out.count(raised.length);
+      const places = new Map(entries.map(([writer], at) => [writer.hex, at + 1]));
+      for (const [writer, known] of raised) {
+        const place = places.get(writer.hex);
+        if (place === undefined) {
+          out.count(0);
+          out.raw(writer.bytes);
+        } else out.count(place);
+        out.count(known);
+      }
+      const ids = new Writers();
+      for (const [writer] of this.frontier.entries) ids.spelled(writer);
       out.count(this.ops.length);
       for (const op of this.ops) Ops.write(op, out, ids);
     });

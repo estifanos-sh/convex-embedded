@@ -531,6 +531,421 @@ impl Op {
     }
 }
 
+/// docs/spec/fields/merge.yaml, Named: a writer's last logged row as a reader holds it, the
+/// row its writer's next logged row is spelled against.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Base {
+    pub counter: u64,
+    pub stamp: u64,
+    pub frontier: Frontier,
+}
+
+/// docs/spec/fields/merge.yaml, Named: each writer's last logged row a reader holds, in writer
+/// order.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Bases(Vec<(Writer, Base)>);
+
+impl Bases {
+    #[must_use]
+    pub fn new(mut entries: Vec<(Writer, Base)>) -> Self {
+        entries.sort_unstable_by_key(|(writer, _)| *writer);
+        entries.dedup_by(|later, earlier| later.0 == earlier.0);
+        Self(entries)
+    }
+
+    #[must_use]
+    pub fn entries(&self) -> &[(Writer, Base)] {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn get(&self, writer: &Writer) -> Option<&Base> {
+        self.0
+            .binary_search_by(|(held, _)| held.cmp(writer))
+            .ok()
+            .map(|at| &self.0[at].1)
+    }
+
+    /// Holds `row` as its writer's last logged row, unless one past it is held.
+    /// `row` moved in as its writer's base where its counter rises.
+    fn moved(&mut self, row: Row) -> Moved {
+        let base = Base {
+            counter: row.counter,
+            stamp: row.stamp,
+            frontier: row.frontier,
+        };
+        match self.0.binary_search_by(|(held, _)| held.cmp(&row.writer)) {
+            Ok(at) if self.0[at].1.counter < base.counter => {
+                Moved::Replaced(std::mem::replace(&mut self.0[at].1, base))
+            }
+            Ok(_) => Moved::Kept,
+            Err(at) => {
+                self.0.insert(at, (row.writer, base));
+                Moved::Added
+            }
+        }
+    }
+
+    /// `writer`'s base put back as `moved` replaced it.
+    fn restore(&mut self, writer: &Writer, replaced: Option<Base>) {
+        let at = self.0.binary_search_by(|(held, _)| held.cmp(writer));
+        match (at, replaced) {
+            (Ok(at), Some(base)) => self.0[at].1 = base,
+            (Ok(at), None) => drop(self.0.remove(at)),
+            (Err(at), Some(base)) => self.0.insert(at, (*writer, base)),
+            (Err(_), None) => {}
+        }
+    }
+
+    pub fn advance(&mut self, row: &Row) {
+        match self.0.binary_search_by(|(held, _)| held.cmp(&row.writer)) {
+            Ok(at) => {
+                let base = &mut self.0[at].1;
+                if row.counter > base.counter {
+                    base.counter = row.counter;
+                    base.stamp = row.stamp;
+                    base.frontier.0.clone_from(&row.frontier.0);
+                }
+            }
+            Err(at) => self.0.insert(
+                at,
+                (
+                    row.writer,
+                    Base {
+                        counter: row.counter,
+                        stamp: row.stamp,
+                        frontier: row.frontier.clone(),
+                    },
+                ),
+            ),
+        }
+    }
+
+    /// `row` spelled against its writer's last logged row: docs/spec/fields/merge.yaml, Named.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn spell(&self, row: &Row) -> Vec<u8> {
+        let base = self
+            .get(&row.writer)
+            .filter(|base| base.counter > 0 && base.counter < row.counter);
+        let (counter, stamp, entries) = base.map_or((0, 0, &[][..]), |base| {
+            (base.counter, base.stamp, base.frontier.entries())
+        });
+        let prior = |writer: &Writer| {
+            let held = base.map_or_default(|base| base.frontier.get(writer));
+            if *writer == row.writer {
+                held.max(counter)
+            } else {
+                held
+            }
+        };
+        let mut out = Bytes::new();
+        out.raw(&row.writer.0);
+        out.u64(row.counter);
+        out.u64(if base.is_some() {
+            row.counter - counter
+        } else {
+            0
+        });
+        out.i64(row.stamp.cast_signed().wrapping_sub(stamp.cast_signed()));
+        let raised = |(writer, known): &&(Writer, u64)| *known > prior(writer);
+        out.count(row.frontier.0.iter().filter(raised).count());
+        for (writer, known) in row.frontier.0.iter().filter(raised) {
+            if let Ok(at) = entries.binary_search_by(|(held, _)| held.cmp(writer)) {
+                out.u64(at as u64 + 1);
+            } else {
+                out.u64(0);
+                out.raw(&writer.0);
+            }
+            out.u64(*known);
+        }
+        let mut ids = Writers::default();
+        for (writer, _) in &row.frontier.0 {
+            ids.spelled(writer);
+        }
+        out.count(row.ops.len());
+        for op in &row.ops {
+            op.write(&mut out, &mut ids);
+        }
+        out.finish()
+    }
+
+    /// `row` logged as the deployment logs it (docs/spec/fields/log.yaml, Spelled): closed over its
+    /// writer's last logged row and spelled against it, which it then stands for.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn log(&mut self, row: &Row) -> Vec<u8> {
+        let mut closed = row.clone();
+        if let Some(base) = self
+            .get(&row.writer)
+            .filter(|base| base.counter < row.counter)
+        {
+            for (writer, counter) in base.frontier.entries() {
+                closed.frontier.raise(*writer, *counter);
+            }
+            closed.frontier.raise(row.writer, base.counter);
+        }
+        let bytes = self.spell(&closed);
+        self.advance(&closed);
+        bytes
+    }
+
+    /// A named row read against its writer's last logged row, or `None` where this reader holds
+    /// another row of that writer than the one it stands on: docs/spec/fields/merge.yaml, Named.
+    #[cfg(feature = "bench")]
+    pub fn read(&self, bytes: &[u8]) -> Result<Option<Row>, Refusal> {
+        named(bytes, &|writer| self.get(writer).map(Base::held))
+    }
+}
+
+impl Base {
+    /// docs/spec/fields/merge.yaml, Named: the base as its reader keeps it.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Bytes::with_capacity(3 * 10 + self.frontier.0.len() * (WRITER + 10));
+        out.u64(self.counter);
+        out.u64(self.stamp);
+        out.count(self.frontier.0.len());
+        for (writer, counter) in &self.frontier.0 {
+            out.raw(&writer.0);
+            out.u64(*counter);
+        }
+        out.finish()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+        let mut reader = Reader::new(bytes);
+        let counter = read_u64(&mut reader)?;
+        let stamp = read_u64(&mut reader)?;
+        let count = reader.count()?;
+        let mut known = Vec::with_capacity(count.min(1024));
+        for _ in 0..count {
+            let at = reader.at();
+            let writer = Writer(reader.array::<WRITER>()?);
+            let held = read_u64(&mut reader)?;
+            if known.last().is_some_and(|(last, _)| *last >= writer) || held == 0 {
+                return Err(reader.refusal_at(at, "a frontier in writer order"));
+            }
+            known.push((writer, held));
+        }
+        reader.finish()?;
+        Ok(Self {
+            counter,
+            stamp,
+            frontier: Frontier(known),
+        })
+    }
+
+    const fn held(&self) -> Held<'_> {
+        Held {
+            counter: self.counter,
+            stamp: self.stamp,
+            frontier: &self.frontier,
+        }
+    }
+}
+
+/// The row a named row stands on, as a reader holds it: a base, or a row read before it.
+#[derive(Clone, Copy)]
+struct Held<'a> {
+    counter: u64,
+    stamp: u64,
+    frontier: &'a Frontier,
+}
+
+/// What moving a row into the bases did.
+enum Moved {
+    /// Its writer's base stood at its counter or past it.
+    Kept,
+    /// It replaced this base.
+    Replaced(Base),
+    /// Its writer had none.
+    Added,
+}
+
+/// docs/spec/fields/merge.yaml, Named: one feed page's rows read against the bases they stand
+/// on, each later row of a writer against the row before it. Its reader loads the base of each
+/// writer the page names before its first row of that writer, so a page costs the bases of the
+/// writers it names, never the field's every writer. Each row's frontier moves into the bases
+/// once the next row is read, the one it replaces kept to put back, so a page of one row keeps
+/// nothing; `through` answers only the bases the page's first rows moved.
+#[derive(Default)]
+pub struct Reading {
+    bases: Bases,
+    /// The writers loaded with no base, in writer order.
+    absent: Vec<Writer>,
+    last: Option<Row>,
+    /// Rows read, `last` among them.
+    read: usize,
+    /// Each moved row's index, writer and the base it replaced, in the order they moved.
+    moved: Vec<(usize, Writer, Option<Base>)>,
+}
+
+impl Reading {
+    /// The writer of a named row, whose base its reader loads before reading it.
+    pub fn writer(bytes: &[u8]) -> Result<Writer, Refusal> {
+        Ok(Writer(Reader::new(bytes).array::<WRITER>()?))
+    }
+
+    /// Whether `writer`'s base is loaded, or loaded as absent.
+    #[must_use]
+    pub fn holds(&self, writer: &Writer) -> bool {
+        self.bases.get(writer).is_some() || self.absent.binary_search(writer).is_ok()
+    }
+
+    /// `writer`'s base as its reader keeps it, `None` where it keeps none.
+    pub fn load(&mut self, writer: Writer, base: Option<Base>) {
+        match base {
+            Some(base) => self.bases.restore(&writer, Some(base)),
+            None => {
+                if let Err(at) = self.absent.binary_search(&writer) {
+                    self.absent.insert(at, writer);
+                }
+            }
+        }
+    }
+
+    /// The page's next row, or `None` where this reader holds another row of its writer than
+    /// the one it stands on.
+    pub fn read(&mut self, bytes: &[u8]) -> Result<Option<&Row>, Refusal> {
+        if let Some(row) = self.last.take() {
+            let (index, writer) = (self.read - 1, row.writer);
+            match self.bases.moved(row) {
+                Moved::Kept => {}
+                Moved::Replaced(base) => self.moved.push((index, writer, Some(base))),
+                Moved::Added => self.moved.push((index, writer, None)),
+            }
+        }
+        let bases = &self.bases;
+        let Some(row) = named(bytes, &|writer| bases.get(writer).map(Base::held))? else {
+            return Ok(None);
+        };
+        self.read += 1;
+        Ok(Some(self.last.insert(row)))
+    }
+
+    /// The bases the page's first `through` rows moved, each writer's last of them.
+    #[must_use]
+    pub fn through(mut self, through: usize) -> Bases {
+        let mut last = None;
+        if let Some(row) = self.last.take()
+            && self.read <= through
+        {
+            last = Some(row.writer);
+            drop(self.bases.moved(row));
+        }
+        while let Some(&(index, ..)) = self.moved.last() {
+            if index < through {
+                break;
+            }
+            if let Some((_, writer, replaced)) = self.moved.pop() {
+                self.bases.restore(&writer, replaced);
+            }
+        }
+        self.moved.sort_unstable_by_key(|(_, writer, _)| *writer);
+        let moved = &self.moved;
+        self.bases.0.retain(|(writer, _)| {
+            last == Some(*writer)
+                || moved
+                    .binary_search_by(|(_, held, _)| held.cmp(writer))
+                    .is_ok()
+        });
+        self.bases
+    }
+}
+
+/// A named row read against `base`, its writer's row it stands on: docs/spec/fields/merge.yaml,
+/// Named.
+fn named<'a>(
+    bytes: &[u8],
+    base: &dyn Fn(&Writer) -> Option<Held<'a>>,
+) -> Result<Option<Row>, Refusal> {
+    let mut reader = Reader::new(bytes);
+    let writer = Writer(reader.array::<WRITER>()?);
+    let counter = read_u64(&mut reader)?;
+    let at = reader.at();
+    let below = reader.u64()?;
+    let base = if below == 0 {
+        None
+    } else {
+        let stands = counter
+            .checked_sub(below)
+            .filter(|stands| *stands > 0)
+            .ok_or_else(|| reader.refusal_at(at, "a base below its row"))?;
+        match base(&writer) {
+            Some(base) if base.counter == stands => Some(base),
+            _ => return Ok(None),
+        }
+    };
+    let at = reader.at();
+    let stamp = base
+        .map_or_default(|base| base.stamp)
+        .cast_signed()
+        .checked_add(reader.i64()?)
+        .and_then(|stamp| u64::try_from(stamp).ok())
+        .filter(|stamp| *stamp <= SAFE)
+        .ok_or_else(|| reader.refusal_at(at, "a stamp within a safe integer"))?;
+    let entries = base.map_or(&[][..], |base| base.frontier.entries());
+    let count = reader.count()?;
+    let mut scan = reader.clone();
+    let mut fresh = usize::from(
+        base.is_some()
+            && entries
+                .binary_search_by(|(named, _)| named.cmp(&writer))
+                .is_err(),
+    );
+    for _ in 0..count {
+        if scan.u64()? == 0 {
+            scan.array::<WRITER>()?;
+            fresh += 1;
+        }
+        scan.u64()?;
+    }
+    let mut known = Vec::with_capacity(entries.len() + fresh);
+    known.extend_from_slice(entries);
+    let mut frontier = Frontier(known);
+    if let Some(base) = base {
+        frontier.raise(writer, base.counter);
+    }
+    let mut last: Option<Writer> = None;
+    for _ in 0..count {
+        let at = reader.at();
+        let place = usize::try_from(reader.u64()?).unwrap_or(usize::MAX);
+        let named = match place.checked_sub(1) {
+            None => Writer(reader.array::<WRITER>()?),
+            Some(place) => {
+                entries
+                    .get(place)
+                    .ok_or_else(|| reader.refusal_at(at, "a writer its base names"))?
+                    .0
+            }
+        };
+        let raised = read_u64(&mut reader)?;
+        if last.is_some_and(|last| last >= named) || raised <= frontier.get(&named) {
+            return Err(reader.refusal_at(at, "a delta in writer order that raises"));
+        }
+        last = Some(named);
+        frontier.raise(named, raised);
+    }
+    let mut ids = Writers::default();
+    for (named, _) in &frontier.0 {
+        ids.held(named);
+    }
+    let count = reader.count()?;
+    let mut ops = Vec::with_capacity(count.min(1024));
+    for _ in 0..count {
+        ops.push(Op::read(&mut reader, &mut ids)?);
+    }
+    reader.finish()?;
+    Ok(Some(Row {
+        writer,
+        counter,
+        stamp,
+        frontier,
+        ops,
+    }))
+}
+
 impl Row {
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {

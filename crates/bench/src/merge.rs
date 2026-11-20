@@ -18,6 +18,7 @@ pub(crate) mod apps;
 mod chunk;
 mod fold;
 pub(crate) mod kinds;
+mod named;
 mod parity;
 #[cfg(feature = "rivals")]
 mod race;
@@ -43,6 +44,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some((measure, rest)) if measure == "chunk" => exit(chunk::run(rest)),
         Some((measure, rest)) if measure == "fold" => exit(fold::run(rest)),
         Some((measure, rest)) if measure == "kinds" => kinds::run(rest),
+        Some((measure, rest)) if measure == "named" => exit(named::run(rest)),
         Some((measure, rest)) if measure == "parity" => exit(parity::run(rest)),
         Some((measure, rest)) if measure == "resident" => exit(resident::run(rest)),
         Some((measure, rest)) if measure == "seed" => exit(seed::run(rest)),

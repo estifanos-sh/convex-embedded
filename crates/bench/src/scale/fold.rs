@@ -11,7 +11,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use sequence::fold::{Fold, Row};
+use sequence::fold::{Bases, Fold, Row};
 use sequence::{Kind, Writer};
 use storage::{
     AuthoritativeRow, ColumnDef, Cursor, EmbeddedStore, FieldAnswer, IndexDef, Membership,
@@ -182,6 +182,7 @@ pub(super) struct Device {
     field: &'static str,
     id: String,
     cursor: i64,
+    bases: Bases,
     made: usize,
     previous: Option<(i64, String)>,
 }
@@ -209,6 +210,7 @@ impl Device {
             field,
             id,
             cursor: 0,
+            bases: Bases::default(),
             made: 0,
             previous: None,
         })
@@ -280,6 +282,7 @@ impl Device {
             field,
             id,
             cursor,
+            bases,
             made,
             previous,
         } = self;
@@ -293,6 +296,7 @@ impl Device {
             field,
             id,
             cursor,
+            bases,
             made,
             previous,
         })
@@ -524,10 +528,11 @@ impl Device {
             rows: rows
                 .into_iter()
                 .map(|(row, refused)| TailRow {
-                    row: row.encode(),
+                    row: self.bases.log(row),
                     refused,
                 })
                 .collect(),
+            prefix: usize::MAX,
             cursor: Some(Cursor {
                 ts: self.cursor,
                 seq: 0,
@@ -694,10 +699,11 @@ impl Device {
             rows: rows
                 .into_iter()
                 .map(|row| TailRow {
-                    row: row.encode(),
+                    row: self.bases.log(row),
                     refused: false,
                 })
                 .collect(),
+            prefix: usize::MAX,
             cursor: Some(Cursor {
                 ts: self.cursor,
                 seq: 0,
@@ -1279,9 +1285,10 @@ fn deep_headed(dir: &Path) -> Result<bool, Failed> {
     let typed = committed(&mut theirs, (&other, 1), 1, &rich("x"), 1)?;
     let tail = Tail {
         rows: vec![TailRow {
-            row: typed.encode(),
+            row: Bases::default().log(&typed),
             refused: false,
         }],
+        prefix: 1,
         cursor: Some(Cursor { ts: 1, seq: 0 }),
         more: false,
     };

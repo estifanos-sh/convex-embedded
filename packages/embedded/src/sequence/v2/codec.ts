@@ -45,6 +45,13 @@ export class Writers {
     this.#name(out, writer);
   }
 
+  /** Gives `writer` the next slot unspelled, for a message whose every reader holds it already. */
+  spelled(writer: Writer): void {
+    if (this.#slots.has(writer.hex)) return;
+    this.#slots.set(writer.hex, this.#last.length);
+    this.#last.push(0);
+  }
+
   id(out: Bytes, id: Id): void {
     const slot = this.#name(out, id.writer);
     out.i64(id.clock - (this.#last[slot] ?? 0));

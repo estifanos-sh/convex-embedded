@@ -1051,6 +1051,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::FieldPending
         | Table::FieldCaps
         | Table::FieldDeferred
+        | Table::FieldBases
         | Table::FieldKept
         | Table::FieldOwed => field_samples(keys)?,
         Table::FieldHeld | Table::FieldHeldDocs | Table::FieldHeldRecords => held_samples(keys)?,
@@ -1203,6 +1204,15 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
                 writers: vec![(writer, 1)],
             }),
             ..crate::fields::Meta::default()
+        },
+    )?;
+    keys.field_base_write(
+        place,
+        &writer,
+        &sequence::fold::Base {
+            counter: 2,
+            stamp: 3,
+            frontier: sequence::fold::Frontier::new(vec![(writer, 1)]),
         },
     )?;
     keys.field_row_write(place, 0, &crate::fields::Logged::Spent(writer, 1))?;

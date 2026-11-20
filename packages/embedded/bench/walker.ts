@@ -105,6 +105,7 @@ import { SplitCost } from "./walker/split";
 import { AddressCost } from "./walker/addressed";
 import { Scale } from "./walker/scale";
 import { UnplacedRun } from "./walker/unplaced";
+import { NamedSpell } from "./walker/named";
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
@@ -147,6 +148,8 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
   if (named === undefined) throw new EmbeddedInvariantError(`chunkload: no kind ${kind}`);
   if (!(await ChunkLoad.run(url, log, Number(writers), Number(keys), phases, named)))
     process.exitCode = 1;
+} else if (command === "named" && rest[0] !== undefined) {
+  if (!NamedSpell.run(rest[0])) process.exitCode = 1;
 } else if (command === "fold" && rest[0] === "replay") {
   FoldReplay.run(rest.slice(1));
 } else if (command === "fence" && rest[0] === "emit") {

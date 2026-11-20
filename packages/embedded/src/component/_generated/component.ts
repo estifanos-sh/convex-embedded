@@ -967,6 +967,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           field: string;
           more: boolean;
           named: Array<{ id: string; lineage: string; table: string }>;
+          prefix: number;
           rows: Array<{ refused?: true; row: ArrayBuffer }>;
           shown?: number;
           upTo: bigint;

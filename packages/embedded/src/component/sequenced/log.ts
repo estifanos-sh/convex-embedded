@@ -16,6 +16,7 @@ import type {
   Settled,
   Shown,
   Slice,
+  Spelled,
   Stated,
   Unshown,
 } from "../../../../../docs/spec/fields/log.yaml";
@@ -94,19 +95,38 @@ export class Log {
     seq: number,
     { refused, rendered, digest, ts, wake }: Mark = {},
   ): Promise<Id<"fieldLog">> {
-    const bytes = row.encode();
+    const spelled = await Log.spelled(db, field, row);
     return await db.insert("fieldLog", {
       field,
       ts: ts ?? db.vars.commitTs,
       seq,
       writer: row.writer.hex,
       counter: row.counter,
-      row: bytes.slice().buffer,
+      ...spelled,
       ...(refused === true ? { refused } : {}),
       ...(rendered === true ? { rendered } : {}),
       ...(digest === undefined ? {} : { digest }),
       ...(wake === undefined ? {} : { wake }),
     });
+  }
+
+  /** {@link Spelled}: `row` closed over its base and whole, and its named spelling over it. */
+  static async spelled(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    row: Row,
+  ): Promise<{ row: ArrayBuffer; named: ArrayBuffer }> {
+    const doc = await db
+      .query("fieldLog")
+      .withIndex("by_dot", (q) =>
+        q.eq("field", field).eq("writer", row.writer.hex).lt("counter", row.counter),
+      )
+      .order("desc")
+      .first();
+    const base = doc === null ? undefined : Row.decode(Bytes.of(doc.row));
+    const closed = Log.closed(row, base);
+    return { row: Bytes.buffer(closed.encode()), named: Bytes.buffer(closed.spell(base)) };
   }
 
   /** {@link Shown} */
@@ -285,6 +305,7 @@ export class Log {
     room: Allowance = Log.PAGE,
   ): Promise<{
     rows: { row: ArrayBuffer; refused?: true }[];
+    prefix: number;
     past: Past | null;
     more: boolean;
     values: unknown[];
@@ -294,6 +315,7 @@ export class Log {
     const rows: { row: ArrayBuffer; refused?: true }[] = [];
     const values: unknown[] = [];
     let past = cursor;
+    let prefix = 0;
     let holding = true;
     let bytes = 0;
     let docs = 0;
@@ -302,7 +324,7 @@ export class Log {
       docs + showing.ranges + ids * Lineage.DOCS >= room.documents ||
       showing.ranges + ids >= room.ranges;
     const read = async (doc: Doc<"fieldLog">): Promise<boolean> => {
-      bytes += doc.row.byteLength;
+      bytes += doc.named.byteLength;
       docs += 1;
       const exempt = rows.length === 0 && holding && room.taken !== true;
       if (!exempt && (bytes > room.bytes || over(named.size))) return false;
@@ -317,13 +339,17 @@ export class Log {
       const ids = new Set([...named, ...Lineage.minting(carried).keys()]);
       if (!exempt && over(ids.size)) return false;
       for (const id of ids) named.add(id);
-      if (holding) past = { ts: typeof doc.ts === "bigint" ? doc.ts : OWN, seq: doc.seq };
-      rows.push({ row: doc.row, ...(doc.refused === true ? { refused: true as const } : {}) });
+      if (holding) {
+        past = { ts: typeof doc.ts === "bigint" ? doc.ts : OWN, seq: doc.seq };
+        prefix = rows.length + 1;
+      }
+      rows.push({ row: doc.named, ...(doc.refused === true ? { refused: true as const } : {}) });
       values.push(...carried);
       return true;
     };
     const fed = (more: boolean, diverged?: true) => ({
       rows,
+      prefix,
       past,
       more,
       values,

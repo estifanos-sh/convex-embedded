@@ -1308,7 +1308,8 @@ const kindsParity = async (runner: string, prefix: string): Promise<void> => {
  * closure of its roots at `n` and `10n` with 2, 3 and 10 writers, typing at a text's and a list's
  * end and front costs one log factor at `n` and `10n`, a rich text replayed from its log at `n`
  * and `10n` with 2 and 8 writers reaches its writers' one view (its resident bytes, allocations and
- * parts a report), every line of each trace both ports
+ * parts a report), its log spelled named reads back closed and folds to that view in log and
+ * arrival order and spells alike in both ports (its row bytes a report), every line of each trace both ports
  * replay must match, and a text's seed read in parts from the component's pages joins to the
  * engine's encode byte for byte (`bench/walker/parts.ts`).
  */
@@ -1325,6 +1326,12 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
   console.log(resident.output.trim());
   const folder = join(workspace.scratch, "folds");
   mkdirSync(folder, { recursive: true });
+  const spelled = join(folder, "named-rows.json");
+  const named = workspace.outcome(harness, ["merge", "named", "2000", spelled]);
+  writeFileSync(at(prefix, "named.jsonl"), named.output);
+  console.log(named.output.trim());
+  const ported = workspace.outcome("node", ["--no-warnings", runner, "named", spelled]);
+  console.log(ported.output.trim());
   const seeded = workspace.outcome(harness, ["merge", "seed", "gate", "4", "300", folder]);
   writeFileSync(at(prefix, "seed-gate.jsonl"), seeded.output);
   console.log(seeded.output.trim());
@@ -1378,7 +1385,11 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
   const folds = new Folds(rust, typescript);
   console.log(folds.table().text);
   fail("the fold's ports part", folds.failures);
-  return [gate.code, resident.code, seeded.code, parted.code].find((code) => code !== 0) ?? 0;
+  return (
+    [gate.code, resident.code, named.code, ported.code, seeded.code, parted.code].find(
+      (code) => code !== 0,
+    ) ?? 0
+  );
 };
 
 /**

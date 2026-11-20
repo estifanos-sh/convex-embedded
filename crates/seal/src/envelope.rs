@@ -34,8 +34,9 @@ pub enum Place<'a> {
     /// names its sender and carries a drawn nonce.
     Value(Option<&'a str>),
     /// A row of a sealed field's log: its sender is its writer's, its nonce its counter, and its
-    /// additional data binds its dot and the frontier its writer authored it at, as the row spells
-    /// it.
+    /// additional data binds its dot and `frontier`, its frontier's canonical spelling (every
+    /// writer but its own, in writer order, with its counter), which its author and every reader
+    /// of its named spelling spell alike (docs/spec/fields/merge.yaml, Named).
     Row {
         row: &'a str,
         writer: &'a [u8; 16],

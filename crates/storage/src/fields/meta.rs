@@ -560,6 +560,8 @@ pub struct TailRow {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tail {
     pub rows: Vec<TailRow>,
+    /// docs/spec/fields/log.yaml, Feed: how many of `rows` lie at or below `cursor`.
+    pub prefix: usize,
     pub cursor: Option<Cursor>,
     pub more: bool,
 }

@@ -25,16 +25,18 @@ Envelope:
 Bound:
   rule: >-
     An envelope's additional data is one digest of its keyring's root, the table and the field its
-    validator sits at, then, for a log row, its row id, its writer, its counter and a digest of the
-    frontier its writer authored it at, each under its own label, then its header; a value or row
-    moved to another keyring or field, or a row to another dot or frontier, does not open. A value
-    binds no row: the call seals it before its handler runs, when an insert's row has no id, and a
-    member other than its writer holds only the row's hosted id, never the id its writer minted
-    (storage/ids.md, Named), so a deployment can move a sealed value between rows of one table and
-    field, a stated limit. Binding any other plain field is a stated limit with no option; a table
-    past Convex's longest identifier, a field past its longest field name or a row id past its
-    longest id is refused `limitExceeded`.
-  from: [Envelope, sync/keys.Rooted, principles.OnePath]
+    validator sits at, then, for a log row, its row id, its writer, its counter and a digest of its
+    frontier's canonical spelling, each writer but its own in writer order with its counter, which
+    its author spells from the frontier it authored the row at and every reader from the row's named
+    spelling (fields/merge.yaml, Named), the deployment free to spell its header again, each under
+    its own label, then its header; a value or row moved to another keyring or field, or a row to
+    another dot or frontier, does not open. A value binds no row: the call seals it before its
+    handler runs, when an insert's row has no id, and a member other than its writer holds only the
+    row's hosted id, never the id its writer minted (storage/ids.md, Named), so a deployment can move
+    a sealed value between rows of one table and field, a stated limit. Binding any other plain
+    field is a stated limit with no option; a table past Convex's longest identifier, a field past
+    its longest field name or a row id past its longest id is refused `limitExceeded`.
+  from: [Envelope, sync/keys.Rooted, fields/merge.Named, principles.OnePath]
 
 Padded:
   rule: >-

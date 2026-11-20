@@ -10,6 +10,7 @@
 //! and per identity, the replica, `[FieldReplica]`.
 
 use sequence::Writer;
+use sequence::fold::Base;
 
 use super::Keys;
 use super::documents::{id_field, read_id};
@@ -450,6 +451,31 @@ impl Keys<'_> {
         Ok(out)
     }
 
+    /// docs/spec/fields/merge.yaml, Named: `writer`'s last logged row as the field's cursor stands.
+    pub(crate) fn field_base_read(
+        &self,
+        place: Place<'_>,
+        writer: &Writer,
+    ) -> Result<Option<Base>, StorageError> {
+        let key = self.place(Table::FieldBases, place)?.fixed(&writer.0);
+        self.read(key)?
+            .map(|bytes| {
+                Base::decode(&bytes).map_err(|refusal| corrupt("a field's base", &refusal))
+            })
+            .transpose()
+    }
+
+    pub(crate) fn field_base_write(
+        &mut self,
+        place: Place<'_>,
+        writer: &Writer,
+        base: &Base,
+    ) -> Result<(), StorageError> {
+        let key = self.place(Table::FieldBases, place)?.fixed(&writer.0);
+        self.write(key, base.encode());
+        Ok(())
+    }
+
     pub(crate) fn field_deferred_read(
         &self,
         place: Place<'_>,
@@ -747,6 +773,7 @@ impl Keys<'_> {
             Table::FieldRows,
             Table::FieldPending,
             Table::FieldDeferred,
+            Table::FieldBases,
         ] {
             let prefix = self.place(space, place)?;
             let end = prefix.end();
@@ -858,6 +885,7 @@ impl Keys<'_> {
             Table::FieldPending,
             Table::FieldCaps,
             Table::FieldDeferred,
+            Table::FieldBases,
             Table::FieldKept,
         ] {
             let prefix = id_field(
@@ -887,6 +915,7 @@ impl Keys<'_> {
             Table::FieldPending,
             Table::FieldCaps,
             Table::FieldDeferred,
+            Table::FieldBases,
             Table::FieldKept,
             Table::FieldOwed,
             Table::FieldHeld,

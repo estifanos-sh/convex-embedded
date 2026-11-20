@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use sequence::fold::{Fold, Row};
+use sequence::fold::{Bases, Fold, Row};
 use sequence::{Kind, Writer};
 use storage::{Cursor, MergeFieldDef, MergeFieldKind, Tail, TailRow, Value};
 use value::Object;
@@ -77,6 +77,7 @@ pub(super) struct Log {
     counter: u64,
     stamp: u64,
     cursor: i64,
+    bases: Bases,
 }
 
 impl Log {
@@ -87,6 +88,7 @@ impl Log {
             counter: 0,
             stamp: 0,
             cursor: 0,
+            bases: Bases::default(),
         }
     }
 
@@ -104,10 +106,11 @@ impl Log {
             rows: rows
                 .iter()
                 .map(|row| TailRow {
-                    row: row.encode(),
+                    row: self.bases.log(row),
                     refused: false,
                 })
                 .collect(),
+            prefix: rows.len(),
             cursor: Some(Cursor {
                 ts: self.cursor,
                 seq: 0,

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use sequence::fold::{Fold, Frontier, Op, PENDING, Row};
+use sequence::fold::{Fold, Frontier, Op, PENDING, Reading, Row};
 use sequence::{Kind, SAFE, Step, Writer};
 use value::{Domain, Hasher, Hex, Object, Value};
 
@@ -2168,6 +2168,7 @@ impl Txn<'_> {
             let tail = if covered || past {
                 dropped = Tail {
                     rows: Vec::new(),
+                    prefix: 0,
                     cursor: None,
                     more: page.tail.more,
                 };
@@ -2236,11 +2237,27 @@ impl Txn<'_> {
         let mut answered = false;
         let mut committed = Vec::new();
         let mut passing = None;
+        let mut reading = Reading::default();
+        for held in &tail.rows {
+            let named = Reading::writer(&held.row).map_err(|_| corrupt("a feed's row"))?;
+            if !reading.holds(&named) {
+                let base = self
+                    .driver
+                    .keys(&mut |keys| keys.field_base_read(at, &named))?;
+                reading.load(named, base);
+            }
+        }
         for held in &tail.rows {
             if let Some((by, counter)) = passing.take() {
                 meta.pass(writer, by, counter);
             }
-            let row = Row::decode(&held.row).map_err(|_| corrupt("a feed's row"))?;
+            let Some(row) = reading
+                .read(&held.row)
+                .map_err(|_| corrupt("a feed's row"))?
+            else {
+                stalled = true;
+                break;
+            };
             passing = Some((row.writer, row.counter));
             let ordinal = self
                 .driver
@@ -2250,20 +2267,21 @@ impl Txn<'_> {
                     .driver
                     .keys(&mut |keys| keys.field_deferred_read(at, &row.writer, row.counter))?;
                 if Some(row.writer) == writer && deferred.is_none() {
+                    let counter = row.counter;
                     self.driver
                         .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
-                    return Ok((Fed::Wait(row.counter), committed));
+                    return Ok((Fed::Wait(counter), committed));
                 }
-                if !held.refused && !known_covers(&meta.known, &row) {
+                if !held.refused && !known_covers(&meta.known, row) {
                     stalled = true;
                     break;
                 }
-                let after = meta.after(writer, &row);
+                let after = meta.after(writer, row);
                 let (listed, kept) = self.fields_answered(
                     place,
                     &kind,
                     ordinal,
-                    (&row, after),
+                    (row, after),
                     held.refused,
                     deferred.as_ref(),
                 )?;
@@ -2293,8 +2311,8 @@ impl Txn<'_> {
                 if let Some(refused) = refused {
                     let refused = meta.refused.remove(refused);
                     if !held.refused {
-                        let after = meta.after(writer, &row);
-                        committed.extend(self.fields_unrefuse(place, &refused, &row, after)?);
+                        let after = meta.after(writer, row);
+                        committed.extend(self.fields_unrefuse(place, &refused, row, after)?);
                         moved = true;
                     }
                     continue;
@@ -2303,15 +2321,16 @@ impl Txn<'_> {
                     continue;
                 }
             }
-            if !held.refused && !known_covers(&meta.known, &row) {
+            if !held.refused && !known_covers(&meta.known, row) {
                 stalled = true;
                 break;
             }
             if own {
-                if self.fields_ahead(at, &row)? {
+                if self.fields_ahead(at, row)? {
+                    let counter = row.counter;
                     self.driver
                         .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
-                    return Ok((Fed::Wait(row.counter), committed));
+                    return Ok((Fed::Wait(counter), committed));
                 }
                 let logged = if held.refused {
                     Logged::Spent(row.writer, row.counter)
@@ -2320,7 +2339,7 @@ impl Txn<'_> {
                 };
                 self.fields_below(place, &kind, &mut meta, &logged, row.writer, row.counter)?;
             } else {
-                self.fields_take(place, &kind, &mut meta, &row, held.refused)?;
+                self.fields_take(place, &kind, &mut meta, row, held.refused)?;
             }
             moved = true;
         }
@@ -2329,6 +2348,10 @@ impl Txn<'_> {
                 meta.pass(writer, by, counter);
             }
             meta.cursor = tail.cursor.max(meta.cursor);
+            for (named, base) in reading.through(tail.prefix).entries() {
+                self.driver
+                    .keys(&mut |keys| keys.field_base_write(at, named, base))?;
+            }
         }
         let bound = match &meta.unlanded {
             Some(unlanded) => Some(unlanded.grant.up_to),

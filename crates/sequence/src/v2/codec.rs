@@ -78,6 +78,27 @@ impl Writers {
         self.name(out, writer);
     }
 
+    /// Gives `writer` the next slot unspelled, for a message whose every reader holds it already.
+    pub fn spelled(&mut self, writer: &Writer) {
+        if self.holds < HELD {
+            self.held[self.holds] = (*writer, 0);
+            self.holds += 1;
+        } else {
+            let next = (HELD + self.named.len()) as u64;
+            self.named.entry(*writer).or_insert((next, 0));
+        }
+    }
+
+    /// Gives `writer` the next slot read, as `spelled` gave it the next slot written.
+    pub fn held(&mut self, writer: &Writer) {
+        if self.holds < HELD {
+            self.held[self.holds] = (*writer, 0);
+            self.holds += 1;
+        } else {
+            self.read.push((*writer, 0));
+        }
+    }
+
     pub fn id(&mut self, out: &mut Bytes, id: &Id) {
         let last = self.name(out, &id.writer);
         out.i64(delta(id.clock, *last));

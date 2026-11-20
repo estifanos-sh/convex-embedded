@@ -813,6 +813,18 @@ Stamped:
     writes to rule that out: which seed a fold starts from is the fold's to decide (Listed).
   from: [fields/conflicts.Keyed, mutations/commit/timestamps.Snapshot, Adopted]
 
+Spelled:
+  rule: >-
+    A log document holds its row closed and whole, which every read of the log at the deployment
+    decodes alone, and its named spelling (fields/merge.yaml, Named), which the feed sends in its
+    place. Its append reads its base, its writer's document below its counter by `["field",
+    "writer", "counter"]`, the last of a range only that writer's own appends and flips write, so
+    two writers' pushes never conflict on it, and closes the row over it; a flip keeps its header
+    and spells it again over the same base. The writer's last frontier is that document's row: no
+    document per writer and no write beside the append, at the price of the named bytes stored
+    beside the whole row.
+  from: [Cursor, Settled, fields/merge.Named, principles.Cost]
+
 Bounded:
   rule: >-
     A push admits only what a fold fits: a record at most `recordCommands` commands, a row at most a
@@ -848,7 +860,18 @@ Feed:
     (runtime/limits/transactions.yaml, Query), so a device catching up a long log reads it in pages
     that each cost what a page may, never one read that grows with the log. A later bound comes
     from the page a row's change reruns, from a page read again for it (Reread), or from Seeded.
-  from: [Cursor, Rendered, Shown, fields/disclosure.Capability, runtime/limits/transactions.Query]
+    A page names how many of its rows lie at or below the cursor it answers, so its reader holds
+    each writer's last logged row as of its cursor (fields/merge.yaml, Named) and reads a row past
+    it again against the same one.
+  from:
+    [
+      Cursor,
+      Rendered,
+      Shown,
+      fields/disclosure.Capability,
+      fields/merge.Named,
+      runtime/limits/transactions.Query,
+    ]
 
 Owed:
   rule: >-

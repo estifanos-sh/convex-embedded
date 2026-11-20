@@ -15,7 +15,7 @@ mod view;
 pub use field::Fold;
 #[cfg(feature = "bench")]
 pub use positions::Placed;
-pub use row::{Form, Frontier, Op, Row, Side};
+pub use row::{Base, Bases, Form, Frontier, Op, Reading, Row, Side};
 pub use rows::PENDING;
 #[cfg(feature = "bench")]
 pub use text::Sown;

@@ -1142,7 +1142,7 @@ export const flip = mutation({
     await Log.above(ctx.db, field, doc.writer, doc.counter);
     const { writer, counter, stamp, frontier } = Row.decode(Bytes.of(doc.row));
     await ctx.db.patch("fieldLog", doc._id, {
-      row: Bytes.buffer(new Row(writer, counter, stamp, frontier, []).encode()),
+      ...(await Log.spelled(ctx.db, field, new Row(writer, counter, stamp, frontier, []))),
       refused: true,
     });
     const receipt = await ctx.db
@@ -1210,7 +1210,7 @@ export const tails = query({
       const upTo = bound !== undefined && bound < snapshot ? bound : snapshot;
       stopped ||= !Log.affords(left);
       if (stopped) {
-        out.push({ field, rows: [], cursor, more: true, named: [], upTo });
+        out.push({ field, rows: [], prefix: 0, cursor, more: true, named: [], upTo });
         continue;
       }
       const showing = new Showing(ctx.db, field);
@@ -1220,6 +1220,7 @@ export const tails = query({
       out.push({
         field,
         rows: fed.rows,
+        prefix: fed.prefix,
         cursor: fed.past,
         more: fed.more,
         named: await lineage.pairs(fed.values),

@@ -635,6 +635,7 @@ export class Page {
       return fields.map(({ field, cursor, upTo }) => ({
         field,
         rows: [],
+        prefix: 0,
         cursor,
         more: true,
         named: [],

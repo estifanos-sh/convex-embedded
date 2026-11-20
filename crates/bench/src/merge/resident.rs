@@ -20,7 +20,7 @@ type Fail = Box<dyn std::error::Error>;
 const ITEMS: usize = 50;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Shape {
+pub(super) enum Shape {
     Marks,
     Typing,
     Items,
@@ -67,7 +67,7 @@ impl Random {
     }
 }
 
-struct Device {
+pub(super) struct Device {
     writer: Writer,
     fold: Fold,
     counter: u64,
@@ -79,7 +79,7 @@ struct Device {
     lens: Vec<u32>,
 }
 
-fn fail(error: impl std::fmt::Debug) -> Fail {
+pub(super) fn fail(error: impl std::fmt::Debug) -> Fail {
     format!("{error:?}").into()
 }
 
@@ -245,7 +245,11 @@ fn place(devices: &mut [Device], log: &mut Vec<Row>) -> Result<Vec<Id>, Fail> {
     Ok(items)
 }
 
-fn history(records: u64, writers: usize, shape: Shape) -> Result<(Vec<Row>, Vec<Device>), Fail> {
+pub(super) fn history(
+    records: u64,
+    writers: usize,
+    shape: Shape,
+) -> Result<(Vec<Row>, Vec<Device>), Fail> {
     let marks = shape == Shape::Marks;
     let mut random = Random(0x5EA1 + records + writers as u64);
     let mut devices: Vec<Device> = (0..writers)
@@ -335,14 +339,14 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:016x}:{}", hasher.finish(), bytes.len())
 }
 
-fn viewed(fold: &mut Fold) -> Result<(Vec<u8>, Vec<u8>), Fail> {
+pub(super) fn viewed(fold: &mut Fold) -> Result<(Vec<u8>, Vec<u8>), Fail> {
     Ok((
         fold.value(None).map_err(fail)?.encode(),
         fold.encode().map_err(fail)?,
     ))
 }
 
-fn per(total: u64, rows: usize) -> f64 {
+pub(super) fn per(total: u64, rows: usize) -> f64 {
     #[expect(clippy::cast_precision_loss, reason = "a report's ratio")]
     let ratio = total as f64 / rows.max(1) as f64;
     (ratio * 10.0).round() / 10.0

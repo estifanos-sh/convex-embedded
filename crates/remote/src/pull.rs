@@ -355,7 +355,7 @@ impl PullTail {
             value,
             "page tail",
             &[
-                "field", "rows", "cursor", "more", "named", "diverged", "shown", "upTo",
+                "field", "rows", "prefix", "cursor", "more", "named", "diverged", "shown", "upTo",
             ],
         )?;
         // docs/spec/sync/drift.yaml, Diverged
@@ -384,6 +384,7 @@ impl PullTail {
             field,
             tail: storage::Tail {
                 rows,
+                prefix: usize::try_from(tail.count("prefix")?).unwrap_or(usize::MAX),
                 cursor,
                 more: tail.boolean("more")?,
             },

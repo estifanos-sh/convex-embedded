@@ -105,6 +105,25 @@ Frontier:
     writer's next row covering its last is what a floor stands on (fields/log.yaml, Root).
   from: [Row]
 
+Named:
+  rule: >-
+    A logged row is spelled against its base, its writer's last row logged before it in the field:
+    its writer, its counter, its counter less its base's (0 for a row with no base), its stamp less
+    its base's, then its delta, each entry of its frontier its base does not name as high (its own
+    writer named at its base's counter), in writer order, each by its place among its base's
+    frontier in writer order plus one, or 0 and its 17 bytes, with its counter, then its ops
+    spelled after its frontier's writers in writer order, the same bytes the whole row's ops are. A reader holds each writer's last logged row it read, each apart, a page
+    loading only those of the writers it names, so a page costs its writers' frontiers and never
+    the field's every writer's, and reads the row's
+    frontier as the join of its base's frontier, its base and its delta: the closure (Frontier) is
+    what the bytes mean, not a rewrite of them, and a row whose base the reader does not hold waits
+    as a row not ready does, until the rows before it arrive. The delta stands on a row every
+    reader of the log holds before the row, so it names all its author saw whichever of its
+    writer's rows were refused unlogged; one against its author's previous row would name less where
+    that row was never logged. A push carries its rows whole, and an answer its rows and the rows it
+    carries whole, for neither is read in log order; a counter spent from an answer moves no base.
+  from: [Row, Frontier, Ready, principles.Cost]
+
 Fold:
   rule: >-
     The fold of a set of rows is one value in every causal order they arrive in: positions by
