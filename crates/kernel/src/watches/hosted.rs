@@ -723,6 +723,20 @@ impl Watches {
         whole
     }
 
+    /// docs/spec/queries/watches.yaml, Pending: whether `watch` waits on a write of this device,
+    /// its last answer not a value or its run answering over a refusal.
+    pub(super) fn waits(&self, watch: Watch) -> bool {
+        self.watched.get(&watch).is_some_and(|entry| {
+            !matches!(entry.view.last, Last::Value(_))
+                || entry
+                    .view
+                    .described
+                    .as_ref()
+                    .and_then(|described| described.held.as_ref())
+                    .is_some_and(|held| self.hosts.refusals.contains_key(held.key()))
+        })
+    }
+
     /// Whether a run of `watch` that answers `undefined` now is kept.
     pub(super) fn loading(&self, watch: Watch) -> bool {
         self.online()

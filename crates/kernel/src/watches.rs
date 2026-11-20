@@ -494,6 +494,7 @@ impl Watches {
             rows.iter()
                 .map(|row| (row.table.as_str(), row.document_id.as_str())),
         );
+        hit.retain(|watch| self.waits(*watch));
         let tables: BTreeSet<&str> = rows.iter().map(|row| row.table.as_str()).collect();
         hit.extend(
             self.watched
