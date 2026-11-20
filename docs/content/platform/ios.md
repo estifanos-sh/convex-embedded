@@ -63,10 +63,13 @@ PEM file, in the environment variable `CONVEX_EMBEDDED_SIGNING_KEY_FILE` (a path
 environment to disk, a relative one read from the package's or Xcode project's directory; the Vite and Metro adapters' `pack.signingKey` is the PEM; write CI's secret to a file),
 `PackConvexEmbedded` signs the pack's manifest and bundles the
 public half as `<name>.key` (`convex-embedded.key`), the key the device verifies every pack it installs under; a
-build without one installs its pack unverified. `EmbeddedStore.open(path:name:)` names the
+build without one installs its pack unverified. `EmbeddedStore.open(path:name:keychainAccessGroup:)` names the
 store's path (default `embedded.store`, under Application Support's `convex-embedded` directory
 unless absolute) and the pack, which must be the name the build wrote (default `convex-embedded`), which the client maps where it lies in
-the app's bundle, nothing copied. Pass a store as `ConvexClient(deploymentUrl:store:)`.
+the app's bundle, nothing copied. `keychainAccessGroup` (default `nil`, the app's own items) is the
+Keychain access group the store's key and the device's key are kept in: an app extension sharing the
+store passes the group the app does, or it reads no key and cannot open the store. A group the app's
+entitlements do not grant refuses the open with `EMBEDDED_STORAGE`. Pass a store as `ConvexClient(deploymentUrl:store:)`.
 
 Beside `convex-swift`'s API the client has:
 

@@ -135,7 +135,11 @@ Slot:
     key it holds for the deployment and partition it stands in each time that changes,
     none while it holds none there. A slot is absent or whole: a host writes it apart and moves it
     into place, so a crash never leaves one torn, and one shorter than whole, which no fill leaves,
-    reads empty and is filled again; no device is left without a key. Absent means the platform
+    reads empty and is filled again; no device is left without a key. Where the host is given a
+    Keychain access group, both slots, the store's and the device's, are read, added and filled in
+    that group and no other, so a process sharing the group sees one key; a group the entitlements
+    do not grant is answered `errSecMissingEntitlement`, which is unavailable, never absent: the open
+    is refused `EMBEDDED_STORAGE` and no key is minted. Absent means the platform
     says it holds no such item (`ENOENT`, `errSecItemNotFound`, OPFS's `NotFoundError`) and nothing
     else: a read the platform fails otherwise (a Keychain not yet unlocked since the device started,
     a Keystore not yet usable, an IndexedDB or OPFS error, a file the host may not read) refuses

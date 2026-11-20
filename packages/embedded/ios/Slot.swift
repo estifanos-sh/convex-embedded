@@ -8,9 +8,19 @@ import Security
 /// holds a seed is never written again: its fill is refused as a duplicate. Only
 /// `errSecItemNotFound` reads a slot empty: every other answer, `errSecInteractionNotAllowed` before
 /// the first unlock among them, is thrown. Forensic tools read an item in the after-first-unlock
-/// state; that is the protection, no more.
+/// state; that is the protection, no more. A `group` names the Keychain access group every query
+/// and add is made in, so an app extension sharing the store reads the app's items; the Keychain
+/// answers `errSecMissingEntitlement` for a group the entitlements do not grant, which is thrown,
+/// never read as empty.
 struct Slot {
   private static let service = "dev.convex.embedded.slot"
+  let group: String?
+
+  init(group: String? = nil) { self.group = group }
+
+  private var grouped: [CFString: Any] {
+    group.map { [kSecAttrAccessGroup: $0] } ?? [:]
+  }
 
   /// What the slot `name` holds, nil when it is empty: copied out of the Keychain's answer, whose
   /// own buffer is the Security framework's to free.
@@ -21,7 +31,7 @@ struct Slot {
       kSecAttrAccount: name,
       kSecReturnData: true,
       kSecMatchLimit: kSecMatchLimitOne,
-    ]
+    ].merging(grouped) { $1 }
     var item: CFTypeRef?
     let status = SecItemCopyMatching(query as CFDictionary, &item)
     if status == errSecItemNotFound { return nil }
@@ -48,7 +58,7 @@ struct Slot {
       kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
       kSecAttrSynchronizable: false,
       kSecValueData: value,
-    ]
+    ].merging(grouped) { $1 }
     let status = SecItemAdd(item as CFDictionary, nil)
     guard status == errSecSuccess else { throw Refused(status: status) }
   }

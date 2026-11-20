@@ -61,6 +61,7 @@ final class Device: CorePerformer, @unchecked Sendable {
   /// The public key the build signed the pack with, nil for an unsigned build.
   private var key: String?
   private var cache: String?
+  private var group: String?
   /// The provider the core numbered for this client, which its calls and watches are made as.
   private(set) var provider: UInt32 = 0
   private lazy var sockets = Sockets(device: self)
@@ -93,10 +94,11 @@ final class Device: CorePerformer, @unchecked Sendable {
       device.run { device.sockets.prime(url: dial.url, client: dial.client) }
     }
     device.cache = store.cache
+    device.group = store.keychainAccessGroup
     if FileManager.default.fileExists(atPath: store.key) {
       device.key = try String(contentsOfFile: store.key, encoding: .utf8)
     }
-    let key = try Self.key(store.path)
+    let key = try Self.key(store.path, group: store.keychainAccessGroup)
     defer { Slot.wipe(key) }
     let opening: Result<Void, Error> = await withCheckedContinuation { continuation in
       Core.open(path: store.path, identity: unauthenticated, key: key, performer: device) { result in
@@ -517,10 +519,11 @@ final class Device: CorePerformer, @unchecked Sendable {
   /// Slot); the seed read is wiped once the core was given it, and a device gone meanwhile holds
   /// nothing of it.
   private func slot(op: UInt32, name: String) {
+    let group = group
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       let input: Wire.CoreInput
       do {
-        input = .slotted(op: op, secret: try Slot().read(name))
+        input = .slotted(op: op, secret: try Slot(group: group).read(name))
       } catch {
         input = .slotted(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
       }
@@ -535,10 +538,11 @@ final class Device: CorePerformer, @unchecked Sendable {
   /// Writes `secret` to the empty slot `name` off the core's thread, answered `filled`; the seed is
   /// wiped once written.
   private func fill(op: UInt32, name: String, secret: [UInt8]) {
+    let group = group
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       let input: Wire.CoreInput
       do {
-        try Slot().fill(name, secret)
+        try Slot(group: group).fill(name, secret)
         input = .filled(op: op)
       } catch {
         input = .filled(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
@@ -552,10 +556,10 @@ final class Device: CorePerformer, @unchecked Sendable {
   /// (docs/spec/storage/cipher.md, Key): a slot that reads empty is filled with a key drawn for it
   /// before the store opens, and one the Keychain does not answer (the device not yet unlocked
   /// since it started) refuses the open `EMBEDDED_STORAGE`, writing nothing.
-  private static func key(_ path: String) throws -> [UInt8] {
+  private static func key(_ path: String, group: String?) throws -> [UInt8] {
     let name = Core.storeSlot(path)
     do {
-      if let held = try Slot().read(name) {
+      if let held = try Slot(group: group).read(name) {
         // `cem_open_path` reads 32 bytes from the key, and a Keychain item no fill wrote whole
         // cannot be filled again: its add is a duplicate.
         guard held.count == 32 else {
@@ -568,7 +572,7 @@ final class Device: CorePerformer, @unchecked Sendable {
       let status = SecRandomCopyBytes(kSecRandomDefault, drawn.count, &drawn)
       guard status == errSecSuccess else { throw Slot.Refused(status: status) }
       do {
-        try Slot().fill(name, drawn)
+        try Slot(group: group).fill(name, drawn)
       } catch {
         Slot.wipe(drawn)
         throw error
