@@ -2,7 +2,8 @@
 //! log, as `fields_build` (`crates/storage/src/store/fields.rs`) does at every reopen, on the
 //! counting allocator. Writers type at their own views and push in batches; 78% of edits are
 //! keystrokes, 12% marks and 10% deletes (`marks`), or 90% keystrokes and 10% deletes
-//! (`typing`), at 2 and 8 writers, at `records` and ten times it. Each history prints one JSON
+//! (`typing`), at 2 and 8 writers, at `records` and ten times it; or, as `items`, 88% keystrokes
+//! and 12% marks over a list of `ITEMS` items each holding a rich text. Each history prints one JSON
 //! line: the live bytes, blocks and bytes allocated a row of the replayed fold, the live bytes
 //! each of its structures frees when dropped in turn, and a digest of its value's and seed's
 //! bytes. It holds one view: every writer's fold and the replay end on the same value and seed.
@@ -10,11 +11,40 @@ use std::hash::Hasher;
 
 use rustc_hash::FxHasher;
 use sequence::fold::{Fold, Form, Op, PENDING, Row};
-use sequence::{Change, Edit, Kind, Writer};
+use sequence::{Change, Edit, Id, Kind, Step, Writer};
 use serde_json::json;
 use value::Value;
 
 type Fail = Box<dyn std::error::Error>;
+
+const ITEMS: usize = 50;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Marks,
+    Typing,
+    Items,
+}
+
+impl Shape {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Marks => "marks",
+            Self::Typing => "typing",
+            Self::Items => "items",
+        }
+    }
+
+    fn kind(self) -> Kind {
+        match self {
+            Self::Items => Kind::Map(vec![(
+                "items".to_owned(),
+                Kind::List(Box::new(Kind::Map(vec![("body".to_owned(), Kind::Rich)]))),
+            )]),
+            _ => Kind::Rich,
+        }
+    }
+}
 
 struct Random(u64);
 
@@ -46,6 +76,7 @@ struct Device {
     cursor: u32,
     unpushed: Vec<Row>,
     seen: usize,
+    lens: Vec<u32>,
 }
 
 fn fail(error: impl std::fmt::Debug) -> Fail {
@@ -100,8 +131,46 @@ fn edit(random: &mut Random, device: &mut Device, marks: bool) -> Change {
     }
 }
 
+fn body(items: &[Id], at: usize) -> Vec<Step> {
+    vec![
+        Step::Key("items".to_owned()),
+        Step::Item(items[at]),
+        Step::Key("body".to_owned()),
+    ]
+}
+
+fn item_edit(random: &mut Random, device: &mut Device, items: &[Id]) -> Edit {
+    let at = usize::try_from(random.below(items.len() as u64)).unwrap_or(0);
+    let length = device.lens[at];
+    let change = if random.below(100) < 12 && length > 4 {
+        let from = random.rank(length - 1);
+        let to = (from + 1 + random.rank(16)).min(length);
+        Change::Mark {
+            from,
+            to,
+            key: if random.below(2) == 0 { "b" } else { "i" }.to_owned(),
+            value: (random.below(3) != 0).then_some(Value::Boolean(true)),
+            covers: Vec::new(),
+        }
+    } else {
+        let rank = random.rank(length + 1);
+        let letter = char::from(b'a' + u8::try_from(random.below(26)).unwrap_or(0));
+        Change::Insert {
+            rank,
+            text: letter.to_string(),
+        }
+    };
+    if let Change::Insert { .. } = change {
+        device.lens[at] += 1;
+    }
+    Edit {
+        path: body(items, at),
+        change,
+    }
+}
+
 /// Every row a device reads from the log: its own settle, another's fold.
-fn read(device: &mut Device, log: &[Row]) -> Result<bool, Fail> {
+fn read(device: &mut Device, log: &[Row], items: &[Id]) -> Result<bool, Fail> {
     let mut deleted = false;
     while let Some(row) = log.get(device.seen) {
         device.seen += 1;
@@ -112,6 +181,13 @@ fn read(device: &mut Device, log: &[Row]) -> Result<bool, Fail> {
                 .map_err(fail)?;
         } else {
             device.fold.apply(row).map_err(fail)?;
+            for op in &row.ops {
+                if let Some(Step::Item(id)) = op.path.get(1)
+                    && let Some(at) = items.iter().position(|item| item == id)
+                {
+                    device.lens[at] += chars(std::slice::from_ref(op)).0;
+                }
+            }
             let (inserted, removed) = chars(&row.ops);
             device.length = (device.length + inserted).saturating_sub(removed);
             deleted |= removed > 0;
@@ -120,40 +196,99 @@ fn read(device: &mut Device, log: &[Row]) -> Result<bool, Fail> {
     Ok(deleted)
 }
 
-fn history(records: u64, writers: usize, marks: bool) -> Result<(Vec<Row>, Vec<Device>), Fail> {
+/// A list of `ITEMS` empty items, placed by the first writer and read by the rest.
+fn place(devices: &mut [Device], log: &mut Vec<Row>) -> Result<Vec<Id>, Fail> {
+    let first = &mut devices[0];
+    let frontier = first.fold.frontier();
+    first.counter += 1;
+    let edits = [Edit {
+        path: vec![Step::Key("items".to_owned())],
+        change: Change::Place {
+            parent: None,
+            rank: 0,
+            values: vec![Value::Object(value::Object::new()); ITEMS],
+        },
+    }];
+    let ops = first
+        .fold
+        .author(
+            None,
+            (&first.writer, first.counter),
+            (&first.writer, first.clock),
+            &edits,
+        )
+        .map_err(fail)?;
+    first.clock += ops.iter().map(Op::minted).sum::<u64>();
+    log.push(Row {
+        writer: first.writer,
+        counter: first.counter,
+        stamp: 1,
+        frontier,
+        ops,
+    });
+    let view = first.fold.value(None).map_err(fail)?;
+    let items: Vec<Id> = view
+        .get("items")
+        .and_then(Value::as_array)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|item| item.get("_id").and_then(Value::as_str).and_then(Id::parse))
+        .collect();
+    first
+        .fold
+        .settle(&first.writer, first.counter, 1)
+        .map_err(fail)?;
+    first.seen = 1;
+    for device in &mut devices[1..] {
+        read(device, log, &items)?;
+    }
+    Ok(items)
+}
+
+fn history(records: u64, writers: usize, shape: Shape) -> Result<(Vec<Row>, Vec<Device>), Fail> {
+    let marks = shape == Shape::Marks;
     let mut random = Random(0x5EA1 + records + writers as u64);
     let mut devices: Vec<Device> = (0..writers)
         .map(|at| Device {
             writer: Writer::replica(&format!("resident {at}")),
-            fold: Fold::new(Kind::Rich, Fold::TOP),
+            fold: Fold::new(shape.kind(), Fold::TOP),
             counter: 0,
             clock: 1,
             length: 0,
             cursor: 0,
             unpushed: Vec::new(),
             seen: 0,
+            lens: vec![0; ITEMS],
         })
         .collect();
     let mut log: Vec<Row> = Vec::new();
-    let (mut stamp, mut pushes, mut authored) = (0u64, 0u64, 0u64);
+    let items = if shape == Shape::Items {
+        place(&mut devices, &mut log)?
+    } else {
+        Vec::new()
+    };
+    let (mut stamp, mut pushes, mut authored) = (u64::from(shape == Shape::Items), 0u64, 0u64);
     while authored < records || devices.iter().any(|device| !device.unpushed.is_empty()) {
         let at = usize::try_from(random.below(writers as u64)).unwrap_or(0);
         let done = authored >= records;
         let device = &mut devices[at];
-        if (done || random.below(3) == 0) && read(device, &log)? && random.below(8) == 0 {
+        if (done || random.below(3) == 0) && read(device, &log, &items)? && random.below(8) == 0 {
             let value = device.fold.value(None).map_err(fail)?;
             if let Some(Value::String(text)) = value.get("text") {
                 device.length = u32::try_from(text.chars().count()).unwrap_or(0);
             }
         }
         if !done {
-            let change = edit(&mut random, device, marks);
             let frontier = device.fold.frontier();
+            let edits = if shape == Shape::Items {
+                [item_edit(&mut random, device, &items)]
+            } else {
+                [Edit {
+                    path: Vec::new(),
+                    change: edit(&mut random, device, marks),
+                }]
+            };
             device.counter += 1;
-            let edits = [Edit {
-                path: Vec::new(),
-                change,
-            }];
             let ops = device
                 .fold
                 .author(
@@ -189,7 +324,7 @@ fn history(records: u64, writers: usize, marks: bool) -> Result<(Vec<Row>, Vec<D
         }
     }
     for device in &mut devices {
-        read(device, &log)?;
+        read(device, &log, &items)?;
     }
     Ok((log, devices))
 }
@@ -213,10 +348,10 @@ fn per(total: u64, rows: usize) -> f64 {
     (ratio * 10.0).round() / 10.0
 }
 
-fn case(records: u64, writers: usize, marks: bool) -> Result<bool, Fail> {
-    let (log, mut devices) = history(records, writers, marks)?;
+fn case(records: u64, writers: usize, shape: Shape) -> Result<bool, Fail> {
+    let (log, mut devices) = history(records, writers, shape)?;
     let (usage, fold) = crate::HEAP.measure(|| -> Result<Fold, Fail> {
-        let mut fold = Fold::new(Kind::Rich, Fold::TOP);
+        let mut fold = Fold::new(shape.kind(), Fold::TOP);
         for row in &log {
             fold.apply(row).map_err(fail)?;
         }
@@ -230,21 +365,22 @@ fn case(records: u64, writers: usize, marks: bool) -> Result<bool, Fail> {
         one &= held == value && sown == seed;
     }
     let rows = log.len();
-    let mut parts = serde_json::Map::new();
+    let mut held: std::collections::BTreeMap<&'static str, u64> = std::collections::BTreeMap::new();
     let mut before = crate::HEAP.thread().live;
     fold.shed(&mut |part| {
         let now = crate::HEAP.thread().live;
-        parts.insert(
-            part.to_owned(),
-            json!(per(u64::try_from(before - now).unwrap_or(0), rows)),
-        );
+        *held.entry(part).or_insert(0u64) += u64::try_from(before - now).unwrap_or(0);
         before = now;
     });
+    let parts: serde_json::Map<String, serde_json::Value> = held
+        .into_iter()
+        .map(|(part, bytes)| (part.to_owned(), json!(per(bytes, rows))))
+        .collect();
     let live = u64::try_from(usage.live).unwrap_or(0);
     println!(
         "{}",
         json!({
-            "case": if marks { "marks" } else { "typing" },
+            "case": shape.name(),
             "writers": writers,
             "rows": rows,
             "live": live,
@@ -264,12 +400,16 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let records: u64 = args
         .first()
         .and_then(|records| records.parse().ok())
-        .ok_or("usage: bench merge resident <records>")?;
+        .ok_or("usage: bench merge resident <records> [marks|typing|items]")?;
+    let only = args.get(1);
     let mut one = true;
-    for marks in [true, false] {
+    for shape in [Shape::Marks, Shape::Typing, Shape::Items] {
+        if only.is_some_and(|name| name != shape.name()) {
+            continue;
+        }
         for writers in [2, 8] {
             for scale in [records, records * 10] {
-                one &= case(scale, writers, marks).map_err(|error| error.to_string())?;
+                one &= case(scale, writers, shape).map_err(|error| error.to_string())?;
             }
         }
     }
