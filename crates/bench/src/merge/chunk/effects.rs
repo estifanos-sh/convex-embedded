@@ -9,7 +9,14 @@
 //! - `clock`: no member orders a record it authors below one it placed, and a member whose clock
 //!   runs an hour ahead moves no other member's `Date.now`;
 //! - `retract`: every other member retracts one author's frames, and they hold one view, what
-//!   every write but the author's left; then each closes, holding no cell.
+//!   every write but the author's left; then each closes, holding no cell;
+//! - `reorder`: each link delivers an author's frames out of counter order, as two paths or a
+//!   reconnect can, and every member still places each one and holds one view;
+//! - `landed`: the deployment's answers land over one member's placed cells: a field it carries
+//!   is released, one it does not stays over it, a row two members deleted stays deleted through
+//!   the answer and the retraction of either delete, a write to a row the member did not hold
+//!   shows over the row's first answer; and the inserts a member placed that land again under
+//!   their hosted ids, counted.
 //!
 //! One line a run, then a tally; a run whose view, re-runs or unplaced writes miss fails the gate.
 
@@ -79,10 +86,19 @@ struct Config {
     members: usize,
     records: usize,
     workload: Workload,
-    partition: bool,
+    links: Links,
     authz: bool,
     poison: bool,
     seed: u64,
+}
+
+/// How a link delivers: in order, in order with the mesh partitioned until the heal, or each
+/// author's frames out of counter order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Links {
+    Ordered,
+    Partitioned,
+    Reordered,
 }
 
 #[derive(Clone, Copy)]
@@ -750,15 +766,17 @@ fn session(config: &Config, retract: bool) -> Out<serde_json::Value> {
                     continue;
                 }
                 let mut ready = round + 1 + usize::try_from(random.below(3)).unwrap_or_default();
-                if config.partition
+                if config.links == Links::Partitioned
                     && round < heal
                     && (from * 2 / config.members) != (to * 2 / config.members)
                 {
                     ready = ready.max(heal);
                 }
-                let link = links.entry((from, to)).or_default();
-                ready = ready.max(*link);
-                *link = ready;
+                if config.links != Links::Reordered {
+                    let link = links.entry((from, to)).or_default();
+                    ready = ready.max(*link);
+                    *link = ready;
+                }
                 seq += 1;
                 tally.foreign += 1;
                 queue.push(Queued {
@@ -841,9 +859,10 @@ fn session(config: &Config, retract: bool) -> Out<serde_json::Value> {
             Workload::Hot => "hot",
             Workload::Text => "text",
         },
-        "partition": config.partition,
+        "partition": config.links == Links::Partitioned,
         "authz": config.authz,
         "poison": config.poison,
+        "reorder": config.links == Links::Reordered,
         "seed": config.seed,
         "views": views.len(),
         "reruns": tally.handlers - tally.records,
@@ -877,8 +896,210 @@ fn number(row_id: &str) -> Option<u64> {
         .and_then(|bits| u64::try_from(bits).ok())
 }
 
+fn hosted(number: u64) -> String {
+    crate::scale::store::convex_id(usize::try_from(number).unwrap_or(usize::MAX))
+}
+
+/// The deployment's answer of `rows`, each `(id, slug)`, under `subscription`, at `clock`.
+fn answer(subscription: &str, clock: i64, rows: &[(String, f64)]) -> storage::RemotePageWrite {
+    storage::RemotePageWrite {
+        withheld: Vec::new(),
+        subscription: subscription.to_owned(),
+        members: storage::Membership::Whole(
+            rows.iter()
+                .map(|(id, _)| storage::RemoteMember {
+                    table: DOCS.to_owned(),
+                    server_document_id: id.clone(),
+                })
+                .collect(),
+        ),
+        projections: rows
+            .iter()
+            .map(|(id, slug)| storage::AuthoritativeRow {
+                table: DOCS.to_owned(),
+                local_document_id: None,
+                server_document_id: id.clone(),
+                plain_hash: format!("{clock}{slug}")
+                    .repeat(64)
+                    .chars()
+                    .take(64)
+                    .collect(),
+                row: Some(Value::Object(object(&[
+                    ("_id", Value::String(id.clone())),
+                    ("_creationTime", Value::Float64(1.0)),
+                    ("slug", Value::Float64(*slug)),
+                ]))),
+                logical_clock: Some(clock),
+                received_time: clock,
+            })
+            .collect(),
+        holdings: Vec::new(),
+        files: Vec::new(),
+        received_time: clock,
+        results: Vec::new(),
+        kept: false,
+        stands: false,
+        observed: None,
+        read_at: None,
+        tails: Vec::new(),
+    }
+}
+
+/// Author `author`'s frame `counter` at `stamp`: a slug written to each of `slugs`, each row
+/// of `deletes` deleted, and `insert` inserted with its slug.
+fn authored(
+    (author, counter, stamp): (u32, u64, u64),
+    slugs: &[(&str, f64)],
+    deletes: &[&str],
+    insert: Option<(&str, f64)>,
+) -> Frame {
+    let value = |row_id: &str, slug: f64| storage::push::Image::Value {
+        table: DOCS.to_owned(),
+        row_id: row_id.to_owned(),
+        value: Value::Object(object(&[("slug", Value::Float64(slug))])),
+        collaborative: Vec::new(),
+        creation_time: 2.0,
+    };
+    let mut images: Vec<_> = slugs.iter().map(|(row, slug)| value(row, *slug)).collect();
+    images.extend(insert.map(|(row, slug)| value(row, slug)));
+    images.extend(deletes.iter().map(|row| storage::push::Image::Deleted {
+        table: DOCS.to_owned(),
+        row_id: (*row).to_owned(),
+    }));
+    Frame {
+        author,
+        counter,
+        stamp,
+        needs: Vec::new(),
+        inserts: insert
+            .map(|(row, _)| storage::push::Insert {
+                table: DOCS.to_owned(),
+                local_id: row.to_owned(),
+            })
+            .into_iter()
+            .collect(),
+        fields: Vec::new(),
+        held: Vec::new(),
+        images,
+        unset: Vec::new(),
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Released: one member's placed cells under the deployment's
+/// answers, each check a named count.
+fn landed() -> Out<serde_json::Value> {
+    let dir = std::env::temp_dir().join("bench-effects-landed");
+    let config = Config {
+        members: 1,
+        records: 0,
+        workload: Workload::Plain,
+        links: Links::Ordered,
+        authz: false,
+        poison: false,
+        seed: 1,
+    };
+    let member = Member::open(&dir, 0, &config)?;
+    let store = &member.store;
+    let ids: Vec<String> = (1..=6).map(hosted).collect();
+    let [d1, d2, d3, d4, d5, d6] = [0, 1, 2, 3, 4, 5].map(|at| ids[at].as_str());
+    let minted = id(DOCS, 6);
+    store
+        .remote()
+        .page()
+        .write(answer(
+            "docs",
+            1,
+            &[(d1, 0.0), (d2, 0.0), (d3, 0.0), (d4, 0.0)].map(|(id, slug)| (id.to_owned(), slug)),
+        ))
+        .map_err(fail)?;
+    store.session().open(0).map_err(fail)?;
+    store
+        .session()
+        .place(&[
+            authored((1, 1, 1), &[(d1, 1.0)], &[], None),
+            authored((1, 2, 2), &[(d2, 2.0)], &[], None),
+            authored((1, 3, 3), &[], &[d3], None),
+            authored((2, 1, 4), &[], &[d3], None),
+            authored((2, 2, 5), &[(d5, 5.0)], &[], None),
+            authored((1, 4, 6), &[], &[d4], None),
+            authored((2, 3, 7), &[], &[], Some((&minted, 6.0))),
+        ])
+        .map_err(fail)?;
+    store
+        .remote()
+        .page()
+        .write(answer(
+            "docs",
+            2,
+            &[
+                (d1, 1.0),
+                (d2, 0.0),
+                (d3, 0.0),
+                (d4, 0.0),
+                (d5, 0.0),
+                (d6, 6.0),
+            ]
+            .map(|(id, slug)| (id.to_owned(), slug)),
+        ))
+        .map_err(fail)?;
+    let slug = |id: &str| -> Out<Option<f64>> {
+        Ok(match store.doc().image(DOCS, id).map_err(fail)? {
+            Some(Value::Object(row)) => match row.get("slug") {
+                Some(Value::Float64(slug)) => Some(*slug),
+                _ => Some(f64::NAN),
+            },
+            _ => None,
+        })
+    };
+    let answered = json!({
+        "releasedShows": slug(d1)?,
+        "keptShows": slug(d2)?,
+        "deletedTwiceShows": slug(d3)?,
+        "deletedShows": slug(d4)?,
+        "waitedShows": slug(d5)?,
+    });
+    store.session().retract(1, 3).map_err(fail)?;
+    store.session().retract(1, 4).map_err(fail)?;
+    let retracted = json!({
+        "deletedTwiceShows": slug(d3)?,
+        "deletedShows": slug(d4)?,
+        "author1Cells": store.session().held(1).map_err(fail)?,
+    });
+    let twice = u64::from(slug(&minted)?.is_some() && slug(d6)?.is_some());
+    store.session().close().map_err(fail)?;
+    let left = store.session().vector().map_err(fail)?.len()
+        + usize::from(store.session().member().map_err(fail)?.is_some());
+    std::fs::remove_dir_all(&dir).ok();
+    let held = answered["releasedShows"] == 1.0
+        && answered["keptShows"] == 2.0
+        && answered["deletedTwiceShows"].is_null()
+        && answered["deletedShows"].is_null()
+        && answered["waitedShows"] == 5.0
+        && retracted["deletedTwiceShows"].is_null()
+        && retracted["deletedShows"] == 0.0
+        && retracted["author1Cells"] == 1
+        && left == 0;
+    Ok(json!({
+        "case": "landed",
+        "held": held,
+        "answered": answered,
+        "retracted": retracted,
+        "insertsShownTwice": twice,
+        "sessionKeysAfterClose": left,
+    }))
+}
+
 pub(super) fn run(arguments: &[String]) -> Out<()> {
     let case = arguments.first().map_or("compare", String::as_str);
+    if case == "landed" {
+        let line = landed()?;
+        println!("{line}");
+        return if line["held"] == true {
+            Ok(())
+        } else {
+            Err("chunk effects landed: a check failed".to_owned())
+        };
+    }
     let seeds: u64 = arguments
         .get(1)
         .and_then(|seeds| seeds.parse().ok())
@@ -888,7 +1109,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         members: 4,
         records: 1000,
         workload: Workload::Plain,
-        partition: false,
+        links: Links::Ordered,
         authz: false,
         poison: false,
         seed: 1,
@@ -904,20 +1125,21 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
                 };
                 match case {
                     "inputs" | "retract" => configs.push(Config {
-                        partition: true,
+                        links: Links::Partitioned,
                         ..config
                     }),
                     "late" => {
-                        for partition in [false, true] {
-                            configs.push(Config {
-                                partition,
-                                ..config
-                            });
+                        for links in [Links::Ordered, Links::Partitioned] {
+                            configs.push(Config { links, ..config });
                         }
                     }
                     "heal" => configs.push(Config {
                         workload: Workload::Hot,
-                        partition: true,
+                        links: Links::Partitioned,
+                        ..config
+                    }),
+                    "reorder" => configs.push(Config {
+                        links: Links::Reordered,
                         ..config
                     }),
                     "authz" => configs.push(Config {
@@ -933,7 +1155,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
                         for poison in [false, true] {
                             configs.push(Config {
                                 poison,
-                                partition: true,
+                                links: Links::Partitioned,
                                 ..config
                             });
                         }

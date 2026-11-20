@@ -175,7 +175,7 @@ export class SlotGate {
   /**
    * The principal `identity` in a store started against each of two other deployments in turn,
    * then each again: one key each, never the other's or the first deployment's, kept across a
-   * reopen.
+   * reopen and across another spelling of the same origin.
    */
   private async deployments(identity: string): Promise<void> {
     const [, a, b] = DEPLOYMENTS;
@@ -185,6 +185,7 @@ export class SlotGate {
       ["deployment b", b],
       ["deployment a again", a],
       ["deployment b again", b],
+      ["deployment a spelled again", `${a.toUpperCase()}:443/`],
     ] as const) {
       const opened = await this.open(step, identity, false, deployment);
       await opened.store.close();
@@ -193,6 +194,7 @@ export class SlotGate {
     this.expect("deployment b", { reads: 1, writes: 1 });
     this.expect("deployment a again", { reads: 1, writes: 0 });
     this.expect("deployment b again", { reads: 1, writes: 0 });
+    this.expect("deployment a spelled again", { reads: 1, writes: 0 });
     const keys = new Map(this.rows.map((row) => [row.step, row.key]));
     if (keys.get("deployment a") === keys.get("deployment b"))
       this.failures.push("deployment b: shares deployment a's key");
@@ -202,6 +204,10 @@ export class SlotGate {
     for (const step of ["deployment a", "deployment b"])
       if (keys.get(`${step} again`) !== keys.get(step))
         this.failures.push(`${step} again: the key changed across a reopen`);
+    if (keys.get("deployment a spelled again") !== keys.get("deployment a"))
+      this.failures.push(
+        "deployment a spelled again: another spelling of its origin got another key",
+      );
   }
 
   /**

@@ -33,7 +33,15 @@ pub struct CommitPush {
     pub(crate) declared: Vec<(String, String)>,
     /// The record's frame while a session is open, which the queuing commit completes with the
     /// record's counter and rows (docs/spec/sync/peers.yaml, Effects).
-    pub(crate) framed: Option<Box<super::push::Frame>>,
+    pub(crate) framed: Option<Box<Framed>>,
+}
+
+/// A record's frame, and what each row its images write held before the run of the fields it
+/// set, by image: none for a row it inserts or deletes.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Framed {
+    pub(crate) frame: super::push::Frame,
+    pub(crate) before: Vec<Option<value::Object>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

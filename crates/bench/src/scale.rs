@@ -182,7 +182,7 @@ mod standing;
 #[cfg(not(target_arch = "wasm32"))]
 mod stays;
 #[cfg(not(target_arch = "wasm32"))]
-mod store;
+pub(crate) mod store;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod taken;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]

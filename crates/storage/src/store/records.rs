@@ -1072,6 +1072,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         "open".to_owned(),
                     )),
                     created: 0.0,
+                    deletes: Vec::new(),
                 },
             )?;
             keys.session_cell_write(
@@ -1081,9 +1082,14 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 crate::keyspace::session::ROW,
                 &Cell {
                     order,
-                    did: Did::Inserted,
+                    did: Did::Deleted,
                     base: crate::keyspace::session::Base::Inserted,
                     created: 1.5,
+                    deletes: vec![Rank {
+                        stamp: 301,
+                        author: 4,
+                        counter: 2,
+                    }],
                 },
             )?;
         }

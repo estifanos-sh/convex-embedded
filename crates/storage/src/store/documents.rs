@@ -651,14 +651,6 @@ impl Txn<'_> {
             None if writes.is_empty() => None,
             None => return Err(outside()),
         };
-        let before = match options
-            .push
-            .as_ref()
-            .and_then(|push| push.framed.as_deref())
-        {
-            Some(framed) => self.session_before(framed)?,
-            None => Vec::new(),
-        };
         let mut result = self.commit(batch, &options)?;
         if let (Some(mut push), Some(authored)) = (options.push.take(), authored) {
             let mut named: FxHashMap<(&str, &str), Vec<String>> = FxHashMap::default();
@@ -676,7 +668,7 @@ impl Txn<'_> {
             }
             name(&mut push.record.after_images, &named);
             if let Some(framed) = push.framed.as_deref_mut() {
-                name(&mut framed.images, &named);
+                name(&mut framed.frame.images, &named);
             }
             drop(named);
             for (place, value) in authored.shown {
@@ -687,11 +679,12 @@ impl Txn<'_> {
             push.record.minted = authored.minted;
             push.record.fields = authored.fields;
             push.record.held = held;
-            if let Some(mut framed) = push.framed.take() {
-                framed.counter = push.record.counter;
-                framed.fields.clone_from(&push.record.fields);
-                framed.held = super::session::held(&framed.images, &push.record.held)?;
-                self.session_queued(&framed, &before)?;
+            if let Some(framed) = push.framed.take() {
+                let crate::types::Framed { mut frame, before } = *framed;
+                frame.counter = push.record.counter;
+                frame.fields.clone_from(&push.record.fields);
+                frame.held = super::session::held(&frame.images, &push.record.held)?;
+                self.session_queued(&frame, &before)?;
             }
             self.write_push_envelope(push, &options.mutation, &result)?;
         }

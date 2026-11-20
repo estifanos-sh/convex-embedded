@@ -7,7 +7,7 @@
 //!   key is its entry in the member's vector (Link), so no vector is kept beside them;
 //! - cells: `[SessionCells][identity][table][row][field]` → the key of the write a field shows and
 //!   what the field held before the session's first write to it; the field `""` is the row's own
-//!   cell, a session's insert or delete of it.
+//!   cell, a session's insert or delete of it, a deleted row's naming every delete placed of it.
 
 use value::{Reader, Value, Writer};
 
@@ -20,11 +20,6 @@ use crate::push::Frame;
 
 /// The field a row's own cell is filed under: no Convex field is named by the empty string.
 pub(crate) const ROW: &str = "";
-
-/// The prefix a further delete of a deleted row is filed under, with its author and counter, so a
-/// retraction of the delete the row's cell names leaves the row deleted by the other: no Convex
-/// field name starts with `$`.
-pub(crate) const DELETES: &str = "$";
 
 /// docs/spec/sync/peers.yaml, Placed: `(stamp, author, counter)`, the order every member places
 /// by. A record queued and not yet sent orders above every stamp, since the stamp it is given at
@@ -74,11 +69,30 @@ pub(crate) struct Cell {
     pub(crate) did: Did,
     pub(crate) base: Base,
     pub(crate) created: f64,
+    /// A deleted row's other deletes, in rank order: a retraction of the one `order` names
+    /// leaves the row deleted by the next.
+    pub(crate) deletes: Vec<Rank>,
 }
 
 impl Cell {
+    /// The cell a deleted row keeps of the deletes `keep` admits, the one it names first where
+    /// that is kept; none when it admits none.
+    pub(crate) fn kept(&self, keep: &dyn Fn(&Rank) -> bool) -> Option<Self> {
+        let mut ranks = std::iter::once(self.order)
+            .chain(self.deletes.iter().copied())
+            .filter(|rank| keep(rank));
+        let order = ranks.next()?;
+        Some(Self {
+            order,
+            did: self.did,
+            base: self.base.clone(),
+            created: self.created,
+            deletes: ranks.collect(),
+        })
+    }
+
     fn encode(&self) -> Vec<u8> {
-        Record::default()
+        let record = Record::default()
             .int(self.order.stamp.cast_signed())
             .int(i64::from(self.order.author))
             .int(self.order.counter.cast_signed())
@@ -93,6 +107,15 @@ impl Cell {
                 Base::Absent | Base::Inserted => None,
             })
             .int(self.created.to_bits().cast_signed())
+            .int(i64::try_from(self.deletes.len()).unwrap_or(i64::MAX));
+        self.deletes
+            .iter()
+            .fold(record, |record, rank| {
+                record
+                    .int(rank.stamp.cast_signed())
+                    .int(i64::from(rank.author))
+                    .int(rank.counter.cast_signed())
+            })
             .into_bytes()
     }
 
@@ -114,6 +137,15 @@ impl Cell {
             _ => return Err(corrupt("a cell's base")),
         };
         let created = f64::from_bits(values.int()?.cast_unsigned());
+        let count = usize::try_from(values.int()?).map_err(|_| corrupt("a cell's deletes"))?;
+        let mut deletes = Vec::with_capacity(count.min(values.remaining()));
+        for _ in 0..count {
+            deletes.push(Rank {
+                stamp: values.int()?.cast_unsigned(),
+                author: u32::try_from(values.int()?).map_err(|_| corrupt("an author"))?,
+                counter: values.int()?.cast_unsigned(),
+            });
+        }
         values.end()?;
         Ok(Self {
             order: Rank {
@@ -124,6 +156,7 @@ impl Cell {
             did,
             base,
             created,
+            deletes,
         })
     }
 }
@@ -213,6 +246,16 @@ impl Keys<'_> {
             .scoped(Table::SessionFrames, identity)?
             .ordinal(u64::from(author))
             .ordinal(counter))
+    }
+
+    /// Whether the member holds `author`'s frame `counter`.
+    pub(crate) fn session_frame_held(
+        &self,
+        identity: &str,
+        author: u32,
+        counter: u64,
+    ) -> Result<bool, StorageError> {
+        self.read_with(self.frame_key(identity, author, counter)?, &mut |_| {})
     }
 
     pub(crate) fn session_frame(

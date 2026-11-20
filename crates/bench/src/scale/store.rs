@@ -679,7 +679,7 @@ fn rewritten(dir: &Path, n: usize) -> Result<u64, StorageError> {
 /// A deployment's id for the `at`th row of table number 10001 (convex-backend
 /// `crates/value/src/id_v6.rs`): base32 of the table number's varint, sixteen bytes and their
 /// Fletcher-16 checksum, so the store packs it as it packs every id a deployment hands it.
-pub(super) fn convex_id(at: usize) -> String {
+pub(crate) fn convex_id(at: usize) -> String {
     numbered_id(10_001, at)
 }
 

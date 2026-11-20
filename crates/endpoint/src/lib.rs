@@ -326,9 +326,9 @@ impl Ended {
     }
 
     /// A handshake refusal is QUIC's `CRYPTO_ERROR`, a TLS alert (RFC 9000 20.1), raised here or
-    /// sent by the peer: no common protocol is another contract, any other alert the wrong key or
-    /// no certificate. An application close with a reason's code is that refusal; any other
-    /// transport error is a loss.
+    /// sent by the peer: no common protocol is another contract, and any other alert `identity`,
+    /// the wrong key, no certificate or a handshake TLS could not complete. An application close
+    /// with a reason's code is that refusal; any other transport error is a loss.
     fn decode(reason: &ConnectionError) -> Self {
         let (code, otherwise) = match reason {
             ConnectionError::TimedOut => return Self::Idle,

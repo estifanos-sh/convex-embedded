@@ -129,8 +129,7 @@ impl Core {
         {
             return self.outbox.settle(call, failed(&failure));
         }
-        self.slot
-            .deploy(config.deployment_url.origin().to_ascii_lowercase());
+        self.slot.deploy(config.deployment_url.origin().to_owned());
         self.replication.terminal = None;
         self.hosted.stir();
         if self.replication.options.as_ref() != Some(&options) {

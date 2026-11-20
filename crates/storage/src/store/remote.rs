@@ -1241,12 +1241,17 @@ impl Txn<'_> {
                     let head =
                         Self::projection_head(&record, &local_id, previous, "main".to_owned());
                     let mut row = record.to_mut().row.take();
-                    self.session_landed(&record.table, &local_id, &mut row)?;
-                    if let Some(row) = row.as_mut() {
+                    let overlaid = self.session_landed(&record.table, &local_id, &mut row)?;
+                    if let Some(row) = row.as_mut().filter(|_| !overlaid) {
                         self.fields_overlay(&record.table, &local_id, row)?;
                     }
+                    let mut batch =
+                        adopt_batch(&table, &record, row, &local_id, &stale_document_ids)?;
+                    if overlaid {
+                        batch.doc_writes.clear();
+                    }
                     committed.push(self.commit(
-                        adopt_batch(&table, &record, row, &local_id, &stale_document_ids)?,
+                        batch,
                         &CommitOptions {
                             source: CommitSource::Remote,
                             ..CommitOptions::default()
@@ -2077,7 +2082,8 @@ impl Txn<'_> {
     }
 
     // Every row the page discloses anew must have a live mapping, a projection head, and either a
-    // document or a pending local edit: the members that entered and the rows the page carries. A
+    // document, a pending local edit or a session's delete over it (docs/spec/sync/peers.yaml,
+    // Released): the members that entered and the rows the page carries. A
     // member that stayed was checked when it entered, and a row a membership names keeps its
     // projection, so a page costs what it changed. One prepared point seek per check, not an `IN`
     // list per page. The disclosed rows with no live mapping, but those whose delete is pending,
@@ -2115,8 +2121,11 @@ impl Txn<'_> {
             if !self.remote_doc_has(table, &local_id)? {
                 return Err(desync("projection head"));
             }
-            if !self.doc_has(table, &local_id)? && !self.row_has_pending_edit(table, &local_id)? {
-                return Err(desync("document or pending edit"));
+            if !self.doc_has(table, &local_id)?
+                && !self.row_has_pending_edit(table, &local_id)?
+                && !self.session_deleted(table, &local_id)?
+            {
+                return Err(desync("document, pending edit or session delete"));
             }
         }
         Ok(unmapped)

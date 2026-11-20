@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 use value::{Object, Value};
 
 use super::{CommitOptions, CommitResult, CommitSource, RowKey, StorageError, Txn};
-use crate::keyspace::session::{Base, Cell, DELETES, Did, Head, ROW, Rank};
+use crate::keyspace::session::{Base, Cell, Did, Head, ROW, Rank};
 use crate::push::{Frame, HeldRow, HeldWrite, Image, Need};
 
 /// What one placement did, counted.
@@ -174,27 +174,10 @@ impl Txn<'_> {
             .collect())
     }
 
-    /// What each row `frame` writes held before its commit, by image: none for a row it inserts
-    /// or deletes.
-    pub(super) fn session_before(
-        &self,
-        frame: &Frame,
-    ) -> Result<Vec<Option<Object>>, StorageError> {
-        frame
-            .images
-            .iter()
-            .map(|image| match image {
-                Image::Value { table, row_id, .. } if !inserts(frame, table, row_id) => {
-                    self.doc_before(table, row_id)
-                }
-                Image::Value { .. } | Image::Deleted { .. } => Ok(None),
-            })
-            .collect()
-    }
-
     /// docs/spec/sync/peers.yaml, Effects: the queuing commit's frame, kept unsent, and a cell of
     /// each field it sets keyed above every stamp until its send gives it one, its base what the
-    /// field held before the session first wrote it (`before`, by image, where no cell holds it).
+    /// field held before the session first wrote it (`before`, by image, what the run found the
+    /// fields it set holding, where no cell holds it).
     /// A row it inserts keeps its insert's cell; a row it deletes keeps only the delete's: its
     /// delete is final.
     pub(super) fn session_queued(
@@ -231,6 +214,7 @@ impl Txn<'_> {
                                     did: Did::Inserted,
                                     base: Base::Absent,
                                     created: *creation_time,
+                                    deletes: Vec::new(),
                                 },
                             )?;
                         }
@@ -258,6 +242,7 @@ impl Txn<'_> {
                                     did: Did::Wrote,
                                     base,
                                     created: 0.0,
+                                    deletes: Vec::new(),
                                 },
                             )?;
                         }
@@ -276,6 +261,7 @@ impl Txn<'_> {
                                 did: Did::Deleted,
                                 base: Base::Absent,
                                 created: 0.0,
+                                deletes: Vec::new(),
                             },
                         )?;
                     }
@@ -453,6 +439,8 @@ impl Txn<'_> {
         })
     }
 
+    /// Skips a frame only where the member holds it, so an author's frames reaching it out of
+    /// counter order each place.
     fn session_frame_place(
         &self,
         head: &mut Head,
@@ -465,10 +453,10 @@ impl Txn<'_> {
             placed.skipped += 1;
             return Ok(());
         }
-        let last = self
+        if self
             .driver
-            .keys(&mut |keys| keys.session_heard(&identity, frame.author))?;
-        if frame.counter <= last {
+            .keys(&mut |keys| keys.session_frame_held(&identity, frame.author, frame.counter))?
+        {
             placed.skipped += 1;
             return Ok(());
         }
@@ -510,7 +498,9 @@ impl Txn<'_> {
     }
 
     /// A delete is final: the row's cell names it, and what the row held before the session's
-    /// writes to it is kept for a retraction or a close to restore.
+    /// writes to it is kept for a retraction or a close to restore; a row already deleted adds it
+    /// to the deletes its cell names, so a retraction of either leaves the row deleted by the
+    /// other.
     fn session_delete_place(
         &self,
         rows: &mut Rows,
@@ -525,17 +515,17 @@ impl Txn<'_> {
         let mut inserted = false;
         if let Some((_, cell)) = cells.iter().find(|(field, _)| field == ROW) {
             match cell.did {
-                Did::Deleted if cell.order == order => return Ok(()),
                 Did::Deleted => {
-                    let field = format!("{DELETES}{}.{}", order.author, order.counter);
-                    let also = Cell {
-                        order,
-                        did: Did::Deleted,
-                        base: Base::Absent,
-                        created: 0.0,
+                    let Err(at) = cell.deletes.binary_search(&order) else {
+                        return Ok(());
                     };
+                    if cell.order == order {
+                        return Ok(());
+                    }
+                    let mut also = cell.clone();
+                    also.deletes.insert(at, order);
                     return self.driver.keys(&mut |keys| {
-                        keys.session_cell_write(&identity, table, id, &field, &also)
+                        keys.session_cell_write(&identity, table, id, ROW, &also)
                     });
                 }
                 Did::Inserted => inserted = true,
@@ -568,6 +558,7 @@ impl Txn<'_> {
                 Base::Held(Value::Object(base))
             },
             created: staged.created,
+            deletes: Vec::new(),
         };
         staged.present = false;
         staged.changed = true;
@@ -611,6 +602,7 @@ impl Txn<'_> {
                 did: Did::Inserted,
                 base: Base::Absent,
                 created,
+                deletes: Vec::new(),
             };
             self.driver
                 .keys(&mut |keys| keys.session_cell_write(&identity, table, id, ROW, &cell))?;
@@ -652,6 +644,7 @@ impl Txn<'_> {
                 did: Did::Wrote,
                 base,
                 created: 0.0,
+                deletes: Vec::new(),
             };
             self.driver
                 .keys(&mut |keys| keys.session_cell_write(&identity, table, id, name, &cell))?;
@@ -839,30 +832,24 @@ impl Txn<'_> {
                         && (cell.order.author, cell.order.counter) == (author, counter)
                 });
                 let staged = self.session_staged(&mut rows, table, row_id)?;
-                let mut also = cells.iter().filter(|(field, cell)| {
-                    field.starts_with(DELETES)
-                        && (cell.order.author, cell.order.counter) != (author, counter)
-                });
                 for (field, cell) in &cells {
+                    if field == ROW
+                        && cell.did == Did::Deleted
+                        && let Some(left) =
+                            cell.kept(&|rank| (rank.author, rank.counter) != (author, counter))
+                    {
+                        if left != *cell {
+                            self.driver.keys(&mut |keys| {
+                                keys.session_cell_write(&identity, table, row_id, ROW, &left)
+                            })?;
+                        }
+                        continue;
+                    }
                     let own = (cell.order.author, cell.order.counter) == (author, counter);
                     if !own && !inserted {
                         continue;
                     }
-                    let deleted = field == ROW && cell.did == Did::Deleted;
-                    if let Some((other, kept)) = also.next().filter(|_| deleted) {
-                        let promoted = Cell {
-                            order: kept.order,
-                            ..cell.clone()
-                        };
-                        self.driver.keys(&mut |keys| {
-                            keys.session_cell_delete(&identity, table, row_id, other)?;
-                            keys.session_cell_write(&identity, table, row_id, ROW, &promoted)
-                        })?;
-                        continue;
-                    }
-                    if !field.starts_with(DELETES) {
-                        self.session_restore(staged, (table, row_id), field, cell)?;
-                    }
+                    self.session_restore(staged, (table, row_id), field, cell)?;
                     self.driver.keys(&mut |keys| {
                         keys.session_cell_delete(&identity, table, row_id, field)
                     })?;
@@ -886,7 +873,7 @@ impl Txn<'_> {
                 .keys(&mut |keys| keys.session_cells(&identity))?;
             let mut rows = Rows::default();
             for (table, id, field, cell) in &cells {
-                if cell.order.author == head.me || field.starts_with(DELETES) {
+                if cell.order.author == head.me {
                     continue;
                 }
                 let staged = self.session_staged(&mut rows, table, id)?;
@@ -900,72 +887,101 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Released: the deployment answered `row` for the row `id` of
-    /// `table`, which a page writes in this commit. A cell whose field the answer carries is
-    /// released; one it does not carry stays over the answer, which becomes its base; this
-    /// member's own cells are released, its record answered.
+    /// `table`, which a page writes in this commit. A cell whose value the answer carries is
+    /// released; one it does not carry stays over the answer, which becomes its base; a deleted
+    /// row stays deleted while the answer carries it and a delete of another member's names it,
+    /// answered `true`: the page maps the row and writes no document of it, as a pending write
+    /// stands over its row; this member's own cells are released, its record answered.
     pub(super) fn session_landed(
         &self,
         table: &str,
         id: &str,
         row: &mut Option<Value>,
-    ) -> Result<(), StorageError> {
+    ) -> Result<bool, StorageError> {
         let Some(head) = self.session_head()? else {
-            return Ok(());
+            return Ok(false);
         };
         let identity = self.identity_key.read();
         let cells = self
             .driver
             .keys(&mut |keys| keys.session_row_cells(&identity, table, id))?;
         if cells.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let runtime = self.store().runtime(table)?;
+        let mut overlaid = false;
         let shown = match self.documents(&runtime, |documents| documents.read(id))? {
             Some(doc) => Some(runtime.layout.data.decode(doc.data())?),
             None => None,
         };
-        for (field, mut cell) in cells {
-            let kept = if cell.order.author == head.me {
-                false
-            } else if field == ROW {
-                if cell.did == Did::Deleted
-                    && let Some(answered) = row.take()
-                {
-                    cell.base = Base::Held(answered);
-                    true
-                } else {
-                    false
+        for (field, cell) in cells {
+            let kept = if field == ROW {
+                match (cell.did, row.as_ref()) {
+                    (Did::Deleted, Some(Value::Object(answered))) => {
+                        cell.kept(&|rank| rank.author != head.me).map(|mut kept| {
+                            let mut base = answered.clone();
+                            if let Some(Value::Float64(created)) = base.remove("_creationTime") {
+                                kept.created = created;
+                            }
+                            base.remove("_id");
+                            kept.base = Base::Held(Value::Object(base));
+                            kept
+                        })
+                    }
+                    _ => None,
                 }
+            } else if cell.order.author == head.me {
+                None
             } else if let Some(Value::Object(answered)) = row.as_mut() {
-                let placed = shown.as_ref().and_then(|shown| shown.get(&field));
-                if placed == answered.get(&field) {
-                    false
+                let mut placed = Object::new();
+                match &shown {
+                    Some(shown) => {
+                        if let Some(value) = shown.get(&field) {
+                            placed.insert(field.as_str(), value.clone());
+                        }
+                    }
+                    None => self.session_take(cell.order, (table, id), &field, &mut placed)?,
+                }
+                let placed = placed.remove(&field);
+                if placed.as_ref() == answered.get(&field) {
+                    None
                 } else {
-                    cell.base = answered
+                    let base = answered
                         .get(&field)
                         .cloned()
                         .map_or(Base::Absent, Base::Held);
                     match placed {
                         Some(value) => {
-                            answered.insert(field.as_str(), value.clone());
+                            answered.insert(field.as_str(), value);
                         }
                         None => {
                             answered.remove(&field);
                         }
                     }
-                    true
+                    Some(Cell { base, ..cell })
                 }
             } else {
-                false
+                None
             };
-            self.driver.keys(&mut |keys| {
-                if kept {
-                    keys.session_cell_write(&identity, table, id, &field, &cell)
-                } else {
-                    keys.session_cell_delete(&identity, table, id, &field)
-                }
+            overlaid |= kept.as_ref().is_some_and(|kept| kept.did == Did::Deleted);
+            self.driver.keys(&mut |keys| match &kept {
+                Some(kept) => keys.session_cell_write(&identity, table, id, &field, kept),
+                None => keys.session_cell_delete(&identity, table, id, &field),
             })?;
         }
-        Ok(())
+        Ok(overlaid)
+    }
+
+    /// Whether a session's delete stands over the row `table` and `id` name, which the member
+    /// then holds no document of though the deployment's pages carry it.
+    pub(super) fn session_deleted(&self, table: &str, id: &str) -> Result<bool, StorageError> {
+        if self.session_member()?.is_none() {
+            return Ok(false);
+        }
+        let identity = self.identity_key.read();
+        let cell = self
+            .driver
+            .keys(&mut |keys| keys.session_cell(&identity, table, id, ROW))?;
+        Ok(cell.is_some_and(|cell| cell.did == Did::Deleted))
     }
 }

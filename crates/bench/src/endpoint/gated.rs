@@ -2,8 +2,9 @@
 //! vendored endpoints in this process, their datagrams handed across in memory and the clock a
 //! simulated instant. A peer on another contract fails the TLS handshake with no link opened and no
 //! byte of any stream; one on another schema negotiates the short offer and is refused `schema`
-//! before its link opens; a link refused after it opened carries each reason to the far end on the
-//! close code alone. Each case counts the links opened, the stream bytes delivered, the datagrams
+//! before its link opens; a dial of a key the far end does not hold fails TLS and is refused
+//! `identity`; an acceptor surfaces no link it refused before it opened; a link refused after it
+//! opened carries each reason to the far end on the close code alone. Each case counts the links opened, the stream bytes delivered, the datagrams
 //! and bytes on the wire, and the reasons each end was told.
 
 use std::net::SocketAddr;
@@ -119,16 +120,22 @@ fn settle(
     false
 }
 
-/// A dial from an end on `(CONTRACT, SCHEMA)` to one on `far`; once a link opens on both ends the
-/// dialer writes [`FIRST`], and `refuse` closes the acceptor's link refused for it.
-fn case(far: (&str, &str), refuse: Option<Refusal>) -> Option<Counted> {
+/// A dial from an end on `(CONTRACT, SCHEMA)` to one on `far`, of the acceptor's key or, with
+/// `stranger`, of a key it does not hold; once a link opens on both ends the dialer writes
+/// [`FIRST`], and `refuse` closes the acceptor's link refused for it.
+fn case(far: (&str, &str), refuse: Option<Refusal>, stranger: bool) -> Option<Counted> {
     let mut dialer = End::new(1, CONTRACT, SCHEMA, 4001)?;
     let mut acceptor = End::new(2, far.0, far.1, 4002)?;
+    let key = if stranger {
+        End::new(3, CONTRACT, SCHEMA, 4003)?.endpoint.key()
+    } else {
+        acceptor.endpoint.key()
+    };
     let mut now = Instant::now();
     dialer.endpoint.dial(
         now,
         &Addr {
-            key: acceptor.endpoint.key(),
+            key,
             direct: vec![acceptor.at],
             relay: false,
         },
@@ -166,12 +173,13 @@ fn case(far: (&str, &str), refuse: Option<Refusal>) -> Option<Counted> {
     })
 }
 
-/// A case's name, the far end's `(contract, schema)`, the refusal its acceptor closes with, and
-/// what its counts must hold.
+/// A case's name, the far end's `(contract, schema)`, the refusal its acceptor closes with,
+/// whether the dial names a key the acceptor does not hold, and what its counts must hold.
 type Case<'a> = (
     &'a str,
     (&'a str, &'a str),
     Option<Refusal>,
+    bool,
     &'a dyn Fn(&Counted) -> bool,
 );
 
@@ -198,34 +206,49 @@ pub(crate) fn gated() -> bool {
         2 + offers.iter().map(|offer| 1 + offer.len()).sum::<usize>(),
     );
     let refused = |refusal| Ended::Refused(refusal);
-    let cases: [Case; 5] = [
-        ("same runtime", (CONTRACT, SCHEMA), None, &|counted| {
-            counted.opened == (1, 1) && counted.received == FIRST.len()
-        }),
+    let cases: [Case; 6] = [
+        (
+            "same runtime",
+            (CONTRACT, SCHEMA),
+            None,
+            false,
+            &|counted| counted.opened == (1, 1) && counted.received == FIRST.len(),
+        ),
         (
             "another contract",
             (OTHER_CONTRACT, SCHEMA),
             None,
+            false,
             &|counted| {
                 counted.opened == (0, 0)
                     && counted.received == 0
                     && counted.dialer == [refused(Refusal::Contract)]
+                    && counted.acceptor.is_empty()
             },
         ),
         (
             "another schema",
             (CONTRACT, OTHER_SCHEMA),
             None,
+            false,
             &|counted| {
                 counted.opened == (0, 0)
                     && counted.received == 0
                     && counted.dialer == [refused(Refusal::Schema)]
+                    && counted.acceptor.is_empty()
             },
         ),
+        ("another key", (CONTRACT, SCHEMA), None, true, &|counted| {
+            counted.opened == (0, 0)
+                && counted.received == 0
+                && counted.dialer == [refused(Refusal::Identity)]
+                && counted.acceptor.is_empty()
+        }),
         (
             "refused identity",
             (CONTRACT, SCHEMA),
             Some(Refusal::Identity),
+            false,
             &|counted| {
                 counted.opened == (1, 1)
                     && counted.dialer == [refused(Refusal::Identity)]
@@ -236,6 +259,7 @@ pub(crate) fn gated() -> bool {
             "refused limit",
             (CONTRACT, SCHEMA),
             Some(Refusal::Limit),
+            false,
             &|counted| {
                 counted.opened == (1, 1)
                     && counted.dialer == [refused(Refusal::Limit)]
@@ -244,8 +268,8 @@ pub(crate) fn gated() -> bool {
         ),
     ];
     let mut pass = true;
-    for (name, far, refuse, holds) in cases {
-        let Some(counted) = case(far, refuse) else {
+    for (name, far, refuse, stranger, holds) in cases {
+        let Some(counted) = case(far, refuse, stranger) else {
             println!("gate endpoint gated {name}: FAIL (the case did not settle)");
             pass = false;
             continue;

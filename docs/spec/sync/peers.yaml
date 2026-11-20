@@ -28,7 +28,13 @@ Placed:
     A member places a frame in one commit through its write path: each plain field takes the write whose
     `(stamp, author, counter)` is greatest, a delete is final, an insert creates its row under the
     author's `_creationTime`, and field rows go into the held field by key; so placement is
-    order-independent and idempotent, and a late frame changes only the fields it wins.
+    order-independent and idempotent, and a late frame changes only the fields it wins. A frame is
+    skipped only where the member holds it, so an author's frames reaching it in any order each
+    place; a row several members deleted keeps every delete on its row's own cell, ordered by rank,
+    and stays deleted until each is retracted. An insert's row is filed under the id its author
+    minted, and the author's verdict frame names the hosted id its record's run gave the row, which
+    the member files as a pair (storage/ids.md, Named) so the row's answer lands on the placed row
+    and not beside it.
   from: [Effects, Stamp, fields/ids.Named, principles.Deterministic]
   source:
     - name: Conflict-free replicated data types
@@ -40,7 +46,10 @@ Link:
     Each end sends its version vector at `hello`, a counter an author, and then streams in its own
     admission order the frames the far end lacks; frames still queued for it coalesce, one whose every
     cell a later queued frame supersedes being dropped, and the batch ends at the vector it brings the
-    far end to.
+    far end to. An end's vector names each author's last counter it holds, and each stream carries an
+    author's frames in counter order from the far end's vector, so every frame below it is held or
+    was dropped as superseded; one that reaches the end late, over a second path or a reconnect, is
+    still placed (Placed), and none below the vector is asked for again.
   from: [Effects, Stamp, principles.Events, principles.Cost]
   source:
     - name: Parker et al., Detection of Mutual Inconsistency in Distributed Systems (1983)
@@ -163,10 +172,14 @@ Tree:
 
 Released:
   rule: >-
-    A foreign cell stays in a member's overlay until the deployment's row carries its fields (the
-    fingerprint of the row with the cell is the deployment's, sync/pages.yaml, Applied), or the author's
-    verdict frame names the record `rejected`, which takes its fields back to the deployment's last
-    answer (sync/pages.yaml, Rejected).
+    A foreign cell stays in a member's overlay until the deployment's row carries the value it shows
+    for its field (the fingerprint of the row with the cell is the deployment's, sync/pages.yaml,
+    Applied), each field released alone, or the author's verdict frame names the record `rejected`,
+    which takes its fields back to the deployment's last answer (sync/pages.yaml, Rejected). A cell
+    an answer does not carry stays over it and takes it as its base, and one on a row the member did
+    not hold shows over that row's first answer; a row another member's delete stands on stays
+    deleted while the deployment's answer carries it, mapped and with no document, as a pending
+    write stands over its row, the answer its base.
   from: [Placed, sync/pages.Applied, sync/pages.Rejected, sync/pages.Fingerprint, principles.NoLoss]
 
 Closed:
@@ -196,9 +209,11 @@ Gated:
     of `hello` is sent; one on another schema negotiates `ce/<contract>`, and the acceptor closes it
     as its handshake completes, the dialer once its handshake is confirmed, before either link
     opens. Every refusal of a link is `EMBEDDED_PEER_REFUSED` with its reason
-    (`contract` from that alert, and `schema`, `identity` and `limit` each on its own QUIC
-    application close code, so the far end reads the reason from the close alone), both ends
-    staying offline with their records. `hello` carries no gate field, the deployment is no gate
+    (`contract` from that alert, `identity` from any other alert of the handshake, and `schema`,
+    `identity` and `limit` each on its own QUIC application close code, so the far end reads the
+    reason from the close alone), both ends staying offline with their records. A dialer's link
+    ends with the reason; an acceptor surfaces no link it refused before the link opened, so a dial
+    it refuses raises nothing on it, whoever sends it. `hello` carries no gate field, the deployment is no gate
     (a device of another deployment holds another key, Slot, which no list of this deployment
     names, so it is refused `identity`), and the module graph is not compared, since receivers run
     no module.

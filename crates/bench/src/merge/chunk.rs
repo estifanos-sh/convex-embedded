@@ -69,7 +69,7 @@
 //!   author's rows fold at a deployment that moved on, in commit order, author by author, or gated
 //!   on their dependencies; one line a run and a tally of the runs whose oracle failed: a delete,
 //!   a drop or a move that named nothing (`chunk/session.rs`);
-//! - `chunk effects <inputs|late|heal|authz|compare|clock|retract> [seeds]` runs the records3
+//! - `chunk effects <inputs|late|heal|authz|compare|clock|retract|reorder|landed> [seeds]` runs the records3
 //!   harness's cases against the real store (docs/spec/sync/peers.yaml, Effects): one view, no
 //!   re-run, no write unplaced, no stamp inversion and no `Date.now` a peer's clock moved; frame
 //!   and field row bytes a report (`chunk/effects.rs`).

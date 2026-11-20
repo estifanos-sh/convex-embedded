@@ -56,6 +56,7 @@ impl DeploymentUrl {
                 "deployment url host must be visible ASCII without credentials".to_owned(),
             ));
         }
+        let authority = canonical(&http, authority)?;
         Ok(Self {
             sync: format!("{scheme}://{authority}/api/sync"),
             origin: format!("{http}://{authority}"),
@@ -71,6 +72,36 @@ impl DeploymentUrl {
     pub fn sync_url(&self) -> String {
         self.sync.clone()
     }
+}
+
+/// `authority` as a URL's origin spells it (the WHATWG URL standard's host and port): lowercase,
+/// its port in decimal and none where it is the scheme's default, so every spelling of one
+/// deployment names one origin.
+fn canonical(http: &str, authority: &str) -> RemoteResult<String> {
+    let authority = authority.to_ascii_lowercase();
+    let Some((host, port)) = authority
+        .rsplit_once(':')
+        .filter(|(host, port)| !host.is_empty() && !port.contains(']'))
+    else {
+        return Ok(authority);
+    };
+    if port.is_empty() {
+        return Ok(host.to_owned());
+    }
+    let port = port
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| port.parse::<u16>().ok())
+        .flatten()
+        .ok_or_else(|| {
+            RemoteError::InvalidConfig(
+                "deployment url port must be a number below 65536".to_owned(),
+            )
+        })?;
+    Ok(match (http, port) {
+        ("https", 443) | ("http", 80) => host.to_owned(),
+        _ => format!("{host}:{port}"),
+    })
 }
 
 impl FromStr for DeploymentUrl {
