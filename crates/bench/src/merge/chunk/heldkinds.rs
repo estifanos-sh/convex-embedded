@@ -327,6 +327,7 @@ fn row(name: &str, writes: usize) -> Out<Value> {
     let (mut jumps, mut jumped_wrong, mut folded) = (0usize, 0usize, 0usize);
     let (mut diff_bytes, mut write_bytes, mut fold_bytes, mut refold_bytes) =
         (0u64, 0u64, 0u64, 0u64);
+    let mut rekey_bytes = 0u64;
     let mut flush = |field: &mut Containers, store: &EmbeddedStore| -> Out<()> {
         let flush = field.flush().map_err(held)?;
         flushes += 1;
@@ -370,11 +371,18 @@ fn row(name: &str, writes: usize) -> Out<Value> {
                 .iter()
                 .map(|(counter, edits)| (OWN, *counter, edits.clone()))
                 .collect();
+            let rekeys = hosted.rekeys;
             let heads = hosted.fold(&records)?;
             field.jump(heads, Some(OWN)).map_err(held)?;
             for (counter, _) in &sent {
                 field.forget(*counter);
                 folded += 1;
+            }
+            let (refold, freshened) = crate::HEAP.measure(|| field.freshen());
+            freshened.map_err(held)?;
+            refold_bytes += refold.allocated;
+            if hosted.rekeys > rekeys {
+                rekey_bytes += refold.allocated;
             }
             jumps += 1;
             let now = field.read().map_err(held)?;
@@ -427,6 +435,7 @@ fn row(name: &str, writes: usize) -> Out<Value> {
         "writeBytes/write": per(write_bytes),
         "foldBytes/write": per(fold_bytes),
         "refoldBytes/write": per(refold_bytes),
+        "rekeyRefoldBytes/write": per(rekey_bytes),
         "rebuilt": live_folds.rebuilt,
         "movedFolds/write": per(live_folds.moved),
         "spreadFolds/write": per(live_folds.spread),
@@ -1174,6 +1183,7 @@ fn alone(red: &mut Vec<String>, name: &str) {
             "bytesWritten/write",
             "folds/write",
             "foldBytes/write",
+            "refoldBytes/write",
             "reopenFolds/write",
             "storedBytes/write",
         ],

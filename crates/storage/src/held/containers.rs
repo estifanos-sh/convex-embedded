@@ -17,7 +17,7 @@ use sequence::chunk::fold::{
     self, Bound, Chunks, Content, Doc as Read, Edited, Fold, Unchanged, View, Views,
 };
 use sequence::chunk::items::{Ids, Index, ItemId, Items, Placed};
-use sequence::chunk::key::{Author, El, Inc, Who};
+use sequence::chunk::key::{Author, El, Inc, Run, Who, resolve};
 use sequence::chunk::keyed::{Directory, Slots};
 use sequence::chunk::list;
 use sequence::chunk::map::{Map, Maps};
@@ -31,7 +31,7 @@ use super::flush::{Doc, Flush, Stored, Writing, mapped, shape, unmapped, unshape
 use super::record::{Mutation, Pair, Phase, Version};
 
 use super::undo::undone;
-use super::view::lost;
+use super::view::{inc_of, lost};
 use crate::error::StorageError;
 
 /// A device's fold never re-keys or splits: its chunks are the deployment's, and only the
@@ -280,10 +280,12 @@ pub struct Containers {
     readers: FxHashMap<(usize, Read), BTreeSet<i64>>,
     /// The documents the view folds again from the head; those a jump replaced since its last
     /// fold, which fold again unless the landed records leave them as the head holds them; and
-    /// the containers whose router, index or directory a jump replaced.
+    /// the containers whose router, index or directory a jump replaced; and the chunks a jump
+    /// retired, by container.
     dirty: FxHashSet<(usize, Read)>,
     replaced: FxHashSet<(usize, Read)>,
     reshaped: BTreeSet<usize>,
+    retired: BTreeSet<(usize, Inc)>,
     /// Each container a jump replaced since the view's last fold as it stood then: its router,
     /// index, directory and maps, and each document a jump replaced as it stood.
     was: Vec<Option<Docs>>,
@@ -392,6 +394,7 @@ impl Containers {
             dirty: FxHashSet::default(),
             replaced: FxHashSet::default(),
             reshaped: BTreeSet::new(),
+            retired: BTreeSet::new(),
             was: vec![None; head_len],
             landed: Vec::new(),
             own: None,
@@ -561,8 +564,15 @@ impl Containers {
     /// record that left had read, the records that read one, the documents those read, and so on;
     /// those documents put back to the head's and those records folded again in counter order. A
     /// record that now reads a document another record outside the closure read joins it, and
-    /// the closure folds again.
+    /// the closure folds again. One that fails part way leaves the view stale, so the next folds
+    /// every record again.
     fn fresh(&mut self) -> Result<(), StorageError> {
+        let freshened = self.refresh();
+        self.stale |= freshened.is_err();
+        freshened
+    }
+
+    fn refresh(&mut self) -> Result<(), StorageError> {
         if self.stale {
             let mut over = vec![Docs::default(); self.head.len()];
             let records: Vec<&Pending> = self.records.values().collect();
@@ -578,6 +588,7 @@ impl Containers {
             self.dirty.clear();
             self.replaced.clear();
             self.reshaped.clear();
+            self.retired.clear();
             self.landed.clear();
             self.was = vec![None; self.head.len()];
             return Ok(());
@@ -716,6 +727,8 @@ impl Containers {
             let held = last.entry((at, doc)).or_insert(counter);
             *held = (*held).max(counter);
         }
+        let retired = std::mem::take(&mut self.retired);
+        self.retire(&was, &over, &mut last, retired)?;
         let candidates: Vec<(usize, Read)> = replaced
             .into_iter()
             .chain(last.keys().copied())
@@ -735,6 +748,139 @@ impl Containers {
             };
             if !(after && alike) {
                 self.dirty.insert(doc);
+            }
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/log.yaml, Paged: each chunk a jump retired since the view's last fold,
+    /// which a re-key of the deployment's fold wrote again as new incarnations. When the landed
+    /// records' fold of it as it stood (`over`), cut by the head's maps, is the head's new
+    /// incarnations, and no pending record before one of them read it, the view's copy is cut the
+    /// same way ([`fold::cut`]) and each record that read it reads the parts its keys translate
+    /// into; else its readers fold again. A chunk made and retired since that fold is cut through
+    /// with the one it was made from.
+    fn retire(
+        &mut self,
+        was: &[Option<Docs>],
+        over: &[Docs],
+        last: &mut FxHashMap<(usize, Read), i64>,
+        retired: BTreeSet<(usize, Inc)>,
+    ) -> Result<(), StorageError> {
+        for (at, inc) in retired {
+            let doc = (at, Read::Chunk(inc));
+            let landed = last.remove(&doc);
+            let stood = was
+                .get(at)
+                .and_then(Option::as_ref)
+                .is_some_and(|before| before.router.entries().iter().any(|entry| entry.inc == inc));
+            if !stood {
+                continue;
+            }
+            let after = landed.is_none_or(|landed| {
+                self.readers
+                    .get(&doc)
+                    .and_then(BTreeSet::first)
+                    .is_none_or(|reader| *reader > landed)
+            });
+            let (Some(head), Some(folded)) = (self.head.get(at), over.get(at)) else {
+                return Err(lost("container"));
+            };
+            let empty = Chunk::new(inc, Text::default());
+            let parts = fold::cut(
+                folded.chunks.get(&inc).unwrap_or(&empty),
+                &head.maps,
+                &head.router,
+            )
+            .map_err(crate::fields::engine)?;
+            let mut alike = after;
+            for part in &parts {
+                if !alike {
+                    break;
+                }
+                alike = match head.chunks.get(&part.inc) {
+                    Some(now) => {
+                        part.encode().map_err(crate::fields::engine)?
+                            == now.encode().map_err(crate::fields::engine)?
+                    }
+                    None => false,
+                };
+            }
+            if !alike {
+                self.dirty.insert(doc);
+                continue;
+            }
+            let incs: Vec<Inc> = parts.iter().map(|part| part.inc).collect();
+            let view = self.view.get_mut(at).ok_or_else(|| lost("container"))?;
+            if let Some(held) = view.chunks.remove(&inc) {
+                for part in
+                    fold::cut(&held, &head.maps, &head.router).map_err(crate::fields::engine)?
+                {
+                    view.chunks.insert(part.inc, part);
+                }
+            }
+            self.reread(at, inc, &incs)?;
+        }
+        Ok(())
+    }
+
+    /// Each record that read retired chunk `inc` of container `at` reads, of its parts `incs`,
+    /// those its ops' keys translate into: each span it names and each item's key in the view's
+    /// index, or in the head's where the view's no longer holds it (the record's own drop); a key
+    /// that names a part already reads that part.
+    fn reread(&mut self, at: usize, inc: Inc, incs: &[Inc]) -> Result<(), StorageError> {
+        let doc = (at, Read::Chunk(inc));
+        let Some(readers) = self.readers.remove(&doc) else {
+            return Ok(());
+        };
+        let own = self.own_index();
+        let (Some(address), Some(head), Some(view)) =
+            (self.addresses.get(at), self.head.get(at), self.view.get(at))
+        else {
+            return Err(lost("container"));
+        };
+        let index = if view.index.shelves().is_empty() {
+            &head.index
+        } else {
+            &view.index
+        };
+        for counter in readers {
+            let mut spans: Vec<Span> = Vec::new();
+            let ops = self
+                .records
+                .get(&counter)
+                .into_iter()
+                .flat_map(|record| record.edits.iter())
+                .filter(|edited| edited.address == *address)
+                .flat_map(|edited| edited.ops.iter());
+            for op in ops {
+                spans.extend(op.spans().iter().cloned());
+                for id in named(op) {
+                    let id = id.resolved(&[own]).map_err(crate::fields::engine)?;
+                    let number = index.find(&id).map_err(crate::fields::engine)?;
+                    let mut placed = view.ids.get(&number).and_then(|ids| ids.get(&id));
+                    if placed.is_none() {
+                        let number = head.index.find(&id).map_err(crate::fields::engine)?;
+                        placed = head.ids.get(&number).and_then(|ids| ids.get(&id));
+                    }
+                    if let Some(placed) = placed {
+                        spans.push(Span {
+                            run: Run::clone(&placed.run),
+                            off: placed.off,
+                            len: 1,
+                        });
+                    }
+                }
+            }
+            let reached = reached(&head.maps, inc, incs, spans, own)?;
+            let reads = self.reads.entry(counter).or_default();
+            reads.retain(|read| *read != doc);
+            for part in reached {
+                let read = (at, Read::Chunk(part));
+                if !reads.contains(&read) {
+                    reads.push(read);
+                }
+                self.readers.entry(read).or_default().insert(counter);
             }
         }
         Ok(())
@@ -770,7 +916,8 @@ impl Containers {
             }
         }
         for (id, placed) in &was {
-            if now.get(id) != Some(placed) {
+            let standing = now.get(id).copied();
+            if standing != Some(*placed) && !rekeyed(&head.maps, placed, standing)? {
                 changed.insert((at, *id));
             }
         }
@@ -1190,9 +1337,7 @@ impl Containers {
                 }
             }
             for map in head.maps {
-                // A retired incarnation's readers fold again over the ones it moved into, whatever
-                // the landed records explain: the head's router no longer names it.
-                self.dirty.insert((at, Read::Chunk(map.inc)));
+                self.retired.insert((at, map.inc));
                 self.unsaved_docs.insert((at, Doc::Chunk, map.inc));
                 self.unsaved_maps.push((at, map.clone()));
                 if let Some(old) = docs.chunks.remove(&map.inc) {
@@ -1650,6 +1795,90 @@ fn unresolved(op: &mut Op) {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
+/// Whether entry `was`, through `maps`, stands at `now`'s key, the two alike otherwise: a re-key
+/// of the deployment's fold writes each entry it moved again at its new key.
+fn rekeyed(maps: &Maps, was: &Placed, now: Option<&Placed>) -> Result<bool, StorageError> {
+    let Some(now) = now.filter(|now| now.node == was.node) else {
+        return Ok(false);
+    };
+    if !maps.holds(inc_of(&was.run)?) {
+        return Ok(false);
+    }
+    let span = Span {
+        run: Run::clone(&was.run),
+        off: was.off,
+        len: 1,
+    };
+    let pieces = maps
+        .current(&span, u32::MAX, &mut FxHashSet::default())
+        .map_err(crate::fields::engine)?;
+    Ok(matches!(pieces.as_slice(), [key] if key.run == now.run && key.off == now.off))
+}
+
+/// The parts `incs` of retired chunk `inc` that a record's `spans`, keyed under its call's table
+/// of one place `own`, translate into through `maps`: a key that names a part already, a span's
+/// ends where `inc`'s map holds both, its every piece otherwise.
+fn reached(
+    maps: &Maps,
+    inc: Inc,
+    incs: &[Inc],
+    spans: Vec<Span>,
+    own: u32,
+) -> Result<Vec<Inc>, StorageError> {
+    let mut reached = Vec::new();
+    let mut through = FxHashSet::default();
+    for span in spans {
+        let span = Span {
+            run: resolve(&span.run, &[own]).map_err(crate::fields::engine)?,
+            ..span
+        };
+        let standing = inc_of(&span.run)?;
+        let parts = if incs.contains(&standing) {
+            vec![standing]
+        } else if let Some((first, last)) = maps.ends(inc, &span).map_err(crate::fields::engine)? {
+            let lo = incs.iter().position(|part| *part == first);
+            let hi = incs.iter().position(|part| *part == last);
+            let (Some(lo), Some(hi)) = (lo, hi) else {
+                continue;
+            };
+            incs.get(lo..=hi).unwrap_or_default().to_vec()
+        } else if maps.holds(standing) {
+            through.clear();
+            let pieces = maps
+                .current(&span, u32::MAX, &mut through)
+                .map_err(crate::fields::engine)?;
+            let mut parts = Vec::with_capacity(pieces.len());
+            for piece in pieces {
+                parts.push(inc_of(&piece.run)?);
+            }
+            parts
+        } else {
+            continue;
+        };
+        for part in parts {
+            if incs.contains(&part) && !reached.contains(&part) {
+                reached.push(part);
+            }
+        }
+    }
+    Ok(reached)
+}
+
+/// The items an op names by id: the one it drops, moves, sets or hangs, and a node's parent.
+fn named(op: &Op) -> Vec<ItemId> {
+    match op {
+        Op::Drop { id } | Op::Move { id, .. } | Op::Set { id, .. } => vec![*id],
+        Op::Hang { id, parent, .. } => std::iter::once(*id).chain(*parent).collect(),
+        Op::Nest { parent, .. } => parent.iter().copied().collect(),
+        Op::Ahead(inner) => named(inner),
+        Op::Insert { .. }
+        | Op::Delete { .. }
+        | Op::Mark { .. }
+        | Op::Put { .. }
+        | Op::Keyed { .. } => Vec::new(),
+    }
+}
+
 fn undeclared() -> StorageError {
     StorageError::Decode {
         expected: "an address the field's kind declares",

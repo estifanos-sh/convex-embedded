@@ -1538,6 +1538,108 @@ fn rekey(
     Ok((made, map))
 }
 
+/// A chunk of an incarnation `maps` retired, cut as the incarnations that stand where it stood
+/// hold it, in their key order: each segment through the maps, a re-key's own chars at their new
+/// offsets and any other key under the char it followed; each part's marks and items those of the
+/// chars it holds; each ahead piece kept in the part the maps name. The chunk a re-key read cuts
+/// as [`rekey`] wrote it. The same chunk with other keys among its chars, as a device's view holds
+/// its pending records, cuts as their fold over the parts would leave them: a translation keeps
+/// every key's order, and a part holds the chars between its first and last.
+pub fn cut(chunk: &Chunk, maps: &Maps, router: &Router) -> Result<Vec<Chunk>, Error> {
+    let incs = maps.targets(chunk.inc);
+    let mut made: Vec<Chunk> = incs
+        .iter()
+        .map(|inc| Chunk {
+            inc: *inc,
+            text: Text::default(),
+            marks: Marks::default(),
+            items: chunk.items.as_ref().map(|_| Items::default()),
+            ahead: Text::default(),
+        })
+        .collect();
+    let mut ranges: Vec<Option<(usize, usize)>> = vec![None; incs.len()];
+    let (mut at, mut part) = (0, 0);
+    let mut through = FxHashSet::default();
+    for seg in &chunk.text.segs {
+        let span = Span {
+            run: Run::clone(&seg.run),
+            off: seg.off,
+            len: seg.len,
+        };
+        let mut rest = seg.text.as_str();
+        through.clear();
+        for piece in maps.current(&span, u32::MAX, &mut through)? {
+            let inc = inc_of(&piece.run)?;
+            part += incs
+                .get(part..)
+                .and_then(|later| later.iter().position(|each| *each == inc))
+                .ok_or_else(uncut)?;
+            let (text, after) = rest.split_at(super::text::byte(rest, piece.len));
+            rest = after;
+            let to = made.get_mut(part).ok_or_else(uncut)?;
+            match to.text.segs.last_mut() {
+                Some(last) if last.run == piece.run && last.end() == piece.off => {
+                    last.text.push_str(text);
+                    last.len += piece.len;
+                }
+                _ => to.text.segs.push(Seg {
+                    run: piece.run,
+                    off: piece.off,
+                    len: piece.len,
+                    text: text.to_owned(),
+                }),
+            }
+            let range = ranges.get_mut(part).ok_or_else(uncut)?;
+            range.get_or_insert((at, at)).1 = at + piece.len;
+            at += piece.len;
+        }
+    }
+    let mut lo = 0;
+    for (to, range) in made.iter_mut().zip(ranges) {
+        let (from, until) = range.unwrap_or((lo, lo));
+        to.marks = slice(&chunk.marks, from, until);
+        if let (Some(items), Some(cut)) = (chunk.items.as_ref(), to.items.as_mut()) {
+            cut.list = items
+                .list
+                .get(from..until)
+                .ok_or_else(|| Error::mismatch("a chunk's items as many as its keys"))?
+                .to_vec();
+        }
+        lo = until;
+    }
+    for seg in &chunk.ahead.segs {
+        let span = Span {
+            run: Run::clone(&seg.run),
+            off: seg.off,
+            len: seg.len,
+        };
+        for piece in maps.current(&span, u32::MAX, &mut FxHashSet::default())? {
+            let inc = inc_of(&piece.run)?;
+            let to = made
+                .iter_mut()
+                .find(|made| made.inc == inc)
+                .ok_or_else(uncut)?;
+            to.keep(
+                router,
+                Seg {
+                    run: piece.run,
+                    off: piece.off,
+                    len: piece.len,
+                    text: String::new(),
+                },
+            )?;
+        }
+    }
+    Ok(made)
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn uncut() -> Error {
+    Error::mismatch("a retired chunk's keys out of its parts' order")
+}
+
 /// Each ahead piece of a re-keyed chunk kept in the part the re-key's map names, so the insert
 /// that comes later meets it at the key it is translated to.
 fn file(ahead: &Text, map: &Map, made: &mut [Chunk], router: &Router) -> Result<(), Error> {

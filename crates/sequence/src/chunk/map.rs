@@ -73,6 +73,20 @@ pub struct Map {
 }
 
 impl Map {
+    /// The incarnation a key of the one it replaced goes to: the one its last mapped char at or
+    /// before the key went to, the first when none is.
+    fn part(&self, key: &Key<'_>) -> Result<Inc, Error> {
+        let below = self
+            .entries
+            .partition_point(|entry| entry.key().raw(key) != Ordering::Greater);
+        below
+            .checked_sub(1)
+            .and_then(|at| self.entries.get(at))
+            .or_else(|| self.entries.first())
+            .map(|entry| entry.inc)
+            .ok_or_else(empty)
+    }
+
     /// One span of the old incarnation in the keys of the incarnations that replaced it. An
     /// unmapped stretch ends at the next entry of any run (k4fix.md, fix 1).
     pub fn moved(&self, span: &Span) -> Result<Vec<Span>, Error> {
@@ -119,10 +133,12 @@ impl Map {
                 None => (first.inc, -1),
                 Some(at) => (at.inc, at.to + count(at.below(&key)) - 1),
             };
-            let mut run = vec![El::Inc(inc), El::Off(under), El::Escape(self.inc)];
-            run.extend(span.run.iter().skip(1).cloned());
+            let run: Run = [El::Inc(inc), El::Off(under), El::Escape(self.inc)]
+                .into_iter()
+                .chain(span.run.iter().skip(1).cloned())
+                .collect();
             out.push(Span {
-                run: Rc::from(run),
+                run,
                 off: o,
                 len: usize::try_from(n).unwrap_or(0),
             });
@@ -181,6 +197,53 @@ pub struct Maps {
 impl Maps {
     pub fn insert(&mut self, map: Map) {
         self.maps.insert(map.inc, map);
+    }
+
+    /// The incarnations a span of `retired`, which one map retired, goes to, its first key's and
+    /// its last's, read without translating it; none when the span names another incarnation or
+    /// a part it goes to was retired since.
+    pub fn ends(&self, retired: Inc, span: &Span) -> Result<Option<(Inc, Inc)>, Error> {
+        let (Some(El::Inc(inc)), Some(map)) = (span.run.first(), self.maps.get(&retired)) else {
+            return Ok(None);
+        };
+        if *inc != retired || span.len == 0 {
+            return Ok(None);
+        }
+        let first = map.part(&Key::char(&span.run, span.off))?;
+        let last = map.part(&Key::char(&span.run, span.off + count(span.len) - 1))?;
+        if self.maps.contains_key(&first) || self.maps.contains_key(&last) {
+            return Ok(None);
+        }
+        Ok(Some((first, last)))
+    }
+
+    /// Whether a map retired `inc`.
+    #[must_use]
+    pub fn holds(&self, inc: Inc) -> bool {
+        self.maps.contains_key(&inc)
+    }
+
+    /// The incarnations that stand where `inc` stood, in key order: `inc` itself when no map
+    /// retired it.
+    #[must_use]
+    pub fn targets(&self, inc: Inc) -> Vec<Inc> {
+        let Some(map) = self.maps.get(&inc) else {
+            return vec![inc];
+        };
+        let mut out = Vec::new();
+        let mut last = None;
+        for entry in &map.entries {
+            if last == Some(entry.inc) {
+                continue;
+            }
+            last = Some(entry.inc);
+            for each in self.targets(entry.inc) {
+                if !out.contains(&each) {
+                    out.push(each);
+                }
+            }
+        }
+        out
     }
 
     /// Every span of `span` in the keys of the incarnations that stand at version `upto`, naming
