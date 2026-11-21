@@ -1584,11 +1584,170 @@ fn created(seed: Digest, dir: &Path) -> Result<u64, String> {
     Ok(u64::try_from(filed.names.get(&audience).map_or_default(Vec::len)).unwrap_or(u64::MAX))
 }
 
+/// A writer device of `account`, signed in as `user`, in an audience whose log the owner's store
+/// `owner` holds: every account's log, its own wrapped, its wrap of the audience's first key, and
+/// an audience of its own it admitted the owner's account `inviter` to, so it trusts the owner.
+fn writer(
+    entropy: &mut Entropy,
+    (account, user): (&Account, &str),
+    inviter: &Account,
+    accounts: &[&Account],
+    owner: &KeyringsHeld,
+    audience: (Digest, &Key),
+) -> Result<Sealing, String> {
+    let mut held = KeyringsHeld::default();
+    let own = account.root().map_err(fail)?;
+    for each in accounts {
+        let root = each.root().map_err(fail)?;
+        each.held(entropy, root == own, &mut held).map_err(fail)?;
+    }
+    held.logs.extend(
+        owner
+            .logs
+            .iter()
+            .filter(|(root, _)| *root == audience.0)
+            .map(|(root, entries)| (*root, entries.clone())),
+    );
+    self::audience(
+        entropy,
+        &format!("{user}-own"),
+        account,
+        &[inviter],
+        &mut held,
+    )
+    .map_err(fail)?;
+    let wrap = seal::wrap(entropy, &audience.0, &account.public, audience.1).map_err(fail)?;
+    held.wraps.push(KeyringWrap {
+        root: audience.0,
+        key: *audience.1.id(),
+        member: account.root().map_err(fail)?,
+        recipient: account.public,
+        bytes: encoded(&wrap, Wrap::encode),
+    });
+    Sealing::load(&account.seed, user, held)
+}
+
+/// The sender records `device`'s appends carry, as a read of them answers them.
+fn records(device: &mut Sealing) -> Vec<Value> {
+    device
+        .appends()
+        .iter()
+        .filter_map(|append| match append.args.get("senders") {
+            Some(Value::Array(senders)) => Some(senders.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// Answers each sender-record read `device` holds with `records`.
+fn senders(device: &mut Sealing, records: &[Value]) {
+    let answers = device
+        .reads()
+        .into_keys()
+        .filter(|key| key.starts_with("senders:"))
+        .map(|key| remote::KeyringAnswer::Read {
+            key,
+            result: Ok(Value::Array(records.to_vec())),
+        })
+        .collect();
+    device.answer(answers);
+}
+
+/// What a reader that read a generation's sender records to its end for one writer's value did
+/// with a second writer's, whose record a later read carries, in an audience of `n` members: waited
+/// on each value's first open and opened the second, and still refused the first, whose record no
+/// read carried (docs/spec/sync/keys.yaml, Sender).
+fn handles(seed: Digest, n: usize) -> Result<(u64, u64), String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let others: Vec<Account> = (0..n.max(2))
+        .map(|at| Account::new(&mut entropy, &format!("member{at}")))
+        .collect::<Result<_, _>>()
+        .map_err(fail)?;
+    let mut accounts: Vec<&Account> = vec![&owner];
+    accounts.extend(others.iter());
+    let mut held = KeyringsHeld::default();
+    for (at, each) in accounts.iter().enumerate() {
+        each.held(&mut entropy, at == 0, &mut held).map_err(fail)?;
+    }
+    let members: Vec<&Account> = others.iter().collect();
+    let (log, key) =
+        audience(&mut entropy, "handles", &owner, &members, &mut held).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let [first, second, ..] = others.as_slice() else {
+        return Err("an audience of fewer than two members".to_owned());
+    };
+    let mut early = writer(
+        &mut entropy,
+        (first, "member0"),
+        &owner,
+        &accounts,
+        &held,
+        (root, &key),
+    )?;
+    let mut late = writer(
+        &mut entropy,
+        (second, "member1"),
+        &owner,
+        &accounts,
+        &held,
+        (root, &key),
+    )?;
+    let mut reader = Sealing::load(&owner.seed, "owner", held)?;
+    let plain = Value::Null.encode();
+
+    let unrecorded = early.seal((TABLE, "handles"), FIELD, &plain)?;
+    let asked = reader
+        .open_online((TABLE, "handles"), FIELD, &unrecorded)
+        .is_err_and(|error| error == "loading");
+    senders(&mut reader, &[]);
+    let refused = u64::from(
+        reader
+            .open_online((TABLE, "handles"), FIELD, &unrecorded)
+            .is_err_and(|error| error == "forged"),
+    );
+
+    let recorded = late.seal((TABLE, "handles"), FIELD, &plain)?;
+    let record = records(&mut late);
+    let waited = reader
+        .open_online((TABLE, "handles"), FIELD, &recorded)
+        .is_err_and(|error| error == "loading");
+    senders(&mut reader, &record);
+    let opened = u64::from(
+        asked
+            && waited
+            && reader
+                .open_online((TABLE, "handles"), FIELD, &recorded)
+                .is_ok_and(|opened| opened == plain),
+    );
+    Ok((opened, refused))
+}
+
 /// The crashed removal row's gate and counted lines, and whether it holds.
 fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
     let crashed = crashed([12; 32], &dir)?;
     let roots = created([13; 32], &dir)?;
+    let read = (handles([14; 32], 10)?, handles([15; 32], 100)?);
+    let reread = read.0 == (1, 1) && read.1 == (1, 1);
+    lines.push(super::gate(
+        "sealer: a second writer's value after a generation's records were read to their end",
+        "opened",
+        "values",
+        (10, 100),
+        (read.0.0, read.1.0),
+        "= 1, and the unrecorded value still refused",
+        reread,
+    ));
+    lines.push(format!(
+        "sealer: a new sender after a read to the end: opened once a later read carried its record {} at n, {} at 10n; a value no read carried a record of refused {} at n, {} at 10n",
+        read.0.0, read.1.0, read.0.1, read.1.1
+    ));
     lines.push(super::gate(
         "sealer: a creator's first membership of its own new audience",
         "rooted",
@@ -1602,6 +1761,7 @@ fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {
         "sealer: a creator's new audience: Root entries its device appended once its push settled, no page holding its rows, and find answered it unrooted {roots}"
     ));
     let held = roots == 1
+        && reread
         && crashed.owed == 1
         && crashed.removes == 1
         && crashed.keys == 1

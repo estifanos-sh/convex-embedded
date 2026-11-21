@@ -292,8 +292,10 @@ struct Audience {
     /// The deployment refused this device's root of the row: it roots it no more until a `find`
     /// answer moves.
     refused: bool,
-    /// The generations whose sender records were read to the end with none a value names.
-    exhausted: BTreeSet<u32>,
+    /// The handles a value named that a read of their generation's records, asked after the value
+    /// was met, ended without, and the handles still waiting on such a read.
+    exhausted: BTreeSet<(u32, [u8; HANDLE])>,
+    missing: BTreeMap<u32, BTreeSet<[u8; HANDLE]>>,
     /// A read of this keyring the deployment refused: what it waited on is not coming.
     failed: bool,
 }
@@ -312,6 +314,7 @@ impl Audience {
             own: None,
             refused: false,
             exhausted: BTreeSet::new(),
+            missing: BTreeMap::new(),
             failed: false,
         }
     }
@@ -1413,11 +1416,13 @@ impl Keys {
                 return Ok(());
             }
         }
-        // docs/spec/fields/sealed.yaml, Delivered: a handle no record names once the generation's
-        // records are read to the end is a forgery, never a wait.
-        if named || held.exhausted.contains(&at) {
+        // docs/spec/sync/keys.yaml, Sender: a handle no record names once a read of the
+        // generation's records asked after it was met ends is a forgery, never a wait; a read
+        // that ended before it was met says nothing of it.
+        if named || held.exhausted.contains(&(at, handle)) {
             return Err(Unopened::Forged);
         }
+        held.missing.entry(at).or_default().insert(handle);
         held.asked.insert(at);
         Err(wait("sender record"))
     }
@@ -3156,10 +3161,20 @@ impl Keys {
         }
         if moved {
             audience.asked.remove(&at);
-            audience.exhausted.remove(&at);
+            audience.missing.remove(&at);
+            audience
+                .exhausted
+                .retain(|(generation, _)| *generation != at);
             return true;
         }
-        audience.asked.contains(&at) && audience.exhausted.insert(at)
+        if !audience.asked.contains(&at) {
+            return false;
+        }
+        let mut ended = false;
+        for handle in audience.missing.remove(&at).into_iter().flatten() {
+            ended |= audience.exhausted.insert((at, handle));
+        }
+        ended
     }
 
     /// Keeps what was verified or signed since the last keep, in one commit.
