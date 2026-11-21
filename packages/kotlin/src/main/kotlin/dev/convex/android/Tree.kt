@@ -413,11 +413,16 @@ internal class Landing {
     private val cursors = IdentityHashMap<JsonArray, Cursor>()
     val replaced = ArrayList<Pair<JsonElement, JsonElement>>()
     val removed = ArrayList<JsonElement>()
+    private val texts = LinkedHashMap<List<String>, StringBuilder>()
 
     /** The work counted: containers made, and references placed in them. */
     var containers = 0
         private set
     var references = 0
+        private set
+
+    /** Characters a text edit copied or built, apart from the ones it addresses. */
+    var units = 0
         private set
 
     fun apply(root: JsonElement, edits: List<WatchEdit>, puts: JsonArray): JsonElement {
@@ -429,6 +434,7 @@ internal class Landing {
         }
         var node = root
         for (edit in edits) {
+            if (edit !is WatchEdit.Text) node = land(node)
             node = when (edit) {
                 is WatchEdit.Set -> {
                     val put = take(1)[0]
@@ -439,16 +445,42 @@ internal class Landing {
                     val put = take(edit.put.toInt())
                     node.edited(edit.path, 0, true) { splice(it, edit.at.toInt(), edit.cut.toInt(), put) }
                 }
-                is WatchEdit.Text -> node.edited(edit.path, 0, true) { held ->
-                    val text = (held as? JsonPrimitive)?.takeIf { it.isString }?.content ?: throw unlanded()
+                is WatchEdit.Text -> {
+                    val text = texts.getOrPut(edit.path) { held(node, edit.path) }
                     val (at, end) = edit.at.toInt() to (edit.at + edit.cut).toInt()
                     if (end > text.length) throw unlanded()
-                    JsonPrimitive(text.substring(0, at) + edit.put + text.substring(end))
+                    text.replace(at, end, edit.put)
+                    units += edit.put.length
+                    node
                 }
             }
         }
+        node = land(node)
         for ((built, cursor) in cursors) place(lists.getValue(built), cursor, Int.MAX_VALUE)
         cursors.clear()
+        return node
+    }
+
+    /** The string at [path], copied once into a builder the run of text edits to it edits in place. */
+    private fun held(root: JsonElement, path: List<String>): StringBuilder {
+        var found: StringBuilder? = null
+        root.edited(path, 0, true) { held ->
+            val text = (held as? JsonPrimitive)?.takeIf { it.isString }?.content ?: throw unlanded()
+            found = StringBuilder(text)
+            units += text.length
+            held
+        }
+        return found ?: throw unlanded()
+    }
+
+    /** Writes each string a run of text edits built, once, before an edit that may move it. */
+    private fun land(root: JsonElement): JsonElement {
+        var node = root
+        for ((path, text) in texts) {
+            units += text.length
+            node = node.edited(path, 0, true) { JsonPrimitive(text.toString()) }
+        }
+        texts.clear()
         return node
     }
 

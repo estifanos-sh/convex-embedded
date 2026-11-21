@@ -15,10 +15,20 @@ struct LandingBench {
       if Double(sets.references) > 2.0 * Double(rows + setCount) { red = true }
       if Double(inserts.references) > 2.0 * Double(rows + insertCount) { red = true }
     }
+    for length in [10_000, 100_000] {
+      let (typed, count) = try typing(length)
+      print("text L=\(length) edits=\(count) units=\(typed.units) units/(L+k)=\(ratio(typed.units, length + count))")
+      if Double(typed.units) > 2.0 * Double(length + count) { red = true }
+    }
     for subscribers in [10, 100, 1_000] {
       let (lands, reads) = try shared(subscribers)
       print("subscribers=\(subscribers) landings=\(lands) reads=\(reads)")
       if lands != 1 || reads != 1 { red = true }
+    }
+    for subscribers in [10, 100, 1_000] {
+      let made = try typed(subscribers)
+      print("typed subscribers=\(subscribers) types=2 rows=1000 item decodes=\(made)")
+      if made != 2_000 { red = true }
     }
     if red { exit(1) }
   }
@@ -71,6 +81,29 @@ struct LandingBench {
     return (landing, count)
   }
 
+  /// One hundred one-character edits to one string, each inserting at the middle of the string as the earlier ones leave it.
+  static func typing(_ length: Int) throws -> (Landing, Int) {
+    let count = 100
+    let edits = (0..<count).map { Wire.WatchEdit.text(path: ["note"], at: UInt32(length / 2 + $0), cut: 0, put: "x") }
+    let base = String(repeating: "a", count: length)
+    var landing = Landing()
+    let landed = try Node.read(json: "{\"note\":\"\(base)\"}").landing(edits, try Node.read(json: "[]"), in: &landing)
+    let middle = length / 2
+    let expected = String(base.prefix(middle)) + String(repeating: "x", count: count) + String(base.dropFirst(middle))
+    try require(landed.json(capacity: 16) == "{\"note\":\"\(expected)\"}")
+    return (landing, count)
+  }
+
+  /// Subscribers of two types over one held tree, decoding in turn: each type decodes the tree once.
+  static func typed(_ subscribers: Int) throws -> Int {
+    let held = try list(1_000)
+    Counted.made = 0
+    for subscriber in 0..<subscribers {
+      if subscriber % 2 == 0 { _ = try held.decode(Row.self) } else { _ = try held.decode(Other.self) }
+    }
+    return Counted.made
+  }
+
   /// One publish of one edit to `subscribers` subscribers that all hold the same node.
   static func shared(_ subscribers: Int) throws -> (Int, Int) {
     let held = try list(1_000)
@@ -82,4 +115,50 @@ struct LandingBench {
     for _ in 0..<subscribers { _ = publication.landing(held) }
     return (publication.lands, reads)
   }
+}
+
+enum Counted {
+  nonisolated(unsafe) static var made = 0
+}
+
+struct Row: Decodable {
+  struct Item: Decodable {
+    let id: Int
+    let title: String
+
+    init(from decoder: Decoder) throws {
+      Counted.made += 1
+      let fields = try decoder.container(keyedBy: Key.self)
+      (id, title) = (try fields.decode(Int.self, forKey: .id), try fields.decode(String.self, forKey: .title))
+    }
+
+    enum Key: String, CodingKey { case id, title }
+  }
+  let rows: [Item]
+
+  init(from decoder: Decoder) throws {
+    rows = try decoder.container(keyedBy: Key.self).decode([Item].self, forKey: .rows)
+  }
+
+  enum Key: String, CodingKey { case rows }
+}
+
+struct Other: Decodable {
+  struct Item: Decodable {
+    let id: Int
+
+    init(from decoder: Decoder) throws {
+      Counted.made += 1
+      id = try decoder.container(keyedBy: Key.self).decode(Int.self, forKey: .id)
+    }
+
+    enum Key: String, CodingKey { case id }
+  }
+  let rows: [Item]
+
+  init(from decoder: Decoder) throws {
+    rows = try decoder.container(keyedBy: Key.self).decode([Item].self, forKey: .rows)
+  }
+
+  enum Key: String, CodingKey { case rows }
 }

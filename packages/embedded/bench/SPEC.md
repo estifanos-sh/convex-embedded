@@ -747,7 +747,11 @@ The Swift and Kotlin libraries land a watch's edits over the tree they hold
 edits on distinct rows' titles, at most twice `R` and what the edits put. `G2`: the same for `R / 100`
 splices that each insert a row, addressed as the core addresses them. Both also compare the landed
 tree with the one the edits mean. `G3`: the landings and reads of one publish to `S` subscribers
-that hold the same tree, one at 10, 100 and 1,000. Swift, on a macOS host, from the root:
+that hold the same tree, one at 10, 100 and 1,000. `G4`: the UTF-16 units a landing of 100
+one-character `text` edits to one string of `L` = 10,000 and 100,000 units converts and builds, at most
+twice `L` and what the edits put (the string copied once in, made once out; the tail the edits shift
+is moved, not counted). `G5` (Swift): the decodes of two types over one held tree of 1,000 rows,
+alternating across 10, 100 and 1,000 subscribers, at most one per type. Swift, on a macOS host, from the root:
 
     swiftc -O -swift-version 5 -I crates/host/include -parse-as-library -o /tmp/landing \
       packages/swift/Bench/landing.swift packages/swift/Sources/ConvexMobile/{Tree,Publication,Core,Slot}.swift \

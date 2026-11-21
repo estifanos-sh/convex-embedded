@@ -19,9 +19,9 @@ final class Node {
   struct Unlanded: Error {}
 
   fileprivate(set) var kind: Kind
-  /// What the last decode made of it, a `Decoded`, which a later decode reaches again while it
-  /// stays held; or, on an array until a decode reads it, the `Replaced` decoded node an edit made it for.
-  fileprivate var decoded: AnyObject?
+  /// What each type decoded it to, which a later decode of that type reaches again while it
+  /// stays held; or, on an array until a decode reads it, the decoded node an edit made it for.
+  fileprivate var decoded: Decodes?
 
   init(_ kind: Kind) {
     self.kind = kind
@@ -30,7 +30,8 @@ final class Node {
   fileprivate init(_ kind: Kind, replacing old: Node) {
     self.kind = kind
     guard case .array = kind else { return }
-    decoded = old.decoded is Replaced || old.decoded == nil ? old.decoded : Replaced(old)
+    guard let held = old.decoded else { return }
+    decoded = held.made.isEmpty ? held : Decodes(replacing: old)
   }
 
   static func read(_ encoded: [UInt8]) throws -> Node {
@@ -201,12 +202,9 @@ final class Node {
           return try landing.splice(node, Int(at), Int(cut), put)
         }
       case .text(let path, let at, let cut, let put):
-        root = try root.edited(path[...], &landing, whole: true) { node, _ in
-          guard case .string(let held) = node?.kind else { throw Unlanded() }
-          let units = Array(held.utf16)
-          guard Int(at) + Int(cut) <= units.count else { throw Unlanded() }
-          let spliced = units[..<Int(at)] + Array(put.utf16) + units[(Int(at) + Int(cut))...]
-          return Node(.string(String(decoding: spliced, as: UTF16.self)))
+        root = try root.edited(path[...], &landing, whole: true) { node, landing in
+          guard let node, case .string = node.kind else { throw Unlanded() }
+          return try landing.text(node, Int(at), Int(cut), put)
         }
       }
     }
@@ -311,6 +309,16 @@ final class Node {
 /// every splice the core addresses to it, each in the positions the ones before it leave
 /// (docs/spec/queries/watches.yaml, Shared).
 struct Landing {
+  private final class Text {
+    let node: Node
+    var units: [UInt16]
+
+    init(_ node: Node, _ units: [UInt16]) {
+      self.node = node
+      self.units = units
+    }
+  }
+
   private final class Cursor {
     let source: [Node]
     var next = 0
@@ -326,6 +334,10 @@ struct Landing {
   /// The work counted: containers made, and references placed in them.
   private(set) var containers = 0
   fileprivate(set) var references = 0
+  /// UTF-16 units a text edit converted or built, apart from the ones it addresses.
+  fileprivate(set) var units = 0
+  /// A string a landing edits is held as UTF-16, the core's addressing, and made a `String` once when the landing ends.
+  private var texts: [ObjectIdentifier: Text] = [:]
 
   fileprivate mutating func writable(_ node: Node) -> Node {
     if written[ObjectIdentifier(node)] != nil { return node }
@@ -381,7 +393,30 @@ struct Landing {
     return built
   }
 
+  fileprivate mutating func text(_ node: Node, _ at: Int, _ cut: Int, _ put: String) throws -> Node {
+    let text: Text
+    if let held = texts[ObjectIdentifier(node)] {
+      text = held
+    } else {
+      guard case .string(let held) = node.kind else { throw Node.Unlanded() }
+      let copy = Node(.string(held))
+      text = Text(copy, Array(held.utf16))
+      texts[ObjectIdentifier(copy)] = text
+      units += text.units.count
+    }
+    guard at + cut <= text.units.count else { throw Node.Unlanded() }
+    let put = Array(put.utf16)
+    text.units.replaceSubrange(at..<(at + cut), with: put)
+    units += put.count
+    return text.node
+  }
+
   fileprivate mutating func finish() {
+    for text in texts.values {
+      text.node.kind = .string(String(decoding: text.units, as: UTF16.self))
+      units += text.units.count
+    }
+    texts.removeAll()
     for (id, cursor) in cursors {
       if let node = written[id] { reach(node, cursor, upTo: Int.max) }
     }
@@ -693,11 +728,12 @@ private struct Reader {
   }
 }
 
-private final class Replaced {
-  let node: Node
+private final class Decodes {
+  var made: [ObjectIdentifier: AnyObject] = [:]
+  let prior: Node?
 
-  init(_ node: Node) {
-    self.node = node
+  init(replacing prior: Node? = nil) {
+    self.prior = prior
   }
 }
 
@@ -816,13 +852,18 @@ private struct TreeDecoder: Decoder {
     }
     switch node.kind {
     case .object where !kept:
-      return try (node.decoded as? Decoded<T>)?.value ?? T(from: self)
+      return try (node.decoded?.made[ObjectIdentifier(T.self)] as? Decoded<T>)?.value ?? T(from: self)
     case .array, .object:
-      if let held = node.decoded as? Decoded<T> { return held.value }
-      let prior = (node.decoded as? Replaced)?.node
+      let kind = ObjectIdentifier(T.self)
+      if let held = node.decoded?.made[kind] as? Decoded<T> { return held.value }
+      let prior = node.decoded?.prior
+      let others = node.decoded?.made ?? [:]
       node.decoded = nil
       let made = try spliced(prior, type) ?? listed(type) ?? T(from: self)
-      node.decoded = Decoded(made)
+      let held = Decodes()
+      held.made = others
+      held.made[kind] = Decoded(made)
+      node.decoded = held
       return made
     default: return try T(from: self)
     }
@@ -835,7 +876,7 @@ private struct TreeDecoder: Decoder {
 
   private func spliced<T: Decodable>(_ prior: Node?, _ type: T.Type) throws -> T? {
     guard let prior, case .array(let before) = prior.kind, case .array(let items) = node.kind,
-      let held = prior.decoded as? Decoded<T>, let list = T.self as? Spliced.Type
+      let held = prior.decoded?.made[ObjectIdentifier(T.self)] as? Decoded<T>, let list = T.self as? Spliced.Type
     else { return nil }
     return try list.spliced(held.value, before, items, self) as? T
   }

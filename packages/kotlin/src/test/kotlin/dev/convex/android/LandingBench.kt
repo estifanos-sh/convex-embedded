@@ -61,6 +61,22 @@ class LandingBench {
     }
 
     @Test
+    fun typing() {
+        for (length in listOf(10_000, 100_000)) {
+            val count = 100
+            val base = "a".repeat(length)
+            val edits = (0 until count).map { WatchEdit.Text(listOf("note"), (length / 2 + it).toLong(), 0, "x") }
+            val landing = Landing()
+            val landed = landing.apply(tree("{\"note\":\"$base\"}".toByteArray()), edits, puts(emptyList()))
+            val expected = base.substring(0, length / 2) + "x".repeat(count) + base.substring(length / 2)
+            assertEquals("{\"note\":\"$expected\"}", landed.json(16))
+            val ratio = landing.units.toDouble() / (length + count)
+            println("text L=$length edits=$count units=${landing.units} units/(L+k)=${"%.2f".format(ratio)}")
+            assertTrue(ratio <= 2.0)
+        }
+    }
+
+    @Test
     fun shared() {
         for (subscribers in listOf(10, 100, 1_000)) {
             val held = list(1_000)
