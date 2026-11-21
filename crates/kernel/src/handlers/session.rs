@@ -170,11 +170,11 @@ impl<'a> Document<'a> {
 
 /// Where `db.get` reads: a row of a table, or what it answers without reading one.
 enum Located {
-    /// The row's table, the id the store files it under, and whether that id is a minted one no
-    /// mapping files: a row this device minted is read under it, staged by this run or written
-    /// before its mapping, while another replica's lineage whose row has not landed misses, and
-    /// a query's miss waits on the table (docs/spec/storage/ids.md, Unlanded).
-    Row(Arc<TableDef>, String, bool),
+    /// The row's table and the id the store files it under: a row this device minted is read
+    /// under it, staged by this run or written before its mapping, while another replica's
+    /// lineage whose row has not landed misses, and a query's miss waits on that id
+    /// (docs/spec/storage/ids.md, Unlanded).
+    Row(Arc<TableDef>, String),
     Answered(Value),
 }
 
@@ -547,18 +547,8 @@ impl<'a, 'e> Session<'a, 'e> {
     pub(super) fn get(&mut self, argument: &Value) -> Result<Value, Fault> {
         match self.locate(argument)? {
             Located::Answered(value) => Ok(value),
-            Located::Row(def, local, unmapped) => self.found(&def, &local, unmapped),
+            Located::Row(def, local) => self.row_of(&def, &local),
         }
-    }
-
-    /// [`Self::row_of`] of a located id: a query that misses an unmapped one also waits on the
-    /// table, where the pull that lands another replica's row files it under its hosted id.
-    fn found(&mut self, def: &Arc<TableDef>, id: &str, unmapped: bool) -> Result<Value, Fault> {
-        let row = self.row_of(def, id)?;
-        if unmapped && !self.state.mutation && matches!(row, Value::Null) {
-            self.state.tracker.table(&def.name);
-        }
-        Ok(row)
     }
 
     /// `db.get`'s answer, encoded: `{ row, table, unbuilt }`, the row, the table the core found
@@ -567,19 +557,17 @@ impl<'a, 'e> Session<'a, 'e> {
     fn got(&mut self, argument: &Value) -> Result<Vec<u8>, Fault> {
         let mut handed = Buffer::default();
         let (row, table) = match self.locate(argument)? {
-            Located::Row(def, local, _) if self.state.mutation => {
-                match self.written(&def, &local)? {
-                    Some(row) => {
-                        let end = row.len();
-                        handed.replace(row, vec![end]);
-                        Self::hand(&def, &mut handed)?;
-                        (Cow::Borrowed(handed.last().unwrap_or_default()), Some(def))
-                    }
-                    None => (Cow::Borrowed(&[Tag::NULL][..]), Some(def)),
+            Located::Row(def, local) if self.state.mutation => match self.written(&def, &local)? {
+                Some(row) => {
+                    let end = row.len();
+                    handed.replace(row, vec![end]);
+                    Self::hand(&def, &mut handed)?;
+                    (Cow::Borrowed(handed.last().unwrap_or_default()), Some(def))
                 }
-            }
-            Located::Row(def, local, unmapped) => {
-                let row = self.found(&def, &local, unmapped)?.encode();
+                None => (Cow::Borrowed(&[Tag::NULL][..]), Some(def)),
+            },
+            Located::Row(def, local) => {
+                let row = self.row_of(&def, &local)?.encode();
                 let end = row.len();
                 handed.replace(row, vec![end]);
                 Self::hand(&def, &mut handed)?;
@@ -646,10 +634,11 @@ impl<'a, 'e> Session<'a, 'e> {
         let def = self.def(table)?;
         self.view(&def)?;
         self.state.meter.point(&def.name, id).map_err(typed)?;
-        let mut unmapped = false;
         let local = if minted.is_none() {
             let Some(local) = self.mapped(&def.name, row)? else {
-                self.state.tracker.table(&def.name);
+                if !self.state.mutation {
+                    self.state.tracker.doc(&def.name, id.to_owned());
+                }
                 self.state.tracker.read_point(false, None);
                 if self
                     .env
@@ -671,8 +660,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 .id()
                 .resolve(minted.unwrap_or_default(), row)
                 .map_err(typed)?;
-            unmapped = matches!(filing, Filing::Unbound { .. });
-            if unmapped {
+            if matches!(filing, Filing::Unbound { .. }) {
                 self.state.tracker.unnamed(vec![id.to_owned()]);
             }
             filing.into_id()
@@ -682,7 +670,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 &format!("get: id does not belong to table {table}"),
             ));
         };
-        Ok(Located::Row(def, local, unmapped))
+        Ok(Located::Row(def, local))
     }
 
     fn unstored(&self, table: &str, id: &str) -> Result<bool, Fault> {
@@ -1518,13 +1506,18 @@ impl<'a, 'e> Session<'a, 'e> {
         &mut self,
         storage_id: &str,
     ) -> Result<Option<storage::FileMetadata>, Fault> {
-        self.state.tracker.table("_storage");
         if let Some((metadata, _)) = self.state.effects.files.get(storage_id) {
             return Ok((!self.state.effects.deletes.contains(storage_id)).then(|| metadata.clone()));
         }
         let row = value::RowId::decode(storage_id);
         let filing = self.local_file(row)?;
         let local = filing.as_ref().map_or(storage_id, Filing::id);
+        if !self.state.mutation {
+            self.state.tracker.doc("_storage", local.to_owned());
+            if local != storage_id {
+                self.state.tracker.doc("_storage", storage_id.to_owned());
+            }
+        }
         if self.state.effects.deletes.contains(local) {
             return Ok(None);
         }

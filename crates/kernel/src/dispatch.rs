@@ -16,6 +16,7 @@ use crate::client::Client;
 use crate::fan::FIRST;
 use crate::handlers::{
     Advanced, Call, Commit, Context, Done, Handlers, Options, Pins, Push, Ran, Reads, Wait,
+    system_row,
 };
 use crate::outbox::On;
 use crate::schedule::Outcome;
@@ -522,10 +523,14 @@ impl Core {
 
     /// Tells the watches the scheduler wrote jobs: the same table change a commit of a job makes.
     fn jobs_written(&mut self) {
-        if self.schedule.take_written() {
+        let written = self.schedule.take_written();
+        if !written.is_empty() {
             let change = binding::WatchChange {
-                tables: vec!["_scheduled_jobs".to_owned()],
-                rows: Vec::new(),
+                tables: Vec::new(),
+                rows: written
+                    .into_iter()
+                    .map(|job| system_row("_scheduled_jobs", job))
+                    .collect(),
             };
             self.watches.commit(&change, &mut self.outbox);
         }

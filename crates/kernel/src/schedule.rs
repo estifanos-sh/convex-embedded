@@ -4,6 +4,8 @@
 //! the partition it was leased in. Time is a reading: the core never waits for a job's time, the
 //! host wakes it at the `schedule` its `Idle` step names.
 
+use std::collections::BTreeSet;
+
 use binding::{CoreInput, Stand};
 use storage::{EmbeddedStore, ScheduledJob, StorageError};
 use value::Time;
@@ -41,8 +43,8 @@ pub(crate) struct Schedule {
     leased: Option<Leased>,
     /// The partition `next` was read in.
     seen: Option<String>,
-    /// Whether the scheduler wrote a job since the watches were told.
-    written: bool,
+    /// The jobs the scheduler wrote since the watches were told.
+    written: BTreeSet<String>,
 }
 
 impl Default for Schedule {
@@ -53,7 +55,7 @@ impl Default for Schedule {
             expiry: Next::Stale,
             leased: None,
             seen: None,
-            written: false,
+            written: BTreeSet::new(),
         }
     }
 }
@@ -73,9 +75,9 @@ impl Schedule {
         self.expiry = Next::Stale;
     }
 
-    /// Whether jobs were written by the scheduler since the last call: the `_scheduled_functions`
-    /// rows its leases, settles and expiry change.
-    pub(crate) fn take_written(&mut self) -> bool {
+    /// The jobs the scheduler wrote since the last call: the `_scheduled_functions` rows its
+    /// leases, settles and expiry change.
+    pub(crate) fn take_written(&mut self) -> BTreeSet<String> {
         std::mem::take(&mut self.written)
     }
 
@@ -106,8 +108,8 @@ impl Schedule {
         if at > now.now_ms() {
             return Ok(());
         }
-        stored(store, &mut |store| store.schedule().expire(now.now_ms()))?;
-        self.written = true;
+        let gone = stored(store, &mut |store| store.schedule().expire(now.now_ms()))?;
+        self.written.extend(gone);
         self.expiry = Next::Stale;
         Ok(())
     }
@@ -131,10 +133,12 @@ impl Schedule {
             return Ok(None);
         }
         self.stale();
-        self.written = true;
-        let leased = stored(store, &mut |store| {
+        let (leased, failed) = stored(store, &mut |store| {
             store.schedule().lease().write(now.now_ms(), local)
         })?;
+        self.written.extend(failed);
+        self.written
+            .extend(leased.iter().map(|job| job.job_id.clone()));
         Ok(leased.map(|job| {
             let partition = key.to_owned();
             self.leased = Some(Leased {
@@ -161,7 +165,9 @@ impl Schedule {
         if calls.serves(&Stand::Partition {
             key: leased.partition,
         }) {
-            self.written |= !matches!(outcome, Outcome::Committed);
+            if !matches!(outcome, Outcome::Committed) {
+                self.written.insert(job.to_owned());
+            }
             settle(store, now, job, outcome)?;
         }
         Ok(())

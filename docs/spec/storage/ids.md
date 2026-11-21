@@ -49,8 +49,8 @@ A `get` of an unmapped minted id reads the row filed under it, staged by the run
 
 ## Unlanded
 
-Another replica's minted id whose row has not landed reads `null`, the query waiting on the table
-until the pull files the row.
+Another replica's minted id whose row has not landed reads `null`, the query waiting on that id
+until the pull files the row or its pair is named (Unnamed).
 
 ## Normalize
 

@@ -39,18 +39,21 @@ impl Schedule<'_> {
         })
     }
 
-    /// Deletes the finished jobs Convex's retention has ended by `now_ms`, a batch to a commit.
-    pub fn expire(&self, now_ms: i64) -> Result<(), StorageError> {
+    /// Deletes the finished jobs Convex's retention has ended by `now_ms`, a batch to a commit,
+    /// and answers their ids.
+    pub fn expire(&self, now_ms: i64) -> Result<Vec<String>, StorageError> {
+        let mut gone = Vec::new();
         loop {
-            let more = self.store.read(|txn| {
+            let (more, mut batch) = self.store.read(|txn| {
                 txn.atomic(|| {
                     let identity = txn.identity_key.read();
                     txn.driver
                         .keys(&mut |keys| keys.schedule_expire(&identity, now_ms))
                 })
             })?;
+            gone.append(&mut batch);
             if !more {
-                return Ok(());
+                return Ok(gone);
             }
         }
     }
@@ -110,15 +113,22 @@ impl Lease<'_> {
     /// Leases the next due job at `now_ms`, of the device's own functions with `local`, to this
     /// stay (`Lease`). An action an ended stay leased may have run its side effects, and a
     /// scheduled action runs at most once (docs.convex.dev/scheduling/scheduled-functions, "Error
-    /// handling"), so it fails rather than runs again.
-    pub fn write(&self, now_ms: i64, local: bool) -> Result<Option<ScheduledJob>, StorageError> {
+    /// handling"), so it fails rather than runs again. Answers the job leased and the ids of the
+    /// actions it failed.
+    pub fn write(
+        &self,
+        now_ms: i64,
+        local: bool,
+    ) -> Result<(Option<ScheduledJob>, Vec<String>), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
                 let owner = txn.store().owner();
                 txn.driver.keys(&mut |keys| {
+                    let mut failed = Vec::new();
                     for job in keys.schedule_orphaned(&identity, owner, local)? {
                         if job.kind == ScheduledFunctionKind::Action {
+                            failed.push(job.job_id.clone());
                             let job = ScheduledJob {
                                 state: ScheduledState::Failed,
                                 updated_time: now_ms,
@@ -131,7 +141,7 @@ impl Lease<'_> {
                     let Some(candidate) =
                         keys.schedule_leasable(&identity, now_ms, owner, local)?
                     else {
-                        return Ok(None);
+                        return Ok((None, failed));
                     };
                     let updated = ScheduledJob {
                         state: ScheduledState::Running {
@@ -141,7 +151,7 @@ impl Lease<'_> {
                         ..candidate
                     };
                     keys.schedule_write(&identity, &updated)?;
-                    Ok(Some(updated))
+                    Ok((Some(updated), failed))
                 })
             })
         })

@@ -1167,6 +1167,7 @@ impl Handlers {
             read: state.tracker.rows(),
         };
         let scheduled = !effects.schedules.is_empty() || !effects.cancels.is_empty();
+        let systems = system_rows(&effects);
         let commit_ts = pending(&value);
         let finished = cx.store.run().finish(RunFinish::Returned {
             result: recorded.then(|| value.clone()),
@@ -1192,7 +1193,7 @@ impl Handlers {
             }
             _ => bytes,
         };
-        let change = watch_change(finished.changes, finished.changed_tables);
+        let change = watch_change(finished.changes, finished.changed_tables, systems);
         Ran {
             done: Done::Returned(bytes),
             reads: None,
@@ -1208,11 +1209,49 @@ impl Handlers {
     }
 }
 
-/// What a commit changed, as the watches hear it (docs/spec/queries/watches.yaml, Rerun).
-fn watch_change(rows: Vec<storage::RunChange>, tables: Vec<String>) -> WatchChange {
+/// The change of row `id` of a system table, which no document image names.
+pub(crate) fn system_row(table: &str, id: String) -> WatchedDoc {
+    WatchedDoc {
+        table: table.to_owned(),
+        id,
+        doc: None,
+        fields: None,
+    }
+}
+
+/// The rows of the system tables a run's effects write, each by its id.
+fn system_rows(effects: &RunEffects) -> Vec<WatchedDoc> {
+    let jobs = effects
+        .schedules
+        .iter()
+        .map(|job| job.job_id.as_str())
+        .chain(effects.cancels.iter().map(|job| job.job_id.as_str()))
+        .chain(effects.completes.iter().map(|job| job.job_id.as_str()))
+        .map(|job| system_row("_scheduled_jobs", job.to_owned()));
+    let files = effects
+        .file_deletes
+        .iter()
+        .map(String::as_str)
+        .chain(
+            effects
+                .files
+                .iter()
+                .map(|(file, _)| file.storage_id.as_str()),
+        )
+        .map(|file| system_row("_storage", file.to_owned()));
+    jobs.chain(files).collect()
+}
+
+/// What a commit changed, as the watches hear it (docs/spec/queries/watches.yaml, Rerun): the
+/// rows of the system tables its effects wrote, `systems`, by id.
+fn watch_change(
+    rows: Vec<storage::RunChange>,
+    tables: Vec<String>,
+    systems: Vec<WatchedDoc>,
+) -> WatchChange {
     let mut change = WatchChange {
         tables: Vec::new(),
-        rows: Vec::new(),
+        rows: systems,
     };
     for row in rows {
         change.rows.push(WatchedDoc {
@@ -1228,6 +1267,7 @@ fn watch_change(rows: Vec<storage::RunChange>, tables: Vec<String>) -> WatchChan
     }
     for table in tables {
         if table.starts_with('_')
+            && !matches!(table.as_str(), "_scheduled_jobs" | "_storage")
             && !change.tables.contains(&table)
             && !change.rows.iter().any(|row| row.table == table)
         {
@@ -1753,8 +1793,8 @@ impl Handlers {
         cx.store.schedule().write(&job).map_err(typed)?;
         out.commits.push(Commit {
             change: WatchChange {
-                tables: vec!["_scheduled_jobs".to_owned()],
-                rows: Vec::new(),
+                tables: Vec::new(),
+                rows: vec![system_row("_scheduled_jobs", job.job_id.clone())],
             },
             scheduled: true,
             pushed: None,
@@ -1768,14 +1808,18 @@ impl Handlers {
         out: &mut Advanced,
     ) -> Result<Value, Fault> {
         let id = text(argument, "id").unwrap_or("");
-        cx.store
+        let canceled = cx
+            .store
             .schedule()
             .cancel(id, cx.now.now_ms(), true)
             .map_err(typed)?;
         out.commits.push(Commit {
             change: WatchChange {
-                tables: vec!["_scheduled_jobs".to_owned()],
-                rows: Vec::new(),
+                tables: Vec::new(),
+                rows: canceled
+                    .into_iter()
+                    .map(|job| system_row("_scheduled_jobs", job.job_id))
+                    .collect(),
             },
             scheduled: true,
             pushed: None,
@@ -1834,10 +1878,10 @@ impl Handlers {
         };
         out.commits.push(Commit {
             change: WatchChange {
-                tables: ["_storage", "_pending_uploads", "_id_mappings"]
+                tables: ["_pending_uploads", "_id_mappings"]
                     .map(str::to_owned)
                     .to_vec(),
-                rows: Vec::new(),
+                rows: vec![system_row("_storage", written.storage_id.clone())],
             },
             scheduled: false,
             pushed: None,

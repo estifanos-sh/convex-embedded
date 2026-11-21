@@ -244,12 +244,12 @@ impl Keys<'_> {
     }
 
     /// Deletes one batch of the finished jobs expired by `now_ms`, each with its id mapping, and
-    /// answers whether the batch was full, so more may be expired.
+    /// answers whether the batch was full, so more may be expired, and the ids it deleted.
     pub(crate) fn schedule_expire(
         &mut self,
         identity: &str,
         now_ms: i64,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<(bool, Vec<String>), StorageError> {
         let queue = self.schedule_expiry(identity)?;
         let mut expired = Vec::new();
         self.queue_range(
@@ -275,7 +275,8 @@ impl Keys<'_> {
             }
             self.id_mapping_delete(identity, SCHEDULED_FUNCTIONS, id)?;
         }
-        Ok(expired.len() == EXPIRY_BATCH)
+        let full = expired.len() == EXPIRY_BATCH;
+        Ok((full, expired.into_iter().map(|(_, id)| id).collect()))
     }
 
     /// The jobs of `identity` `page` walks.

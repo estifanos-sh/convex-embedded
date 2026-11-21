@@ -1538,7 +1538,11 @@ impl Session<'_, '_> {
                 },
                 None => continue,
             };
-            self.state.tracker.table(&system_key(candidate));
+            if !self.state.mutation {
+                self.state
+                    .tracker
+                    .doc(&system_key(candidate), local.clone());
+            }
             if let Some(document) = self.system_document(candidate, &local)? {
                 return Ok(Value::Object(document));
             }

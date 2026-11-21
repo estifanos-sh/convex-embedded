@@ -984,7 +984,7 @@ fn job(at: usize) -> ScheduledJob {
 /// Leases the next due job and completes it.
 fn pop(store: &EmbeddedStore) -> Result<(), StorageError> {
     let schedule = store.schedule();
-    if let Some(job) = schedule.lease().write(1, true)? {
+    if let (Some(job), _) = schedule.lease().write(1, true)? {
         schedule.complete(&job.job_id, 1)?;
     }
     Ok(())
