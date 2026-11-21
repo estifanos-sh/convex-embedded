@@ -55,10 +55,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         {
           admissions: Array<any>;
+          applied?: Array<any>;
           behind?: true;
           bodies: Array<any>;
           counters?: Array<any>;
           heads: Array<any>;
+          kept?: true;
           maps: Array<any>;
           markers: Array<any>;
           names: Array<any>;
@@ -234,6 +236,17 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           forget: Array<string>;
           rows: Array<{
             field: string;
+            kept?: {
+              bytes: number;
+              docs: Array<{
+                address: Array<string>;
+                bytes: ArrayBuffer;
+                holding: "chunk" | "ids" | "slots";
+                inc: number;
+              }>;
+              seed: string;
+              version: { counter: number; nonce: string };
+            };
             last: number;
             pair?: {
               control?: { counter: number; nonce: string };
@@ -318,10 +331,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           snaps: Array<{
             admissions: Array<any>;
+            applied?: Array<any>;
             behind?: true;
             bodies: Array<any>;
             counters?: Array<any>;
             heads: Array<any>;
+            kept?: true;
             maps: Array<any>;
             markers: Array<any>;
             names: Array<any>;

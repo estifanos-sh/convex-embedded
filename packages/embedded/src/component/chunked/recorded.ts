@@ -5,6 +5,7 @@ import type { Doc, Id } from "../server";
 import type { Held, Snap } from "./snapshot";
 import type { Reads } from "./store";
 import type { Cursor } from "./version";
+import type { Applied } from "../../../../../docs/spec/fields/log.yaml";
 
 const empty = (): Held => ({
   heads: [],
@@ -15,12 +16,15 @@ const empty = (): Held => ({
   markers: [],
   admissions: [],
   counters: [],
+  applied: [],
 });
 
 /** {@link Reads} that keeps what it read. */
 export class Recorded implements Reads {
   readonly held: Held = empty();
   readonly #kept = new Set<string>();
+  /** Whether the check took its writer's kept state in place of its rows ({@link Applied}). */
+  kept = false;
 
   constructor(private readonly reads: Reads) {}
 
@@ -29,7 +33,7 @@ export class Recorded implements Reads {
   }
 
   get snap(): Snap {
-    return { snapshot: this.snapshot, ...this.held };
+    return { snapshot: this.snapshot, ...this.held, ...(this.kept ? { kept: true as const } : {}) };
   }
 
   #keep<T extends { _id: string }>(into: T[], doc: T | null): T | null {
@@ -101,6 +105,20 @@ export class Recorded implements Reads {
 
   async status(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
     return this.#keep(this.held.rows, await this.reads.status(field, writer));
+  }
+
+  async newest(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
+    return this.#keep(this.held.rows, await this.reads.newest(field, writer));
+  }
+
+  async applied(field: string, writer: string): Promise<Doc<"chunkApplied"> | null> {
+    return this.#keep(this.held.applied, await this.reads.applied(field, writer));
+  }
+
+  async states(field: string): Promise<Doc<"chunkApplied">[]> {
+    const docs = await this.reads.states(field);
+    for (const doc of docs) this.#keep(this.held.applied, doc);
+    return docs;
   }
 
   async markers(writer: string): Promise<Doc<"chunkMarkers">[]> {

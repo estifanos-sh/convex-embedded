@@ -11,6 +11,7 @@
 import type * as carried from "../carried.js";
 import type * as chunked_addressed from "../chunked/addressed.js";
 import type * as chunked_answer from "../chunked/answer.js";
+import type * as chunked_applied from "../chunked/applied.js";
 import type * as chunked_authors from "../chunked/authors.js";
 import type * as chunked_chain from "../chunked/chain.js";
 import type * as chunked_check from "../chunked/check.js";
@@ -22,6 +23,7 @@ import type * as chunked_head from "../chunked/head.js";
 import type * as chunked_hosted from "../chunked/hosted.js";
 import type * as chunked_kind from "../chunked/kind.js";
 import type * as chunked_log from "../chunked/log.js";
+import type * as chunked_own from "../chunked/own.js";
 import type * as chunked_part from "../chunked/part.js";
 import type * as chunked_pass from "../chunked/pass.js";
 import type * as chunked_reads from "../chunked/reads.js";
@@ -109,6 +111,7 @@ const fullApi: ApiFromModules<{
   carried: typeof carried;
   "chunked/addressed": typeof chunked_addressed;
   "chunked/answer": typeof chunked_answer;
+  "chunked/applied": typeof chunked_applied;
   "chunked/authors": typeof chunked_authors;
   "chunked/chain": typeof chunked_chain;
   "chunked/check": typeof chunked_check;
@@ -120,6 +123,7 @@ const fullApi: ApiFromModules<{
   "chunked/hosted": typeof chunked_hosted;
   "chunked/kind": typeof chunked_kind;
   "chunked/log": typeof chunked_log;
+  "chunked/own": typeof chunked_own;
   "chunked/part": typeof chunked_part;
   "chunked/pass": typeof chunked_pass;
   "chunked/reads": typeof chunked_reads;

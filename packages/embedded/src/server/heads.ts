@@ -445,6 +445,8 @@ export class Heads {
       if (wake === undefined) throw hostedError("EMBEDDED_INVARIANT", "a logged field unwoken");
       deployed = Math.max(deployed ?? 0, holding.head.counter);
       logged.push(holding);
+      const kept =
+        holding.pending.length === 0 && !holds(holding.place) ? holding.head.kept : undefined;
       rows.push({
         field: holding.place.field,
         records: stored(new Records(holding.logged).encode()),
@@ -452,6 +454,7 @@ export class Heads {
         wake,
         ...(holding.pair === undefined ? {} : { pair: holding.pair }),
         ...(holding.started ? {} : { seed: digest(holding.checked.value) }),
+        ...(kept === undefined ? {} : { kept }),
       });
     }
     if (

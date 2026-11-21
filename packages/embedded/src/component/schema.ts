@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import { workValidator } from "./pass";
 import { receiptValidator } from "./sequenced/answers";
 import { containerValidator, entryValidator } from "./sequenced/tree";
+import { keptValidator } from "./chunked/applied";
 import { cursorValidator, pairValidator, versionValidator } from "./chunked/version";
 import {
   revisionCodeValidator,
@@ -385,6 +386,14 @@ export default defineSchema({
     flipped: v.array(v.object({ counter: v.number(), code: v.string() })),
   }).index("by_writer", ["writer"]),
   chunkHosted: defineTable({ field: v.string(), counter: v.number() }).index("by_field", ["field"]),
+  /** A writer's `S` past its field's control, as its last call's log kept it, and the newest own
+   * row it covers (docs/spec/fields/log.yaml, Applied). */
+  chunkApplied: defineTable({
+    field: v.string(),
+    writer: v.string(),
+    row: v.id("chunkRows"),
+    ...keptValidator.fields,
+  }).index("by_writer", ["field", "writer"]),
 
   /**
    * A device's directory row ({@link Members}): its key (64 lowercase hex), the partition key of

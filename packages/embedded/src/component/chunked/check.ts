@@ -3,15 +3,17 @@
  * `S` is built from, read on the check query's snapshot and carried to the push, which builds `S`
  * from them ({@link Head}).
  */
-import type { Behind } from "../../../../../docs/spec/fields/log.yaml";
+import type { Applied, Behind } from "../../../../../docs/spec/fields/log.yaml";
 import type { Kind } from "../../sequence/schema";
 import { Addressed } from "./addressed";
 import { Field, PENDING } from "./field";
 import type { Head } from "./head";
+import { Own } from "./own";
 import { Records } from "./records";
 import { Recorded } from "./recorded";
 import type { Snap } from "./snapshot";
 import type { Reads } from "./store";
+import { FIRST } from "./version";
 
 export interface Asked {
   readonly field: string;
@@ -32,8 +34,8 @@ export class Check {
   /** The documents `S` reads: the control and head, the chunks and maps the own rows and the
    * call's ops reach, each record applied as the push applies it so the next one's reads are
    * `S`'s (every chunk when the row is not the chunks'), the root's keyed chunks that hold its
-   * nested containers' keys, the writer's dictionary entry and its own unfolded rows, its markers
-   * and admission. An answer whose snapshot predates the
+   * nested containers' keys, the writer's dictionary entry and its own unfolded rows or the state
+   * its last call kept of them ({@link Applied}), its markers and admission. An answer whose snapshot predates the
    * state the device keyed against is `behind` ({@link Behind}). */
   async read(asked: Asked): Promise<Snap> {
     const recorded = new Recorded(this.reads);
@@ -41,7 +43,10 @@ export class Check {
     await recorded.admission(asked.writer);
     const field = await Field.open(recorded, asked.field, asked.kind);
     if (field === undefined) {
-      await recorded.own(asked.field, asked.writer);
+      const first = { version: FIRST, seed: asked.digest };
+      recorded.kept =
+        (await new Own(recorded).kept(asked.field, asked.writer, first)) !== undefined;
+      if (!recorded.kept) await recorded.own(asked.field, asked.writer);
       return recorded.snap;
     }
     const named = await recorded.name(asked.field, asked.writer);
@@ -57,16 +62,10 @@ export class Check {
       }
       return recorded.snap;
     }
-    for (const row of await recorded.own(asked.field, asked.writer)) {
-      const through = field.control.cursor.through;
-      const first = row.ts === field.control.cursor.ts && row.seq === field.control.cursor.seq + 1;
-      for (const record of Records.decode(row.records).records) {
-        if (first && through !== undefined && record.counter <= through) continue;
-        const ops = [...record.ops, ...(record.correction ?? [])];
-        await field.need(ops, own);
-        await field.apply(ops, own, await field.judge(ops, own));
-      }
-    }
+    const owned = new Own(recorded);
+    const kept = await owned.kept(asked.field, asked.writer, field.control);
+    recorded.kept = kept !== undefined;
+    await owned.apply(field, asked.writer, own, kept);
     for (const bytes of asked.ops) {
       const ops = Addressed.decode(new Uint8Array(bytes));
       if (!(await field.knows(ops, own))) return { ...recorded.snap, behind: true };

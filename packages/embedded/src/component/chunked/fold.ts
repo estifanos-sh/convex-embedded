@@ -145,6 +145,8 @@ export class Folding {
         await this.store.delete("chunkMaps", doc._id);
       for (const doc of await this.store.names(asked.field))
         await this.store.delete("chunkNames", doc._id);
+      for (const doc of await this.store.states(asked.field))
+        await this.store.delete("chunkApplied", doc._id);
       await this.store.delete("chunkHeads", control._id);
     }
     const rows = await this.store.rows(asked.field, UNFOLDED, this.store.snapshot, ROWS);

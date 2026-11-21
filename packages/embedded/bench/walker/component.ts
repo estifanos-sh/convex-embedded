@@ -36,7 +36,9 @@
  *   each reads, text the control (Principle 7), its handler as sent and correcting;
  * - `last`: a deferred call committed between a holding push's snapshot and its commit, per kind:
  *   the settled value is commit order's and the push folds its own row, running again past the
- *   call where order can tell (Last).
+ *   call where order can tell (Last);
+ * - `unfolded`: a push's check past 100 and 1,000 own unfolded rows, of an unstarted field and a
+ *   started one: the state the writer's last call kept, never a document a row (Applied).
  */
 import { CommitTsPlaceholder, type GenericId } from "convex/values";
 
@@ -378,6 +380,7 @@ class Db {
       ),
       chunkMarkers: plain("chunkMarkers"),
       chunkHosted: plain("chunkHosted"),
+      chunkApplied: plain("chunkApplied"),
       admissions: plain("admissions"),
     };
   }
@@ -600,6 +603,32 @@ class ModelStore implements Store {
 
   row(id: Id<"chunkRows">) {
     return Promise.resolve(this.db.tables.chunkRows.read(this.txn, id));
+  }
+
+  newest(field: string, writer: string) {
+    return this.#first(
+      "chunkRows",
+      (doc) => doc.field === field && doc.writer === writer,
+      (doc) => [typeof doc.ts === "bigint" ? -doc.ts : undefined, -doc.seq],
+    );
+  }
+
+  applied(field: string, writer: string) {
+    return this.#first(
+      "chunkApplied",
+      (doc) => doc.field === field && doc.writer === writer,
+      (doc) => [doc.field, doc.writer],
+    );
+  }
+
+  states(field: string) {
+    return Promise.resolve(
+      this.db.tables.chunkApplied.scan(
+        this.txn,
+        (doc) => doc.field === field,
+        (doc) => [doc.writer],
+      ),
+    );
   }
 
   markers(writer: string) {
@@ -905,6 +934,7 @@ class App {
               last: last.counter,
               wake,
               ...(pair === undefined ? {} : { pair }),
+              ...(head.kept === undefined ? {} : { kept: head.kept }),
             },
           ],
           forget: options.forget ?? [],
@@ -1852,37 +1882,48 @@ const registers = async (keys: number, writes: number): Promise<Line> => {
   };
 };
 
-/** chunked/check.ts, Check.read: the documents a push's check reads after `rows` pushes of one
- * device the fold has not folded yet, each its own unfolded row. Reported, not gated: the check
- * reads and applies every own unfolded row (arch/quadratics/shell.md, next to my area). */
-const unfolded = async (rows: number): Promise<Line> => {
+/** fields/log.yaml, Applied: the documents a push's check reads after `rows` pushes of one device
+ * the fold has not folded yet, each its own unfolded row, on an unstarted field and on one a fold
+ * started (`started`), and whether the `S` its push opens renders every char the device typed. */
+const unfolded = async (rows: number, started: boolean): Promise<Line> => {
   const app = new App(22);
   app.note("u", "");
   const device = new Device(0, app);
-  for (let at = 0; at < rows; at++)
+  const type = async (): Promise<void> => {
     await app.push(
       device,
       "u",
       [{ ops: await app.edit(device, "u", (t) => `${t}${device.char()}`) }],
       { snapshot: app.db.clock },
     );
+  };
+  if (started) {
+    await type();
+    await app.drain();
+  }
+  for (let at = 0; at < rows; at++) await type();
   const ops = await app.edit(device, "u", (t) => `${t}${device.char()}`);
   const txn = app.db.open("query", app.db.clock);
   const value = app.db.notes.read(txn, "u")?.body ?? "";
   const before = txn.spent.docs;
-  await new Check(new ModelStore(app.db, txn)).read({
+  const asked = {
     field: "u",
     kind: TEXT,
     writer: device.hex,
     digest: digest(value),
     ops: [Addressed.encode(rooted(ops)).slice().buffer],
-  });
+  };
+  const snap = await new Check(new ModelStore(app.db, txn)).read(asked);
+  const docs = txn.spent.docs - before;
+  const shown = textual(await rendered(await Head.open(snap, asked, TEXT, value)));
+  const wrong = shown === device.typed.slice(0, -1).join("") ? 0 : 1;
   return {
     gate: "unfolded",
+    started,
     "own unfolded rows": rows,
-    "documents a check reads": txn.spent.docs - before,
-    bound: "reported, not gated",
-    pass: true,
+    "documents a check reads": docs,
+    "S wrong": wrong,
+    pass: wrong === 0,
   };
 };
 
@@ -2851,7 +2892,13 @@ export class ComponentGate {
       const ratio = Number(large["documents a key"]) / Number(small["documents a key"]);
       lines.push(small, { ...large, ratio, pass: large.pass && ratio <= 2 });
     }
-    if (want("unfolded")) lines.push(await unfolded(100), await unfolded(1_000));
+    if (want("unfolded"))
+      for (const started of [false, true]) {
+        const [small, large] = [await unfolded(100, started), await unfolded(1_000, started)];
+        const ratio =
+          Number(large["documents a check reads"]) / Number(small["documents a check reads"]);
+        lines.push(small, { ...large, ratio, pass: large.pass && ratio <= 2 });
+      }
     if (want("heads")) {
       const [small, large] = [await heads(40, 8), await heads(400, 8)];
       const ratio = Number(large["applies a record"]) / Number(small["applies a record"]);

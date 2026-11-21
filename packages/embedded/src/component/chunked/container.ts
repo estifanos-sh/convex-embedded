@@ -194,13 +194,37 @@ export class Container {
     if (this.holds(number, part)) return;
     this.reads += 1;
     this.#stored.set(number, bytes);
-    this.#decode(number, part);
+    this.#decode(number, part, bytes);
   }
 
-  #decode(number: Inc, part: Holding): void {
-    const bytes = this.#stored.get(number);
-    if (bytes === undefined)
-      throw new EmbeddedInvariantError(`chunked: document ${number} held with no bytes`);
+  /** A held document standing as `bytes` spell it, its bytes as stored kept: what a splice of the
+   * row's value reads as the document stood when the field opened. */
+  stand(number: Inc, part: Holding, bytes: Uint8Array): void {
+    if (!this.holds(number, part))
+      throw new EmbeddedInvariantError(`chunked: document ${number} stood before it was read`);
+    this.#decode(number, part, bytes);
+  }
+
+  /** Each held document whose state is not its bytes as stored, spelled as it stands. */
+  moved(): { readonly inc: Inc; readonly holding: Holding; readonly bytes: Uint8Array }[] {
+    const out: { inc: Inc; holding: Holding; bytes: Uint8Array }[] = [];
+    const each = (number: Inc, holding: Holding, bytes: Uint8Array): void => {
+      if (!Container.#same(bytes, this.#stored.get(number)))
+        out.push({ inc: number, holding, bytes });
+    };
+    for (const [number, chunk] of this.#chunks) each(number, "chunk", chunk.encode());
+    for (const [number, ids] of this.#ids) each(number, "ids", ids.encode());
+    for (const [number, slots] of this.#slots) each(number, "slots", slots.encode());
+    return out;
+  }
+
+  static #same(a: Uint8Array, b: Uint8Array | undefined): boolean {
+    if (b === undefined || a.length !== b.length) return false;
+    for (let at = 0; at < a.length; at++) if (a[at] !== b[at]) return false;
+    return true;
+  }
+
+  #decode(number: Inc, part: Holding, bytes: Uint8Array): void {
     if (part === "ids") this.#ids.set(number, Ids.decode(bytes, number));
     else if (part === "slots") this.#slots.set(number, Slots.decode(bytes, number));
     else

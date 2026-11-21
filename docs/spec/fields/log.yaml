@@ -1104,6 +1104,23 @@ Behind:
     transaction.
   from: [Snapshot, Exit, runtime/meta.Stale, principles.NoLoss]
 
+Applied:
+  rule: >-
+    A push's log keeps its writer's `S` of each field it logs a row of, once the row's records
+    applied, in one document by field and writer: the control's version and seed it stands on, the
+    newest own row it covers, the value's bytes, and each chunk, index chunk and keyed chunk the
+    writer's unfolded rows moved, as they left it. A check reads it with `unique()` in place of the
+    writer's own unfolded rows, each document it names read as stored and standing as kept, when
+    its version and seed are the control's and the writer's newest own row is the one it covers:
+    no fold moved the control since, and every row of the writer is one it covers. Otherwise the
+    check applies each row again, and the push's log keeps the state anew. No fold reads it, so it
+    meets no fold's transaction; a push that folds its own row in its transaction (Holding),
+    that holds records it prepared and did not run, that adopted an outside write, or whose
+    documents pass half a document keeps none, and the collection of a field deletes every writer's.
+    A check then reads what the call's ops and the writer's moved documents reach, never one
+    document a row.
+  from: [Behind, Control, Holding, Collected, principles.Cost]
+
 Woken:
   rule: >-
     A record schedules one wake for each application row whose fields it names that its call has not

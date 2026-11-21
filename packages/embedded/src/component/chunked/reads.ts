@@ -102,6 +102,28 @@ export class ConvexReads implements Reads {
       .first();
   }
 
+  newest(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
+    return this.ctx.db
+      .query("chunkRows")
+      .withIndex("by_own", (q) => q.eq("field", field).eq("writer", writer))
+      .order("desc")
+      .first();
+  }
+
+  applied(field: string, writer: string): Promise<Doc<"chunkApplied"> | null> {
+    return this.ctx.db
+      .query("chunkApplied")
+      .withIndex("by_writer", (q) => q.eq("field", field).eq("writer", writer))
+      .unique();
+  }
+
+  states(field: string): Promise<Doc<"chunkApplied">[]> {
+    return this.ctx.db
+      .query("chunkApplied")
+      .withIndex("by_writer", (q) => q.eq("field", field))
+      .collect();
+  }
+
   row(id: Id<"chunkRows">): Promise<Doc<"chunkRows"> | null> {
     return this.ctx.db.get("chunkRows", id);
   }

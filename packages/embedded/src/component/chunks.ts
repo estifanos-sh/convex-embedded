@@ -10,6 +10,7 @@ import { type Infer, v } from "convex/values";
 import { internal } from "./_generated/api";
 import { type Id, internalQuery, mutation, query } from "./server";
 import { Answers, type Chunks } from "./chunked/answer";
+import { keptValidator } from "./chunked/applied";
 import { Check } from "./chunked/check";
 import { FurtherReads } from "./chunked/further";
 import { Folding } from "./chunked/fold";
@@ -34,6 +35,7 @@ const rowValidator = v.object({
   wake: v.string(),
   pair: v.optional(pairValidator),
   seed: v.optional(v.string()),
+  kept: v.optional(keptValidator),
 });
 
 const askedValidator = {

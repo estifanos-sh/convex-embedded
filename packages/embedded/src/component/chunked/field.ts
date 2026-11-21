@@ -38,15 +38,17 @@ import { Seg, type Span, Text } from "../../sequence/chunk/text";
 import { type Kind, Schema } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import type { Writer } from "../../sequence/id";
+import type { Kept, Moved } from "./applied";
 import { Authors } from "./authors";
 import { Container, type Holding } from "./container";
 import type { Further } from "./further";
 import { Part } from "./part";
 import { type Fields, type Reads, stored } from "./store";
 import { Subtrees } from "./subtrees";
-import { UNFOLDED, digest } from "./version";
+import { FIRST, UNFOLDED, digest } from "./version";
 import type { Nesting, Plain } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
+import type { Applied } from "../../../../../docs/spec/fields/log.yaml";
 
 /** The index a reader gives a writer the field has not indexed yet: past every index a head holds,
  * as `own` sorts (`sequence/chunk/key.ts`, Who), and the same for every reader. */
@@ -237,7 +239,7 @@ export class Field {
       table: place.table,
       rowId: place.rowId,
       name: place.name,
-      version: { counter: 0, nonce: "" },
+      version: FIRST,
       writers: 0,
       seed: digest(value),
       cursor: UNFOLDED,
@@ -877,6 +879,42 @@ export class Field {
       at = next;
     }
     return { entries, past: at };
+  }
+
+  /** Whether an outside write's adoption moved `S`, which no kept state of a writer stands on. */
+  get adopting(): boolean {
+    return this.#adopted;
+  }
+
+  /** {@link Applied}: the documents `S` moved past their bytes as stored, each as it stands. */
+  get moved(): Moved[] {
+    return this.parts.flatMap((part) =>
+      part.container.moved().map((doc) => ({
+        address: [...part.address],
+        holding: doc.holding,
+        inc: doc.inc,
+        bytes: stored(doc.bytes),
+      })),
+    );
+  }
+
+  /** {@link Applied}: `S` as a kept state left it, each document it moved read as stored, its
+   * store's or past them `further`'s, and standing as it moved it, reached as a record's ops reach
+   * it, and the maps a moved index chunk's entries go through read. False when `further` answers
+   * none of them. */
+  async stand(kept: Pick<Kept, "docs" | "bytes">, further?: Further): Promise<boolean> {
+    for (const doc of kept.docs) {
+      const part = this.#part(doc.address);
+      const container = part.container;
+      if (!(await this.#read(container, new Map([[doc.inc, doc.holding]]), further))) return false;
+      container.stand(doc.inc, doc.holding, new Uint8Array(doc.bytes));
+      if (doc.holding === "chunk") part.fold.chunk(doc.inc);
+      if (doc.holding === "ids")
+        for (const entry of container.idsAt(doc.inc)?.entries ?? [])
+          await this.#map(incOf(entry.run));
+    }
+    this.bytes = kept.bytes;
+    return true;
   }
 
   /** A text's ops applied to `S` one by one. */

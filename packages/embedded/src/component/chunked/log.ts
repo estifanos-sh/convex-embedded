@@ -4,14 +4,16 @@
  * the writer's first; the writer's forgotten markers deleted by id, each one the call's stale check
  * saw, so the transaction reads no marker range and meets no fold inserting another; and the
  * deployment's counter for the writer and the newest counter it logged written into its admission
- * row, which the push holds already. Nothing shared is read or written.
+ * row, which the push holds already; and the writer's `S` once each row applied, which its next
+ * call's check reads in place of its rows ({@link Applied}). Nothing shared is read or written.
  */
 import { ConvexError } from "convex/values";
 
 import type { Id } from "../server";
+import type { Kept } from "./applied";
 import { type Store } from "./store";
 import type { Pair } from "./version";
-import type { Behind } from "../../../../../docs/spec/fields/log.yaml";
+import type { Applied, Behind } from "../../../../../docs/spec/fields/log.yaml";
 
 export interface Logging {
   readonly writer: string;
@@ -23,6 +25,8 @@ export interface Logging {
     readonly wake: string;
     readonly pair?: Pair;
     readonly seed?: string;
+    /** The writer's `S` once the row's records applied, which the log keeps beside it. */
+    readonly kept?: Kept;
   }[];
   /** Markers whose refusals a fence made durable, all of whose counters `acked` covers (build4.md
    * §2). */
@@ -52,18 +56,18 @@ export class Log {
     for (const row of logging.rows) {
       const seq = seqs.get(row.field) ?? 0;
       seqs.set(row.field, seq + 1);
-      ids.push(
-        await this.store.insert("chunkRows", {
-          field: row.field,
-          ts: this.store.commit,
-          seq,
-          writer: logging.writer,
-          records: row.records,
-          wake: row.wake,
-          ...(row.pair === undefined ? {} : { pair: row.pair }),
-          ...(row.seed === undefined ? {} : { seed: row.seed }),
-        }),
-      );
+      const id = await this.store.insert("chunkRows", {
+        field: row.field,
+        ts: this.store.commit,
+        seq,
+        writer: logging.writer,
+        records: row.records,
+        wake: row.wake,
+        ...(row.pair === undefined ? {} : { pair: row.pair }),
+        ...(row.seed === undefined ? {} : { seed: row.seed }),
+      });
+      ids.push(id);
+      if (row.kept !== undefined) await this.#keep(row.field, logging.writer, id, row.kept);
     }
     for (const id of logging.forget) {
       const marker = await this.store.marker(id);
@@ -91,5 +95,12 @@ export class Log {
     )
       await this.store.patch("admissions", admission._id, held);
     return ids;
+  }
+
+  /** {@link Applied}: the writer's kept `S` of `field`, through its row `row`. */
+  async #keep(field: string, writer: string, row: Id<"chunkRows">, kept: Kept): Promise<void> {
+    const held = await this.store.applied(field, writer);
+    if (held === null) await this.store.insert("chunkApplied", { field, writer, row, ...kept });
+    else await this.store.patch("chunkApplied", held._id, { row, ...kept });
   }
 }

@@ -13,13 +13,18 @@ import type { Edited } from "../../sequence/chunk/fold";
 import { Author, Runs } from "../../sequence/chunk/key";
 import type { Kind } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
+import { EmbeddedInvariantError } from "../../lib/error";
+import { LIMITS } from "../../lib/limits";
+import type { Kept } from "./applied";
 import type { Asked } from "./check";
 import { Field, PENDING } from "./field";
 import type { Further } from "./further";
-import { type Logged, Records } from "./records";
+import { Own } from "./own";
+import type { Logged } from "./records";
 import { type Snap, Snapshot } from "./snapshot";
 import { type Pair, type Version, sameVersion } from "./version";
 import type { Versioned } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Applied } from "../../../../../docs/spec/fields/log.yaml";
 
 /** How a record of the call stands after its check. */
 export type Verdict =
@@ -61,7 +66,8 @@ export class Head {
     this.#counter = Math.max(this.#counter, counter);
   }
 
-  /** `S` before the call's first record: adopted, then the writer's own unfolded rows. */
+  /** `S` before the call's first record: adopted, then the writer's own unfolded rows, or the
+   * state its last call kept of them ({@link Applied}). */
   static async open(
     this: void,
     snap: Snap,
@@ -79,16 +85,10 @@ export class Head {
     const named = await reads.name(asked.field, asked.writer);
     const own = named?.index ?? PENDING;
     const adopted = (await field.adopted(value)).length > 0 ? await field.render() : value;
-    for (const row of await reads.own(asked.field, asked.writer)) {
-      const through = field.control.cursor.through;
-      const first = row.ts === field.control.cursor.ts && row.seq === field.control.cursor.seq + 1;
-      for (const record of Records.decode(row.records).records) {
-        if (first && through !== undefined && record.counter <= through) continue;
-        const ops = [...record.ops, ...(record.correction ?? [])];
-        await field.need(ops, own);
-        await field.apply(ops, own, await field.judge(ops, own));
-      }
-    }
+    const held = reads.kept ? await reads.applied(asked.field, asked.writer) : null;
+    if (reads.kept && held === null)
+      throw new EmbeddedInvariantError("chunked: a kept state its check read unheld");
+    await new Own(reads).apply(field, asked.writer, own, held ?? undefined);
     return new Head(
       field,
       stored !== undefined,
@@ -191,5 +191,18 @@ export class Head {
 
   get reads(): Snapshot {
     return this.snap;
+  }
+
+  /** What the call's log keeps of the writer's `S` once its records applied ({@link Applied}):
+   * none once an outside write's adoption moved it, or when its documents pass half a document. */
+  get kept(): Kept | undefined {
+    const field = this.field;
+    if (field.adopting) return undefined;
+    const docs = field.moved;
+    let bytes = 0;
+    for (const doc of docs) bytes += doc.bytes.byteLength;
+    if (bytes > LIMITS.documentBytes / 2) return undefined;
+    const { version, seed } = field.control;
+    return { version, seed, bytes: field.bytes, docs };
   }
 }

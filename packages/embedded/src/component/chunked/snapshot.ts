@@ -6,7 +6,8 @@
  */
 import { type Infer, v } from "convex/values";
 
-import type { Behind } from "../../../../../docs/spec/fields/log.yaml";
+import type { Applied, Behind } from "../../../../../docs/spec/fields/log.yaml";
+import { compare } from "../../lib/compare";
 import type { Doc, Id } from "../server";
 import type { Reads } from "./store";
 import type { Cursor } from "./version";
@@ -21,6 +22,9 @@ export const snapValidator = v.object({
   markers: v.array(v.any()),
   admissions: v.array(v.any()),
   counters: v.optional(v.array(v.any())),
+  applied: v.optional(v.array(v.any())),
+  /** The check took its writer's kept state in place of its rows. */
+  kept: v.optional(v.literal(true)),
   /** The call's ops name a state past this snapshot's, so the push reads `S` in its transaction. */
   behind: v.optional(v.literal(true)),
 });
@@ -35,6 +39,7 @@ export interface Held {
   markers: Doc<"chunkMarkers">[];
   admissions: Doc<"admissions">[];
   counters: Doc<"chunkHosted">[];
+  applied: Doc<"chunkApplied">[];
 }
 
 /** {@link Reads} over a `Recorded` reader's documents: a read the recording did not make
@@ -45,11 +50,14 @@ export class Snapshot implements Reads {
   readonly #maps = new Map<string, Doc<"chunkMaps">>();
   readonly snapshot: bigint;
   readonly #behind: boolean;
+  /** Whether the check took its writer's kept state in place of its rows ({@link Applied}). */
+  readonly kept: boolean;
 
   constructor(snap: Snap) {
     this.snapshot = snap.snapshot;
     this.#behind = snap.behind === true;
-    this.#held = { ...snap, counters: snap.counters ?? [] };
+    this.kept = snap.kept === true;
+    this.#held = { ...snap, counters: snap.counters ?? [], applied: snap.applied ?? [] };
     for (const doc of this.#held.bodies) this.#bodies.set(`${doc.inc} ${doc.field}`, doc);
     for (const doc of this.#held.maps) this.#maps.set(`${doc.inc} ${doc.field}`, doc);
   }
@@ -110,16 +118,33 @@ export class Snapshot implements Reads {
   }
 
   status(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
+    return Promise.resolve(this.#end(field, writer, -1));
+  }
+
+  newest(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
+    return Promise.resolve(this.#end(field, writer, 1));
+  }
+
+  /** The writer's held row of the field furthest in cursor order `way`. */
+  #end(field: string, writer: string, way: 1 | -1): Doc<"chunkRows"> | null {
     const ts = (doc: Doc<"chunkRows">): bigint => (typeof doc.ts === "bigint" ? doc.ts : 0n);
-    let first: Doc<"chunkRows"> | null = null;
-    for (const doc of this.#held.rows)
-      if (
-        doc.field === field &&
-        doc.writer === writer &&
-        (first === null || ts(doc) < ts(first) || (ts(doc) === ts(first) && doc.seq < first.seq))
-      )
-        first = doc;
-    return Promise.resolve(first);
+    let end: Doc<"chunkRows"> | null = null;
+    for (const doc of this.#held.rows) {
+      if (doc.field !== field || doc.writer !== writer) continue;
+      const order = end === null ? way : compare(ts(doc), ts(end)) || compare(doc.seq, end.seq);
+      if (order === way) end = doc;
+    }
+    return end;
+  }
+
+  applied(field: string, writer: string): Promise<Doc<"chunkApplied"> | null> {
+    return Promise.resolve(
+      this.#held.applied.find((doc) => doc.field === field && doc.writer === writer) ?? null,
+    );
+  }
+
+  states(field: string): Promise<Doc<"chunkApplied">[]> {
+    return Promise.resolve(this.#held.applied.filter((doc) => doc.field === field));
   }
 
   markers(writer: string): Promise<Doc<"chunkMarkers">[]> {
