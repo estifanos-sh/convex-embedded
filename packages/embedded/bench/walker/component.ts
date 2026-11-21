@@ -59,6 +59,13 @@ import { EmbeddedInvariantError } from "../../src/lib/error";
 import type { Value } from "convex/values";
 
 import { Addressed } from "../../src/component/chunked/addressed";
+import { componentsGeneric, getFunctionName } from "convex/server";
+import { Row } from "../../src/sequence/chunk/op";
+import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
+import { e } from "../../src/schema/values";
+import { Heads } from "../../src/server/heads";
+import { Installation } from "../../src/server/installation";
+import type { Pushed as Record0 } from "../../src/server/batch";
 import type { Edited } from "../../src/sequence/chunk/fold";
 import { Author } from "../../src/sequence/chunk/key";
 import type { Op } from "../../src/sequence/chunk/op";
@@ -1800,6 +1807,117 @@ const status = async (
 
 /** §2.6: a page of P rows reads P documents in 1 range, as plain Convex's does; a change reported
  * costs one chunk answer a changed field. */
+/** mutations/replay.yaml, Runs; fields/merge.yaml, Turn: a push call's held field over `records`
+ * records of one device typing a char each, formed into runs as the push forms them (every
+ * record left prepared, the first `short` run, the rest unrun) over the call's `S` (`Heads`). Counts
+ * the ops a record's `S` applies (`Field.apply`), and checks each record's `expected` is the
+ * text every record up to it typed. */
+const heads = async (records: number, short: number): Promise<Line> => {
+  const app = new App(21);
+  app.note("h", "");
+  const device = new Device(0, app);
+  const local = await app.view(device, "h", app.db.clock);
+  await local.field.all();
+  const counter = { next: device.minted };
+  const typed: string[] = [];
+  const pushed: Record0[] = [];
+  for (let at = 0; at < records; at++) {
+    typed.push(`${typed[at - 1] ?? ""}${device.char()}`);
+    const edits = local.field.diff(typed[at] ?? "", Author.device(local.own), counter);
+    await local.field.apply(edits, local.own, await local.field.judge(edits, local.own));
+    const ops = flat(Field.spell(edits, local.own));
+    pushed.push({
+      functionName: "notes:edit",
+      args: {},
+      counter: at + 1,
+      clock: at + 1,
+      minted: 0,
+      fields: [],
+      held: [
+        {
+          table: "notes",
+          rowId: "h",
+          name: "body",
+          field: "h",
+          counter: at + 1,
+          rows: [{ address: [], row: new Row(ops).encode(Row.OWN).slice().buffer }],
+          pair: {},
+        },
+      ],
+      logicalFingerprint: "",
+      mutationTime: 0,
+      randomSeed: "",
+      inserts: [],
+      schedules: [],
+      uploads: [],
+      files: [],
+      revisionCheckpoints: [],
+    });
+  }
+  const ctx = {
+    runQuery: async (reference: object, args: { writer: string; fields: { field: string }[] }) => {
+      if (!getFunctionName(reference as never).endsWith(":checking"))
+        throw new EmbeddedInvariantError(`gate: a query ${getFunctionName(reference as never)}`);
+      const txn = app.db.open("query", app.db.clock);
+      const fields = [];
+      for (const { field } of args.fields) {
+        const value = app.db.notes.read(txn, field)?.body ?? "";
+        const asked = { field, kind: TEXT, writer: args.writer, digest: digest(value), ops: [] };
+        fields.push({ value, snap: await new Check(new ModelStore(app.db, txn)).read(asked) });
+      }
+      return { fields, at: txn.snapshot, stamp: "" };
+    },
+  };
+  const installation = new Installation({
+    component: componentsGeneric().embedded as never,
+    schema: defineEmbeddedSchema({ notes: replicatedTable({ body: e.text() }) }),
+  });
+  const held = new Heads(
+    ctx as never,
+    installation,
+    { writer: device.hex, forget: [], whole: false },
+    [{ field: "h", table: "notes", rowId: "h", name: "body" }],
+    pushed.map((record) => record.held ?? []),
+  );
+  const apply = Field.prototype.apply;
+  let applied = 0;
+  let wrong = 0;
+  Field.prototype.apply = async function (this: Field, ...args) {
+    applied += 1;
+    return await Reflect.apply(apply, this, args);
+  };
+  let runs = 0;
+  try {
+    for (let at = 0; at < records;) {
+      const expected: Value[] = [];
+      for (const record of pushed.slice(at)) {
+        const preparing = await held.prepare(record, async () => undefined);
+        if (preparing.kind !== "ready") throw new EmbeddedInvariantError("gate: a record refused");
+        expected.push(preparing.held[0]?.expected ?? null);
+      }
+      const ran = Math.min(short, records - at);
+      for (const [k, record] of pushed.slice(at, at + ran).entries()) {
+        if (textual(expected[k] ?? null) !== typed[at + k]) wrong += 1;
+        await held.judge(record, () => undefined);
+      }
+      held.unrun();
+      runs += 1;
+      at += ran;
+    }
+  } finally {
+    Field.prototype.apply = apply;
+  }
+  return {
+    gate: "heads",
+    records,
+    "runs of": short,
+    runs,
+    "applies a record": Math.round((applied / records) * 100) / 100,
+    "expected wrong": wrong,
+    pass: wrong === 0,
+  };
+};
+
 const page = async (rows: number, changed: number, seed: number): Promise<Line> => {
   const app = new App(seed);
   const names = Array.from({ length: rows }, (_, at) => `p${String(at).padStart(5, "0")}`);
@@ -2647,6 +2765,11 @@ export class ComponentGate {
       lines.push(await status(3_000, 3, false, 7));
       lines.push(await status(3, 20, true, 8));
       lines.push(await status(3, 2_300, true, 8));
+    }
+    if (want("heads")) {
+      const [small, large] = [await heads(40, 8), await heads(400, 8)];
+      const ratio = Number(large["applies a record"]) / Number(small["applies a record"]);
+      lines.push(small, { ...large, ratio, pass: large.pass && ratio <= 2 });
     }
     if (want("page")) lines.push(await page(2_000, 20, 9));
     if (want("halving")) {

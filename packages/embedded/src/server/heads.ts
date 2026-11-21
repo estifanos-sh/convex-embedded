@@ -59,8 +59,15 @@ interface Held {
   shown?: Value;
   readonly started: boolean;
   readonly logged: Logged[];
-  /** Records prepared and not judged yet, in the call's order. */
-  readonly pending: { readonly counter: number; readonly ops: readonly Edited[] }[];
+  /** Records prepared and not judged yet, in the call's order, each with what it was prepared. */
+  readonly pending: {
+    readonly counter: number;
+    readonly ops: readonly Edited[];
+    readonly prepared: Prepared;
+  }[];
+  /** The last of `pending` that did not run: `S` holds their ops, and the call prepares each again
+   * from what it was prepared while the records before it are the call's records before it. */
+  ahead: number;
   pair?: Pair;
   /** The capability the call's record carried for the field, under which its push answers the
    * field's chunks. */
@@ -206,6 +213,7 @@ export class Heads {
       started: checked.snap.heads.length > 0,
       logged: [],
       pending: [],
+      ahead: 0,
     };
   }
 
@@ -233,6 +241,39 @@ export class Heads {
     holding.head = head;
     holding.shown = undefined;
     holding.pending.splice(0, holding.pending.length, ...kept);
+    holding.ahead = 0;
+  }
+
+  /** `S` without the records prepared ahead that did not run. */
+  async #behind(holding: Held): Promise<void> {
+    if (holding.ahead > 0)
+      await this.#rebuild(
+        holding,
+        holding.pending.slice(0, holding.pending.length - holding.ahead),
+      );
+  }
+
+  /** What `record` was prepared ahead, where every held field it names stands at it. */
+  #again(record: Pushed): Prepared[] | undefined {
+    const out: Prepared[] = [];
+    for (const held of record.held ?? []) {
+      const holding = this.#fields.get(held.field);
+      const next =
+        holding === undefined || holding.ahead === 0
+          ? undefined
+          : holding.pending[holding.pending.length - holding.ahead];
+      if (next?.counter !== held.counter) return undefined;
+      out.push(next.prepared);
+    }
+    for (const held of record.held ?? []) {
+      const holding = this.#fields.get(held.field);
+      if (holding === undefined) continue;
+      holding.ahead -= 1;
+      holding.pair = held.pair;
+      if (held.cap !== undefined && held.upTo !== undefined)
+        holding.grant = { upTo: held.upTo, cap: held.cap };
+    }
+    return out;
   }
 
   /** A record before its handler runs. `value`: a row's field as the call's earlier records left
@@ -241,6 +282,13 @@ export class Heads {
     record: Pushed,
     value: (place: Place) => Promise<Value | undefined>,
   ): Promise<Preparing> {
+    const again =
+      record.held === undefined || record.held.length === 0 ? undefined : this.#again(record);
+    if (again !== undefined) return { kind: "ready", held: again };
+    for (const held of record.held ?? []) {
+      const holding = this.#fields.get(held.field);
+      if (holding !== undefined) await this.#behind(holding);
+    }
     const out: Prepared[] = [];
     const touched: Held[] = [];
     const pending: [Held, Held["pending"][number]][] = [];
@@ -274,15 +322,16 @@ export class Heads {
       holding.pair = held.pair;
       if (held.cap !== undefined && held.upTo !== undefined)
         holding.grant = { upTo: held.upTo, cap: held.cap };
-      pending.push([holding, { counter: held.counter, ops: edits }]);
-      out.push({
+      const prepared = {
         table: held.table,
         rowId: held.rowId,
         name: held.name,
         read,
         ...(held.argument === undefined ? {} : { argument: held.argument }),
         expected,
-      });
+      };
+      pending.push([holding, { counter: held.counter, ops: edits, prepared }]);
+      out.push(prepared);
     }
     for (const [holding, prepared] of pending) holding.pending.push(prepared);
     return { kind: "ready", held: out };
@@ -322,11 +371,11 @@ export class Heads {
     );
   }
 
-  /** Records prepared that did not run (a handler threw, or a run ended before them): `S` stands
-   * without their ops. */
-  async unrun(): Promise<void> {
-    for (const holding of this.#fields.values())
-      if (holding.pending.length > 0) await this.#rebuild(holding);
+  /** Records prepared that did not run (a handler threw, or a run ended before them): `S` keeps
+   * their ops for the call's next records, which are they in its order, and stands without them
+   * once a record the call prepares or judges is not. */
+  unrun(): void {
+    for (const holding of this.#fields.values()) holding.ahead = holding.pending.length;
   }
 
   /** The record ran and left `written` of each held field it names where that is not the record's
@@ -337,6 +386,11 @@ export class Heads {
     for (const held of record.held ?? []) {
       const holding = this.#fields.get(held.field);
       if (holding === undefined) throw hostedError("EMBEDDED_INVARIANT", "a held field unprepared");
+      if (holding.pending.length <= holding.ahead)
+        throw hostedError(
+          "EMBEDDED_INVARIANT",
+          "a held record judged before it was prepared again",
+        );
       const prepared = holding.pending.shift();
       if (prepared?.counter !== held.counter)
         throw hostedError("EMBEDDED_INVARIANT", "a held record judged out of its order");
@@ -347,9 +401,12 @@ export class Heads {
         answers.push({ verdict: "applied" });
         continue;
       }
-      await this.#rebuild(holding);
-      if ((await holding.head.admit(ops)) !== undefined)
-        throw hostedError("EMBEDDED_INVARIANT", "a held record admitted once refused again");
+      if (holding.pending.length > 0) {
+        await this.#rebuild(holding);
+        if ((await holding.head.admit(ops)) !== undefined)
+          throw hostedError("EMBEDDED_INVARIANT", "a held record admitted once refused again");
+      }
+      holding.shown = undefined;
       const correction = await holding.head.correct(wrote);
       if (correction === undefined) throw new ConvexError({ embeddedUnread: true });
       holding.logged.push({ counter: held.counter, ops, correction });

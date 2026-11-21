@@ -769,7 +769,7 @@ export class Push {
               await judged(record.record, replayed),
             );
           }
-          await heads?.unrun();
+          heads?.unrun();
           for (const index of prepared.keys())
             if (index < at + done.answers.length) prepared.delete(index);
           if (done.ended?.why !== "replaced") prepared.clear();
@@ -828,7 +828,7 @@ export class Push {
         await settled(pushed, rows, replayed, await judged(holdingRecord, replayed));
       } catch (error) {
         if (Heads.unread(error)) throw error;
-        await heads?.unrun();
+        heads?.unrun();
         const failing = failed ?? Runs.failed(error);
         if (failing !== undefined && failed === undefined) {
           Transport.why("rerun", at, failing.at);
