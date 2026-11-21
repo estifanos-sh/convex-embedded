@@ -895,6 +895,13 @@ impl Endpoint {
         written
     }
 
+    /// The connections an input touched that no drive has run on since, which a host that goes
+    /// to wait leaves holding bytes its peer cannot hear until some later wake.
+    #[must_use]
+    pub const fn undriven(&self) -> usize {
+        self.touched.len()
+    }
+
     /// Closes `link`, whose `Ended` is the next event.
     pub fn close(&mut self, now: Instant, link: Link) {
         self.end(now, link, Ended::Closed, VarInt::from_u32(0));

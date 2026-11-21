@@ -10,27 +10,42 @@ use std::collections::BTreeMap;
 
 use super::{Endpoint, Link};
 
+/// What waits for a link: `bytes`, of which the stream took those before `taken`.
+#[derive(Default)]
+struct Waiting {
+    bytes: Vec<u8>,
+    taken: usize,
+}
+
 #[derive(Default)]
 pub struct Unsent {
     /// Each open link with the bytes its stream has not taken yet, none while it took them all.
-    links: BTreeMap<u32, Vec<u8>>,
+    links: BTreeMap<u32, Waiting>,
+    /// Bytes this moved inside its buffers: shifted to reclaim what a stream took, or copied to
+    /// join a waiting send.
+    pub moved: u64,
 }
 
 impl Unsent {
     /// Writes `bytes` to `link` behind any still waiting for it; answers whether its stream took
-    /// all of them, when the host reports the link writable.
+    /// all of them, when the host reports the link writable. A link that is not open takes none.
     pub fn send(&mut self, endpoint: &mut Endpoint, link: Link, mut bytes: Vec<u8>) -> bool {
         let Some(waiting) = self.links.get_mut(&link.0) else {
             return false;
         };
-        if !waiting.is_empty() {
-            waiting.append(&mut bytes);
+        if waiting.taken < waiting.bytes.len() {
+            if waiting.taken * 2 >= waiting.bytes.len() {
+                self.moved += (waiting.bytes.len() - waiting.taken) as u64;
+                waiting.bytes.drain(..waiting.taken);
+                waiting.taken = 0;
+            }
+            self.moved += bytes.len() as u64;
+            waiting.bytes.append(&mut bytes);
             return false;
         }
-        let written = endpoint.send(link, &bytes);
-        if written < bytes.len() {
-            bytes.drain(..written);
-            *waiting = bytes;
+        let taken = endpoint.send(link, &bytes);
+        if taken < bytes.len() {
+            *waiting = Waiting { bytes, taken };
             return false;
         }
         true
@@ -48,8 +63,15 @@ impl Unsent {
         let Some(waiting) = self.links.get_mut(&link.0) else {
             return false;
         };
-        let bytes = std::mem::take(waiting);
-        !bytes.is_empty() && self.send(endpoint, link, bytes)
+        if waiting.taken == waiting.bytes.len() {
+            return false;
+        }
+        waiting.taken += endpoint.send(link, &waiting.bytes[waiting.taken..]);
+        if waiting.taken < waiting.bytes.len() {
+            return false;
+        }
+        *waiting = Waiting::default();
+        true
     }
 
     /// `link` ended: what waited for it goes with it.

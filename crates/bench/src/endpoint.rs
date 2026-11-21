@@ -12,6 +12,8 @@
 //!
 //! - `gate [rounds]`: every round and every gate line;
 //! - `gated`: the handshake's gate between two vendored endpoints in this process (`gated.rs`);
+//! - `station`: one frame between two stations over loopback sockets, the wakes that were events
+//!   against timer deadlines, and what a waiting send costs to move (`station.rs`);
 //! - `hold [links]`: open links held for a heap tool;
 //! - `peer`, `target`, `relay`: the stock processes the gate spawns.
 #![expect(
@@ -28,6 +30,7 @@
 )]
 
 mod gated;
+mod station;
 mod stock;
 mod trace;
 
@@ -84,6 +87,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                 ExitCode::FAILURE
             }
         }
+        Some((what, _)) if what == "station" => {
+            if station::station() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
         Some((what, _)) if what == "trace" => {
             if trace::trace() {
                 ExitCode::SUCCESS
@@ -93,7 +103,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: bench endpoint gate [rounds] | gated | trace | peer | target | relay"
+                "usage: bench endpoint gate [rounds] | gated | station | trace | peer | target | relay"
             );
             ExitCode::FAILURE
         }

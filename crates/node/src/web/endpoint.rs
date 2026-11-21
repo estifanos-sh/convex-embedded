@@ -39,8 +39,9 @@ thread_local! {
 struct Exchanged {
     told: Told,
     dialed: Vec<(Key, Option<Link>)>,
-    /// The links whose stream took all the bytes it was handed, which the worker reports
-    /// writable.
+    /// The links whose stream took all the bytes an order handed it, which the worker reports
+    /// writable before any event of the exchange; one a drive's event wrote is reported at that
+    /// event.
     writable: Vec<Link>,
 }
 
@@ -115,41 +116,42 @@ impl Peer {
         Ok(())
     }
 
-    /// Drives the endpoint into `events`, the links whose stream took what waited for them into
-    /// `exchanged`; answers whether the relay's handshake newly completed. Bytes a stream took on
-    /// its `Writable` are written after the drive that heard it, so the endpoint is driven again
-    /// until no event wrote any.
+    /// Drives the endpoint into `events`, a `Writable` kept only where its stream took all that
+    /// waited for it, so no link is reported writable after its `Ended`; answers whether the
+    /// relay's handshake newly completed. Bytes a stream took on its `Writable` are written after
+    /// the drive that heard it, so the endpoint is driven again until no event wrote any.
     fn drive(&mut self, now: Instant, exchanged: &mut Exchanged, events: &mut Vec<Event>) -> bool {
         let mut newly = false;
         loop {
             newly |= self
                 .socket
                 .turn(&mut self.endpoint, now, &mut |_, _| {}, &mut exchanged.told);
+            let heard = events.len();
             events.extend(self.endpoint.events());
             let mut wrote = false;
-            let (endpoint, unsent, writable) = (
-                &mut self.endpoint,
-                &mut self.unsent,
-                &mut exchanged.writable,
-            );
-            events.retain(|event| match event {
-                Event::Writable { link } => {
-                    wrote = true;
-                    if unsent.writable(endpoint, *link) {
-                        writable.push(*link);
+            let mut kept = heard;
+            for at in heard..events.len() {
+                let keep = match &events[at] {
+                    Event::Writable { link } => {
+                        wrote = true;
+                        self.unsent.writable(&mut self.endpoint, *link)
                     }
-                    false
+                    Event::Opened { link, .. } => {
+                        self.unsent.opened(*link);
+                        true
+                    }
+                    Event::Ended { link, .. } => {
+                        self.unsent.ended(*link);
+                        true
+                    }
+                    Event::Received { .. } => true,
+                };
+                if keep {
+                    events.swap(kept, at);
+                    kept += 1;
                 }
-                Event::Opened { link, .. } => {
-                    unsent.opened(*link);
-                    true
-                }
-                Event::Ended { link, .. } => {
-                    unsent.ended(*link);
-                    true
-                }
-                Event::Received { .. } => true,
-            });
+            }
+            events.truncate(kept);
             if !wrote {
                 return newly;
             }
@@ -203,6 +205,10 @@ impl Peer {
         if newly {
             out.byte(5);
         }
+        for link in &exchanged.writable {
+            out.byte(2);
+            out.u32(link.0);
+        }
         for event in &events {
             match event {
                 Event::Opened { link, peer, dialed } => {
@@ -216,17 +222,16 @@ impl Peer {
                     out.u32(link.0);
                     out.bytes(bytes);
                 }
-                Event::Writable { .. } => {}
+                Event::Writable { link } => {
+                    out.byte(2);
+                    out.u32(link.0);
+                }
                 Event::Ended { link, ended } => {
                     out.byte(3);
                     out.u32(link.0);
                     out.str(ended.name());
                 }
             }
-        }
-        for link in &exchanged.writable {
-            out.byte(2);
-            out.u32(link.0);
         }
         events.clear();
         self.events = events;

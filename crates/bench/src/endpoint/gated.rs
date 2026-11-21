@@ -15,10 +15,11 @@ use host::endpoint::{Addr, Config, Ended, Endpoint, Event, Link, Protocol, Refus
 
 /// The lengths the product's runtime has: a wire contract id (`sha256:` and 64 hex digits) and a
 /// schema hash (64 hex digits).
-const CONTRACT: &str = "sha256:2fbcc191f790c82718f0b8ee7f33fc98219aba4e6e8a4833d5ec3593df13fe0a";
+pub(super) const CONTRACT: &str =
+    "sha256:2fbcc191f790c82718f0b8ee7f33fc98219aba4e6e8a4833d5ec3593df13fe0a";
 const OTHER_CONTRACT: &str =
     "sha256:0000000000000000000000000000000000000000000000000000000000000000";
-const SCHEMA: &str = "9f1c6b0e4d2a8b7c3e5f6a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d";
+pub(super) const SCHEMA: &str = "9f1c6b0e4d2a8b7c3e5f6a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d";
 const OTHER_SCHEMA: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 
 /// What the dialer writes once its link opens, standing in for the first bytes after `hello`.

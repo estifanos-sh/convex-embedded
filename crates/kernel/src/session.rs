@@ -18,6 +18,8 @@ pub(crate) struct Session {
     me: u32,
     /// Each link the endpoint holds open, its peer's key and whether this end dialed it.
     linked: BTreeMap<u32, ([u8; 32], bool)>,
+    /// The peers of `linked`, so a dial asks whether one is linked at its key's cost.
+    peers: BTreeSet<[u8; 32]>,
     /// The keys a dial is in flight for.
     dialing: BTreeSet<[u8; 32]>,
     /// This member's records the machine holds and has not released to the deployment.
@@ -50,6 +52,7 @@ impl Session {
             key,
             me,
             linked: BTreeMap::new(),
+            peers: BTreeSet::new(),
             dialing: BTreeSet::new(),
             held: BTreeSet::new(),
             ids: BTreeMap::new(),
@@ -106,7 +109,7 @@ impl Session {
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
         for (key, Member { relay: home, .. }) in wanted {
-            if self.dialing.contains(key) || self.linked.values().any(|(peer, _)| peer == key) {
+            if self.dialing.contains(key) || self.peers.contains(key) {
                 continue;
             }
             let addresses = store.book().read(key)?;
@@ -162,6 +165,7 @@ impl Session {
                 return Ok(());
             }
             self.linked.remove(&other);
+            self.peers.remove(&peer);
             outbox.effect(&CoreEffect::Unlink {
                 link: other,
                 refusal: None,
@@ -170,6 +174,7 @@ impl Session {
         }
         if member {
             self.linked.insert(link, (peer, dialed));
+            self.peers.insert(peer);
             self.refused = None;
         }
         self.links.opened(store, link, peer, member)?;
@@ -211,7 +216,8 @@ impl Session {
         if let Some(reason) = refusal(ended) {
             self.refused = Some(reason);
         }
-        if self.linked.remove(&link).is_some() {
+        if let Some((peer, _)) = self.linked.remove(&link) {
+            self.peers.remove(&peer);
             self.links.ended(store, link)?;
         }
         self.drain(outbox);

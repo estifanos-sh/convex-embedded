@@ -110,6 +110,11 @@ impl Station {
         self.net.ready(token)
     }
 
+    /// The connections an input touched that the station has not driven since ([`Endpoint::undriven`]).
+    pub fn undriven(&mut self) -> usize {
+        self.net.endpoint().undriven()
+    }
+
     pub fn deadline(&self) -> Option<Instant> {
         self.net.deadline()
     }
@@ -176,7 +181,9 @@ impl Station {
     }
 
     /// One turn after the poll: reads and writes every ready socket, drives the endpoint and
-    /// DNS-SD, and answers what they reported since the last turn, in order.
+    /// DNS-SD, and answers what they reported since the last turn, in order. Bytes a stream took on
+    /// its `Writable` leave in the turn that heard it: the endpoint is driven again until no
+    /// event wrote any, so no wait for a timer carries them.
     pub fn turn(&mut self, registry: &Registry, now: Instant) -> std::vec::Drain<'_, Heard> {
         if self.net.turn(registry, now) {
             self.heard.push(Heard::Relayed);
@@ -194,33 +201,43 @@ impl Station {
                 }
             }
         }
-        let events: Vec<Event> = self.net.endpoint().events().collect();
-        for event in events {
-            match event {
-                Event::Opened { link, peer, dialed } => {
-                    self.unsent.opened(link);
-                    self.heard.push(Heard::Opened {
+        loop {
+            let events: Vec<Event> = self.net.endpoint().events().collect();
+            let mut wrote = false;
+            for event in events {
+                match event {
+                    Event::Opened { link, peer, dialed } => {
+                        self.unsent.opened(link);
+                        self.heard.push(Heard::Opened {
+                            link: link.0,
+                            key: peer,
+                            dialed,
+                        });
+                    }
+                    Event::Received { link, bytes } => self.heard.push(Heard::Received {
                         link: link.0,
-                        key: peer,
-                        dialed,
-                    });
-                }
-                Event::Received { link, bytes } => self.heard.push(Heard::Received {
-                    link: link.0,
-                    bytes,
-                }),
-                Event::Writable { link } => {
-                    if self.unsent.writable(self.net.endpoint(), link) {
-                        self.heard.push(Heard::Writable { link: link.0 });
+                        bytes,
+                    }),
+                    Event::Writable { link } => {
+                        wrote = true;
+                        if self.unsent.writable(self.net.endpoint(), link) {
+                            self.heard.push(Heard::Writable { link: link.0 });
+                        }
+                    }
+                    Event::Ended { link, ended } => {
+                        self.unsent.ended(link);
+                        self.heard.push(Heard::Ended {
+                            link: link.0,
+                            ended: ended.name(),
+                        });
                     }
                 }
-                Event::Ended { link, ended } => {
-                    self.unsent.ended(link);
-                    self.heard.push(Heard::Ended {
-                        link: link.0,
-                        ended: ended.name(),
-                    });
-                }
+            }
+            if !wrote {
+                break;
+            }
+            if self.net.turn(registry, now) {
+                self.heard.push(Heard::Relayed);
             }
         }
         self.heard.drain(..)
