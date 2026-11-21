@@ -196,12 +196,10 @@ impl Paged {
         let list: Pages<Item> = Pages::of(list);
         let parts = segs
             .parts()
-            .iter()
             .zip(seg_ids)
             .map(|(page, id)| Part::Segs(id, page.clone()))
             .chain(
                 list.parts()
-                    .iter()
                     .zip(item_ids)
                     .map(|(page, id)| Part::Items(id, page.clone())),
             )
@@ -239,7 +237,6 @@ impl Paged {
         let parts = ids
             .entries
             .parts()
-            .iter()
             .zip(numbers)
             .map(|(page, id)| Part::Entries(id, page.clone()))
             .collect();
