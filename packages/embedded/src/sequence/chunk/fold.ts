@@ -42,6 +42,7 @@ import { type Frame, Marks, type Stretch } from "./marks";
 import { type Counter, Mint } from "./mint";
 import type { Op } from "./op";
 import type { Entry, Router } from "./router";
+import { Seats } from "./seats";
 import { Scalars, Seg, type Span, Text } from "./text";
 import { Tree, type Written as Nested } from "./tree";
 import type { Cycle, Retracted } from "../../../../../docs/spec/fields/conflicts.yaml";
@@ -147,6 +148,8 @@ export interface Folded {
   readonly translated: number;
   /** Re-keys whose chunk passed the bound by its deepest key's levels alone. */
   readonly byLevels: number;
+  /** The router entries its re-keys seated again. */
+  readonly seated: number;
   /** The segments its deletes and marks walked. */
   readonly walked: number;
   /** A list's id index after it, the index chunks it wrote and the splits that made some. */
@@ -702,6 +705,7 @@ export class Fold {
     this.#filed = [];
     const out: Slots[] = [];
     let splits = 0;
+    const seats = new Seats<Uint8Array>();
     for (let number = queue.pop(); number !== undefined; number = queue.pop()) {
       const slots = this.#slots.get(number);
       if (slots === undefined) continue;
@@ -710,18 +714,19 @@ export class Fold {
         const half = slots.entries.splice(Math.floor(slots.entries.length / 2));
         const first = half[0]?.name ?? unread();
         next.inc += 1;
-        this.directory.seat(number, { number: next.inc, first, version, entries: 0 });
+        seats.split(number, { number: next.inc, first, version, entries: 0 });
         splits += 1;
         queue.push(number, next.inc);
         this.#slots.set(next.inc, new Slots(next.inc, half));
         this.#slots.set(number, slots);
         continue;
       }
-      const shelf = this.directory.shelf(number);
+      const shelf = seats.shelf(this.directory, number);
       shelf.version = version;
       shelf.entries = slots.entries.length;
       out.push(slots);
     }
+    this.directory.seat(seats);
     return [out, splits];
   }
 
@@ -1192,6 +1197,7 @@ export class Fold {
     const chunks: Chunk[] = [];
     const maps: KeyMap[] = [];
     let byLevels = 0;
+    const seats = new Map<Inc, Entry[]>();
     for (let inc = queue.pop(); inc !== undefined; inc = queue.pop()) {
       const chunk = this.#held.get(inc);
       if (chunk === undefined) continue;
@@ -1207,9 +1213,12 @@ export class Fold {
       const parts =
         over && chars >= 2 ? 2 : (over || runs > bound.runs || deep > bound.runs) && !flat ? 1 : 0;
       if (parts === 0) {
-        const entry = this.router.entry(inc);
-        entry.version = version;
-        entry.chars = chars;
+        // A chunk this finish made is seated at its end, its entry as it was made.
+        if (this.router.holds(inc)) {
+          const entry = this.router.entry(inc);
+          entry.version = version;
+          entry.chars = chars;
+        }
         chunks.push(chunk);
         continue;
       }
@@ -1220,13 +1229,14 @@ export class Fold {
         version,
         chars: each.text.chars,
       }));
-      this.router.seat(inc, entries);
+      seats.set(inc, entries);
       maps.push(map);
       for (const each of made) {
         queue.push(each.inc);
         this.#held.set(each.inc, each);
       }
     }
+    const seated = this.router.seat(seats);
     this.#rekeyed(maps);
     const shelved = this.#shelved.filter((number) => this.#changed.has(number));
     this.#shelved = [];
@@ -1240,6 +1250,7 @@ export class Fold {
       reads: this.#reads,
       translated: this.#translated.size,
       byLevels,
+      seated,
       walked: this.#walked,
       index: this.index,
       ids,
@@ -1293,6 +1304,7 @@ export class Fold {
   ): [Ids[], number] {
     const out: Ids[] = [];
     let splits = 0;
+    const seats = new Seats<ItemId>();
     for (let number = queue.pop(); number !== undefined; number = queue.pop()) {
       const ids = held.get(number);
       if (ids === undefined) continue;
@@ -1306,18 +1318,19 @@ export class Fold {
         const half = ids.entries.splice(below(ids.entries, first));
         const late = ids.kept.splice(below(ids.kept, first));
         next.inc += 1;
-        index.seat(number, { number: next.inc, first, version, entries: 0 });
+        seats.split(number, { number: next.inc, first, version, entries: 0 });
         splits += 1;
         queue.push(number, next.inc);
         held.set(next.inc, new Ids(next.inc, half, late));
         held.set(number, ids);
         continue;
       }
-      const shelf = index.shelf(number);
+      const shelf = seats.shelf(index, number);
       shelf.version = version;
       shelf.entries = ids.entries.length;
       out.push(ids);
     }
+    index.seat(seats);
     return [out, splits];
   }
 

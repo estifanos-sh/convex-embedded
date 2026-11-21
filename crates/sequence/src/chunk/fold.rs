@@ -18,6 +18,7 @@ use value::{Object, Value};
 use crate::error::Error;
 
 use super::codec::{Chunk, Patch};
+use super::directory::Seats;
 use super::items::{Hung, Ids, Index, Item, ItemId, Items, Kept, Node, Placed, Shelf, Then};
 use super::key::{El, Inc, Key, Run, author, resolve};
 use super::keyed::{Directory, Edit, Slots};
@@ -314,6 +315,8 @@ pub struct Folded {
     pub translated: usize,
     /// Re-keys whose chunk passed the bound by its deepest key's levels alone.
     pub by_levels: usize,
+    /// The router entries its re-keys seated again.
+    pub seated: usize,
     /// The segments its deletes and marks walked.
     pub walked: usize,
     /// A list's id index after it, the index chunks it wrote and the splits that made some.
@@ -1248,6 +1251,7 @@ impl<'a> Fold<'a> {
         let mut chunks = Vec::new();
         let mut maps = Vec::new();
         let mut by_levels = 0;
+        let mut seats = FxHashMap::default();
         while let Some(inc) = queue.pop() {
             let Some(chunk) = self.held.remove(&inc) else {
                 continue;
@@ -1267,9 +1271,12 @@ impl<'a> Fold<'a> {
                 usize::from((over || runs > bound.runs || deep > bound.runs) && !flat)
             };
             if parts == 0 {
-                let entry = self.router.entry(inc)?;
-                entry.version = version;
-                entry.chars = u32::try_from(chars).unwrap_or(u32::MAX);
+                // A chunk this finish made is seated at its end, its entry as it was made.
+                if self.router.holds(inc) {
+                    let entry = self.router.entry(inc)?;
+                    entry.version = version;
+                    entry.chars = u32::try_from(chars).unwrap_or(u32::MAX);
+                }
                 chunks.push(chunk);
                 continue;
             }
@@ -1285,13 +1292,14 @@ impl<'a> Fold<'a> {
                     chars: u32::try_from(made.text.chars()).unwrap_or(u32::MAX),
                 })
                 .collect();
-            self.router.seat(inc, &entries)?;
+            seats.insert(inc, entries);
             maps.push(map);
             for made in made {
                 queue.push(made.inc);
                 self.held.insert(made.inc, made);
             }
         }
+        let seated = self.router.seat(&seats)?;
         self.rekeyed(&maps)?;
         let mut queue = std::mem::take(&mut self.shelved);
         queue.retain(|number| self.changed.contains(number));
@@ -1314,6 +1322,7 @@ impl<'a> Fold<'a> {
             reads: self.reads,
             translated: self.translated.len(),
             by_levels,
+            seated,
             walked: self.walked,
             index: self.index,
             ids,
@@ -1380,6 +1389,7 @@ pub(super) fn shelve(
 ) -> Result<(Vec<Ids>, usize), Error> {
     let mut out = Vec::new();
     let mut splits = 0;
+    let mut seats = Seats::default();
     while let Some(number) = queue.pop() {
         let Some(mut ids) = held.remove(&number) else {
             continue;
@@ -1404,7 +1414,7 @@ pub(super) fn shelve(
                 .partition_point(|kept| kept.id.order(&first) == std::cmp::Ordering::Less);
             let late = ids.kept.split_off(cut);
             *next += 1;
-            index.seat(
+            seats.split(
                 number,
                 Shelf {
                     number: *next,
@@ -1412,7 +1422,7 @@ pub(super) fn shelve(
                     version,
                     entries: 0,
                 },
-            )?;
+            );
             splits += 1;
             queue.push(number);
             queue.push(*next);
@@ -1422,11 +1432,12 @@ pub(super) fn shelve(
             held.insert(number, ids);
             continue;
         }
-        let shelf = index.shelf(number)?;
+        let shelf = seats.shelf(index, number)?;
         shelf.version = version;
         shelf.entries = u32::try_from(ids.entries.len()).unwrap_or(u32::MAX);
         out.push(ids);
     }
+    index.seat(seats)?;
     Ok((out, splits))
 }
 

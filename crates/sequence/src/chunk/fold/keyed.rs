@@ -6,6 +6,7 @@ use value::Value;
 
 use crate::error::Error;
 
+use super::super::directory::Seats;
 use super::super::keyed::{Act, Shelf, Slots, plan};
 use super::super::op::Op;
 use super::{Bound, Doc, Fold, Inc, unkinded};
@@ -122,6 +123,7 @@ impl Fold<'_> {
         let mut queue = std::mem::take(&mut self.filed);
         queue.retain(|number| self.restocked.contains(number));
         let mut out = Vec::new();
+        let mut seats = Seats::default();
         while let Some(number) = queue.pop() {
             let Some(mut slots) = self.slots.remove(&number) else {
                 continue;
@@ -133,7 +135,7 @@ impl Fold<'_> {
                     .map(|slot| slot.name.clone())
                     .ok_or_else(unfiled)?;
                 *next += 1;
-                self.directory.seat(
+                seats.split(
                     number,
                     Shelf {
                         number: *next,
@@ -141,7 +143,7 @@ impl Fold<'_> {
                         version,
                         entries: 0,
                     },
-                )?;
+                );
                 *splits += 1;
                 queue.push(number);
                 queue.push(*next);
@@ -149,11 +151,12 @@ impl Fold<'_> {
                 self.slots.insert(number, slots);
                 continue;
             }
-            let held = self.directory.shelf(number)?;
+            let held = seats.shelf(&mut self.directory, number)?;
             held.version = version;
             held.entries = u32::try_from(slots.entries.len()).unwrap_or(u32::MAX);
             out.push(slots);
         }
+        self.directory.seat(seats)?;
         Ok(out)
     }
 }

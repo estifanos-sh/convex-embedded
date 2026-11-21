@@ -55,15 +55,47 @@ export class Router {
     return entry;
   }
 
-  /** The incarnations a re-key of `old` made, where `old` stood. */
-  seat(old: Inc, made: readonly Entry[]): void {
-    const rank = this.rank(old);
-    this.#entries.splice(rank, 1, ...made.map((entry) => ({ ...entry })));
-    this.#ranks.delete(old);
-    for (let index = rank; index < this.#entries.length; index++) {
-      const entry = this.#entries[index];
-      if (entry !== undefined) this.#ranks.set(entry.inc, index);
+  /** Every re-key a fold's finish made, in one pass: each incarnation `made` names replaced where
+   * it stood by the ones made from it, a made one replaced again in turn. Seating once a finish
+   * costs the entries once, as writing the router does, however many chunks it cut. Answers the
+   * ranks it wrote. */
+  seat(made: ReadonlyMap<Inc, readonly Entry[]>): number {
+    const first = this.#entries.findIndex((entry) => made.has(entry.inc));
+    if (first < 0) {
+      const [inc] = made.keys();
+      if (inc === undefined) return 0;
+      throw new EmbeddedInvariantError(`sequence: the router holds no incarnation ${inc}`);
     }
+    const entries: Entry[] = [];
+    let replaced = 0;
+    const stack: Entry[] = [];
+    for (const each of this.#entries) {
+      stack.push(each);
+      for (let entry = stack.pop(); entry !== undefined; entry = stack.pop()) {
+        const parts = made.get(entry.inc);
+        if (parts === undefined) {
+          entries.push(entry);
+          continue;
+        }
+        replaced += 1;
+        this.#ranks.delete(entry.inc);
+        for (let at = parts.length - 1; at >= 0; at--) {
+          const part = parts[at];
+          if (part !== undefined) stack.push({ ...part });
+        }
+      }
+    }
+    this.#entries.length = 0;
+    for (const entry of entries) this.#entries.push(entry);
+    if (replaced !== made.size)
+      throw new EmbeddedInvariantError(
+        "sequence: a re-key of an incarnation the router never held",
+      );
+    for (let rank = first; rank < this.#entries.length; rank++) {
+      const entry = this.#entries[rank];
+      if (entry !== undefined) this.#ranks.set(entry.inc, rank);
+    }
+    return this.#entries.length - first;
   }
 
   /** Two whole keys: by their incarnations' places here, then element by element. */

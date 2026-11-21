@@ -88,11 +88,37 @@ impl<F: Edge> Directory<F> {
         self.shelves.get(rank + 1)
     }
 
-    /// A chunk split after `number`, the new one holding names from `made`'s first.
-    pub fn seat(&mut self, number: Inc, made: Shelf<F>) -> Result<(), Error> {
-        let at = self.ranks.get(&number).copied().ok_or_else(unshelved)? + 1;
-        self.shelves.insert(at, made);
-        for (rank, shelf) in self.shelves.iter().enumerate().skip(at) {
+    /// Every split a fold's finish made, in one pass: each chunk split off after the one it was
+    /// cut from, a later split of that one before it. Seating once a finish costs the shelves
+    /// once, as writing the directory does, however many chunks it split.
+    pub fn seat(&mut self, mut seats: Seats<F>) -> Result<(), Error> {
+        let Some(first) = self
+            .shelves
+            .iter()
+            .position(|shelf| seats.after.contains_key(&shelf.number))
+        else {
+            return if seats.after.is_empty() {
+                Ok(())
+            } else {
+                Err(unshelved())
+            };
+        };
+        let mut shelves = Vec::with_capacity(self.shelves.len() + seats.made.len());
+        let mut stack = Vec::new();
+        for shelf in self.shelves.drain(..) {
+            stack.push(shelf);
+            while let Some(shelf) = stack.pop() {
+                for number in seats.after.remove(&shelf.number).unwrap_or_default() {
+                    stack.push(seats.made.remove(&number).ok_or_else(unshelved)?);
+                }
+                shelves.push(shelf);
+            }
+        }
+        self.shelves = shelves;
+        if !seats.after.is_empty() || !seats.made.is_empty() {
+            return Err(unshelved());
+        }
+        for (rank, shelf) in self.shelves.iter().enumerate().skip(first) {
             self.ranks.insert(shelf.number, rank);
         }
         Ok(())
@@ -121,6 +147,41 @@ impl<F: Edge> Directory<F> {
             });
         }
         Ok(Self::new(shelves))
+    }
+}
+
+/// The chunks a fold's finish split off a directory's, seated in it once at the finish's end.
+pub struct Seats<F> {
+    made: FxHashMap<Inc, Shelf<F>>,
+    after: FxHashMap<Inc, Vec<Inc>>,
+}
+
+impl<F> Default for Seats<F> {
+    fn default() -> Self {
+        Self {
+            made: FxHashMap::default(),
+            after: FxHashMap::default(),
+        }
+    }
+}
+
+impl<F: Edge> Seats<F> {
+    /// A chunk split after `number`, the new one holding names from `made`'s first.
+    pub fn split(&mut self, number: Inc, made: Shelf<F>) {
+        self.after.entry(number).or_default().push(made.number);
+        self.made.insert(made.number, made);
+    }
+
+    /// The chunk `number` names, one split off in this finish or one `directory` holds.
+    pub fn shelf<'a>(
+        &'a mut self,
+        directory: &'a mut Directory<F>,
+        number: Inc,
+    ) -> Result<&'a mut Shelf<F>, Error> {
+        match self.made.get_mut(&number) {
+            Some(made) => Ok(made),
+            None => directory.shelf(number),
+        }
     }
 }
 

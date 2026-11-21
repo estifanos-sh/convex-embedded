@@ -82,15 +82,47 @@ impl Router {
         self.entries.get_mut(rank).ok_or_else(|| unknown(inc))
     }
 
-    /// The incarnations a re-key of `old` made, where `old` stood.
-    pub fn seat(&mut self, old: Inc, made: &[Entry]) -> Result<(), Error> {
-        let rank = self.rank(old)?;
-        self.entries.splice(rank..=rank, made.iter().copied());
-        self.ranks.remove(&old);
-        for (index, entry) in self.entries.iter().enumerate().skip(rank) {
-            self.ranks.insert(entry.inc, index);
+    /// Every re-key a fold's finish made, in one pass: each incarnation `made` names replaced
+    /// where it stood by the ones made from it, a made one replaced again in turn. Seating once a
+    /// finish costs the entries once, as writing the router does, however many chunks it cut.
+    /// Answers the ranks it wrote.
+    pub fn seat(&mut self, made: &FxHashMap<Inc, Vec<Entry>>) -> Result<usize, Error> {
+        let Some(first) = self
+            .entries
+            .iter()
+            .position(|entry| made.contains_key(&entry.inc))
+        else {
+            return match made.keys().next() {
+                Some(inc) => Err(unknown(*inc)),
+                None => Ok(0),
+            };
+        };
+        let added: usize = made.values().map(Vec::len).sum();
+        let mut entries = Vec::with_capacity(self.entries.len() + added);
+        let mut replaced = 0;
+        let mut stack = Vec::new();
+        for entry in self.entries.drain(..) {
+            stack.push(entry);
+            while let Some(entry) = stack.pop() {
+                if let Some(parts) = made.get(&entry.inc) {
+                    replaced += 1;
+                    self.ranks.remove(&entry.inc);
+                    stack.extend(parts.iter().rev().copied());
+                } else {
+                    entries.push(entry);
+                }
+            }
         }
-        Ok(())
+        self.entries = entries;
+        if replaced != made.len() {
+            return Err(Error::mismatch(
+                "a re-key of an incarnation the router never held",
+            ));
+        }
+        for (rank, entry) in self.entries.iter().enumerate().skip(first) {
+            self.ranks.insert(entry.inc, rank);
+        }
+        Ok(self.entries.len() - first)
     }
 
     /// Two whole keys: by their incarnations' places here, then element by element.

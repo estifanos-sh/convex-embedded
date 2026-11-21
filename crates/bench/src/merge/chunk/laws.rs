@@ -12,8 +12,19 @@
 //!   another writer, folded by the deployment after that writer's: linear in `k`.
 //! - `list append` (G19): a value appended to a list of 100 and of 8,192 plain values, folded and
 //!   flushed: the documents written flat, and their bytes at most that many of the largest.
-//! - `tree move` (G20): a node with a 1-node and with a 1,000-node subtree moved under another
-//!   root: the fold's allocations and the documents and bytes its flush writes, within 2x.
+//! - `tree move` (G20): a node with a 1,000-node and with a 10,000-node subtree moved under
+//!   another root: the fold's allocations and the documents its flush writes, within 2x, and their
+//!   bytes at most that many of the largest. Both subtrees span chunks cut under the bound; a
+//!   1-node one shares a single chunk with its tree, so its move writes a chunk a few bytes long
+//!   where a larger one writes chunks the bound caps.
+//! - `local fold` (Unreplicated): 1,000 and 10,000 values inserted at one place of a list of 100,
+//!   each write folded into the head as a device that does not replicate folds its own job's
+//!   (docs/spec/mutations/scheduler.yaml, Unreplicated) and flushed: the bytes the last 20 folds
+//!   allocated and their flushes wrote, a write. The head's chunk takes every insert, for a local
+//!   fold mints no incarnation (arch/held-seed-chunks.md), so it is red.
+//! - `pending inserts` (Born): 1,000 and 10,000 values inserted at one place of a list of 100,
+//!   each write left pending, so they pile up in one chunk of the view: the bytes the last 20
+//!   writes allocated past their diffs, a write.
 //! - `churn` (G21): texts typed to 10k and 100k chars at random places, then deleted back to 1k,
 //!   each record folded as the device folds its own: the chunks, router entries, pieces and a
 //!   keystroke's steps within 2x of a text typed to 1k afresh, and the chunk bytes of a surviving
@@ -25,16 +36,24 @@
 //! - `scatter` (S1) and `paged` (S3): `n` remote inserts scattered over a 100,000- and a
 //!   3,000,000-char text, folded in one call and landing on the device as one jump: per insert,
 //!   the view's steps and the allocations.
+//! - `seed cut` (Born): a text of 1 MB and of 10 MB seeded, its one chunk cut under the bound
+//!   (docs/spec/fields/merge.yaml, Born): the router entries the cut seated and its allocations,
+//!   a chunk.
 //! - `leaves` (Q10): a value of `n` and `10n` bytes written by a set add, a map assign, a list
 //!   insert and a tree node's placement: the bytes allocated and the peak grow by at most the
 //!   original copies of the encoding's growth, and the allocations stay equal.
 
+use std::rc::Rc;
+
 use sequence::Kind;
-use sequence::chunk::fold::Bound;
-use sequence::chunk::key::{Author, Key, Who};
+use sequence::chunk::codec::Chunk;
+use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
+use sequence::chunk::key::{Author, El, Inc, Key, Run, Who};
+use sequence::chunk::map::Maps;
 use sequence::chunk::mint::mint;
 use sequence::chunk::op::Op;
-use sequence::chunk::text::Span;
+use sequence::chunk::router::{Entry, Router};
+use sequence::chunk::text::{Seg, Span, Text};
 use storage::held::{Chars, Containers, Flush, Mutation};
 use value::{Object, Value};
 
@@ -268,6 +287,71 @@ fn moved(subtree: usize) -> Out<Placed> {
     placed(&mut field, &Value::Array(roots))
 }
 
+/// A list of 100 plain values, then `n` values inserted one write each after the last one
+/// inserted, every write left pending: the mean allocations and bytes of the last 20 writes past
+/// their diffs.
+fn pending(n: usize) -> Out<(u64, u64)> {
+    let mut values: Vec<Value> = (0..100).map(int).collect();
+    let mut field = seeded(
+        Kind::List(Box::new(Kind::Value)),
+        &Value::Array(values.clone()),
+    )?;
+    let (mut blocks, mut bytes) = (0, 0);
+    for at in 0..n {
+        values.insert(50 + at, int(100 + at));
+        let written = Value::Array(values.clone());
+        let version = field.sequence;
+        if at + 20 < n {
+            field
+                .write(&written, version, 0, Mutation::default())
+                .map_err(held)?
+                .ok_or("the write authors nothing")?;
+            continue;
+        }
+        let (diff, edits) = HEAP.measure(|| field.diffed(&written, version, 0));
+        edits.map_err(held)?;
+        let (usage, wrote) =
+            HEAP.measure(|| field.write(&written, version, 0, Mutation::default()));
+        wrote.map_err(held)?.ok_or("the write authors nothing")?;
+        blocks += usage.blocks.saturating_sub(diff.blocks);
+        bytes += usage.allocated.saturating_sub(diff.allocated);
+    }
+    Ok((blocks.div_ceil(20), bytes.div_ceil(20)))
+}
+
+/// A list of 100 plain values, then `n` values inserted one write each after the last one
+/// inserted, each folded into the head and flushed: the mean bytes the last 20 folds allocated
+/// and their flushes wrote.
+fn local(n: usize) -> Out<(u64, u64)> {
+    let mut values: Vec<Value> = (0..100).map(int).collect();
+    let mut field = seeded(
+        Kind::List(Box::new(Kind::Value)),
+        &Value::Array(values.clone()),
+    )?;
+    let (mut bytes, mut written) = (0, 0);
+    for at in 0..n {
+        values.insert(50 + at, int(100 + at));
+        let version = field.sequence;
+        let counter = field
+            .write(
+                &Value::Array(values.clone()),
+                version,
+                0,
+                Mutation::default(),
+            )
+            .map_err(held)?
+            .ok_or("the write authors nothing")?;
+        let (usage, folded) = HEAP.measure(|| field.fold(counter));
+        folded.map_err(held)?;
+        let (_, wrote, _) = written_by(&mut field)?;
+        if at + 20 >= n {
+            bytes += usage.allocated;
+            written += wrote;
+        }
+    }
+    Ok((bytes.div_ceil(20), written.div_ceil(20)))
+}
+
 /// A text the device folds its own keystrokes into: typed to `peak` chars at random places, then
 /// deleted at random places back to `kept`.
 fn churned(peak: usize, kept: usize) -> Out<Chars> {
@@ -455,6 +539,45 @@ fn keystrokes(long: usize, seeded: bool) -> Out<(u64, u64)> {
     Ok((blocks.div_ceil(20), bytes.div_ceil(20)))
 }
 
+/// The one chunk a seed's cut reads, as the device's seed hands it over.
+struct Seed(Option<Chunk>);
+
+impl Chunks for Seed {
+    fn read(&mut self, inc: Inc) -> Result<Chunk, sequence::Error> {
+        Ok(self
+            .0
+            .take()
+            .unwrap_or_else(|| Chunk::new(inc, Text::default())))
+    }
+}
+
+/// A text of `n` chars seeded, its one chunk cut by the fold's finish under the bound the device
+/// seeds at (`Chars::seed`): its chunks, and the router entries the cut seated and the
+/// allocations it made, a chunk.
+fn cut(n: usize) -> Out<(u64, u64, u64)> {
+    let run: Run = Rc::from([El::Inc(1)].as_slice());
+    let chunk = Chunk::new(1, Text::new(vec![Seg::new(run, 0, ".".repeat(n))]));
+    let router = Router::new(vec![Entry {
+        inc: 1,
+        version: 0,
+        chars: u32::try_from(n).map_err(|_| "a seed past u32 chars".to_owned())?,
+    }]);
+    let maps = Maps::default();
+    let mut seed = Seed(Some(chunk));
+    let (usage, folded) = HEAP.measure(|| {
+        let mut fold = Fold::new(Content::Text, router, &maps, &mut seed);
+        fold.chunk(1)?;
+        fold.finish(&storage::held::BOUND, &mut 1, 0)
+    });
+    let folded = folded.map_err(fault)?;
+    let chunks = wide(folded.router.entries().len()).max(1);
+    Ok((
+        chunks,
+        wide(folded.seated).div_ceil(chunks),
+        usage.blocks.div_ceil(chunks),
+    ))
+}
+
 /// What a write of a value of `n` bytes allocates into an empty field of each kind, and the
 /// value's encoding's size.
 fn leaves(n: usize) -> Out<Vec<(&'static str, heap::Usage, u64)>> {
@@ -597,16 +720,44 @@ fn lines() -> Out<Vec<String>> {
         "<= documents x the largest",
         small.1 <= small.0 * small.2 && large.1 <= large.0 * large.2,
     ));
-    let (small, large) = (moved(1)?, moved(1_000)?);
+    let (small, large) = (moved(1_000)?, moved(10_000)?);
     out.extend(flat(
         "G20",
         "tree move",
-        (1, 1_000),
+        (1_000, 10_000),
         &[
             ("allocations", small.blocks, large.blocks),
             ("bytes allocated", small.bytes, large.bytes),
             ("documents written", small.docs, large.docs),
-            ("bytes written", small.written, large.written),
+        ],
+    ));
+    out.push(gate(
+        "G20",
+        "tree move",
+        "bytes written",
+        (1_000, 10_000),
+        (small.written, large.written),
+        "<= documents x the largest",
+        small.written <= small.docs * small.largest && large.written <= large.docs * large.largest,
+    ));
+    let (small, large) = (local(1_000)?, local(10_000)?);
+    out.extend(flat(
+        "Unreplicated",
+        "local fold",
+        (1_000, 10_000),
+        &[
+            ("bytes allocated a write", small.0, large.0),
+            ("bytes written a write", small.1, large.1),
+        ],
+    ));
+    let (small, large) = (pending(1_000)?, pending(10_000)?);
+    out.extend(flat(
+        "Born",
+        "pending inserts",
+        (1_000, 10_000),
+        &[
+            ("allocations a write", small.0, large.0),
+            ("bytes allocated a write", small.1, large.1),
         ],
     ));
     out.extend(churn()?);
@@ -648,6 +799,16 @@ fn lines() -> Out<Vec<String>> {
         &[
             ("view steps", small.0, large.0),
             ("allocations", small.1, large.1),
+        ],
+    ));
+    let (small, large) = (cut(1 << 20)?, cut(10 << 20)?);
+    out.extend(flat(
+        "Born",
+        "seed cut",
+        (small.0, large.0),
+        &[
+            ("entries seated a chunk", small.1, large.1),
+            ("allocations a chunk", small.2, large.2),
         ],
     ));
     out.extend(leaf_lines(1_000)?);

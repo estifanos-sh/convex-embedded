@@ -8,6 +8,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import type { Inc } from "./key";
+import type { Seats } from "./seats";
 
 /** How a directory orders, writes and reads the first name of a chunk: `F` as it holds it, `N` as
  * a lookup names it. */
@@ -63,11 +64,32 @@ export class Directory<F, N> {
     return rank === undefined ? undefined : this.shelves[rank + 1];
   }
 
-  /** A chunk split after `number`, the new one holding names from `made`'s first. */
-  seat(number: Inc, made: Shelf<F>): void {
-    const at = (this.#ranks.get(number) ?? unshelved()) + 1;
-    this.shelves.splice(at, 0, made);
-    for (let rank = at; rank < this.shelves.length; rank++) {
+  /** Every split a fold's finish made, in one pass: each chunk split off after the one it was cut
+   * from, a later split of that one before it. Seating once a finish costs the shelves once, as
+   * writing the directory does, however many chunks it split. */
+  seat(seats: Seats<F>): void {
+    const first = this.shelves.findIndex((shelf) => seats.after.has(shelf.number));
+    if (first < 0) {
+      if (seats.after.size === 0) return;
+      unshelved();
+    }
+    const shelves: Shelf<F>[] = [];
+    const stack: Shelf<F>[] = [];
+    for (const each of this.shelves) {
+      stack.push(each);
+      for (let shelf = stack.pop(); shelf !== undefined; shelf = stack.pop()) {
+        for (const number of seats.after.get(shelf.number) ?? []) {
+          stack.push(seats.made.get(number) ?? unshelved());
+          seats.made.delete(number);
+        }
+        seats.after.delete(shelf.number);
+        shelves.push(shelf);
+      }
+    }
+    this.shelves.length = 0;
+    for (const shelf of shelves) this.shelves.push(shelf);
+    if (seats.after.size > 0 || seats.made.size > 0) unshelved();
+    for (let rank = first; rank < this.shelves.length; rank++) {
       const shelf = this.shelves[rank];
       if (shelf !== undefined) this.#ranks.set(shelf.number, rank);
     }
