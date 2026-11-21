@@ -1309,9 +1309,10 @@ const kindsParity = async (runner: string, prefix: string): Promise<void> => {
  * end and front costs one log factor at `n` and `10n`, a rich text replayed from its log at `n`
  * and `10n` with 2 and 8 writers reaches its writers' one view (its resident bytes, allocations and
  * parts a report), its log spelled named reads back closed and folds to that view in log and
- * arrival order and spells alike in both ports (its row bytes a report), every line of each trace both ports
- * replay must match, and a text's seed read in parts from the component's pages joins to the
- * engine's encode byte for byte (`bench/walker/parts.ts`).
+ * arrival order and spells alike in both ports (its row bytes a report), one record reaching a
+ * text in each of `n` and `10n` list items costs one log factor in bytes and blocks an op, every
+ * line of each trace both ports replay must match, and a text's seed read in parts from the
+ * component's pages joins to the engine's encode byte for byte (`bench/walker/parts.ts`).
  */
 const foldParity = async (runner: string, prefix: string): Promise<number> => {
   const harness = join(workspace.target, "release/bench");
@@ -1324,6 +1325,9 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
   const resident = workspace.outcome(harness, ["merge", "resident", "2000"]);
   writeFileSync(at(prefix, "fold-resident.jsonl"), resident.output);
   console.log(resident.output.trim());
+  const reach = workspace.outcome(harness, ["merge", "reach", "800"]);
+  writeFileSync(at(prefix, "fold-reach.jsonl"), reach.output);
+  console.log(reach.output.trim());
   const folder = join(workspace.scratch, "folds");
   mkdirSync(folder, { recursive: true });
   const spelled = join(folder, "named-rows.json");
@@ -1386,7 +1390,7 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
   console.log(folds.table().text);
   fail("the fold's ports part", folds.failures);
   return (
-    [gate.code, resident.code, named.code, ported.code, seeded.code, parted.code].find(
+    [gate.code, resident.code, reach.code, named.code, ported.code, seeded.code, parted.code].find(
       (code) => code !== 0,
     ) ?? 0
   );

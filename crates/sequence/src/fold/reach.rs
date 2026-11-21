@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
@@ -13,49 +14,82 @@ struct Set {
 
 /// The texts and lists each row reached, in path order. A row names one of the distinct path
 /// sets by its slot, so the rows of one text share a single set; a set no row names is freed.
+/// A row's first path interns its set at once; a row gaining another is open, its set its own,
+/// until `seal` interns it once: a record reaching `k` containers costs O(k log k), never a copy
+/// and hash of its set per op.
 #[derive(Default)]
 pub(super) struct Reach {
     of: Vec<u32>,
     sets: Vec<Set>,
     index: FxHashMap<Arc<[Path]>, u32>,
     free: Vec<u32>,
+    open: BTreeMap<u32, BTreeSet<Path>>,
 }
 
 impl Reach {
-    pub(super) fn get(&self, row: u32) -> &[Path] {
+    pub(super) fn get(&self, row: u32) -> impl Iterator<Item = &Path> {
+        let open = self.open.get(&row);
+        let held = if open.is_some() {
+            &[][..]
+        } else {
+            self.held(row)
+        };
+        held.iter().chain(open.into_iter().flatten())
+    }
+
+    pub(super) fn add(&mut self, row: u32, path: &Path) {
+        if let Some(open) = self.open.get_mut(&row) {
+            if !open.contains(path) {
+                open.insert(path.clone());
+            }
+            return;
+        }
+        let held = self.held(row);
+        if held.binary_search(path).is_ok() {
+            return;
+        }
+        if held.is_empty() {
+            let set = self.intern(vec![path.clone()]);
+            self.name(row, set);
+            return;
+        }
+        let mut open: BTreeSet<Path> = held.iter().cloned().collect();
+        open.insert(path.clone());
+        self.open.insert(row, open);
+    }
+
+    pub(super) fn seal(&mut self) {
+        for (row, open) in std::mem::take(&mut self.open) {
+            let set = self.intern(open.into_iter().collect());
+            self.name(row, set);
+        }
+    }
+
+    pub(super) fn take(&mut self, row: u32) -> Vec<Path> {
+        let paths = match self.open.remove(&row) {
+            Some(open) => open.into_iter().collect(),
+            None => self.held(row).to_vec(),
+        };
+        self.name(row, NONE);
+        paths
+    }
+
+    pub(super) fn retain(&mut self, keep: &dyn Fn(u32) -> bool) {
+        self.open.retain(|row, _| keep(*row));
+        for (row, at) in (0u32..).zip(0..self.of.len()) {
+            if self.of[at] != NONE && !keep(row) {
+                self.name(row, NONE);
+            }
+        }
+    }
+
+    fn held(&self, row: u32) -> &[Path] {
         match self.of.get(row as usize).copied() {
             Some(set) if set != NONE => self
                 .sets
                 .get(set as usize)
                 .map_or(&[], |held| &held.paths[..]),
             _ => &[],
-        }
-    }
-
-    pub(super) fn add(&mut self, row: u32, path: &Path) {
-        let held = self.get(row);
-        let Err(at) = held.binary_search(path) else {
-            return;
-        };
-        let mut paths = Vec::with_capacity(held.len() + 1);
-        paths.extend_from_slice(&held[..at]);
-        paths.push(path.clone());
-        paths.extend_from_slice(&held[at..]);
-        let set = self.intern(paths);
-        self.name(row, set);
-    }
-
-    pub(super) fn take(&mut self, row: u32) -> Vec<Path> {
-        let paths = self.get(row).to_vec();
-        self.name(row, NONE);
-        paths
-    }
-
-    pub(super) fn retain(&mut self, keep: &dyn Fn(u32) -> bool) {
-        for (row, at) in (0u32..).zip(0..self.of.len()) {
-            if self.of[at] != NONE && !keep(row) {
-                self.name(row, NONE);
-            }
         }
     }
 

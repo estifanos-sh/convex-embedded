@@ -417,6 +417,7 @@ export class Fold {
       }
       this.#put(op, seen, at, index, pending);
     }
+    this.#reach.seal();
     if (!pending) this.#settled(at, ops);
     return at;
   }
@@ -675,8 +676,10 @@ export class Fold {
         this.#put(op, seen, at, ops.length, true);
         ops.push(op);
       }
+      this.#reach.seal();
       this.#nests(ops);
     } catch (error) {
+      this.#reach.seal();
       for (let undo = ops.length - 1; undo >= 0; undo--) {
         const done = ops[undo];
         if (done !== undefined) this.#unput(done, at, undo);
@@ -1142,6 +1145,7 @@ export class Fold {
         this.#put(op, this.#rows.knows(held.frontier, held.at), held.at, index, true);
       else this.#settleSeat(op, [held.at, index], covers.get(slot(op.path)) ?? []);
     }
+    this.#reach.seal();
   }
 
   #bare(op: Op, row: number): boolean {

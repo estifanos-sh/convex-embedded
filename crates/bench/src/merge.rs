@@ -8,6 +8,8 @@
 //! - `parity`: the v2 engine over editing traces and generated histories, and the overrides
 //!   gate's traces (`parity.rs`, `v2.rs`), whose output `bench/walker.ts` prints again from the
 //!   TypeScript port;
+//! - `reach`: one record reaching a text in each of `n` list items, its bytes and blocks an op
+//!   at `n` and `10n` (`reach.rs`);
 //! - `resident`: what a device holds for a rich text it folds by replaying its log
 //!   (`resident.rs`);
 //! - `seed`: a text's seed as a view, its bytes, install and gate (`seed.rs`);
@@ -22,6 +24,7 @@ mod named;
 mod parity;
 #[cfg(feature = "rivals")]
 mod race;
+mod reach;
 mod resident;
 mod seed;
 pub(crate) mod sim;
@@ -46,13 +49,14 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some((measure, rest)) if measure == "kinds" => kinds::run(rest),
         Some((measure, rest)) if measure == "named" => exit(named::run(rest)),
         Some((measure, rest)) if measure == "parity" => exit(parity::run(rest)),
+        Some((measure, rest)) if measure == "reach" => exit(reach::run(rest)),
         Some((measure, rest)) if measure == "resident" => exit(resident::run(rest)),
         Some((measure, rest)) if measure == "seed" => exit(seed::run(rest)),
         #[cfg(feature = "rivals")]
         Some((measure, rest)) if measure == "race" => exit(race::run(rest)),
         _ => {
             eprintln!(
-                "usage: bench merge chunk ... | fold ... | kinds ... | parity ... | resident <records> | seed ... | race <report.json> <trace.json>..."
+                "usage: bench merge chunk ... | fold ... | kinds ... | parity ... | reach <n> | resident <records> | seed ... | race <report.json> <trace.json>..."
             );
             ExitCode::FAILURE
         }

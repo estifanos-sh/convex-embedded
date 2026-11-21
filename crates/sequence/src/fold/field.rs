@@ -454,6 +454,7 @@ impl Fold {
             }
             self.put(op, &seen, at, ordinal(op_at), pending)?;
         }
+        self.reach.seal();
         if !pending {
             self.settled(at, ops);
         }
@@ -818,6 +819,7 @@ impl Fold {
                 }
             }
         }
+        self.reach.seal();
         if let Some(error) = refused.or_else(|| self.nests(&ops).err()) {
             for (undo, op) in ops.iter().enumerate().rev() {
                 self.unput(op, at, ordinal(undo));
@@ -1499,6 +1501,7 @@ impl Fold {
                 self.settle_seat(&op, (at, seat.3), carried)?;
             }
         }
+        self.reach.seal();
         Ok(())
     }
 
