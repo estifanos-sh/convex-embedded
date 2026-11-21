@@ -64,6 +64,9 @@ import { Row } from "../../src/sequence/chunk/op";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
 import { e } from "../../src/schema/values";
 import { Heads } from "../../src/server/heads";
+import { Registers } from "../../src/component/sequenced/keyed";
+import { Routes } from "../../src/component/sequenced/route";
+import { Store as Docs } from "./store";
 import { Installation } from "../../src/server/installation";
 import type { Pushed as Record0 } from "../../src/server/batch";
 import type { Edited } from "../../src/sequence/chunk/fold";
@@ -1807,6 +1810,48 @@ const status = async (
 
 /** §2.6: a page of P rows reads P documents in 1 range, as plain Convex's does; a change reported
  * costs one chunk answer a changed field. */
+/** fields/log.yaml, Adopted: the documents a map's render reads of its keys (`Registers.all`) at
+ * `keys` keys each written `writes` times, every write known. */
+const registers = async (keys: number, writes: number): Promise<Line> => {
+  const tables = new Docs();
+  const route = { kind: "map", path: [] } as const;
+  await tables.run(async ({ db }) => {
+    for (let stamp = 0; stamp < writes; stamp++)
+      await Registers.store(
+        db as never,
+        "r",
+        Array.from({ length: keys }, (_, at) => ({
+          slot: Routes.slot([]),
+          route,
+          key: `k${at}`,
+          stamp,
+          writer: "0".repeat(32),
+          counter: stamp * keys + at + 1,
+          index: 0,
+          value: stamp,
+        })),
+      );
+  });
+  const before = tables.counted.documents;
+  tables.counted.ranges = 0;
+  const won = await tables.run(
+    async ({ db }) => await Registers.all(db as never, "r", route, [], () => true),
+  );
+  const read = tables.counted.documents - before;
+  const ranges = tables.counted.ranges;
+  const wrong = [...won.values()].filter(({ value }) => value !== writes - 1).length;
+  return {
+    gate: "registers",
+    keys,
+    "writes a key": writes,
+    "documents read": read,
+    "documents a key": read / keys,
+    "index ranges": ranges,
+    "winners wrong": wrong + keys - won.size,
+    pass: wrong === 0 && won.size === keys,
+  };
+};
+
 /** mutations/replay.yaml, Runs; fields/merge.yaml, Turn: a push call's held field over `records`
  * records of one device typing a char each, formed into runs as the push forms them (every
  * record left prepared, the first `short` run, the rest unrun) over the call's `S` (`Heads`). Counts
@@ -2765,6 +2810,12 @@ export class ComponentGate {
       lines.push(await status(3_000, 3, false, 7));
       lines.push(await status(3, 20, true, 8));
       lines.push(await status(3, 2_300, true, 8));
+    }
+    if (want("registers")) {
+      lines.push(await registers(20, 1));
+      const [small, large] = [await registers(20, 10), await registers(20, 100)];
+      const ratio = Number(large["documents a key"]) / Number(small["documents a key"]);
+      lines.push(small, { ...large, ratio, pass: large.pass && ratio <= 2 });
     }
     if (want("heads")) {
       const [small, large] = [await heads(40, 8), await heads(400, 8)];

@@ -131,7 +131,9 @@ export class Registers {
     return winner === undefined ? undefined : winner.value !== undefined;
   }
 
-  /** {@link Adopted} */
+  /** {@link Adopted}: each key's winner is the newest write `known` answers, `by_key` holding a
+   * key's writes in `order`; the read steps past a key at its first write the winner overwrote,
+   * so a key costs the writes down to that one, not its history. */
   static async all(
     this: void,
     db: QueryCtx["db"],
@@ -147,10 +149,25 @@ export class Registers {
       if (held === undefined || order(held, write) < 0) out.set(write.key, write);
     };
     for (const write of writes) if (known(write.writer, write.counter)) put(write);
-    for await (const doc of db
-      .query("fieldKeys")
-      .withIndex("by_key", (q) => q.eq("field", field).eq("slot", slot)))
-      if (known(doc.writer, doc.counter))
+    let below: string | undefined;
+    for (let more = true; more;) {
+      more = false;
+      const before = below;
+      let won: string | undefined;
+      for await (const doc of db
+        .query("fieldKeys")
+        .withIndex("by_key", (q) =>
+          before === undefined
+            ? q.eq("field", field).eq("slot", slot)
+            : q.eq("field", field).eq("slot", slot).lt("key", before),
+        )
+        .order("desc")) {
+        if (doc.key === won) {
+          below = won;
+          more = true;
+          break;
+        }
+        if (!known(doc.writer, doc.counter)) continue;
         put({
           slot,
           route,
@@ -161,6 +178,9 @@ export class Registers {
           index: doc.index,
           value: doc.value as Value | undefined,
         });
+        won = doc.key;
+      }
+    }
     return out;
   }
 
