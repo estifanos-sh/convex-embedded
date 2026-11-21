@@ -243,7 +243,7 @@ fn shift(delta: &mut FxHashMap<String, i64>, table: &str, before: i64, after: i6
 /// The inverse of one staged change, kept once a nested run marks a point to roll back to.
 enum Undo {
     Row(usize, Touched, Set),
-    Added,
+    Added(usize),
     Mapping { key: Option<String> },
 }
 
@@ -271,6 +271,12 @@ pub(crate) struct Run {
     /// Each table's hosted id length, read once a run.
     hosted: FxHashMap<String, usize>,
     undo: Option<Vec<Undo>>,
+    /// Where in `undo` each row's latest entry sits, by its place in `rows`. A row whose entry
+    /// stands at or past `fence` needs no second one: a rewind to any open mark pops back to the
+    /// first, which holds the row as that mark found it.
+    saved: FxHashMap<usize, u32>,
+    /// The `undo` length when the latest mark was taken, never below the innermost open mark.
+    fence: u32,
     orders: Vec<Ordered>,
     /// Per table, the rows the run inserted and has not deleted, less the stored rows it deleted.
     delta: FxHashMap<String, i64>,
@@ -399,6 +405,8 @@ impl Run {
             mapped: FxHashSet::default(),
             hosted: FxHashMap::default(),
             undo: None,
+            saved: FxHashMap::default(),
+            fence: 0,
             orders: Vec::new(),
             delta: FxHashMap::default(),
         }
@@ -542,8 +550,19 @@ impl Run {
         let key = key(table, id);
         if let Some(&index) = self.at.get(&key) {
             if let Some(undo) = &mut self.undo {
-                let mask = self.masks.get(index).cloned().unwrap_or(Set::Untracked);
-                undo.push(Undo::Row(index, self.rows[index].clone(), mask));
+                let saved = self.saved.get(&index).is_some_and(|&at| {
+                    at >= self.fence
+                        && matches!(
+                            undo.get(at as usize),
+                            Some(Undo::Row(held, ..) | Undo::Added(held)) if *held == index
+                        )
+                });
+                if !saved {
+                    let mask = self.masks.get(index).cloned().unwrap_or(Set::Untracked);
+                    self.saved
+                        .insert(index, u32::try_from(undo.len()).unwrap_or(u32::MAX));
+                    undo.push(Undo::Row(index, self.rows[index].clone(), mask));
+                }
             }
             return index;
         }
@@ -556,10 +575,13 @@ impl Run {
             deleted: false,
             write: None,
         });
+        let index = self.rows.len() - 1;
         if let Some(undo) = &mut self.undo {
-            undo.push(Undo::Added);
+            self.saved
+                .insert(index, u32::try_from(undo.len()).unwrap_or(u32::MAX));
+            undo.push(Undo::Added(index));
         }
-        self.rows.len() - 1
+        index
     }
 
     fn map(&mut self, mapping: IdMapping) {
@@ -584,7 +606,8 @@ impl Run {
 
     fn mark(&mut self) -> u32 {
         let undo = self.undo.get_or_insert_with(Vec::new);
-        u32::try_from(undo.len()).unwrap_or(u32::MAX)
+        self.fence = u32::try_from(undo.len()).unwrap_or(u32::MAX);
+        self.fence
     }
 
     /// Drops the undo log back to `mark`, which no enclosing call can roll back to any longer.
@@ -593,8 +616,12 @@ impl Run {
             return;
         };
         undo.truncate(usize::try_from(mark).unwrap_or(usize::MAX));
+        self.fence = self
+            .fence
+            .min(u32::try_from(undo.len()).unwrap_or(u32::MAX));
         if undo.is_empty() {
             self.undo = None;
+            self.saved.clear();
         }
     }
 
@@ -604,6 +631,7 @@ impl Run {
         };
         let mark = usize::try_from(mark).unwrap_or(usize::MAX);
         self.orders.clear();
+        self.fence = self.fence.min(u32::try_from(mark).unwrap_or(u32::MAX));
         while undo.len() > mark {
             let Some(step) = undo.pop() else { break };
             match step {
@@ -615,7 +643,7 @@ impl Run {
                         *held = set;
                     }
                 }
-                Undo::Added => {
+                Undo::Added(_) => {
                     if let Some(row) = self.rows.pop() {
                         shift(&mut self.delta, &row.table, contribution(&row), 0);
                         self.at.remove(&key(&row.table, &row.id));

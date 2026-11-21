@@ -231,6 +231,35 @@ fn staged(dir: &Path, staged: Staged, n: usize) -> Result<u64, StorageError> {
     Ok(usage.blocks)
 }
 
+/// The bytes a run holds while one open nested call has patched one row `n` times: its undo log
+/// keeps the row's prior state once, not once a write.
+fn nested_rewrite(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let path = fresh(dir, &format!("scale-nested-rewrite-{n}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
+    store.migration().prepare(&items())?;
+    start(&store)?;
+    insert(&store, 0)?;
+    let mark = store.run().mark()?;
+    let (usage, ran) = HEAP.measure(|| -> Result<(), StorageError> {
+        for _ in 0..n {
+            patch(&store, 0)?;
+        }
+        Ok(())
+    });
+    ran?;
+    store.run().release(mark)?;
+    store.run().finish(RunFinish::Threw)?;
+    Ok(u64::try_from(usage.live).unwrap_or_default())
+}
+
 /// The bytes a run holds after `n` nested mutations each patched one row and were released.
 fn nested(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let path = fresh(dir, &format!("scale-nested-{n}"));
@@ -1450,6 +1479,14 @@ fn plans(dir: &Path) -> Result<bool, StorageError> {
         1_000,
         nested(dir, 1_000)?,
         nested(dir, 10_000)?,
+    );
+    flat &= super::flat(
+        "S12",
+        "nested rewrite",
+        "bytes held",
+        1_000,
+        nested_rewrite(dir, 1_000)?,
+        nested_rewrite(dir, 10_000)?,
     );
     Ok(flat)
 }
