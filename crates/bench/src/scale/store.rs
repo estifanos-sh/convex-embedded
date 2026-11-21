@@ -1191,13 +1191,59 @@ fn queuing(dir: &Path, n: usize, session: bool) -> Result<(Cost, u64), StorageEr
     Ok((cost, entries as u64))
 }
 
+/// One frame of `n` rows it inserts, each also patched, placed once: the comparisons its lookups
+/// of its own inserts took.
+fn wide(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let store = sessioned(dir, 1, true)?;
+    let images = (0..n)
+        .map(|at| {
+            let mut value = Object::new();
+            value.insert("text", number(at));
+            storage::push::Image::Value {
+                table: NOTES.to_owned(),
+                row_id: note(1_000_000 + at),
+                value: Value::Object(value),
+                collaborative: Vec::new(),
+                creation_time: 1.0,
+            }
+        })
+        .collect();
+    let frame = storage::push::Frame {
+        author: 2,
+        counter: 1,
+        stamp: 1,
+        needs: Vec::new(),
+        inserts: (0..n)
+            .map(|at| storage::push::Insert {
+                table: NOTES.to_owned(),
+                local_id: note(1_000_000 + at),
+            })
+            .collect(),
+        fields: Vec::new(),
+        held: Vec::new(),
+        images,
+        unset: Vec::new(),
+    };
+    let before = storage::COMPARED.load(std::sync::atomic::Ordering::Relaxed);
+    store.session().place(&[frame])?;
+    Ok(storage::COMPARED.load(std::sync::atomic::Ordering::Relaxed) - before)
+}
+
 /// docs/spec/sync/peers.yaml, Placed: a batch of frames placed in one commit over `n` rows the
 /// session already placed `n` frames on, and the queuing commit with a session open and with
 /// none; a store with no session writes no session entry.
 pub(crate) fn sessions(dir: &Path) -> Result<bool, StorageError> {
     let (n, m) = (1_000, 10_000);
     let (at, at_m) = (placing(dir, n)?, placing(dir, m)?);
-    let mut flat = true;
+    let (wide_n, wide_m) = (wide(dir, 100)?, wide(dir, 1_000)?);
+    let mut flat = super::linear(
+        "E2",
+        "frame width",
+        "comparisons a frame placed",
+        100,
+        wide_n,
+        wide_m,
+    );
     for (unit, small, large) in [
         (
             "bytes allocated a frame placed",

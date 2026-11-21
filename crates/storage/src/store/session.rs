@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use value::{Object, Value};
 
 use super::{CommitOptions, CommitResult, CommitSource, RowKey, StorageError, Txn};
@@ -47,44 +47,77 @@ struct Staged {
 #[derive(Default)]
 struct Rows(FxHashMap<(String, String), Staged>);
 
-/// The fields `image` of `frame` sets, each with the value it sets, and those it removes.
-fn written<'f>(frame: &'f Frame, at: usize, value: &'f Value) -> Vec<(&'f str, Option<&'f Value>)> {
-    let mut fields: Vec<(&str, Option<&Value>)> =
-        value.as_object().map_or_else(Vec::new, |object| {
-            object
-                .entries()
-                .map(|(name, value)| (&**name, Some(value)))
-                .collect()
-        });
-    for unset in &frame.unset {
-        if usize::try_from(unset.image).ok() == Some(at) {
-            fields.extend(unset.fields.iter().map(|name| (name.as_str(), None)));
+/// The fields each image of a frame unsets, by the place of the image.
+struct Unsets<'f>(FxHashMap<usize, Vec<&'f str>>);
+
+impl<'f> Unsets<'f> {
+    fn new(frame: &'f Frame) -> Self {
+        let mut by_image: FxHashMap<usize, Vec<&str>> = FxHashMap::default();
+        for unset in &frame.unset {
+            if let Ok(at) = usize::try_from(unset.image) {
+                by_image
+                    .entry(at)
+                    .or_default()
+                    .extend(unset.fields.iter().map(String::as_str));
+            }
         }
+        Self(by_image)
     }
-    fields
+
+    /// The fields image `at` sets, each with the value it sets, and those it removes.
+    fn written(&self, at: usize, value: &'f Value) -> Vec<(&'f str, Option<&'f Value>)> {
+        #[cfg(feature = "bench")]
+        crate::COMPARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut fields: Vec<(&str, Option<&Value>)> =
+            value.as_object().map_or_else(Vec::new, |object| {
+                object
+                    .entries()
+                    .map(|(name, value)| (&**name, Some(value)))
+                    .collect()
+            });
+        if let Some(names) = self.0.get(&at) {
+            fields.extend(names.iter().map(|name| (*name, None)));
+        }
+        fields
+    }
 }
 
-/// Whether `frame` inserts the row `table` and `row_id` name.
-fn inserts(frame: &Frame, table: &str, row_id: &str) -> bool {
-    frame
-        .inserts
-        .iter()
-        .any(|insert| insert.table == table && insert.local_id == row_id)
+/// The rows a frame inserts, by table and id.
+struct Inserts<'f>(FxHashSet<(&'f str, &'f str)>);
+
+impl<'f> Inserts<'f> {
+    fn new(frame: &'f Frame) -> Self {
+        Self(
+            frame
+                .inserts
+                .iter()
+                .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
+                .collect(),
+        )
+    }
+
+    fn holds(&self, table: &str, row_id: &str) -> bool {
+        #[cfg(feature = "bench")]
+        crate::COMPARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.0.contains(&(table, row_id))
+    }
 }
 
 /// The frame's held writes, each naming its row by the place of the image that writes it.
 pub(super) fn held(images: &[Image], rows: &[HeldRow]) -> Result<Vec<HeldWrite>, StorageError> {
+    let mut places: FxHashMap<(&str, &str), usize> = FxHashMap::default();
+    for (at, image) in images.iter().enumerate() {
+        if let Image::Value { table, row_id, .. } = image {
+            places.entry((table, row_id)).or_insert(at);
+        }
+    }
     rows.iter()
         .map(|row| {
-            let image = images
-                .iter()
-                .position(|image| {
-                    matches!(image, Image::Value { table, row_id, .. }
-                        if *table == row.table && *row_id == row.row_id)
-                })
+            let image = places
+                .get(&(&*row.table, &*row.row_id))
                 .ok_or_else(unimaged)?;
             Ok(HeldWrite {
-                image: u32::try_from(image).map_err(|_| unimaged())?,
+                image: u32::try_from(*image).map_err(|_| unimaged())?,
                 name: row.name.clone(),
                 counter: row.counter,
                 argument: row.argument.clone(),
@@ -193,6 +226,7 @@ impl Txn<'_> {
         };
         self.driver.keys(&mut |keys| {
             let bytes = keys.session_frame_write(&identity, frame)?;
+            let (inserts, unsets) = (Inserts::new(frame), Unsets::new(frame));
             for (at, image) in frame.images.iter().enumerate() {
                 match image {
                     Image::Value {
@@ -202,7 +236,7 @@ impl Txn<'_> {
                         creation_time,
                         ..
                     } => {
-                        let inserted = inserts(frame, table, row_id);
+                        let inserted = inserts.holds(table, row_id);
                         if inserted {
                             keys.session_cell_write(
                                 &identity,
@@ -223,7 +257,7 @@ impl Txn<'_> {
                                 .session_cell(&identity, table, row_id, ROW)?
                                 .is_some_and(|cell| cell.did == Did::Inserted);
                         let prior = before.get(at).and_then(Option::as_ref);
-                        for (field, _) in written(frame, at, value) {
+                        for (field, _) in unsets.written(at, value) {
                             let base = match keys.session_cell(&identity, table, row_id, field)? {
                                 Some(cell) => cell.base,
                                 None if placed => Base::Inserted,
@@ -289,6 +323,7 @@ impl Txn<'_> {
                 frame.stamp = head.stamp;
                 keys.session_head_write(&identity, head)?;
                 keys.session_frame_write(&identity, &frame)?;
+                let (inserts, unsets) = (Inserts::new(&frame), Unsets::new(&frame));
                 let unsent = Rank {
                     stamp: Rank::UNSENT,
                     author: head.me,
@@ -302,8 +337,8 @@ impl Txn<'_> {
                             value,
                             ..
                         } => {
-                            let mut fields = written(&frame, at, value);
-                            if inserts(&frame, table, row_id) {
+                            let mut fields = unsets.written(at, value);
+                            if inserts.holds(table, row_id) {
                                 fields.push((ROW, None));
                             }
                             (table, row_id, fields)
@@ -469,6 +504,7 @@ impl Txn<'_> {
             author: frame.author,
             counter: frame.counter,
         };
+        let (inserts, unsets) = (Inserts::new(frame), Unsets::new(frame));
         for (at, image) in frame.images.iter().enumerate() {
             match image {
                 Image::Deleted { table, row_id } => {
@@ -481,8 +517,8 @@ impl Txn<'_> {
                     creation_time,
                     ..
                 } => {
-                    let insert = inserts(frame, table, row_id);
-                    let fields = written(frame, at, value);
+                    let insert = inserts.holds(table, row_id);
+                    let fields = unsets.written(at, value);
                     self.session_value_place(
                         rows,
                         placed,
@@ -676,6 +712,7 @@ impl Txn<'_> {
         let Some(frame) = self.session_frame(rank.author, rank.counter)? else {
             return Ok(());
         };
+        let unsets = Unsets::new(&frame);
         for (at, image) in frame.images.iter().enumerate() {
             if let Image::Value {
                 table: written_table,
@@ -685,7 +722,8 @@ impl Txn<'_> {
             } = image
                 && written_table == table
                 && row_id == id
-                && let Some((_, value)) = written(&frame, at, value)
+                && let Some((_, value)) = unsets
+                    .written(at, value)
                     .into_iter()
                     .find(|(name, _)| *name == field)
             {
