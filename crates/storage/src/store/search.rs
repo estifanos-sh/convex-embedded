@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::data::Sink;
 use crate::keyspace::search::{
-    self, Entry, Ranked, Ranking, Terms, UNIQUE_TERMS, Weight, rank, sort,
+    self, Entry, Ranked, Ranking, Terms, Totals, UNIQUE_TERMS, Weight, rank, sort,
 };
 use crate::objects::Objects;
 use crate::types::{SearchRanked, SearchRow, SearchSpec};
@@ -251,67 +251,64 @@ impl Txn<'_> {
                     .binary_search_by_key(&number, |(held, _)| *held)
                     .is_ok()
             };
-            documents
-                .search(index, &mut |search| {
-                    let mut totals = search.totals()?;
-                    // The rows the staged ones replace, each term the query may score that they
-                    // hold counted out of its document frequency.
-                    let mut replaced: BTreeMap<String, u64> = BTreeMap::new();
-                    for (row, stored) in &replacing {
-                        let Some(head) = search.head(*row)? else {
-                            continue;
-                        };
-                        totals.remove(&head);
-                        for (term, _) in stored {
-                            if terms.exact(term) || terms.expands(term) {
-                                *replaced.entry(term.clone()).or_default() += 1;
-                            }
-                        }
+            documents.search(index, &mut |mut search| {
+                let mut totals = match search.as_deref_mut() {
+                    Some(search) => search.totals()?,
+                    None => Totals::default(),
+                };
+                // The rows the staged ones replace, each term the query may score that they
+                // hold counted out of its document frequency.
+                let replaced = replaced_terms(&mut search, &replacing, &terms, &mut totals)?;
+                for head in &totals_staged {
+                    totals.add(head);
+                }
+                if totals.rows == 0 {
+                    empty = true;
+                    return Ok(());
+                }
+                let admitted = |term: &str, documents: u64| {
+                    documents.saturating_sub(replaced.get(term).copied().unwrap_or(0))
+                };
+                // Convex keeps the spelled and filter terms, then the smallest prefixed
+                // terms to its cap.
+                let mut chosen = Vec::new();
+                for term in &terms.exact {
+                    if staged_terms.contains_key(term.as_str())
+                        || admitted(term, stored_documents(&mut search, term)?) > 0
+                    {
+                        chosen.push((term.clone(), true));
                     }
-                    for head in &totals_staged {
-                        totals.add(head);
-                    }
-                    if totals.rows == 0 {
-                        empty = true;
-                        return Ok(());
-                    }
-                    let admitted = |term: &str, documents: u64| {
-                        documents.saturating_sub(replaced.get(term).copied().unwrap_or(0))
-                    };
-                    // Convex keeps the spelled and filter terms, then the smallest prefixed
-                    // terms to its cap.
-                    let mut chosen = Vec::new();
-                    for term in &terms.exact {
-                        if staged_terms.contains_key(term.as_str())
-                            || admitted(term, search.documents(term)?) > 0
-                        {
-                            chosen.push((term.clone(), true));
-                        }
-                    }
-                    let needed = UNIQUE_TERMS.saturating_sub(chosen.len() + filters);
-                    let mut expanding = search.expansions(&terms, needed, &|term, documents| {
+                }
+                let needed = UNIQUE_TERMS.saturating_sub(chosen.len() + filters);
+                let mut expanding = match search.as_deref_mut() {
+                    Some(search) => search.expansions(&terms, needed, &|term, documents| {
                         admitted(term, documents) > 0
-                    })?;
-                    expanding.extend(
-                        staged_terms
-                            .keys()
-                            .filter(|term| terms.expands(term))
-                            .map(|term| (*term).to_owned()),
-                    );
-                    expanding.sort_unstable();
-                    expanding.dedup();
-                    chosen.extend(expanding.into_iter().take(needed).map(|term| (term, false)));
-                    chosen.sort_unstable();
-                    for (term, exact) in chosen {
-                        let frequency = admitted(&term, search.documents(&term)?).saturating_add(
+                    })?,
+                    None => Vec::new(),
+                };
+                expanding.extend(
+                    staged_terms
+                        .keys()
+                        .filter(|term| terms.expands(term))
+                        .map(|term| (*term).to_owned()),
+                );
+                expanding.sort_unstable();
+                expanding.dedup();
+                chosen.extend(expanding.into_iter().take(needed).map(|term| (term, false)));
+                chosen.sort_unstable();
+                for (term, exact) in chosen {
+                    let frequency = admitted(&term, stored_documents(&mut search, &term)?)
+                        .saturating_add(
                             u64::try_from(staged_terms.get(term.as_str()).copied().unwrap_or(0))
                                 .unwrap_or(u64::MAX),
                         );
-                        scored.push((term, Weight::new(totals, exact, frequency)));
-                    }
-                    merged(search, &scored, &excluded, wanted, &mut ranking)
-                })
-                .map(|_| ())
+                    scored.push((term, Weight::new(totals, exact, frequency)));
+                }
+                match search {
+                    Some(search) => merged(search, &scored, &excluded, wanted, &mut ranking),
+                    None => Ok(()),
+                }
+            })
         })?;
         if empty {
             return Ok((Vec::new(), 0));
@@ -322,6 +319,42 @@ impl Txn<'_> {
         })?;
         Ok(ranking.ranked())
     }
+}
+
+/// Counts out of `totals` each stored row `replacing` names, and returns each term the query may
+/// score that those rows hold, with the rows holding it.
+fn replaced_terms(
+    search: &mut Option<&mut search::Search<'_, '_>>,
+    replacing: &Replaced,
+    terms: &Terms,
+    totals: &mut Totals,
+) -> Result<BTreeMap<String, u64>, StorageError> {
+    let mut replaced = BTreeMap::new();
+    let Some(search) = search.as_deref_mut() else {
+        return Ok(replaced);
+    };
+    for (row, stored) in replacing {
+        let Some(head) = search.head(*row)? else {
+            continue;
+        };
+        totals.remove(&head);
+        for (term, _) in stored {
+            if terms.exact(term) || terms.expands(term) {
+                *replaced.entry(term.clone()).or_default() += 1;
+            }
+        }
+    }
+    Ok(replaced)
+}
+
+/// How many stored rows hold `term`; none when the index holds nothing.
+fn stored_documents(
+    search: &mut Option<&mut search::Search<'_, '_>>,
+    term: &str,
+) -> Result<u64, StorageError> {
+    search
+        .as_deref_mut()
+        .map_or(Ok(0), |search| search.documents(term))
 }
 
 /// Scores every stored row the `scored` terms' postings hold, document at a time: the terms'

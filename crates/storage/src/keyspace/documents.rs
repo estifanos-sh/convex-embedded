@@ -1594,13 +1594,15 @@ impl Documents<'_, '_> {
         indexed
     }
 
-    /// Runs `work` on the search index named `name` of this partition; `None` when the partition
-    /// or the index holds nothing.
+    /// Runs `work` on the search index named `name` of this partition, or on none when the
+    /// partition or the index holds nothing.
     pub(crate) fn search(
         &mut self,
         name: &str,
-        work: &mut dyn FnMut(&mut super::search::Search<'_, '_>) -> Result<(), StorageError>,
-    ) -> Result<Option<()>, StorageError> {
+        work: &mut dyn FnMut(
+            Option<&mut super::search::Search<'_, '_>>,
+        ) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
         let layout = self.layout;
         let Some(index) = layout.search.iter().find(|index| index.name == name) else {
             return Err(StorageError::Unsatisfiable(format!(
@@ -1608,19 +1610,19 @@ impl Documents<'_, '_> {
                 self.table
             )));
         };
-        let Some(prefix) = self.partition(false)? else {
-            return Ok(None);
+        let base = match self.partition(false)? {
+            Some(prefix) => self.search_base(&prefix, index, false)?,
+            None => None,
         };
-        let Some(base) = self.search_base(&prefix, index, false)? else {
-            return Ok(None);
-        };
-        work(&mut super::search::Search::new(
-            self.keys,
-            base,
-            self.table,
-            self.identity,
-        ))
-        .map(Some)
+        match base {
+            Some(base) => work(Some(&mut super::search::Search::new(
+                self.keys,
+                base,
+                self.table,
+                self.identity,
+            ))),
+            None => work(None),
+        }
     }
 
     /// The documents `found` names, each by id and creation time, read in order into `visit`.
