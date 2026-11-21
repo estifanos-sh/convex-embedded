@@ -12,9 +12,7 @@ export const pass = internalMutation({
   returns: v.null(),
   handler: async (ctx, { key }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
-    await new Pass(ctx).run(key, async (work) =>
-      (await new Collect(ctx.db).step(work)) ? work : null,
-    );
+    await new Pass(ctx).run(key, (work) => new Collect(ctx.db).step(work));
     return null;
   },
 });

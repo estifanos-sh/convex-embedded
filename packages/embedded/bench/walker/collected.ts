@@ -5,6 +5,7 @@
  * ranges walk before the first document they delete, and over the whole pass.
  */
 import { Collect } from "../../src/component/sequenced/collect";
+import type { Work } from "../../src/component/pass";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import type { Collected } from "../../../../docs/spec/fields/log.yaml";
 
@@ -132,22 +133,25 @@ export class CollectCost {
         model.table("fieldLog").insert({ field, ts, seq: 0, writer: "w", counter: at, row: 1 });
         model.table("fieldShown").insert({ field, writer: "w", counter: at });
         model.table("fieldIds").insert({ field, writer: "w", lo: at, hi: at, k: "k" });
-        model.table("fieldPages").insert({ field, slot: "s", k: `k${String(at).padStart(9, "0")}`, body: "" });
+        model
+          .table("fieldPages")
+          .insert({ field, slot: "s", k: `k${String(at).padStart(9, "0")}`, body: "" });
       }
       model.table("fieldControl").insert({ field });
     }
     const collect = new Collect(model.db as never);
-    const work = { table: "notes", rowId: "n", fields };
+    let work: Work = { pass: "collect", table: "notes", rowId: "n", fields };
     let steps = 0;
     let most = 0;
     let walked = 0;
     for (;;) {
       model.walked = 0;
-      const more = await collect.step(work);
+      const left = await collect.step(work);
       steps += 1;
       most = Math.max(most, model.walked);
       walked += model.walked;
-      if (!more) break;
+      if (left === null) break;
+      work = left;
       if (steps > 4 * documents) throw new EmbeddedInvariantError("collected: the pass never ends");
     }
     for (const table of model.tables.values())

@@ -1169,7 +1169,9 @@ Collected:
     concurrent wake finds it, the live mark and then the rendered document first, so a feed of a
     field being collected answers nothing from the pass's first step, as it did when the rendered
     document went first, and none reads a log the pass has begun as one a restore moved back
-    (sync/drift.yaml, Diverged), and the shown marks after the log. A row deleted by a plain mutation has no event of its own: a device's
+    (sync/drift.yaml, Diverged), and the shown marks after the log. A step resumes in the index of the
+    table it stopped in after the last document it deleted, so it walks none of the index entries
+    the steps before it deleted (principles.Cost). A row deleted by a plain mutation has no event of its own: a device's
     refused write to it, or the next settle of one of its fields, finds the row gone and starts the
     pass, and until one of those comes its documents stay. A refused write looks on its push's
     stale snapshot, which no limit of the push counts, so a refusal after a run that spent the push's

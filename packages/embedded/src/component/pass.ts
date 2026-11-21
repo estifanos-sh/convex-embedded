@@ -14,6 +14,9 @@ export const workValidator = v.object({
   table: v.string(),
   rowId: v.string(),
   fields: v.array(v.string()),
+  resume: v.optional(
+    v.object({ field: v.number(), range: v.number(), after: v.optional(v.any()) }),
+  ),
 });
 
 export type Work = Infer<typeof workValidator>;

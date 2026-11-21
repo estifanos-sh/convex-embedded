@@ -78,6 +78,7 @@ import type * as sequenced_placing from "../sequenced/placing.js";
 import type * as sequenced_ranks from "../sequenced/ranks.js";
 import type * as sequenced_render from "../sequenced/render.js";
 import type * as sequenced_replicas from "../sequenced/replicas.js";
+import type * as sequenced_resumed from "../sequenced/resumed.js";
 import type * as sequenced_route from "../sequenced/route.js";
 import type * as sequenced_same from "../sequenced/same.js";
 import type * as sequenced_seat from "../sequenced/seat.js";
@@ -175,6 +176,7 @@ const fullApi: ApiFromModules<{
   "sequenced/ranks": typeof sequenced_ranks;
   "sequenced/render": typeof sequenced_render;
   "sequenced/replicas": typeof sequenced_replicas;
+  "sequenced/resumed": typeof sequenced_resumed;
   "sequenced/route": typeof sequenced_route;
   "sequenced/same": typeof sequenced_same;
   "sequenced/seat": typeof sequenced_seat;

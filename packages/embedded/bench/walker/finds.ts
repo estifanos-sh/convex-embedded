@@ -20,8 +20,11 @@ class Stop extends Error {}
 const finding = async (run: () => unknown): Promise<number> => {
   const find = Array.prototype.find;
   let visited = 0;
-  Array.prototype.find = function counted(this: unknown[], predicate: (...args: never[]) => unknown) {
-    return find.call(this, (...args: never[]) => {
+  Array.prototype.find = function counted(
+    this: unknown[],
+    predicate: (...args: [unknown, number, unknown[]]) => unknown,
+  ) {
+    return find.call(this, (...args: [unknown, number, unknown[]]) => {
       visited += 1;
       return predicate(...args);
     });
@@ -54,7 +57,7 @@ export class FindCost {
       },
       row,
       index: 0,
-      at: [at + 1, 0],
+      at: { ts: BigInt(at + 1), seq: 0 },
     }));
     const ids = { key: async () => "k" } as unknown as Ids;
     const tree = {
