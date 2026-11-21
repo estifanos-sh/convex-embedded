@@ -1833,6 +1833,17 @@ impl Bench {
         self.keys.verify_audience(&name);
     }
 
+    /// The entries the keys would write to the store at the end of this turn.
+    #[must_use]
+    pub fn unkept(&self) -> usize {
+        self.keys
+            .unkept
+            .logs
+            .iter()
+            .map(|(_, entries)| entries.len())
+            .sum()
+    }
+
     /// Adds `user`, whose account log the keys hold, to the audience row `row` of `table`: its
     /// `Add` signed and its one wrap.
     ///
@@ -1843,7 +1854,9 @@ impl Bench {
         audience: (&str, &str),
         user: &str,
         root: [u8; 32],
+        verified: bool,
     ) -> Result<(), String> {
+        let _ = verified;
         let name = (audience.0.to_owned(), audience.1.to_owned());
         self.keys.users.insert(user.to_owned(), Some(vec![root]));
         let member = self.keys.member(user).ok_or("a member account held")?;

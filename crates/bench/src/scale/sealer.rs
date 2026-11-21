@@ -380,7 +380,7 @@ fn size(seed: Digest, n: usize) -> Result<Counted, String> {
     audience(&mut entropy, "added", &owner, &members, &mut held).map_err(fail)?;
     let mut keys = Sealing::load(&owner.seed, "owner", held)?;
     let before = keys.counted();
-    keys.add((TABLE, "added"), "late", late.root().map_err(fail)?)?;
+    keys.add((TABLE, "added"), "late", late.root().map_err(fail)?, false)?;
     counted.add_wrapped = delta(keys.counted(), before, WRAPPED);
     Ok(counted)
 }
@@ -592,12 +592,22 @@ fn race(seed: Digest, n: usize) -> Result<Raced, String> {
     let mut device_a = Sealing::load(&a.seed, "a", held_a)?;
     let mut device_b = Sealing::load(&b.seed, "b", held_b)?;
     let mut deployment = Deployment { root, entries };
-    device_a.add((TABLE, "race"), "joining", joining.root().map_err(fail)?)?;
-    device_b.add((TABLE, "race"), "joining", joining.root().map_err(fail)?)?;
+    device_a.add(
+        (TABLE, "race"),
+        "joining",
+        joining.root().map_err(fail)?,
+        false,
+    )?;
+    device_b.add(
+        (TABLE, "race"),
+        "joining",
+        joining.root().map_err(fail)?,
+        false,
+    )?;
     let mut raced = Raced::default();
     raced.appends += deployment.appended(&mut device_a);
     raced.appends += deployment.appended(&mut device_b);
-    device_a.add((TABLE, "race"), "late", late.root().map_err(fail)?)?;
+    device_a.add((TABLE, "race"), "late", late.root().map_err(fail)?, false)?;
     raced.appends += deployment.appended(&mut device_a);
     deployment.served(&mut device_a);
     deployment.served(&mut device_b);
@@ -605,6 +615,227 @@ fn race(seed: Digest, n: usize) -> Result<Raced, String> {
         + deployment.apart(&device_b.log((TABLE, "race")));
     raced.held = u64::try_from(deployment.entries.len()).unwrap_or(u64::MAX);
     Ok(raced)
+}
+
+/// What a device took that it must refuse, each 0 or 1 (docs/spec/sync/keys.yaml, Added, Rooted,
+/// Held; docs/spec/fields/sealed.yaml, Envelope): a member added under an account root naming
+/// another user, or one `verified: true` refuses for want of a pin; a value sealed under another
+/// row's keyring answered for this one; a value refused for a planted sender record ahead of its
+/// writer's; and a forged entry kept for the store.
+#[derive(Clone, Copy, Default)]
+struct Forged {
+    misnamed: u64,
+    unpinned: u64,
+    substituted: u64,
+    planted: u64,
+    persisted: u64,
+}
+
+fn copied(held: &KeyringsHeld) -> KeyringsHeld {
+    KeyringsHeld {
+        logs: held.logs.clone(),
+        wraps: held.wraps.clone(),
+        senders: held.senders.clone(),
+    }
+}
+
+/// The deployment's answers that substitute the audience row `other_root` roots for the row
+/// "target": its root found for the row, its entries and the device's wrap.
+fn substitute(
+    other_root: Digest,
+    entries: &[KeyringEntry],
+    wrap: &KeyringWrap,
+) -> Vec<remote::KeyringAnswer> {
+    let root = Hex::encode(&other_root);
+    let mut answered = Vec::with_capacity(entries.len());
+    for (at, held) in entries.iter().enumerate() {
+        let recipients = held
+            .recipients
+            .iter()
+            .map(|each| {
+                let mut recipient = value::Object::with_capacity(3);
+                let kind = if each.kind == 3 { "account" } else { "device" };
+                recipient.insert("kind", Value::String(kind.to_owned()));
+                recipient.insert("member", Value::String(Hex::encode(&each.member)));
+                recipient.insert("recipient", Value::Bytes(each.recipient.to_vec()));
+                Value::Object(recipient)
+            })
+            .collect();
+        let mut entry = value::Object::with_capacity(3);
+        entry.insert("at", number(at));
+        entry.insert("bytes", Value::Bytes(held.bytes.clone()));
+        entry.insert("recipients", Value::Array(recipients));
+        answered.push(Value::Object(entry));
+    }
+    let mut log = value::Object::with_capacity(2);
+    log.insert("length", number(entries.len()));
+    log.insert("entries", Value::Array(answered));
+    let mut wrapped = value::Object::with_capacity(3);
+    wrapped.insert("key", Value::String(Hex::encode(&wrap.key)));
+    wrapped.insert("recipient", Value::Bytes(wrap.recipient.to_vec()));
+    wrapped.insert("bytes", Value::Bytes(wrap.bytes.clone()));
+    let read = |key: String, value: Value| remote::KeyringAnswer::Read {
+        key,
+        result: Ok(value),
+    };
+    vec![
+        read(
+            format!("find:{TABLE}:target"),
+            Value::Array(vec![Value::String(root.clone())]),
+        ),
+        read(format!("entries:{root}"), Value::Object(log)),
+        read(format!("wrap:{root}"), Value::Object(wrapped)),
+    ]
+}
+
+fn forged(seed: Digest) -> Result<Forged, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let carol = Account::new(&mut entropy, "carol").map_err(fail)?;
+    let carol_root = carol.root().map_err(fail)?;
+    let mut forged = Forged::default();
+
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    carol.held(&mut entropy, false, &mut held).map_err(fail)?;
+    let (named, _) = audience(&mut entropy, "named", &owner, &[], &mut held).map_err(fail)?;
+    audience(&mut entropy, "pinned", &owner, &[], &mut held).map_err(fail)?;
+    let (other, _) = audience(&mut entropy, "other", &owner, &[], &mut held).map_err(fail)?;
+    let other_root = other
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let other_entries = held
+        .logs
+        .iter()
+        .find(|(root, _)| *root == other_root)
+        .map(|(_, entries)| entries.clone())
+        .ok_or("the other audience's log")?;
+    let other_wrap = held
+        .wraps
+        .iter()
+        .find(|wrap| wrap.root == other_root)
+        .map(|wrap| KeyringWrap {
+            root: wrap.root,
+            key: wrap.key,
+            member: wrap.member,
+            recipient: wrap.recipient,
+            bytes: wrap.bytes.clone(),
+        })
+        .ok_or("the other audience's wrap")?;
+    let mut keys = Sealing::load(&owner.seed, "owner", held)?;
+    let before = keys.counted()[WRAPPED];
+    drop(keys.add((TABLE, "named"), "bob", carol_root, false));
+    forged.misnamed = keys.counted()[WRAPPED] - before;
+    let before = keys.counted()[WRAPPED];
+    drop(keys.add((TABLE, "pinned"), "carol", carol_root, true));
+    forged.unpinned = keys.counted()[WRAPPED] - before;
+
+    let plain = Value::Null.encode();
+    drop(keys.seal((TABLE, "target"), FIELD, &plain));
+    keys.answer(substitute(other_root, &other_entries, &other_wrap));
+    forged.substituted = u64::from(keys.seal((TABLE, "target"), FIELD, &plain).is_ok());
+
+    let named_root = named
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let tip = named
+        .last()
+        .ok_or("an audience with no entries")?
+        .digest()
+        .map_err(fail)?;
+    let planted = Entry::signed(
+        &carol.device,
+        tip,
+        Op::Add {
+            member: Member {
+                kind: Kind::Account,
+                key: carol_root,
+            },
+            recipient: None,
+        },
+    )
+    .map_err(fail)?;
+    let mut entry = value::Object::with_capacity(2);
+    entry.insert("at", number(named.len()));
+    entry.insert("bytes", Value::Bytes(encoded(&planted, Entry::encode)));
+    let mut answer = value::Object::with_capacity(2);
+    answer.insert("length", number(named.len() + 1));
+    answer.insert("entries", Value::Array(vec![Value::Object(entry)]));
+    let before = keys.unkept();
+    keys.answer(vec![remote::KeyringAnswer::Read {
+        key: format!("entries:{}", Hex::encode(&named_root)),
+        result: Ok(Value::Object(answer)),
+    }]);
+    forged.persisted = u64::try_from(keys.unkept() - before)
+        .unwrap_or(u64::MAX)
+        .min(1);
+
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    audience(&mut entropy, "written", &owner, &[], &mut held).map_err(fail)?;
+    let record = held.senders.last().ok_or("a sender record")?;
+    let id = Hex::decode(&record.sender).ok_or("a sender id")?;
+    let mut ahead = id;
+    ahead[seal::HANDLE..].fill(0);
+    let plant = KeyringSender {
+        root: record.root,
+        key: record.key,
+        sender: Hex::encode(&ahead),
+        bytes: vec![0; 8],
+    };
+    let mut writer = Sealing::load(&owner.seed, "owner", copied(&held))?;
+    let envelope = writer.seal((TABLE, "written"), FIELD, &plain)?;
+    held.senders.push(plant);
+    let mut reader = Sealing::load(&owner.seed, "owner", held)?;
+    forged.planted = u64::from(reader.open((TABLE, "written"), FIELD, &envelope).is_err());
+    Ok(forged)
+}
+
+/// The race row's gate and counted lines, and whether it holds.
+fn raced(lines: &mut Vec<String>) -> Result<bool, String> {
+    let raced = (race([3; 32], 10)?, race([4; 32], 100)?);
+    let held = raced.0.apart == 0 && raced.1.apart == 0;
+    lines.push(super::gate(
+        "sealer: two devices race one Add",
+        "apart",
+        "entries",
+        (10, 100),
+        (raced.0.apart, raced.1.apart),
+        "= 0",
+        held,
+    ));
+    lines.push(format!(
+        "sealer: two devices race one Add: entries apart from the deployment's n {}; 10n {}; appends n {}; 10n {}; entries held n {}; 10n {}",
+        raced.0.apart, raced.1.apart, raced.0.appends, raced.1.appends, raced.0.held, raced.1.held
+    ));
+    Ok(held)
+}
+
+/// The forged keyrings row's gate and counted lines, and whether it holds.
+fn taken(lines: &mut Vec<String>) -> Result<bool, String> {
+    let taken = (forged([5; 32])?, forged([6; 32])?);
+    let sum = |forged: Forged| {
+        forged.misnamed + forged.unpinned + forged.substituted + forged.planted + forged.persisted
+    };
+    let held = sum(taken.0) == 0 && sum(taken.1) == 0;
+    lines.push(super::gate(
+        "sealer: forged keyrings taken",
+        "taken",
+        "cases",
+        (10, 100),
+        (sum(taken.0), sum(taken.1)),
+        "= 0",
+        held,
+    ));
+    lines.push(format!(
+        "sealer: forged keyrings taken: misnamed {}; unpinned {}; substituted {}; planted {}; persisted {}",
+        taken.0.misnamed, taken.0.unpinned, taken.0.substituted, taken.0.planted, taken.0.persisted
+    ));
+    Ok(held)
 }
 
 pub(crate) fn run() -> Result<Vec<String>, String> {
@@ -670,22 +901,8 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
             true,
         ),
     ];
-    let raced = (race([3; 32], 10)?, race([4; 32], 100)?);
-    let held = raced.0.apart == 0 && raced.1.apart == 0;
-    pass &= held;
-    lines.push(super::gate(
-        "sealer: two devices race one Add",
-        "apart",
-        "entries",
-        (10, 100),
-        (raced.0.apart, raced.1.apart),
-        "= 0",
-        held,
-    ));
-    lines.push(format!(
-        "sealer: two devices race one Add: entries apart from the deployment's n {}; 10n {}; appends n {}; 10n {}; entries held n {}; 10n {}",
-        raced.0.apart, raced.1.apart, raced.0.appends, raced.1.appends, raced.0.held, raced.1.held
-    ));
+    pass &= raced(&mut lines)?;
+    pass &= taken(&mut lines)?;
     for (name, unit, n, m, flat) in rows {
         let held = if flat { n == m } else { m <= 11 * n.max(1) };
         pass &= held;
