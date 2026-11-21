@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -16,13 +17,20 @@ use super::covers::{Cover, Covers};
 use super::mark::{Kept, Mark, Over};
 use super::positions::{Positions, ROOT, Shifts};
 use super::row::{Form, Frontier, Side};
-use super::rows::{Dot, FLOOR, NONE, Order, Rows, Scope, Seen};
+use super::rows::{Dot, FLOOR, NONE, Rows, Scope, Seen};
 use super::runs::Runs;
 use super::touched::Touched;
 
 pub(super) type Holds<'a> = dyn Fn(u32, u32) -> Option<(&'a Frontier, &'a Form)> + 'a;
 
 type Span = (u32, u32, bool);
+
+/// A mark made since a purge last met it: its row's writer and counter, then its dot, so a purge
+/// reads each writer's covered marks as a prefix.
+type Fresh = (u32, u64, u32, u32);
+
+/// One key's kept covered marks: each run one of them holds, by its end, with its start.
+type Envelope = BTreeMap<u32, (u32, Cover)>;
 
 /// docs/spec/fields/merge.yaml, Replaced
 #[derive(Default)]
@@ -143,9 +151,9 @@ pub(super) struct Text {
     scalars: Vec<char>,
     deleters: FxHashMap<u32, Vec<u32>>,
     marks: FxHashMap<Cover, Mark>,
-    fresh: Vec<Cover>,
+    fresh: BTreeSet<Fresh>,
     sown: Vec<(Dot, u32, u32, u32)>,
-    trimmed: FxHashMap<Arc<str>, Vec<Cover>>,
+    trimmed: FxHashMap<Arc<str>, Envelope>,
     touched: Touched,
     covers: Covers,
     ranges: FxHashMap<Cover, Range>,
@@ -166,7 +174,7 @@ impl Text {
             scalars: vec!['\0'],
             deleters: FxHashMap::default(),
             marks: FxHashMap::default(),
-            fresh: Vec::new(),
+            fresh: BTreeSet::new(),
             sown: Vec::new(),
             trimmed: FxHashMap::default(),
             touched: Touched::default(),
@@ -473,6 +481,8 @@ impl Text {
             for dot in &entries {
                 if out.marks.get(dot).is_some_and(|mark| mark.nodes.is_empty()) {
                     out.marks.remove(dot);
+                } else {
+                    out.freshen(rows, *dot);
                 }
             }
         }
@@ -569,7 +579,7 @@ impl Text {
                     nodes,
                 };
                 self.marks.insert((FLOOR, index), mark);
-                self.fresh.push((FLOOR, index));
+                self.fresh.insert((0, 0, FLOOR, index));
                 index += 1;
             }
         }
@@ -598,6 +608,11 @@ impl Text {
 
     pub(super) fn holds(&self, id: &Id) -> bool {
         self.pos.find(id).is_some()
+    }
+
+    fn freshen(&mut self, rows: &Rows, (row, index): Cover) {
+        let (writer, counter) = rows.dot(row);
+        self.fresh.insert((writer, counter, row, index));
     }
 
     fn touch(&mut self, row: u32, node: u32, len: u32) {
@@ -930,19 +945,16 @@ impl Text {
             .get(&(by, index))
             .is_some_and(|mark| mark.nodes.contains(node));
         if visible && !marked {
-            let fresh = &mut self.fresh;
             self.marks
                 .entry((by, index))
-                .or_insert_with(|| {
-                    fresh.push((by, index));
-                    Mark {
-                        key: Arc::from(key.as_str()),
-                        value: Kept::Row,
-                        nodes: Runs::default(),
-                    }
+                .or_insert_with(|| Mark {
+                    key: Arc::from(key.as_str()),
+                    value: Kept::Row,
+                    nodes: Runs::default(),
                 })
                 .nodes
                 .add(node, 1);
+            self.freshen(rows, (by, index));
         } else if !visible && marked {
             self.unmarked(node, (by, index));
         }
@@ -1000,39 +1012,39 @@ impl Text {
     }
 
     /// The nodes of `spans` visible at `seen`: a shown node unless a row `seen` does not name
-    /// minted it, a hidden one read node by node.
+    /// minted it, a hidden one read node by node. A seeded run's nodes stay linked and its own, and
+    /// its counters lie at or below the seed's floor, below any row folded since, so its unseen
+    /// nodes are found by arithmetic on its counters.
     ///
     /// docs/spec/fields/conflicts.yaml, Marks
-    fn seen_by(&self, rows: &Rows, seen: &Seen, spans: &[Span]) -> Runs {
-        let mut hidden: Vec<u32> = Vec::new();
+    fn seen_by(&self, rows: &Rows, seen: &Seen, spans: &[Span], work: &mut Work) -> Runs {
+        let mut hidden = Runs::default();
         if let Some(through) = seen.through() {
             let mut at = 0;
             while let Some(((writer, _), ..)) = self.sown.get(at).copied() {
+                let end = at + self.sown[at..].partition_point(|((held, _), ..)| *held <= writer);
                 let known = through.get(writer as usize).copied();
-                let end = self.sown.partition_point(|((held, _), ..)| *held <= writer);
                 if let Some(known) = known {
                     at +=
                         self.sown[at..end].partition_point(|((_, counter), ..)| *counter <= known);
                 }
                 for (_, row, first, len) in self.sown[at..end].iter().copied() {
-                    hidden.extend((first..first + len).filter(|node| {
-                        self.pos.live(*node)
-                            && self.pos.row(*node) == row
-                            && !seen.knows(rows.minted(row, *node))
-                    }));
+                    work.walked += 1;
+                    let (from, to) = Self::unseen(rows, row, (first, len), known);
+                    hidden.add(from, to - from);
                 }
                 at = end;
             }
         }
         for row in rows.unknown(seen) {
             for (first, len) in self.touched.runs(row) {
-                hidden.extend(
-                    (first..first + len)
-                        .filter(|node| self.pos.live(*node) && self.pos.row(*node) == row),
-                );
+                for node in first..first + len {
+                    if self.pos.live(node) && self.pos.row(node) == row {
+                        hidden.add(node, 1);
+                    }
+                }
             }
         }
-        hidden.sort_unstable();
         let mut out = Runs::default();
         for (first, len, shown) in spans.iter().copied() {
             let end = first + len;
@@ -1045,18 +1057,39 @@ impl Text {
                 continue;
             }
             let mut at = first;
-            let from = hidden.partition_point(|node| *node < first);
-            for node in hidden[from..].iter().take_while(|node| **node < end) {
-                if *node > at {
-                    out.add(at, node - at);
+            for (from, held) in hidden.after(first) {
+                if from >= end {
+                    break;
                 }
-                at = node + 1;
+                if from > at {
+                    out.add(at, from - at);
+                }
+                at = at.max(from + held);
             }
             if end > at {
                 out.add(at, end - at);
             }
         }
         out
+    }
+
+    /// The nodes of a seeded run `first..first + len` whose counters pass `known`, its writer's
+    /// counter in a frontier (`None`: unnamed): a run's counters are one, or rise or fall by one a
+    /// node.
+    fn unseen(rows: &Rows, row: u32, (first, len): (u32, u32), known: Option<u64>) -> (u32, u32) {
+        let end = first + len;
+        let Some(known) = known else {
+            return (first, end);
+        };
+        let ((_, low), (_, high)) = (rows.minted(row, first), rows.minted(row, end - 1));
+        let past = |counter: u64| {
+            u32::try_from(counter.saturating_sub(known)).map_or(len, |past| past.min(len))
+        };
+        match low.cmp(&high) {
+            Ordering::Equal => (first, end),
+            Ordering::Less => (end - past(high), end),
+            Ordering::Greater => (first, first + past(low)),
+        }
     }
 
     pub(super) fn delete(
@@ -1121,7 +1154,7 @@ impl Text {
         if pending {
             self.cover(&spans, (row, index))?;
         }
-        let nodes = self.seen_by(scope.rows, seen, &spans);
+        let nodes = self.seen_by(scope.rows, seen, &spans, scope.work);
         if nodes.is_empty() {
             return Ok(());
         }
@@ -1140,7 +1173,7 @@ impl Text {
                 nodes,
             };
             self.marks.insert((row, index), mark);
-            self.fresh.push((row, index));
+            self.freshen(scope.rows, (row, index));
         }
         Ok(())
     }
@@ -1351,93 +1384,112 @@ impl Text {
     }
 
     /// Each covered mark keeps only the nodes where no later covered mark of its key lies over
-    /// it: the envelope of a key's covered marks, one sweep of their runs in handle order. Only a
-    /// key a newly covered mark holds can change, its earlier covered marks found in `trimmed`.
+    /// it: a newly covered mark is laid into its key's envelope, meeting only the kept runs it
+    /// overlaps. Each writer's covered marks are a prefix of its marks in `fresh`, so a purge reads
+    /// the marks it covers and one more a writer.
     ///
     /// docs/spec/fields/merge.yaml, Purged
     fn trim(&mut self, rows: &Rows, covered: &dyn Fn(u32) -> bool, work: &mut Work) {
-        let mut keys: BTreeMap<Arc<str>, Vec<Cover>> = BTreeMap::new();
-        for dot in std::mem::take(&mut self.fresh) {
-            match self.marks.get(&dot) {
-                Some(mark) if covered(dot.0) => {
-                    keys.entry(Arc::clone(&mark.key)).or_default().push(dot);
+        let mut taken: Vec<Fresh> = Vec::new();
+        let mut next = self.fresh.first().map(|entry| entry.0);
+        while let Some(writer) = next {
+            next = None;
+            for entry in self.fresh.range((writer, 0, 0, 0)..) {
+                let (slot, counter, row, index) = *entry;
+                if slot != writer {
+                    next = Some(slot);
+                    break;
                 }
-                Some(_) => self.fresh.push(dot),
-                None => {}
+                work.walked += 1;
+                let held =
+                    rows.dot(row) == (slot, counter) && self.marks.contains_key(&(row, index));
+                if held && !covered(row) {
+                    next = self
+                        .fresh
+                        .range((writer + 1, 0, 0, 0)..)
+                        .next()
+                        .map(|entry| entry.0);
+                    break;
+                }
+                taken.push(*entry);
             }
         }
-        for (key, dots) in &mut keys {
-            let held = self.trimmed.remove(key).unwrap_or_default();
-            work.walked += u64::try_from(held.len()).unwrap_or(u64::MAX);
-            dots.extend(held.into_iter().filter(|dot| self.marks.contains_key(dot)));
-            dots.sort_unstable();
-            dots.dedup();
-        }
-        for (key, dots) in keys {
-            self.envelope(rows, &dots);
-            let kept: Vec<Cover> = dots
-                .into_iter()
-                .filter(|dot| self.marks.contains_key(dot))
-                .collect();
-            if !kept.is_empty() {
-                self.trimmed.insert(key, kept);
+        for entry in taken {
+            self.fresh.remove(&entry);
+            let (.., row, index) = entry;
+            if rows.dot(row) == (entry.0, entry.1) {
+                self.lay(rows, (row, index), work);
             }
         }
     }
 
-    /// Each of one key's covered marks keeps only the nodes where no later one lies over it.
-    fn envelope(&mut self, rows: &Rows, dots: &[Cover]) {
-        if dots.len() > 1 {
-            let mut edges: Vec<(u32, bool, u32)> = Vec::new();
-            for (slot, dot) in (0u32..).zip(dots) {
-                for (first, len) in self
-                    .marks
-                    .get(dot)
-                    .into_iter()
-                    .flat_map(|mark| mark.nodes.iter())
-                {
-                    edges.push((first, true, slot));
-                    edges.push((first + len, false, slot));
-                }
-            }
-            edges.sort_unstable();
-            let order = |slot: u32| -> Order {
-                let (row, index) = dots[slot as usize];
-                rows.key(row, index)
-            };
-            let mut open: BTreeSet<(Order, u32)> = BTreeSet::new();
-            let mut kept: Vec<Runs> = std::iter::repeat_with(Runs::default)
-                .take(dots.len())
+    /// A newly covered mark laid into its key's envelope: over each kept run it overlaps, the later
+    /// of the two keeps the nodes they share.
+    fn lay(&mut self, rows: &Rows, dot: Cover, work: &mut Work) {
+        let Self { marks, trimmed, .. } = self;
+        let Some(mark) = marks.get(&dot) else {
+            return;
+        };
+        let envelope = trimmed.entry(Arc::clone(&mark.key)).or_default();
+        let runs: Vec<(u32, u32)> = mark.nodes.iter().collect();
+        let mut kept = Runs::default();
+        for (first, len) in runs {
+            let end = first + len;
+            let met: Vec<(u32, u32, Cover)> = envelope
+                .range(first + 1..)
+                .take_while(|(_, (start, _))| *start < end)
+                .map(|(stop, (start, owner))| (*start, *stop, *owner))
                 .collect();
-            let mut at = 0;
-            while let Some((here, ..)) = edges.get(at).copied() {
-                while let Some((_, enters, slot)) =
-                    edges.get(at).copied().filter(|edge| edge.0 == here)
-                {
-                    if enters {
-                        open.insert((order(slot), slot));
-                    } else {
-                        open.remove(&(order(slot), slot));
+            let mut at = first;
+            for (start, stop, owner) in met {
+                work.walked += 1;
+                let (from, to) = (start.max(first), stop.min(end));
+                let Some(held) = marks.get_mut(&owner) else {
+                    envelope.remove(&stop);
+                    continue;
+                };
+                if rows.order(owner, dot) == Ordering::Greater {
+                    if from > at {
+                        kept.add(at, from - at);
                     }
-                    at += 1;
+                    at = to;
+                    continue;
                 }
-                if let (Some((_, top)), Some((next, ..))) = (open.last(), edges.get(at)) {
-                    kept[*top as usize].add(here, next - here);
+                envelope.remove(&stop);
+                if start < from {
+                    envelope.insert(from, (start, owner));
+                }
+                if to < stop {
+                    envelope.insert(stop, (to, owner));
+                }
+                held.nodes.cut(from, to - from);
+                if held.nodes.is_empty() {
+                    marks.remove(&owner);
                 }
             }
-            for (dot, nodes) in dots.iter().zip(kept) {
-                if nodes.is_empty() {
-                    self.marks.remove(dot);
-                } else if let Some(mark) = self.marks.get_mut(dot) {
-                    mark.nodes = nodes;
-                }
+            if end > at {
+                kept.add(at, end - at);
             }
+        }
+        if kept.is_empty() {
+            marks.remove(&dot);
+            return;
+        }
+        for (first, len) in kept.iter() {
+            envelope.insert(first + len, (first, dot));
+        }
+        if let Some(mark) = marks.get_mut(&dot) {
+            mark.nodes = kept;
         }
     }
 }
 
 #[cfg(feature = "bench")]
 impl Text {
+    pub(super) fn marks(&self) -> usize {
+        self.marks.len()
+    }
+
     pub(super) fn shed(&mut self, each: &mut dyn FnMut(&'static str)) {
         drop(std::mem::take(&mut self.scalars));
         each("scalars");

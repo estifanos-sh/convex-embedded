@@ -46,6 +46,41 @@ export class Runs {
     this.#runs.splice(low, past - low, [from, Math.max(end, stop[0] + stop[1]) - from]);
   }
 
+  /** The nodes `first..first + length` taken out. */
+  cut(first: number, length: number): void {
+    const end = first + length;
+    let low = 0;
+    let high = this.#runs.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      const run = this.#runs[middle];
+      if (run !== undefined && run[0] + run[1] <= first) low = middle + 1;
+      else high = middle;
+    }
+    const past = this.#past(end - 1);
+    const [start, stop] = [this.#runs[low], this.#runs[past - 1]];
+    if (low >= past || start === undefined || stop === undefined) return;
+    const pieces: [number, number][] = [];
+    if (start[0] < first) pieces.push([start[0], first - start[0]]);
+    if (stop[0] + stop[1] > end) pieces.push([end, stop[0] + stop[1] - end]);
+    this.#runs.splice(low, past - low, ...pieces);
+  }
+
+  /** The runs that end past `node`, ascending. */
+  *after(node: number): Generator<readonly [number, number]> {
+    let [low, high] = [0, this.#runs.length];
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      const run = this.#runs[middle];
+      if (run !== undefined && run[0] + run[1] <= node) low = middle + 1;
+      else high = middle;
+    }
+    for (let at = low; at < this.#runs.length; at++) {
+      const run = this.#runs[at];
+      if (run !== undefined) yield run;
+    }
+  }
+
   remove(node: number): void {
     const at = this.#at(node);
     const run = at === undefined ? undefined : this.#runs[at];

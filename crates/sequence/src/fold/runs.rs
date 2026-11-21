@@ -32,6 +32,27 @@ impl Runs {
         self.0.drain(low + 1..high);
     }
 
+    /// The nodes `first..first + len` taken out.
+    pub(super) fn cut(&mut self, first: u32, len: u32) {
+        let end = first + len;
+        let low = self.0.partition_point(|(at, held)| at + held <= first);
+        let high = self.0.partition_point(|(at, _)| *at < end);
+        if low >= high {
+            return;
+        }
+        let (start, _) = self.0[low];
+        let (last, held) = self.0[high - 1];
+        let before = (start < first).then(|| (start, first - start));
+        let after = (last + held > end).then(|| (end, last + held - end));
+        self.0.splice(low..high, before.into_iter().chain(after));
+    }
+
+    /// The runs that end past `node`, ascending.
+    pub(super) fn after(&self, node: u32) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let at = self.0.partition_point(|(first, len)| first + len <= node);
+        self.0[at..].iter().copied()
+    }
+
     pub(super) fn remove(&mut self, node: u32) {
         let Some(at) = self.at(node) else {
             return;

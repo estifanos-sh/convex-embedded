@@ -25,13 +25,21 @@
 //! - `purged` (Q6): a rich text whose `n` records each deleted a char and marked a stretch under a
 //!   key of their own, and a list of `n` maps each placed by a record, all purged, then one more
 //!   such record purged: flat in `n`, as a purge touches what its newly covered rows wrote.
+//! - `lagging` (Q11): a rich text `n` long typed one key a record, seeded, then marked by 50
+//!   records whose frontier names its writer one counter short: flat, as a mark finds the scalars
+//!   its frontier misses by counter arithmetic within each seeded run.
+//! - `links` (Q12): `n` marks under one key, each over a stretch of its own with a value of its
+//!   own, each record purged: within `n log n`, as a purge sweeps only the kept marks a new one
+//!   meets.
+//! - `pending` (Q13): `n` records each marking a stretch, held, then a purge that covers none of
+//!   them: flat, as a purge reads only the marks it has not met.
 #![expect(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     reason = "a measurement harness: its ranks, sizes and counts stay far below 2^32"
 )]
 
-use sequence::fold::{Fold, Op, Work};
+use sequence::fold::{Fold, Frontier, Op, Work};
 use sequence::{Change, Edit, Id, Kind, Step, Writer};
 use serde_json::json;
 use value::{Object, Value};
@@ -111,6 +119,22 @@ impl Typist {
         done.map_err(|error| error.to_string())?;
         settled.add(&usage, &start, &self.fold.work);
         Ok((placed, settled))
+    }
+
+    /// One record of `edits` at `frontier`, placed and held: what it cost.
+    fn held(&mut self, frontier: Option<&Frontier>, edits: &[Edit]) -> Result<Cost, Fail> {
+        self.counter += 1;
+        let (writer, counter, clock) = (self.writer, self.counter, self.clock);
+        let start = self.fold.work;
+        let (usage, ops) = HEAP.measure(|| {
+            self.fold
+                .author(frontier, (&writer, counter), (&writer, clock), edits)
+        });
+        let ops = ops.map_err(|error| error.to_string())?;
+        let mut cost = Cost::default();
+        cost.add(&usage, &start, &self.fold.work);
+        self.clock += ops.iter().map(Op::minted).sum::<u64>();
+        Ok(cost)
     }
 
     /// One record of `edits`, its placement and settle summed.
@@ -388,6 +412,79 @@ fn purged_list(n: u64) -> Result<Cost, Fail> {
     Ok(purge(&mut typist))
 }
 
+fn summed(total: &mut Cost, cost: Cost) {
+    total.blocks += cost.blocks;
+    total.bytes += cost.bytes;
+    total.work += cost.work;
+    total.peak = total.peak.max(cost.peak);
+}
+
+/// A rich text `n` long typed one key a record, seeded, then marked over three scalars by each of
+/// 50 records whose frontier names the writer one counter short of the seed.
+fn lagging(n: u64) -> Result<Cost, Fail> {
+    let mut typist = Typist::new(Kind::Rich);
+    for at in 0..n {
+        typist.put(&insert(at, "a"))?;
+    }
+    let seed = typist.fold.encode().map_err(|error| error.to_string())?;
+    let fold = Fold::decode(Kind::Rich, Fold::TOP, &seed).map_err(|error| error.to_string())?;
+    let mut seeded = Typist { fold, ..typist };
+    let behind = Frontier::new(vec![(seeded.writer, n - 1)]);
+    let mut total = Cost::default();
+    for at in 0..50u64 {
+        let from = (at * 7_919) % (n - 3);
+        let cost = seeded.held(
+            Some(&behind),
+            &mark(from, from + 3, "b", Value::Boolean(true)),
+        )?;
+        let (writer, counter) = (seeded.writer, seeded.counter);
+        seeded
+            .fold
+            .settle(&writer, counter, counter)
+            .map_err(|error| error.to_string())?;
+        summed(&mut total, cost);
+    }
+    Ok(total.per(50))
+}
+
+/// A rich text `2n` long, `n` records each marking a char of its own under one key with a value of
+/// its own, each record purged: their total.
+fn links(n: u64) -> Result<Cost, Fail> {
+    let mut typist = rich_text(2 * n)?;
+    let mut total = Cost::default();
+    for at in 0..n {
+        let from = (at * 7_919) % n * 2;
+        let cost = typist.put(&mark(
+            from,
+            from + 1,
+            "link",
+            Value::String(format!("l{at}")),
+        ))?;
+        summed(&mut total, cost);
+        summed(&mut total, purge(&mut typist));
+    }
+    Ok(total)
+}
+
+/// A rich text 2,000 long, `n` records each marking a stretch, held: then a purge covering none.
+fn pending(n: u64) -> Result<Cost, Fail> {
+    let mut typist = rich_text(2_000)?;
+    let floor = typist.fold.frontier();
+    typist.fold.purge(&floor);
+    for at in 0..n {
+        let from = (at * 7_919) % 1_990;
+        typist.held(
+            Some(&floor),
+            &mark(from, from + 5, "b", Value::Boolean(true)),
+        )?;
+    }
+    let start = typist.fold.work;
+    let (usage, ()) = HEAP.measure(|| typist.fold.purge(&floor));
+    let mut cost = Cost::default();
+    cost.add(&usage, &start, &typist.fold.work);
+    Ok(cost)
+}
+
 /// A gate's lines: one for each of `units` counted, each within `times` its count at `n` at `m`.
 fn lines(
     item: &str,
@@ -542,6 +639,30 @@ pub(super) fn run() -> Result<bool, Fail> {
             ALL,
             (500, 5_000),
             (purged_list(500)?, purged_list(5_000)?),
+            2,
+        ),
+        lines(
+            "Q11",
+            "fold marks lagging",
+            COUNTED,
+            (1_000, 10_000),
+            (lagging(1_000)?, lagging(10_000)?),
+            2,
+        ),
+        lines(
+            "Q12",
+            "fold purge links",
+            COUNTED,
+            (1_000, 10_000),
+            (links(1_000)?, links(10_000)?),
+            14,
+        ),
+        lines(
+            "Q13",
+            "fold purge pending",
+            COUNTED,
+            (100, 1_000),
+            (pending(100)?, pending(1_000)?),
             2,
         ),
         lines(

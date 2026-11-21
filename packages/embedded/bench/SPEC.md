@@ -689,9 +689,12 @@ keystroke beside n mark keys (12) and the write law's compile of a keystroke int
 (13), flat; one item's change in a list of n maps, placed and settled, flat (19); a keystroke after
 a chain of n deleted runs, flat (G9); n overlapping stretches under n keys assigned one record
 each, and that text decoded and typed into inside every stretch, within n log n (M1, M2); a mark of
-n and 10n bytes (Q10); a map appended to a list of 99 and 8,191 maps, flat (G19); and a purge
+n and 10n bytes (Q10); a map appended to a list of 99 and 8,191 maps, flat (G19); a purge
 after n records each deleting a scalar and marking two under a key of their own, in a text and a
-list, flat (Q6) (docs/spec/principles.yaml, Cost). `merge reach <n>` (`crates/bench/src/merge/reach.rs`)
+list, flat (Q6); a seeded text of n marked by records whose frontier names its writer one counter
+short, flat (Q11); n marks under one key, each over a scalar of its own with a value of its own and
+each record purged, within n log n (Q12); and a purge that covers none of n held marks, flat (Q13)
+(docs/spec/principles.yaml, Cost). `merge reach <n>` (`crates/bench/src/merge/reach.rs`)
 adds the `replace` phase: a pending record of n items reseated with one more op, a delete in another
 writer's text, its bytes and blocks an op within 3x from n to 10n.
 

@@ -21,6 +21,8 @@
 //! - `fold enclosed [out.json]` holds a row out at a reopen inside its writer's later delete;
 //! - `fold inverted [out.json]` answers a held row's right origin to before its left origin;
 //! - `fold crossed [out.json]` folds a placement and a move of its right origin in both orders;
+//! - `fold marks [out.json]` marks a seeded text from a lagging frontier, a placed tree item at
+//!   each depth, and a seed's mark overlaid and purged (`fold/marks.rs`);
 //! - `fold sweep <writers> <seed> [purged] [cycles] [seeded] [grouped <steps>] [deep] [out.json]`
 //!   runs one seed of the gate's sweeps and prints its failures;
 //! - `fold trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened]` writes a history's calls on
@@ -45,6 +47,7 @@ use super::kinds::named;
 use super::kinds::short;
 
 mod laws;
+mod marks;
 
 type Fail = Box<dyn std::error::Error>;
 
@@ -7118,6 +7121,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         Some((command, rest)) if command == "enclosed" => enclosed(rest.first()),
         Some((command, rest)) if command == "inverted" => inverted(rest.first()),
         Some((command, rest)) if command == "crossed" => crossed(rest.first()),
+        Some((command, rest)) if command == "marks" => marks::run(rest.first()),
         Some((command, rest)) if command == "trace" => trace(rest),
         Some((command, rest)) if command == "sweep" => swept_one(rest),
         Some((command, rest)) if command == "seed" => seed_floors(rest),
@@ -7129,7 +7133,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(agreed)
         }),
-        _ => Err("usage: bench merge fold gate <steps> <writers>... | deepest | typing <n> | write <bytes>... | laws | dependents [out.json] | unwritten [out.json] | cleared [out.json] | emptied [out.json] | enclosed [out.json] | inverted [out.json] | crossed [out.json] | outnamed [out.json] | sweep <writers> <seed> <form>... [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | seed <writers>... | snapshot <n> | lag <writers>... | replay <trace.json>...".into()),
+        _ => Err("usage: bench merge fold gate <steps> <writers>... | deepest | typing <n> | write <bytes>... | laws | dependents [out.json] | unwritten [out.json] | cleared [out.json] | emptied [out.json] | enclosed [out.json] | inverted [out.json] | crossed [out.json] | marks [out.json] | outnamed [out.json] | sweep <writers> <seed> <form>... [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | seed <writers>... | snapshot <n> | lag <writers>... | replay <trace.json>...".into()),
     };
     match result {
         Ok(true) => Ok(()),

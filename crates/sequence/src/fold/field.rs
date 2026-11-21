@@ -839,7 +839,7 @@ impl Fold {
             }
         }
         self.reach.seal();
-        if let Some(error) = refused.or_else(|| self.nests(&ops).err()) {
+        if let Some(error) = refused.or_else(|| self.nests(&ops, (at, &named)).err()) {
             for (undo, op) in ops.iter().enumerate().rev() {
                 self.unput(op, at, ordinal(undo));
             }
@@ -1120,6 +1120,16 @@ impl Fold {
             if let Err(error) = self.take((key.1, key.2)) {
                 failed.get_or_insert(error);
             }
+        }
+        if self
+            .held
+            .get(&replaced)
+            .is_some_and(|held| held.at.is_some())
+        {
+            if let Err(error) = self.rejoin_refusing(&mut jobs, refusing) {
+                failed.get_or_insert(error);
+            }
+            return failed.map_or(Ok(()), Err);
         }
         let dropped = self.leave(replaced);
         let stamp = dropped.as_ref().map_or(PENDING, |held| held.stamp);
@@ -1964,8 +1974,9 @@ impl Fold {
             .unwrap_or(Value::Null))
     }
 
-    /// docs/spec/runtime/limits/fields.yaml, Depth
-    fn nests(&mut self, ops: &[Op]) -> Result<(), Error> {
+    /// docs/spec/runtime/limits/fields.yaml, Depth: the authoring row `own`, not yet held, is read
+    /// from `ops`, so its own marks render with their values.
+    fn nests(&mut self, ops: &[Op], (own, frontier): (u32, &Frontier)) -> Result<(), Error> {
         for op in ops {
             let items: Vec<Id> = match &op.form {
                 Form::Place { first, values, .. } => {
@@ -1988,7 +1999,14 @@ impl Fold {
                 held,
                 ..
             } = self;
-            let holds = holding(rows, held);
+            let held = holding(rows, held);
+            let holds = |row: u32, index: u32| {
+                if row == own {
+                    Some((frontier, &ops.get(index as usize)?.form))
+                } else {
+                    held(row, index)
+                }
+            };
             let Some(Kind::Tree(each)) = Kind::at(kind, &op.path) else {
                 continue;
             };
@@ -2672,6 +2690,19 @@ impl Fold {
             out.bytes(&piece);
         }
         out.finish()
+    }
+
+    /// The marks the fold's texts hold.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn marks(&self) -> usize {
+        self.containers
+            .values()
+            .map(|container| match container {
+                Container::Text(text) => text.marks(),
+                _ => 0,
+            })
+            .sum()
     }
 
     #[cfg(feature = "bench")]

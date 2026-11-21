@@ -862,6 +862,14 @@ export class Fold {
       } catch (error) {
         failed.push(error);
       }
+    if (first.at !== undefined) {
+      try {
+        this.#rejoin(jobs, refusing);
+      } catch (error) {
+        failed.push(error);
+      }
+      throw failed[0];
+    }
     this.#leave(slotted, counter);
     if (row === undefined) this.#waiters(slotted, counter, false, jobs);
     else
