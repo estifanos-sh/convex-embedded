@@ -170,10 +170,12 @@ Linked:
     An account's link code lives in its own log: a `Linked{key, nonce, sealed}` entry names the link
     member's key and seals its code, AES-256-GCM-SIV under the generation newest at its place, the
     nonce drawn, the additional data its label `convex-embedded/seal/coded\0`, the root, that
-    generation's id and `key`; one before the log's first `Key` is refused. A device of the account
-    shows the code only once it opens and derives `key`, and a device holding its account's newest
-    generation and no link it can show owes the `Remove` of the link held and a `Linked` of a fresh
-    one. Linking a device is one append, the link member's `Add` of it, then that device's `Remove`
+    generation's id and `key`; one before the log's first `Key` is refused, as is one after a
+    `Reset` before the `Key` that follows it, so a code sealed under a generation the reset devices
+    held never names the next link. A device of the account shows the code only once it opens and
+    derives `key` and while that link has added no device, and a device holding its account's
+    newest generation and no link it can show owes the `Remove` of the link held and a `Linked` of
+    a fresh one, none after a `Reset` until its `Key`. Linking a device is one append, the link member's `Add` of it, then that device's `Remove`
     of the link, its `Linked` of the next and its `Labeled`, wrapping the newest generation to itself
     and the next link; and every `Key` of an account past its first is appended after the `Remove`
     of the link it held and before the `Linked` of the next, so no code a removed device read opens
@@ -351,8 +353,13 @@ Added:
     them the `Remove`, a confidentiality limit those devices cannot detect, as MLS's delivery
     service can impose. A device that holds a membership row's delete it did not make, delivered
     while the audience's log still names that row's user a member, seals nothing to that audience
-    until the `Remove` is answered, waiting and refusing as a removal it owes does: the window is
-    only a device that learned of neither. A device removed from its account opens the generations
+    until the log removes each of the user's accounts it names a member at or after the length it
+    held when the delete was delivered (the directory answering which accounts are the user's),
+    waiting and refusing as a removal it owes does; a membership row of that user in that audience
+    delivered live ends the wait, as the user being added again does once the `Remove` is past it.
+    The device keeps each delete it waits on, and the audience and user each membership row it was
+    delivered names, in the store, so a restart or a delete of a row it has not read since forgets
+    none: the window is only a device that learned of neither. A device removed from its account opens the generations
     its account's audiences are wrapped to until each is re-keyed to the account's next
     generation.
   from: [Keyring, Rooted, Generation, fields/sealed.Audience]

@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use binding::{CoreAnswer, Failure};
 use seal::Entropy;
-use storage::EmbeddedStore;
+use storage::{EmbeddedStore, KeyringDeleted, KeyringMember, KeyringsHeld};
 use value::{Limits, RowId, Validator, Value};
 
 pub(crate) use files::{Opening, Unread};
@@ -108,6 +108,11 @@ pub(crate) struct Sealer {
     /// docs/spec/sync/keys.yaml, Added: each membership row this device was delivered, by table
     /// and hosted id, and the audience row and user it names.
     members: BTreeMap<(String, String), (String, String)>,
+    /// The membership rows noted, and those delivered deleted, since the store last kept them.
+    remembered: Vec<KeyringMember>,
+    unmembered: Vec<KeyringMember>,
+    /// The deletes delivered while no keys were held, which the keys load once they are.
+    deletes: Vec<KeyringDeleted>,
     /// The host's label of this device its last `start` named.
     label: String,
 }
@@ -233,9 +238,15 @@ impl Sealer {
         let (Some(seed), Ok(Some(user))) = (seed, principal(store)) else {
             return false;
         };
-        let Ok(held) = store.keyrings().held(&partition) else {
+        let Ok(mut held) = store.keyrings().held(&partition) else {
             return false;
         };
+        for member in std::mem::take(&mut held.members) {
+            self.members
+                .entry((member.members, member.member))
+                .or_insert((member.audience, member.user));
+        }
+        held.deleted.extend(self.deletes.iter().cloned());
         self.keys = Keys::load(partition, user, seed, held).ok();
         if let Some(keys) = self.keys.as_mut() {
             keys.label(&self.label);
@@ -442,12 +453,26 @@ impl Sealer {
         // A row a settlement or a release stops holding is no delete: only a deployment's record
         // of one is (docs/spec/storage/ids.md, Settled).
         if row.deleted {
-            let Some((audience, user)) = self.members.remove(&(table.to_owned(), held)) else {
+            let Some((audience, user)) = self.members.remove(&(table.to_owned(), held.clone()))
+            else {
                 return;
             };
+            self.unmembered.push(KeyringMember {
+                members: table.to_owned(),
+                member: held.clone(),
+                audience: audience.clone(),
+                user: user.clone(),
+            });
             let row = hosted(store, &readers.table, &audience).unwrap_or(audience);
-            if let Some(keys) = self.keys.as_mut() {
-                keys.deleted(&readers.table, &row, &user);
+            match self.keys.as_mut() {
+                Some(keys) => keys.deleted(&readers.table, &row, &user, &held),
+                None => self.deletes.push(KeyringDeleted {
+                    table: readers.table.clone(),
+                    row,
+                    user,
+                    member: held,
+                    at: None,
+                }),
             }
             return;
         }
@@ -460,16 +485,41 @@ impl Sealer {
         if let Ok(Some(doc)) = store.doc().image(table, &filed) {
             let audience = doc.get(&readers.audience).and_then(Value::as_str);
             let user = doc.get(&readers.field).and_then(Value::as_str);
-            self.member(table, &held, audience, user);
+            self.member(store, table, &held, audience, user);
         }
     }
 
-    fn member(&mut self, table: &str, id: &str, audience: Option<&str>, user: Option<&str>) {
-        if let (Some(audience), Some(user)) = (audience, user) {
-            self.members.insert(
-                (table.to_owned(), id.to_owned()),
-                (audience.to_owned(), user.to_owned()),
-            );
+    /// docs/spec/sync/keys.yaml, Added: the membership row `id` of `table` held naming `audience`
+    /// and `user`, kept in the store when it moved, and a delete of another row of that user there
+    /// no longer pending.
+    fn member(
+        &mut self,
+        store: &EmbeddedStore,
+        table: &str,
+        id: &str,
+        audience: Option<&str>,
+        user: Option<&str>,
+    ) {
+        let (Some(audience), Some(user), Some(readers)) = (audience, user, self.readers.get(table))
+        else {
+            return;
+        };
+        let named = (audience.to_owned(), user.to_owned());
+        let held = self.members.get(&(table.to_owned(), id.to_owned()));
+        if held != Some(&named) {
+            self.remembered.push(KeyringMember {
+                members: table.to_owned(),
+                member: id.to_owned(),
+                audience: audience.to_owned(),
+                user: user.to_owned(),
+            });
+            self.members
+                .insert((table.to_owned(), id.to_owned()), named);
+        }
+        if let Some(keys) = self.keys.as_mut() {
+            let row =
+                hosted(store, &readers.table, audience).unwrap_or_else(|| audience.to_owned());
+            keys.delivered(&readers.table, &row, user, id);
         }
     }
 
@@ -501,7 +551,7 @@ impl Sealer {
                     let user = object.get(&readers.field).and_then(Value::as_str);
                     let (table, id) = (table.clone(), id.to_owned());
                     let (audience, user) = (audience.map(str::to_owned), user.map(str::to_owned));
-                    self.member(&table, &id, audience.as_deref(), user.as_deref());
+                    self.member(store, &table, &id, audience.as_deref(), user.as_deref());
                 }
                 if let Some(table) = table
                     && self.fields.contains_key(&table)
@@ -689,9 +739,21 @@ impl Sealer {
     /// docs/spec/sync/keys.yaml, Ordered: keeps what this turn's commits owe, online or not, so a
     /// close before the session answers loses no membership.
     pub(crate) fn keep(&mut self) -> Result<(), storage::StorageError> {
-        match (self.keys.as_mut(), self.store.as_ref()) {
-            (Some(keys), Some(store)) => keys.keep(store),
-            _ => Ok(()),
+        let Some(store) = self.store.as_ref() else {
+            return Ok(());
+        };
+        if !self.remembered.is_empty() || !self.unmembered.is_empty() || !self.deletes.is_empty() {
+            let kept = KeyringsHeld {
+                members: std::mem::take(&mut self.remembered),
+                unmembered: std::mem::take(&mut self.unmembered),
+                deleted: std::mem::take(&mut self.deletes),
+                ..KeyringsHeld::default()
+            };
+            store.keyrings().keep(&store.identity().key(), &kept)?;
+        }
+        match self.keys.as_mut() {
+            Some(keys) => keys.keep(store),
+            None => Ok(()),
         }
     }
 

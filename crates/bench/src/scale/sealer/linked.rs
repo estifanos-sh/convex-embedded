@@ -3,7 +3,7 @@
 //! device's removal replaces, each counted by what the device signed and appended
 //! (docs/spec/sync/keys.yaml, Linked, Labeled).
 
-use seal::layout::{Entry, Kind, Op, Wrap};
+use seal::layout::{Entry, Kind, Member, Op, Wrap};
 use seal::{Code, Device, Entropy, Held, KEY_ID, Log, Recipient};
 use storage::{KeyringEntry, KeyringsHeld};
 use value::{Digest, Hex, Reader, Value};
@@ -38,6 +38,11 @@ struct Linked {
     owed: u64,
     sabotaged: u64,
     kept: u64,
+    /// The entries a device appends when its link added its device and was never removed, and
+    /// when a `Reset` no `Key` followed holds it; and whether its log takes a `Linked` there.
+    spent: u64,
+    unkeyed: u64,
+    relinked: u64,
     /// A removal's record: its ops in order, the removed link no member after it, and the next
     /// link sealed under the generation the removal made.
     ordered: u64,
@@ -111,14 +116,14 @@ fn first(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
 }
 
 /// The entries a device of `account` appends for its link, its own log's last entry replaced by
-/// `last` or, with none, dropped.
-fn owed(entropy: &mut Entropy, account: &Account, last: Option<Entry>) -> Result<u64, String> {
+/// `tail`.
+fn owed(entropy: &mut Entropy, account: &Account, tail: &[Entry]) -> Result<u64, String> {
     let mut held = KeyringsHeld::default();
     account.held(entropy, true, &mut held).map_err(fail)?;
     let (_, log) = held.logs.first_mut().ok_or("an account not held")?;
     log.pop();
-    log.extend(last.map(|entry| KeyringEntry {
-        bytes: encoded(&entry, Entry::encode),
+    log.extend(tail.iter().map(|entry| KeyringEntry {
+        bytes: encoded(entry, Entry::encode),
         recipients: Vec::new(),
     }));
     let mut keys = Sealing::load(&account.seed, "owner", copied(&held))?;
@@ -133,7 +138,7 @@ fn owed(entropy: &mut Entropy, account: &Account, last: Option<Entry>) -> Result
 fn owing(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
     let account = Account::new(entropy, "owner").map_err(fail)?;
     let root = account.root().map_err(fail)?;
-    linked.owed = owed(entropy, &account, None)?;
+    linked.owed = owed(entropy, &account, &[])?;
     let other = Device::new(&entropy.draw()).map_err(fail)?.key();
     let (nonce, sealed) = Code::fresh(entropy)
         .seal(entropy, &root, &account.key, &other)
@@ -154,9 +159,95 @@ fn owing(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
         },
     )
     .map_err(fail)?;
-    linked.sabotaged = owed(entropy, &account, Some(sabotage))?;
-    let last = account.log.last().cloned();
-    linked.kept = owed(entropy, &account, last)?;
+    linked.sabotaged = owed(entropy, &account, &[sabotage])?;
+    let last = account
+        .log
+        .last()
+        .cloned()
+        .ok_or("an account with no link")?;
+    linked.kept = owed(entropy, &account, std::slice::from_ref(&last))?;
+    Ok(())
+}
+
+fn tip(log: &[Entry]) -> Result<Digest, String> {
+    log.last().ok_or("an empty log")?.digest().map_err(fail)
+}
+
+/// A link that added its device with no `Remove` after it, and a `Reset` no `Key` followed: the
+/// first owes a fresh link, the second none, and its log refuses a `Linked` before the `Key`.
+fn spent(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
+    let account = Account::new(entropy, "owner").map_err(fail)?;
+    let root = account.root().map_err(fail)?;
+    let Some(Op::Linked { key, nonce, sealed }) = account.log.last().map(|entry| &entry.body.op)
+    else {
+        return Err("an account with no link".to_owned());
+    };
+    let code = Code::open(&root, &account.key, key, nonce, sealed).map_err(fail)?;
+    let link = code.member(&root, Kind::Link).map_err(fail)?;
+    let added = Device::new(&entropy.draw()).map_err(fail)?;
+    let add = Entry::signed(
+        &link,
+        tip(&account.log)?,
+        Op::Add {
+            member: Member {
+                kind: Kind::Device,
+                key: added.key(),
+            },
+            recipient: None,
+        },
+    )
+    .map_err(fail)?;
+    let mut log = account.log.clone();
+    log.push(add);
+    linked.spent = owed(
+        entropy,
+        &account,
+        log.get(log.len() - 2..).unwrap_or_default(),
+    )?;
+
+    let recovery = Device::new(&entropy.draw()).map_err(fail)?;
+    let mut log = account.log.clone();
+    let recovered = Entry::signed(
+        &account.device,
+        tip(&log)?,
+        Op::Add {
+            member: Member {
+                kind: Kind::Recovery,
+                key: recovery.key(),
+            },
+            recipient: None,
+        },
+    )
+    .map_err(fail)?;
+    log.push(recovered);
+    let reset = Entry::signed(
+        &recovery,
+        tip(&log)?,
+        Op::Reset {
+            keep: account.device.key(),
+        },
+    )
+    .map_err(fail)?;
+    log.push(reset);
+    let held = account.log.len() - 1;
+    linked.unkeyed = owed(entropy, &account, log.get(held..).unwrap_or_default())?;
+    let fresh = Device::new(&entropy.draw()).map_err(fail)?.key();
+    let (nonce, sealed) = Code::fresh(entropy)
+        .seal(entropy, &root, &account.key, &fresh)
+        .map_err(fail)?;
+    log.push(
+        Entry::signed(
+            &account.device,
+            tip(&log)?,
+            Op::Linked {
+                key: fresh,
+                nonce,
+                sealed,
+            },
+        )
+        .map_err(fail)?,
+    );
+    linked.relinked = u64::from(Log::verify(&log, &Nothing).is_ok());
     Ok(())
 }
 
@@ -200,6 +291,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     first(&mut entropy, &mut linked)?;
     owing(&mut entropy, &mut linked)?;
     removal(&mut entropy, &mut linked)?;
+    spent(&mut entropy, &mut linked)?;
     let mut pass = true;
     for (item, unit, at, bound, held) in [
         (
@@ -215,6 +307,20 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             linked.owed + linked.sabotaged,
             "= 3: 1 with no link, 2 (the remove and the next) for a link deriving another member, 0 for one it shows",
             linked.owed == 1 && linked.sabotaged == 2 && linked.kept == 0,
+        ),
+        (
+            "sealer: a link that added its device, never removed",
+            "entries",
+            linked.spent,
+            "= 2: the remove and the next",
+            linked.spent == 2,
+        ),
+        (
+            "sealer: a Linked after a Reset before its Key",
+            "taken",
+            linked.unkeyed + linked.relinked,
+            "= 0: none appended, and the log refuses one",
+            linked.unkeyed == 0 && linked.relinked == 0,
         ),
         (
             "sealer: a removal replacing the link the removed device knew",
@@ -236,7 +342,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         ));
     }
     lines.push(format!(
-        "sealer: links: a first device's root record {} entries, {} wraps, {} bytes encoded, its link shown {}, its label opened {}; owed with no link {}, with a link deriving another member {}, with a link it shows {}; a removal ordered {}",
+        "sealer: links: a first device's root record {} entries, {} wraps, {} bytes encoded, its link shown {}, its label opened {}; owed with no link {}, with a link deriving another member {}, with a link it shows {}, with a spent link {}, after an unkeyed Reset {}; a Linked after that Reset taken {}; a removal ordered {}",
         linked.entries,
         linked.wraps,
         linked.bytes,
@@ -245,6 +351,9 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         linked.owed,
         linked.sabotaged,
         linked.kept,
+        linked.spent,
+        linked.unkeyed,
+        linked.relinked,
         linked.ordered,
     ));
     Ok(pass)

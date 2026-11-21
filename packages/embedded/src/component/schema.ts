@@ -437,7 +437,7 @@ export default defineSchema({
   })
     .index("by_root", ["root"])
     .index("by_user", ["user"])
-    .index("by_table_and_row", ["table", "row"]),
+    .index("by_table_and_row_and_successor", ["table", "row", "successor"]),
   /**
    * A keyring's entries in log order, each its frozen bytes beside what the deployment read of
    * them: the member a `Root`, `Add` or `Remove` names and whether it joined, and a `Key`'s

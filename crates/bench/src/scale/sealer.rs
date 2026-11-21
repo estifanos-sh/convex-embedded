@@ -30,6 +30,7 @@ use value::{Digest, Hex, Value, Writer};
 mod attacks;
 mod linked;
 mod moved;
+mod readded;
 mod resent;
 mod succession;
 
@@ -2719,6 +2720,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     pass &= linked::run(&mut lines)?;
     pass &= moved::run(&mut lines)?;
     pass &= resent::run(&mut lines)?;
+    pass &= readded::run(&mut lines)?;
     for (name, unit, n, m, flat) in rows {
         let held = if flat { n == m } else { m <= 11 * n.max(1) };
         pass &= held;

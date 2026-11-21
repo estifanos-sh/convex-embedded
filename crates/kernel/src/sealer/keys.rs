@@ -11,8 +11,8 @@ use seal::{
     Bound, Code, Device, Entropy, HANDLE, Held, Holder, KEY_ID, Key, Log, Place, Recipient,
 };
 use storage::{
-    EmbeddedStore, KeyringEntry, KeyringOwed, KeyringPin, KeyringRecipient, KeyringSender,
-    KeyringUnsent, KeyringWrap, KeyringsHeld, StorageError,
+    EmbeddedStore, KeyringDeleted, KeyringEntry, KeyringOwed, KeyringPin, KeyringRecipient,
+    KeyringSender, KeyringUnsent, KeyringWrap, KeyringsHeld, StorageError,
 };
 use value::{Digest, Hex, Object, Reader, RowId, Value, Writer};
 
@@ -437,8 +437,10 @@ pub(crate) struct Keys {
     /// The account roots each other user's directory row answered.
     users: BTreeMap<String, Option<Vec<Digest>>>,
     /// docs/spec/sync/keys.yaml, Added: each user a membership row of an audience row named,
-    /// delivered deleted: until the audience's log removes the user, nothing is sealed to it.
-    deleted: BTreeSet<(String, String, String)>,
+    /// delivered deleted, by audience and user: the row, and the audience log's length when it was,
+    /// none while no log was held. Until the log removes the user past that length, nothing is
+    /// sealed to the audience; kept in the store, so a restart forgets none.
+    deleted: BTreeMap<(String, String, String), Deleted>,
     /// The account root first seen for each other user, verified naming it: the one this device
     /// adds that user under and trusts an invitation of, whatever root the directory answers
     /// later, kept in the store (docs/spec/sync/keys.yaml, Appended, Trusted).
@@ -631,7 +633,7 @@ impl Keys {
             found: None,
             audiences: BTreeMap::new(),
             users: BTreeMap::new(),
-            deleted: BTreeSet::new(),
+            deleted: BTreeMap::new(),
             pins: BTreeMap::new(),
             vouched: BTreeSet::new(),
             admitted: BTreeSet::new(),
@@ -679,6 +681,7 @@ impl Keys {
         for pin in held.pins {
             keys.pins.insert(pin.user, pin.root);
         }
+        keys.undeleted(held.deleted);
         let mut audiences = Vec::new();
         for (root, entries) in held.logs {
             let mut ring = Ring::default();
@@ -761,6 +764,7 @@ impl Keys {
                 })
                 .collect(),
         );
+        keys.prune();
         Ok(keys)
     }
 
@@ -1532,29 +1536,167 @@ impl Keys {
         Ok(())
     }
 
+    /// The pending deletes the store held, each user's directory row asked for again.
+    fn undeleted(&mut self, held: Vec<KeyringDeleted>) {
+        for deleted in held {
+            self.users.entry(deleted.user.clone()).or_insert(None);
+            self.deleted.insert(
+                (deleted.table, deleted.row, deleted.user),
+                Deleted {
+                    member: deleted.member,
+                    at: deleted.at,
+                    accounts: Vec::new(),
+                },
+            );
+        }
+    }
+
     /// docs/spec/sync/keys.yaml, Added: the user of `table`'s audience row `row` whose membership
-    /// row was delivered deleted.
-    pub(crate) fn deleted(&mut self, table: &str, row: &str, user: &str) {
-        self.deleted
-            .insert((table.to_owned(), row.to_owned(), user.to_owned()));
+    /// row `member` was delivered deleted, its directory row asked for so its accounts are known;
+    /// a user none of whose accounts the audience's log holds as a member owes nothing.
+    pub(crate) fn deleted(&mut self, table: &str, row: &str, user: &str, member: &str) {
+        self.users.entry(user.to_owned()).or_insert(None);
+        let name = (table.to_owned(), row.to_owned());
+        let accounts = self.accounts(user);
+        let log = self
+            .audiences
+            .get(&name)
+            .and_then(|held| held.ring.log.as_ref());
+        if let Some(log) = log
+            && !accounts.is_empty()
+            && !joined(&name, log, &accounts)
+        {
+            return;
+        }
+        let at = log.map(Log::length);
+        self.deleted.insert(
+            (name.0, name.1, user.to_owned()),
+            Deleted {
+                member: member.to_owned(),
+                at,
+                accounts,
+            },
+        );
+        self.unkept.deleted.push(KeyringDeleted {
+            table: table.to_owned(),
+            row: row.to_owned(),
+            user: user.to_owned(),
+            member: member.to_owned(),
+            at,
+        });
+    }
+
+    /// docs/spec/sync/keys.yaml, Added: a membership row `member` of `user` in `table`'s audience
+    /// row `row` was delivered live: a delete of another row of that user there is no longer
+    /// pending, for the user is a member again.
+    pub(crate) fn delivered(&mut self, table: &str, row: &str, user: &str, member: &str) {
+        let key = (table.to_owned(), row.to_owned(), user.to_owned());
+        if self
+            .deleted
+            .get(&key)
+            .is_some_and(|deleted| deleted.member != member)
+        {
+            self.undelete(key);
+        }
+    }
+
+    fn undelete(&mut self, key: (String, String, String)) {
+        if let Some(Deleted { member, at, .. }) = self.deleted.remove(&key) {
+            let (table, row, user) = key;
+            self.unkept.undeleted.push(KeyringDeleted {
+                table,
+                row,
+                user,
+                member,
+                at,
+            });
+        }
+    }
+
+    /// The account roots of `user`: those its directory row answered, its pin among them, else
+    /// each account log held naming it; none before either is held.
+    fn accounts(&self, user: &str) -> Vec<Digest> {
+        let mut roots = self.users.get(user).cloned().flatten().unwrap_or_default();
+        roots.extend(self.pins.get(user).filter(|pin| !roots.contains(pin)));
+        if roots.is_empty() {
+            roots.extend(self.rings.iter().filter_map(|(root, ring)| {
+                matches!(ring.name(), Some(Name::Account { user: each }) if each == user)
+                    .then_some(*root)
+            }));
+        }
+        roots
+    }
+
+    /// docs/spec/sync/keys.yaml, Added: the pending deletes whose audience log removed the user
+    /// since, or holds none of the user's accounts as a member, dropped; one whose user's accounts
+    /// were not known takes them once they are, and one noted before its log was held takes the
+    /// log's length then.
+    fn prune(&mut self) {
+        let mut ended = Vec::new();
+        let mut resolved = Vec::new();
+        for ((table, row, user), deleted) in &self.deleted {
+            let name = (table.clone(), row.clone());
+            let accounts = if deleted.accounts.is_empty() {
+                self.accounts(user)
+            } else {
+                deleted.accounts.clone()
+            };
+            let log = self
+                .audiences
+                .get(&name)
+                .and_then(|held| held.ring.log.as_ref());
+            let key = (table.clone(), row.clone(), user.clone());
+            match (log, deleted.at) {
+                (Some(log), None) if !accounts.is_empty() && !joined(&name, log, &accounts) => {
+                    ended.push(key);
+                }
+                (Some(log), at) if !accounts.is_empty() => {
+                    let at = at.unwrap_or_else(|| log.length());
+                    if pending(&name, log, &accounts, at) {
+                        resolved.push((key, accounts, Some(at)));
+                    } else {
+                        ended.push(key);
+                    }
+                }
+                (None, _) if !accounts.is_empty() => resolved.push((key, accounts, None)),
+                _ => {}
+            }
+        }
+        for key in ended {
+            self.undelete(key);
+        }
+        for (key, accounts, at) in resolved {
+            let Some(deleted) = self.deleted.get_mut(&key) else {
+                continue;
+            };
+            deleted.accounts = accounts;
+            if deleted.at.is_none() && at.is_some() {
+                deleted.at = at;
+                self.unkept.deleted.push(KeyringDeleted {
+                    table: key.0,
+                    row: key.1,
+                    user: key.2,
+                    member: deleted.member.clone(),
+                    at,
+                });
+            }
+        }
     }
 
     /// Whether a user whose membership row of the audience `name` was delivered deleted is still
-    /// one of its log's members.
+    /// one of its log's members: its accounts not yet known, or one of them a member the log has
+    /// not removed since the delete.
     fn unremoved(&self, name: &(String, String), log: &Log) -> bool {
-        let named = Name::Audience {
-            table: name.0.clone(),
-            row: name.1.clone(),
-        };
         let from = (name.0.clone(), name.1.clone(), String::new());
         self.deleted
             .range(from..)
-            .take_while(|(table, row, _)| *table == name.0 && *row == name.1)
-            .any(|(_, _, user)| {
-                self.rings.iter().any(|(root, ring)| {
-                    matches!(ring.name(), Some(Name::Account { user: each }) if each == user)
-                        && log.rooted(&named, root).is_ok()
-                })
+            .take_while(|((table, row, _), _)| *table == name.0 && *row == name.1)
+            .any(|(_, deleted)| {
+                deleted.accounts.is_empty()
+                    || deleted.at.map_or_else(
+                        || joined(name, log, &deleted.accounts),
+                        |at| pending(name, log, &deleted.accounts, at),
+                    )
             })
     }
 
@@ -2728,12 +2870,12 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Linked: this account's current link code, shown only once it opens
     /// under the generation it is sealed under, reached from the newest through each `Key`'s link,
-    /// and derives the member its entry names.
+    /// and derives the member its entry names, and none once that member added its device.
     fn shown(&self) -> Option<Code> {
         let account = self.account.as_ref()?;
         let (newest, _) = account.opened.as_ref()?;
         let log = self.holdings.accounts.get(&account.root)?;
-        let coded = log.coded()?;
+        let coded = log.coded().filter(|coded| !log.spent(&coded.key))?;
         let mut at = log.newest()?;
         if log.generation(at)?.0 != newest.id() {
             return None;
@@ -2775,8 +2917,8 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Linked: a device holding its account's newest generation and no
     /// link it can show appends the `Remove` of the link held and a `Linked` of a fresh one, the
-    /// newest generation wrapped to it, once its log is settled; a tip it found a link at is
-    /// not opened again until the log moves.
+    /// newest generation wrapped to it, once its log is settled and holds no `Reset` its `Key` has
+    /// not followed; a tip it found a link at is not opened again until the log moves.
     fn relink(&mut self, entropy: &mut Entropy) -> Result<bool, seal::SealError> {
         if self.stale() {
             return Ok(false);
@@ -2795,7 +2937,7 @@ impl Keys {
             return Ok(false);
         };
         let tip = *log.tip();
-        if self.shows == Some(tip) || !ring.settled(log.length()) {
+        if self.shows == Some(tip) || !ring.settled(log.length()) || log.unkeyed() {
             return Ok(false);
         }
         if self.shown().is_some() {
@@ -3904,6 +4046,7 @@ impl Keys {
         {
             moved |= self.root_account(entropy).is_ok();
         }
+        self.prune();
         moved |= self.add(store, entropy).unwrap_or(false);
         moved |= self.rekey_stale(entropy).unwrap_or(false);
         moved |= self.relink(entropy).unwrap_or(false);
@@ -3921,6 +4064,37 @@ fn roots_of(value: &Value) -> Vec<Digest> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// docs/spec/sync/keys.yaml, Added: a user's membership row delivered deleted, `member`, and the
+/// audience log's length `at` when it was, none while no log was held; `accounts` are the user's
+/// account roots, empty until they are known.
+struct Deleted {
+    member: String,
+    at: Option<u64>,
+    accounts: Vec<Digest>,
+}
+
+fn audience_name(name: &(String, String)) -> Name {
+    Name::Audience {
+        table: name.0.clone(),
+        row: name.1.clone(),
+    }
+}
+
+/// Whether the audience `name`'s `log` holds one of `accounts` as a member.
+fn joined(name: &(String, String), log: &Log, accounts: &[Digest]) -> bool {
+    let named = audience_name(name);
+    accounts.iter().any(|root| log.rooted(&named, root).is_ok())
+}
+
+/// Whether one of `accounts` is a member of the audience `name`'s `log` that it has not removed at
+/// or after the place `at`.
+fn pending(name: &(String, String), log: &Log, accounts: &[Digest], at: u64) -> bool {
+    let named = audience_name(name);
+    accounts.iter().any(|root| {
+        log.rooted(&named, root).is_ok() && log.removed(root).is_none_or(|removed| removed < at)
+    })
 }
 
 /// Whether a push of this device deleted the row `id` of `table` that the deployment holds: the
@@ -4040,7 +4214,7 @@ impl Bench {
 
     /// A membership row of `user` in the audience row `audience`, delivered deleted.
     pub fn deleted(&mut self, audience: (&str, &str), user: &str) {
-        self.keys.deleted(audience.0, audience.1, user);
+        self.keys.deleted(audience.0, audience.1, user, "");
     }
 
     /// Opens `envelope`, sealed to the audience row `row` of `table` as `place`'s field.

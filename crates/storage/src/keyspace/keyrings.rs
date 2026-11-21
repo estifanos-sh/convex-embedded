@@ -14,6 +14,13 @@
 //!   record the deployment has not answered, sent again at each open;
 //! - pins: `[Keyrings][5][principal][user]` → the account root this device first took for
 //!   another user, never moved (docs/spec/sync/keys.yaml, Appended, Trusted).
+//! - deleted: `[Keyrings][6][principal][table][row][user]` → the membership row delivered deleted
+//!   and the audience log's length when it was, none while no log was held: nothing is sealed to
+//!   that audience until its log removes the user past that length (docs/spec/sync/keys.yaml,
+//!   Added);
+//! - members: `[Keyrings][7][principal][members][member]` → the audience row and user the membership
+//!   row `member` of the membership table `members` named as this device last held it, so a delete
+//!   delivered after a restart still names its user.
 //!
 //! No key a wrap or a sender record holds is kept opened: the device unwraps them under its own
 //! key at each open, so a store copied without its slot opens nothing.
@@ -32,6 +39,8 @@ const SENDERS: u8 = 2;
 const OWED: u8 = 3;
 const UNSENT: u8 = 4;
 const PINS: u8 = 5;
+const DELETED: u8 = 6;
+const MEMBERS: u8 = 7;
 
 /// One member a generation was wrapped to, as a `Key` entry's members commitment covers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,8 +107,29 @@ pub struct KeyringPin {
     pub root: [u8; 32],
 }
 
+/// A user whose membership row `member` of the audience row `row` of `table` was delivered deleted,
+/// and the audience log's length `at` the device held then, none while it held no log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringDeleted {
+    pub table: String,
+    pub row: String,
+    pub user: String,
+    pub member: String,
+    pub at: Option<u64>,
+}
+
+/// The audience row and user the membership row `member` of the membership table `members` named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringMember {
+    pub members: String,
+    pub member: String,
+    pub audience: String,
+    pub user: String,
+}
+
 /// Everything a principal's partition holds of its keyrings: each log in entry order, by root.
-/// Kept, `cleared` and `sent` name the owes and unsent marks that end.
+/// Kept, `cleared`, `sent`, `undeleted` and `unmembered` name the owes, unsent marks, pending
+/// deletes and membership rows that end.
 #[derive(Default, Debug)]
 pub struct KeyringsHeld {
     pub logs: Vec<([u8; 32], Vec<KeyringEntry>)>,
@@ -110,6 +140,10 @@ pub struct KeyringsHeld {
     pub unsent: Vec<KeyringUnsent>,
     pub sent: Vec<KeyringUnsent>,
     pub pins: Vec<KeyringPin>,
+    pub deleted: Vec<KeyringDeleted>,
+    pub undeleted: Vec<KeyringDeleted>,
+    pub members: Vec<KeyringMember>,
+    pub unmembered: Vec<KeyringMember>,
 }
 
 #[cold]
@@ -227,6 +261,45 @@ impl Keys<'_> {
         let key = self.keyrings(PINS, principal).text(&pin.user).into_bytes();
         let record = Record::with_capacity(36).bytes(&pin.root);
         self.write(key, record.into_bytes());
+    }
+
+    pub(crate) fn keyrings_deleted(
+        &mut self,
+        principal: &str,
+        deleted: &KeyringDeleted,
+        held: bool,
+    ) {
+        let key = self
+            .keyrings(DELETED, principal)
+            .text(&deleted.table)
+            .text(&deleted.row)
+            .text(&deleted.user)
+            .into_bytes();
+        if held {
+            let at = deleted.at.map(|at| i64::try_from(at).unwrap_or(i64::MAX));
+            let record = Record::with_capacity(deleted.member.len() + 16)
+                .text(&deleted.member)
+                .opt_int(at);
+            self.write(key, record.into_bytes());
+        } else {
+            self.delete(key);
+        }
+    }
+
+    pub(crate) fn keyrings_member(&mut self, principal: &str, member: &KeyringMember, held: bool) {
+        let key = self
+            .keyrings(MEMBERS, principal)
+            .text(&member.members)
+            .text(&member.member)
+            .into_bytes();
+        if held {
+            let record = Record::with_capacity(member.audience.len() + member.user.len() + 8)
+                .text(&member.audience)
+                .text(&member.user);
+            self.write(key, record.into_bytes());
+        } else {
+            self.delete(key);
+        }
     }
 
     /// Each entry under `tag` in `principal`'s partition, its key's fields past the partition.
@@ -349,7 +422,45 @@ impl Keys<'_> {
             });
             Ok(())
         })?;
+        self.keyrings_members(principal, &mut held)?;
         Ok(held)
+    }
+
+    /// The pending deletes and membership rows `principal`'s partition holds, into `held`.
+    fn keyrings_members(
+        &self,
+        principal: &str,
+        held: &mut KeyringsHeld,
+    ) -> Result<(), StorageError> {
+        self.keyrings_visit(DELETED, principal, &mut |mut fields, bytes| {
+            let (table, row, user) = (fields.text()?, fields.text()?, fields.text()?);
+            let mut values = Values::new(bytes);
+            let member = values.text()?;
+            let at = values
+                .opt_int()?
+                .map(|at| u64::try_from(at).map_err(|_| malformed()))
+                .transpose()?;
+            held.deleted.push(KeyringDeleted {
+                table,
+                row,
+                user,
+                member,
+                at,
+            });
+            Ok(())
+        })?;
+        self.keyrings_visit(MEMBERS, principal, &mut |mut fields, bytes| {
+            let (members, member) = (fields.text()?, fields.text()?);
+            let mut values = Values::new(bytes);
+            held.members.push(KeyringMember {
+                members,
+                member,
+                audience: values.text()?,
+                user: values.text()?,
+            });
+            Ok(())
+        })?;
+        Ok(())
     }
 
     /// How many entries of the log `root` the partition holds.

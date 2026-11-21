@@ -124,6 +124,9 @@ pub struct Log {
     ids: BTreeMap<[u8; KEY_ID], usize>,
     publics: BTreeMap<[u8; 32], usize>,
     spent: BTreeSet<[u8; 32]>,
+    /// A `Reset` no `Key` has followed yet: no `Linked` until one does (docs/spec/sync/keys.yaml,
+    /// Linked).
+    unkeyed: bool,
     pins: BTreeSet<Digest>,
     /// An audience's signers before its first `Key`, each admitted under that key's generation.
     pending: Vec<[u8; 32]>,
@@ -201,6 +204,7 @@ impl Log {
             ids: BTreeMap::new(),
             publics: BTreeMap::new(),
             spent: BTreeSet::new(),
+            unkeyed: false,
             pins: BTreeSet::new(),
             pending,
             joining,
@@ -275,7 +279,7 @@ impl Log {
                 self.add(member)?;
             }
             (Op::Linked { key, nonce, sealed }, Kind::Device)
-                if !self.holds(Kind::Link) && !self.generations.is_empty() =>
+                if !self.holds(Kind::Link) && !self.generations.is_empty() && !self.unkeyed =>
             {
                 self.add(&Member {
                     kind: Kind::Link,
@@ -326,6 +330,7 @@ impl Log {
                 }
                 self.members = BTreeMap::from([(signer, Kind::Recovery), (*keep, Kind::Device)]);
                 self.coded = None;
+                self.unkeyed = true;
                 if let Some(generation) = self.generations.last_mut() {
                     generation.signers.insert(*keep, self.root);
                 }
@@ -357,6 +362,7 @@ impl Log {
     ) -> Result<(), SealError> {
         self.linked(prev)?;
         self.fresh(id, recipient)?;
+        self.unkeyed = false;
         let mut commitment = Hasher::new(Domain::SEAL_MEMBERS);
         let mut generation = Generation::new(*id, *recipient, prev.cloned());
         for (key, kind) in &self.members {
@@ -566,6 +572,19 @@ impl Log {
     #[must_use]
     pub const fn coded(&self) -> Option<&Coded> {
         self.coded.as_ref()
+    }
+
+    /// Whether a `Reset` is the log's last change of its members no `Key` has followed, before
+    /// which it takes no `Linked` (docs/spec/sync/keys.yaml, Linked).
+    #[must_use]
+    pub const fn unkeyed(&self) -> bool {
+        self.unkeyed
+    }
+
+    /// Whether the link member `key` has added its one device (docs/spec/sync/keys.yaml, Linked).
+    #[must_use]
+    pub fn spent(&self, key: &[u8; 32]) -> bool {
+        self.spent.contains(key)
     }
 
     /// The label `device` signed of itself (docs/spec/sync/keys.yaml, Labeled).

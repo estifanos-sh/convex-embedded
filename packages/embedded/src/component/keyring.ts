@@ -260,13 +260,17 @@ export class Keyrings {
     return head !== null && (await this.#joined(principal, head)) ? [head.root] : [];
   }
 
-  /** {@link Succeeded}: the audience root naming a row that no other succeeds. */
+  /**
+   * {@link Succeeded}: the audience root naming a row that no other succeeds, read by its index,
+   * whatever the length of the row's succession.
+   */
   async #newest(ctx: QueryCtx, table: string, row: string): Promise<Head | null> {
-    for await (const head of ctx.db
+    return await ctx.db
       .query("keyrings")
-      .withIndex("by_table_and_row", (q) => q.eq("table", table).eq("row", row)))
-      if (head.successor === undefined) return head;
-    return null;
+      .withIndex("by_table_and_row_and_successor", (q) =>
+        q.eq("table", table).eq("row", row).eq("successor", undefined),
+      )
+      .first();
   }
 
   /**
