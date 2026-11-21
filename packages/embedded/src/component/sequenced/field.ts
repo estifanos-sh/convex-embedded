@@ -86,6 +86,11 @@ export class Field {
   #viewing: Ids | undefined;
   #folded: Container[] | undefined;
   readonly #read = new Map<string, Logged[]>();
+  /** {@link Shown}: the snapshot of a field a settle opened, until it reads the rendered rows past
+   * its cursor, and the counter of each writer's last flagged row it asked for meanwhile. */
+  #unread: bigint | undefined;
+  #known: View | undefined;
+  readonly #flagged = new Map<string, number>();
   readonly lists: Read;
 
   private constructor(
@@ -114,6 +119,28 @@ export class Field {
     return new Field(db, ref, kind, root, rendered, tail, entered);
   }
 
+  /** {@link Shown}: the field as a settle folds it, holding of the rows flagged rendered past its
+   * cursor only the digest the last names; a writer's last flagged row answers whether a row of the
+   * slice is shown ({@link Field.knows}), and only a fold that renders reads them all. */
+  static async settle(
+    this: void,
+    db: QueryCtx["db"],
+    ref: string,
+    kind: Kind,
+    snapshot: bigint,
+  ): Promise<Field> {
+    const { root, rendered } = await Field.#found(db, ref);
+    const tail = new Tail();
+    if (root !== null && rendered !== null) {
+      const at = typeof root.at === "bigint" ? root.at : undefined;
+      const digest = await Log.digested(db, ref, Log.past(root.upTo), at, snapshot);
+      if (digest !== undefined) tail.rendered(digest);
+    }
+    const field = new Field(db, ref, kind, root, rendered, tail, true);
+    field.#unread = snapshot;
+    return field;
+  }
+
   /** {@link Shown}, {@link Snapshot} */
   static async caught(
     this: void,
@@ -121,6 +148,16 @@ export class Field {
     ref: string,
     snapshot: bigint,
     tail: Tail,
+  ): Promise<{ root: Doc<"fieldRoots"> | null; rendered: Doc<"fieldRendered"> | null }> {
+    const found = await Field.#found(db, ref);
+    await Field.#shows(db, ref, found, snapshot, tail);
+    return found;
+  }
+
+  static async #found(
+    this: void,
+    db: QueryCtx["db"],
+    ref: string,
   ): Promise<{ root: Doc<"fieldRoots"> | null; rendered: Doc<"fieldRendered"> | null }> {
     const [root, rendered] = await Promise.all([
       db
@@ -132,24 +169,45 @@ export class Field {
         .withIndex("by_field", (q) => q.eq("field", ref))
         .unique(),
     ]);
-    if (root !== null && rendered !== null) {
-      const { at } = root;
-      const cursor = Log.past(root.upTo);
-      await tail.open(
-        View.decode(root.state),
-        View.decode(rendered.shown),
-        typeof at === "bigint" ? at : undefined,
-        snapshot,
-        async (after) =>
-          await Log.shown(
-            db,
-            ref,
-            after === undefined || after < cursor.ts ? cursor : after,
-            snapshot,
-          ),
-      );
-    }
     return { root, rendered };
+  }
+
+  static async #shows(
+    this: void,
+    db: QueryCtx["db"],
+    ref: string,
+    { root, rendered }: { root: Doc<"fieldRoots"> | null; rendered: Doc<"fieldRendered"> | null },
+    snapshot: bigint,
+    tail: Tail,
+  ): Promise<void> {
+    if (root === null || rendered === null) return;
+    const { at } = root;
+    const cursor = Log.past(root.upTo);
+    await tail.open(
+      View.decode(root.state),
+      View.decode(rendered.shown),
+      typeof at === "bigint" ? at : undefined,
+      snapshot,
+      async (after) =>
+        await Log.shown(
+          db,
+          ref,
+          after === undefined || after < cursor.ts ? cursor : after,
+          snapshot,
+        ),
+    );
+  }
+
+  /** {@link Shown}: whether the field shows `logged`, its own flag or its writer's last flagged
+   * row answering for the rendered rows a settle has not read. */
+  async knows({ row, rendered }: Logged): Promise<boolean> {
+    const writer = row.writer.hex;
+    this.#known ??= this.shown;
+    if (rendered === true || this.#known.knows(writer, row.counter)) return true;
+    if (this.#unread === undefined) return false;
+    const last = this.#flagged.get(writer) ?? (await Log.flagged(this.db, this.ref, writer));
+    this.#flagged.set(writer, last);
+    return last >= row.counter;
   }
 
   /** {@link Started} */
@@ -949,7 +1007,15 @@ export class Field {
       throw new EmbeddedInvariantError("a fold of a field with no root");
     if (this.moving) throw new EmbeddedInvariantError("a fold of a field whose ids are moving");
     await this.#reach(db, slice);
+    const first = slice[0];
+    const renders = first !== undefined && !(await this.knows(first));
+    if (renders && this.#unread !== undefined) {
+      await Field.#shows(this.db, this.ref, { root, rendered }, this.#unread, this.tail);
+      this.#unread = undefined;
+      this.#known = undefined;
+    }
     const before = this.shown;
+    if (!renders) for (const { row } of slice) before.raise(row.writer.hex, row.counter);
     const keep = this.state;
     const clocks = View.decode(root.clocks);
     const pinned = root.pinned === undefined ? undefined : View.decode(root.pinned);
@@ -981,9 +1047,11 @@ export class Field {
         }
     }
     const after = before.union(keep);
-    const tail = await this.tail.take(before.past(keep), true, before, async (missing) =>
-      Log.dots(this.db, this.ref, missing),
-    );
+    const tail = renders
+      ? await this.tail.take(before.past(keep), true, before, async (missing) =>
+          Log.dots(this.db, this.ref, missing),
+        )
+      : [];
     const rows = [...slice, ...tail];
     const ids = this.#ids();
     const cuts: Cut[] = [];
@@ -1001,7 +1069,7 @@ export class Field {
         case "text": {
           const placing = await Placing.open(ids, this.#tree(slot), units);
           Field.#placed(placing);
-          cuts.push(...placing.cuts(path, route.rich, before, after));
+          if (renders) cuts.push(...placing.cuts(path, route.rich, before, after));
           containers.set(
             slot,
             await placing.persist(db, this.ref, slot, keep.knows, this.floor.knows, garbage),
@@ -1009,11 +1077,12 @@ export class Field {
           break;
         }
         case "count": {
-          cuts.push({
-            kind: "value",
-            path,
-            value: Number(this.#sum(route.path, units, [], after)),
-          });
+          if (renders)
+            cuts.push({
+              kind: "value",
+              path,
+              value: Number(this.#sum(route.path, units, [], after)),
+            });
           counts.set(slot, String(this.#sum(route.path, units, [], keep)));
           break;
         }
@@ -1027,7 +1096,8 @@ export class Field {
             slice,
             whole,
           );
-          cuts.push({ kind: "value", path, value: Lists.value(settled.fold, after.frontier) });
+          if (renders)
+            cuts.push({ kind: "value", path, value: Lists.value(settled.fold, after.frontier) });
           if (settled.floor !== undefined) seeded = seeded.union(settled.floor);
           break;
         }
@@ -1040,17 +1110,18 @@ export class Field {
           }
       }
     }
-    cuts.push(
-      ...(await Registers.cuts(
-        this.db,
-        this.ref,
-        await this.#plain(Field.#plainly(differing), rows),
-        writes,
-        after.knows,
-      )),
-      ...(await this.#omitted(routes.values(), differing, writes, after)),
-      ...(await this.#presence(differing, writes, after)),
-    );
+    if (renders)
+      cuts.push(
+        ...(await Registers.cuts(
+          this.db,
+          this.ref,
+          await this.#plain(Field.#plainly(differing), rows),
+          writes,
+          after.knows,
+        )),
+        ...(await this.#omitted(routes.values(), differing, writes, after)),
+        ...(await this.#presence(differing, writes, after)),
+      );
     await Registers.store(
       db,
       this.ref,

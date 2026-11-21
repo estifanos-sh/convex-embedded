@@ -45,6 +45,9 @@ export interface Logged {
   readonly rendered?: boolean | undefined;
 }
 
+/** Whether a field shows a logged row ({@link Shown}). */
+export type Knows = (logged: Logged) => boolean | Promise<boolean>;
+
 export interface Mark {
   readonly refused?: boolean;
   readonly rendered?: boolean;
@@ -158,8 +161,64 @@ export class Log {
   }
 
   /** {@link Shown} */
-  static named(this: void, { digest, ts }: Logged, at: bigint | undefined): string | undefined {
+  static named(
+    this: void,
+    { digest, ts }: { readonly digest?: string | undefined; readonly ts: bigint },
+    at: bigint | undefined,
+  ): string | undefined {
     return at === undefined || ts > at ? digest : undefined;
+  }
+
+  /** {@link Shown}: the digest the last row flagged rendered past `past` names, of those the
+   * root's `at` does not stand over. */
+  static async digested(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    past: Past,
+    at: bigint | undefined,
+    snapshot: bigint,
+  ): Promise<string | undefined> {
+    const ranges = [
+      db
+        .query("fieldLog")
+        .withIndex("by_rendered", (q) =>
+          q.eq("field", field).eq("rendered", true).gt("ts", past.ts).lte("ts", snapshot),
+        )
+        .order("desc"),
+      db
+        .query("fieldLog")
+        .withIndex("by_rendered", (q) =>
+          q.eq("field", field).eq("rendered", true).eq("ts", past.ts).gt("seq", past.seq),
+        )
+        .order("desc"),
+    ];
+    for (const range of ranges)
+      for await (const doc of range) {
+        const digest = Log.named(
+          { digest: doc.digest, ts: typeof doc.ts === "bigint" ? doc.ts : OWN },
+          at,
+        );
+        if (digest !== undefined) return digest;
+      }
+    return undefined;
+  }
+
+  /** {@link Shown}: the counter of `writer`'s last row flagged rendered, by `by_flagged`. */
+  static async flagged(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    writer: string,
+  ): Promise<number> {
+    const last = await db
+      .query("fieldLog")
+      .withIndex("by_flagged", (q) =>
+        q.eq("field", field).eq("rendered", true).eq("writer", writer),
+      )
+      .order("desc")
+      .first();
+    return last?.counter ?? 0;
   }
 
   /** {@link Unshown} */
@@ -184,10 +243,10 @@ export class Log {
     field: string,
     past: Past,
     snapshot: bigint,
-    shown: View,
+    knows: Knows,
     limit = Number.POSITIVE_INFINITY,
   ): Promise<Logged[]> {
-    return await Log.#cut(Log.#past(db, field, past, snapshot), shown, limit);
+    return await Log.#cut(Log.#past(db, field, past, snapshot), knows, limit);
   }
 
   static async *#past(
@@ -209,7 +268,7 @@ export class Log {
   static async #cut(
     this: void,
     docs: AsyncIterable<Doc<"fieldLog">> | Iterable<Doc<"fieldLog">>,
-    shown: View,
+    knows: Knows,
     limit = Number.POSITIVE_INFINITY,
   ): Promise<Logged[]> {
     const out: Logged[] = [];
@@ -220,7 +279,7 @@ export class Log {
       const logged = Log.decode(doc);
       bytes += doc.row.byteLength;
       ops += logged.row.ops.length;
-      const unshown = !shown.knows(doc.writer, doc.counter);
+      const unshown = !(await knows(logged));
       if (
         out.length > 0 &&
         (bytes > SLICE_BYTES || ops > SLICE_OPS || out.length >= limit || (unshown && !moves))
@@ -246,7 +305,10 @@ export class Log {
     const shown = new View();
     for (const { rendered, writer, counter } of docs)
       if (rendered === true) shown.raise(writer, counter);
-    return { slice: await Log.#cut(docs, shown), shown };
+    return {
+      slice: await Log.#cut(docs, ({ row }) => shown.knows(row.writer.hex, row.counter)),
+      shown,
+    };
   }
 
   /** {@link Born}: a row its own transaction logged stands at that transaction's commit. */

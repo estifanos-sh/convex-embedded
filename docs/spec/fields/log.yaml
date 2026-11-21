@@ -151,7 +151,14 @@ Shown:
     by the `at` that write stamps at its commit, over every flagged row at or below it,
     for a fold can render with flagged rows past its slice. A fold that passes flagged rows names on
     the root the last digest they name, for past the cursor no row names it, and writes
-    `fieldRendered` only when they show a row it did not yet show. A
+    `fieldRendered` only when they show a row it did not yet show. A settle's fold reads them only
+    to render over them: of the flagged rows past the cursor it reads the digest the last that
+    names one names, and whether a row of its slice is shown it answers by the row's own flag, then
+    by its writer's last flagged row, `["field", "rendered", "writer", "counter"]`, one read a
+    writer. A slice whose first row is shown holds only shown rows (Slice), after which the field
+    shows what it showed before and the row holds its rendering, so that fold reads no row past its
+    slice, writes no cut and raises nothing shown; one whose first row is unshown reads the flagged
+    rows past the cursor whole, as a push's first view does, and renders over them. A
     push reads the flagged rows once, on its first view of the field, and its tail carries them,
     what they show, their digest and the snapshot it read them at (Tail), the rows a writer's
     counters reach contiguously from the state being covered, so a view reads none of them again. A

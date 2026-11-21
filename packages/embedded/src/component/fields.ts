@@ -1052,7 +1052,7 @@ export const fold = mutation({
       job !== undefined && control.job === job && typeof control.bound === "bigint"
         ? control.bound
         : snapshot;
-    const opened = await Field.open(ctx.db, field, kind, snapshot, new Tail());
+    const opened = await Field.settle(ctx.db, field, kind, snapshot);
     if (opened.rendered === null) return { cuts: [], more: false, term: control.term, named: [] };
     if ((opened.digest ?? NOTHING) === seen)
       return await folding(ctx, opened, control, { snapshot, upTo }, limit);
@@ -1095,7 +1095,14 @@ const folding = async (
     await ctx.db.replace("fieldControl", held._id, cleared(held, term));
     return await answer([], true, term);
   }
-  const slice = await Log.slice(ctx.db, field, opened.past, upTo, opened.shown, limit);
+  const slice = await Log.slice(
+    ctx.db,
+    field,
+    opened.past,
+    upTo,
+    async (logged) => await opened.knows(logged),
+    limit,
+  );
   if (slice.length === 0) {
     if (opened.burying) {
       await opened.bury(ctx.db);
