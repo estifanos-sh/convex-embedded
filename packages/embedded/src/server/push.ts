@@ -770,9 +770,7 @@ export class Push {
             );
           }
           heads?.unrun();
-          for (const index of prepared.keys())
-            if (index < at + done.answers.length) prepared.delete(index);
-          if (done.ended?.why !== "replaced") prepared.clear();
+          prepared.clear();
           if (done.refused !== undefined) carried.set(at + done.refused.at, done.refused);
           at += done.answers.length - 1;
           continue;
