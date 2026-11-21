@@ -48,6 +48,8 @@ pub struct Work {
     pub hidden: u64,
     pub translated: u64,
     pub rekeyed: u64,
+    /// Records a mint or a send stepped over to reach the unsent ones.
+    pub stepped: u64,
 }
 
 /// The cells one landing inserted, by handle runs, kept while a live client can still name a
@@ -69,6 +71,8 @@ pub struct Chars {
     /// The writer's key counter: the offset its next minted run starts at.
     pub offs: i64,
     pub records: BTreeMap<i64, Record>,
+    /// Every record below it is on the wire: where a mint, a size or a send starts.
+    unsent: i64,
     pub work: Work,
     /// The store's landing sequence: one a local commit, one an applied fold.
     pub sequence: u64,
@@ -115,6 +119,7 @@ impl Chars {
             counter: 0,
             offs: 1,
             records: BTreeMap::new(),
+            unsent: 0,
             work: Work::default(),
             sequence: 0,
             retained: BTreeMap::new(),

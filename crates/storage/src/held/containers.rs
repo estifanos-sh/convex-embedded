@@ -272,6 +272,8 @@ pub struct Folds {
     /// record moved, and those that read one a record folded again had read.
     pub moved: u64,
     pub spread: u64,
+    /// Records a mint or a send stepped over to reach the unsent ones.
+    pub stepped: u64,
 }
 
 pub struct Containers {
@@ -306,6 +308,8 @@ pub struct Containers {
     /// The writer's key counter: the next key or id a diff mints.
     pub offs: i64,
     pub records: BTreeMap<i64, Pending>,
+    /// Every record below it is on the wire: where a mint, a size or a send starts.
+    unsent: i64,
     pub sequence: u64,
     retained: BTreeMap<u64, Landing>,
     pub acks: BTreeMap<u32, u64>,
@@ -411,6 +415,7 @@ impl Containers {
             counter: 0,
             offs: 1,
             records: BTreeMap::new(),
+            unsent: 0,
             sequence: 0,
             retained: BTreeMap::new(),
             acks: BTreeMap::new(),
@@ -1408,10 +1413,11 @@ impl Containers {
     /// in counter order, are minted, each local one now; answers those it minted now.
     pub fn mint(&mut self, limit: usize) -> Vec<i64> {
         let mut minted = Vec::new();
-        for record in self
+        let from = self.unsent();
+        for (_, record) in self
             .records
-            .values_mut()
-            .filter(|record| record.phase != Phase::Sent)
+            .range_mut(from..)
+            .filter(|(_, record)| record.phase != Phase::Sent)
             .take(limit)
         {
             if record.phase == Phase::Local {
@@ -1421,6 +1427,21 @@ impl Containers {
         }
         self.unsaved_records.extend(minted.iter().copied());
         minted
+    }
+
+    /// The first record not on the wire, the bound moved past every record sent since: each
+    /// record is stepped over once, until one before the bound leaves the wire again.
+    fn unsent(&mut self) -> i64 {
+        let mut stepped = 0;
+        let first = self
+            .records
+            .range(self.unsent..)
+            .inspect(|_| stepped += 1)
+            .find(|(_, record)| record.phase != Phase::Sent)
+            .map_or(self.counter + 1, |(counter, _)| *counter);
+        self.folds.stepped += stepped;
+        self.unsent = first;
+        first
     }
 
     /// The records `minted` name the writer whose call carries them and the pair they keyed
@@ -1440,7 +1461,7 @@ impl Containers {
     pub fn size(&self, bound: usize) -> Result<usize, StorageError> {
         let mut bytes = 0;
         let mut taken = 0;
-        for record in self.records.values() {
+        for (_, record) in self.records.range(self.unsent..) {
             match record.phase {
                 Phase::Sent => continue,
                 Phase::Local => break,
@@ -1462,7 +1483,8 @@ impl Containers {
     /// The first `count` minted records go on the wire: their ops, in counter order.
     pub fn send(&mut self, count: usize) -> Vec<(i64, Vec<Edited>)> {
         let mut out = Vec::new();
-        for record in self.records.values_mut() {
+        let from = self.unsent();
+        for (_, record) in self.records.range_mut(from..) {
             if out.len() == count || record.phase == Phase::Local {
                 break;
             }
@@ -1481,6 +1503,7 @@ impl Containers {
         if let Some(record) = self.records.get_mut(&counter)
             && record.phase == Phase::Sent
         {
+            self.unsent = self.unsent.min(counter);
             record.phase = Phase::Minted;
         }
     }
@@ -1492,6 +1515,7 @@ impl Containers {
         if let Some(record) = self.records.get_mut(&counter)
             && record.phase != Phase::Local
         {
+            self.unsent = self.unsent.min(counter);
             record.phase = Phase::Local;
             record.writer = None;
             record.pair = Pair::default();

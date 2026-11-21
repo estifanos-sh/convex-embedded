@@ -76,9 +76,11 @@ impl Chars {
             base: self.offs,
             ..Sweep::default()
         };
+        let from = self.unsent();
         let chosen: Vec<i64> = self
             .records
-            .values()
+            .range(from..)
+            .map(|(_, record)| record)
             .filter(|record| record.phase != Phase::Sent)
             .take(limit)
             .filter(|record| record.phase == Phase::Local)
@@ -271,7 +273,7 @@ impl Chars {
     pub fn size(&self, bound: usize) -> Result<usize, StorageError> {
         let mut bytes = 0;
         let mut taken = 0;
-        for record in self.records.values() {
+        for (_, record) in self.records.range(self.unsent..) {
             match record.phase {
                 Phase::Sent => continue,
                 Phase::Local => break,
@@ -302,6 +304,7 @@ impl Chars {
             && record.phase == Phase::Sent
         {
             record.phase = Phase::Minted;
+            self.unsent = self.unsent.min(counter);
         }
     }
 
@@ -348,6 +351,7 @@ impl Chars {
             .get_mut(&counter)
             .ok_or_else(|| lost("record"))?;
         record.phase = Phase::Local;
+        self.unsent = self.unsent.min(counter);
         record.row.clear();
         record.writer = None;
         record.pair = Pair::default();
@@ -375,7 +379,8 @@ impl Chars {
     /// The first `count` minted records go on the wire: their rows, in counter order.
     pub fn send(&mut self, count: usize) -> Vec<(i64, Vec<Op>)> {
         let mut out = Vec::new();
-        for record in self.records.values_mut() {
+        let from = self.unsent();
+        for (_, record) in self.records.range_mut(from..) {
             if out.len() == count || record.phase == Phase::Local {
                 break;
             }
@@ -386,6 +391,23 @@ impl Chars {
             out.push((record.counter, record.row.clone()));
         }
         out
+    }
+}
+
+impl Chars {
+    /// The first record not on the wire, the bound moved past every record sent since: each
+    /// record is stepped over once, until one before the bound leaves the wire again.
+    fn unsent(&mut self) -> i64 {
+        let mut stepped = 0;
+        let first = self
+            .records
+            .range(self.unsent..)
+            .inspect(|_| stepped += 1)
+            .find(|(_, record)| record.phase != Phase::Sent)
+            .map_or(self.counter + 1, |(counter, _)| *counter);
+        self.work.stepped += stepped;
+        self.unsent = first;
+        first
     }
 }
 

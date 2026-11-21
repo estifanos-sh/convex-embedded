@@ -5,16 +5,18 @@
 //!
 //! - `delete`: a seeded text of L chars written empty, then minted, folded, landed and forgotten;
 //! - `paste`: L chars written into a seed of two, then minted, folded, landed and forgotten;
+//! - `steps`: 1,000 and 10,000 records minted and sent one at a time (item 8);
 //! - `own`: that paste's row landed back one insert a char, as a landing hands an own run back
 //!   cell by cell (item 3), under chunks of 4,096 and 40,960 bytes: a landed cell costs what it
 //!   holds, never the rest of the piece its chunk bounds.
 
+use sequence::Kind;
 use sequence::chunk::fold::Bound;
 use sequence::chunk::key::Run;
 use sequence::chunk::op::Op;
 use sequence::chunk::text::Span;
 use serde_json::{Value as Json, json};
-use storage::held::{Chars, Mutation, ROW_BOUND};
+use storage::held::{Chars, Containers, Mutation, ROW_BOUND};
 use value::Value;
 
 use super::replica::Deployment;
@@ -153,6 +155,43 @@ fn own(chars: usize, bound: Bound) -> Out<Json> {
     }))
 }
 
+/// `records` one-char inserts, and as many writes of a count, each record then minted and sent
+/// alone: the records a mint and a send step over a record (item 8).
+fn steps(records: u32) -> Out<Json> {
+    let mut text = Chars::seed(&".".repeat(2000)).map_err(held)?;
+    for k in 0..records {
+        text.insert(u64::from(k), "y").map_err(held)?;
+    }
+    let before = text.work.stepped;
+    for _ in 0..records {
+        text.mint(1).map_err(held)?;
+        let count = text.size(ROW_BOUND).map_err(held)?;
+        text.send(count);
+    }
+    let minted = text.work.stepped - before;
+    let mut count = Containers::empty(Kind::Count).map_err(held)?;
+    for k in 0..records {
+        let version = count.sequence;
+        let value = Value::Float64(f64::from(k) + 1.0);
+        count
+            .write(&value, version, 0, Mutation::default())
+            .map_err(held)?;
+    }
+    for _ in 0..records {
+        count.mint(1);
+        let n = count.size(ROW_BOUND).map_err(held)?;
+        count.send(n);
+    }
+    let per = |n: u64| ratio(usize::try_from(n).unwrap_or(usize::MAX), records as usize);
+    Ok(json!({
+        "held": "runs",
+        "case": "steps",
+        "records": records,
+        "textMintSteps/record": per(minted),
+        "countMintSteps/record": per(count.folds.stepped),
+    }))
+}
+
 pub(super) fn run(red: &mut Vec<String>) -> Out<()> {
     let mut rows = Vec::new();
     for chars in [10_000, 100_000] {
@@ -161,6 +200,16 @@ pub(super) fn run(red: &mut Vec<String>) -> Out<()> {
         println!("{deleted}\n{pasted}");
         rows.push((deleted, pasted));
     }
+    let small = steps(1_000)?;
+    let large = steps(10_000)?;
+    println!("{small}\n{large}");
+    super::held::grown(
+        red,
+        "runs steps",
+        &small,
+        &large,
+        &["textMintSteps/record", "countMintSteps/record"],
+    );
     let small = own(10_000, BOUND)?;
     let large = own(10_000, bound(BOUND.bytes * 10))?;
     println!("{small}\n{large}");
