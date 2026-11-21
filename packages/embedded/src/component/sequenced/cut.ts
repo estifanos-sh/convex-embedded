@@ -236,13 +236,22 @@ export class Cuts {
     const end = offset + removed;
     const delta = added - removed;
     const out: { from: number; to: number; key: string; value: Value }[] = [];
+    const open = new Map<string, (typeof out)[number][]>();
     const add = (from: number, to: number, key: string, value: Value): void => {
       if (to <= from) return;
-      const joined = out.find(
-        (held) => held.key === key && held.to === from && Values.equal(held.value, value),
-      );
-      if (joined === undefined) out.push({ from, to, key, value });
-      else joined.to = to;
+      const ending = open.get(`${key}\u0000${from}`);
+      const joined = ending?.find((held) => Values.equal(held.value, value));
+      if (joined === undefined) {
+        const stretch = { from, to, key, value };
+        out.push(stretch);
+        const name = `${key}\u0000${to}`;
+        open.set(name, [...(open.get(name) ?? []), stretch]);
+        return;
+      }
+      ending?.splice(ending.indexOf(joined), 1);
+      joined.to = to;
+      const name = `${key}\u0000${to}`;
+      open.set(name, [...(open.get(name) ?? []), joined]);
     };
     const held = marks.flatMap((mark) => {
       const fields = Values.object(mark);

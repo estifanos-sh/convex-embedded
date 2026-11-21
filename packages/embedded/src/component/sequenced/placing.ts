@@ -115,8 +115,20 @@ export class Placing {
       spans.push([first.clock, first.clock + len - 1, at]);
       minted.set(first.writer.hex, spans);
     }
-    const minter = (id: Id): number | undefined =>
-      minted.get(id.writer.hex)?.find(([lo, hi]) => id.clock >= lo && id.clock <= hi)?.[2];
+    for (const spans of minted.values()) spans.sort((a, b) => a[0] - b[0]);
+    const minter = (id: Id): number | undefined => {
+      const spans = minted.get(id.writer.hex);
+      if (spans === undefined) return undefined;
+      let low = 0;
+      let high = spans.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if ((spans[mid]?.[0] ?? 0) <= id.clock) low = mid + 1;
+        else high = mid;
+      }
+      const span = spans[low - 1];
+      return span !== undefined && id.clock <= span[1] ? span[2] : undefined;
+    };
     const known = new Map<string, string | undefined>();
     const stated = items
       .flatMap((item) => Placing.#ends(item))
