@@ -518,6 +518,17 @@ pub struct Unshown {
     pub(crate) writer: Writer,
 }
 
+/// docs/spec/fields/log.yaml, Spent: another writer's row a member holds pending whose record a
+/// verdict named rejected, as `embedded:pull` `spent` names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    pub field: String,
+    pub writer: String,
+    pub counter: u64,
+    pub(crate) place: crate::keyspace::fields::FieldPlace,
+    pub(crate) dot: Writer,
+}
+
 /// A followed field as the driver subscribes to it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Follow {

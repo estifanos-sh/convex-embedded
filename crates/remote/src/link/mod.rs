@@ -305,6 +305,12 @@ pub struct Links {
     /// The deployment's admission vector as this end heard it.
     admitted: BTreeMap<u32, u64>,
     records: BTreeMap<(u32, u64), Record>,
+    /// This member's own records whose field rows stand on another member's row its store holds
+    /// unanswered (docs/spec/sync/peers.yaml, Return).
+    standing: BTreeSet<u64>,
+    /// This member's own records that stand or stood on such a row: each travels only with this
+    /// member, which lowers it (docs/spec/sync/peers.yaml, Carried).
+    solo: BTreeSet<u64>,
     pushing: BTreeSet<(u32, u64)>,
     /// This end's host pushes the records a member hands it (docs/spec/sync/peers.yaml, Carried).
     carrier: bool,
@@ -359,6 +365,8 @@ impl Links {
             held,
             admitted: BTreeMap::new(),
             records: BTreeMap::new(),
+            standing: BTreeSet::new(),
+            solo: BTreeSet::new(),
             pushing: BTreeSet::new(),
             carrier: false,
             handed: BTreeMap::new(),
@@ -610,10 +618,37 @@ impl Links {
             *held = (frame.counter, frame.stamp);
         }
         self.forward(store, &frame, None)?;
+        if !frame.needs.is_empty() && store.fields().stands(&push.fields)? {
+            self.standing.insert(counter);
+            self.solo.insert(counter);
+        }
+        if push.fields.iter().any(|field| field.expected.is_some()) {
+            self.solo.insert(counter);
+        }
         self.records
             .insert((self.me, counter), Record { frame, push });
         self.custody();
         self.push();
+        Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Return: the store answered rows of other members, so each own
+    /// record that stood on one it no longer holds unanswered may go.
+    pub fn answered(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
+        let mut freed = false;
+        for counter in self.standing.clone() {
+            let stands = match self.records.get(&(self.me, counter)) {
+                Some(record) => store.fields().stands(&record.push.fields)?,
+                None => false,
+            };
+            if !stands {
+                self.standing.remove(&counter);
+                freed = true;
+            }
+        }
+        if freed {
+            self.push();
+        }
         Ok(())
     }
 
@@ -1084,6 +1119,9 @@ impl Links {
 
     /// Sends the record `key` over `link`, once.
     fn carry(&mut self, link: u32, key: (u32, u64), to: Option<u32>) {
+        if key.0 == self.me && self.solo.contains(&key.1) {
+            return;
+        }
         let Some(record) = self.records.get(&key) else {
             return;
         };
@@ -1165,6 +1203,7 @@ impl Links {
             .records
             .range((self.me, 0)..=(self.me, u64::MAX))
             .map(|(key, _)| *key)
+            .take_while(|key| !self.solo.contains(&key.1))
             .filter(|key| !self.pushing.contains(key) && !self.handed.contains_key(&key.1))
             .collect();
         for key in keys {
@@ -1175,7 +1214,8 @@ impl Links {
 
     /// docs/spec/sync/peers.yaml, Return: with the lane up, each record this member holds that
     /// the deployment lacks is pushed in stamp order, once its insert dependencies are admitted,
-    /// or their authors left the link set with no record of them here; an author is known by a
+    /// or their authors left the link set with no record of them here, and an own record once no
+    /// field row it stands on is unanswered here; an author is known by a
     /// note or by its frames the session holds, and every member the link set reaches is named
     /// by its own note, so a known author no note maps into the set has left; one neither names
     /// has not, so its dependants wait for the note; another author's record a need carried here
@@ -1230,7 +1270,8 @@ impl Links {
                         && (!self.left(need.author)
                             || self.records.contains_key(&(need.author, need.counter)))
                 });
-            if waits {
+            let stands = key.0 == self.me && self.standing.contains(&key.1);
+            if waits || stands {
                 next.insert(key.0, None);
                 continue;
             }
@@ -1268,6 +1309,8 @@ impl Links {
             .retain(|(of, at), _| *of != author || *at > counter);
         if author == self.me {
             self.handed.retain(|at, _| *at > counter);
+            self.standing.retain(|at| *at > counter);
+            self.solo.retain(|at| *at > counter);
         }
         true
     }

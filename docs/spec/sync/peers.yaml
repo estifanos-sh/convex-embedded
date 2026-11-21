@@ -304,7 +304,15 @@ Released:
     not hold shows over that row's first answer; a row another member's delete stands on stays
     deleted while the deployment's answer carries it, mapped and with no document, as a pending
     write stands over its row, the answer its base. Another member's field-log row stays pending
-    until the member's feed brings its dot.
+    until the member's own read answers its dot, the feed's row or the log's answer that none
+    will land (fields/log.Spent), or its author's session closes; what names its ids is held out
+    until each row's own answer, as an own chain's dependents are. Five limits follow, each
+    accepted: offline, a rejected row stays shown until the member's own read answers it; a record
+    of this member's rejected under it is a Head, kept as a `rejected` revision whose text the
+    committed value holds; a dependent of a refused row of another member is held out until its
+    own answer, two renders, as an own chain's; deletes and marks on a refused or re-minted row of
+    another member do not carry over to what lands in its place; and the escape's duplicate
+    (Return) stays for inserts alone.
   from:
     [
       Placed,
@@ -322,12 +330,20 @@ Closed:
     Closing a session drops every foreign cell and leaves the store as the deployment last answered
     it, the member's own records untouched; it is the session's only end, and a member that vanishes
     without it leaves its cells placed until each member's own close or its records settle. Another
-    member's pending field-log row goes too, with every row standing on it, unless the member's own
-    last pending row of its field stands on it, for that row's ops name its ids; it goes then at
-    the feed's answer to the member's last own row standing on it, which the deployment compiled
-    without it, as it goes at that answer while the session is open (Return). The field's known
-    rows fall back below what went, so the feed files it if it lands later.
-  from: [Released, Return, fields/merge.Pending, principles.Events, principles.NoLoss]
+    member's pending field-log row goes too, with every other member's row standing on it; each own
+    row standing on one is lowered first (fields/log.Lowered), so it names none of what went and
+    sends its write as that view renders it, and what its ops name of the rows that went is held
+    out until its own answer. The field's known rows fall back below what went, so the feed files
+    it if it lands later.
+  from:
+    [
+      Released,
+      Return,
+      fields/log.Lowered,
+      fields/merge.Pending,
+      principles.Events,
+      principles.NoLoss,
+    ]
 
 Chain:
   rule: >-
@@ -396,17 +412,28 @@ Return:
     back from the first that waits, and one a neighbour pushes for it holds back every later one
     until the neighbour's admission is heard, so no record is pushed twice. A record that stands on
     another member's record, its run having read a row that record inserted or its field rows
-    standing on a field-log row that record's frame placed here and the deployment has not answered,
-    is pushed once that record is admitted, or once its author has left the link set with no record
-    of it here; a record pushed past such an absent author lands what its run wrote, and that
-    author's record, should it return unsent, lands once more beside it: nothing is lost, and the
-    duplicate is the escape's one cost. Each end tells its links the admissions it heard once for
-    all an input brought, each author's greatest. An author is known
+    standing on a field-log row that record's frame placed here, is pushed once that record is
+    admitted, or once its author has left the link set with no record of it here; an own record
+    whose field rows stand on such a row waits too while the member holds the row unanswered, for
+    only the member's own answer lowers it (fields/log.Lowered). A record pushed past such an
+    absent author lands what its run wrote, and that author's record, should it return unsent,
+    lands once more beside it where its run inserted rows: nothing is lost, and the duplicate is
+    the escape's one cost; its field rows lowered at the close hold none of the absent author's
+    text, which lands once. Each end tells its links the admissions it heard once for all an input
+    brought, each author's greatest. An author is known
     by a link note (Tree) naming it or by its frames the session holds, which outlive a restart of
     every member; each member the link set reaches is named by its own note, so a known author no
     note places in the set has left, and one neither names is not known to have left, so the record
     waits for the note.
-  from: [Link, Tree, mutations/admission.Carried, mutations/admission.Verdict, principles.NoLoss]
+  from:
+    [
+      Link,
+      Tree,
+      fields/log.Lowered,
+      mutations/admission.Carried,
+      mutations/admission.Verdict,
+      principles.NoLoss,
+    ]
 
 Carried:
   rule: >-
@@ -421,10 +448,14 @@ Carried:
     down, which drops it there. With every lane up no record crosses by custody, so a session costs
     the deployment what the plain path does. By need: the far end holds a record whose run read a
     row this record inserts, named by the insert key on its frame; it pushes it only once its author
-    left the link set, the author else pushing it itself. An end holds a carried record only to
-    push it and never places it, since a record crosses outside the stream: its frame reaches the
-    end by the stream, in its causal place (Link).
-  from: [Return, Link, principles.Cost, principles.Events, principles.NoLoss]
+    left the link set, the author else pushing it itself. A record whose field rows stand on
+    another member's row its author holds unanswered, or stood on one the author's answer refused
+    or re-minted, crosses by neither: it travels only with its author, which alone lowers it
+    (fields/log.Lowered), and custody hands none of the author's records from it on, so the run
+    stays in counter order. An end holds a carried record only to push it and never places it,
+    since a record crosses outside the stream: its frame reaches the end by the stream, in its
+    causal place (Link).
+  from: [Return, Link, fields/log.Lowered, principles.Cost, principles.Events, principles.NoLoss]
 
 Held:
   rule: >-

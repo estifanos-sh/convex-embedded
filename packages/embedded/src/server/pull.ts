@@ -33,7 +33,7 @@ import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Echo, Watch } from "../../../../docs/spec/sync/pages.yaml";
-import type { Owed, Wedged } from "../../../../docs/spec/fields/log.yaml";
+import type { Owed, Spent, Wedged } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal as PrincipalRule } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type {
   Epoch,
@@ -41,7 +41,10 @@ import type {
   Identity as ResetIdentity,
 } from "../../../../docs/spec/sync/reset.md";
 
-/** {@link Watch}, {@link Split}, {@link Diverged}, {@link Echo}, {@link Owed}, {@link Members} */
+/**
+ * {@link Watch}, {@link Split}, {@link Diverged}, {@link Echo}, {@link Owed}, {@link Spent},
+ * {@link Members}
+ */
 const pullRequestValidator = v.union(
   v.object({
     kind: v.literal("identity"),
@@ -56,6 +59,10 @@ const pullRequestValidator = v.union(
   v.object({
     kind: v.literal("owed"),
     rows: v.array(v.object({ field: v.string(), replica: v.string(), counter: v.number() })),
+  }),
+  v.object({
+    kind: v.literal("unlogged"),
+    rows: v.array(v.object({ field: v.string(), writer: v.string(), counter: v.number() })),
   }),
   rowsRequestValidator,
   openValidator,
@@ -121,6 +128,7 @@ const pullReturnsValidator = v.union(
     relays: v.array(v.string()),
   }),
   v.object({ owed: v.array(v.number()), wedged: v.optional(v.string()) }),
+  v.object({ unlogged: v.array(v.number()) }),
   rowsAnsweredValidator,
   readValidator,
   v.object({ kind: v.literal("unstarted"), row: rowVersionValidator }),
@@ -210,6 +218,10 @@ export class Pull {
     if (args.kind === "rows") return await this.#page.rows(ctx, args);
     if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);
     if (args.kind === "owed") return await this.owed(ctx, args.rows);
+    if (args.kind === "unlogged")
+      return {
+        unlogged: await ctx.runQuery(component.fields.unlogged, { rows: args.rows }),
+      };
     currentRuntime(args.runtime);
     if (args.kind === "chunks") return await this.chunks(ctx, args);
     if (args.kind === "status")

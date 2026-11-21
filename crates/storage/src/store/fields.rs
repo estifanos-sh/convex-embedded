@@ -634,7 +634,7 @@ impl Txn<'_> {
         absent: &[bool],
         held: &[Option<Value>],
         edits: Vec<FieldWrite>,
-        client: Option<(u64, &Value)>,
+        client: Option<(Option<u64>, &Value)>,
     ) -> Result<Authored, StorageError> {
         let identity = self.fields_identity();
         let (mut replica, writer) = self.fields_writer()?;
@@ -694,8 +694,7 @@ impl Txn<'_> {
             let kind = self.fields_kind(&place.0, &place.2)?;
             // docs/spec/fields/merge.yaml, Frontier
             let own = meta.known.get(&writer);
-            let handed =
-                client.and_then(|(at, args)| declared(args, &value).then_some(at.min(meta.shown)));
+            let (argument, handed) = declared(client, &value, meta.shown);
             let (row, based) =
                 self.fields_landed_row(&place, &kind, (&writer, own, dot), clock, &value, handed)?;
             commands = counted(commands, row.ops.len())?;
@@ -722,6 +721,8 @@ impl Txn<'_> {
                 field,
                 row: bytes,
                 digest,
+                argument,
+                expected: None,
             });
         }
         (replica.next, replica.clock) = minted(dot, first, clock)?;
@@ -1279,12 +1280,15 @@ impl Txn<'_> {
                 keys.field_own_write(at, &writer, dot, number)
             })?;
             self.fields_flipped(place)?;
+            let argument = argument(&push.args, &|arg| digest_of(arg) == typed.digest);
             push.fields.push(crate::push::FieldRow {
                 table: place.0.clone(),
                 row_id: place.1.clone(),
                 field: place.2.clone(),
                 row: authored.encode(),
                 digest: typed.digest,
+                argument,
+                expected: None,
             });
             self.queued_push_held_write(&typed.mutation_id, &push)?;
         }
@@ -2371,23 +2375,6 @@ impl Txn<'_> {
                     stalled = true;
                     break;
                 }
-                let stood = match writer {
-                    Some(own)
-                        if own == row.writer
-                            && self
-                                .driver
-                                .keys(&mut |keys| keys.field_held_other(at, &own))? =>
-                    {
-                        match self
-                            .driver
-                            .keys(&mut |keys| keys.field_row_read(at, ordinal))?
-                        {
-                            Some(Logged::Held(mine)) => Some(mine.frontier),
-                            _ => None,
-                        }
-                    }
-                    _ => None,
-                };
                 let after = meta.after(writer, row);
                 let (listed, kept) = self.fields_answered(
                     place,
@@ -2399,9 +2386,6 @@ impl Txn<'_> {
                 )?;
                 self.fields_unstood(at, &mut meta, (&row.writer, row.counter))?;
                 self.fields_unretire(at, writer, &mut meta)?;
-                if let Some(stood) = stood {
-                    self.fields_unkept(place, &mut meta, (&stood, &row.frontier))?;
-                }
                 committed.extend(listed);
                 flipped.extend(kept);
                 moved = true;
@@ -2691,6 +2675,14 @@ impl Txn<'_> {
         };
         let (writer, counter) = (row.writer, row.counter);
         let same = mine.frontier == row.frontier && Op::bytes(&mine.ops) == Op::bytes(&row.ops);
+        if refused || Op::bytes(&mine.ops) != Op::bytes(&row.ops) {
+            self.fields_lowered(
+                place,
+                kind,
+                &FxHashMap::from_iter([(writer, counter)]),
+                false,
+            )?;
+        }
         let (mut listed, mut flipped) = (None, Vec::new());
         if refused && let Some(deferred) = deferred {
             listed = self.fields_flip_archive(
@@ -2719,6 +2711,7 @@ impl Txn<'_> {
             keys.field_own_delete(at, &writer, counter)?;
             keys.field_shown_delete(at, &writer, counter)?;
             keys.field_deferred_delete(at, &writer, counter)?;
+            keys.session_ask_delete(at, &writer, counter)?;
             keys.field_owed_delete(at, &writer, counter)
         })?;
         if changed {
@@ -4415,9 +4408,30 @@ impl Parked {
     }
 }
 
-/// docs/spec/fields/base.yaml, Declared: the value a write puts is one of the call's arguments.
-fn declared(args: &Value, written: &Value) -> bool {
-    matches!(args, Value::Object(args) if args.values().any(|arg| arg == written))
+/// docs/spec/fields/base.yaml, Declared: the argument a write of `value` took as the field's
+/// whole value, and the landing its client was handed where it took one.
+fn declared(
+    client: Option<(Option<u64>, &Value)>,
+    value: &Value,
+    shown: u64,
+) -> (Option<String>, Option<u64>) {
+    let Some((at, args)) = client else {
+        return (None, None);
+    };
+    let argument = argument(args, &|arg| arg == value);
+    let handed = at.filter(|_| argument.is_some()).map(|at| at.min(shown));
+    (argument, handed)
+}
+
+/// docs/spec/fields/base.yaml, Declared: the argument a write took as the field's whole value,
+/// the first whose value `written` holds.
+fn argument(args: &Value, written: &dyn Fn(&Value) -> bool) -> Option<String> {
+    let Value::Object(args) = args else {
+        return None;
+    };
+    args.iter()
+        .find(|(_, arg)| written(arg))
+        .map(|(name, _)| name.to_owned())
 }
 
 fn view(base: &Frontier, writer: Writer, counter: u64) -> Frontier {

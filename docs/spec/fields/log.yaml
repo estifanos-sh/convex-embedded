@@ -718,6 +718,36 @@ Adopted:
     unless the row moved.
   from: [Hosted, Whole, Rendered, Shown]
 
+Spent:
+  rule: >-
+    A record the deployment refuses whole logs no field row, so another writer's row a member
+    placed from its frame (sync/peers.Placed) is answered by no feed. Once a verdict names that
+    record rejected, the member asks the log by the row's dot: a log row there is the feed's to
+    bring, and none with the writer's `readyThrough` at or past the record is final, the record's
+    rows and its replica's `readyThrough` moving in one transaction
+    (`packages/embedded/src/component/fields.ts`, the commit's append and settle), so the member
+    answers the row refused as a feed's refusal does. The question is kept in the store by the row's dot until the row is answered, so a
+    restart asks it again, and a member that links after the verdict hears it replayed as its
+    link opens (sync/peers.Link). A verdict is only the event that asks: a forged one opens one
+    query the deployment answers, and moves nothing.
+  from:
+    [Feed, Owed, sync/peers.Placed, sync/peers.Link, mutations/admission.Verdict, principles.Events]
+
+Lowered:
+  rule: >-
+    When another writer's row a member holds pending leaves its fold as no row it was, refused or
+    answered with other ops, each own unsent row whose frontier names it is lowered before it
+    leaves: every other writer with a row held pending falls below its first one, so the frontier
+    names only rows logged and the member's own (Stated), and the row's write, which took a
+    declared argument as the field's whole value (fields/base.Declared), sends `expected`, that argument as
+    the lowered view renders it with the row. The deployment runs the record with the argument
+    rewritten to `expected`, validated again as Convex validates a call's own, so its
+    Head is compiled at the lowered view (Unplaced) and writes the row's own change alone: the
+    refused row's text is in neither side, and a row of its writer that later lands in its place is
+    not reverted. A row already lowered keeps its `expected`. A record whose `expected` the
+    argument's validator refuses is refused as a call its validator refuses is, writing nothing.
+  from: [Stated, Unplaced, fields/base.Declared, principles.Convex, principles.NoLoss]
+
 Unplaced:
   rule: >-
     A row naming an id neither its frontier's rows nor the row itself minted is never placed: at

@@ -989,6 +989,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         }>,
         Name
       >;
+      unlogged: FunctionReference<
+        "query",
+        "internal",
+        { rows: Array<{ counter: number; field: string; writer: string }> },
+        Array<number>,
+        Name
+      >;
       view: FunctionReference<
         "query",
         "internal",

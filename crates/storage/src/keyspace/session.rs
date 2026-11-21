@@ -12,13 +12,18 @@
 //!   cell, a session's insert or delete of it, a deleted row's naming every delete placed of it;
 //! - waits: `[SessionFields][identity][table][row][field][wait][author][counter]` → nothing: a
 //!   frame's field row its member cannot file yet, under what it waits on, the field's landing or
-//!   one dot its frontier names (`[1][writer][counter]`), so the arrival of that dot wakes it alone.
+//!   one dot its frontier names (`[1][writer][counter]`), so the arrival of that dot wakes it alone;
+//!   and `[SessionFields][identity][table][row][field][2][writer][counter]` → nothing: another
+//!   writer's row held pending whose record a verdict named rejected, asked of the deployment's
+//!   log until the member answers it (docs/spec/fields/log.yaml, Spent).
 
 use value::{Reader, Value, Writer};
 
 use super::Keys;
-use super::fields::Place;
+use super::documents::read_id;
+use super::fields::{FieldPlace, Place};
 use super::key::Key;
+use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
@@ -612,6 +617,77 @@ impl Keys<'_> {
             frames.push((author, counter));
         }
         Ok(frames)
+    }
+
+    fn ask_key(
+        &self,
+        place: Place<'_>,
+        writer: &sequence::Writer,
+        counter: u64,
+    ) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .place(Table::SessionFields, place)?
+            .fixed(&[2])
+            .fixed(&writer.0)
+            .fixed(&counter.to_be_bytes())
+            .into_bytes())
+    }
+
+    /// docs/spec/fields/log.yaml, Spent
+    pub(crate) fn session_ask_write(
+        &mut self,
+        place: Place<'_>,
+        writer: &sequence::Writer,
+        counter: u64,
+    ) -> Result<(), StorageError> {
+        let key = self.ask_key(place, writer, counter)?;
+        self.write(key, Vec::new());
+        Ok(())
+    }
+
+    pub(crate) fn session_ask_delete(
+        &mut self,
+        place: Place<'_>,
+        writer: &sequence::Writer,
+        counter: u64,
+    ) -> Result<(), StorageError> {
+        let key = self.ask_key(place, writer, counter)?;
+        self.delete(key);
+        Ok(())
+    }
+
+    /// Every row the partition asks of the deployment's log, by its place and dot.
+    pub(crate) fn session_asks(
+        &self,
+        identity: &str,
+    ) -> Result<Vec<(FieldPlace, sequence::Writer, u64)>, StorageError> {
+        let prefix = self.scoped(Table::SessionFields, identity)?;
+        let mut out = Vec::new();
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut key, _| {
+                let table = self.named(Kind::Table, key.ordinal()?)?;
+                let id = read_id(&mut key, &table)?;
+                let field = self.named(Kind::Field, key.ordinal()?)?;
+                if key.fixed(1)? != [2] {
+                    return Ok(true);
+                }
+                let writer = <[u8; sequence::WRITER]>::try_from(key.fixed(sequence::WRITER)?)
+                    .map_err(|_| corrupt("an ask's writer"))?;
+                let counter = key
+                    .fixed(8)?
+                    .as_array::<8>()
+                    .copied()
+                    .map(u64::from_be_bytes)
+                    .ok_or_else(|| corrupt("an ask's counter"))?;
+                out.push(((table, id, field), sequence::Writer(writer), counter));
+                Ok(true)
+            },
+        )?;
+        Ok(out)
     }
 
     /// How many field rows of the partition's frames wait.

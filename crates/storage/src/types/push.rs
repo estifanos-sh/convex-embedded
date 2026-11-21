@@ -53,6 +53,8 @@ pub struct FieldRow {
     pub field: String,
     pub row: Vec<u8>,
     pub digest: String,
+    pub argument: Option<String>,
+    pub expected: Option<Value>,
 }
 
 impl FieldRow {
@@ -62,6 +64,12 @@ impl FieldRow {
         out.str(&self.field);
         out.bytes(&self.row);
         out.str(&self.digest);
+        out.option(self.argument.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.option(self.expected.as_ref(), &mut |out, v0| {
+            Value::write(v0, out);
+        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -71,6 +79,8 @@ impl FieldRow {
             field: input.str()?,
             row: input.bytes()?,
             digest: input.str()?,
+            argument: input.option(&mut |input| input.str())?,
+            expected: input.option(&mut |input| Value::read(input))?,
         })
     }
 }

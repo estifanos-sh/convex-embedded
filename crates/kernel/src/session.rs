@@ -257,6 +257,7 @@ impl Session {
                 took = true;
             }
         }
+        self.links.answered(store)?;
         self.drain(outbox);
         Ok(took)
     }

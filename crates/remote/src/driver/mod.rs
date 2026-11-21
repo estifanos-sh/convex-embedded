@@ -53,6 +53,7 @@ pub(crate) mod session;
 mod settle;
 mod subscription;
 mod tails;
+mod unlogged;
 pub(crate) mod uploads;
 
 use crate::sync::{Asked, Timestamp};
@@ -70,6 +71,7 @@ use rows::RowsLane;
 pub use session::AcceptedIdentity;
 use session::{Received, Session};
 use subscription::{Applied, PullLane, Written};
+use unlogged::Unlogged;
 use uploads::Uploads;
 
 /// Settled rows one turn reads to release, so a turn's store job stays bounded.
@@ -371,6 +373,7 @@ pub struct RemoteDriver {
     downloads: Downloads,
     hosted: Hosted,
     owed: Owed,
+    unlogged: Unlogged,
     directory: Directory,
     keyrings: keyrings::Keyrings,
     /// Scope writes that wait for the rows lane to finish its pass, and whether a pull asked for a
@@ -437,6 +440,7 @@ impl RemoteDriver {
             downloads: Downloads::default(),
             hosted: Hosted::default(),
             owed: Owed::default(),
+            unlogged: Unlogged::default(),
             directory: Directory::default(),
             keyrings: keyrings::Keyrings::default(),
             scopes: VecDeque::new(),
@@ -1911,6 +1915,7 @@ impl RemoteDriver {
         if !self.fenced {
             tick.merge(self.pushes.dispatch(&mut self.session)?);
         }
+        tick.merge(self.unlogged.turn(&mut self.session)?);
         let reached = self.rows.reaches(&self.session);
         self.owed.turn(&mut self.session, reached)
     }

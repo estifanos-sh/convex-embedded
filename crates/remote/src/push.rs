@@ -104,6 +104,8 @@ impl PushEnvelope {
                     row_id: row.row_id,
                     field: row.field,
                     row: row.row,
+                    argument: row.argument,
+                    expected: row.expected,
                 })
             })
             .collect::<RemoteResult<Vec<_>>>()?;
@@ -297,21 +299,31 @@ impl PushEnvelope {
 }
 
 /// docs/spec/fields/log.yaml, Written: one field's row a record logs, by its table and hosted row,
-/// with the capability the device holds of it (docs/spec/fields/log.yaml, Refused).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// with the capability the device holds of it (docs/spec/fields/log.yaml, Refused), and the
+/// argument its write took as the field's whole value with what its lowered frontier renders of it
+/// (docs/spec/fields/log.yaml, Lowered).
+#[derive(Debug, Clone, PartialEq)]
 pub struct FieldRow {
     pub table: String,
     pub row_id: String,
     pub field: String,
     pub row: Vec<u8>,
     pub grant: Option<(String, i64)>,
+    pub argument: Option<String>,
+    pub expected: Option<Value>,
 }
 
 impl FieldRow {
     fn json(&self) -> Json<'_> {
-        let mut entry = Vec::with_capacity(6);
+        let mut entry = Vec::with_capacity(8);
+        if let Some(argument) = &self.argument {
+            entry.push(("argument", Json::Text(argument)));
+        }
         if let Some((cap, _)) = &self.grant {
             entry.push(("cap", Json::Text(cap)));
+        }
+        if let Some(expected) = &self.expected {
+            entry.push(("expected", Json::Value(expected)));
         }
         entry.push(("field", Json::Text(&self.field)));
         entry.push(("row", Json::Owned(Value::Bytes(self.row.clone()))));

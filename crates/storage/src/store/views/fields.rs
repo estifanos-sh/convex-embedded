@@ -1,7 +1,7 @@
 use sequence::Writer;
 
 use super::scoped;
-use crate::fields::{Fed, Follow, Followed, Tail, Unshown};
+use crate::fields::{Asked, Fed, Follow, Followed, Tail, Unshown};
 use crate::keyspace::fields::FieldPlace;
 use crate::store::StorageError;
 use crate::types::{CommitResult, RetainedRevision};
@@ -123,6 +123,33 @@ impl Fields<'_> {
 
     pub fn disclosers(&self, table: &str, row: &str) -> Result<Vec<String>, StorageError> {
         self.store.read(|txn| txn.fields_disclosers(table, row))
+    }
+
+    /// docs/spec/sync/peers.yaml, Return: whether a field row of `fields` stands on another
+    /// member's row this device holds unanswered.
+    pub fn stands(&self, fields: &[crate::push::FieldRow]) -> Result<bool, StorageError> {
+        self.store
+            .read(|txn| Ok(!txn.fields_needs(fields)?.is_empty()))
+    }
+
+    /// docs/spec/fields/log.yaml, Spent: the rows to ask the deployment's log of, at most `limit`.
+    pub fn asking(&self, limit: usize) -> Result<Vec<Asked>, StorageError> {
+        self.store.read(|txn| txn.fields_asking(limit))
+    }
+
+    /// docs/spec/fields/log.yaml, Spent: the deployment decided the records of `rows` with no
+    /// row logged.
+    pub fn unlogged(
+        &self,
+        rows: &[Asked],
+    ) -> Result<(Vec<CommitResult>, Vec<RetainedRevision>), StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                let mut flipped = Vec::new();
+                let committed = txn.fields_unlogged(rows, &mut flipped)?;
+                Ok((committed, flipped))
+            })
+        })
     }
 
     pub fn pending(&self, place: &FieldPlace) -> Result<bool, StorageError> {

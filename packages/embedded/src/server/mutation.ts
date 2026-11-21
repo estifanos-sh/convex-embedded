@@ -45,6 +45,7 @@ import {
   type Pending,
   deferredValidator,
   type Pushed,
+  type PushedField,
   type Replayed,
   replayedValidator,
   type Replaying,
@@ -70,6 +71,7 @@ import type {
   Deferred,
   Delta,
   Fence,
+  Lowered,
   Rendered,
   Snapshot,
   Written,
@@ -342,6 +344,36 @@ export class Mutation {
     return joined;
   }
 
+  /**
+   * The arguments a record's handler runs with: `authored` itself, or a copy with each declared
+   * whole value a held field's head or a field row's lowered view rewrote ({@link Lowered}), which
+   * the replay validates as Convex validates a call's own.
+   */
+  handed(
+    authored: Record<string, unknown>,
+    heads: readonly { argument?: string; expected?: unknown }[] | undefined,
+    fields: readonly PushedField[],
+  ): Record<string, unknown> {
+    let handed = authored;
+    const rewrite = (argument: string, expected: unknown) => {
+      if (handed === authored) handed = { ...authored };
+      handed[argument] = expected;
+    };
+    for (const head of heads ?? []) {
+      if (head.argument === undefined) continue;
+      if (!Object.hasOwn(handed, head.argument))
+        throw hostedError("EMBEDDED_INVARIANT", `a held field's argument ${head.argument} unsent`);
+      rewrite(head.argument, head.expected);
+    }
+    for (const { argument, expected } of fields) {
+      if (argument === undefined || expected === undefined) continue;
+      if (!Object.hasOwn(handed, argument))
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", `a field row's argument ${argument} unsent`);
+      rewrite(argument, expected);
+    }
+    return handed;
+  }
+
   #refusal(value: unknown, ids: HostedIds): string | undefined {
     if (this.returns === undefined) return undefined;
     try {
@@ -387,14 +419,13 @@ export class Mutation {
       undefined,
       opened,
     );
-    const handed = { ...authored };
-    for (const head of replay.heads ?? []) {
+    for (const head of replay.heads ?? [])
       run.capture.head(head.table, head.rowId, head.name, head.read);
-      if (head.argument === undefined) continue;
-      if (!Object.hasOwn(handed, head.argument))
-        throw hostedError("EMBEDDED_INVARIANT", `a held field's argument ${head.argument} unsent`);
-      handed[head.argument] = head.expected;
-    }
+    const handed = this.handed(authored, replay.heads, pushed.fields);
+    if (handed !== authored)
+      validateJson(handed, this.args, "args", {
+        holds: (table, id) => ctx.db.normalizeId(table, id) !== null,
+      });
     await Tagged.run(pushed.randomSeed, async () => {
       const began = marks?.now() ?? 0;
       await run.handle(this.handler, handed);

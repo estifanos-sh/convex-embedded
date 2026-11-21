@@ -38,7 +38,7 @@ pub use driver::{Cuts, Filled, cuts, fenced, filled, unsettled, withdrawn};
 pub use error::{StorageError, panic_message};
 #[cfg(feature = "bench")]
 pub use fields::Kinds;
-pub use fields::{Cursor, Fed, Follow, Followed, Tail, TailRow, Unshown};
+pub use fields::{Asked, Cursor, Fed, Follow, Followed, Tail, TailRow, Unshown};
 pub use keyspace::book::{Addresses, Member};
 #[cfg(feature = "bench")]
 pub use keyspace::documents::keyed;

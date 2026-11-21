@@ -1037,6 +1037,7 @@ impl Txn<'_> {
             if author == head.me {
                 return self.session_reverted(&frame);
             }
+            self.fields_rejected(&frame)?;
             let identity = self.identity_key.read();
             let mut rows = Rows::default();
             let mut seen = BTreeSet::new();

@@ -5,17 +5,18 @@
 use std::collections::VecDeque;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use sequence::Writer;
 use sequence::fold::{Frontier, Row};
+use sequence::{Kind, Writer};
 
 use super::{at_place, corrupt};
 use crate::error::StorageError;
-use crate::fields::{Logged, Meta};
+use crate::fields::{Asked, Logged, Meta, engine};
 use crate::keyspace::fields::FieldPlace;
 use crate::keyspace::session::Wait;
 use crate::push::Frame;
 use crate::store::Txn;
 use crate::store::session::Placed;
+use crate::types::{CommitResult, RetainedRevision};
 
 /// What offering one frame's row to its field did.
 enum Offered {
@@ -326,6 +327,7 @@ impl Txn<'_> {
                 .or_insert(below);
             self.driver.keys(&mut |keys| {
                 keys.field_row_delete(at, ordinal)?;
+                keys.session_ask_delete(at, &writer, counter)?;
                 keys.field_own_delete(at, &writer, counter)
             })?;
         }
@@ -346,37 +348,218 @@ impl Txn<'_> {
         Ok(true)
     }
 
-    /// docs/spec/sync/peers.yaml, Closed: the answer to this member's own last pending row of
-    /// `place` ends each other writer's row it stood on that the answered row does not, which
-    /// the deployment compiled the row without.
-    pub(super) fn fields_unkept(
+    /// docs/spec/fields/log.yaml, Spent: a verdict named `frame`'s record rejected, so each of its
+    /// rows the member holds pending is asked of the deployment's log.
+    pub(in crate::store) fn fields_rejected(&self, frame: &Frame) -> Result<(), StorageError> {
+        let identity = self.fields_identity();
+        for field in &frame.fields {
+            let row = Row::decode(&field.row).map_err(|_| corrupt("a frame's field row"))?;
+            let place = (
+                field.table.clone(),
+                field.row_id.clone(),
+                field.field.clone(),
+            );
+            self.driver.keys(&mut |keys| {
+                let at = at_place(&identity, &place);
+                if keys.field_own_read(at, &row.writer, row.counter)?.is_some() {
+                    keys.session_ask_write(at, &row.writer, row.counter)?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The rows asked of the deployment's log, at most `limit`: each goes at its answer.
+    pub(in crate::store) fn fields_asking(&self, limit: usize) -> Result<Vec<Asked>, StorageError> {
+        let identity = self.fields_identity();
+        let asks = self.driver.keys(&mut |keys| keys.session_asks(&identity))?;
+        Ok(asks
+            .into_iter()
+            .take(limit)
+            .map(|(place, writer, counter)| Asked {
+                field: crate::reference(&place.0, &place.1, &place.2),
+                writer: value::Hex::encode(&writer.0),
+                counter,
+                place,
+                dot: writer,
+            })
+            .collect())
+    }
+
+    /// docs/spec/fields/log.yaml, Spent: the deployment decided the record of each of `rows`
+    /// without logging its row, on the snapshot that moved both, so each still held pending is
+    /// answered refused, as a feed's refusal answers it, and its field renders.
+    pub(in crate::store) fn fields_unlogged(
+        &self,
+        rows: &[Asked],
+        flipped: &mut Vec<RetainedRevision>,
+    ) -> Result<Vec<CommitResult>, StorageError> {
+        let identity = self.fields_identity();
+        let own = self.fields_replica()?.writer;
+        let mut committed = Vec::new();
+        for asked in rows {
+            let at = at_place(&identity, &asked.place);
+            let Some(ordinal) = self
+                .driver
+                .keys(&mut |keys| keys.field_own_read(at, &asked.dot, asked.counter))?
+            else {
+                continue;
+            };
+            let Some(mut meta) = self.driver.keys(&mut |keys| keys.field_meta_read(at))? else {
+                continue;
+            };
+            let Some(Logged::Held(mine)) = self
+                .driver
+                .keys(&mut |keys| keys.field_row_read(at, ordinal))?
+            else {
+                return Err(corrupt("a held row's entry names no held row"));
+            };
+            let kind = self.fields_kind(&asked.place.0, &asked.place.2)?;
+            let deferred = self
+                .driver
+                .keys(&mut |keys| keys.field_deferred_read(at, &asked.dot, asked.counter))?;
+            let after = meta.after(own, &mine);
+            let (listed, kept) = self.fields_answered(
+                &asked.place,
+                &kind,
+                ordinal,
+                (&mine, after),
+                true,
+                deferred.as_ref(),
+            )?;
+            self.fields_unstood(at, &mut meta, (&asked.dot, asked.counter))?;
+            self.fields_unretire(at, own, &mut meta)?;
+            self.driver
+                .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
+            committed.extend(listed);
+            flipped.extend(kept);
+            if meta.landed {
+                committed.extend(self.fields_render(&asked.place, &kind, flipped)?);
+            }
+        }
+        Ok(committed)
+    }
+
+    /// docs/spec/fields/log.yaml, Lowered: before another writer's held rows of `place` leave the
+    /// fold unanswered as written, each of `low` the least counter of a writer's that leaves, every
+    /// own row standing on one has its queued push's row lowered below every other writer's held
+    /// rows, with the argument its write took as the field's whole value as that view renders it.
+    /// Where `held`, the fold being rebuilt from the log, the held row is lowered too, so it stands
+    /// on no row that went.
+    pub(super) fn fields_lowered(
         &self,
         place: &FieldPlace,
-        meta: &mut Meta,
-        (stood, answered): (&Frontier, &Frontier),
-    ) -> Result<bool, StorageError> {
+        kind: &Kind,
+        low: &FxHashMap<Writer, u64>,
+        held: bool,
+    ) -> Result<(), StorageError> {
+        let Some(own) = self.fields_replica()?.writer else {
+            return Ok(());
+        };
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
-        let Some(own) = self.fields_replica()?.writer else {
-            return Ok(false);
-        };
-        let pending = self
+        let mut standing = Vec::new();
+        for (_, ordinal) in self
             .driver
-            .keys(&mut |keys| keys.field_own_after(at, &own, 0, 1))?;
-        if !pending.is_empty() {
-            return Ok(false);
+            .keys(&mut |keys| keys.field_own_after(at, &own, 0, usize::MAX))?
+        {
+            let Some(Logged::Held(row)) = self
+                .driver
+                .keys(&mut |keys| keys.field_row_read(at, ordinal))?
+            else {
+                return Err(corrupt("a held row's entry names no held row"));
+            };
+            if low
+                .iter()
+                .any(|(writer, counter)| *writer != own && row.frontier.get(writer) >= *counter)
+            {
+                standing.push((ordinal, row));
+            }
         }
-        self.fields_drop(place, meta, &|writer, counter| {
-            stood.get(writer) >= counter && answered.get(writer) < counter
-        })
+        if standing.is_empty() {
+            return Ok(());
+        }
+        let records = self.fields_records()?;
+        let runtime = self.store().runtime(&place.0)?;
+        for (ordinal, row) in standing {
+            let mut lowered = Vec::with_capacity(row.frontier.entries().len());
+            for (writer, counter) in row.frontier.entries() {
+                let first = if *writer == own {
+                    None
+                } else {
+                    self.driver
+                        .keys(&mut |keys| keys.field_own_after(at, writer, 0, 1))?
+                        .first()
+                        .map(|(first, _)| *first)
+                };
+                match first {
+                    Some(first) if first <= *counter => {
+                        if first > 1 {
+                            lowered.push((*writer, first - 1));
+                        }
+                    }
+                    _ => lowered.push((*writer, *counter)),
+                }
+            }
+            let lowered = Row {
+                frontier: Frontier::new(lowered),
+                ..row.clone()
+            };
+            if let Some(mut push) = match records.get(&row.counter) {
+                Some(record) => self
+                    .queued_push_held(&record.mutation_id)?
+                    .map(|push| (record.mutation_id.clone(), push)),
+                None => None,
+            }
+            .filter(|(_, push)| push.counter + 1 == row.counter)
+            {
+                let mut wrote = false;
+                for sent in &mut push.1.fields {
+                    if sent.table != place.0
+                        || sent.field != place.2
+                        || self.fields_row_now(&sent.table, &sent.row_id)? != place.1
+                    {
+                        continue;
+                    }
+                    if Row::decode(&sent.row)
+                        .map_err(|_| corrupt("a queued field row"))?
+                        .frontier
+                        != row.frontier
+                    {
+                        continue;
+                    }
+                    sent.row = lowered.encode();
+                    if sent.argument.is_some() {
+                        let mut view = lowered.frontier.clone();
+                        view.raise(own, row.counter);
+                        let mut value = self
+                            .fields_fold(place, kind, &mut |fold| Ok(fold.value(Some(&view))))?
+                            .map_err(engine)?;
+                        self.localize_ids(&runtime.def, &place.2, &mut value)?;
+                        sent.expected = Some(value);
+                    }
+                    wrote = true;
+                }
+                if wrote {
+                    self.queued_push_held_write(&push.0, &push.1)?;
+                }
+            }
+            if held {
+                self.driver.keys(&mut |keys| {
+                    keys.field_row_write(at, ordinal, &Logged::Held(lowered.clone()))
+                })?;
+            }
+        }
+        Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Closed: each other member's row `frames` carried that the
-    /// member still holds pending goes, unless this member's own last pending row of its field
-    /// stands on it; then it goes at that row's answer ([`Self::fields_unkept`]).
+    /// member still holds pending goes, with every other writer's row standing on it; each own
+    /// row standing on one is lowered first (docs/spec/fields/log.yaml, Lowered) and held out of
+    /// the fold until its answer.
     pub(in crate::store) fn fields_closed(&self, frames: &[Frame]) -> Result<(), StorageError> {
         let identity = self.fields_identity();
-        let own = self.fields_replica()?.writer;
         let mut places: FxHashMap<FieldPlace, FxHashSet<(Writer, u64)>> = FxHashMap::default();
         for frame in frames {
             for field in &frame.fields {
@@ -397,31 +580,29 @@ impl Txn<'_> {
             let Some(mut meta) = self.driver.keys(&mut |keys| keys.field_meta_read(at))? else {
                 continue;
             };
-            let last = match &own {
-                Some(own) => self
+            let mut low: FxHashMap<Writer, u64> = FxHashMap::default();
+            for (writer, counter) in &dots {
+                if self
                     .driver
-                    .keys(&mut |keys| keys.field_own_after(at, own, 0, usize::MAX))?
-                    .last()
-                    .copied(),
-                None => None,
-            };
-            let stood = match last {
-                Some((_, ordinal)) => match self
-                    .driver
-                    .keys(&mut |keys| keys.field_row_read(at, ordinal))?
+                    .keys(&mut |keys| keys.field_own_read(at, writer, *counter))?
+                    .is_some()
                 {
-                    Some(Logged::Held(row)) => row.frontier,
-                    _ => return Err(corrupt("a held row's entry names no held row")),
-                },
-                None => Frontier::default(),
-            };
+                    low.entry(*writer)
+                        .and_modify(|least| *least = (*least).min(*counter))
+                        .or_insert(*counter);
+                }
+            }
+            if low.is_empty() {
+                continue;
+            }
+            let kind = self.fields_kind(&place.0, &place.2)?;
+            self.fields_lowered(&place, &kind, &low, true)?;
             let dropped = self.fields_drop(&place, &mut meta, &|writer, counter| {
-                dots.contains(&(*writer, counter)) && stood.get(writer) < counter
+                dots.contains(&(*writer, counter))
             })?;
             if dropped {
                 self.driver
                     .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
-                let kind = self.fields_kind(&place.0, &place.2)?;
                 self.fields_render(&place, &kind, &mut flipped)?;
             }
         }

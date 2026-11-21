@@ -16,7 +16,11 @@ import type { Effects, Stamp } from "../../../../docs/spec/sync/peers.yaml";
  * nested call that made it ({@link Framed}).
  * A `create` or `retain` checkpoint names the revision by the content address its device gave it,
  * which the replay keeps. `counter`, `clock`, `minted` and `fields` are the record's rows, authored
- * in the commit that queues the push. `held` names, by its record counter in the held store, each
+ * in the commit that queues the push. A field row names the declared argument its write took as
+ * the field's whole value, and once a row of another writer that its frontier names leaves the
+ * device's fold unanswered as written, its frontier is lowered below that writer's held rows and
+ * `expected` holds the argument as that view renders it (docs/spec/fields/log.yaml, Lowered).
+ * `held` names, by its record counter in the held store, each
  * field of a kind the held store holds that the write wrote: the row its call sends is minted at
  * send, so the record carries no keys. An image's `collaborative` names the fields the write wrote,
  * and holds none of their values: the field log renders a refused write's after-image at its row
@@ -48,7 +52,15 @@ export const PUSH_DECLARATION = {
     Runtime: { fields: { schemaHash: "str", moduleGraphHash: "str", contractId: "str" } },
     Insert: { fields: { table: "str", localId: "id" } },
     FieldRow: {
-      fields: { table: "str", rowId: "id", field: "str", row: "bytes", digest: "str" },
+      fields: {
+        table: "str",
+        rowId: "id",
+        field: "str",
+        row: "bytes",
+        digest: "str",
+        argument: "str?",
+        expected: "value?",
+      },
     },
     HeldRow: {
       fields: {

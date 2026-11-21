@@ -1164,6 +1164,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 4,
                 2,
             )?;
+            keys.session_ask_write(place, &sequence::Writer([1; sequence::WRITER]), 9)?;
         }
         Table::FileHoldersByFile
         | Table::DocumentCounts
@@ -1210,6 +1211,8 @@ fn frame() -> crate::push::Frame {
             field: "body".to_owned(),
             row: vec![1, 2, 3],
             digest: "d".to_owned(),
+            argument: Some("body".to_owned()),
+            expected: Some(value::Value::String("b".into())),
         }],
         held: vec![crate::push::HeldWrite {
             image: 0,

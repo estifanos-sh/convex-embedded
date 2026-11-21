@@ -14,7 +14,7 @@ import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml
 import type { Carried as CarriedLaw, Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Carried, Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
-import type { Holding, Unlanded, Written } from "../../../../docs/spec/fields/log.yaml";
+import type { Holding, Lowered, Unlanded, Written } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
 
@@ -29,7 +29,7 @@ export const runtimeRequestValidator = v.object({
   contractId: v.string(),
 });
 
-/** {@link Written} */
+/** {@link Written}, {@link Lowered} */
 export const pushedFieldValidator = v.object({
   table: v.string(),
   rowId: v.string(),
@@ -37,6 +37,8 @@ export const pushedFieldValidator = v.object({
   row: v.bytes(),
   cap: v.optional(v.string()),
   upTo: v.optional(v.int64()),
+  argument: v.optional(v.string()),
+  expected: v.optional(v.any()),
 });
 export type PushedField = Infer<typeof pushedFieldValidator>;
 

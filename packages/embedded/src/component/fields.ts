@@ -73,6 +73,7 @@ import type {
   Shown,
   Slice,
   Snapshot,
+  Spent as SpentLaw,
   Split,
   Unshown,
   Stated,
@@ -1324,6 +1325,32 @@ export const named = query({
   args: { rows: v.array(v.object({ table: v.string(), lineage: v.string() })) },
   returns: v.array(v.union(v.string(), v.null())),
   handler: async (ctx, { rows }) => await new Lineage(ctx.db).hosted(rows),
+});
+
+/**
+ * {@link SpentLaw}: the rows whose writer's record the deployment decided with no row of it logged,
+ * by their indices; a record's rows and its replica's `readyThrough` move in one transaction.
+ */
+export const unlogged = query({
+  args: {
+    rows: v.array(v.object({ field: v.string(), writer: v.string(), counter: v.number() })),
+  },
+  returns: v.array(v.number()),
+  handler: async (ctx, { rows }) => {
+    const spent: number[] = [];
+    for (const [at, { field, writer, counter }] of rows.entries()) {
+      const doc = await ctx.db
+        .query("fieldLog")
+        .withIndex("by_dot", (q) =>
+          q.eq("field", field).eq("writer", writer).eq("counter", counter),
+        )
+        .first();
+      if (doc !== null) continue;
+      const replica = await Replicas.row(ctx.db, writer);
+      if ((replica?.readyThrough ?? -1) >= counter - 1) spent.push(at);
+    }
+    return spent;
+  },
 });
 
 /** {@link Owed}, {@link Wedged} */

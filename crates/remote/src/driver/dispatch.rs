@@ -1250,6 +1250,9 @@ fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<bool
         if let Some(hosted) = hosted_id_of(store, &row.table, &row.row_id)? {
             row.row_id = hosted;
         }
+        if let Some(expected) = &mut row.expected {
+            bind_ids(store, expected)?;
+        }
     }
     for file in &mut envelope.files {
         if let Some(hosted) = named(store, &file.storage_id)?.and_then(Filing::hosted) {

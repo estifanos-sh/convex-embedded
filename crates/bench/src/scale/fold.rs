@@ -350,6 +350,40 @@ impl Device {
         self.run(&write, patch, None)
     }
 
+    /// A patch whose call names it as its argument, its client handed no landing.
+    pub(super) fn argued(&mut self, patch: Object) -> Result<Sent, Failed> {
+        let write = RunWrite::Patch {
+            table: self.table.to_owned(),
+            id: self.id.clone(),
+            unset: Vec::new(),
+            time: None,
+            root: true,
+        };
+        let args = patch.clone();
+        self.run_with(&write, patch, None, args)
+    }
+
+    /// The field row `sent`'s record queues for the note, as the outbox holds it now.
+    pub(super) fn queued(&self, sent: &Sent) -> Result<storage::push::FieldRow, Failed> {
+        let mut after = None;
+        while let Some(queued) = self.store.remote().envelope().after(
+            after
+                .as_ref()
+                .map(|(seq, mutation): &(i64, String)| (*seq, mutation.as_str())),
+        )? {
+            if queued.push.mutation_id == sent.mutation {
+                return queued
+                    .push
+                    .fields
+                    .into_iter()
+                    .find(|field| field.field == self.field)
+                    .ok_or_else(|| invariant(format!("{} queues no row", sent.mutation)));
+            }
+            after = Some((queued.push.commit_seq, queued.push.mutation_id));
+        }
+        Err(invariant(format!("{} is not queued", sent.mutation)))
+    }
+
     /// A patch whose call names it as its argument and the landing its client was handed
     /// (docs/spec/fields/base.yaml, Device).
     pub(super) fn handed(&mut self, patch: Object, handed: u64) -> Result<Sent, Failed> {
@@ -369,9 +403,19 @@ impl Device {
         patch: Object,
         handed: Option<u64>,
     ) -> Result<Sent, Failed> {
+        let args = handed.map_or_else(Object::new, |_| patch.clone());
+        self.run_with(write, patch, handed, args)
+    }
+
+    fn run_with(
+        &mut self,
+        write: &RunWrite,
+        patch: Object,
+        handed: Option<u64>,
+        args: Object,
+    ) -> Result<Sent, Failed> {
         self.made += 1;
         let mutation = format!("m{}", self.made);
-        let args = handed.map_or_else(Object::new, |_| patch.clone());
         self.store.run().start(RunStart {
             device: false,
             args: Some(Value::Object(args)),
@@ -493,7 +537,7 @@ impl Device {
     }
 
     /// Answers `sent` naming the field: refusing the row, or with the row its run wrote at head.
-    fn named(&self, sent: &Sent, row: Option<&Row>) -> Result<(), Failed> {
+    pub(super) fn named(&self, sent: &Sent, row: Option<&Row>) -> Result<(), Failed> {
         self.answer(
             sent,
             SettledRows::Stamped {

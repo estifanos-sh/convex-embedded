@@ -6,11 +6,16 @@
 //! - `P2`: a keystroke's placement at 2 and 8 members, over a text of fixed length (a gate on
 //!   allocations a placement) and a growing one (a table beside the author's own keystroke);
 //! - `P3`: the feed after the frames, before them, re-resolving the last row and refusing it;
+//! - `P4`: a chain of three members on a row the deployment refuses, re-mints or refuses whole,
+//!   each dependent an insert, a delete or a mark: every member and the deployment reach one
+//!   value, the view moving no more often than an own chain's, and the lowered push's bytes;
 //! - `P7`: frames reversed and shuffled, and a field the member has not landed, placed at its
 //!   landing: rows a wait woke, rows left waiting;
 //! - `P8`: a store reopened with frames waiting on a lost one;
 //! - `P10`: a record standing on placed rows names their author's frame;
-//! - `P11`: a closed session's placed rows, and those an own row stood on, which its answer ends.
+//! - `P11`: a closed session's placed rows, and an own row standing on them, lowered;
+//! - `P12`: a whole-record rejection heard by a member that links after it, kept across a
+//!   restart, and the log's answer that drops the row.
 
 use std::path::Path;
 
@@ -47,6 +52,16 @@ fn member(dir: &Path, label: &str, me: u32) -> Result<Device, Failed> {
 /// One keystroke of `me`: its record, and its frame as it goes on a link.
 fn keystroke(device: &mut Device, me: u32, text: &str) -> Result<(Sent, Frame), Failed> {
     let sent = device.put(note(text))?;
+    framed(device, me, sent)
+}
+
+/// A write of `value` whose call names it as its argument, with its frame.
+fn argued(device: &mut Device, me: u32, value: Value) -> Result<(Sent, Frame), Failed> {
+    let sent = device.argued(Object::from([(NOTE.to_owned(), value)]))?;
+    framed(device, me, sent)
+}
+
+fn framed(device: &Device, me: u32, sent: Sent) -> Result<(Sent, Frame), Failed> {
     let counter = device
         .store
         .session()
@@ -543,32 +558,403 @@ fn text_of(value: Option<Value>) -> String {
     }
 }
 
-/// The deployment's run of `sent`, a member's own row, at a head that lacks every row its frontier
-/// names past the log: written whole, as a record's run writes its field.
-fn compiled(log: &[Row], sent: &Row, value: &Value) -> Result<Row, Failed> {
-    let mut model = Fold::new(Kind::Rich, Fold::TOP);
-    for logged in log {
-        model.apply(logged).map_err(failed)?;
+/// How the deployment decided the author's row `S`.
+#[derive(Clone, Copy, Debug)]
+enum Fate {
+    /// Its record ran and its row was refused: the feed carries the refusal.
+    Refused,
+    /// Its record ran and its row was written at head, re-minted.
+    Resolved,
+    /// Its record was refused whole and logged nothing: a verdict asks, the log answers.
+    Unlogged,
+}
+
+/// What B's dependent `D` does to `S`'s text.
+#[derive(Clone, Copy, Debug)]
+enum Shape {
+    Insert,
+    Delete,
+    Mark,
+}
+
+/// The rich value `value` with `text` in place of its text, its marks kept.
+fn retexted(value: Option<&Value>, text: &str) -> Value {
+    let marks = match value {
+        Some(Value::Object(object)) => object
+            .get("marks")
+            .cloned()
+            .unwrap_or(Value::Array(Vec::new())),
+        _ => Value::Array(Vec::new()),
+    };
+    Value::Object(Object::from([
+        ("text".to_owned(), Value::String(text.to_owned())),
+        ("marks".to_owned(), marks),
+    ]))
+}
+
+fn marked(text: &str, from: u32, to: u32) -> Value {
+    let mark = Object::from([
+        ("from".to_owned(), Value::Float64(f64::from(from))),
+        ("to".to_owned(), Value::Float64(f64::from(to))),
+        ("key".to_owned(), Value::String("bold".to_owned())),
+        ("value".to_owned(), Value::Boolean(true)),
+    ]);
+    Value::Object(Object::from([
+        ("text".to_owned(), Value::String(text.to_owned())),
+        ("marks".to_owned(), Value::Array(vec![Value::Object(mark)])),
+    ]))
+}
+
+/// The deployment's model: the log applied, each row run at its stated view.
+struct Model {
+    fold: Fold,
+    stamp: u64,
+}
+
+impl Model {
+    fn open(log: &[Row]) -> Result<Self, Failed> {
+        let mut fold = Fold::new(Kind::Rich, Fold::TOP);
+        for logged in log {
+            fold.apply(logged).map_err(failed)?;
+        }
+        Ok(Self {
+            fold,
+            stamp: u64::try_from(log.len()).unwrap_or(u64::MAX),
+        })
     }
-    let frontier = model.frontier();
-    let ops = model
-        .write(
+
+    /// `writer`'s row `counter` written whole as `value` at `view` (head where none), minting
+    /// from `mint`, and logged.
+    fn run(
+        &mut self,
+        view: Option<&sequence::fold::Frontier>,
+        (writer, counter): (&sequence::Writer, u64),
+        mint: u64,
+        value: &Value,
+    ) -> Result<Row, Failed> {
+        let frontier = view.cloned().unwrap_or_else(|| self.fold.frontier());
+        let ops = self
+            .fold
+            .write(view, (writer, counter), (writer, mint), value)
+            .map_err(failed)?;
+        self.stamp += 1;
+        self.fold
+            .settle(writer, counter, self.stamp)
+            .map_err(failed)?;
+        Ok(Row {
+            writer: *writer,
+            counter,
+            stamp: self.stamp,
+            frontier,
+            ops,
+        })
+    }
+
+    fn logged(&mut self, row: &Row) -> Row {
+        self.stamp += 1;
+        stamped(row, self.stamp)
+    }
+}
+
+/// One member's answer to `S`: the feed's row, or the verdict and the log's answer.
+fn decide(member: &mut Device, fate: Fate, logged: &Row, counter: u64) -> Result<(), Failed> {
+    match fate {
+        Fate::Refused => member.feed(vec![(logged, true)]).map(|_| ()),
+        Fate::Resolved => member.feed(vec![(logged, false)]).map(|_| ()),
+        Fate::Unlogged => {
+            member.store.session().retract(1, counter)?;
+            let asked = member.store.fields().asking(64)?;
+            if asked.is_empty() {
+                return Err(failed("a rejected frame's row was not asked"));
+            }
+            member.store.fields().unlogged(&asked)?;
+            Ok(())
+        }
+    }
+}
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a gate's checks, each one clause of its line"
+)]
+struct Chained {
+    same: bool,
+    absent: bool,
+    present: bool,
+    lowered: bool,
+    stood: bool,
+    moves: usize,
+    expected: usize,
+    ops: usize,
+    rest: bool,
+}
+
+fn moves(values: &[Option<Value>]) -> usize {
+    values.windows(2).filter(|pair| pair[0] != pair[1]).count()
+}
+
+/// docs/spec/fields/log.yaml, Lowered, Spent: A's `S`, B's `D` on it and C's `D2` on both; the
+/// deployment decides `S` as `fate`, and C hears the log's answer before `D`'s Head or after it.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario's steps, in the order they land"
+)]
+fn chained(
+    dir: &Path,
+    k: usize,
+    fate: Fate,
+    shape: Shape,
+    answer_first: bool,
+) -> Result<Chained, Failed> {
+    let label = format!("peered-p4-{k}-{fate:?}-{shape:?}-{answer_first}");
+    let mut world = World::open(dir, &label, 3)?;
+    let typed = world.type_k(k, true)?;
+    let settled = world.stamp(&typed)?;
+    for other in &mut world.others {
+        other.feed(settled.iter().map(|row| (row, false)).collect())?;
+    }
+    let mut text = BASE.to_owned();
+    for at in 0..k {
+        text.push(char::from(b'a' + u8::try_from(at % 26).unwrap_or(0)));
+    }
+    let (sent_s, frame_s) = keystroke(&mut world.author, 1, &format!("{text}S"))?;
+    let row_s = row(&sent_s)?.clone();
+    for other in &world.others {
+        other
+            .store
+            .session()
+            .place(std::slice::from_ref(&frame_s), &[])?;
+    }
+    let at = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+    let d = match shape {
+        Shape::Insert => rich(&format!("{text}Sd")),
+        Shape::Delete => rich(&text),
+        Shape::Mark => marked(&format!("{text}S"), at, at + 1),
+    };
+    let (sent_d, frame_d) = argued(&mut world.others[0], 2, d)?;
+    let row_d = row(&sent_d)?.clone();
+    world.others[1]
+        .store
+        .session()
+        .place(std::slice::from_ref(&frame_d), &[])?;
+    let shown = world.others[1].value()?;
+    let d2 = retexted(shown.as_ref(), &format!("{}e", text_of(shown.clone())));
+    let (sent_d2, frame_d2) = argued(&mut world.others[1], 3, d2)?;
+    let queued_d = world.others[0].queued(&sent_d)?;
+    let stood = world.others[0]
+        .store
+        .fields()
+        .stands(std::slice::from_ref(&queued_d))?;
+
+    let mut model = Model::open(&world.log)?;
+    let logged_s = match fate {
+        Fate::Resolved => model.run(
             None,
-            (&sent.writer, sent.counter),
-            (&sent.writer, 2_000_000),
-            value,
-        )
-        .map_err(failed)?;
-    Ok(Row {
-        writer: sent.writer,
-        counter: sent.counter,
-        stamp: u64::try_from(log.len() + 1).unwrap_or(u64::MAX),
-        frontier,
-        ops,
+            (&row_s.writer, row_s.counter),
+            1_000_000,
+            &rich(&format!("{text}T")),
+        )?,
+        Fate::Refused | Fate::Unlogged => model.logged(&row_s),
+    };
+    let mut seen = vec![world.others[0].value()?];
+    decide(&mut world.others[0], fate, &logged_s, frame_s.counter)?;
+    seen.push(world.others[0].value()?);
+    let field = world.others[0].queued(&sent_d)?;
+    let lowered = Row::decode(&field.row).map_err(|_| failed("a lowered row"))?;
+    let expected = field
+        .expected
+        .clone()
+        .ok_or_else(|| failed("D sends no expected"))?;
+    let unstood = !world.others[0]
+        .store
+        .fields()
+        .stands(std::slice::from_ref(&queued_d))?;
+    let names_s = lowered.frontier.get(&row_s.writer) >= row_s.counter;
+    let head_d = model.run(
+        Some(&lowered.frontier),
+        (&lowered.writer, lowered.counter),
+        2_000_000,
+        &expected,
+    )?;
+    world.others[0].merged(&sent_d)?;
+    world.others[0].feed(vec![(&head_d, false)])?;
+    seen.push(world.others[0].value()?);
+    world.others[0]
+        .store
+        .session()
+        .place(std::slice::from_ref(&frame_d2), &[])?;
+
+    if answer_first {
+        decide(&mut world.others[1], fate, &logged_s, frame_s.counter)?;
+        world.others[1].feed(vec![(&head_d, false)])?;
+    } else {
+        if !matches!(fate, Fate::Unlogged) {
+            return Err(failed("the feed brings S's answer before D's Head"));
+        }
+        world.others[1].feed(vec![(&head_d, false)])?;
+        decide(&mut world.others[1], fate, &logged_s, frame_s.counter)?;
+    }
+    let field_d2 = world.others[1].queued(&sent_d2)?;
+    let lowered_d2 = Row::decode(&field_d2.row).map_err(|_| failed("a lowered row"))?;
+    let expected_d2 = field_d2
+        .expected
+        .ok_or_else(|| failed("D2 sends no expected"))?;
+    let names_d = lowered_d2.frontier.get(&row_d.writer) >= row_d.counter
+        || lowered_d2.frontier.get(&row_s.writer) >= row_s.counter;
+    let head_d2 = model.run(
+        Some(&lowered_d2.frontier),
+        (&lowered_d2.writer, lowered_d2.counter),
+        3_000_000,
+        &expected_d2,
+    )?;
+    world.others[1].merged(&sent_d2)?;
+    world.others[1].feed(vec![(&head_d2, false)])?;
+    world.others[0].feed(vec![(&head_d2, false)])?;
+
+    let model_value = model.fold.value(None).map_err(failed)?;
+    let (b, c) = (world.others[0].value()?, world.others[1].value()?);
+    let same = b == c && b.as_ref() == Some(&model_value);
+    let final_text = text_of(Some(model_value.clone()));
+    let unmarked = match &model_value {
+        Value::Object(object) => {
+            matches!(object.get("marks"), Some(Value::Array(marks)) if marks.is_empty())
+        }
+        _ => false,
+    };
+    let absent = !final_text.contains('S');
+    let present = final_text.contains('e')
+        && match shape {
+            Shape::Insert => final_text.contains('d'),
+            Shape::Delete => true,
+            Shape::Mark => unmarked,
+        }
+        && (!matches!(fate, Fate::Resolved) || final_text.contains('T'));
+    let mut rest = true;
+    for member in &world.others {
+        let (waiting, _) = member.store.session().waiting()?;
+        rest &= waiting == 0
+            && member.store.fields().asking(1)?.is_empty()
+            && !member.store.fields().pending(&member.place())?;
+    }
+    Ok(Chained {
+        same,
+        absent,
+        present,
+        lowered: !names_s && !names_d,
+        stood: stood && unstood,
+        moves: moves(&seen),
+        expected: expected.encode().len(),
+        ops: field.row.len(),
+        rest,
     })
 }
 
-/// docs/spec/sync/peers.yaml, Closed
+/// The own chain of the same shape: B's `S0` refused, or re-minted where `fate` re-mints, under
+/// its `S1`, which the deployment runs at head with the argument it sent. Answers the moves B's
+/// view takes from `S0`'s answer through `S1`'s.
+fn own_chain(dir: &Path, k: usize, shape: Shape, fate: Fate) -> Result<usize, Failed> {
+    let mut world = World::open(dir, &format!("peered-p4-own-{k}-{shape:?}-{fate:?}"), 2)?;
+    let typed = world.type_k(k, true)?;
+    let rows = world.stamp(&typed)?;
+    world.others[0].feed(rows.iter().map(|row| (row, false)).collect())?;
+    let mut text = BASE.to_owned();
+    for at in 0..k {
+        text.push(char::from(b'a' + u8::try_from(at % 26).unwrap_or(0)));
+    }
+    let at = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+    let member = &mut world.others[0];
+    let (sent_s0, _) = argued(member, 2, rich(&format!("{text}S")))?;
+    let s1 = match shape {
+        Shape::Insert => rich(&format!("{text}Sd")),
+        Shape::Delete => rich(&text),
+        Shape::Mark => marked(&format!("{text}S"), at, at + 1),
+    };
+    let (sent_s1, _) = argued(member, 2, s1.clone())?;
+    let row_s1 = row(&sent_s1)?.clone();
+    let mut model = Model::open(&world.log)?;
+    let mut seen = vec![member.value()?];
+    match fate {
+        Fate::Resolved => {
+            let row_s0 = row(&sent_s0)?.clone();
+            let head = model.run(
+                None,
+                (&row_s0.writer, row_s0.counter),
+                1_000_000,
+                &rich(&format!("{text}T")),
+            )?;
+            member.merged(&sent_s0)?;
+            member.feed(vec![(&head, false)])?;
+        }
+        Fate::Refused | Fate::Unlogged => member.named(&sent_s0, None)?,
+    }
+    seen.push(member.value()?);
+    let head = model.run(None, (&row_s1.writer, row_s1.counter), 2_000_000, &s1)?;
+    member.merged(&sent_s1)?;
+    member.feed(vec![(&head, false)])?;
+    seen.push(member.value()?);
+    Ok(moves(&seen))
+}
+
+/// docs/spec/fields/log.yaml, Lowered, Spent; docs/spec/sync/peers.yaml, Released
+fn p4(dir: &Path) -> Result<bool, Failed> {
+    let mut held = true;
+    for shape in [Shape::Insert, Shape::Delete, Shape::Mark] {
+        let refused = own_chain(dir, N, shape, Fate::Refused)?;
+        let resolved = own_chain(dir, N, shape, Fate::Resolved)?;
+        for (fate, first) in [
+            (Fate::Refused, true),
+            (Fate::Resolved, true),
+            (Fate::Unlogged, true),
+            (Fate::Unlogged, false),
+        ] {
+            let run = chained(dir, N, fate, shape, first)?;
+            let own = if matches!(fate, Fate::Resolved) {
+                resolved
+            } else {
+                refused
+            };
+            let pass = run.same
+                && run.absent
+                && run.present
+                && run.lowered
+                && run.stood
+                && run.rest
+                && run.moves <= own;
+            line(&format!(
+                "P4 {shape:?} {fate:?} {}: B, C and the deployment byte-equal {}, A's text \
+                 absent {}, B's and C's change present {}, D and D2 lowered past what left {}, D \
+                 waits until B answers S {}, B's view moved {} times against {own} for the own \
+                 chain, nothing held at rest {}: {pass}",
+                if first { "answer first" } else { "Head first" },
+                run.same,
+                run.absent,
+                run.present,
+                run.lowered,
+                run.stood,
+                run.moves,
+                run.rest,
+            ));
+            held &= pass;
+        }
+    }
+    let small = chained(dir, N, Fate::Refused, Shape::Insert, true)?;
+    let large = chained(dir, 10 * N, Fate::Refused, Shape::Insert, true)?;
+    line(&format!(
+        "{}",
+        serde_json::json!({
+            "table": "P4 expected bytes, one lowered push",
+            "n": N,
+            "expected": small.expected,
+            "expectedM": large.expected,
+            "row": small.ops,
+            "rowM": large.ops,
+        })
+    ));
+    Ok(held)
+}
+
+/// docs/spec/sync/peers.yaml, Closed: a closed session's placed rows go; an own row standing on
+/// them is lowered, so its write lands as that view renders it and their text lands nowhere.
 fn p11(dir: &Path, k: usize) -> Result<bool, Failed> {
     let mut dropped = World::open(dir, &format!("peered-p11-dropped-{k}"), 2)?;
     let typed = dropped.type_k(k, true)?;
@@ -581,35 +967,100 @@ fn p11(dir: &Path, k: usize) -> Result<bool, Failed> {
     dropped.others[0].store.session().close()?;
     let gone = text_of(dropped.others[0].value()?) == BASE;
 
-    let mut results = Vec::new();
-    for close in [true, false] {
-        let mut kept = World::open(dir, &format!("peered-p11-kept-{k}-{close}"), 2)?;
-        let typed = kept.type_k(k, true)?;
-        for (_, frame) in &typed {
-            kept.others[0]
-                .store
-                .session()
-                .place(std::slice::from_ref(frame), &[])?;
-        }
-        let own = format!("{}!", text_of(kept.others[0].value()?));
-        let (sent, _) = keystroke(&mut kept.others[0], 2, &own)?;
-        if close {
-            kept.others[0].store.session().close()?;
-        }
-        let stays = text_of(kept.others[0].value()?) == own;
-        let mine = row(&sent)?.clone();
-        let answer = compiled(&kept.log, &mine, &rich(&own))?;
-        kept.others[0].merged(&sent)?;
-        kept.others[0].feed(vec![(&answer, false)])?;
-        let ended = text_of(kept.others[0].value()?) == own;
-        results.push((stays, ended));
+    let mut kept = World::open(dir, &format!("peered-p11-kept-{k}"), 2)?;
+    let typed = kept.type_k(k, true)?;
+    for (_, frame) in &typed {
+        kept.others[0]
+            .store
+            .session()
+            .place(std::slice::from_ref(frame), &[])?;
     }
-    let held = gone && results.iter().all(|(stays, ended)| *stays && *ended);
+    let own = format!("{}!", text_of(kept.others[0].value()?));
+    let (sent, _) = argued(&mut kept.others[0], 2, rich(&own))?;
+    kept.others[0].store.session().close()?;
+    let field = kept.others[0].queued(&sent)?;
+    let lowered = Row::decode(&field.row).map_err(|_| failed("a lowered row"))?;
+    let expected = field.expected;
+    let named = lowered.frontier.get(&kept.log[0].writer) > kept.log[0].counter;
+    let shown = text_of(kept.others[0].value()?);
+    let mut model = Model::open(&kept.log)?;
+    let answered = match &expected {
+        Some(expected) => {
+            let head = model.run(
+                Some(&lowered.frontier),
+                (&lowered.writer, lowered.counter),
+                2_000_000,
+                expected,
+            )?;
+            kept.others[0].merged(&sent)?;
+            kept.others[0].feed(vec![(&head, false)])?;
+            text_of(kept.others[0].value()?)
+        }
+        None => String::new(),
+    };
+    let landed = model.fold.value(None).map_err(failed)?;
+    let want = format!("{BASE}!");
+    let held = gone
+        && !named
+        && expected.as_ref().map(|value| text_of(Some(value.clone()))) == Some(want.clone())
+        && answered == want
+        && text_of(Some(landed)) == want;
     line(&format!(
-        "P11 {k}: closing drops the placed rows {gone}; a row the own record stood on stays \
-         through the close {} and its answer ends it with the text once {}; open, the answer \
-         compiled without them ends them {}: {held}",
-        results[0].0, results[0].1, results[1].1
+        "P11 {k}: closing drops the placed rows {gone}; the own row standing on them is lowered \
+         past them {}, sends {:?}, shows {shown:?} until its answer, which ends at {answered:?}: \
+         {held}",
+        !named,
+        expected.map(|value| text_of(Some(value))),
+    ));
+    Ok(held)
+}
+
+fn sent(links: &mut remote::link::Links, to: u32) -> Vec<u8> {
+    links
+        .effects()
+        .filter_map(|effect| match effect {
+            remote::link::Effect::Send { link, bytes } if link == to => Some(bytes),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// docs/spec/fields/log.yaml, Spent: A's record is rejected whole before B links to A; B
+/// hears the verdict as the link opens, keeps the question across a restart, and drops `S` at
+/// the log's answer.
+fn p12(dir: &Path) -> Result<bool, Failed> {
+    let mut world = World::open(dir, "peered-p12", 2)?;
+    let (_, frame_s) = keystroke(&mut world.author, 1, &format!("{BASE}S"))?;
+    world.others[0]
+        .store
+        .session()
+        .place(std::slice::from_ref(&frame_s), &[])?;
+    let shown = text_of(world.others[0].value()?) == format!("{BASE}S");
+    let (a, b) = ([1_u8; 32], [2_u8; 32]);
+    let mut author = remote::link::Links::open(&world.author.store, 1, a, true)?;
+    author.settled(&world.author.store, frame_s.counter, true, Vec::new())?;
+    author.effects().for_each(drop);
+    let before = world.others[0].store.fields().asking(8)?.len();
+    author.opened(&world.author.store, 7, b, true)?;
+    let mut member = remote::link::Links::open(&world.others[0].store, 2, b, true)?;
+    member.opened(&world.others[0].store, 7, a, true)?;
+    let hello = sent(&mut member, 7);
+    author.received(&world.author.store, 7, &hello)?;
+    let replayed = sent(&mut author, 7);
+    member.received(&world.others[0].store, 7, &replayed)?;
+    member.effects().for_each(drop);
+    let heard = world.others[0].store.fields().asking(8)?.len();
+    let reopened = world.others.remove(0).reopen()?;
+    reopened.store.fields().reading(&[reopened.place()])?;
+    let asked = reopened.store.fields().asking(8)?;
+    let kept = asked.len();
+    reopened.store.fields().unlogged(&asked)?;
+    let dropped = text_of(reopened.value()?) == BASE;
+    let after = reopened.store.fields().asking(8)?.len();
+    let held = shown && before == 0 && heard == 1 && kept == 1 && dropped && after == 0;
+    line(&format!(
+        "P12: B shows S {shown}; asks before linking {before}, after the link opens {heard}, after a restart {kept}; the log's answer drops S {dropped}, asks left {after}: {held}"
     ));
     Ok(held)
 }
@@ -619,9 +1070,11 @@ pub(crate) fn run(dir: &Path) -> Result<bool, Failed> {
     for k in [N, 10 * N] {
         held &= p3(dir, k)?;
     }
+    held &= p4(dir)?;
     held &= p7(dir)?;
     held &= p8(dir)?;
     held &= p10(dir)?;
     held &= p11(dir, N)?;
+    held &= p12(dir)?;
     Ok(held)
 }
