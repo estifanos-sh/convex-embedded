@@ -16,8 +16,7 @@ Each host fences once on every lifecycle edge after which its process may be fro
 close: a browser page that turns hidden, and its leader's worker as it departs (`pagehide`,
 `freeze`), in the task it closes the store's files; iOS `didEnterBackground`, as long as the system
 lets it run, and `willTerminate`, before it returns; Android's UI hidden (`TRIM_MEMORY_UI_HIDDEN`,
-the process's `ON_STOP`); React Native's `AppState` `background`, which on iOS holds a background task until the fence
-completes (each store's fence belongs to its background cycle, and a store that closes ends its part on the close) or the system takes the time back. On iOS the fence is followed, within the same time, by the store's letting its lease go (storage/owner.yaml, Suspended). Node and Bun have no such edge: an
+the process's `ON_STOP`); React Native's `AppState` `background`. On iOS the fence is the store's letting its lease go, which fences it first, at the background edge or at the expiry of the background time its host holds for it, whichever comes first (storage/owner.yaml, Suspended). Node and Bun have no such edge: an
 open client's thread holds its process, which ends by its close, a fence, or a kill, which keeps every
 written frame. The edge is the event; nothing is timed.
 

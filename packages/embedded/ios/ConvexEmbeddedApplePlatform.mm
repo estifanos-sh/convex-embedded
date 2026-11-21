@@ -35,85 +35,103 @@ std::string text(NSString *value) {
 
 void discarded(void *, CemBuffer buffer) noexcept { cem_buffer_free(buffer); }
 
-/// docs/spec/storage/durability.md, Edges, and docs/spec/storage/owner.yaml, Suspended: a store
-/// whose fence of the cycle settled lets its lease go before the background time ends, and takes it
-/// again at the next active notification. The lock is recursive: the system may call the
-/// expiration handler inside `begin`, and a closed store's `cem_suspend` settles inside the call. A
-/// cycle runs from a background notification to the next active one: AppState emits no second
-/// `background` between them, so none would report its fence.
-struct Leases : std::enable_shared_from_this<Leases> {
-  std::recursive_mutex mutex;
-  std::set<uint64_t> open;
-  std::set<uint64_t> waiting;
-  std::set<uint64_t> suspended;
-  uint64_t cycle = 0;
-  bool background = false;
-  UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
+/// A share of the background time the stores hold: the activity holding it ends once no share is
+/// left, so a suspension or a close keeps it until the library answered.
+class Latch {
+ public:
+  explicit Latch(dispatch_semaphore_t semaphore) : semaphore_(semaphore) {}
+  Latch(const Latch &) = delete;
+  Latch &operator=(const Latch &) = delete;
+  ~Latch() { dispatch_semaphore_signal(semaphore_); }
 
-  void begin() {
-    std::lock_guard<std::recursive_mutex> guard(mutex);
-    if (background) return;
-    background = true;
-    ++cycle;
-    waiting = open;
-    if (waiting.empty()) {
-      end(task);
-      return;
-    }
-    if (task != UIBackgroundTaskInvalid) return;
-    std::shared_ptr<Leases> self = shared_from_this();
-    __block UIBackgroundTaskIdentifier id = UIBackgroundTaskInvalid;
-    id = [[UIApplication sharedApplication] beginBackgroundTaskWithExpirationHandler:^{
-      self->end(id);
-    }];
-    task = id;
+  bool holds(dispatch_semaphore_t semaphore) const { return semaphore_ == semaphore; }
+
+ private:
+  dispatch_semaphore_t semaphore_;
+};
+
+/// docs/spec/storage/owner.yaml, Suspended: an expiring activity is held while an open store holds
+/// its lease, and each store lets its lease go at the background edge or at the activity's expiry,
+/// whichever comes first, its suspension fencing it; the next active notification takes every
+/// lease again under a fresh activity. Suspensions and resumptions are given under the lock, so the
+/// library's inbox takes them in the order the edges came.
+struct Leases : std::enable_shared_from_this<Leases> {
+  std::mutex mutex;
+  std::set<uint64_t> open;
+  std::set<uint64_t> suspended;
+  std::shared_ptr<Latch> held;
+
+  void opened(uint64_t handle) noexcept {
+    std::lock_guard<std::mutex> guard(mutex);
+    open.insert(handle);
+    if (!held) hold();
   }
 
-  void foreground() {
-    std::lock_guard<std::recursive_mutex> guard(mutex);
-    background = false;
+  void background() noexcept {
+    std::lock_guard<std::mutex> guard(mutex);
+    leave();
+  }
+
+  void foreground() noexcept {
+    std::lock_guard<std::mutex> guard(mutex);
     for (uint64_t handle : suspended) cem_resume(handle, nullptr, discarded);
     suspended.clear();
+    if (!open.empty()) hold();
   }
 
-  void settle(uint64_t handle, uint64_t reported) {
-    std::lock_guard<std::recursive_mutex> guard(mutex);
-    if (reported != cycle) return;
-    if (!background || open.count(handle) == 0) return release(handle);
-    suspended.insert(handle);
-    cem_suspend(handle, std::make_unique<Suspension>(Suspension{shared_from_this(), handle}).release(),
-                suspendedStore);
-  }
-
-  void forget(uint64_t handle) {
-    std::lock_guard<std::recursive_mutex> guard(mutex);
+  /// What the close of `handle` keeps until the library closed the store; a store suspended in the
+  /// background takes its lease again to close.
+  std::shared_ptr<Latch> forget(uint64_t handle) noexcept {
+    std::lock_guard<std::mutex> guard(mutex);
     open.erase(handle);
     suspended.erase(handle);
-    release(handle);
+    if (!held) hold();
+    std::shared_ptr<Latch> closing = held;
+    if (open.empty()) held.reset();
+    return closing;
   }
 
+ private:
   struct Suspension {
-    std::shared_ptr<Leases> leases;
-    uint64_t handle;
+    std::shared_ptr<Latch> held;
   };
 
   static void suspendedStore(void *context, CemBuffer error) noexcept {
     std::unique_ptr<Suspension> suspension(static_cast<Suspension *>(context));
     cem_buffer_free(error);
-    std::lock_guard<std::recursive_mutex> guard(suspension->leases->mutex);
-    suspension->leases->release(suspension->handle);
   }
 
-  void release(uint64_t handle) {
-    if (waiting.erase(handle) > 0 && waiting.empty()) end(task);
+  /// Under the lock: a fresh activity, the one before it ending with its last share. Its expiry
+  /// lets the leases go and returns: the system has called the activity's time in by then, so
+  /// waiting there would buy none.
+  void hold() {
+    dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+    held = std::make_shared<Latch>(semaphore);
+    std::weak_ptr<Leases> leases = weak_from_this();
+    [[NSProcessInfo processInfo]
+        performExpiringActivityWithReason:@"Convex Embedded holds its stores"
+                               usingBlock:^(BOOL expired) {
+                                 if (!expired) {
+                                   dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
+                                 } else if (std::shared_ptr<Leases> self = leases.lock()) {
+                                   self->expire(semaphore);
+                                 }
+                               }];
   }
 
-  void end(UIBackgroundTaskIdentifier id) {
-    std::lock_guard<std::recursive_mutex> guard(mutex);
-    if (id == UIBackgroundTaskInvalid || id != task) return;
-    task = UIBackgroundTaskInvalid;
-    waiting.clear();
-    [[UIApplication sharedApplication] endBackgroundTask:id];
+  void expire(dispatch_semaphore_t semaphore) noexcept {
+    std::lock_guard<std::mutex> guard(mutex);
+    if (held && held->holds(semaphore)) leave();
+  }
+
+  /// Under the lock: every store still holding its lease lets it go, each suspension keeping a
+  /// share of the activity until the library answered it.
+  void leave() {
+    for (uint64_t handle : open) {
+      if (!suspended.insert(handle).second) continue;
+      cem_suspend(handle, std::make_unique<Suspension>(Suspension{held}).release(), suspendedStore);
+    }
+    held.reset();
   }
 };
 
@@ -128,7 +146,7 @@ class ApplePlatform final : public Platform {
         addObserverForName:UIApplicationDidEnterBackgroundNotification
                     object:nil
                      queue:nil
-                usingBlock:^(NSNotification *) { leases->begin(); }];
+                usingBlock:^(NSNotification *) { leases->background(); }];
     active_ = [[NSNotificationCenter defaultCenter]
         addObserverForName:UIApplicationDidBecomeActiveNotification
                     object:nil
@@ -160,21 +178,14 @@ class ApplePlatform final : public Platform {
     if (![swift_ opened:handle error:&error]) {
       throw std::runtime_error(text(error.localizedDescription));
     }
-    std::lock_guard<std::recursive_mutex> guard(leases_->mutex);
-    leases_->open.insert(handle);
+    leases_->opened(handle);
   }
 
-  void closing(uint64_t handle) override {
-    leases_->forget(handle);
+  std::shared_ptr<void> closing(uint64_t handle) override {
+    std::shared_ptr<Latch> held = leases_->forget(handle);
     [swift_ closing:handle];
+    return held;
   }
-
-  uint64_t cycle() override {
-    std::lock_guard<std::recursive_mutex> guard(leases_->mutex);
-    return leases_->cycle;
-  }
-
-  void fenced(uint64_t handle, uint64_t cycle) override { leases_->settle(handle, cycle); }
 
   void socketOpen(uint64_t handle, uint32_t id, const std::string &url, const Headers &headers,
                   Done opened) override {

@@ -1094,10 +1094,11 @@ impl Core {
         }
     }
 
-    /// Lets the store's lease go at its process's suspension, the core handed nothing until
-    /// [`Self::resume`] (docs/spec/storage/owner.yaml, Suspended).
+    /// Fences the store, then lets its lease go at its process's suspension, the core handed
+    /// nothing until [`Self::resume`] (docs/spec/storage/owner.yaml, Suspended).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn suspend(&self) -> Result<(), StorageError> {
+        self.fence()?;
         self.store.suspend()
     }
 
@@ -1917,16 +1918,22 @@ impl Core {
             let answer = match self.phase {
                 Phase::Closing => Ok(()),
                 Phase::Closed => Err(self.refused()),
-                Phase::Open | Phase::Stopping => self.stored(&mut |store| {
-                    store.mutation().receipt().flush()?;
-                    store.wal().fence_write()
-                }),
+                Phase::Open | Phase::Stopping => self.fence(),
             }
             .map_err(Failure::from);
             for call in std::mem::take(&mut self.asked.flushes) {
                 self.outbox.settle(call, done(answer.clone()));
             }
         }
+    }
+
+    /// Makes every write the store took durable: its receipts drained and its log's tail synced
+    /// (docs/spec/storage/durability.md, Edges).
+    fn fence(&self) -> Result<(), StorageError> {
+        self.stored(&mut |store| {
+            store.mutation().receipt().flush()?;
+            store.wal().fence_write()
+        })
     }
 
     /// Runs `work` as one store job on the owning thread.

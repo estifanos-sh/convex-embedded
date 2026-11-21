@@ -128,14 +128,11 @@ class AndroidPlatform final : public Platform {
     check(cem_android_opened(handle, &error), error);
   }
 
-  void closing(uint64_t handle) override {
+  std::shared_ptr<void> closing(uint64_t handle) override {
     CemBuffer error{nullptr, 0, 0};
     check(cem_android_closing(handle, &error), error);
+    return nullptr;
   }
-
-  uint64_t cycle() override { return 0; }
-
-  void fenced(uint64_t, uint64_t) override {}
 
   void socketOpen(uint64_t handle, uint32_t id, const std::string &url, const Headers &values,
                   Done opened) override {

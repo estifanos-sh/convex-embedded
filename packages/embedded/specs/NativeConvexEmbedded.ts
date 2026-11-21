@@ -63,10 +63,6 @@ export interface Spec extends TurboModule {
   ): Promise<void>;
   exportBlob(handle: number, key: string, op: number, size: number): Promise<UnsafeObject | null>;
   close(handle: number): Promise<void>;
-  /** The background cycle now running, which `fenced` names. */
-  cycle(): number;
-  /** The store `handle`'s fence of `cycle` settled; iOS's background time ends with the last open store's. */
-  fenced(handle: number, cycle: number): void;
   /** The process's memory now and at its peak, for the diagnostics' reports. */
   memory(): UnsafeObject;
   /** Diagnostics build: stops every socket handing the core a frame until `resume`. */

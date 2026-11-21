@@ -52,8 +52,9 @@ own items) is the Keychain access group the store's key and the device's key are
 Swift's `keychainAccessGroup`: an app extension sharing the store's App Group container passes the
 group the app does, or it reads no key and cannot open the store. A group the app's entitlements
 do not grant refuses the open with `EMBEDDED_STORAGE`; Android ignores the option. A second
-process's open of the same store waits until the first closes it, or, on iOS, enters the background,
-where the store is let go until the app is active again. `otel` is your
+process's open of the same store waits until the first closes it, or, on iOS, enters the background
+or ends the background time it was launched with, where the store is let go until the app is active
+again. `otel` is your
 `@opentelemetry/api` module, as
 on every client ([Client](/guide/client#options)). The module needs iOS 15.1 and, by default,
 Android API 24.

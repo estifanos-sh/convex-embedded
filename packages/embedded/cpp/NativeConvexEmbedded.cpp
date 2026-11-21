@@ -519,14 +519,19 @@ struct Opening {
 
 void discarded(void *, CemBuffer buffer) noexcept { cem_buffer_free(buffer); }
 
-/// Ends the platform's hold on `handle`; the platform's refusal, when it gives one, is returned.
-std::string withdraw(Platform &platform, uint64_t handle) {
+/// What a close keeps until the library closed its store: what the platform answered as it let the
+/// store go, or the platform's refusal.
+struct Withdrawn {
+  std::shared_ptr<void> held;
+  std::string failed;
+};
+
+Withdrawn withdraw(Platform &platform, uint64_t handle) {
   try {
-    platform.closing(handle);
+    return Withdrawn{platform.closing(handle), std::string()};
   } catch (const std::exception &error) {
-    return error.what();
+    return Withdrawn{nullptr, error.what()};
   }
-  return std::string();
 }
 
 void opened(void *context, uint64_t handle, CemBuffer error) noexcept {
@@ -591,13 +596,13 @@ void placed(void *context, const CemPlacement *, CemBuffer buffer) noexcept {
 /// A close the library ended, after the platform's own part of it.
 struct Closing {
   Settle settle;
-  std::string failed;
+  Withdrawn withdrawn;
 };
 
 void closed(void *context, CemBuffer buffer) noexcept {
   std::unique_ptr<Closing> closing(static_cast<Closing *>(context));
   std::string error = consume(buffer, "");
-  closing->settle.end(error.empty() ? closing->failed : error);
+  closing->settle.end(error.empty() ? closing->withdrawn.failed : error);
 }
 
 /// The context a library callback is handed back and frees, as the `void *` the C ABI carries.
@@ -858,17 +863,9 @@ jsi::Value NativeConvexEmbedded::close(jsi::Runtime &rt, double handle) {
         stores_->open.erase(found);
       }
     }
-    std::string failed = withdraw(*platform_, store);
-    cem_close(store, handOver(Closing{settle, std::move(failed)}), closed);
+    Withdrawn withdrawn = withdraw(*platform_, store);
+    cem_close(store, handOver(Closing{settle, std::move(withdrawn)}), closed);
   });
-}
-
-double NativeConvexEmbedded::cycle(jsi::Runtime &) {
-  return static_cast<double>(platform_->cycle());
-}
-
-void NativeConvexEmbedded::fenced(jsi::Runtime &, double handle, double cycle) {
-  platform_->fenced(stores_->find(handle), static_cast<uint64_t>(cycle));
 }
 
 #ifdef CONVEX_EMBEDDED_DIAGNOSTICS

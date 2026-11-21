@@ -46,8 +46,7 @@ final class Device: CorePerformer, @unchecked Sendable {
   private var answers: [UInt32: (Result<Wire.CoreAnswer, Error>) -> Void] = [:]
   private var writes: Set<UInt32> = []
   private var edges: [NSObjectProtocol] = []
-  /// Whether the process stands in the background, and whether its store let its lease go there.
-  private var background = false
+  /// Whether the store let its lease go in the background.
   private var suspended = false
   /// What ends the expiring activity held while the store holds its lease.
   private var held: DispatchSemaphore?
@@ -135,13 +134,16 @@ final class Device: CorePerformer, @unchecked Sendable {
     return device
   }
 
-  /// Fences the store as the application, or an extension's host, enters the background, then
-  /// lets its lease go for as long as it stays there, so the process holds no file lock while
-  /// suspended; it is taken again as it returns (docs/spec/storage/owner.yaml, Suspended). As it
-  /// terminates, the store is fenced before `applicationWillTerminate` returns.
+  /// Lets the store's lease go as the application, or an extension's host, enters the background,
+  /// its suspension fencing it, for as long as it stays there, so the process holds no file lock
+  /// while suspended; it is taken again as it returns (docs/spec/storage/owner.yaml, Suspended). As
+  /// it terminates, the store is fenced before `applicationWillTerminate` returns.
   private func observe() {
     let center = NotificationCenter.default
-    let background: (Notification) -> Void = { [weak self] _ in self?.leave() }
+    let background: (Notification) -> Void = { [weak self] _ in
+      guard let self else { return }
+      self.run { self.leave() }
+    }
     let foreground: (Notification) -> Void = { [weak self] _ in
       guard let self else { return }
       self.run { self.resume() }
@@ -163,25 +165,22 @@ final class Device: CorePerformer, @unchecked Sendable {
     hold()
   }
 
-  /// Holds background time for as long as the store holds its lease, so the process is never
-  /// suspended holding it: the activity's expiry, which comes before every suspension, lets the
-  /// lease go even when no background edge came first, as after a background launch
-  /// (docs/spec/storage/owner.yaml, Suspended).
+  /// On the queue: holds background time, under a fresh activity, for as long as the store holds
+  /// its lease, so the process is never suspended holding it: the activity's expiry, which comes
+  /// before every suspension, lets the lease go even when no background edge came first, as after
+  /// a background launch (docs/spec/storage/owner.yaml, Suspended). The activity before it ends,
+  /// and its expiry, if it comes late, finds it gone, so a lease is never held under an activity
+  /// whose time was called in.
   private func hold() {
-    guard held == nil else { return }
+    self.held?.signal()
     let held = DispatchSemaphore(value: 0)
     self.held = held
     ProcessInfo.processInfo.performExpiringActivity(withReason: "Convex Embedded holds its store") {
       [weak self] expired in
-      if expired { return self?.leave() ?? () }
-      held.wait()
+      guard expired else { return held.wait() }
+      guard let self else { return }
+      self.run { if self.held === held { self.leave() } }
     }
-  }
-
-  /// Fences the store and lets its lease go as the process leaves the foreground.
-  private func leave() {
-    run { self.background = true }
-    fence { self.suspend() }
   }
 
   /// Fences the store; a suspended one wrote nothing since the fence before its suspension.
@@ -192,26 +191,23 @@ final class Device: CorePerformer, @unchecked Sendable {
     }
   }
 
-  /// Lets the store's lease go, then the activity that held it, unless the process returned to the
-  /// foreground first.
-  private func suspend() {
-    run {
-      guard self.background, !self.suspended, let core = self.core else { return }
-      self.suspended = true
-      let held = self.held
-      self.held = nil
-      core.suspend { error in
-        if let error { Self.log.error("suspend: \(error.localizedDescription, privacy: .public)") }
-        held?.signal()
-      }
+  /// On the queue: lets the store's lease go, its suspension fencing it first, then the activity
+  /// that held it.
+  private func leave() {
+    guard !suspended, let core else { return }
+    suspended = true
+    let held = self.held
+    self.held = nil
+    core.suspend { error in
+      if let error { Self.log.error("suspend: \(error.localizedDescription, privacy: .public)") }
+      held?.signal()
     }
   }
 
   private func resume() {
-    background = false
+    hold()
     guard suspended, let core else { return }
     suspended = false
-    hold()
     core.resume { error in
       if let error { Self.log.error("resume: \(error.localizedDescription, privacy: .public)") }
     }

@@ -22,14 +22,17 @@ Lease:
 Suspended:
   rule: >-
     On iOS a process is killed (`0xdead10cc`) when it holds a file lock as it is suspended, and the
-    lease is the one lock a store holds. So the host lets the lease go with the store left open once
-    the fence of its background edge settles (storage/durability.md, Edges), still inside the
-    background time it holds, and takes it again at the foreground edge (`willEnterForeground`, an
-    extension's `NSExtensionHostWillEnterForeground`, React Native's next active notification). The
-    Swift host holds that time (an expiring activity) for as long as its store holds the lease, and
-    the activity's expiry, which comes before every suspension, lets the lease go as the edge does:
-    a process launched in the background posts no background edge, and its expiry is the event its
-    store lets go on. React Native's host holds background time only from its background edge.
+    lease is the one lock a store holds. So the host lets the lease go with the store left open at
+    its background edge, the suspension fencing the store first (storage/durability.md, Edges), and
+    takes it again at the foreground edge (`willEnterForeground`, an extension's
+    `NSExtensionHostWillEnterForeground`, React Native's next active notification). Each host, Swift
+    and React Native, holds background time (an expiring activity) for as long as a store holds its
+    lease, a fresh one from each foreground edge, and the activity's expiry, which comes before
+    every suspension, lets the lease go as the edge does: a process launched in the background posts
+    no background edge, and its expiry is the event its store lets go on. By the expired call the
+    system has called the activity's time in, and the process runs on only for RunningBoard's
+    grace, so letting go is one event to the core's thread, whose suspension fences the store
+    itself; the activity ends once no suspension or close it covers is still unanswered.
     Between letting it go and taking it again the host's thread hands the core nothing and wakes it at no clock: every call
     and event waits, and a close takes the lease again first. Taking it again waits as an open
     does (Lease). The lease file holds the generation of its last take, an open's or a delete's, so

@@ -48,8 +48,6 @@ class NativeConvexEmbedded : public NativeConvexEmbeddedCxxSpec<NativeConvexEmbe
                         double size, double op, double chunk);
   jsi::Value exportBlob(jsi::Runtime &rt, double handle, std::string key, double op, double size);
   jsi::Value close(jsi::Runtime &rt, double handle);
-  double cycle(jsi::Runtime &rt);
-  void fenced(jsi::Runtime &rt, double handle, double cycle);
   jsi::Object memory(jsi::Runtime &rt);
   void hold(jsi::Runtime &rt);
   void resume(jsi::Runtime &rt);
