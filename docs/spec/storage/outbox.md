@@ -28,7 +28,7 @@ written again as format 8, under a newly drawn id, by a compaction that first mo
 sealed, to the other kept file, and leaves out each call Stale settles; once a sync makes that
 durable, the files of format 6 or 7 and the kept file it named are emptied and synced, and an open
 that finds, beside a current file of format 8, a file of calls of format 6 or 7, one of a higher
-epoch, or one that holds bytes but no header it can read, empties it so at its first fence, once the current file is ordered. No
+epoch whose region does not hold, or one that holds bytes but no header that holds, each read whole (Left), empties it so at its first fence, once the current file is ordered. No
 plaintext then outlives that fence except the blocks a truncate frees, which the file system holds
 until it reuses them, the files of an outbox none of whose files of calls holds, which it writes
 over as it grows, and a kept file of format 6 or 7 a partition of which the upgrade could not read,
@@ -73,7 +73,8 @@ flash or of a 16 KiB kernel's cache holds both.
 | 28–31 | the region's checksum, `u32`                                       |
 | 32–35 | the checksum of bytes 0–31, `u32`                                  |
 
-Format 8 is 7 with byte 8 `0x08` and bytes 9–11 zero, each header copy 80 bytes, frames from byte
+Format 8 is 7 with byte 8 `0x08`, byte 9 `0x01` when the other file of calls is left (Left) and
+`0x00` otherwise, and bytes 10–11 zero, each header copy 80 bytes, frames from byte
 16464, the region's checksum taken over its frames as written, each payload sealed, so no two lays of one
 epoch mix and it confirms no guess of a payload without the key, and every frame sealed:
 
@@ -131,8 +132,8 @@ file, and a restore reads only its partition's runs. An index of format 8 may al
 partition's runs of the other kept file still of format 6 or 7: the whole partition, once the
 upgrade could not read one of its runs, so its items keep their order. A compaction, and a restore
 of the partition first, moves a left partition and then its runs in kept file `F` to the end of
-`F`, each frame sealed; one that cannot read it leaves it where it lies, and a restore of it then
-fails. The other kept file is emptied (Compact) only once no index names a run left in it.
+`F`, each frame sealed; one that cannot read it leaves it where it lies, the next copy writing over
+what it copied of it, and a restore of it then fails. The other kept file is emptied (Compact) only once no index names a run left in it.
 
 ## Damaged
 
@@ -168,7 +169,8 @@ written whole as the base, then sets and removes nothing, so a write costs what 
 
 ## Index
 
-Memory holds no per-row state of the outbox: its byte counts, its renames and its kept index stand
+Memory holds no per-row state of the outbox but, while an open rejoins a left file (Left), the calls
+the current file names and what the left one holds: its byte counts, its renames and its kept index stand
 alone, and each live call and base is read from the current file when something asks for them. An
 open's reading stays for the carry after it, a carry holds what it reads until its end (Reconcile)
 and a compaction reads what it lays, so unsynced rows hold nothing resident and only an open, a
@@ -197,22 +199,47 @@ in the region as its `bound` frame, so the compaction goes on and the next one r
 
 ## Current
 
-The current file is the file of calls of the higher epoch whose header and region checksums hold; a
-header holds when either copy does, and one of which neither does is no file. An open reads both
+The current file is the file of calls whose header names the other left and whose region holds,
+else the file of calls of the higher epoch whose header and region checksums hold; a header holds
+when either copy does, and one of which neither does is no file. An open reads both
 files' headers and then, a window at a time, only the files from the newest down to the first whose
 region holds, so the file a compaction left behind costs no open. It writes again a copy of the
 current file's header that does not hold, before the first sync covers it, since a crash between the
-copies or rot would otherwise leave one for as long as the file stays current. A read of a file of calls that fails at an open is a frame that does not hold: in a header copy, that copy does not hold; in the region, the region does not; past it, a torn tail (Tail), and the cut zeroes the file to its end.
+copies or rot would otherwise leave one for as long as the file stays current. A read of a header copy that fails at an open is a copy that does not hold; a file of calls neither of whose copies holds, one for a read that failed, or a read of whose region or frames fails, is left (Left), never a file that does not hold or a torn tail.
 
 ## Tail
 
 Frames are read from the header on, through the region and the appends after it, until the first
-whose length or checksum fails, or whose read fails: a torn tail.
+whose length or checksum fails: a torn tail. A read that fails ends no tail: the file is left
+(Left).
+
+## Left
+
+A file of calls a read of which fails is never emptied, cut or written over, so no write is lost to a
+read that fails. An open that finds one, in both its header copies or its region, or in the current
+file's frames after its region, leaves it whole, and a header of the other file names it left
+(Version), the store keeping the position it recorded then (Stale). Once the store compared the
+position the open read, an open whose current file's frames end at a read that failed lays what it
+read, the live calls, their bases, the renames and the kept index, as the other file under the next
+epoch (Compact), which names the current one left; any other writes the current file's header again,
+both copies, naming the other left, synced before any later frame. While a file is left nothing
+compacts, no kept run moves and no kept file is emptied: the current file grows by each append. Each
+open reads the left file again, and once it reads whole, each live call it holds that no frame of the
+current file names, as a call or `settled`, is appended to the current file after its bases, read
+through every rename, its receipt with it, and the renames it bound that the current file lacks; one
+it holds live while its frames end behind the position kept for it, whose push the store does not
+hold in a partition whose carry has run, is settled instead (Stale). The current file is then synced,
+the left file emptied and synced, and the header written again naming none, so a power cut between
+them rejoins nothing twice. A kept index the left file holds past what the current file read is not
+rejoined; its runs stay where they lie while the file is left. An open that could lay only over a
+file a read of which failed (both files left, the current file's frames ending at a read that failed
+beside a left file, or a file of format 6 or 7 beside one) refuses `EMBEDDED_STORAGE`, every byte
+left, and the next open reads again.
 
 ## Cut
 
-An open zeroes every byte of the current file past the last frame it read, ordered before any later
-write, so an append never lands in front of a stale frame a power cut kept, which would read as its
+An open zeroes every byte of the current file past the last frame it read, to its end once a read
+past that frame fails, unless a read of its frames failed (Left), ordered before any later write, so an append never lands in front of a stale frame a power cut kept, which would read as its
 successor.
 
 ## Reserve
@@ -249,19 +276,19 @@ Once dead bytes of the current file of calls (settled calls, unused bases, older
 `settled` and `bound` frames) match live ones, the kept rows it must write again (Renames) and a
 reserve's worth, the next append, or a restore once its index lands, first writes the live calls,
 each after its bases, renames applied, and the kept index, as the other file's region under the next
-epoch, a piece at a time, header last, then its own frames after them: at most about twice the live
+epoch, past every epoch a header read names, a piece at a time, header last, then its own frames after them: at most about twice the live
 calls and the reserve, each byte copied a constant number of times. Without the rows (Index) a
 settled call counts as its share of the live bytes, each call a mean's worth, and the first step of
 a compaction reads the file for the exact bytes; one that finds none due waits until the file grew
 by what it found live, so a count that reads wrong costs no more than the bytes written since. A compaction that fails leaves
-the other file empty, synced, since a write that failed may have landed whole. Once dead bytes of the
-kept file match its live ones and a reserve's worth, a restore or a compaction copies its runs, each
+the other file empty, synced, since a write that failed may have landed whole. No compaction runs while a file of calls is left (Left). Once dead bytes of the
+kept file match its live ones and a reserve's worth, a restore or a compaction copies its runs, while no file of calls is left, each
 partition's together, to the other kept file, which the index it then writes names. A copy overwrites
 only a kept file no index a power cut can read may name: from an open until its first fence that is
 neither, and after a fence every kept file an index since names stays so until the next; a copy that
 cannot run, or fails, leaves the runs where they lie, and what it wrote, or what a compaction that
 then failed left of its copy, goes at the next fence, since no index names it. A kept file is emptied once a synced index names
-none of its bytes, and an open's first sync, of all its current file holds, header too, empties the
+none of its bytes and no file of calls is left, and an open's first sync, of all its current file holds, header too, empties the
 one its index does not name.
 
 ## Withdrawn
@@ -303,7 +330,8 @@ that position (an older file, the newer one's header or region damaged, or frame
 the recorded end, one damaged in the middle), where its reading ended before it writes (Key), settles each live call whose push the store does not
 hold (a push a migration cut is not held), since the sync that made the position durable made that call's commit or settlement durable
 too; only a partition whose carry has run holds its calls, the store recording that in its bootstrap table once the carry's replays commit, so any other partition's calls are left to its carry; a store emptied (Recovery) records none, so a store emptied while its outbox reads behind
-replays what the older file holds live (Twice). A clear, whose partition's live calls the store then
+replays what the older file holds live (Twice). A rejoin compares so the reading of the left file with the position recorded when it was left
+(Left). A clear, whose partition's live calls the store then
 holds none of but those its queue keeps (sync/auth/partitions.yaml, Clear) until its carry replays
 them, fences first, so no recorded position lies past what
 the outbox holds durably while they wait, and takes the record of its carry

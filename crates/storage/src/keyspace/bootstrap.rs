@@ -27,6 +27,8 @@ pub(crate) const LEADER_FENCE_KEY: &str = "leader_fence";
 pub(crate) const DEPLOYMENT_KEY: &str = "deployment";
 pub(crate) const EPOCH_KEY: &str = "epoch";
 pub(crate) const OUTBOX_KEY: &str = "outbox";
+/// docs/spec/storage/outbox.md, Left: the position recorded for a file of calls an open left.
+pub(crate) const OUTBOX_LEFT_KEY: &str = "outbox_left";
 
 /// docs/spec/storage/outbox.md, Stale: the key that holds that `identity`'s partition was carried.
 pub(crate) fn carried_key(identity: &str) -> String {

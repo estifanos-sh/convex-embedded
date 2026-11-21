@@ -495,6 +495,14 @@ fn bootstrap() -> Vec<(String, Vec<u8>)> {
         }
         .encode(),
     ));
+    records.push((
+        bootstrap::OUTBOX_LEFT_KEY.to_owned(),
+        bootstrap::Synced {
+            epoch: 2,
+            end: 2048,
+        }
+        .encode(),
+    ));
     records.push((bootstrap::carried_key(IDENTITY), vec![1]));
     for full in BRANCHES {
         let policy = super::migration::policy::QueuePolicyCursor {

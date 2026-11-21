@@ -1691,6 +1691,7 @@ fn sealed(n: usize) -> Result<bool, String> {
         rejoined(n)?,
         rekept(n)?,
         unopened(n)?,
+        unjoined(n)?,
         retired(n)?,
     ] {
         pass &= gate;
@@ -2135,7 +2136,7 @@ fn unopened(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let size = n as u64;
     let mut pass = true;
-    for (place, name) in [(0, "region"), (1, "tail"), (2, "header copy")] {
+    for (place, name) in [(0, "region"), (2, "header copy")] {
         let (small, large) = (
             storage::unopened(n, place).map_err(fail)?,
             storage::unopened(10 * n, place).map_err(fail)?,
@@ -2164,6 +2165,69 @@ fn unopened(n: usize) -> Result<bool, String> {
             small.revived,
             large.revived,
         );
+    }
+    Ok(pass)
+}
+
+/// A gate row: its item, its words, its unit and the counter it reads.
+type Row<T> = (&'static str, &'static str, &'static str, fn(&T) -> u64);
+
+/// docs/spec/storage/outbox.md, Left and Stale: a read of a file of calls failing at two opens,
+/// then reading; F47 in the current file's tail, F51 in a newer file's region or both its header
+/// copies, F52 each call it holds sent once.
+fn unjoined(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let size = n as u64;
+    let mut pass = true;
+    for (place, gate, name) in [
+        (0, "F47", "tail"),
+        (1, "F51", "newer region"),
+        (2, "F51", "newer headers"),
+    ] {
+        let (small, large) = (
+            storage::unjoined(n, place).map_err(fail)?,
+            storage::unjoined(10 * n, place).map_err(fail)?,
+        );
+        let rows: [Row<storage::Unjoined>; 6] = [
+            (gate, "opens refused, of four", "opens", |at| at.refused),
+            (
+                gate,
+                "calls the frames read before it hold, missing while it fails",
+                "calls",
+                |at| at.missing,
+            ),
+            (gate, "unanswered calls lost once it reads", "calls", |at| {
+                at.lost
+            }),
+            (
+                gate,
+                "a call settled while it failed, live again",
+                "calls",
+                |at| at.revived,
+            ),
+            (
+                gate,
+                "answered calls live again: appended again, or settled behind the store's position",
+                "calls",
+                |at| at.twice,
+            ),
+            (
+                "F52",
+                "calls sent again by an open after every call was answered",
+                "calls",
+                |at| at.again,
+            ),
+        ];
+        for (gate, row, unit, at) in rows {
+            pass &= super::none(
+                gate,
+                &format!("unjoined {name}: {row}"),
+                unit,
+                size,
+                at(&small),
+                at(&large),
+            );
+        }
     }
     Ok(pass)
 }

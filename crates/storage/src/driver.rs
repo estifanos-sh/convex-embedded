@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use crate::arena::Arenas;
 use crate::error::StorageError;
 use crate::guarded::Guarded;
-use crate::keyspace::bootstrap::{OUTBOX_KEY, Synced, carried_key};
+use crate::keyspace::bootstrap::{OUTBOX_KEY, OUTBOX_LEFT_KEY, Synced, carried_key};
 use crate::keyspace::names::Names;
 use crate::keyspace::{Keys, engine};
 use crate::outbox::{Frame, Outbox, Placing, RESERVE, Restored, Restoring, Unplaced};
@@ -549,17 +549,77 @@ impl Driver {
         } else {
             None
         };
+        self.outbox_leave(bootstrapped)?;
         let upgraded = self
             .outbox
             .lock()
             .upgrade(settled.as_deref().unwrap_or_default())?;
+        let rejoined = self.outbox_rejoin(bootstrapped)?;
         let Some(settled) = settled else {
-            return Ok(());
+            return if rejoined { self.fence(false) } else { Ok(()) };
         };
         if !upgraded && !settled.is_empty() {
             self.outbox_write(&[Frame::Settled(settled)], false, &mut Unplaced)?;
         }
         self.fence(false)
+    }
+
+    /// docs/spec/storage/outbox.md, Left: once an open leaves a file of calls, keeps the position
+    /// the store recorded for it, which a rejoin compares its reading with (Stale).
+    fn outbox_leave(&self, bootstrapped: bool) -> Result<(), StorageError> {
+        if !self.outbox.lock().leaving() || !self.writable() {
+            return Ok(());
+        }
+        self.keys(&mut |keys| {
+            match keys.bootstrap_read(OUTBOX_KEY)?.filter(|_| bootstrapped) {
+                Some(recorded) => keys.bootstrap_write(OUTBOX_LEFT_KEY, &recorded),
+                None => keys.bootstrap_delete(OUTBOX_LEFT_KEY),
+            }
+            Ok(())
+        })
+    }
+
+    /// docs/spec/storage/outbox.md, Left and Stale: rejoins the calls of a left file of calls a
+    /// reopen read whole, each one it holds live behind the position recorded for it settled
+    /// once its partition was carried and the store holds no push of it. Answers whether it ran.
+    fn outbox_rejoin(&self, bootstrapped: bool) -> Result<bool, StorageError> {
+        if !self.outbox.lock().rejoining() {
+            return Ok(false);
+        }
+        let recorded = if bootstrapped {
+            self.keys(&mut |keys| keys.bootstrap_read(OUTBOX_LEFT_KEY))?
+                .as_deref()
+                .and_then(Synced::decode)
+        } else {
+            None
+        };
+        let behind = self
+            .outbox
+            .lock()
+            .behind(recorded.map(|recorded| (recorded.epoch, recorded.end)));
+        let settled = self.keys(&mut |keys| {
+            let mut settled = Vec::new();
+            for (id, identity) in &behind {
+                if keys.bootstrap_read(&carried_key(identity))?.is_some()
+                    && !keys.origin_live(
+                        identity,
+                        OriginKind::PushEnvelope as i64,
+                        id.as_bytes(),
+                    )?
+                {
+                    settled.push(id.clone());
+                }
+            }
+            Ok(settled)
+        })?;
+        self.outbox.lock().rejoin(&settled)?;
+        if self.writable() {
+            self.keys(&mut |keys| {
+                keys.bootstrap_delete(OUTBOX_LEFT_KEY);
+                Ok(())
+            })?;
+        }
+        Ok(true)
     }
 
     /// docs/spec/storage/outbox.md, Stale: the live calls to settle once the open read the outbox

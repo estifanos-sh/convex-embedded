@@ -20,7 +20,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use lsm::{Cipher, Data, Kind, NONCE, TAG};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use value::{Object, Value};
 
 use crate::error::StorageError;
@@ -189,6 +189,19 @@ fn io(error: lsm::Error) -> StorageError {
             detail,
         },
         other => other,
+    })
+}
+
+/// docs/spec/storage/outbox.md, Left: an open that can lay nothing without writing over a file of
+/// calls a read of which failed.
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unrenewed() -> StorageError {
+    StorageError::Engine(lsm::Error::Io {
+        file: "outbox".to_owned(),
+        detail: "a read of each file of calls fails, or of one beside a file of an earlier format"
+            .to_owned(),
     })
 }
 
@@ -712,6 +725,8 @@ struct Header {
     epoch: u64,
     region: u64,
     sum: u32,
+    /// docs/spec/storage/outbox.md, Left: whether the other file of calls is left.
+    left: bool,
     id: [u8; 16],
     /// The copy read, which a mend writes again as it lay.
     bytes: [u8; SEALED_HEADER],
@@ -729,10 +744,17 @@ impl Header {
     }
 
     /// A header of this format, both copies, its tag under a nonce drawn for it.
-    fn new(cipher: &Cipher, id: [u8; 16], epoch: u64, region: u64, sum: u32) -> Self {
+    fn new(
+        cipher: &Cipher,
+        id: [u8; 16],
+        epoch: u64,
+        (region, sum): (u64, u32),
+        left: bool,
+    ) -> Self {
         let mut bytes = [0u8; SEALED_HEADER];
         bytes[..8].copy_from_slice(MAGIC);
         bytes[8] = VERSION;
+        bytes[9] = u8::from(left);
         bytes[12..20].copy_from_slice(&epoch.to_be_bytes());
         bytes[20..28].copy_from_slice(&region.to_be_bytes());
         bytes[28..32].copy_from_slice(&sum.to_be_bytes());
@@ -748,6 +770,7 @@ impl Header {
             epoch,
             region,
             sum,
+            left,
             id,
             bytes,
         }
@@ -770,17 +793,26 @@ impl Header {
         file.write(COPY as u64, &self.bytes)
     }
 
-    /// docs/spec/storage/outbox.md, Current: a copy whose read fails holds nothing.
-    fn read(file: &dyn lsm::File, cipher: &Cipher) -> Result<Option<Self>, StorageError> {
+    /// docs/spec/storage/outbox.md, Current and Left: a copy whose read fails holds nothing, and a
+    /// file neither of whose copies holds, one for a read that failed, is unread.
+    fn read(file: &dyn lsm::File, cipher: &Cipher) -> Result<Headed, StorageError> {
+        let mut unread = false;
         for at in [0, COPY as u64] {
             let mut head = [0; SEALED_HEADER];
-            if let Ok(read) = file.read(at, &mut head)
-                && let Some(header) = Self::decode(&head[..read], cipher)?
-            {
-                return Ok(Some(header));
+            match file.read(at, &mut head) {
+                Ok(read) => {
+                    if let Some(header) = Self::decode(&head[..read], cipher)? {
+                        return Ok(Headed::Holds(header));
+                    }
+                }
+                Err(_) => unread = true,
             }
         }
-        Ok(None)
+        Ok(if unread {
+            Headed::Unread
+        } else {
+            Headed::Absent
+        })
     }
 
     /// docs/spec/storage/outbox.md, Current
@@ -815,7 +847,10 @@ impl Header {
             return Ok(None);
         }
         let version = head[8];
-        if !(version == VERSION || SUMMED.contains(&version)) || head[9..12] != [0, 0, 0] {
+        if !(version == VERSION || SUMMED.contains(&version))
+            || head[9] > u8::from(version == VERSION)
+            || head[10..12] != [0, 0]
+        {
             return Err(unreadable(&format!(
                 "version {version} is not one this build reads"
             )));
@@ -846,9 +881,27 @@ impl Header {
             epoch: long(12),
             region: long(20),
             sum: word(28),
+            left: head[9] == 1,
             id,
             bytes: copy,
         }))
+    }
+}
+
+/// What a file of calls' two header copies hold.
+enum Headed {
+    Holds(Header),
+    Absent,
+    Unread,
+}
+
+#[cfg(feature = "bench")]
+impl Headed {
+    fn header(self) -> Option<Header> {
+        match self {
+            Self::Holds(header) => Some(header),
+            Self::Absent | Self::Unread => None,
+        }
     }
 }
 
@@ -1228,6 +1281,13 @@ impl<'f> Writer<'f> {
             done += piece.len();
         }
         pieces.push(&stream.finish()).map_err(io).map(Ok)
+    }
+
+    /// Writes the next frame at `at`, dropping what is staged past it: a copy that failed leaves
+    /// no dead bytes for the next to pass (docs/spec/storage/outbox.md, Shelved).
+    fn rewind(&mut self, at: u64) {
+        self.pieces.buffer.clear();
+        self.pieces.at = at;
     }
 
     fn write(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
@@ -1703,18 +1763,32 @@ struct Scanned {
     index: Index,
     end: u64,
     last: Option<u64>,
+    /// docs/spec/storage/outbox.md, Left: whether the frames end at a read that failed.
+    unread: bool,
+    /// The calls a frame names, called or settled, when the scan was asked for them.
+    known: FxHashSet<String>,
 }
 
-/// Reads every frame of `file` past its header, a window at a time, once its region holds:
-/// `None` for a region that does not. A frame of the region whose kind this version does not hold
-/// refuses the open only once the region is found to hold. A region holds once each of its frames
-/// does and its checksum, over its frames as they lie, does too.
+/// What a scan of a file of calls found.
+enum Scan {
+    Holds(Box<Scanned>),
+    /// Its region does not hold.
+    Damaged,
+    /// A read of its region failed.
+    Unread,
+}
+
+/// Reads every frame of `file` past its header, a window at a time, once its region holds. A frame
+/// of the region whose kind this version does not hold refuses the open only once the region is
+/// found to hold. A region holds once each of its frames does and its checksum, over its frames as
+/// they lie, does too. With `knowing`, each call a frame names is gathered.
 fn scan(
     file: &Arc<dyn lsm::File>,
     form: Form,
     header: &Header,
     size: u64,
-) -> Result<Option<Scanned>, StorageError> {
+    knowing: bool,
+) -> Result<Scan, StorageError> {
     let start = header.frames();
     let region = start.saturating_add(header.region);
     let mut reader = Reader::new(Arc::clone(file), form, start, size);
@@ -1728,8 +1802,16 @@ fn scan(
             .is_some_and(|sum| sum.finish() == header.sum)
     };
     let mut index = Index::scanning();
+    let mut known = FxHashSet::default();
     let mut refused = None;
     let mut checked = false;
+    let damaged = |reader: &Reader| {
+        if reader.unread {
+            Scan::Unread
+        } else {
+            Scan::Damaged
+        }
+    };
     loop {
         let summed = !checked && reader.at() >= region && held(&reader);
         let Some(frame) = reader.frame()? else {
@@ -1739,19 +1821,29 @@ fn scan(
         if !checked {
             if at >= region {
                 if at != region || !summed {
-                    return Ok(None);
+                    return Ok(Scan::Damaged);
                 }
                 if let Some(error) = refused {
                     return Err(error);
                 }
                 checked = true;
             } else if at + length > region {
-                return Ok(None);
+                return Ok(Scan::Damaged);
             }
         }
         if refused.is_none() {
-            let taken = Written::decode(frame.payload())
-                .and_then(|written| index.take(written, at, length));
+            let taken = Written::decode(frame.payload()).and_then(|written| {
+                if knowing {
+                    match &written {
+                        Written::Call { id, .. } => {
+                            known.insert(id.clone().into_owned());
+                        }
+                        Written::Settled(ids) => known.extend(ids.iter().cloned()),
+                        _ => {}
+                    }
+                }
+                index.take(written, at, length)
+            });
             if let Err(error) = taken {
                 if checked {
                     return Err(error);
@@ -1762,13 +1854,14 @@ fn scan(
     }
     let end = reader.at();
     if !checked && (end != region || !held(&reader)) {
-        return Ok(None);
+        return Ok(damaged(&reader));
     }
     if let Some(error) = refused {
         return Err(error);
     }
+    let unread = reader.unread;
     let last = reader.last_nonzero()?;
-    Ok(Some(Scanned {
+    Ok(Scan::Holds(Box::new(Scanned {
         index,
         end,
         last: if reader.unread {
@@ -1776,7 +1869,9 @@ fn scan(
         } else {
             last
         },
-    }))
+        unread,
+        known,
+    })))
 }
 
 pub(crate) type Latest = FxHashMap<(String, String), u64>;
@@ -1821,6 +1916,10 @@ impl Laying {
 }
 
 /// The two files of calls, the two kept files, and what the current ones hold.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the open: written, durable, holding and left"
+)]
 pub(crate) struct Outbox {
     files: [Arc<dyn lsm::File>; 2],
     shelves: [Arc<dyn lsm::File>; 2],
@@ -1863,8 +1962,44 @@ pub(crate) struct Outbox {
     holding: bool,
     /// docs/spec/storage/outbox.md, Placed: the epoch of the places the store holds.
     placed: u64,
+    /// docs/spec/storage/outbox.md, Left: whether the other file of calls is left, which nothing
+    /// writes, no compaction lays into and no move of a kept file overwrites; what the store's
+    /// open must write once Stale compared the position read; whether this open left it; and
+    /// what it holds once a reopen read it whole.
+    left: bool,
+    renew: Renew,
+    rejoining: Option<Rejoin>,
+    /// The highest epoch a header read names, below every epoch laid after it.
+    floor: u64,
+    /// The current file's region and its checksum, which its header names.
+    region: (u64, u32),
     #[cfg(feature = "bench")]
     memo: FxHashMap<Row, Placed>,
+}
+
+/// docs/spec/storage/outbox.md, Left: what the open leaves for the store's to write.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Renew {
+    Nothing,
+    /// The current file's header names the other file left.
+    Mark,
+    /// The current file's frames end at a read that failed: what it read is laid as the other
+    /// file under the next epoch, which then names it left.
+    Relay,
+    /// The other file is left and the current one holds nothing: the header it is laid with
+    /// names it so.
+    Record,
+}
+
+/// A left file of calls a reopen read whole: its epoch and form, where its frames end, what it
+/// holds, and the calls the current file names.
+struct Rejoin {
+    file: usize,
+    epoch: u64,
+    form: Form,
+    end: u64,
+    index: Index,
+    known: FxHashSet<String>,
 }
 
 impl Outbox {
@@ -1879,12 +2014,15 @@ impl Outbox {
         let files = [first, second];
         let shelves = [kept, other];
         let mut headers = Vec::with_capacity(2);
+        let mut unread = [false; 2];
         for (index, file) in files.iter().enumerate() {
-            if let Some(header) = Header::read(file.as_ref(), &cipher)? {
-                headers.push((index, header));
+            match Header::read(file.as_ref(), &cipher)? {
+                Headed::Holds(header) => headers.push((index, header)),
+                Headed::Unread => unread[index] = true,
+                Headed::Absent => {}
             }
         }
-        headers.sort_unstable_by_key(|(_, header)| std::cmp::Reverse(header.epoch));
+        headers.sort_unstable_by_key(|(_, header)| std::cmp::Reverse((header.left, header.epoch)));
         let mut versions = [None; 2];
         let mut epochs = [0; 2];
         for (index, header) in &headers {
@@ -1895,7 +2033,91 @@ impl Outbox {
             shelves[0].size().map_err(io)?,
             shelves[1].size().map_err(io)?,
         ];
-        let mut outbox = Self {
+        let mut outbox = Self::new(files, shelves, cipher, filled, epochs[0].max(epochs[1]));
+        let mut headers: Vec<Option<(usize, Header)>> = headers.into_iter().map(Some).collect();
+        for slot in 0..headers.len() {
+            let Some((index, header)) = headers[slot].take() else {
+                continue;
+            };
+            let size = outbox.files[index].size().map_err(io)?;
+            outbox.id = header.id;
+            outbox.version = header.version;
+            let form = outbox.form(Place::Calls(header.epoch));
+            let scanned = match scan(&outbox.files[index], form, &header, size, header.left)? {
+                Scan::Holds(scanned) => *scanned,
+                Scan::Unread => {
+                    unread[index] = true;
+                    continue;
+                }
+                Scan::Damaged => continue,
+            };
+            let other = 1 - index;
+            outbox.current = index;
+            outbox.shelved = header.version;
+            outbox.epoch = header.epoch;
+            outbox.region = (header.region, header.sum);
+            outbox.end = scanned.end;
+            outbox.held = size;
+            outbox.index = scanned.index;
+            outbox.holding = true;
+            outbox.left = header.left || unread[other];
+            if outbox.left && header.version != VERSION {
+                return Err(unrenewed());
+            }
+            if scanned.unread {
+                if outbox.left {
+                    return Err(unrenewed());
+                }
+                outbox.renew = Renew::Relay;
+            } else {
+                header.mend(outbox.files[index].as_ref());
+                outbox.cut(scanned.last)?;
+                if !header.left && outbox.left {
+                    outbox.renew = Renew::Mark;
+                }
+            }
+            // docs/spec/storage/outbox.md, Order
+            outbox.written = true;
+            for (file, retired) in outbox.retired.iter_mut().enumerate() {
+                *retired = !outbox.index.kept.names(file);
+            }
+            if !outbox.left {
+                let earlier = match versions[other] {
+                    Some(version) => version != VERSION || epochs[other] > header.epoch,
+                    None => outbox.files[other].size().map_err(io)? > 0,
+                };
+                outbox.earlier = earlier.then_some(other);
+            }
+            if header.left && !unread[other] {
+                let read = headers
+                    .iter_mut()
+                    .find_map(|slot| slot.take_if(|(index, _)| *index == other));
+                outbox.rejoining =
+                    outbox.reread(other, read.map(|(_, header)| header), scanned.known)?;
+            }
+            return Ok(outbox);
+        }
+        if unread[0] && unread[1] {
+            return Err(unrenewed());
+        }
+        outbox.id = outbox.cipher.id();
+        outbox.version = VERSION;
+        outbox.left = unread.contains(&true);
+        if outbox.left {
+            outbox.renew = Renew::Record;
+        }
+        outbox.current = usize::from(unread[0]);
+        Ok(outbox)
+    }
+
+    fn new(
+        files: [Arc<dyn lsm::File>; 2],
+        shelves: [Arc<dyn lsm::File>; 2],
+        cipher: Arc<Cipher>,
+        filled: [u64; 2],
+        floor: u64,
+    ) -> Self {
+        Self {
             files,
             shelves,
             cipher,
@@ -1920,74 +2142,245 @@ impl Outbox {
             pinned: [true; 2],
             holding: false,
             placed: 0,
+            left: false,
+            renew: Renew::Nothing,
+            rejoining: None,
+            floor,
+            region: (0, lsm::Running::new().finish()),
             #[cfg(feature = "bench")]
             memo: FxHashMap::default(),
-        };
-        for (index, header) in headers {
-            let size = outbox.files[index].size().map_err(io)?;
-            outbox.id = header.id;
-            outbox.version = header.version;
-            let form = outbox.form(Place::Calls(header.epoch));
-            let Some(scanned) = scan(&outbox.files[index], form, &header, size)? else {
-                continue;
-            };
-            outbox.current = index;
-            outbox.shelved = header.version;
-            outbox.epoch = header.epoch;
-            outbox.end = scanned.end;
-            outbox.held = size;
-            outbox.index = scanned.index;
-            outbox.holding = true;
-            header.mend(outbox.files[index].as_ref());
-            outbox.cut(scanned.last)?;
-            // docs/spec/storage/outbox.md, Order
-            outbox.written = true;
-            for (file, retired) in outbox.retired.iter_mut().enumerate() {
-                *retired = !outbox.index.kept.names(file);
-            }
-            let other = 1 - index;
-            let earlier = match versions[other] {
-                Some(version) => version != VERSION || epochs[other] > header.epoch,
-                None => outbox.files[other].size().map_err(io)? > 0,
-            };
-            outbox.earlier = earlier.then_some(other);
-            return Ok(outbox);
         }
-        outbox.id = outbox.cipher.id();
-        outbox.version = VERSION;
-        Ok(outbox)
     }
 
-    /// docs/spec/storage/outbox.md, Key: writes a current file of an earlier format again in this
-    /// one once the store compared the position the open read (Stale), leaving out the calls
-    /// `settled` names; answers whether it wrote. One that fails refuses the open, its file of
-    /// calls and the kept file its index names left for the next open to write again.
+    /// docs/spec/storage/outbox.md, Left: reads the left file of calls `file` again, under its
+    /// header `header` when one holds, for what a rejoin takes: `None` while a read of it fails.
+    fn reread(
+        &self,
+        file: usize,
+        header: Option<Header>,
+        known: FxHashSet<String>,
+    ) -> Result<Option<Rejoin>, StorageError> {
+        let mut rejoin = Rejoin {
+            file,
+            epoch: 0,
+            form: Form::Summed,
+            end: 0,
+            index: Index::scanning(),
+            known,
+        };
+        let Some(header) = header else {
+            return Ok(Some(rejoin));
+        };
+        let size = self.files[file].size().map_err(io)?;
+        rejoin.epoch = header.epoch;
+        rejoin.form = Self::formed(
+            header.version,
+            Sealing {
+                cipher: Arc::clone(&self.cipher),
+                id: header.id,
+                place: Place::Calls(header.epoch),
+            },
+        );
+        match scan(&self.files[file], rejoin.form.clone(), &header, size, false)? {
+            Scan::Holds(scanned) if !scanned.unread => {
+                rejoin.index = scanned.index;
+                rejoin.end = scanned.end;
+            }
+            Scan::Holds(_) | Scan::Unread => return Ok(None),
+            Scan::Damaged => {}
+        }
+        Ok(Some(rejoin))
+    }
+
+    /// docs/spec/storage/outbox.md, Key and Left: once the store compared the position the open
+    /// read (Stale), writes a current file of an earlier format again in this one, or lays one
+    /// whose frames end at a read that failed as the other file, leaving out the calls `settled`
+    /// names, or names the other file left in the current one's header; answers whether it laid a
+    /// file. One that fails refuses the open, every file of calls and the kept file its index
+    /// names left for the next open to write again.
     pub(crate) fn upgrade(&mut self, settled: &[String]) -> Result<bool, StorageError> {
-        if self.version == VERSION {
+        if self.renew == Renew::Mark {
+            self.mark(true).map_err(aborted)?;
+        }
+        if self.renew != Renew::Relay {
+            self.renew = Renew::Nothing;
+        }
+        if self.renew == Renew::Nothing && self.version == VERSION {
             return Ok(false);
         }
         self.rewrite(settled).map_err(aborted)?;
         Ok(true)
     }
 
-    /// Syncs the current file of an earlier format, moves the runs its kept index names, sealed,
-    /// to the other kept file, and compacts under a fresh id; the sync that makes it durable
-    /// empties the earlier files.
+    /// Syncs the current file, and when it is of an earlier format moves the runs its kept index
+    /// names, sealed, to the other kept file under a fresh id, then compacts: the sync that makes
+    /// it durable empties the earlier files. One whose frames end at a read that failed is left
+    /// whole instead, named by the file laid (docs/spec/storage/outbox.md, Left).
     fn rewrite(&mut self, settled: &[String]) -> Result<(), StorageError> {
-        self.id = self.cipher.id();
+        let relaying = self.renew == Renew::Relay;
+        let upgrading = self.version != VERSION;
+        if upgrading {
+            self.id = self.cipher.id();
+        }
+        self.left = relaying;
         self.sync()?;
         self.index.take_settled(settled, 0);
-        let earlier = self.current;
+        let from = self.current;
         let kept = self.index.kept.clone();
-        if !kept.runs.is_empty() {
+        if upgrading && !kept.runs.is_empty() {
             let moved = self.move_runs(&kept, true)?;
             self.retiring[kept.file] = moved.left.is_empty();
             self.naming = Some(moved);
         }
         self.shelved = VERSION;
         self.compact(false)?;
-        self.earlier = Some(earlier);
+        self.renew = Renew::Nothing;
+        if !relaying {
+            self.earlier = Some(from);
+        }
         self.sync()
+    }
+
+    /// Writes the current file's header again, both copies, naming the other file of calls left
+    /// or not, and syncs it (docs/spec/storage/outbox.md, Left).
+    fn mark(&mut self, left: bool) -> Result<(), StorageError> {
+        let header = Header::new(&self.cipher, self.id, self.epoch, self.region, left);
+        let file = self.files[self.current].as_ref();
+        header.write(file).and_then(|()| file.sync()).map_err(io)?;
+        self.left = left;
+        Ok(())
+    }
+
+    /// docs/spec/storage/outbox.md, Left: whether this open left the other file of calls, and
+    /// whether it read a left one whole.
+    pub(crate) fn leaving(&self) -> bool {
+        self.renew != Renew::Nothing
+    }
+
+    pub(crate) const fn rejoining(&self) -> bool {
+        self.rejoining.is_some()
+    }
+
+    /// docs/spec/storage/outbox.md, Left and Stale: once the left file read whole ends behind
+    /// `recorded`, the position the store recorded for it, the live calls it holds that the
+    /// current file names none of, in written order, for the store to settle those it lacks;
+    /// none otherwise.
+    pub(crate) fn behind(&self, recorded: Option<(u64, u64)>) -> Vec<(String, String)> {
+        let Some(rejoin) = &self.rejoining else {
+            return Vec::new();
+        };
+        if !recorded.is_some_and(|(epoch, end)| epoch == rejoin.epoch && rejoin.end < end) {
+            return Vec::new();
+        }
+        rejoin
+            .index
+            .rows
+            .iter()
+            .flat_map(|rows| rows.calls.iter().flatten())
+            .filter(|call| !rejoin.known.contains(&call.id))
+            .map(|call| (call.id.clone(), call.identity.clone()))
+            .collect()
+    }
+
+    /// docs/spec/storage/outbox.md, Left: appends each live call of the left file the current one
+    /// names none of, but those `settled` names, after its bases, and the renames it bound that the
+    /// current file lacks; then syncs it, empties the left file and writes the current one's
+    /// header again naming none. One that fails refuses the open, the left file left whole.
+    pub(crate) fn rejoin(&mut self, settled: &[String]) -> Result<(), StorageError> {
+        let Some(rejoin) = self.rejoining.take() else {
+            return Ok(());
+        };
+        self.rejoined(&rejoin, settled).map_err(aborted)
+    }
+
+    fn rejoined(&mut self, rejoin: &Rejoin, settled: &[String]) -> Result<(), StorageError> {
+        let source = (Arc::clone(&self.files[rejoin.file]), rejoin.form.clone());
+        let file = Arc::clone(&self.files[self.current]);
+        let mut writer = Writer::new(
+            file.as_ref(),
+            self.end,
+            self.sealing(Place::Calls(self.epoch)),
+        );
+        let mut index = std::mem::take(&mut self.index);
+        let laid = Self::rejoining_lay(&mut index, rejoin, settled, &source, &mut writer)
+            .and_then(|()| writer.flush());
+        self.index = index;
+        if let Err(error) = laid {
+            return Err(self.withdraw(writer.end(), error));
+        }
+        self.end = writer.end();
+        self.held = self.held.max(self.end);
+        self.written = true;
+        self.sync()?;
+        let left = self.files[rejoin.file].as_ref();
+        left.truncate(0).and_then(|()| left.sync()).map_err(io)?;
+        self.mark(false)
+    }
+
+    fn rejoining_lay(
+        index: &mut Index,
+        rejoin: &Rejoin,
+        settled: &[String],
+        source: &(Arc<dyn lsm::File>, Form),
+        writer: &mut Writer<'_>,
+    ) -> Result<(), StorageError> {
+        for (identity, renamed) in &rejoin.index.renamed {
+            let pairs: Vec<(String, String)> = renamed
+                .iter()
+                .filter(|from| !index.bound.contains_key(*from))
+                .filter_map(|from| {
+                    rejoin
+                        .index
+                        .bound
+                        .get(from)
+                        .map(|to| (from.clone(), to.clone()))
+                })
+                .collect();
+            if pairs.is_empty() {
+                continue;
+            }
+            let frame = Written::Bound {
+                identity: Cow::Borrowed(identity),
+                pairs: Cow::Owned(pairs),
+            };
+            let (at, length) = writer.written(&frame)?;
+            index.take(frame, at, length)?;
+        }
+        let Some(left) = &rejoin.index.rows else {
+            return Ok(());
+        };
+        let bound = index.bound.clone();
+        let mut based = vec![false; left.bases.len()];
+        for call in left.calls.iter().flatten() {
+            let named = index
+                .rows
+                .as_ref()
+                .is_some_and(|rows| rows.at.contains_key(&call.id));
+            if named || rejoin.known.contains(&call.id) || settled.contains(&call.id) {
+                continue;
+            }
+            for &base in &call.bases {
+                if !std::mem::replace(&mut based[base], true) {
+                    let frame = Self::base_frame(source, &bound, &left.bases[base])?;
+                    let (at, length) = writer.written(&frame)?;
+                    index.take(frame, at, length)?;
+                }
+            }
+            Self::call_frame(source, &bound, call, &mut |frame| {
+                let (at, length) = writer.written(&frame)?;
+                index.take(frame, at, length)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The epoch the next file laid takes: past every epoch a header read named.
+    const fn next(&self) -> u64 {
+        if self.epoch > self.floor {
+            self.epoch + 1
+        } else {
+            self.floor + 1
+        }
     }
 
     fn sealing(&self, place: Place) -> Sealing {
@@ -2159,7 +2552,7 @@ impl Outbox {
         if self.version != VERSION {
             return Err(unupgraded());
         }
-        if self.end == 0 || !self.index.due(self.end) {
+        if self.end == 0 || self.left || !self.index.due(self.end) {
             return Ok(());
         }
         if self.index.rows.is_none() {
@@ -2389,14 +2782,9 @@ impl Outbox {
 
     /// Makes the current file hold a header of the next epoch and nothing else.
     fn start(&mut self) -> Result<(), StorageError> {
-        self.epoch += 1;
-        let header = Header::new(
-            &self.cipher,
-            self.id,
-            self.epoch,
-            0,
-            lsm::Running::new().finish(),
-        );
+        self.epoch = self.next();
+        self.region = (0, lsm::Running::new().finish());
+        let header = Header::new(&self.cipher, self.id, self.epoch, self.region, self.left);
         let mut bytes = vec![0; FRAMES + 2 * RESERVE];
         bytes[..SEALED_HEADER].copy_from_slice(&header.bytes);
         bytes[COPY..FRAMES].copy_from_slice(&header.bytes);
@@ -2466,7 +2854,7 @@ impl Outbox {
         let other = 1 - self.current;
         let file = Arc::clone(&self.files[other]);
         let laid = self.lay(file.as_ref(), &kept, &unbound);
-        let (index, region) = match laid {
+        let (index, region, sum) = match laid {
             Ok(laid) => laid,
             Err(error) => {
                 if !self.holding {
@@ -2489,7 +2877,8 @@ impl Outbox {
         if self.earlier == Some(other) {
             self.earlier = None;
         }
-        self.epoch += 1;
+        self.epoch = self.next();
+        self.region = (region, sum);
         self.version = VERSION;
         self.end = FRAMES as u64 + region;
         self.held = self.end + 2 * RESERVE as u64;
@@ -2513,32 +2902,30 @@ impl Outbox {
         file: &dyn lsm::File,
         kept: &Kept,
         unbound: &[String],
-    ) -> Result<(Index, u64), StorageError> {
+    ) -> Result<(Index, u64, u32), StorageError> {
         let held = self
             .index
             .rows
             .as_ref()
             .ok_or_else(|| unreadable("a compaction without its rows"))?;
         file.truncate(0).map_err(io)?;
-        let mut writer = Writer::new(
-            file,
-            FRAMES as u64,
-            self.sealing(Place::Calls(self.epoch + 1)),
-        );
+        let epoch = self.next();
+        let mut writer = Writer::new(file, FRAMES as u64, self.sealing(Place::Calls(epoch)));
         writer.sum = Some(lsm::Running::new());
         let mut index = Index::scanning();
         let mut rows = Laying::new(held.bases.len());
+        let here = self.here();
         for call in held.calls.iter().flatten() {
             for &base in &call.bases {
                 let row = rows.row(base, held, &self.index.bound);
                 if rows.newest[row] != Some(base) {
                     rows.newest[row] = Some(base);
-                    let frame = self.base_frame(&held.bases[base])?;
+                    let frame = Self::base_frame(&here, &self.index.bound, &held.bases[base])?;
                     let (at, length) = writer.written(&frame)?;
                     index.take(frame, at, length)?;
                 }
             }
-            self.call_frame(call, &mut |frame| {
+            Self::call_frame(&here, &self.index.bound, call, &mut |frame| {
                 let (at, length) = writer.written(&frame)?;
                 index.take(frame, at, length)
             })?;
@@ -2582,15 +2969,26 @@ impl Outbox {
         writer.flush()?;
         let region = end - FRAMES as u64;
         let sum = writer.sum.as_ref().map_or_default(lsm::Running::finish);
-        let header = Header::new(&self.cipher, self.id, self.epoch + 1, region, sum);
+        let header = Header::new(&self.cipher, self.id, epoch, (region, sum), self.left);
         header.write(file).map_err(io)?;
-        Ok((index, region))
+        Ok((index, region, sum))
     }
 
-    /// The payload of the frame lying at `at`, `length` bytes long, in the current file, opened.
-    fn read_at(&self, at: u64, length: u64) -> Result<Vec<u8>, StorageError> {
-        let file = Arc::clone(&self.files[self.current]);
-        let form = self.form(Place::Calls(self.epoch));
+    /// The current file of calls and the form of its frames.
+    fn here(&self) -> (Arc<dyn lsm::File>, Form) {
+        (
+            Arc::clone(&self.files[self.current]),
+            self.form(Place::Calls(self.epoch)),
+        )
+    }
+
+    /// The payload of the frame lying at `at`, `length` bytes long, in `source`, opened.
+    fn read_at(
+        (file, form): &(Arc<dyn lsm::File>, Form),
+        at: u64,
+        length: u64,
+    ) -> Result<Vec<u8>, StorageError> {
+        let (file, form) = (Arc::clone(file), form.clone());
         let (head, tail) = (form.head(), form.tail());
         let mut reader = Reader::new(file, form, at, at.saturating_add(length));
         let total = match reader.frame()? {
@@ -2604,8 +3002,11 @@ impl Outbox {
         Ok(bytes)
     }
 
-    fn base_value(&self, base: &Base) -> Result<Object, StorageError> {
-        let bytes = self.read_at(base.at, base.length)?;
+    fn base_value(
+        source: &(Arc<dyn lsm::File>, Form),
+        base: &Base,
+    ) -> Result<Object, StorageError> {
+        let bytes = Self::read_at(source, base.at, base.length)?;
         match Written::decode(&bytes)? {
             Written::Base { value, .. } => Ok(value),
             _ => Err(unreadable("a base's frame holds another kind")),
@@ -2613,28 +3014,33 @@ impl Outbox {
     }
 
     /// The base frame `base` is, its row and value read through every rename.
-    fn base_frame(&self, base: &Base) -> Result<Written<'static>, StorageError> {
-        let mut value = self.base_value(base)?;
+    fn base_frame(
+        source: &(Arc<dyn lsm::File>, Form),
+        bound: &FxHashMap<String, String>,
+        base: &Base,
+    ) -> Result<Written<'static>, StorageError> {
+        let mut value = Self::base_value(source, base)?;
         let (identity, table, row) = &base.row;
-        if !self.index.bound.is_empty() {
+        if !bound.is_empty() {
             for field in value.values_mut() {
-                rename(field, &self.index.bound);
+                rename(field, bound);
             }
         }
         Ok(Written::Base {
             identity: Cow::Owned(identity.clone()),
             table: Cow::Owned(table.clone()),
-            row: Cow::Owned(resolve(&self.index.bound, row).to_owned()),
+            row: Cow::Owned(resolve(bound, row).to_owned()),
             value,
         })
     }
 
     fn call_frame(
-        &self,
+        source: &(Arc<dyn lsm::File>, Form),
+        bound: &FxHashMap<String, String>,
         call: &Call,
         work: &mut dyn FnMut(Written<'_>) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
-        let bytes = self.read_at(call.at, call.length)?;
+        let bytes = Self::read_at(source, call.at, call.length)?;
         let Written::Call {
             id,
             identity,
@@ -2647,7 +3053,6 @@ impl Outbox {
         else {
             return Err(unreadable("a call's frame holds another kind"));
         };
-        let bound = &self.index.bound;
         if bound.is_empty() {
             return work(Written::Call {
                 id,
@@ -2761,6 +3166,7 @@ impl Outbox {
         let mut files = Vec::new();
         loop {
             let Ok(next) = items.next() else {
+                writer.rewind(from);
                 return Ok(false);
             };
             match next {
@@ -2779,6 +3185,7 @@ impl Outbox {
                 }
                 Some(Keep::File { .. }) => {
                     let Ok((at, length)) = items.done() else {
+                        writer.rewind(from);
                         return Ok(false);
                     };
                     extend(&mut files, &identity, at, length);
@@ -3021,6 +3428,7 @@ impl Outbox {
         let live: u64 = kept.runs.iter().map(|run| run.length).sum();
         let from = kept.file;
         if !kept.left.is_empty()
+            || self.left
             || self.pinned[1 - from]
             || self.filled[from].saturating_sub(live) < live.max(RESERVE as u64)
         {
@@ -3057,7 +3465,7 @@ impl Outbox {
         let mut piece = Vec::new();
         let (mut moved, mut left) = (Vec::with_capacity(runs.len()), Vec::new());
         for partition in runs.chunk_by(|one, two| one.identity == two.identity) {
-            let begin = moved.len();
+            let (begin, from) = (moved.len(), writer.end());
             let copied = copy(
                 &mut reader,
                 source.as_ref(),
@@ -3072,6 +3480,7 @@ impl Outbox {
                     return Err(error);
                 }
                 moved.truncate(begin);
+                writer.rewind(from);
                 left.extend_from_slice(partition);
             }
         }
@@ -3124,6 +3533,7 @@ impl Outbox {
                 .cloned()
                 .collect();
             let mut moved = Vec::new();
+            let from = writer.end();
             let mut copied = copy(
                 &mut summed,
                 source.as_ref(),
@@ -3150,6 +3560,7 @@ impl Outbox {
                     kept.runs.append(&mut moved);
                 }
                 Err(error) => {
+                    writer.rewind(from);
                     stays.extend_from_slice(partition);
                     unread.get_or_insert(error);
                 }
@@ -3203,7 +3614,7 @@ impl Outbox {
     /// next.
     fn empty(&mut self, durable: fn(&dyn lsm::File) -> Result<(), lsm::Error>) {
         for (file, retired) in self.retired.iter_mut().enumerate() {
-            if *retired && self.shelves[file].truncate(0).is_ok() {
+            if *retired && !self.left && self.shelves[file].truncate(0).is_ok() {
                 *retired = false;
                 self.filled[file] = 0;
             }
@@ -3307,7 +3718,8 @@ impl Outbox {
             return Ok(None);
         };
         let mut carried = None;
-        self.call_frame(call, &mut |frame| {
+        let here = self.here();
+        Self::call_frame(&here, &self.index.bound, call, &mut |frame| {
             let Written::Call {
                 id,
                 path,
@@ -3336,6 +3748,7 @@ impl Outbox {
     /// The images `images` spells, each written row's rebuilt from the base `call` stands on.
     fn images(&self, rows: &Rows, call: &Call, images: &str) -> Result<Vec<Image>, StorageError> {
         let shape = || unreadable("an image is not [table, row] or [table, row, time, set, unset]");
+        let here = self.here();
         let mut bases = call.bases.iter();
         json::array(images)?
             .into_iter()
@@ -3355,7 +3768,8 @@ impl Outbox {
                 let json::Json::Number(time) = json::read(time.get())? else {
                     return Err(shape());
                 };
-                let mut whole = self.base_value(&rows.bases[*bases.next().ok_or_else(shape)?])?;
+                let mut whole =
+                    Self::base_value(&here, &rows.bases[*bases.next().ok_or_else(shape)?])?;
                 for field in json::array(unset.get())? {
                     whole.remove(&string(field.get())?);
                 }
@@ -4023,6 +4437,7 @@ pub fn grown(n: usize) -> Result<Grown, StorageError> {
             outbox.end - end
         } else {
             let header = Header::read(outbox.files[outbox.current].as_ref(), &outbox.cipher)?
+                .header()
                 .ok_or_else(|| unreadable("a compaction left no header"))?;
             compactions += u64::from(epoch > 0);
             outbox.end - FRAMES as u64 - header.region
@@ -5631,6 +6046,7 @@ pub fn guessed(n: usize) -> Result<u64, StorageError> {
     outbox.compact(true)?;
     let file = Arc::clone(&outbox.files[outbox.current]);
     let header = Header::read(file.as_ref(), &outbox.cipher)?
+        .header()
         .ok_or_else(|| unreadable("the probe's compaction left no header"))?;
     let form = outbox.form(Place::Calls(outbox.epoch));
     let region = FRAMES as u64 + header.region;
@@ -5787,6 +6203,7 @@ pub fn unopened(n: usize, place: u8) -> Result<Unopened, StorageError> {
         report.refused = 1;
         return Ok(report);
     };
+    trusted(&mut outbox, None, &[])?;
     for at in 0..held {
         report.lost += u64::from(!outbox.holds(&format!("call{at:06}"))?);
     }
@@ -5796,7 +6213,155 @@ pub fn unopened(n: usize, place: u8) -> Result<Unopened, StorageError> {
     drop(outbox);
     unread.fail(false);
     let mut outbox = Outbox::open(unread.at(&all, current), keyed())?;
+    trusted(&mut outbox, None, &[])?;
     report.revived = u64::from(outbox.holds("call000000")?);
+    Ok(report)
+}
+
+/// What the store's open does with an outbox the probe opened: settles each call `answered`
+/// names once the outbox reads behind `recorded` (Stale), writes it again or names a file left,
+/// and rejoins what a left file read whole holds, settling those `answered` names behind it.
+#[cfg(feature = "bench")]
+fn trusted(
+    outbox: &mut Outbox,
+    recorded: Option<(u64, u64)>,
+    answered: &[String],
+) -> Result<(), StorageError> {
+    let stale = recorded.is_some_and(|recorded| outbox.position() < recorded);
+    let settled: Vec<String> = if stale {
+        outbox
+            .calls()?
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| answered.contains(id))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if !outbox.upgrade(&settled)? && !settled.is_empty() {
+        outbox.probe(&[Frame::Settled(settled)])?;
+    }
+    let behind: Vec<String> = outbox
+        .behind(recorded)
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| answered.contains(id))
+        .collect();
+    outbox.rejoin(&behind)?;
+    outbox.order()?;
+    Ok(())
+}
+
+/// docs/spec/storage/outbox.md, Left: what a probe of a file of calls a read of which fails finds,
+/// over an open while it fails, another, then two once it reads.
+#[cfg(feature = "bench")]
+#[derive(Default)]
+pub struct Unjoined {
+    /// Opens refused, of the four.
+    pub refused: u64,
+    /// Of the calls the frames the open reads hold, those it lacks while the read fails.
+    pub missing: u64,
+    /// Of every call no one answered, those the first open once it reads lacks.
+    pub lost: u64,
+    /// A call answered while the read fails, live again once it reads.
+    pub revived: u64,
+    /// Calls the deployment would run twice: one the store's carry appended again and answered
+    /// while the read fails, and one answered before it whose `settled` a power cut tore while
+    /// the store kept the position past it (Stale), live once it reads.
+    pub twice: u64,
+    /// Calls an open after every call was answered holds live: sent again.
+    pub again: u64,
+}
+
+/// docs/spec/storage/outbox.md, Left: `n` calls in a file of calls, a read of it failing at two
+/// opens, then reading: past the region of the current file at call `n / 2` (`place` 0), or once
+/// a compaction laid `n` more into a newer file, in that file's region (1) or both its header
+/// copies (2). The last call is answered before, its `settled` torn while the store kept the
+/// position past it.
+#[cfg(feature = "bench")]
+pub fn unjoined(n: usize, place: u8) -> Result<Unjoined, StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let all = probed(&memory, "unjoined", &|file| file)?;
+    let mut outbox = Outbox::open(all.clone(), keyed())?;
+    let mut starts = Vec::with_capacity(2 * n);
+    for at in 0..n {
+        starts.push(outbox.probe(&[marked(at)])?);
+    }
+    outbox.sync()?;
+    let (total, held) = if place == 0 {
+        (n, n / 2)
+    } else {
+        outbox.rows()?;
+        outbox.compact(true)?;
+        outbox.sync()?;
+        for at in n..2 * n {
+            starts.push(outbox.probe(&[marked(at)])?);
+        }
+        outbox.sync()?;
+        (2 * n, n)
+    };
+    let id = |at: usize| format!("call{at:06}");
+    let answered = [id(total - 1)];
+    let torn = outbox.probe(&[Frame::Settled(answered.to_vec())])?;
+    outbox.sync()?;
+    let recorded = outbox.position();
+    let current = outbox.current;
+    drop(outbox);
+    zero(all[current].as_ref(), torn, recorded.1 - torn).map_err(io)?;
+    let (from, to) = match place {
+        0 => {
+            let at = starts.get(n / 2).copied().unwrap_or_default() + 10;
+            (at, at + 1)
+        }
+        1 => (FRAMES as u64 + 10, FRAMES as u64 + 11),
+        _ => (0, FRAMES as u64),
+    };
+    let unread = Unread::new(&all[current], from, to);
+    unread.fail(true);
+    let files = || unread.at(&all, current);
+    let mut report = Unjoined::default();
+    let Ok(mut outbox) = Outbox::open(files(), keyed()) else {
+        report.refused = 1;
+        return Ok(report);
+    };
+    trusted(&mut outbox, Some(recorded), &answered)?;
+    for at in 0..held {
+        report.missing += u64::from(!outbox.holds(&id(at))?);
+    }
+    let again = id(total - 2);
+    outbox.probe(&[Frame::Settled(vec![id(0)])])?;
+    outbox.probe(&[marked(total - 2)])?;
+    outbox.probe(&[Frame::Settled(vec![again.clone()])])?;
+    outbox.sync()?;
+    drop(outbox);
+    let Ok(mut outbox) = Outbox::open(files(), keyed()) else {
+        report.refused += 1;
+        return Ok(report);
+    };
+    trusted(&mut outbox, Some(recorded), &answered)?;
+    outbox.sync()?;
+    drop(outbox);
+    unread.fail(false);
+    let Ok(mut outbox) = Outbox::open(files(), keyed()) else {
+        report.refused += 1;
+        return Ok(report);
+    };
+    trusted(&mut outbox, Some(recorded), &answered)?;
+    for at in 1..total - 2 {
+        report.lost += u64::from(!outbox.holds(&id(at))?);
+    }
+    report.revived = u64::from(outbox.holds(&id(0))?);
+    report.twice = u64::from(outbox.holds(&again)?) + u64::from(outbox.holds(&answered[0])?);
+    let live = outbox.ids("probe")?;
+    outbox.probe(&[Frame::Settled(live)])?;
+    outbox.sync()?;
+    drop(outbox);
+    let Ok(mut outbox) = Outbox::open(files(), keyed()) else {
+        report.refused += 1;
+        return Ok(report);
+    };
+    trusted(&mut outbox, Some(recorded), &answered)?;
+    report.again = outbox.ids("probe")?.len() as u64;
     Ok(report)
 }
 
