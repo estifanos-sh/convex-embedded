@@ -140,10 +140,11 @@ impl Discovery {
         }
     }
 
-    /// The keys this device wants to dial are `wanted`: the browse starts over for them, the
-    /// advertisement untouched; a socket that is down opens again.
-    pub fn browse(&mut self, registry: &Registry, wanted: BTreeSet<Key>) {
-        self.responder.browse(wanted);
+    /// The keys this device wants to dial moved, `add` wanted and `drop` no more: the running
+    /// browse takes the move (`Responder::browse`), the advertisement untouched; a socket that is
+    /// down opens again.
+    pub fn browse(&mut self, registry: &Registry, add: &[Key], drop: &[Key]) {
+        self.responder.browse(add, drop);
         if self.socket.is_none() {
             return self.restart(registry);
         }

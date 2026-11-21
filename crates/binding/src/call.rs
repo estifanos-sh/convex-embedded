@@ -3260,7 +3260,8 @@ pub enum CoreEffect {
         writes: u32,
     },
     Browse {
-        keys: Vec<u8>,
+        add: Vec<u8>,
+        drop: Vec<u8>,
     },
     Slot {
         op: u32,
@@ -3426,9 +3427,10 @@ impl CoreEffect {
                 out.u64(23);
                 out.u32(*writes);
             }
-            Self::Browse { keys } => {
+            Self::Browse { add, drop } => {
                 out.u64(24);
-                out.bytes(keys);
+                out.bytes(add);
+                out.bytes(drop);
             }
             Self::Slot { op, name } => {
                 out.u64(25);
@@ -3539,7 +3541,8 @@ impl CoreEffect {
                 writes: input.u32()?,
             },
             24 => Self::Browse {
-                keys: input.bytes()?,
+                add: input.bytes()?,
+                drop: input.bytes()?,
             },
             25 => Self::Slot {
                 op: input.u32()?,
@@ -3620,7 +3623,7 @@ impl CoreEffect {
                 }
                 Err(Unread::Passed)
             }
-            11 | 13 | 24 => {
+            11 | 13 => {
                 input.slice()?;
                 Err(Unread::Passed)
             }
@@ -3628,7 +3631,7 @@ impl CoreEffect {
                 Failure::skip(input)?;
                 Err(Unread::Passed)
             }
-            14 => {
+            14 | 24 => {
                 input.slice()?;
                 input.slice()?;
                 Err(Unread::Passed)

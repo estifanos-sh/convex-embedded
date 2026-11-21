@@ -71,7 +71,10 @@ enum Order {
         link: u32,
     },
     Network,
-    Browse(Vec<Key>),
+    Browse {
+        add: Vec<Key>,
+        drop: Vec<Key>,
+    },
     Resolved(std::io::Result<Vec<SocketAddr>>),
     Stop,
 }
@@ -189,15 +192,14 @@ impl Endpoint {
         self.order(Order::Close { link })
     }
 
-    /// The core's `browse` effect: the keys this device wants to dial, each 32 bytes in turn,
-    /// for which alone DNS-SD holds what it finds, its browse starting over.
+    /// The core's `browse` effect: the keys this device now wants to dial and those it no longer
+    /// does, each 32 bytes in turn, which the running DNS-SD browse takes as they come.
     #[napi]
-    pub fn browse(&self, keys: Uint8Array) -> napi::Result<()> {
-        let (keys, rest) = keys.as_ref().as_chunks::<32>();
-        if !rest.is_empty() {
-            return Err(refused("a key is 32 bytes"));
-        }
-        self.order(Order::Browse(keys.iter().copied().map(Key).collect()))
+    pub fn browse(&self, add: Uint8Array, drop: Uint8Array) -> napi::Result<()> {
+        self.order(Order::Browse {
+            add: keys(&add)?,
+            drop: keys(&drop)?,
+        })
     }
 
     /// The host's network changed: the endpoint learns its addresses again and the browse starts
@@ -274,13 +276,13 @@ impl Thread {
                     }
                     Order::Close { link } => self.net.endpoint().close(now, Link(link)),
                     Order::Network => network = true,
-                    Order::Browse(keys) => {
+                    Order::Browse { add, drop } => {
                         #[cfg(any(target_vendor = "apple", target_os = "linux"))]
                         if let Some(discovery) = &mut discovery {
-                            discovery.browse(self.poll.registry(), keys.into_iter().collect());
+                            discovery.browse(self.poll.registry(), &add, &drop);
                         }
                         #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
-                        drop(keys);
+                        let _ = (add, drop);
                     }
                     Order::Resolved(addrs) => {
                         self.net.resolved(self.poll.registry(), now, addrs);
@@ -370,6 +372,15 @@ impl Thread {
         self.reports
             .call(heard, ThreadsafeFunctionCallMode::NonBlocking);
     }
+}
+
+/// The keys `bytes` holds, 32 bytes each in turn.
+fn keys(bytes: &Uint8Array) -> napi::Result<Vec<Key>> {
+    let (keys, rest) = bytes.as_ref().as_chunks::<32>();
+    if !rest.is_empty() {
+        return Err(refused("a key is 32 bytes"));
+    }
+    Ok(keys.iter().copied().map(Key).collect())
 }
 
 #[cold]

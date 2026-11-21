@@ -113,6 +113,9 @@ unsafe extern "C" {
 /// One service instance the browse reported: its name, interface and domain.
 type Named = (CString, u32, CString);
 
+/// The domain a peer advertises in (docs/spec/sync/peers.yaml, Advertised).
+const LOCAL: &CStr = c"local.";
+
 /// An instance being resolved, or resolved and having its host's addresses looked up.
 struct Instance {
     named: Named,
@@ -206,9 +209,15 @@ impl Shared {
             }
             return;
         }
+        self.resolve(named);
+    }
+
+    /// Resolves the instance `named`, unless one is held under that name.
+    fn resolve(&mut self, named: Named) {
         if self.named.contains_key(&named) {
             return;
         }
+        let (name, interface, domain) = (&named.0, named.1, &named.2);
         let id = self.next;
         self.next += 1;
         let mut op = self.conn;
@@ -596,31 +605,57 @@ impl Discovery {
         }
     }
 
-    /// The keys this device wants to dial are `wanted`: the browse starts over on the same
-    /// connection, the advertisement untouched, and every instance it reports is resolved again;
-    /// no key wanted, no browse.
-    pub fn browse(&mut self, registry: &Registry, wanted: BTreeSet<Key>) {
+    /// The keys this device wants to dial moved, `add` wanted and `drop` no more, the
+    /// advertisement untouched: each dropped key's instances end, its addresses reported gone,
+    /// and the running browse, which reported every instance once already, resolves each added
+    /// key's instance by its name, the key's label in `local.` on every interface
+    /// (docs/spec/sync/peers.yaml, Advertised). A set that was empty starts the browse instead,
+    /// and one left empty ends it.
+    pub fn browse(&mut self, registry: &Registry, add: &[Key], drop: &[Key]) {
         let shared = self.shared();
-        shared.wanted = wanted;
+        for key in drop {
+            if !shared.wanted.remove(key) {
+                continue;
+            }
+            for id in shared.keys.get(key).cloned().unwrap_or_default() {
+                shared.forget(id);
+            }
+            if let Ok(label) = CString::new(key.label())
+                && let Some(id) = shared.named.get(&(label, 0, LOCAL.to_owned())).copied()
+            {
+                shared.forget(id);
+            }
+            shared.dirty.insert(*key);
+        }
+        let idle = shared.wanted.is_empty();
+        let own = shared.own;
+        let added: Vec<Key> = add
+            .iter()
+            .copied()
+            .filter(|key| *key != own && shared.wanted.insert(*key))
+            .collect();
         if shared.conn.is_null() {
             return self.restart(registry);
         }
-        let browse = std::mem::replace(&mut shared.browse, std::ptr::null_mut());
-        shared.drop_op(browse);
-        for instance in std::mem::take(&mut shared.instances).into_values() {
-            shared.drop_op(instance.op);
+        if shared.wanted.is_empty() {
+            let browse = std::mem::replace(&mut shared.browse, std::ptr::null_mut());
+            shared.drop_op(browse);
+        } else if idle {
+            if !shared.browse() {
+                return self.restart(registry);
+            }
+        } else {
+            for key in added {
+                if let Ok(label) = CString::new(key.label()) {
+                    shared.resolve((label, 0, LOCAL.to_owned()));
+                }
+            }
         }
-        shared.named.clear();
-        shared.ops.clear();
-        shared.keys.clear();
-        shared.dirty.clear();
+        shared.report();
         for doomed in shared.doomed.drain(..) {
             // SAFETY: a subordinate reference of the live connection, outside any callback,
             // deallocated once.
             unsafe { DNSServiceRefDeallocate(doomed) };
-        }
-        if !shared.browse() {
-            self.restart(registry);
         }
     }
 

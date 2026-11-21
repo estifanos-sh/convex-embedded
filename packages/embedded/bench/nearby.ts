@@ -8,6 +8,7 @@ import { Writer } from "../src/lib/writer";
 import { FileSlot } from "../src/node/slot";
 import {
   CallBinding,
+  type CoreEffect,
   type CoreInput,
   readEffect,
   reply,
@@ -32,7 +33,7 @@ interface NativeEndpoint {
   readonly key: Uint8Array;
   readonly port: number;
   dial(key: Uint8Array, addresses: Uint8Array, relay: boolean): void;
-  browse(keys: Uint8Array): void;
+  browse(add: Uint8Array, drop: Uint8Array): void;
   close(): void;
 }
 
@@ -117,7 +118,7 @@ function decodeEndpoint(value: unknown): NativeEndpoint | undefined {
     key,
     port,
     dial: (peer, addresses, relay) => void dial(peer, addresses, relay),
-    browse: (keys) => void browse(keys),
+    browse: (add, drop) => void browse(add, drop),
     close: () => void close(),
   };
 }
@@ -224,14 +225,14 @@ class Subject {
     const browses = reply(answer, (read) => {
       read.bool();
       if (read.bool()) read.f64();
-      const keys: Uint8Array[] = [];
+      const moves: Extract<CoreEffect, { kind: "browse" }>[] = [];
       while (!read.done) {
         const effect = readEffect(read);
-        if (effect.kind === "browse") keys.push(effect.keys);
+        if (effect.kind === "browse") moves.push(effect);
       }
-      return keys;
+      return moves;
     });
-    for (const keys of browses) this.endpoint.browse(keys);
+    for (const move of browses) this.endpoint.browse(move.add, move.drop);
   }
 
   private heard(heard: Heard): void {

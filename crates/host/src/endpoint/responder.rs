@@ -150,12 +150,63 @@ impl Responder {
         self.query();
     }
 
-    /// The keys this device wants to dial are `wanted`: the browse starts over, holding nothing
-    /// of any other key, and asks for the service's instances again.
-    pub fn browse(&mut self, wanted: BTreeSet<Key>) {
-        self.wanted = wanted;
-        self.forget();
-        self.query();
+    /// The keys this device wants to dial moved: each key of `drop` holds nothing more, its
+    /// addresses reported gone, and the instance of each key of `add` is asked for by its name, the
+    /// key's label (docs/spec/sync/peers.yaml, Advertised), its answer learned as any response is.
+    /// A set that was empty starts the browse instead, asking for the service's instances.
+    pub fn browse(&mut self, add: &[Key], drop: &[Key]) {
+        let mut dirty = BTreeSet::new();
+        for key in drop {
+            if !self.wanted.remove(key) {
+                continue;
+            }
+            let held: Vec<(u32, Name)> = self
+                .keys
+                .range((*key, 0)..=(*key, u32::MAX))
+                .map(|((_, interface), instance)| (*interface, instance.clone()))
+                .collect();
+            for (interface, instance) in held {
+                self.remove(interface, &instance, &mut dirty);
+            }
+            dirty.insert(*key);
+        }
+        let idle = self.wanted.is_empty();
+        let added: Vec<Name> = add
+            .iter()
+            .filter(|key| **key != self.own && self.wanted.insert(**key))
+            .map(|key| {
+                encoded(&format!(
+                    "{}.{}.local",
+                    key.label(),
+                    String::from_utf8_lossy(SERVICE.to_bytes())
+                ))
+            })
+            .collect();
+        if idle && !self.wanted.is_empty() {
+            self.query();
+        } else {
+            self.ask(&added);
+        }
+        for key in dirty {
+            self.report(key);
+        }
+    }
+
+    /// Asks for the TXT and SRV of each instance of `instances`, in as few packets as hold them.
+    fn ask(&mut self, instances: &[Name]) {
+        let mut packet = Packet::new(0);
+        for instance in instances {
+            for kind in [TXT, SRV] {
+                if !packet.question(instance, kind) {
+                    self.sent
+                        .push(std::mem::replace(&mut packet, Packet::new(0)).finish(4));
+                    packet.question(instance, kind);
+                }
+            }
+        }
+        if packet.count > 0 {
+            self.sent.push(packet.finish(4));
+        }
     }
 
     /// Says goodbye to the advertisement and forgets every instance.

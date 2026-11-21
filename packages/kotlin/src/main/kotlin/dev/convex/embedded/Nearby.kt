@@ -27,9 +27,10 @@ import kotlinx.coroutines.launch
  * Only keys this device wants to dial are held: an instance whose TXT names any other key ends
  * its callback and is forgotten, however many instances the network names; one that names a
  * wanted key ends the callback of the instance held for that key on its network, so each wanted
- * key holds one instance a network (docs/spec/sync/peers.yaml, Advertised); and the core's
- * `browse` effect, the wanted set changing, starts the browse again ([browse]), which browses
- * nothing when no key is wanted.
+ * key holds one instance a network (docs/spec/sync/peers.yaml, Advertised). The core's `browse`
+ * effect moves the wanted set ([browse]): a dropped key's instances end their callbacks, and an
+ * added key's instance is asked for by its name, the key's label, on the running browse, which
+ * starts only when the set stops being empty and browses nothing when no key is wanted.
  *
  * Nothing here waits on time, and the responder's clocks are the system's. A browse starts when a
  * Wi-Fi or Ethernet network appears, goes, or the set of its addresses changes: a change to an
@@ -69,11 +70,14 @@ internal class Nearby(private val device: Device, context: Context, key: ByteArr
     browsing?.open()
   }
 
-  /** The core's `browse` effect: [keys], 32 bytes each, are the keys wanted, and the browse starts over. */
-  fun browse(keys: ByteArray) {
+  /** The core's `browse` effect: the keys of [add] are wanted and those of [drop] no more, 32 bytes each. */
+  fun browse(add: ByteArray, drop: ByteArray) {
     if (!open) return
-    browsing?.want((0 until keys.size / 32).mapTo(HashSet()) { Label.encode(keys.copyOfRange(it * 32, it * 32 + 32)) })
+    browsing?.move(labels(add), labels(drop))
   }
+
+  private fun labels(keys: ByteArray): Set<String> =
+    (0 until keys.size / 32).mapTo(HashSet()) { Label.encode(keys.copyOfRange(it * 32, it * 32 + 32)) }
 
   /** Ends the advertisement and the browse, on the device's thread. */
   fun close() {
@@ -126,9 +130,33 @@ internal class Nearby(private val device: Device, context: Context, key: ByteArr
       stop()
     }
 
-    fun want(labels: Set<String>) {
-      wanted = labels
-      if (links.isNotEmpty()) restart()
+    fun move(add: Set<String>, drop: Set<String>) {
+      for (label in drop) {
+        keys[label]?.toList()?.forEach(::forget)
+        report(label)
+      }
+      val running = listener != null
+      wanted = wanted - drop + add
+      if (links.isEmpty()) return
+      if (!running || wanted.isEmpty()) return restart()
+      for (label in add - own) ask(label)
+    }
+
+    /** Follows the instance named [label] on the running browse, as a found one is followed. */
+    private fun ask(label: String) {
+      val info = NsdServiceInfo().apply {
+        serviceName = label
+        serviceType = SERVICE
+      }
+      val named = name(info)
+      if (named in instances) return
+      val instance = Instance(named, null)
+      instances[named] = instance
+      try {
+        nsd.registerServiceInfoCallback(info, executor, instance)
+      } catch (error: IllegalArgumentException) {
+        instances.remove(named)
+      }
     }
 
     /** Ends the browse and every instance's callback, then browses again: `browsed` first. */

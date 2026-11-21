@@ -373,7 +373,7 @@ sealed interface CoreEffect {
   data class Migrated(val phase: String, val records: Long) : CoreEffect
   data class Ended(val failure: dev.convex.embedded.wire.Failure) : CoreEffect
   data class Took(val writes: Long) : CoreEffect
-  data class Browse(val keys: ByteArray) : CoreEffect
+  data class Browse(val add: ByteArray, val drop: ByteArray) : CoreEffect
   data class Slot(val op: Long, val name: String) : CoreEffect
   data class Fill(val op: Long, val name: String, val secret: ByteArray) : CoreEffect
   data class Keyed(val key: ByteArray? = null) : CoreEffect
@@ -2371,7 +2371,8 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
     }
     is CoreEffect.Browse -> {
       out.u32(24L)
-      out.bytes(value.keys)
+      out.bytes(value.add)
+      out.bytes(value.drop)
     }
     is CoreEffect.Slot -> {
       out.u32(25L)
@@ -2509,8 +2510,9 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       CoreEffect.Took(writes = f_writes)
     }
     24 -> {
-      val f_keys = input.bytes()
-      CoreEffect.Browse(keys = f_keys)
+      val f_add = input.bytes()
+      val f_drop = input.bytes()
+      CoreEffect.Browse(add = f_add, drop = f_drop)
     }
     25 -> {
       val f_op = input.u32()

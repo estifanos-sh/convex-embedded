@@ -7,6 +7,8 @@
 //!   the directory already names, one for the relay that moved.
 //! - `retire`: another device of the principal listed, then retired: the core wants it, and the
 //!   turn that takes the directory answer no longer naming it is the one whose `browse` drops it.
+//! - `browse`: a directory of D = 100 and 1,000 other devices, then one more listed and one
+//!   retired: each one-key move's `browse` names that key alone, its bytes the same at both D.
 //! - `moved`: a row write the deployment refuses, answered only after the relay moved again: the
 //!   refusal is the old listing's, so the new one is written on that answer (2 writes, the row at
 //!   the new relay), not held refused until the next listing.
@@ -24,6 +26,82 @@ use super::driver::{signed_out, timestamp};
 
 const SIGNED_OUT: &str = "unauthenticated";
 const PEER: [u8; 32] = [3; 32];
+
+/// A directory of D = 100 and 1,000 other devices, then one more listed and one retired: whether
+/// each one-key move's `browse` named that key alone, in bytes equal at both D.
+fn browse(device: &mut Device) -> Result<bool, String> {
+    let mut steps = Vec::new();
+    for count in [100_u32, 1000] {
+        let others: Vec<String> = (0..count).map(|n| hex(&other(count, n))).collect();
+        let own = hex(&device.own);
+        device.change(|rows| {
+            rows.retain(|key, _| *key == own);
+            for key in &others {
+                rows.insert(key.clone(), Some("https://a.relay".to_owned()));
+            }
+        })?;
+        let joined = other(count, count);
+        device.change(|rows| {
+            rows.insert(hex(&joined), Some("https://a.relay".to_owned()));
+        })?;
+        let added = device
+            .browses
+            .last()
+            .cloned()
+            .ok_or("the core browsed nothing")?;
+        device.change(|rows| {
+            rows.remove(&hex(&joined));
+        })?;
+        let left = device
+            .browses
+            .last()
+            .cloned()
+            .ok_or("the core browsed nothing")?;
+        let one = added.add == [joined]
+            && added.drop.is_empty()
+            && left.drop == [joined]
+            && left.add.is_empty();
+        println!(
+            "members browse D={count}: one key listed, browse of {} added and {} dropped, {} bytes; one retired, {} added and {} dropped, {} bytes",
+            added.add.len(),
+            added.drop.len(),
+            added.bytes,
+            left.add.len(),
+            left.drop.len(),
+            left.bytes,
+        );
+        steps.push((one, added.bytes, left.bytes));
+    }
+    let constant = matches!(steps.as_slice(), [(true, a, b), (true, c, d)] if a == c && b == d);
+    println!(
+        "{}",
+        super::gate(
+            "members",
+            "a one-key move's browse names that key alone, at any directory size",
+            "browse bytes a one-key move",
+            (100, 1000),
+            (
+                steps
+                    .first()
+                    .map_or(0, |(_, bytes, _)| u64::try_from(*bytes).unwrap_or(u64::MAX)),
+                steps
+                    .get(1)
+                    .map_or(0, |(_, bytes, _)| u64::try_from(*bytes).unwrap_or(u64::MAX)),
+            ),
+            "equal, one key each",
+            constant,
+        )
+    );
+    Ok(constant)
+}
+
+/// The `n`th other device of a directory of `count`.
+fn other(count: u32, n: u32) -> [u8; 32] {
+    let mut key = [7; 32];
+    key[..4].copy_from_slice(&count.to_be_bytes());
+    key[4..8].copy_from_slice(&n.to_be_bytes());
+    key
+}
 
 fn hex(key: &[u8; 32]) -> String {
     Digest(*key).hex()
@@ -136,14 +214,23 @@ impl Directory {
     }
 }
 
+#[derive(Clone)]
+struct Browse {
+    step: u32,
+    add: Vec<[u8; 32]>,
+    drop: Vec<[u8; 32]>,
+    bytes: usize,
+}
+
 /// A core over the bench application's pack, online against the played directory, its slot
 /// answered with a seed.
 struct Device {
     driven: Driven,
     directory: Directory,
     own: [u8; 32],
-    /// Each `browse` the core answered, with the step of the turn that answered it.
-    browses: Vec<(u32, Vec<[u8; 32]>)>,
+    /// Each `browse` the core answered: the step of the turn that answered it, the keys it adds
+    /// and drops, and its bytes as the wire carries it.
+    browses: Vec<Browse>,
 }
 
 impl Device {
@@ -210,9 +297,18 @@ impl Device {
                         secret: Some(vec![5; 32]),
                         failure: None,
                     }),
-                    CoreEffect::Browse { keys } => self
-                        .browses
-                        .push((self.driven.step, keys.as_chunks::<32>().0.to_vec())),
+                    effect @ CoreEffect::Browse { .. } => {
+                        let mut out = value::Writer::new();
+                        effect.encode(&mut out);
+                        if let CoreEffect::Browse { add, drop } = effect {
+                            self.browses.push(Browse {
+                                step: self.driven.step,
+                                add: add.as_chunks::<32>().0.to_vec(),
+                                drop: drop.as_chunks::<32>().0.to_vec(),
+                                bytes: out.finish().len(),
+                            });
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -317,20 +413,20 @@ fn gate(pack: &str, dir: &Path) -> Result<(), String> {
     let listed = device
         .browses
         .last()
-        .is_some_and(|(_, keys)| keys == &[PEER]);
+        .is_some_and(|browse| browse.add == [PEER] && browse.drop.is_empty());
     let at = device.driven.step + 1;
     device.change(|rows| {
         rows.remove(&peer);
     })?;
-    let (step, keys) = device
+    let last = device
         .browses
         .last()
         .cloned()
         .ok_or("the core browsed nothing")?;
-    let dropped = keys.is_empty() && step == at;
+    let dropped = last.add.is_empty() && last.drop == [PEER] && last.step == at;
+    let keys = usize::from(!dropped);
     println!(
-        "members retire: the listed peer wanted {listed}; the answer without it browsed {} keys in the turn that took the frame ({dropped})",
-        keys.len(),
+        "members retire: the listed peer wanted {listed}; the answer without it dropped it in the turn that took the frame ({dropped})",
     );
     pass &= listed && dropped;
     println!(
@@ -340,14 +436,13 @@ fn gate(pack: &str, dir: &Path) -> Result<(), String> {
             "a retired member leaves wanted in the turn its answer lands",
             "browsed keys",
             (1, 0),
-            (
-                u64::from(listed),
-                u64::try_from(keys.len()).unwrap_or(u64::MAX)
-            ),
+            (u64::from(listed), u64::try_from(keys).unwrap_or(u64::MAX)),
             "1 then 0, same turn",
             listed && dropped,
         )
     );
+
+    pass &= browse(&mut device)?;
 
     device.directory.refusing = true;
     let sent = device.endpoint(true, Some("https://c.relay"))?;

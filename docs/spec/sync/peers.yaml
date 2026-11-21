@@ -106,10 +106,13 @@ Book:
     host's DNS-SD beneath it, holds addresses only for the keys this device wants to dial, the
     members of its open session less itself: a resolve of any other key is ignored and holds
     nothing, so what anyone on the link can make a device hold is bounded by the keys it wants and
-    not by the packets it hears, with no cap on either. The wanted set changing is an event: the
-    book drops the addresses of each key that left it, and the browse starts over, so the addresses
-    of a key that joined it are asked for again; the endpoint opening starts it over too, the set
-    changed or not. Only events write it: a directory answer sets the members, a resolve sets the
+    not by the packets it hears, with no cap on either. The wanted set changing is an event, which
+    the core hands the host as the keys that joined it and those that left: the book drops the
+    addresses of each key that left, and the host's running browse takes the move without starting
+    over, holding nothing more of a key that left and asking for the instance of a key that joined
+    by its name (Advertised), so a move costs the keys it moves and not the set; a browse that
+    wanted nothing starts, and the endpoint opening starts it with every key joining. Only events
+    write it: a directory answer sets the members, a resolve sets the
     key's local addresses to those it reported, a browse's removal drops them, and a browse's start
     (the endpoint opening, or the network changing) drops every local address the book held, which
     the browse reports again from what answers; a member's entry stays with no address and goes when
@@ -155,7 +158,10 @@ Advertised:
     path until the next real announcement replaces it, never trust, and a report costs the same
     however many were invented. Where the platform's resolver reports an instance once until it
     leaves (Apple and Android), the next real announcement is the next one it reports: the peer
-    advertising again, or this device's browse starting over. A device that wants no key browses
+    advertising again, or this device's browse starting over. A key that joins the wanted set while
+    the browse runs is asked for by its instance name, its label in `local.` on every interface (on
+    Linux a question for that name's TXT and SRV), so an instance a collision renamed is found at
+    its next announcement or the browse's next start. A device that wants no key browses
     nothing: it asks no question and keeps nothing of what it hears, and still answers for its own
     advertisement. Android below API 34 advertises and does not
     browse: following an instance's addresses needs `registerServiceInfoCallback` (API 34), and a

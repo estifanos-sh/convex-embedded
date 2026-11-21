@@ -479,7 +479,7 @@ export type CoreEffect =
   | { kind: "migrated"; phase: string; records: number }
   | { kind: "ended"; failure: Failure }
   | { kind: "took"; writes: number }
-  | { kind: "browse"; keys: Uint8Array }
+  | { kind: "browse"; add: Uint8Array; drop: Uint8Array }
   | { kind: "slot"; op: number; name: string }
   | { kind: "fill"; op: number; name: string; secret: Uint8Array }
   | { kind: "keyed"; key?: Uint8Array };
@@ -2144,8 +2144,13 @@ function readCoreEffect(input: Reader): CoreEffect {
       return result;
     }
     case 24: {
-      const $keys = input.bytes();
-      const result: Extract<CoreEffect, { kind: "browse" }> = { kind: "browse", keys: $keys };
+      const $add = input.bytes();
+      const $drop = input.bytes();
+      const result: Extract<CoreEffect, { kind: "browse" }> = {
+        kind: "browse",
+        add: $add,
+        drop: $drop,
+      };
       return result;
     }
     case 25: {

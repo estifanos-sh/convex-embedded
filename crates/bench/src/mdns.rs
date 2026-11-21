@@ -11,7 +11,11 @@
 //! - `family`: a cache-flush AAAA, which replaces the host's IPv6 addresses and not its IPv4;
 //! - `split`: a host's addresses arriving on two interfaces, each packet that interface's;
 //! - `invented`: 10,000 made-up keys, against what is held of keys wanted and not;
-//! - `wanted`: a key held nothing for until it is wanted, then found by the browse it restarts;
+//! - `wanted`: a key held nothing for until it is wanted, then found by the question its addition
+//!   asks the running browse, which does not start over;
+//! - `moved`: D = 100 and 1,000 wanted keys held, then one key added and one dropped: the browse
+//!   starts over at neither, every other instance stays held, and what a move sends is the same
+//!   at both D;
 //! - `instances`: 1 and 100 forged instance names claiming one wanted key on one interface, then
 //!   its real announcement: one instance held, the real address reported, a report's cost the same;
 //! - `idle`: an empty wanted set, whose browse asks nothing and which asks nothing of what it hears;
@@ -163,7 +167,7 @@ fn found(responder: &mut Responder, peer: &Key) -> Option<Vec<SocketAddr>> {
 fn fresh(wanted: &[Key]) -> Responder {
     let mut responder = Responder::new(key(1), 4000);
     responder.start(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]);
-    responder.browse(wanted.iter().copied().collect());
+    responder.browse(wanted, &[]);
     responder.sent().for_each(drop);
     responder.seen().for_each(drop);
     responder
@@ -181,6 +185,7 @@ fn probe() -> bool {
     held &= split();
     held &= invented();
     held &= wanted();
+    held &= moved();
     held &= instances();
     held &= idle();
     held &= pingpong();
@@ -506,18 +511,19 @@ fn invented() -> bool {
     )
 }
 
-/// A peer announces itself to a responder that does not want its key, which holds nothing; then
-/// the key is wanted, the browse starts over, and the peer's answer to its question is held.
+/// A peer announces itself to a responder that browses for another key and does not want its
+/// own, which holds nothing; then the key is wanted, the running browse asks for its instance
+/// without starting over, and the peer's answer to that question is held.
 fn wanted() -> bool {
     let key = key(10);
     let mut peer = Responder::new(key, 5010);
     peer.start(vec![IpAddr::V4(Ipv4Addr::new(10, 10, 1, 1))]);
     let announcement = peer.sent().next().unwrap_or_default();
-    let mut responder = fresh(&[]);
+    let mut responder = fresh(&[made(0)]);
     responder.packet(&announcement, 1);
     let [before, _, _] = responder.held();
     let unwanted = found(&mut responder, &key).is_some();
-    responder.browse([key].into());
+    responder.browse(&[key], &[]);
     let browsed = responder.seen().any(|seen| matches!(seen, Seen::Browsed));
     let (asked, _) = drained(&mut responder);
     for question in &asked {
@@ -531,11 +537,68 @@ fn wanted() -> bool {
     let addresses = found(&mut responder, &key).map_or_default(|found| found.len());
     verdict(
         "wanted",
-        before == 0 && !unwanted && browsed && after == 1 && addresses == 1,
+        before == 0 && !unwanted && !browsed && after == 1 && addresses == 1,
         &format!(
-            "not wanted: {before} instances held, reported {unwanted}; wanted: browsed {browsed}, {} questions asked, {} answers, {after} instances held, {addresses} addresses reported",
+            "not wanted: {before} instances held, reported {unwanted}; wanted: started over {browsed}, {} questions asked, {} answers, {after} instances held, {addresses} addresses reported",
             asked.len(),
             answers.len()
+        ),
+    )
+}
+
+/// A responder holding `count` wanted keys' instances, each announced, then one more key wanted
+/// (its peer answering the question that asks for it) and one dropped: whether either move
+/// started the browse over, the instances held after each, and the packets and bytes each sent.
+fn move_cost(count: u32) -> (bool, [usize; 2], [usize; 2], [usize; 2]) {
+    let keys: Vec<Key> = (0..count).map(made).collect();
+    let mut responder = fresh(&keys);
+    for (n, key) in keys.iter().enumerate() {
+        let [_, _, high, low] = u32::try_from(n).unwrap_or(u32::MAX).to_be_bytes();
+        let announcement = announced(key, 6000, &[IpAddr::V4(Ipv4Addr::new(10, 20, high, low))]);
+        responder.packet(&announcement, 1);
+    }
+    responder.seen().for_each(drop);
+    let joined = made(count);
+    let mut peer = Responder::new(joined, 6001);
+    peer.start(vec![IpAddr::V4(Ipv4Addr::new(10, 21, 0, 1))]);
+    peer.sent().for_each(drop);
+    responder.browse(&[joined], &[]);
+    let mut restarted = responder.seen().any(|seen| matches!(seen, Seen::Browsed));
+    let (asked, added_bytes) = drained(&mut responder);
+    for question in &asked {
+        peer.packet(question, 1);
+    }
+    for answer in peer.sent() {
+        responder.packet(&answer, 1);
+    }
+    let [added, _, _] = responder.held();
+    let gone = keys.first().copied().unwrap_or(joined);
+    responder.browse(&[], &[gone]);
+    restarted |= responder.seen().any(|seen| matches!(seen, Seen::Browsed));
+    let (left, dropped_bytes) = drained(&mut responder);
+    let [dropped, _, _] = responder.held();
+    (
+        restarted,
+        [added, dropped],
+        [asked.len(), left.len()],
+        [added_bytes, dropped_bytes],
+    )
+}
+
+fn moved() -> bool {
+    let [small, large] = [100, 1000].map(move_cost);
+    let held = !small.0
+        && !large.0
+        && small.1 == [101, 100]
+        && large.1 == [1001, 1000]
+        && small.2 == large.2
+        && small.3 == large.3;
+    verdict(
+        "moved",
+        held,
+        &format!(
+            "D=100: started over {}, held {:?} after the add and the drop, packets {:?}, bytes {:?}; D=1000: started over {}, held {:?}, packets {:?}, bytes {:?}",
+            small.0, small.1, small.2, small.3, large.0, large.1, large.2, large.3
         ),
     )
 }
@@ -628,7 +691,7 @@ fn idle() -> bool {
     let mut responder = Responder::new(key(1), 4000);
     responder.start(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]);
     let (started, _) = drained(&mut responder);
-    responder.browse(std::collections::BTreeSet::new());
+    responder.browse(&[], &[]);
     let (browsed, _) = drained(&mut responder);
     let mut wire = Wire::new(RESPONSE, [0, 100, 0, 0]);
     let service = wire.at();
@@ -672,8 +735,8 @@ fn pingpong() -> bool {
     let mut b = Responder::new(key(5), 4005);
     a.start(vec![IpAddr::V4(Ipv4Addr::new(10, 4, 0, 1))]);
     b.start(vec![IpAddr::V4(Ipv4Addr::new(10, 5, 0, 1))]);
-    a.browse([key(5)].into());
-    b.browse([key(4)].into());
+    a.browse(&[key(5)], &[]);
+    b.browse(&[key(4)], &[]);
     let mut queue: Vec<Vec<u8>> = a.sent().chain(b.sent()).collect();
     let mut packets = queue.len();
     let mut rounds = 0;

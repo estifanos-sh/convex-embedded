@@ -95,8 +95,9 @@ impl Peers {
     }
 
     /// Run at the end of every open turn, after the slot stood: takes the listing, and derives
-    /// the wanted set when an event moved what it derives from, a set that changed or an endpoint
-    /// that opened answered with `browse`. Answers whether the listing moved, which the next turn
+    /// the wanted set when an event moved what it derives from, a set that moved answered with
+    /// `browse` naming the keys it gained and lost, and an endpoint that opened, whose browse holds
+    /// nothing yet, with every key gained. Answers whether the listing moved, which the next turn
     /// hands the driver.
     pub(crate) fn turn(
         &mut self,
@@ -125,10 +126,16 @@ impl Peers {
         for left in self.wanted.difference(&wanted) {
             store.book().found(left, &[])?;
         }
+        let (add, drop) = if opened {
+            (wanted.iter().flatten().copied().collect(), Vec::new())
+        } else {
+            (
+                wanted.difference(&self.wanted).flatten().copied().collect(),
+                self.wanted.difference(&wanted).flatten().copied().collect(),
+            )
+        };
         self.wanted = wanted;
-        outbox.effect(&CoreEffect::Browse {
-            keys: self.wanted.iter().flatten().copied().collect(),
-        });
+        outbox.effect(&CoreEffect::Browse { add, drop });
         Ok(moved)
     }
 }

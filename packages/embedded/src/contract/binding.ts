@@ -683,10 +683,11 @@ export const BINDING_DECLARATION = {
         // native host loop, whose application lands a turn's answers on a thread of its own
         // (docs/spec/queries/watches.yaml, Taken).
         took: { writes: "u32" },
-        // The wanted set changed, or the endpoint opened: the host's DNS-SD holds nothing of a key outside \`keys\` (each
-        // 32 bytes in turn), and its browse starts over, \`browsed\` first, so the addresses of
-        // every key in it are asked for again (docs/spec/sync/peers.yaml, Book).
-        browse: { keys: "bytes" },
+        // The wanted set moved, or the endpoint opened (every key added): the host's running
+        // DNS-SD browse wants each key of \`add\` and holds nothing more of each key of \`drop\`
+        // (each 32 bytes in turn), asking for the addresses of the added keys alone; the browse
+        // starts over only on the host's own events (docs/spec/sync/peers.yaml, Book).
+        browse: { add: "bytes", drop: "bytes" },
         // The device's key for the partition the store stands in, held in the host's secret slot
         // `name` (docs/spec/sync/keys.yaml, Slot): `slot` reads it, answered `slotted`; `fill`
         // writes the 32-byte seed `secret` to a slot that held none, answered `filled`, released

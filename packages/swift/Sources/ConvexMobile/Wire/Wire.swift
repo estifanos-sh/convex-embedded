@@ -870,7 +870,7 @@ extension Wire {
     case migrated(phase: String, records: UInt32)
     case ended(failure: Failure)
     case took(writes: UInt32)
-    case browse(keys: [UInt8])
+    case browse(add: [UInt8], drop: [UInt8])
     case slot(op: UInt32, name: String)
     case fill(op: UInt32, name: String, secret: [UInt8])
     case keyed(key: [UInt8]? = nil)
@@ -2698,9 +2698,10 @@ extension Wire {
       case .took(let f_writes):
       out.u32(23)
       out.u32(f_writes)
-      case .browse(let f_keys):
+      case .browse(let f_add, let f_drop):
       out.u32(24)
-      out.bytes(f_keys)
+      out.bytes(f_add)
+      out.bytes(f_drop)
       case .slot(let f_op, let f_name):
       out.u32(25)
       out.u32(f_op)
@@ -2810,8 +2811,9 @@ extension Wire {
       let f_writes = try input.u32()
       return .took(writes: f_writes)
       case 24:
-      let f_keys = try input.bytes()
-      return .browse(keys: f_keys)
+      let f_add = try input.bytes()
+      let f_drop = try input.bytes()
+      return .browse(add: f_add, drop: f_drop)
       case 25:
       let f_op = try input.u32()
       let f_name = try input.str()
