@@ -182,6 +182,7 @@ impl Core {
                 Done::Returned(_) => false,
             };
         deployment
+            && !ran.members
             && !request.internal
             && request.job.is_none()
             && self.handlers.as_ref().is_some_and(|handlers| {

@@ -30,6 +30,7 @@ pub(crate) struct Env<'a> {
     pub(crate) urls: &'a mut Urls,
     pub(crate) entropy: &'a mut Entropy,
     pub(crate) now: Time,
+    pub(crate) sealer: &'a crate::sealer::Sealer,
 }
 
 /// An effect the handler awaits, which the core performs and completes.
@@ -1182,6 +1183,14 @@ impl<'a, 'e> Session<'a, 'e> {
             return Err(unsupported(&format!(
                 "Local functions cannot insert replicated table {table}."
             )));
+        }
+        if self.state.mutation && self.env.sealer.membership(&def.name) {
+            self.state.members = true;
+            if self.state.forwarded {
+                return Err(typed(StorageError::Pending(format!(
+                    "an insert into {table} while the deployment would decide the call"
+                ))));
+            }
         }
         let id = self.env.ids.fresh(table);
         let write = RunWrite::Insert {

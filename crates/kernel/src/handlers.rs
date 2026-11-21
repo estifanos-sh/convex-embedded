@@ -176,6 +176,8 @@ pub(crate) struct Ran {
     /// A mutation whose arguments name a hosted row the store does not hold: it ran nothing, and
     /// online the deployment decides it (docs/spec/mutations/online.yaml, Unheld).
     pub(crate) unheld: bool,
+    /// [`crate::handlers::state::State::members`]: the deployment never decides the call.
+    pub(crate) members: bool,
 }
 
 /// A call's arguments refused before its handler ran.
@@ -202,6 +204,13 @@ pub(crate) struct Commit {
 }
 
 impl Ran {
+    fn threw(failure: Fault, members: bool) -> Self {
+        Self {
+            members,
+            ..Self::done(Done::Threw(failure))
+        }
+    }
+
     const fn done(done: Done) -> Self {
         Self {
             done,
@@ -210,6 +219,7 @@ impl Ran {
             value: None,
             loading: false,
             unheld: false,
+            members: false,
         }
     }
 
@@ -996,6 +1006,7 @@ impl Handlers {
             urls: cx.urls,
             entropy,
             now: cx.now,
+            sealer: cx.sealer,
         };
         let mut session = Session::new(&mut env, state);
         let run = Run {
@@ -1048,6 +1059,7 @@ impl Handlers {
             value,
             loading: false,
             unheld: false,
+            members: false,
         }
     }
 
@@ -1147,8 +1159,7 @@ impl Handlers {
         let bytes = match finished {
             Some(Finished::Returned(_)) if state.forwarded => {
                 failure(cx);
-                let refused = StorageError::Pending(name.to_owned());
-                return Ran::done(Done::Threw(typed(refused)));
+                return Ran::threw(typed(StorageError::Pending(name.to_owned())), state.members);
             }
             Some(Finished::Returned(bytes)) => bytes,
             Some(Finished::Threw(failed)) if loading(cx.store, loads, &failed) => {
@@ -1161,7 +1172,7 @@ impl Handlers {
             }
             Some(Finished::Threw(failed)) => {
                 failure(cx);
-                return Ran::done(Done::Threw(failed));
+                return Ran::threw(failed, state.members);
             }
             Some(Finished::Exceeded(message)) => {
                 failure(cx);
@@ -1238,6 +1249,7 @@ impl Handlers {
             value: (!resolved).then_some(value),
             loading: false,
             unheld: false,
+            members: false,
         }
     }
 }
@@ -1560,6 +1572,7 @@ impl Handlers {
             urls: cx.urls,
             entropy,
             now: cx.now,
+            sealer: cx.sealer,
         };
         let mut session = Session::new(&mut env, &mut active.state);
         let now = Now {

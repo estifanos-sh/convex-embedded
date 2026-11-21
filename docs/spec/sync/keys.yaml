@@ -193,7 +193,11 @@ Added:
     inserted the row, from that commit (a write to a row the deployment filed is none), and a row the deployment delivers, whoever wrote it, never
     makes a device sign or wrap anything, so a member added by a server-only path (a hosted
     mutation, an internal function, a dashboard edit) is wrapped nobody until a member's device
-    writes that row. The component keeps the first `Add` of an account to a keyring and answers a
+    writes that row. A call whose device run inserts into a membership table is never decided
+    online, the one way it differs from Convex (principles.Convex): where the run would let the
+    deployment decide it (mutations/online.yaml, Deployment; fields/disclosure.yaml, Forwarded)
+    it refuses `EMBEDDED_PENDING` instead, committing nothing, until the device holds what the run
+    reads, so the deployment never chooses whom a device wraps. The component keeps the first `Add` of an account to a keyring and answers a
     later one as already added, writing nothing (Ordered). A removed membership row's delete appends a `Remove` and a fresh generation wrapped to every remaining member. The first
     membership row of an audience row with no keyring roots one, with its creator as its first
     member. An account root is added only while its log's root names the row's user, and

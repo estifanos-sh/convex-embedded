@@ -381,6 +381,10 @@ pub(crate) struct Pins {
     pub(crate) bounds: Vec<String>,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent fact of one run, not a state"
+)]
 pub(crate) struct State {
     pub(crate) run: RunId,
     pub(crate) frames: Vec<Frame>,
@@ -390,6 +394,9 @@ pub(crate) struct State {
     pub(crate) mutation: bool,
     /// docs/spec/fields/disclosure.yaml, Withheld
     pub(crate) forwarded: bool,
+    /// The run inserted into a membership table, so the deployment never decides its call
+    /// (docs/spec/sync/keys.yaml, Added).
+    pub(crate) members: bool,
     /// The run is a device-only function's.
     pub(crate) device: bool,
     pub(crate) meter: Meter,
@@ -440,6 +447,7 @@ impl State {
             partition: grant.partition,
             mutation: false,
             forwarded: false,
+            members: false,
             device: placement == Placement::Local,
             meter: Meter::new(placement == Placement::Replicated),
             tracker: Tracker::default(),

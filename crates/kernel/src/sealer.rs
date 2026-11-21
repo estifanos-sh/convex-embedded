@@ -428,6 +428,11 @@ impl Sealer {
         Ok(moved)
     }
 
+    /// Whether `table` holds memberships, whose inserts the deployment never decides.
+    pub(crate) fn membership(&self, table: &str) -> bool {
+        self.readers.contains_key(table)
+    }
+
     /// docs/spec/sync/keys.yaml, Added: the audience and user each membership row this device's
     /// own commit `rows` inserted names, which it adds once it holds both; a row the deployment
     /// delivered never reaches this, and a write to a row the deployment filed is no insert.
