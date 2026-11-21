@@ -110,6 +110,11 @@ export interface Runner {
   close?(): Promise<void> | void;
   /** Syncs the store's log: every write committed before it is durable once it resolves. */
   flush(): Promise<void>;
+  /**
+   * Opens one handle of the store's session, or closes one: answered once the core took it;
+   * where the session stands, the connection's `shared` frames report.
+   */
+  share(open: boolean): Promise<void>;
   readonly trace: Trace;
   /** Every change that reached the store, with its source; local mechanics, never public. */
   readonly changes: Source<Commit>;

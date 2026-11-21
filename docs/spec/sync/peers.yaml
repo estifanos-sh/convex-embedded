@@ -16,7 +16,10 @@ Stamp:
   rule: >-
     A frame's stamp is a Lamport clock, one past the greatest of the member's last, a frame's or a
     link note's (Tree), and every stamp it has placed, assigned in the commit that marks the frame
-    first sent; the store keeps it, and the store's clock is never fed a peer's time.
+    first sent; the store keeps it, and the store's clock is never fed a peer's time. A frame's
+    counter is its record's dot, one past the record's counter, so an author's first record is frame
+    1 and a counter of 0 holds none; every record below the front of the member's queue is decided,
+    its own floor whatever records it pushed before a session framed any.
   from: [Effects, principles.Deterministic, principles.Events]
   source:
     - name: Lamport, Time, Clocks, and the Ordering of Events in a Distributed System (1978)
@@ -107,7 +110,13 @@ Members:
     principal's rows alone, through `embedded:pull`, while its endpoint is open, and the book keeps
     them for when the deployment is out of reach. The device's wanted set is derived from them: the
     members of its open session, the principal the store stands in, less this device, and none while
-    no session is open (while its endpoint is closed).
+    no session is open (while its endpoint is closed). Each row carries the author index the
+    directory assigned its key at its first row of that principal, one past the principal's
+    highest, kept while the key is listed: no two of a principal's members share one, so no index
+    is refused for colliding. The book keeps this device's own. While no directory answer has
+    named it, a session's frames take the index the directory never assigns, and the answer that
+    names it gives every one of them, none sent, the assigned index: a session opens at its call,
+    never waiting on the directory, and every write made after it is shared.
   from:
     [
       principles.Authorization,

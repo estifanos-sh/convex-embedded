@@ -2437,6 +2437,30 @@ pub enum CoreInput<'a> {
         open: bool,
         relay: Option<String>,
     },
+    Session {
+        call: u32,
+        open: bool,
+    },
+    Dialed {
+        key: Vec<u8>,
+        link: Option<u32>,
+    },
+    Linked {
+        link: u32,
+        key: Vec<u8>,
+        dialed: bool,
+    },
+    Received {
+        link: u32,
+        bytes: Vec<u8>,
+    },
+    Writable {
+        link: u32,
+    },
+    Unlinked {
+        link: u32,
+        ended: String,
+    },
     Slotted {
         op: u32,
         secret: Option<Vec<u8>>,
@@ -2731,12 +2755,44 @@ impl<'a> CoreInput<'a> {
                     out.str(v0);
                 });
             }
+            Self::Session { call, open } => {
+                out.u64(38);
+                out.u32(*call);
+                out.bool(*open);
+            }
+            Self::Dialed { key, link } => {
+                out.u64(39);
+                out.bytes(key);
+                out.option(link.as_ref(), &mut |out, v0| {
+                    out.u32(*v0);
+                });
+            }
+            Self::Linked { link, key, dialed } => {
+                out.u64(40);
+                out.u32(*link);
+                out.bytes(key);
+                out.bool(*dialed);
+            }
+            Self::Received { link, bytes } => {
+                out.u64(41);
+                out.u32(*link);
+                out.bytes(bytes);
+            }
+            Self::Writable { link } => {
+                out.u64(42);
+                out.u32(*link);
+            }
+            Self::Unlinked { link, ended } => {
+                out.u64(43);
+                out.u32(*link);
+                out.str(ended);
+            }
             Self::Slotted {
                 op,
                 secret,
                 failure,
             } => {
-                out.u64(38);
+                out.u64(44);
                 out.u32(*op);
                 out.option(secret.as_ref(), &mut |out, v0| {
                     out.bytes(v0);
@@ -2746,7 +2802,7 @@ impl<'a> CoreInput<'a> {
                 });
             }
             Self::Filled { op, failure } => {
-                out.u64(39);
+                out.u64(45);
                 out.u32(*op);
                 out.option(failure.as_ref(), &mut |out, v0| {
                     v0.encode(out);
@@ -2756,7 +2812,7 @@ impl<'a> CoreInput<'a> {
     }
 
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(match input.tag(40)? {
+        Ok(match input.tag(46)? {
             0 => Self::Start {
                 call: input.u32()?,
                 options: RemoteOptions::decode(input)?,
@@ -2902,7 +2958,29 @@ impl<'a> CoreInput<'a> {
                 open: input.bool()?,
                 relay: input.option(&mut |input| input.str())?,
             },
-            38 => Self::Slotted {
+            38 => Self::Session {
+                call: input.u32()?,
+                open: input.bool()?,
+            },
+            39 => Self::Dialed {
+                key: input.bytes()?,
+                link: input.option(&mut |input| input.u32())?,
+            },
+            40 => Self::Linked {
+                link: input.u32()?,
+                key: input.bytes()?,
+                dialed: input.bool()?,
+            },
+            41 => Self::Received {
+                link: input.u32()?,
+                bytes: input.bytes()?,
+            },
+            42 => Self::Writable { link: input.u32()? },
+            43 => Self::Unlinked {
+                link: input.u32()?,
+                ended: input.str()?,
+            },
+            44 => Self::Slotted {
                 op: input.u32()?,
                 secret: input.option(&mut |input| input.bytes())?,
                 failure: input.option(&mut |input| HostFailure::decode(input))?,
@@ -3047,6 +3125,12 @@ impl<'a> CoreInput<'a> {
             Self::Found { key, addresses } => CoreInput::Found { key, addresses },
             Self::Browsed => CoreInput::Browsed,
             Self::Endpoint { open, relay } => CoreInput::Endpoint { open, relay },
+            Self::Session { call, open } => CoreInput::Session { call, open },
+            Self::Dialed { key, link } => CoreInput::Dialed { key, link },
+            Self::Linked { link, key, dialed } => CoreInput::Linked { link, key, dialed },
+            Self::Received { link, bytes } => CoreInput::Received { link, bytes },
+            Self::Writable { link } => CoreInput::Writable { link },
+            Self::Unlinked { link, ended } => CoreInput::Unlinked { link, ended },
             Self::Slotted {
                 op,
                 secret,
@@ -3280,6 +3364,30 @@ pub enum CoreEffect {
     Keyed {
         key: Option<Vec<u8>>,
     },
+    Listen {
+        contract: String,
+        schema: String,
+        relay: Option<String>,
+    },
+    Unlisten,
+    Dial {
+        key: Vec<u8>,
+        addresses: Vec<u8>,
+        relay: bool,
+    },
+    Transmit {
+        link: u32,
+        bytes: Vec<u8>,
+    },
+    Unlink {
+        link: u32,
+        refusal: Option<String>,
+    },
+    Shared {
+        open: bool,
+        links: u32,
+        refused: Option<String>,
+    },
 }
 
 impl CoreEffect {
@@ -3454,11 +3562,60 @@ impl CoreEffect {
                     out.bytes(v0);
                 });
             }
+            Self::Listen {
+                contract,
+                schema,
+                relay,
+            } => {
+                out.u64(28);
+                out.str(contract);
+                out.str(schema);
+                out.option(relay.as_ref(), &mut |out, v0| {
+                    out.str(v0);
+                });
+            }
+            Self::Unlisten => {
+                out.u64(29);
+            }
+            Self::Dial {
+                key,
+                addresses,
+                relay,
+            } => {
+                out.u64(30);
+                out.bytes(key);
+                out.bytes(addresses);
+                out.bool(*relay);
+            }
+            Self::Transmit { link, bytes } => {
+                out.u64(31);
+                out.u32(*link);
+                out.bytes(bytes);
+            }
+            Self::Unlink { link, refusal } => {
+                out.u64(32);
+                out.u32(*link);
+                out.option(refusal.as_ref(), &mut |out, v0| {
+                    out.str(v0);
+                });
+            }
+            Self::Shared {
+                open,
+                links,
+                refused,
+            } => {
+                out.u64(33);
+                out.bool(*open);
+                out.u32(*links);
+                out.option(refused.as_ref(), &mut |out, v0| {
+                    out.str(v0);
+                });
+            }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(28)? {
+        Ok(match input.tag(34)? {
             0 => Self::Settle {
                 call: input.u32()?,
                 answer: CoreAnswer::decode(input)?,
@@ -3558,8 +3715,32 @@ impl CoreEffect {
                 name: input.str()?,
                 secret: input.bytes()?,
             },
-            _ => Self::Keyed {
+            27 => Self::Keyed {
                 key: input.option(&mut |input| input.bytes())?,
+            },
+            28 => Self::Listen {
+                contract: input.str()?,
+                schema: input.str()?,
+                relay: input.option(&mut |input| input.str())?,
+            },
+            29 => Self::Unlisten,
+            30 => Self::Dial {
+                key: input.bytes()?,
+                addresses: input.bytes()?,
+                relay: input.bool()?,
+            },
+            31 => Self::Transmit {
+                link: input.u32()?,
+                bytes: input.bytes()?,
+            },
+            32 => Self::Unlink {
+                link: input.u32()?,
+                refusal: input.option(&mut |input| input.str())?,
+            },
+            _ => Self::Shared {
+                open: input.bool()?,
+                links: input.u32()?,
+                refused: input.option(&mut |input| input.str())?,
             },
         })
     }
@@ -3580,7 +3761,7 @@ impl CoreEffect {
     /// Reads one effect, deciding from its tag how much of it to decode: an effect the loop
     /// answers is decoded, any other left unread.
     pub fn peek(input: &mut Reader<'_>) -> Result<Result<CoreEffect, Unread>, Refusal> {
-        Ok(match input.tag(28)? {
+        Ok(match input.tag(34)? {
             0 => Err(Unread::Settle { call: input.u32()? }),
             1 | 26 => {
                 input.u32()?;
@@ -3636,7 +3817,7 @@ impl CoreEffect {
                 Failure::skip(input)?;
                 Err(Unread::Passed)
             }
-            14 | 24 => {
+            14 => {
                 input.slice()?;
                 input.slice()?;
                 Err(Unread::Passed)
@@ -3693,7 +3874,38 @@ impl CoreEffect {
                 input.u32()?;
                 Err(Unread::Passed)
             }
+            24 => Ok(Self::Browse {
+                add: input.bytes()?,
+                drop: input.bytes()?,
+            }),
+            27 => {
+                if input.bool()? {
+                    input.slice()?;
+                }
+                Err(Unread::Passed)
+            }
+            28 => Ok(Self::Listen {
+                contract: input.str()?,
+                schema: input.str()?,
+                relay: input.option(&mut |input| input.str())?,
+            }),
+            29 => Ok(Self::Unlisten),
+            30 => Ok(Self::Dial {
+                key: input.bytes()?,
+                addresses: input.bytes()?,
+                relay: input.bool()?,
+            }),
+            31 => Ok(Self::Transmit {
+                link: input.u32()?,
+                bytes: input.bytes()?,
+            }),
+            32 => Ok(Self::Unlink {
+                link: input.u32()?,
+                refusal: input.option(&mut |input| input.str())?,
+            }),
             _ => {
+                input.bool()?;
+                input.u32()?;
                 if input.bool()? {
                     input.slice()?;
                 }

@@ -35,6 +35,7 @@ mod scope;
 mod sealer;
 #[cfg(unix)]
 mod served;
+mod session;
 mod setup;
 mod slot;
 mod watches;
@@ -552,6 +553,35 @@ impl Core {
         }
     }
 
+    /// One input of a turn, before the turn's work: a socket's frame joins `frames`.
+    fn input<'a>(&mut self, now: Time, input: CoreInput<'a>, frames: &mut Vec<Arrived<'a>>) {
+        match input {
+            CoreInput::Frame { socket, text } => self.frame(socket, text, frames),
+            input @ (CoreInput::Found { .. } | CoreInput::Browsed | CoreInput::Endpoint { .. }) => {
+                self.found(&input);
+            }
+            input @ (CoreInput::Session { .. }
+            | CoreInput::Dialed { .. }
+            | CoreInput::Linked { .. }
+            | CoreInput::Received { .. }
+            | CoreInput::Writable { .. }
+            | CoreInput::Unlinked { .. }) => self.peer(input),
+            input @ (CoreInput::Slotted { .. } | CoreInput::Filled { .. }) => {
+                self.slotted(input);
+            }
+            input => self.take(now, input),
+        }
+    }
+
+    /// A session handle's open or close, or one of the endpoint's link events.
+    fn peer(&mut self, input: CoreInput<'_>) {
+        if let CoreInput::Session { call, open } = input {
+            self.peers.share(call, open);
+        } else if let Err(error) = self.peers.link(&self.store, input, &mut self.outbox) {
+            self.failure.get_or_insert_with(|| error.into());
+        }
+    }
+
     /// A DNS-SD resolve or browse the host reported, written to the book, or the wanted set
     /// (docs/spec/sync/peers.yaml, Book). A resolve of a key not wanted is ignored. A key that is
     /// not 32 bytes, or addresses that end inside one, is not the host's to send: it fails the
@@ -567,6 +597,7 @@ impl Core {
                     (Ok(key), Some(mut addresses)) => {
                         addresses.sort_unstable();
                         addresses.dedup();
+                        self.peers.found(key);
                         self.store.book().found(key, &addresses).map(|_| ())
                     }
                     _ => Err(partial()),
@@ -698,17 +729,9 @@ impl Core {
         self.store.clock().write(now);
         let mut frames = Vec::new();
         for input in decoded {
-            match input {
-                CoreInput::Frame { socket, text } => self.frame(socket, text, &mut frames),
-                input @ (CoreInput::Found { .. }
-                | CoreInput::Browsed
-                | CoreInput::Endpoint { .. }) => self.found(&input),
-                input @ (CoreInput::Slotted { .. } | CoreInput::Filled { .. }) => {
-                    self.slotted(input);
-                }
-                input => self.take(now, input),
-            }
+            self.input(now, input, &mut frames);
         }
+        self.watches.placed(&self.peers.placed(), &mut self.outbox);
         if let Err(error) = self.admit() {
             self.failure.get_or_insert_with(|| error.into());
         }
@@ -729,6 +752,7 @@ impl Core {
             self.send_hosted(now);
             match &mut self.client {
                 ClientState::Idle(operations) => {
+                    self.peers.lane(false, &mut self.outbox);
                     if let Err(error) = Self::settle(&self.store, now, operations, &mut self.posted)
                     {
                         self.failure.get_or_insert_with(|| error.into());
@@ -739,10 +763,13 @@ impl Core {
                     let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
                     self.watches.write(&lens, client);
                     client.list(now, self.peers.listing());
+                    client.share(now, self.peers.below());
                     let (reads, appends) = self.outbox.sealer.wanted();
                     client.keyrings(now, reads, appends);
                     client.run(now, &mut self.outbox, &mut self.watches, frames);
                     self.peers.moved(client.listed());
+                    self.peers.lane(client.connected(), &mut self.outbox);
+                    self.watches.placed(&self.peers.placed(), &mut self.outbox);
                     // docs/spec/sync/keys.yaml, Held: what the driver answered, taken in the turn it
                     // landed; what that lets this device sign leaves in the turn this one owes.
                     let answers = client.keyring_answers();
@@ -829,7 +856,20 @@ impl Core {
         self.coordinate();
         if self.phase == Phase::Open {
             self.slot.stand(&self.store, &mut self.outbox);
-            match self.peers.turn(&self.store, &self.slot, &mut self.outbox) {
+            let turned = self.peers.turn(
+                &self.store,
+                &self.slot,
+                self.replication.runtime(),
+                &mut self.outbox,
+            );
+            // docs/spec/sync/peers.yaml, Closed: the close dropped every foreign cell, which the
+            // watches read again in the turn this one owes.
+            if std::mem::take(&mut self.peers.closed) {
+                let rereads = self.watches.reread(None, &mut self.outbox);
+                self.tally.reread(rereads);
+                step = Step::Busy;
+            }
+            match turned {
                 // The driver takes a moved listing in the turn this one owes.
                 Ok(true) if matches!(self.client, ClientState::Active(_)) => step = Step::Busy,
                 Ok(_) if self.outbox.sealer.keyed() => step = Step::Busy,

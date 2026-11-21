@@ -111,6 +111,7 @@ export class NativeHost implements ThreadHost {
       new FileSlot(path),
       path,
       EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+      this.artifact.module.Endpoint,
     );
   }
 

@@ -468,6 +468,9 @@ export class PublishCost {
       get calls(): never {
         return unused();
       },
+      get session(): never {
+        return unused();
+      },
       get functions(): never {
         return unused();
       },

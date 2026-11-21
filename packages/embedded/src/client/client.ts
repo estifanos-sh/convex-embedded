@@ -54,6 +54,7 @@ import {
   type ProtocolState,
   type SessionState,
 } from "./connection";
+import type { Shared } from "../storage/peer";
 import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./trace";
 import { Once } from "../lib/once";
 import { UnsavedWarning } from "./unsaved";
@@ -203,6 +204,7 @@ export class EmbeddedClient implements QuerySource {
   );
   /** Convex's view of the connection, written whenever one of its facts moves. */
   private readonly convex = new Signal<ConnectionState>(convexState(IDLE_SESSION), true);
+  private readonly shared = new Signal<Shared>({ open: false, links: 0 });
   private readonly protocolState = new Signal<ProtocolState>("current", true);
   /** The token the provider set now last returned, as `getAuth` reads it. */
   private held: string | undefined;
@@ -335,6 +337,12 @@ export class EmbeddedClient implements QuerySource {
       remove: (table: string, id: string) =>
         this.ready(async (runner) => runner.rows.delete(table, id)),
       clear: () => this.clear(),
+    },
+    session: {
+      share: (open: boolean): Promise<void> => this.ready((runner) => runner.share(open)),
+      get: (): Shared => this.shared.get(),
+      subscribe: (listener: (shared: Shared) => void): (() => void) =>
+        this.shared.subscribe(listener),
     },
   };
 
@@ -962,6 +970,7 @@ export class EmbeddedClient implements QuerySource {
     for (const { functionName, code, message, mutationId } of frame.refused ?? [])
       this.log.error(`[CONVEX M(${functionName})] ${code}: ${message} (mutation ${mutationId})`);
     for (const { logged } of frame.logs ?? []) this.lines.print(logged);
+    if (frame.shared !== undefined) this.shared.write(frame.shared);
     const current = this.state.get();
     const local = frame.local ?? current.local;
     const replication = frame.replication ?? current.replication;

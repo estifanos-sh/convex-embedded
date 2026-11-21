@@ -5,6 +5,7 @@ import { number, record, text } from "../lib/record";
 import { Writer } from "../lib/writer";
 import { writeInput, type CoreInput, type Transport } from "../storage/call";
 import type { Host } from "../storage/host";
+import { Peer } from "../storage/peer";
 import { Performer } from "../storage/performer";
 import type { Spec } from "../../specs/NativeConvexEmbedded";
 import type { Drained } from "../../../../docs/spec/storage/close.md";
@@ -27,7 +28,7 @@ export class StoreHandle implements Transport {
     host: Host,
     private id = 0,
   ) {
-    this.client = new Performer(this, host);
+    this.client = new Performer(this, host, new Peer(undefined, undefined, this, host));
     this.background = AppState.addEventListener("change", (state) => {
       if (state !== "background") return;
       this.client.ask({ kind: "flush" }).catch(() => undefined);

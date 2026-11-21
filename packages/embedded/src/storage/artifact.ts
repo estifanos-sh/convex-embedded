@@ -3,6 +3,7 @@ import { EmbeddedError, errorMessage } from "../lib/error";
 import { record } from "../lib/record";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "./contract";
 import type { NativeArtifactStore } from "./native";
+import type { NativeEndpoints } from "./peer";
 import type { Early } from "../../../../docs/spec/sync/driver.yaml";
 
 export interface ArtifactModule {
@@ -10,6 +11,8 @@ export interface ArtifactModule {
   contractId(): string;
   dial(deployment: string, header?: string): readonly string[] | null;
   Store: NativeArtifactStore;
+  /** The native addon's endpoint; the browser module has none. */
+  Endpoint?: NativeEndpoints;
 }
 
 /** Where the core's replication client dials its deployment, and with which `Convex-Client` header. */

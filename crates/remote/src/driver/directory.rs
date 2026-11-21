@@ -3,7 +3,7 @@
 //! under a held key), and the row is written only when an answer lacks the listing's key at its
 //! relay: each write waits on an answer, never on time.
 
-use storage::WIRE_ENDPOINT_PUSH;
+use storage::{Member, WIRE_ENDPOINT_PUSH};
 use value::Hex;
 
 use crate::codec::Object;
@@ -81,10 +81,14 @@ impl Directory {
             return Ok(());
         }
         watch.taken = stamp;
-        let Some((principal, members)) = Self::answer(session.base.latest_results().get(&watch.id))
+        let Some((principal, members, relays)) =
+            Self::answer(session.base.latest_results().get(&watch.id))
         else {
             return Ok(());
         };
+        self.moved |= session
+            .store
+            .write(|store| Ok(store.book().relayed(&relays)?))?;
         let Some(principal) = principal else {
             return Ok(());
         };
@@ -93,7 +97,7 @@ impl Directory {
             .write(|store| Ok(store.book().members(&principal, &members)?))?;
         let listed = members
             .iter()
-            .any(|(key, relay)| *key == listing.key && *relay == listing.relay);
+            .any(|(key, member)| *key == listing.key && member.relay == listing.relay);
         if listed || self.writing.is_some() || self.refused || principal != listing.principal {
             return Ok(());
         }
@@ -128,14 +132,15 @@ impl Directory {
         }
     }
 
-    /// The principal and its members an answer names, none when it is no answer.
+    /// The principal, its members and the deployment's relays an answer names, none when it is no
+    /// answer.
     #[expect(
         clippy::type_complexity,
         reason = "the answer's two parts, read in one place"
     )]
     fn answer(
         result: Option<&FunctionResult>,
-    ) -> Option<(Option<String>, Vec<([u8; 32], Option<String>)>)> {
+    ) -> Option<(Option<String>, Vec<([u8; 32], Member)>, Vec<String>)> {
         let Some(FunctionResult::Value(Value::Object(answer))) = result else {
             return None;
         };
@@ -161,9 +166,23 @@ impl Directory {
                     Some(Value::String(relay)) => Some(relay.clone()),
                     Some(_) => return None,
                 };
-                Some((Hex::array::<32>(key)?, relay))
+                let Value::Int64(index) = row.get("index")? else {
+                    return None;
+                };
+                let index = u32::try_from(*index).ok()?;
+                Some((Hex::array::<32>(key)?, Member { relay, index }))
             })
             .collect::<Option<Vec<_>>>()?;
-        Some((principal, members))
+        let Value::Array(relays) = answer.get("relays")? else {
+            return None;
+        };
+        let relays = relays
+            .iter()
+            .map(|relay| match relay {
+                Value::String(relay) => Some(relay.clone()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((principal, members, relays))
     }
 }

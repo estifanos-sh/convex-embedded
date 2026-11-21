@@ -6,6 +6,7 @@ import {
   errorMessage,
 } from "../lib/error";
 import type { Logged, Status } from "../storage/call";
+import type { Shared } from "../storage/peer";
 import type { Facts, Protocol } from "../../../../docs/spec/sync/status.yaml";
 
 /**
@@ -119,6 +120,7 @@ export interface ConnectionFrame {
   readonly protocol?: ProtocolState;
   readonly refused?: readonly Refused[];
   readonly logs?: readonly Heard[];
+  readonly shared?: Shared;
 }
 
 /** The frame that reports the local runtime failed with `error`. */

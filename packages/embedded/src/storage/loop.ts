@@ -3,6 +3,7 @@ import { Writer, type Room } from "../lib/writer";
 import { getTimerTime, getWallTime } from "../lib/time";
 import { writeInput, type CoreInput, type Transport } from "./call";
 import type { Host } from "./host";
+import { Peer } from "./peer";
 import { Performer } from "./performer";
 import type { Start } from "../../../../docs/spec/runtime/thread.yaml";
 import type { Slot } from "../../../../docs/spec/sync/keys.yaml";
@@ -81,6 +82,7 @@ export class Loop implements Transport {
    */
   private sealed: Extract<CoreInput, { kind: "slotted" }>[] = [];
   private readonly queue: Queue;
+  private readonly peer: Peer;
   private closing: Promise<void> | undefined;
   private wake: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
 
@@ -88,7 +90,8 @@ export class Loop implements Transport {
     private readonly addon: CoreAddon,
     host: Host,
   ) {
-    this.client = new Performer(this, host);
+    this.peer = new Peer(addon, host.endpoints, this, host);
+    this.client = new Performer(this, host, this.peer);
     this.inputs = new Writer(64, addon.room);
     const weak = new WeakRef(this);
     this.queue =
@@ -185,6 +188,7 @@ export class Loop implements Transport {
   }
 
   private release(): void {
+    this.peer.close();
     if (this.wake !== undefined) clearTimeout(this.wake);
     this.wake = undefined;
     this.queue.close();

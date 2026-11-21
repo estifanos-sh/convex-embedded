@@ -185,15 +185,68 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.session_head_write(&identity, head))
     }
 
-    /// Opens a session in which this member is `me`; a session already open keeps its state.
+    /// Opens a session in which this member is `me`; a session already open keeps its state, and
+    /// one open as [`Rank::UNASSIGNED`] gives every frame it queued meanwhile, none of them sent,
+    /// the index `me` (docs/spec/sync/peers.yaml, Members).
     pub(super) fn session_open(&self, me: u32) -> Result<(), StorageError> {
         self.atomic(|| match self.session_head()? {
             Some(head) if head.me == me => Ok(()),
-            Some(head) => self.session_head_write(Head { me, ..head }),
+            Some(head) => {
+                if head.me == Rank::UNASSIGNED {
+                    self.session_assign(me)?;
+                }
+                self.session_head_write(Head { me, ..head })
+            }
             None => self.session_head_write(Head { me, stamp: 0 }),
         })?;
         self.store().peers.write(Peers::Open(me));
         Ok(())
+    }
+
+    /// Moves each frame queued under [`Rank::UNASSIGNED`] to the author `me`, with the cells that
+    /// show it: what it touches is those frames and their cells.
+    fn session_assign(&self, me: u32) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            for (mut frame, _) in keys.session_frames(&identity, Rank::UNASSIGNED, 0)? {
+                let unsent = Rank {
+                    stamp: Rank::UNSENT,
+                    author: Rank::UNASSIGNED,
+                    counter: frame.counter,
+                };
+                keys.session_frame_delete(&identity, Rank::UNASSIGNED, frame.counter)?;
+                frame.author = me;
+                keys.session_frame_write(&identity, &frame, None)?;
+                let (inserts, unsets) = (Inserts::new(&frame), Unsets::new(&frame));
+                for (at, image) in frame.images.iter().enumerate() {
+                    let (table, row_id, fields) = match image {
+                        Image::Value {
+                            table,
+                            row_id,
+                            value,
+                            ..
+                        } => {
+                            let mut fields = unsets.written(at, value);
+                            if inserts.holds(table, row_id) {
+                                fields.push((ROW, None));
+                            }
+                            (table, row_id, fields)
+                        }
+                        Image::Deleted { table, row_id } => (table, row_id, vec![(ROW, None)]),
+                    };
+                    for (field, _) in fields {
+                        if let Some(mut cell) =
+                            keys.session_cell(&identity, table, row_id, field)?
+                            && cell.order == unsent
+                        {
+                            cell.order.author = me;
+                            keys.session_cell_write(&identity, table, row_id, field, &cell)?;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
     }
 
     /// The rows the run read that a session's insert placed, each named by the record that

@@ -55,6 +55,8 @@ export type Asked =
   /** The type and bytes of an object URL the device minted, which only its own thread resolves. */
   | { readonly op: "resolve"; readonly id: number; readonly url: string }
   | { readonly op: "frames"; readonly id: number }
+  /** What the device's endpoint carried (`device-worker.ts`). */
+  | { readonly op: "peered"; readonly id: number }
   | { readonly op: "reads"; readonly id: number }
   | { readonly op: "builtins"; readonly id: number }
   | { readonly op: "loaded"; readonly id: number }
@@ -182,6 +184,10 @@ export class Threaded {
 
   frames(): Promise<unknown> {
     return this.ask((id) => ({ id, op: "frames" }));
+  }
+
+  peered(): Promise<unknown> {
+    return this.ask((id) => ({ id, op: "peered" }));
   }
 
   parts(): Promise<unknown> {

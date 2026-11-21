@@ -41,6 +41,9 @@ export class Crossings {
     return crossings;
   }
 
+  /** The addon's own store under a counted one, which an endpoint opens over. */
+  static readonly raw: unique symbol = Symbol("raw");
+
   read(): Counts {
     return {
       calls: this.calls,
@@ -56,6 +59,7 @@ export class Crossings {
     const target = Object(addon);
     return new Proxy(target, {
       get: (held, property) => {
+        if (property === Crossings.raw) return held;
         const value: unknown = Reflect.get(held, property);
         if (typeof value !== "function") return value;
         if (property === "call" || property === "exchange")

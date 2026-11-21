@@ -1773,6 +1773,7 @@ dependencies = [
  "libc",
  "mio",
  "pack",
+ "seal",
  "storage",
  "thiserror 2.0.21",
  "value",

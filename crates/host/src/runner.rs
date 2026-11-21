@@ -32,6 +32,9 @@ pub(crate) enum Event {
         answer: Once<Result<(bool, Vec<u8>), Failure>>,
     },
     Close(Settled<()>),
+    /// The addresses of the relay host the endpoint asked resolved, resolved off the thread.
+    #[cfg(feature = "endpoint")]
+    Resolved(std::io::Result<Vec<std::net::SocketAddr>>),
     /// docs/spec/storage/owner.yaml, Suspended
     Suspend(Settled<()>),
     Resume(Settled<()>),
@@ -66,7 +69,7 @@ enum State {
 }
 
 /// The one wait of the core's thread: a poll holding the inbox's waker, which the endpoint's
-/// sockets join (`crate::endpoint::Net`), with the earliest clock as its timeout.
+/// sockets join (`crate::endpoint::Station`), with the earliest clock as its timeout.
 pub(crate) struct Wait {
     poll: mio::Poll,
     polled: mio::Events,
@@ -76,8 +79,8 @@ pub(crate) struct Wait {
 const INBOX: mio::Token = mio::Token(0);
 
 /// The readiness a poll can report at once, one for each filter its sources hold: the inbox's
-/// waker, the endpoint's UDP socket, and its relay socket's read and write.
-const READINESS: usize = 4;
+/// waker, the endpoint's UDP socket, its relay socket's read and write, and DNS-SD's socket.
+const READINESS: usize = 5;
 
 impl Wait {
     pub(crate) fn open() -> Result<(Self, Arc<mio::Waker>), Failure> {
@@ -103,6 +106,8 @@ pub(crate) struct Runner {
     inputs: Vec<CoreInput<'static>>,
     /// The readers waiting for the core to take their socket's frame, in the order they gave it.
     frames: VecDeque<(u32, Once<bool>)>,
+    #[cfg(feature = "endpoint")]
+    peer: crate::peer::Peer,
 }
 
 impl Runner {
@@ -112,8 +117,11 @@ impl Runner {
         wait: Wait,
         clock: Clock,
         performer: Box<dyn Performer>,
+        #[cfg(feature = "endpoint")] peer: crate::peer::Peer,
     ) -> Self {
         Self {
+            #[cfg(feature = "endpoint")]
+            peer,
             core,
             clock,
             events,
@@ -255,10 +263,14 @@ impl Runner {
                 }
                 (None, Ok(_)) => None,
             };
+            #[cfg(feature = "endpoint")]
+            let delay = self.peer.delay(delay);
             match self.wait.poll.poll(&mut self.wait.polled, delay) {
                 Ok(()) if self.wait.polled.is_empty() && delay.is_some() => {
                     return Ok(self.events.try_recv().ok());
                 }
+                #[cfg(feature = "endpoint")]
+                Ok(()) if self.peer.ready(&self.wait.polled) => return Ok(None),
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(unpolled(&error)),
@@ -332,6 +344,8 @@ impl Runner {
                 State::Stopping(_) | State::Stopped { .. } => answer.send(Err(closed())),
             },
             Event::Resume(answer) => answer.send(Ok(())),
+            #[cfg(feature = "endpoint")]
+            Event::Resolved(addresses) => self.peer.resolved(self.wait.poll.registry(), addresses),
         }
         None
     }
@@ -344,6 +358,8 @@ impl Runner {
             self.fail(failure);
             return Wake::default();
         }
+        #[cfg(feature = "endpoint")]
+        self.peer.turn(self.wait.poll.registry(), &mut self.inputs);
         let inputs = std::mem::take(&mut self.inputs);
         let writes = inputs.iter().filter(|input| mutation(input)).count();
         let reply = self.core.run(self.clock.last, inputs);
@@ -358,7 +374,7 @@ impl Runner {
         if let Ok(writes @ 1..) = u32::try_from(writes) {
             turn.took(writes);
         }
-        let wake = Wake {
+        let mut wake = Wake {
             busy: turn.busy,
             at: turn.at,
         };
@@ -366,9 +382,19 @@ impl Runner {
             match effect {
                 CoreEffect::Taken { socket } => self.taken(socket),
                 CoreEffect::Settle { call: 0, answer } => self.stopped(answer),
+                #[cfg(feature = "endpoint")]
+                effect => {
+                    let seed = self.core.seed().map(seal::Seed::bytes);
+                    let registry = self.wait.poll.registry();
+                    self.peer.perform(registry, effect, seed, &mut self.inputs);
+                }
+                #[cfg(not(feature = "endpoint"))]
                 _ => {}
             }
         }
+        #[cfg(feature = "endpoint")]
+        self.peer.turn(self.wait.poll.registry(), &mut self.inputs);
+        wake.busy |= !self.inputs.is_empty();
         if !self.core.reading() {
             self.frames.clear();
         }

@@ -471,6 +471,15 @@ impl RemoteDriver {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Return: no record of this device's at or past `below` is pushed
+    /// while an open session holds it back.
+    pub fn share(&mut self, now: value::Time, below: Option<u64>) {
+        if self.pushes.shared != below {
+            self.pushes.shared = below;
+            self.event(now, Event::Listed);
+        }
+    }
+
     /// Whether a directory answer moved the book's members since this was last asked.
     pub fn listed(&mut self) -> bool {
         self.directory.moved()

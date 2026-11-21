@@ -370,7 +370,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         { principal: string },
-        Array<{ key: string; relay?: string }>,
+        Array<{ index: bigint; key: string; relay?: string }>,
         Name
       >;
       write: FunctionReference<

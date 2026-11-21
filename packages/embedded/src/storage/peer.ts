@@ -1,0 +1,154 @@
+import { errorMessage } from "../lib/error";
+import { record } from "../lib/record";
+import type { CoreInput } from "./call";
+import type { Host } from "./host";
+import type { Members } from "../../../../docs/spec/sync/peers.yaml";
+
+/** The addon's endpoint, open under the device key of the store it was opened over. */
+export interface NativeEndpoint {
+  dial(key: Uint8Array, addresses: Uint8Array, relay: boolean): void;
+  send(link: number, bytes: Uint8Array): void;
+  closeLink(link: number): void;
+  refuse(link: number, reason: string): void;
+  browse(add: Uint8Array, drop: Uint8Array): void;
+  close(): void;
+}
+
+/** The artifact's `Endpoint`: what opens an endpoint over one of its stores. */
+export interface NativeEndpoints {
+  open(
+    store: unknown,
+    contract: string,
+    schema: string,
+    relay: string | undefined,
+    reports: (heard: unknown) => void,
+  ): NativeEndpoint;
+}
+
+/**
+ * Where the store's session stands, as the core last told its host: open with the member links
+ * whose handshake completed and the reason the latest link was refused, or closed.
+ */
+export interface Shared {
+  readonly open: boolean;
+  readonly links: number;
+  readonly refused?: string;
+}
+
+type PeerState = { kind: "closed" } | { kind: "open"; endpoint: NativeEndpoint };
+
+interface Inputs {
+  give(input: CoreInput): void;
+}
+
+const bytes = (field: unknown): Uint8Array | undefined =>
+  field instanceof Uint8Array ? field : undefined;
+
+const count = (field: unknown): number | undefined =>
+  typeof field === "number" ? field : undefined;
+
+/**
+ * The input one report of the endpoint's thread is for the core, or none: what DNS-SD found and
+ * what each link did ({@link Members}).
+ */
+function decodeHeard(value: unknown): CoreInput | undefined {
+  const heard = record(value);
+  const key = bytes(heard?.key);
+  const link = count(heard?.link);
+  switch (heard?.kind) {
+    case "browsed":
+      return { kind: "browsed" };
+    case "found": {
+      const addresses = bytes(heard.addresses);
+      return key === undefined || addresses === undefined
+        ? undefined
+        : { kind: "found", key, addresses };
+    }
+    case "dialed":
+      return key === undefined
+        ? undefined
+        : { kind: "dialed", key, ...(link === undefined ? {} : { link }) };
+    case "opened":
+      return key === undefined || link === undefined || typeof heard.dialed !== "boolean"
+        ? undefined
+        : { kind: "linked", link, key, dialed: heard.dialed };
+    case "received": {
+      const received = bytes(heard.bytes);
+      return link === undefined || received === undefined
+        ? undefined
+        : { kind: "received", link, bytes: received };
+    }
+    case "writable":
+      return link === undefined ? undefined : { kind: "writable", link };
+    case "ended":
+      return link === undefined || typeof heard.ended !== "string"
+        ? undefined
+        : { kind: "unlinked", link, ended: heard.ended };
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * The host's endpoint as the core's session asks for it: opened on `listen` under the device key
+ * the store's slot holds, closed on `unlisten`, and each of its reports handed back to the core as
+ * an input, at the relay the deployment's directory names first when it names one. A host whose
+ * artifact has no endpoint (the browser module) opens none, and its session links to nobody.
+ */
+export class Peer {
+  private state: PeerState = { kind: "closed" };
+
+  constructor(
+    private readonly store: unknown,
+    private readonly endpoints: NativeEndpoints | undefined,
+    private readonly inputs: Inputs,
+    private readonly host: Host,
+  ) {}
+
+  listen(contract: string, schema: string, relay: string | undefined): void {
+    if (this.state.kind === "open" || this.endpoints === undefined) return;
+    try {
+      const endpoint = this.endpoints.open(this.store, contract, schema, relay, (heard) => {
+        const input = decodeHeard(heard);
+        if (input !== undefined && this.state.kind === "open") this.inputs.give(input);
+      });
+      this.state = { kind: "open", endpoint };
+      this.inputs.give({ kind: "endpoint", open: true, ...(relay === undefined ? {} : { relay }) });
+    } catch (error) {
+      this.host.fault("peer.listen", errorMessage(error));
+    }
+  }
+
+  unlisten(): void {
+    if (this.state.kind !== "open") return;
+    const { endpoint } = this.state;
+    this.state = { kind: "closed" };
+    endpoint.close();
+    this.inputs.give({ kind: "endpoint", open: false });
+  }
+
+  dial(key: Uint8Array, addresses: Uint8Array, relay: boolean): void {
+    if (this.state.kind === "open") this.state.endpoint.dial(key, addresses, relay);
+    else this.inputs.give({ kind: "dialed", key });
+  }
+
+  transmit(link: number, bytes: Uint8Array): void {
+    if (this.state.kind === "open") this.state.endpoint.send(link, bytes);
+  }
+
+  unlink(link: number, refusal: string | undefined): void {
+    if (this.state.kind !== "open") return;
+    if (refusal === undefined) this.state.endpoint.closeLink(link);
+    else this.state.endpoint.refuse(link, refusal);
+  }
+
+  browse(add: Uint8Array, drop: Uint8Array): void {
+    if (this.state.kind === "open") this.state.endpoint.browse(add, drop);
+  }
+
+  close(): void {
+    if (this.state.kind !== "open") return;
+    this.state.endpoint.close();
+    this.state = { kind: "closed" };
+  }
+}

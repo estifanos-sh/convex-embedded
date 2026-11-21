@@ -34,6 +34,9 @@ pub struct Rank {
 
 impl Rank {
     pub(crate) const UNSENT: u64 = u64::MAX;
+    /// The index a member frames its records under before the directory names its own, which
+    /// the directory never assigns (docs/spec/sync/peers.yaml, Members).
+    pub const UNASSIGNED: u32 = 0;
 }
 
 /// docs/spec/sync/peers.yaml, Chain: an author's running digest through one of its frames.
@@ -412,6 +415,17 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let key = self.cell_key(identity, table, row, field)?.into_bytes();
         self.write(key, cell.encode());
+        Ok(())
+    }
+
+    pub(crate) fn session_frame_delete(
+        &mut self,
+        identity: &str,
+        author: u32,
+        counter: u64,
+    ) -> Result<(), StorageError> {
+        let key = self.frame_key(identity, author, counter)?.into_bytes();
+        self.delete(key);
         Ok(())
     }
 

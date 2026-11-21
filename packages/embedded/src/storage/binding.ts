@@ -16,6 +16,8 @@ import type {
   WatchSurface,
 } from "./types";
 import type { Judge } from "../../../../docs/spec/runtime/tabs.yaml";
+import type { Signal } from "../lib/signal";
+import type { Shared } from "./peer";
 
 /**
  * The storage port: one receiver tree every artifact adapts to. Nouns are receivers, verbs are
@@ -40,6 +42,16 @@ export interface StoreBinding {
   readonly calls: CallSurface;
   readonly functions: FunctionsSurface;
   readonly scope: ScopeSurface;
+  readonly session: SessionSurface;
+}
+
+/**
+ * The store's session (docs/spec/sync/peers.yaml, Members): open while any of its handles is.
+ */
+export interface SessionSurface {
+  /** Opens one handle, or closes one: answered once the core took it. */
+  share(open: boolean): Promise<void>;
+  readonly shared: Pick<Signal<Shared>, "get" | "subscribe">;
 }
 
 export interface IdentitySurface {

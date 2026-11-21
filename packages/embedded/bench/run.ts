@@ -152,6 +152,7 @@ const CHECKS = [
   "logs",
   "signin",
   "principal",
+  "shared",
   "keyrings",
   "sealed",
   "directory",

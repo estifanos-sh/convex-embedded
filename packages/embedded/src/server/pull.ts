@@ -115,7 +115,11 @@ const pullReturnsValidator = v.union(
   }),
   v.object({ named: v.array(v.union(v.string(), v.null())) }),
   /** {@link Members}: the caller's principal, signed out none, and its devices' rows alone. */
-  v.object({ principal: v.union(v.string(), v.null()), directory: v.array(listedValidator) }),
+  v.object({
+    principal: v.union(v.string(), v.null()),
+    directory: v.array(listedValidator),
+    relays: v.array(v.string()),
+  }),
   v.object({ owed: v.array(v.number()), wedged: v.optional(v.string()) }),
   rowsAnsweredValidator,
   readValidator,
@@ -195,10 +199,12 @@ export class Pull {
     }
     if (args.kind === "directory") {
       const principal = (await Principal.open(ctx))?.key;
-      if (principal === undefined) return { principal: null, directory: [] };
+      const relays = [...this.installation.relays];
+      if (principal === undefined) return { principal: null, directory: [], relays };
       return {
         principal,
         directory: await ctx.runQuery(component.directory.read, { principal }),
+        relays,
       };
     }
     if (args.kind === "rows") return await this.#page.rows(ctx, args);

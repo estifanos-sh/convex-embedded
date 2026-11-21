@@ -397,17 +397,19 @@ export default defineSchema({
 
   /**
    * A device's directory row ({@link Members}): its key (64 lowercase hex), the partition key of
-   * the principal it signed in as, its home relay when it has one, and the writer of the replica
-   * that wrote it, which `replicas:retire` deletes it by.
+   * the principal it signed in as, the author index its key was assigned among the principal's
+   * devices, its home relay when it has one, and the writer of the replica that wrote it, which
+   * `replicas:retire` deletes it by.
    */
   directory: defineTable({
     key: v.string(),
     principal: v.string(),
+    index: v.int64(),
     relay: v.optional(v.string()),
     writer: v.string(),
   })
     .index("by_key", ["key"])
-    .index("by_principal", ["principal"])
+    .index("by_principal", ["principal", "index"])
     .index("by_writer", ["writer"]),
   /**
    * A replica `replicas:retire` retired ({@link Retired}): its writer, and the key its directory

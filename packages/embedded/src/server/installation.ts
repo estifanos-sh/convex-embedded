@@ -9,6 +9,8 @@ import type { Placements } from "./query";
 import { Walk } from "../schema/id";
 import type { Kind } from "../sequence/schema";
 import { Kinds } from "./kinds";
+import { decodeRelays } from "../schema/stamp";
+import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 
 type Analyzed = Pick<EmbeddedSchema, "analysis">;
 
@@ -120,6 +122,11 @@ export class Installation {
     this.component = component;
     this.manifest = manifest;
     this.#schema = schema;
+  }
+
+  /** The relay URLs the bundler stamped the manifest with ({@link Members}). */
+  get relays(): readonly string[] {
+    return decodeRelays(this.manifest);
   }
 
   private get derived(): Derived {

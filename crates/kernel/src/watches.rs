@@ -412,6 +412,22 @@ impl Watches {
         self.reach(change, outbox)
     }
 
+    /// docs/spec/sync/peers.yaml, Held: the session placed `rows`, which the watches reading
+    /// them run again over.
+    pub(crate) fn placed(&mut self, rows: &[(String, String)], outbox: &mut Outbox) {
+        if rows.is_empty() {
+            return;
+        }
+        let mut change = WatchChange {
+            tables: Vec::new(),
+            rows: Vec::new(),
+        };
+        for (table, id) in rows {
+            self.moved(&mut change, table, id);
+        }
+        self.commit(&change, outbox);
+    }
+
     /// What a remote turn reported. A row of a table some watch scanned or paged is read back
     /// whole, so a write that moves it into a window a watch read reaches that watch; a change to
     /// some collaborative fields travels without one, since it moves none of the row's keys.

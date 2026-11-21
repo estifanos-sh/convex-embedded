@@ -197,6 +197,14 @@ impl Refusal {
         }
     }
 
+    /// The reason `name` spells, none when it spells none.
+    #[must_use]
+    pub fn decode(name: &str) -> Option<Self> {
+        [Self::Contract, Self::Schema, Self::Identity, Self::Limit]
+            .into_iter()
+            .find(|refusal| refusal.name() == name)
+    }
+
     const fn code(self) -> u32 {
         match self {
             Self::Contract => 1,
@@ -206,7 +214,7 @@ impl Refusal {
         }
     }
 
-    fn decode(code: VarInt) -> Option<Self> {
+    fn coded(code: VarInt) -> Option<Self> {
         match code.into_inner() {
             1 => Some(Self::Contract),
             2 => Some(Self::Schema),
@@ -333,7 +341,7 @@ impl Ended {
         let (code, otherwise) = match reason {
             ConnectionError::TimedOut => return Self::Idle,
             ConnectionError::ApplicationClosed(close) => {
-                return Refusal::decode(close.error_code).map_or(Self::Closed, Self::Refused);
+                return Refusal::coded(close.error_code).map_or(Self::Closed, Self::Refused);
             }
             ConnectionError::Reset | ConnectionError::LocallyClosed => return Self::Closed,
             ConnectionError::VersionMismatch | ConnectionError::CidsExhausted => {

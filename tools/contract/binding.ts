@@ -151,6 +151,7 @@ const MODES = new Set(["store", "read", "core"]);
 export interface Performed {
   readonly effects: string[];
   readonly completions: string[];
+  readonly loop: string[];
 }
 
 /** One operation of the call table: its receiver path, mode, arguments and return type. */
@@ -198,7 +199,7 @@ export class Binding {
     shapes: Shape[],
     operations: Operation[],
     core: { input?: Expression; effect?: Expression; pack?: Expression } = {},
-    performer: Performed = { effects: [], completions: [] },
+    performer: Performed = { effects: [], completions: [], loop: [] },
   ) {
     this.shapes = shapes;
     this.operations = operations;
@@ -219,7 +220,7 @@ export class Binding {
       types.flatMap(([name, declared]) => Shape.decode(name, declared as Json) ?? []),
       operations.flatMap(([path, declared]) => Operation.decode(path, declared as Json) ?? []),
       { input: named("input"), effect: named("effect"), pack: named("pack") },
-      { effects: listed("effects"), completions: listed("completions") },
+      { effects: listed("effects"), completions: listed("completions"), loop: listed("loop") },
     );
     const counts = [binding.shapes.length, binding.operations.length];
     if (counts.join() !== [types.length, operations.length].join()) return undefined;
@@ -242,6 +243,7 @@ export class Binding {
       paths.every((path) => /^[a-z][A-Za-z]*(\.[a-z][A-Za-z]*)?$/.test(path)) &&
       this.operations.every((operation) => MODES.has(operation.mode)) &&
       this.#variants(this.core.effect, this.performer.effects) &&
+      this.#variants(this.core.effect, this.performer.loop) &&
       this.#variants(this.core.input, this.performer.completions) &&
       this.members.every((fields) => fields.every(([, e]) => !(e.inner && e.scalars.has("flag"))))
     );

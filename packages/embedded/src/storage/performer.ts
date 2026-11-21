@@ -16,6 +16,7 @@ import {
   type Upload,
 } from "./call";
 import type { Host } from "./host";
+import type { Peer } from "./peer";
 import type { Slot } from "./slot";
 import { Transition } from "../lib/transition";
 import { decodeTick } from "./shape";
@@ -85,6 +86,7 @@ export class Performer {
   constructor(
     private readonly inputs: Inputs,
     private readonly host: Host,
+    private readonly peer: Peer,
   ) {}
 
   ask(request: Request): Promise<CoreAnswer> {
@@ -288,7 +290,31 @@ export class Performer {
     switch (effect.kind) {
       case "landed":
       case "took":
+        return;
       case "browse":
+        this.peer.browse(effect.add, effect.drop);
+        return;
+      case "listen":
+        this.peer.listen(effect.contract, effect.schema, effect.relay);
+        return;
+      case "unlisten":
+        this.peer.unlisten();
+        return;
+      case "dial":
+        this.peer.dial(effect.key, effect.addresses, effect.relay);
+        return;
+      case "transmit":
+        this.peer.transmit(effect.link, effect.bytes);
+        return;
+      case "unlink":
+        this.peer.unlink(effect.link, effect.refusal);
+        return;
+      case "shared":
+        this.host.shared.write({
+          open: effect.open,
+          links: effect.links,
+          ...(effect.refused === undefined ? {} : { refused: effect.refused }),
+        });
         return;
       case "settle": {
         const answer = this.answers.get(effect.call);

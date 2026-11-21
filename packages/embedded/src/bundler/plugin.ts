@@ -1,5 +1,6 @@
 import path from "node:path";
 
+import { EmbeddedDefinitionError } from "../lib/error";
 import { Application, type ApplicationInput } from "./application";
 import { Bundle } from "./bundle";
 import type { Project } from "./project";
@@ -48,11 +49,18 @@ export class Plugin implements Bundler {
   private state: State = { kind: "idle" };
   private settled: Promise<void> = Promise.resolve();
 
+  /** @throws `EMBEDDED_DEFINITION` when a relay is no http or https URL. */
   constructor(
     private readonly input: ApplicationInput,
     root: string,
     private readonly signingKey?: string,
+    private readonly relays: readonly string[] = [],
   ) {
+    for (const relay of relays)
+      if (!/^https?:$/.test(URL.parse(relay)?.protocol ?? ""))
+        throw new EmbeddedDefinitionError(
+          `The relay ${JSON.stringify(relay)} in \`peers.relays\` is no http or https URL.`,
+        );
     this.application = new Application(input, root);
   }
 
@@ -186,11 +194,11 @@ export class Plugin implements Bundler {
       const opened = await Bundle.open(project);
       if (!current()) return undefined;
       // The device bundle the compile builds imports the contract, which a fresh project lacks.
-      await opened.generated.write();
+      await opened.generated.write(this.relays);
       if (!current()) return undefined;
       await opened.compile(this.signingKey);
       if (!current()) return undefined;
-      await opened.generated.write();
+      await opened.generated.write(this.relays);
       if (!current()) return undefined;
       this.state = { bundle: opened, kind: "ready" };
       return opened;

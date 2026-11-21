@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 
 use super::scoped;
+use crate::keyspace::book::Member;
 use crate::store::StorageError;
 
 scoped! { Book }
@@ -30,12 +31,12 @@ impl Book<'_> {
         })
     }
 
-    /// The directory answered `members`, each a key and its home relay, as the devices of
+    /// The directory answered `members`, each a key, its home relay and its index, as the devices of
     /// `principal` (docs/spec/sync/peers.yaml, Members). Answers whether the book changed.
     pub fn members(
         &self,
         principal: &str,
-        members: &[([u8; 32], Option<String>)],
+        members: &[([u8; 32], Member)],
     ) -> Result<bool, StorageError> {
         self.store.read(|txn| {
             txn.driver
@@ -43,11 +44,25 @@ impl Book<'_> {
         })
     }
 
-    /// The keys the directory of `principal` names, in key order.
-    pub fn wanted(&self, principal: &str) -> Result<Vec<[u8; 32]>, StorageError> {
-        self.store.read(|txn| {
-            txn.driver
-                .keys(&mut |keys| Ok(keys.book_wanted(principal)?.into_keys().collect()))
-        })
+    /// The relay URLs the deployment's directory last named, in its order.
+    pub fn relays(&self) -> Result<Vec<String>, StorageError> {
+        self.store
+            .read(|txn| txn.driver.keys(&mut |keys| keys.book_relays()))
+    }
+
+    /// The directory answered `relays`. Answers whether the book changed.
+    pub fn relayed(&self, relays: &[String]) -> Result<bool, StorageError> {
+        self.store
+            .read(|txn| txn.driver.keys(&mut |keys| keys.book_relayed(relays)))
+    }
+
+    /// The keys the directory of `principal` names, each with its home relay and index, in key
+    /// order.
+    pub fn wanted(
+        &self,
+        principal: &str,
+    ) -> Result<std::collections::BTreeMap<[u8; 32], Member>, StorageError> {
+        self.store
+            .read(|txn| txn.driver.keys(&mut |keys| keys.book_wanted(principal)))
     }
 }

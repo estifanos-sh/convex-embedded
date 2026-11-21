@@ -3,8 +3,9 @@
 //!
 //! - addresses: `[Book][0][key]` → the local addresses, each its IPv6 address (an IPv4 one mapped)
 //!   and its port, 18 bytes;
-//! - members: `[Book][1][principal][key]` → the member's home relay, when it has one, under the
-//!   partition key of the principal whose directory names it.
+//! - members: `[Book][1][principal][key]` → the member's home relay, when it has one, and its
+//!   author index, under the partition key of the principal whose directory names it;
+//! - relays: `[Book][2]` → the relay URLs the deployment's directory answer named, in its order.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
@@ -18,6 +19,15 @@ use crate::error::StorageError;
 
 const ADDRESSES: u8 = 0;
 const MEMBERS: u8 = 1;
+const RELAYS: u8 = 2;
+
+/// A directory member as the book holds it: its home relay, when it has one, and the author index
+/// the directory assigned its key (docs/spec/sync/peers.yaml, Members).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Member {
+    pub relay: Option<String>,
+    pub index: u32,
+}
 
 /// Addresses as the book and its host inputs carry them: each 16 bytes of IPv6, an IPv4 address
 /// mapped, and a big-endian port.
@@ -76,6 +86,35 @@ impl Keys<'_> {
         self.table(Table::Book).tag(MEMBERS).text(principal)
     }
 
+    /// The relay URLs the directory last answered, none before its first answer.
+    pub(crate) fn book_relays(&self) -> Result<Vec<String>, StorageError> {
+        let mut found = Ok(Vec::new());
+        self.read_with(self.table(Table::Book).tag(RELAYS), &mut |bytes| {
+            let mut values = Values::new(bytes);
+            found = values
+                .count()
+                .and_then(|count| (0..count).map(|_| values.text()).collect());
+        })?;
+        found
+    }
+
+    /// The directory answered `relays`; answers whether the book changed, writing nothing when it
+    /// did not.
+    pub(crate) fn book_relayed(&mut self, relays: &[String]) -> Result<bool, StorageError> {
+        if self.book_relays()? == relays {
+            return Ok(false);
+        }
+        let at = self.table(Table::Book).tag(RELAYS).into_bytes();
+        let mut record =
+            Record::with_capacity(relays.iter().map(|relay| relay.len() + 4).sum::<usize>() + 9)
+                .count(relays.len());
+        for relay in relays {
+            record = record.text(relay);
+        }
+        self.write(at, record.into_bytes());
+        Ok(true)
+    }
+
     /// The local addresses the book holds for `key`.
     pub(crate) fn book_read(&self, key: &[u8; 32]) -> Result<Vec<SocketAddr>, StorageError> {
         let mut found = Ok(Vec::new());
@@ -115,7 +154,7 @@ impl Keys<'_> {
     pub(crate) fn book_wanted(
         &self,
         principal: &str,
-    ) -> Result<BTreeMap<[u8; 32], Option<String>>, StorageError> {
+    ) -> Result<BTreeMap<[u8; 32], Member>, StorageError> {
         let prefix = self.book_principal(principal);
         let (lower, upper) = (prefix.as_bytes().to_vec(), prefix.end());
         let skip = lower.len();
@@ -130,10 +169,15 @@ impl Keys<'_> {
                 let decoded = Fields::new(key, skip)
                     .fixed(32)
                     .and_then(|key| <[u8; 32]>::try_from(key).map_err(|_| truncated()))
-                    .and_then(|key| Ok((key, Values::new(bytes).opt_text()?)));
+                    .and_then(|key| {
+                        let mut values = Values::new(bytes);
+                        let relay = values.opt_text()?;
+                        let index = u32::try_from(values.int()?).map_err(|_| truncated())?;
+                        Ok((key, Member { relay, index }))
+                    });
                 match decoded {
-                    Ok((key, relay)) => {
-                        members.insert(key, relay);
+                    Ok((key, member)) => {
+                        members.insert(key, member);
                         ControlFlow::Continue(())
                     }
                     Err(error) => {
@@ -152,17 +196,19 @@ impl Keys<'_> {
     pub(crate) fn book_members(
         &mut self,
         principal: &str,
-        members: &[([u8; 32], Option<String>)],
+        members: &[([u8; 32], Member)],
     ) -> Result<bool, StorageError> {
         let mut held = self.book_wanted(principal)?;
         let mut changed = false;
-        for (key, relay) in members {
-            if held.remove(key).is_some_and(|held| held == *relay) {
+        for (key, member) in members {
+            if held.remove(key).is_some_and(|held| held == *member) {
                 continue;
             }
             let at = self.book_principal(principal).fixed(key).into_bytes();
-            let record = Record::with_capacity(relay.as_ref().map_or_default(String::len) + 4)
-                .opt_text(relay.as_deref());
+            let relay = member.relay.as_deref();
+            let record = Record::with_capacity(relay.map_or_default(str::len) + 9)
+                .opt_text(relay)
+                .int(i64::from(member.index));
             self.write(at, record.into_bytes());
             changed = true;
         }

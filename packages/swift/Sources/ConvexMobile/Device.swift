@@ -541,7 +541,8 @@ final class Device: CorePerformer, @unchecked Sendable {
       platform(effect)
     case .trace(let span, let error):
       Self.log.error("\(span, privacy: .public): \(error, privacy: .public)")
-    case .taken, .identity, .holder, .attend, .deposed, .moved, .tick, .migrated, .log, .browse, .keyed:
+    case .taken, .identity, .holder, .attend, .deposed, .moved, .tick, .migrated, .log, .browse, .keyed,
+      .listen, .unlisten, .dial, .transmit, .unlink, .shared:
       return
     }
   }

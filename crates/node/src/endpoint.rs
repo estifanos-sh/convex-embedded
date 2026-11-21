@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
-use host::endpoint::{Addr, Config, Endpoint as Vendored, Event, Key, Link, Net, Protocol, Url};
+use host::endpoint::{Config, Endpoint as Vendored, Key, Protocol, Refusal, Station, Url};
 use napi::Status;
 use napi::bindgen_prelude::Uint8Array;
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
@@ -25,11 +25,10 @@ use crate::addon::Store;
 
 const WAKE: mio::Token = mio::Token(0);
 const SOCKETS: mio::Token = mio::Token(1);
-#[cfg(any(target_vendor = "apple", target_os = "linux"))]
-const DISCOVERY: mio::Token = mio::Token(3);
 
-/// One report of the endpoint's thread, in order: `browsed` and `found` (DNS-SD), `opened`,
-/// `received` and `ended` (a link), `relayed` (the relay's handshake completed).
+/// One report of the endpoint's thread, in order: `browsed` and `found` (DNS-SD), `dialed` (a
+/// dial of `key` began `link`, or none), `opened`, `received`, `writable` and `ended` (a link),
+/// `relayed` (the relay's handshake completed).
 #[napi(object)]
 pub struct Heard {
     pub kind: String,
@@ -69,6 +68,10 @@ enum Order {
     },
     Close {
         link: u32,
+    },
+    Refuse {
+        link: u32,
+        refusal: Refusal,
     },
     Network,
     Browse {
@@ -124,26 +127,40 @@ impl Endpoint {
         let key = endpoint.key();
         let poll = mio::Poll::new().map_err(failed)?;
         let waker = Arc::new(mio::Waker::new(poll.registry(), WAKE).map_err(failed)?);
-        let net = Net::open(
-            poll.registry(),
-            SOCKETS,
-            endpoint,
-            SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0)),
-        )
-        .map_err(failed)?;
-        let port = net.bound().port();
         let (orders, inbox) = mpsc::channel();
-        let thread = Thread {
-            poll,
-            net,
-            inbox,
-            orders: orders.clone(),
-            waker: Arc::clone(&waker),
-            reports,
-        };
+        let (bound, port) = mpsc::sync_channel(1);
+        let thread_orders = orders.clone();
+        let thread_waker = Arc::clone(&waker);
         std::thread::Builder::new()
             .name("convex-embedded-endpoint".to_owned())
-            .spawn(move || thread.serve(key, port))
+            .spawn(move || {
+                let station = match Station::open(poll.registry(), SOCKETS, endpoint) {
+                    Ok(station) => station,
+                    Err(error) => {
+                        #[expect(
+                            clippy::unused_result_ok,
+                            reason = "the opener waits on this answer"
+                        )]
+                        bound.send(Err(error)).ok();
+                        return;
+                    }
+                };
+                #[expect(clippy::unused_result_ok, reason = "the opener waits on this answer")]
+                bound.send(Ok(station.port())).ok();
+                Thread {
+                    poll,
+                    station,
+                    inbox,
+                    orders: thread_orders,
+                    waker: thread_waker,
+                    reports,
+                }
+                .serve();
+            })
+            .map_err(failed)?;
+        let port = port
+            .recv()
+            .map_err(|_| refused("the endpoint's thread ended before it opened"))?
             .map_err(failed)?;
         Ok(Self {
             key,
@@ -192,6 +209,14 @@ impl Endpoint {
         self.order(Order::Close { link })
     }
 
+    /// Closes `link` refused for `reason`, an `EMBEDDED_PEER_REFUSED` reason its peer's `ended`
+    /// names too.
+    #[napi]
+    pub fn refuse(&self, link: u32, reason: String) -> napi::Result<()> {
+        let refusal = Refusal::decode(&reason).ok_or_else(|| refused("no such refusal"))?;
+        self.order(Order::Refuse { link, refusal })
+    }
+
     /// The core's `browse` effect: the keys this device now wants to dial and those it no longer
     /// does, each 32 bytes in turn, which the running DNS-SD browse takes as they come.
     #[napi]
@@ -225,7 +250,7 @@ impl Endpoint {
 
 struct Thread {
     poll: mio::Poll,
-    net: Net,
+    station: Station,
     inbox: Receiver<Order>,
     orders: Sender<Order>,
     waker: Arc<mio::Waker>,
@@ -233,71 +258,40 @@ struct Thread {
 }
 
 impl Thread {
-    fn serve(mut self, key: Key, port: u16) {
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
-        let mut discovery =
-            host::endpoint::Discovery::open(self.poll.registry(), DISCOVERY, key, port).ok();
-        #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
-        let _ = (key, port);
+    fn serve(mut self) {
         let mut events = mio::Events::with_capacity(4);
         loop {
             let timeout = self
-                .net
+                .station
                 .deadline()
                 .map(|due| due.saturating_duration_since(Instant::now()));
             if self.poll.poll(&mut events, timeout).is_err() {
                 return;
             }
-            let mut network = false;
             for event in &events {
-                let token = event.token();
-                #[cfg(any(target_vendor = "apple", target_os = "linux"))]
-                if let Some(discovery) = &mut discovery
-                    && discovery.ready(token)
-                {
-                    continue;
-                }
-                self.net.ready(token);
+                self.station.ready(event.token());
             }
             let now = Instant::now();
+            let registry = self.poll.registry();
+            let mut network = false;
             while let Ok(order) = self.inbox.try_recv() {
                 match order {
                     Order::Dial { key, direct, relay } => {
-                        let addr = Addr { key, direct, relay };
-                        if self.net.dial(self.poll.registry(), now, &addr).is_none() {
-                            let mut heard = Heard::new("ended");
-                            heard.key = Some(Uint8Array::from(key.0.to_vec()));
-                            heard.ended = Some("undialable".to_owned());
-                            self.report(heard);
-                        }
+                        self.station.dial(registry, now, key, direct, relay);
                     }
-                    Order::Send { link, bytes } => {
-                        self.net.endpoint().send(Link(link), &bytes);
-                    }
-                    Order::Close { link } => self.net.endpoint().close(now, Link(link)),
+                    Order::Send { link, bytes } => self.station.send(link, bytes),
+                    Order::Close { link } => self.station.close(now, link),
+                    Order::Refuse { link, refusal } => self.station.refuse(now, link, refusal),
                     Order::Network => network = true,
-                    Order::Browse { add, drop } => {
-                        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
-                        if let Some(discovery) = &mut discovery {
-                            discovery.browse(self.poll.registry(), &add, &drop);
-                        }
-                        #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
-                        let _ = (add, drop);
-                    }
-                    Order::Resolved(addrs) => {
-                        self.net.resolved(self.poll.registry(), now, addrs);
-                    }
+                    Order::Browse { add, drop } => self.station.browse(registry, &add, &drop),
+                    Order::Resolved(addresses) => self.station.resolved(registry, now, addresses),
                     Order::Stop => return,
                 }
             }
             if network {
-                self.net.network_changed(self.poll.registry(), now);
-                #[cfg(any(target_vendor = "apple", target_os = "linux"))]
-                if let Some(discovery) = &mut discovery {
-                    discovery.network_changed(self.poll.registry());
-                }
+                self.station.network_changed(registry, now);
             }
-            if let Some(resolve) = self.net.resolving() {
+            if let Some(resolve) = self.station.resolving() {
                 let orders = self.orders.clone();
                 let waker = Arc::clone(&self.waker);
                 std::thread::spawn(move || {
@@ -310,67 +304,58 @@ impl Thread {
                     }
                 });
             }
-            if self.net.turn(self.poll.registry(), now) {
-                self.report(Heard::new("relayed"));
-            }
-            #[cfg(any(target_vendor = "apple", target_os = "linux"))]
-            if let Some(discovery) = &mut discovery {
-                discovery.turn(self.poll.registry());
-                let seen: Vec<_> = discovery.seen().collect();
-                for seen in seen {
-                    self.seen(now, seen);
-                }
-            }
-            self.events();
-        }
-    }
-
-    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
-    fn seen(&mut self, now: Instant, seen: host::endpoint::Seen) {
-        match seen {
-            host::endpoint::Seen::Browsed => self.report(Heard::new("browsed")),
-            host::endpoint::Seen::Found { key, addresses } => {
-                self.net.endpoint().learned(now, &key, &addresses);
-                let mut heard = Heard::new("found");
-                heard.key = Some(Uint8Array::from(key.0.to_vec()));
-                heard.addresses = Some(Uint8Array::from(storage::Addresses::encode(&addresses)));
-                self.report(heard);
+            for heard in self.station.turn(registry, now) {
+                self.reports
+                    .call(reported(heard), ThreadsafeFunctionCallMode::NonBlocking);
             }
         }
     }
+}
 
-    fn events(&mut self) {
-        let events: Vec<Event> = self.net.endpoint().events().collect();
-        for event in events {
-            let heard = match event {
-                Event::Opened { link, peer, dialed } => {
-                    let mut heard = Heard::new("opened");
-                    heard.link = Some(link.0);
-                    heard.key = Some(Uint8Array::from(peer.0.to_vec()));
-                    heard.dialed = Some(dialed);
-                    heard
-                }
-                Event::Received { link, bytes } => {
-                    let mut heard = Heard::new("received");
-                    heard.link = Some(link.0);
-                    heard.bytes = Some(Uint8Array::from(bytes.to_vec()));
-                    heard
-                }
-                Event::Writable { .. } => continue,
-                Event::Ended { link, ended } => {
-                    let mut heard = Heard::new("ended");
-                    heard.link = Some(link.0);
-                    heard.ended = Some(ended.name().to_owned());
-                    heard
-                }
-            };
-            self.report(heard);
-        }
-    }
-
-    fn report(&self, heard: Heard) {
-        self.reports
-            .call(heard, ThreadsafeFunctionCallMode::NonBlocking);
+/// What JavaScript hears of one of the station's reports.
+fn reported(heard: host::endpoint::Heard) -> Heard {
+    use host::endpoint::Heard as Station;
+    let key = |key: Key| Some(Uint8Array::from(key.0.to_vec()));
+    match heard {
+        Station::Browsed => Heard::new("browsed"),
+        Station::Found {
+            key: found,
+            addresses,
+        } => Heard {
+            key: key(found),
+            addresses: Some(Uint8Array::from(storage::Addresses::encode(&addresses))),
+            ..Heard::new("found")
+        },
+        Station::Dialed { key: dialed, link } => Heard {
+            key: key(dialed),
+            link,
+            ..Heard::new("dialed")
+        },
+        Station::Opened {
+            link,
+            key: peer,
+            dialed,
+        } => Heard {
+            link: Some(link),
+            key: key(peer),
+            dialed: Some(dialed),
+            ..Heard::new("opened")
+        },
+        Station::Received { link, bytes } => Heard {
+            link: Some(link),
+            bytes: Some(Uint8Array::from(bytes.to_vec())),
+            ..Heard::new("received")
+        },
+        Station::Writable { link } => Heard {
+            link: Some(link),
+            ..Heard::new("writable")
+        },
+        Station::Ended { link, ended } => Heard {
+            link: Some(link),
+            ended: Some(ended.to_owned()),
+            ..Heard::new("ended")
+        },
+        Station::Relayed => Heard::new("relayed"),
     }
 }
 

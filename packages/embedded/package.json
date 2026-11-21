@@ -171,6 +171,16 @@
         "default": "./dist/metro.cjs"
       }
     },
+    "./peer": {
+      "import": {
+        "types": "./dist/peer.d.mts",
+        "default": "./dist/peer.mjs"
+      },
+      "require": {
+        "types": "./dist/peer.d.cts",
+        "default": "./dist/peer.cjs"
+      }
+    },
     "./values": {
       "import": {
         "types": "./dist/values.d.mts",

@@ -22,7 +22,7 @@ use std::process::ExitCode;
 
 use binding::{CoreEffect, CoreInput, Reply};
 use kernel::{Core, Time};
-use storage::{Addresses, EmbeddedStore, StoreSchema};
+use storage::{Addresses, EmbeddedStore, Member, StoreSchema};
 
 use crate::HEAP;
 
@@ -81,7 +81,10 @@ fn lay(path: &str) -> Result<(), String> {
 fn listed(path: &str, principal: &str, keys: &[String]) -> Result<(), String> {
     let members = keys
         .iter()
-        .map(|key| value::Hex::array::<32>(key).map(|key| (key, None)))
+        .zip(1..)
+        .map(|(key, index)| {
+            value::Hex::array::<32>(key).map(|key| (key, Member { relay: None, index }))
+        })
         .collect::<Option<Vec<_>>>()
         .ok_or("a key is not 32 bytes of hex")?;
     let store = EmbeddedStore::open(path, "", SIGNED_OUT, [9; 32], crate::KEY, now(1))
@@ -168,8 +171,13 @@ fn laid(name: &str, peers: u32) -> Result<String, String> {
     Ok(path)
 }
 
-fn members(peers: u32) -> Vec<([u8; 32], Option<String>)> {
-    (0..peers).map(|peer| (key(peer), None)).collect()
+fn members(peers: u32) -> Vec<([u8; 32], Member)> {
+    (0..peers)
+        .map(|peer| {
+            let index = peer + 1;
+            (key(peer), Member { relay: None, index })
+        })
+        .collect()
 }
 
 /// The core started offline against a deployment, its slot answered with a seed, and its
@@ -381,8 +389,8 @@ fn replaced(peers: u32, kind: &str) -> Result<(u64, u64, u64, u64), String> {
     let mut answer = members(peers);
     match kind {
         "moved" => {
-            if let Some((_, relay)) = answer.first_mut() {
-                *relay = Some("https://moved.relay".to_owned());
+            if let Some((_, member)) = answer.first_mut() {
+                member.relay = Some("https://moved.relay".to_owned());
             }
         }
         "dropped" => {

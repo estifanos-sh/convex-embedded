@@ -183,6 +183,11 @@ impl Client {
         self.driver.list(now, listing);
     }
 
+    /// docs/spec/sync/peers.yaml, Return
+    pub(crate) fn share(&mut self, now: Time, below: Option<u64>) {
+        self.driver.share(now, below);
+    }
+
     pub(crate) fn listed(&mut self) -> bool {
         self.driver.listed()
     }
@@ -382,6 +387,12 @@ impl Client {
             CoreInput::Found { .. }
             | CoreInput::Browsed
             | CoreInput::Endpoint { .. }
+            | CoreInput::Session { .. }
+            | CoreInput::Dialed { .. }
+            | CoreInput::Linked { .. }
+            | CoreInput::Received { .. }
+            | CoreInput::Writable { .. }
+            | CoreInput::Unlinked { .. }
             | CoreInput::Slotted { .. }
             | CoreInput::Filled { .. }
             | CoreInput::Frame { .. }

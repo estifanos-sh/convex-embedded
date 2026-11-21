@@ -12,6 +12,7 @@ import { NodeTransfer } from "../../src/node/transfer";
 import { NativeStore } from "../../src/storage/native";
 import { Artifact, type Dialed } from "../../src/storage/artifact";
 import type { CoreAddon } from "../../src/storage/loop";
+import type { NativeEndpoints } from "../../src/storage/peer";
 import type { Dialer } from "../../src/storage/socket";
 import type { WorkerRequest, WorkerResponse } from "../../src/worker/protocol";
 import { record, text } from "../../src/lib/record";
@@ -27,6 +28,46 @@ import { Tamper, type Speaks } from "./tamper";
 import type { Asked, Told, Withholding } from "./threaded";
 
 const require = createRequire(import.meta.url);
+
+const MESSAGES = [
+  "hello",
+  "frame",
+  "verdict",
+  "distance",
+  "note",
+  "carried",
+  "admitted",
+  "take",
+  "leave",
+  "left",
+  "holds",
+];
+
+/** The link messages `bytes` holds whole, each named by its tag, for the link trace. */
+function named(bytes: Uint8Array): string {
+  const names: string[] = [];
+  let at = 0;
+  while (at < bytes.length) {
+    let length = 0;
+    let shift = 0;
+    let byte = 0x80;
+    while ((byte & 0x80) !== 0 && at < bytes.length) {
+      byte = bytes[at++] ?? 0;
+      length += (byte & 0x7f) * 2 ** shift;
+      shift += 7;
+    }
+    const tag = bytes[at];
+    const name = tag === undefined ? "?" : (MESSAGES[tag] ?? `#${tag}`);
+    const body = bytes.subarray(at, at + length);
+    names.push(
+      length <= 24
+        ? `${name}[${Array.from(body, (b) => b.toString(16).padStart(2, "0")).join("")}]`
+        : name,
+    );
+    at += length;
+  }
+  return names.join(",");
+}
 
 /**
  * The uploading device's uplink, in bytes a millisecond (10 MiB/s): a POST to a backend on this
@@ -147,6 +188,19 @@ class DeviceHost implements ThreadHost {
   private readonly allocations = new Allocations();
   private readonly outage: Outage;
   private readonly withheld = new Withheld((told) => this.probe.postMessage(told));
+  /** What the endpoint carried: messages and bytes each way, dials, links opened and ended. */
+  private readonly peered = {
+    sent: 0,
+    sentBytes: 0,
+    received: 0,
+    receivedBytes: 0,
+    dials: 0,
+    opened: 0,
+    ended: 0,
+    found: 0,
+    /** Each link event and order in turn, for a check that reports where its links stalled. */
+    trace: [] as string[],
+  };
   private readonly frames = {
     sent: 0,
     sentBytes: 0,
@@ -228,6 +282,7 @@ class DeviceHost implements ThreadHost {
       new FileSlot(path),
       path,
       EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+      this.endpoints(),
     );
     this.store = store;
     return store;
@@ -235,6 +290,54 @@ class DeviceHost implements ThreadHost {
 
   async delete(path: string): Promise<void> {
     await this.artifact.module.Store.delete?.(path);
+  }
+
+  /** The addon's endpoint, each message and report it carries counted in `peered`. */
+  private endpoints(): NativeEndpoints | undefined {
+    const endpoints = this.artifact.module.Endpoint;
+    if (endpoints === undefined) return undefined;
+    const peered = this.peered;
+    return {
+      open: (store, contract, schema, relay, reports) => {
+        const raw: unknown = Reflect.get(Object(store), Calls.raw) ?? store;
+        const endpoint = endpoints.open(raw, contract, schema, relay, (heard) => {
+          const kind = record(heard)?.kind;
+          const bytes = record(heard)?.bytes;
+          if (kind === "received" && bytes instanceof Uint8Array) {
+            peered.received += 1;
+            peered.receivedBytes += bytes.length;
+          }
+          const at = record(heard)?.link;
+          if (kind !== "found" && kind !== "browsed")
+            peered.trace.push(
+              `${String(kind)} ${String(at)}${kind === "received" && bytes instanceof Uint8Array ? ` ${bytes.length} ${named(bytes)}` : ""}${kind === "opened" ? ` dialed=${String(record(heard)?.dialed)}` : ""}${kind === "ended" ? ` ${String(record(heard)?.ended)}` : ""}`,
+            );
+          if (kind === "opened") peered.opened += 1;
+          if (kind === "ended") peered.ended += 1;
+          if (kind === "found") peered.found += 1;
+          reports(heard);
+        });
+        return {
+          dial: (key, addresses, relayed) => {
+            peered.dials += 1;
+            endpoint.dial(key, addresses, relayed);
+          },
+          send: (link, bytes) => {
+            peered.sent += 1;
+            peered.sentBytes += bytes.length;
+            peered.trace.push(`send ${link} ${bytes.length} ${named(bytes)}`);
+            endpoint.send(link, bytes);
+          },
+          closeLink: (link) => {
+            peered.trace.push(`close ${link}`);
+            endpoint.closeLink(link);
+          },
+          refuse: (link, reason) => endpoint.refuse(link, reason),
+          browse: (add, drop) => endpoint.browse(add, drop),
+          close: () => endpoint.close(),
+        };
+      },
+    };
   }
 
   /** Tells the main thread `told` and waits for its answer. */
@@ -305,6 +408,8 @@ class DeviceHost implements ThreadHost {
         return this.reply(asked.id, this.calls.read());
       case "frames":
         return this.reply(asked.id, { ...this.frames, ...this.crossings.totals });
+      case "peered":
+        return this.reply(asked.id, { ...this.peered, trace: [...this.peered.trace] });
       case "meter":
         return this.reply(asked.id, {
           store: this.allocations.read(),

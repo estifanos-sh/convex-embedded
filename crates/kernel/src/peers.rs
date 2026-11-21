@@ -1,19 +1,22 @@
-//! The device's session members (docs/spec/sync/peers.yaml, Members, Book): the core hands the
-//! replication driver what its directory row says while the host's endpoint is open, and derives
-//! the wanted set from the book's members of the partition the store stands in, less itself. The
-//! set is derived again only on an event: the endpoint opening or closing, a directory answer that
-//! moved the book, or the key or partition changing.
+//! The device's session members (docs/spec/sync/peers.yaml, Members, Book): while any of the
+//! session's handles is open the store's session frames this device's writes, the core asks the
+//! host to hold its endpoint open, and the link machine runs once the directory names this
+//! device's author index. It hands the replication driver what its directory row says while the
+//! endpoint is open, and derives the wanted set from the book's members of the partition the store
+//! stands in, less itself. The set is derived again only on an event: the endpoint opening or
+//! closing, a directory answer that moved the book, or the key or partition changing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use binding::CoreEffect;
+use binding::{CoreAnswer, CoreEffect, CoreInput};
 use remote::Listing;
-use storage::{EmbeddedStore, StorageError};
+use storage::{EmbeddedStore, Member, Rank, StorageError};
 
 use crate::outbox::Outbox;
+use crate::session::Session;
 use crate::slot::Slot;
 
-/// The host's endpoint, open at its home relay when it has one.
+/// The host's endpoint, or where the core asked it held, open at its home relay when it has one.
 #[derive(Default)]
 enum Endpoint {
     #[default]
@@ -24,16 +27,43 @@ enum Endpoint {
 }
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is a separate event's mark, which the next turn answers and clears"
+)]
 pub(crate) struct Peers {
     endpoint: Endpoint,
     /// What the device's directory row says, none while the endpoint is closed or the key unheld.
     listing: Option<Listing>,
-    /// The peers this device wants to dial, the only keys the book holds addresses for.
-    wanted: BTreeSet<[u8; 32]>,
+    /// The peers this device wants to dial, each with its home relay and author index: the only
+    /// keys the book holds addresses for.
+    wanted: BTreeMap<[u8; 32], Member>,
+    /// This device's key and the author index the directory last named for it, kept while the
+    /// endpoint is closed: only a directory answer, read while it is open, moves it.
+    index: Option<([u8; 32], u32)>,
     /// The endpoint opened since the last derive, which browses again whatever the set.
     opened: bool,
     /// Something the set derives from moved since the last derive.
     stale: bool,
+    /// The session's handles open.
+    handles: u32,
+    /// The session calls the core took, answered at the end of the turn.
+    owed: Vec<u32>,
+    /// Where the core last asked the host to hold its endpoint: closed, or open at its relay.
+    listening: Endpoint,
+    /// The key and author index the store's session frames under, the index
+    /// [`Rank::UNASSIGNED`] until the directory names this device's.
+    framing: Option<([u8; 32], u32)>,
+    session: Option<Session>,
+    /// The lane to the deployment is up.
+    lane: bool,
+    /// A wanted member may now be dialed: it joined the set, the book found it, a link ended, or
+    /// this end queued a frame.
+    redial: bool,
+    /// The store's session closed, so every watch reads its rows again.
+    pub(crate) closed: bool,
+    /// Where the session stood when the core last told the host.
+    shared: Option<(bool, u32, Option<&'static str>)>,
 }
 
 impl Peers {
@@ -49,7 +79,12 @@ impl Peers {
     }
 
     pub(crate) fn wants(&self, key: &[u8; 32]) -> bool {
-        self.wanted.contains(key)
+        self.wanted.contains_key(key)
+    }
+
+    /// The book found `key`, which a dial may now reach.
+    pub(crate) fn found(&mut self, key: &[u8; 32]) {
+        self.redial |= self.wants(key);
     }
 
     /// A directory answer moved the book's members.
@@ -61,6 +96,95 @@ impl Peers {
     /// the slot of the deployment and partition the store stands in.
     pub(crate) fn listing(&self) -> Option<&Listing> {
         self.listing.as_ref()
+    }
+
+    /// A handle of the session opened, or closed, answered `call` at the end of the turn: never
+    /// on a peer, the network or the directory.
+    pub(crate) fn share(&mut self, call: u32, open: bool) {
+        self.handles = if open {
+            self.handles.saturating_add(1)
+        } else {
+            self.handles.saturating_sub(1)
+        };
+        self.owed.push(call);
+    }
+
+    /// One of the endpoint's link events, for the session's link machine; a link no session
+    /// stands for is closed.
+    pub(crate) fn link(
+        &mut self,
+        store: &EmbeddedStore,
+        input: CoreInput<'_>,
+        outbox: &mut Outbox,
+    ) -> Result<(), StorageError> {
+        let Some(session) = &mut self.session else {
+            if let CoreInput::Linked { link, .. } = input {
+                outbox.effect(&CoreEffect::Unlink {
+                    link,
+                    refusal: None,
+                });
+            }
+            return Ok(());
+        };
+        match input {
+            CoreInput::Dialed { key, link } => {
+                if let Ok(key) = <[u8; 32]>::try_from(key.as_slice()) {
+                    session.dialed(&key, link);
+                }
+            }
+            CoreInput::Linked { link, key, dialed } => match <[u8; 32]>::try_from(key.as_slice()) {
+                Ok(key) => {
+                    let member = self.wanted.contains_key(&key);
+                    session.linked(store, link, key, dialed, member, outbox)?;
+                }
+                Err(_) => outbox.effect(&CoreEffect::Unlink {
+                    link,
+                    refusal: Some("identity".to_owned()),
+                }),
+            },
+            CoreInput::Received { link, bytes } => session.received(store, link, &bytes, outbox)?,
+            CoreInput::Writable { link } => session.writable(store, link, outbox)?,
+            CoreInput::Unlinked { link, ended } => {
+                session.unlinked(store, link, &ended, outbox)?;
+                self.redial = true;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The rows the session's placement wrote since this was last asked.
+    pub(crate) fn placed(&mut self) -> Vec<(String, String)> {
+        self.session.as_mut().map_or_default(Session::placed)
+    }
+
+    /// The deployment decided the record `mutation_id`.
+    pub(crate) fn settled(
+        &mut self,
+        store: &EmbeddedStore,
+        mutation_id: &str,
+        rejected: bool,
+        inserts: &[(String, String, String)],
+        outbox: &mut Outbox,
+    ) -> Result<(), StorageError> {
+        match &mut self.session {
+            Some(session) => session.settled(store, mutation_id, rejected, inserts, outbox),
+            None => Ok(()),
+        }
+    }
+
+    /// The lane to the deployment rose or fell.
+    pub(crate) fn lane(&mut self, up: bool, outbox: &mut Outbox) {
+        self.lane = up;
+        if let Some(session) = &mut self.session {
+            session.lane(up, outbox);
+        }
+    }
+
+    /// The record counter the driver pushes none of this device's records at or past
+    /// (docs/spec/sync/peers.yaml, Return), none while no session holds one back.
+    pub(crate) fn below(&self) -> Option<u64> {
+        self.session.as_ref().and_then(Session::below)
     }
 
     /// Takes the endpoint's relay and the slot as they stand at the end of the turn; answers
@@ -94,48 +218,162 @@ impl Peers {
         !same
     }
 
-    /// Run at the end of every open turn, after the slot stood: takes the listing, and derives
-    /// the wanted set when an event moved what it derives from, a set that moved answered with
-    /// `browse` naming the keys it gained and lost, and an endpoint that opened, whose browse holds
-    /// nothing yet, with every key gained. Answers whether the listing moved, which the next turn
-    /// hands the driver.
+    /// The store's session as the handles and the key say: opened under the key of the partition
+    /// the store stands in, framing under the author index the directory assigned it or, until
+    /// the directory names one, [`Rank::UNASSIGNED`], whose frames take the index once it does;
+    /// closed and opened again when the key or an assigned index moves, closed with the last
+    /// handle. The link machine runs once the index is assigned. The calls owed are answered at
+    /// once, so a handle's open never waits on the directory or the network; and the host's
+    /// endpoint is held open while a handle is and the key held, once replication names the
+    /// runtime its links speak.
+    fn stand(
+        &mut self,
+        store: &EmbeddedStore,
+        slot: &Slot,
+        runtime: Option<(&str, &str)>,
+        outbox: &mut Outbox,
+    ) -> Result<(), StorageError> {
+        let key = slot.listed().map(|(_, key, _)| *key);
+        let wanted = self.handles > 0;
+        let framing = key.filter(|_| wanted).map(|key| {
+            let index = self.index.filter(|(held, _)| *held == key);
+            (key, index.map_or(Rank::UNASSIGNED, |(_, index)| index))
+        });
+        let member = framing.filter(|(_, index)| *index != Rank::UNASSIGNED);
+        if let Some(session) = self.session.take() {
+            if Some(session.member()) == member {
+                self.session = Some(session);
+            } else {
+                session.close(outbox);
+            }
+        }
+        if self.framing != framing {
+            let assigned = matches!(
+                (self.framing, framing),
+                (Some((held, Rank::UNASSIGNED)), Some((key, _))) if held == key
+            );
+            if self.framing.is_some() && !assigned {
+                store.session().close()?;
+                self.closed = true;
+            }
+            if let Some((_, index)) = framing {
+                store.session().open(index)?;
+            }
+            self.framing = framing;
+        }
+        if self.session.is_none()
+            && let Some((key, index)) = member
+        {
+            self.session = Some(Session::open(store, key, index, self.lane)?);
+            self.redial = true;
+        }
+        for call in self.owed.drain(..) {
+            outbox.settle(call, CoreAnswer::Done);
+        }
+        let listen = wanted && key.is_some();
+        if !listen && matches!(std::mem::take(&mut self.listening), Endpoint::Open { .. }) {
+            outbox.effect(&CoreEffect::Unlisten);
+        }
+        if listen
+            && matches!(self.listening, Endpoint::Closed)
+            && let Some((contract, schema)) = runtime
+        {
+            let relay = store.book().relays()?.into_iter().next();
+            outbox.effect(&CoreEffect::Listen {
+                contract: contract.to_owned(),
+                schema: schema.to_owned(),
+                relay: relay.clone(),
+            });
+            self.listening = Endpoint::Open { relay };
+        }
+        Ok(())
+    }
+
+    /// Run at the end of every open turn, after the slot stood: takes the listing, derives the
+    /// wanted set and this device's index when an event moved what they derive from,
+    /// a set that moved answered with `browse` naming the keys it gained and lost, and an
+    /// endpoint that opened, whose browse holds nothing yet, with every key gained; stands the
+    /// store's session; then offers
+    /// the session this device's newly queued records, dials the wanted members it has no link
+    /// to when an event made one worth having, and tells the host where the session stands.
+    /// Answers whether the listing moved, which the next turn hands the driver.
     pub(crate) fn turn(
         &mut self,
         store: &EmbeddedStore,
         slot: &Slot,
+        runtime: Option<(&str, &str)>,
         outbox: &mut Outbox,
     ) -> Result<bool, StorageError> {
         let moved = self.list(slot);
-        if !self.stale && !self.opened {
-            return Ok(moved);
+        if self.stale || self.opened {
+            self.stale = false;
+            self.derive(store, outbox)?;
         }
-        self.stale = false;
-        let wanted: BTreeSet<[u8; 32]> = match &self.listing {
-            Some(listing) => store
-                .book()
-                .wanted(&listing.principal)?
-                .into_iter()
-                .filter(|key| *key != listing.key)
-                .collect(),
-            None => BTreeSet::new(),
-        };
+        self.stand(store, slot, runtime, outbox)?;
+        if let Some(session) = &mut self.session {
+            self.redial |= session.queued(store, outbox)?;
+            if let Endpoint::Open { relay } = &self.endpoint
+                && std::mem::take(&mut self.redial)
+            {
+                session.dial(store, &self.wanted, relay.as_deref(), outbox)?;
+            }
+        }
+        let shared = self
+            .session
+            .as_ref()
+            .map_or((self.handles > 0, 0, None), |session| {
+                (true, session.links(), session.refused)
+            });
+        if self.shared != Some(shared) {
+            self.shared = Some(shared);
+            let (open, links, refused) = shared;
+            outbox.effect(&CoreEffect::Shared {
+                open,
+                links,
+                refused: refused.map(str::to_owned),
+            });
+        }
+        Ok(moved)
+    }
+
+    /// docs/spec/sync/peers.yaml, Members: the members of the listed principal less this device,
+    /// and this device's own author index; an endpoint open at another relay than the first the
+    /// directory names is opened again at it.
+    fn derive(&mut self, store: &EmbeddedStore, outbox: &mut Outbox) -> Result<(), StorageError> {
+        if let Endpoint::Open { relay: listened } = &self.listening {
+            let relay = store.book().relays()?.into_iter().next();
+            if *listened != relay {
+                outbox.effect(&CoreEffect::Unlisten);
+                self.listening = Endpoint::Closed;
+            }
+        }
+        let mut wanted = BTreeMap::new();
+        if let Some(listing) = &self.listing {
+            wanted = store.book().wanted(&listing.principal)?;
+            self.index = wanted
+                .remove(&listing.key)
+                .map(|member| (listing.key, member.index));
+        }
         let opened = std::mem::take(&mut self.opened);
-        if wanted == self.wanted && !opened {
-            return Ok(moved);
+        let before: BTreeSet<[u8; 32]> = self.wanted.keys().copied().collect();
+        let after: BTreeSet<[u8; 32]> = wanted.keys().copied().collect();
+        self.wanted = wanted;
+        if before == after && !opened {
+            return Ok(());
         }
-        for left in self.wanted.difference(&wanted) {
+        for left in before.difference(&after) {
             store.book().found(left, &[])?;
         }
         let (add, drop) = if opened {
-            (wanted.iter().flatten().copied().collect(), Vec::new())
+            (after.iter().flatten().copied().collect(), Vec::new())
         } else {
             (
-                wanted.difference(&self.wanted).flatten().copied().collect(),
-                self.wanted.difference(&wanted).flatten().copied().collect(),
+                after.difference(&before).flatten().copied().collect(),
+                before.difference(&after).flatten().copied().collect(),
             )
         };
-        self.wanted = wanted;
+        self.redial |= opened || after.difference(&before).next().is_some();
         outbox.effect(&CoreEffect::Browse { add, drop });
-        Ok(moved)
+        Ok(())
     }
 }

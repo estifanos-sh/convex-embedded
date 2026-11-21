@@ -109,6 +109,7 @@ import { StoredCheck } from "./stored";
 import { CarriedCheck } from "./carried";
 import { ReloadCheck } from "./reload";
 import { SessionCheck } from "./session";
+import { SharedCheck } from "./shared";
 import { EditorCheck } from "./editor";
 import { Device } from "./device";
 import { BrowserReplica, type Ending, type Promotion, Stranded } from "./tabs/replica";
@@ -519,6 +520,7 @@ const SPECS: Record<string, Spec> = {
   unlanded: { devices: 1, notes: 0, into: one },
   logs: { devices: 1, notes: 0, into: one },
   principal: { devices: 1, notes: 0, into: one },
+  shared: { devices: 0, notes: 0, into: one },
   keyrings: { devices: 0, notes: 0, into: one },
   sealed: { devices: 0, notes: 0, into: one },
   directory: { devices: 0, notes: 0, into: one },
@@ -872,6 +874,8 @@ if (workload === "search") {
     { url, scale, operations, out, stores, settleMs, guardMs },
     browser === undefined || built === undefined ? undefined : { name: browser, built },
   ).run();
+} else if (workload === "shared") {
+  await new SharedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "principal") {
   await new PrincipalCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "keyrings") {

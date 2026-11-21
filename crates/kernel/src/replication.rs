@@ -67,6 +67,14 @@ enum Attach {
 }
 
 impl Replication {
+    /// The wire contract and schema the started replication speaks, which a session's links speak
+    /// too (docs/spec/sync/peers.yaml, Gated).
+    pub(crate) fn runtime(&self) -> Option<(&str, &str)> {
+        self.options
+            .as_ref()
+            .map(|options| (options.contract_id.as_str(), options.schema_hash.as_str()))
+    }
+
     /// A local commit: the next pull drains what it queued, and nothing is known idle until a
     /// turn says so.
     pub(crate) fn owe(&mut self) {
@@ -371,6 +379,23 @@ impl Core {
         }
     }
 
+    /// The deployment decided a record the session may hold back (docs/spec/sync/peers.yaml,
+    /// Return).
+    fn shared(&mut self, settlement: &RemoteMutationSettlement) {
+        let rejected = matches!(settlement.outcome, RemoteMutationOutcome::Rejected(_));
+        let mapped = &settlement.mapped;
+        let decided = self.peers.settled(
+            &self.store,
+            &settlement.mutation_id,
+            rejected,
+            mapped,
+            &mut self.outbox,
+        );
+        if let Err(error) = decided {
+            self.failure.get_or_insert_with(|| error.into());
+        }
+    }
+
     pub(crate) fn reported(&mut self, report: Report) {
         let Report {
             tick,
@@ -387,8 +412,7 @@ impl Core {
         for (mutation, client, answer) in answers {
             self.receipts(&mut |store| crate::handlers::keep(store, &client, &mutation, &answer));
         }
-        let replication = &mut self.replication;
-        replication.connections = replication.connections.saturating_add(connections);
+        self.replication.connections = self.replication.connections.saturating_add(connections);
         if let Some(tick) = tick {
             for event in &tick.events {
                 match event {
@@ -397,6 +421,7 @@ impl Core {
                         self.calls.landed();
                     }
                     TickEvent::Settlement(settlement) => {
+                        self.shared(settlement);
                         self.authors.remove(&settlement.mutation_id);
                         self.hosted.settled();
                         for (table, id, _) in &settlement.mapped {
@@ -409,6 +434,7 @@ impl Core {
                     _ => {}
                 }
             }
+            let replication = &mut self.replication;
             if tick.placed > 0 || !tick.pending.as_ref().is_none_or(RemotePending::holds) {
                 self.hosted.settled();
             }

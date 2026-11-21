@@ -350,6 +350,16 @@ export class Replica implements ReplicaPort {
     return this.opened.frames();
   }
 
+  /** What the device's endpoint carried since it opened. */
+  peered(): Promise<unknown> {
+    return this.opened.peered();
+  }
+
+  /** The client the device's application holds. */
+  get embedded(): EmbeddedClient {
+    return this.client();
+  }
+
   flush(): Promise<void> {
     return this.client().flush();
   }

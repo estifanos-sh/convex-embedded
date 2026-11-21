@@ -145,6 +145,14 @@ fn key(member: usize) -> [u8; 32] {
 
 /// The outbox record its frame came from, as the push wire carries it: its args are empty, its
 /// inserts, field rows and images the frame's (format (a) carries the record whole).
+/// Each member's base record, the one before its first frame, decided: a frame is its record's
+/// dot, so the base's is 1.
+fn floors(links: &mut Links, members: usize) {
+    for author in 0..members {
+        links.admitted(u32::try_from(author).unwrap_or(u32::MAX), 1);
+    }
+}
+
 fn record(frame: &Frame) -> Push {
     Push {
         mutation_id: format!("m{}-{}", frame.author, frame.counter),
@@ -396,7 +404,8 @@ fn run(config: &Run) -> Out<serde_json::Value> {
             Lanes::AuthorDown => me != 0,
             Lanes::AllDown => false,
         };
-        let links = Links::open(&member.store, member.me, key(me), lane).map_err(fail)?;
+        let mut links = Links::open(&member.store, member.me, key(me), lane).map_err(fail)?;
+        floors(&mut links, config.members);
         peers.push(Peer { member, links });
     }
     let mut ids: BTreeSet<(&'static str, u64)> = BTreeSet::new();
@@ -495,6 +504,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
             for (me, peer) in peers.iter_mut().enumerate().skip(1) {
                 let store = &peer.member.store;
                 peer.links = Links::open(store, peer.member.me, key(me), false).map_err(fail)?;
+                floors(&mut peer.links, config.members);
                 let ready = deployment
                     .ready
                     .get(&peer.member.me)

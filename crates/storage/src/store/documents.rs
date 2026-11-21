@@ -579,7 +579,9 @@ impl Txn<'_> {
             push.record.held = held;
             if let Some(framed) = push.framed.take() {
                 let crate::types::Framed { mut frame, before } = *framed;
-                frame.counter = push.record.counter;
+                // docs/spec/sync/peers.yaml, Stamp: a frame is the record's dot, its counter one
+                // past the record's, so an author's first frame is 1 and 0 holds none.
+                frame.counter = push.record.counter + 1;
                 frame.fields.clone_from(&push.record.fields);
                 frame.held = super::session::held(&frame.images, &push.record.held)?;
                 self.session_queued(&frame, &before)?;

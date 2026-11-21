@@ -18,6 +18,7 @@ import { StoreReads } from "./reads";
 import { Host } from "./host";
 import { storeSlot, type Slot } from "./slot";
 import type { Performer } from "./performer";
+import type { NativeEndpoints } from "./peer";
 import { decodeRows, decodeIdentity, decodeMapping, decodePage, encodeSpec } from "./shape";
 import { WebBlobs } from "./blobs";
 import type { BlobSurface, RemoteStartOptions, RemoteTransportIngress } from "./types";
@@ -64,6 +65,7 @@ export class NativeStore implements StoreBinding {
   readonly calls: StoreBinding["calls"];
   readonly functions: StoreBinding["functions"];
   readonly scope: StoreBinding["scope"];
+  readonly session: StoreBinding["session"];
   /**
    * Where a host that drives the replication client's socket itself (a worker host's remote)
    * hands it the socket's frames, closes and the clock's retries.
@@ -191,6 +193,12 @@ export class NativeStore implements StoreBinding {
     };
     this.watch = watches;
     this.calls = calls;
+    this.session = {
+      share: async (open) => {
+        await client.ask({ kind: "session", open });
+      },
+      shared: host.shared,
+    };
     this.functions = functions;
     this.scope = new CoreScope(client, host, lifecycle);
     this.remoteIngress = {
@@ -206,9 +214,10 @@ export class NativeStore implements StoreBinding {
     slot: Slot,
     selectorKey?: string,
     defaultIdentityKey?: string,
+    endpoints?: NativeEndpoints,
   ): Promise<NativeStore> {
     try {
-      const host = new Host(slot);
+      const host = new Host(slot, endpoints);
       const entropy = crypto.getRandomValues(new Uint8Array(32));
       const key = await NativeStore.key(slot, name);
       try {

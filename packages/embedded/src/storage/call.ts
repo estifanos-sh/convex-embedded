@@ -432,6 +432,12 @@ export type CoreInput =
   | { kind: "found"; key: Uint8Array; addresses: Uint8Array }
   | { kind: "browsed" }
   | { kind: "endpoint"; open: boolean; relay?: string }
+  | { kind: "session"; call: number; open: boolean }
+  | { kind: "dialed"; key: Uint8Array; link?: number }
+  | { kind: "linked"; link: number; key: Uint8Array; dialed: boolean }
+  | { kind: "received"; link: number; bytes: Uint8Array }
+  | { kind: "writable"; link: number }
+  | { kind: "unlinked"; link: number; ended: string }
   | { kind: "slotted"; op: number; secret?: Uint8Array; failure?: HostFailure }
   | { kind: "filled"; op: number; failure?: HostFailure };
 export type CoreAnswer =
@@ -483,7 +489,13 @@ export type CoreEffect =
   | { kind: "browse"; add: Uint8Array; drop: Uint8Array }
   | { kind: "slot"; op: number; name: string }
   | { kind: "fill"; op: number; name: string; secret: Uint8Array }
-  | { kind: "keyed"; key?: Uint8Array };
+  | { kind: "keyed"; key?: Uint8Array }
+  | { kind: "listen"; contract: string; schema: string; relay?: string }
+  | { kind: "unlisten" }
+  | { kind: "dial"; key: Uint8Array; addresses: Uint8Array; relay: boolean }
+  | { kind: "transmit"; link: number; bytes: Uint8Array }
+  | { kind: "unlink"; link: number; refusal?: string }
+  | { kind: "shared"; open: boolean; links: number; refused?: string };
 
 function writeScalar(out: Writer, value: Scalar): void {
   switch (value.kind) {
@@ -1850,8 +1862,42 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
         out.str(value.relay);
       }
       return;
-    case "slotted":
+    case "session":
       out.u32(38);
+      out.u32(value.call);
+      out.bool(value.open);
+      return;
+    case "dialed":
+      out.u32(39);
+      out.bytes(value.key);
+      if (value.link === undefined || value.link === null) out.byte(0);
+      else {
+        out.byte(1);
+        out.u32(value.link);
+      }
+      return;
+    case "linked":
+      out.u32(40);
+      out.u32(value.link);
+      out.bytes(value.key);
+      out.bool(value.dialed);
+      return;
+    case "received":
+      out.u32(41);
+      out.u32(value.link);
+      out.bytes(value.bytes);
+      return;
+    case "writable":
+      out.u32(42);
+      out.u32(value.link);
+      return;
+    case "unlinked":
+      out.u32(43);
+      out.u32(value.link);
+      out.str(value.ended);
+      return;
+    case "slotted":
+      out.u32(44);
       out.u32(value.op);
       if (value.secret === undefined || value.secret === null) out.byte(0);
       else {
@@ -1865,7 +1911,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "filled":
-      out.u32(39);
+      out.u32(45);
       out.u32(value.op);
       if (value.failure === undefined || value.failure === null) out.byte(0);
       else {
@@ -1950,7 +1996,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(28)) {
+  switch (input.tag(34)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -2174,10 +2220,67 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    default: {
+    case 27: {
       const $key = input.bool() ? input.bytes() : undefined;
       const result: Extract<CoreEffect, { kind: "keyed" }> = { kind: "keyed" };
       if ($key !== undefined) result.key = $key;
+      return result;
+    }
+    case 28: {
+      const $contract = input.str();
+      const $schema = input.str();
+      const $relay = input.bool() ? input.str() : undefined;
+      const result: Extract<CoreEffect, { kind: "listen" }> = {
+        kind: "listen",
+        contract: $contract,
+        schema: $schema,
+      };
+      if ($relay !== undefined) result.relay = $relay;
+      return result;
+    }
+    case 29: {
+      const result: Extract<CoreEffect, { kind: "unlisten" }> = { kind: "unlisten" };
+      return result;
+    }
+    case 30: {
+      const $key = input.bytes();
+      const $addresses = input.bytes();
+      const $relay = input.bool();
+      const result: Extract<CoreEffect, { kind: "dial" }> = {
+        kind: "dial",
+        key: $key,
+        addresses: $addresses,
+        relay: $relay,
+      };
+      return result;
+    }
+    case 31: {
+      const $link = input.u32();
+      const $bytes = input.bytes();
+      const result: Extract<CoreEffect, { kind: "transmit" }> = {
+        kind: "transmit",
+        link: $link,
+        bytes: $bytes,
+      };
+      return result;
+    }
+    case 32: {
+      const $link = input.u32();
+      const $refusal = input.bool() ? input.str() : undefined;
+      const result: Extract<CoreEffect, { kind: "unlink" }> = { kind: "unlink", link: $link };
+      if ($refusal !== undefined) result.refusal = $refusal;
+      return result;
+    }
+    default: {
+      const $open = input.bool();
+      const $links = input.u32();
+      const $refused = input.bool() ? input.str() : undefined;
+      const result: Extract<CoreEffect, { kind: "shared" }> = {
+        kind: "shared",
+        open: $open,
+        links: $links,
+      };
+      if ($refused !== undefined) result.refused = $refused;
       return result;
     }
   }

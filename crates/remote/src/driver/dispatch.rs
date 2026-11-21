@@ -189,6 +189,7 @@ impl Minting {
 struct Limit {
     records: usize,
     through: Option<u64>,
+    below: Option<u64>,
 }
 
 /// What the store holds to send now.
@@ -447,6 +448,9 @@ pub(crate) struct PushLane {
     held: Option<Held>,
     /// The reads the held state holds open (`super::held`).
     watch: super::held::Watch,
+    /// docs/spec/sync/peers.yaml, Return: the counter at and past which an open session holds
+    /// this device's records back.
+    pub(crate) shared: Option<u64>,
 }
 
 impl PushLane {
@@ -1078,10 +1082,11 @@ impl PushLane {
         .measure();
         let limit = Limit {
             records: carries,
-            through: match (self.reclaimed, failed.through()) {
-                (Some(reclaimed), Some(failed)) => Some(reclaimed.min(failed)),
-                (reclaimed, failed) => reclaimed.or(failed),
-            },
+            through: [self.reclaimed, failed.through()]
+                .into_iter()
+                .flatten()
+                .min(),
+            below: self.shared,
         };
         let (ready, cut, member) = match session
             .store
@@ -1175,6 +1180,7 @@ impl PushLane {
             if limit
                 .through
                 .is_some_and(|through| envelope.counter > through)
+                || limit.below.is_some_and(|below| envelope.counter >= below)
             {
                 break;
             }

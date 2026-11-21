@@ -11,7 +11,9 @@ import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
 /**
  * {@link Members}: the row of the device key `key`, which the caller proved it holds under its live
  * token as `principal`; one row a device, so the replica's row under an earlier key goes, and a
- * row that already says this writes nothing. A replica retired, a key one listed, or a replica
+ * row that already says this writes nothing. A key's first row of a principal takes the author
+ * index one past the principal's highest, which it keeps while it is listed, so no two of a
+ * principal's members share one. A replica retired, a key one listed, or a replica
  * bound to another principal holds none ({@link Retired}).
  */
 export const write = mutation({
@@ -46,10 +48,19 @@ export const write = mutation({
       .query("directory")
       .withIndex("by_key", (q) => q.eq("key", key))
       .unique();
-    const row = { key, principal, relay, writer };
+    if (held !== null && held.principal === principal) {
+      if (held.relay !== relay || held.writer !== writer)
+        await ctx.db.replace("directory", held._id, { ...held, relay, writer });
+      return null;
+    }
+    const highest = await ctx.db
+      .query("directory")
+      .withIndex("by_principal", (q) => q.eq("principal", principal))
+      .order("desc")
+      .first();
+    const row = { key, principal, index: (highest?.index ?? 0n) + 1n, relay, writer };
     if (held === null) await ctx.db.insert("directory", row);
-    else if (held.principal !== principal || held.relay !== relay || held.writer !== writer)
-      await ctx.db.replace("directory", held._id, row);
+    else await ctx.db.replace("directory", held._id, row);
     return null;
   },
 });
@@ -64,5 +75,7 @@ export const read = query({
         .query("directory")
         .withIndex("by_principal", (q) => q.eq("principal", principal))
         .collect()
-    ).map(({ key, relay }) => (relay === undefined ? { key } : { key, relay })),
+    ).map(({ key, index, relay }) =>
+      relay === undefined ? { key, index } : { key, index, relay },
+    ),
 });

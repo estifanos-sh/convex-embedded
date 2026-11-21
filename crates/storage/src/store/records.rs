@@ -707,7 +707,13 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         Table::Book => {
             keys.book_members(
                 IDENTITY,
-                &[([9; 32], Some("https://relay.example".to_owned()))],
+                &[(
+                    [9; 32],
+                    crate::Member {
+                        relay: Some("https://relay.example".to_owned()),
+                        index: 1,
+                    },
+                )],
             )?;
             keys.book_write(
                 &[9; 32],

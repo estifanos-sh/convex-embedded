@@ -25,7 +25,7 @@ bench = ["endpoint"]
 diagnostics = ["abi-jni"]
 # The iroh-compatible endpoint (`crates/endpoint`, its relay over the loop's byte stream) and the
 # loop's UDP and relay sockets (`src/endpoint`). Both ABIs and the Node addon enable it.
-endpoint = ["dep:bytes", "dep:endpoint", "endpoint/stream", "dep:libc"]
+endpoint = ["dep:bytes", "dep:endpoint", "endpoint/stream", "dep:libc", "dep:seal"]
 
 [dependencies]
 binding = { workspace = true }
@@ -37,6 +37,7 @@ kernel = { workspace = true }
 libc = { workspace = true, optional = true }
 mio = { workspace = true }
 pack = { workspace = true }
+seal = { workspace = true, optional = true }
 storage = { workspace = true }
 thiserror = { workspace = true, optional = true }
 value = { workspace = true, optional = true }

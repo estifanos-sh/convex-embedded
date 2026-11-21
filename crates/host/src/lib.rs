@@ -27,6 +27,8 @@ mod clock;
 #[cfg(feature = "endpoint")]
 pub mod endpoint;
 mod once;
+#[cfg(feature = "endpoint")]
+mod peer;
 mod performer;
 mod runner;
 
@@ -132,6 +134,8 @@ impl Host {
                 match core {
                     Ok((core, clock, wait, waker)) => {
                         let (inbox, events) = mpsc::channel();
+                        #[cfg(feature = "endpoint")]
+                        let peer = peer::Peer::new(inbox.clone(), Arc::clone(&waker));
                         let named = Named(NAMED.fetch_add(1, Ordering::Relaxed));
                         INBOXES
                             .write()
@@ -145,7 +149,16 @@ impl Host {
                                 },
                             );
                         opened.send(Ok(Self(named.0)));
-                        let stopped = Runner::new(core, events, wait, clock, performer).serve();
+                        let stopped = Runner::new(
+                            core,
+                            events,
+                            wait,
+                            clock,
+                            performer,
+                            #[cfg(feature = "endpoint")]
+                            peer,
+                        )
+                        .serve();
                         drop(named);
                         if let Some((stopped, result)) = stopped {
                             stopped.send(result);

@@ -24,7 +24,8 @@ import type { Holder } from "../../../../docs/spec/sync/auth/claims.yaml";
  * after the byte that says whether more is owed.
  *
  * `performer` names the effects a native platform performs itself and the inputs that complete
- * them. Every host reads effects and writes inputs in this one encoding; the host library's C ABI
+ * them, and `loop` the effects the native host loop performs on its own poll, never handed to a
+ * platform: the endpoint's (`crates/host/src/endpoint`). Every host reads effects and writes inputs in this one encoding; the host library's C ABI
  * hands a platform these effects apart from the rest of a turn (`crates/host/src/abi/c`), and React
  * Native's module reads them and writes their completions through the reader and writers generated
  * for it (`packages/embedded/cpp/ConvexEmbeddedPerformed.hpp`).
@@ -588,6 +589,20 @@ export const BINDING_DECLARATION = {
         // Members): while it is open the core wants the directory members of the partition the
         // store stands in, less itself, and each open is answered with \`browse\`.
         endpoint: { open: "bool", relay: "str?" },
+        // A session (docs/spec/sync/peers.yaml, Members): \`session\` opens one handle, or closes
+        // one, answered once the store's session stands as the handles left say: the first open
+        // opens it, so every later write of this device is framed, and the last close closes it,
+        // dropping every foreign cell (Closed). The endpoint's links: \`dialed\`, the dial of
+        // \`key\` the \`dial\` effect asked made \`link\`, none when it cannot be dialed;
+        // \`linked\`, the link's handshake completed with \`key\` proven; \`received\`, bytes of
+        // its stream, in order; \`writable\`, it takes bytes again; \`unlinked\`, it ended, \`ended\`
+        // the endpoint's name for why (a refusal's its reason, docs/spec/sync/peers.yaml, Gated).
+        session: { call: "u32", open: "bool" },
+        dialed: { key: "bytes", link: "u32?" },
+        linked: { link: "u32", key: "bytes", dialed: "bool" },
+        received: { link: "u32", bytes: "bytes" },
+        writable: { link: "u32" },
+        unlinked: { link: "u32", ended: "str" },
         // The host's secret slot (docs/spec/sync/keys.yaml, Slot): `slotted`, what the slot the
         // `slot` effect `op` named holds, none for an empty slot; `filled`, the `fill` effect
         // `op` wrote it.
@@ -697,6 +712,20 @@ export const BINDING_DECLARATION = {
         slot: { op: "u32", name: "str" },
         fill: { op: "u32", name: "str", secret: "bytes" },
         keyed: { key: "bytes?" },
+        // A session's endpoint and links (docs/spec/sync/peers.yaml, Members, Dialed, Link):
+        // \`listen\` opens the host's endpoint under the key \`keyed\` named, speaking wire contract
+        // \`contract\` and schema \`schema\` (Gated), and \`unlisten\` closes it, each answered with
+        // the \`endpoint\` input; \`dial\` dials \`key\` at \`addresses\`
+        // (\`found\`'s encoding) and through this endpoint's relay when \`relay\`, answered
+        // \`dialed\`; \`transmit\` writes \`bytes\` to the link's stream; \`unlink\` closes the link,
+        // with the \`EMBEDDED_PEER_REFUSED\` reason \`refusal\` as its close code when it names one;
+        // \`shared\`, where the session stands for its handles, each time it moves.
+        listen: { contract: "str", schema: "str", relay: "str?" },
+        unlisten: {},
+        dial: { key: "bytes", addresses: "bytes", relay: "bool" },
+        transmit: { link: "u32", bytes: "bytes" },
+        unlink: { link: "u32", refusal: "str?" },
+        shared: { open: "bool", links: "u32", refused: "str?" },
       },
     },
   },
@@ -706,6 +735,7 @@ export const BINDING_DECLARATION = {
   performer: {
     effects: ["connect", "send", "close", "upload", "download", "cancel", "fetch", "slot", "fill"],
     completions: ["connected", "closed", "uploaded", "downloaded", "fetched", "slotted", "filled"],
+    loop: ["listen", "unlisten", "dial", "transmit", "unlink", "browse"],
   },
   operations: {
     "identity.read": { returns: "IdentityState" },

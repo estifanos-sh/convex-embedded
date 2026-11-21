@@ -384,6 +384,12 @@ internal class Device private constructor(
       is CoreEffect.Slot -> slotted(effect.op, effect.name)
       is CoreEffect.Fill -> filled(effect.op, effect.name, effect.secret)
       is CoreEffect.Keyed -> Unit
+      is CoreEffect.Listen -> Unit
+      is CoreEffect.Unlisten -> Unit
+      is CoreEffect.Dial -> Unit
+      is CoreEffect.Transmit -> Unit
+      is CoreEffect.Unlink -> Unit
+      is CoreEffect.Shared -> Unit
     }
   }
 

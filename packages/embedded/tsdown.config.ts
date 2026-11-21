@@ -40,6 +40,7 @@ const entry = {
   local: "src/local.ts",
   "native/index": "src/native.ts",
   node: "src/node.ts",
+  peer: "src/peer.ts",
   "node/application": "src/node/application.ts",
   schema: "src/schema.ts",
   table: "src/table.ts",

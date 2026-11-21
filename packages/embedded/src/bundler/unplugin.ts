@@ -45,6 +45,15 @@ export interface ConvexEmbeddedPluginOptions extends Layout {
      */
     signingKey?: string;
   };
+  /** How the application's devices reach each other in a session. */
+  peers?: {
+    /**
+     * The iroh relay URLs (https://...) this application's devices link through when no LAN path
+     * exists, written into the application's generated code the deployment runs and handed to every
+     * device with the directory. None listed: a session links on the local network only.
+     */
+    relays?: readonly string[];
+  };
 }
 
 /** Bundler adapter methods supported by {@link convexEmbeddedUnplugin}. */
@@ -55,8 +64,8 @@ export type ConvexEmbeddedUnplugin = Pick<
 
 const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions | undefined, meta) => {
   const name = "convex-embedded";
-  const { pack, ...input } = options ?? {};
-  const plugin = new Plugin(input, process.cwd(), pack?.signingKey);
+  const { pack, peers, ...input } = options ?? {};
+  const plugin = new Plugin(input, process.cwd(), pack?.signingKey, peers?.relays);
   const { shell } = plugin;
   const executable = new Executable(plugin);
   const open = () => {

@@ -161,6 +161,10 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     return this.invoke("flush", []);
   }
 
+  share(open: boolean): Promise<void> {
+    return this.invoke("share", [open]);
+  }
+
   abstract hosted(name: string): boolean | undefined;
 
   query(ref: FunctionReference, args: Record<string, unknown> = {}, _options: RunOptions = {}) {

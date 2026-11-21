@@ -12,6 +12,7 @@ mod mdns;
 mod net;
 #[cfg(any(target_os = "linux", feature = "bench"))]
 mod responder;
+mod station;
 
 pub use ::endpoint::*;
 #[cfg(any(target_vendor = "apple", target_os = "linux", feature = "bench"))]
@@ -23,3 +24,4 @@ pub use mdns::Discovery;
 pub use net::{Net, Resolve};
 #[cfg(any(target_os = "linux", feature = "bench"))]
 pub use responder::Responder;
+pub use station::{Heard, Station};

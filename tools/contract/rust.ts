@@ -758,8 +758,8 @@ export class Rust {
   }
 
   /**
-   * `CoreEffect::peek`, which a native host's loop reads a turn's effects with: `taken`, which the
-   * loop answers itself, decoded whole; a `settle` as far as its call, for the loop to read its
+   * `CoreEffect::peek`, which a native host's loop reads a turn's effects with: `taken` and the
+   * effects `performer.loop` names, which the loop answers itself, decoded whole; a `settle` as far as its call, for the loop to read its
    * answer or pass it on; every other effect read past, its bytes left as they lie, the effects a
    * platform performs marked so the loop can hand them over apart. The bytes are the core's own,
    * so a skipped text is not checked as UTF-8. Each type a skipped field names gets the `skip`
@@ -770,7 +770,7 @@ export class Rust {
     if (root === undefined) return "";
     const effect = this.binding.shapes.find((shape) => shape.name === root.name);
     if (effect === undefined) return "";
-    const decoded = new Set(["taken"]);
+    const decoded = new Set(["taken", ...this.binding.performer.loop]);
     const performed = new Set(this.binding.performer.effects);
     const variants = effect.variants;
     const [settle] = variants.filter(([name]) => name === "settle");

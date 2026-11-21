@@ -10,6 +10,7 @@ import type {
   WatchHandler,
 } from "./types";
 import type { Slot } from "./slot";
+import type { NativeEndpoints, Shared } from "./peer";
 
 /**
  * What a store calls back on its host: the token source each client's provider was set to, the
@@ -41,12 +42,18 @@ export class Host {
    * key it does not hold yet.
    */
   readonly device = new Signal<Uint8Array | undefined>(undefined);
+  /** Where the store's session stands, as the core's `shared` effect last named it. */
+  readonly shared = new Signal<Shared>({ open: false, links: 0 });
 
   /**
    * `slot` is where this host keeps the device's key, one slot a principal; none where the
-   * platform under it performs the slot itself (React Native's module).
+   * platform under it performs the slot itself (React Native's module). `endpoints` opens the
+   * endpoint a session links through; none where the artifact has no endpoint.
    */
-  constructor(readonly slot?: Slot) {}
+  constructor(
+    readonly slot?: Slot,
+    readonly endpoints?: NativeEndpoints,
+  ) {}
 
   start(options: RemoteStartOptions): void {
     this.options = options;
