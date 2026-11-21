@@ -56,6 +56,9 @@ pub(crate) struct Watches {
     /// nodes would sit half full of it.
     watched: BTreeMap<Watch, Box<Watched>>,
     readers: Readers,
+    /// The watches by each table their refusal ranges over (docs/spec/queries/watches.yaml,
+    /// `OwnWrites`).
+    ranged: BTreeMap<String, BTreeSet<Watch>>,
     heard: Heard,
     /// The watches that owe a run.
     queued: BTreeSet<Watch>,
@@ -96,6 +99,7 @@ impl Watches {
             version: 0,
             watched: BTreeMap::new(),
             readers: Readers::default(),
+            ranged: BTreeMap::new(),
             heard: Heard::default(),
             queued: BTreeSet::new(),
             hosts: Hosts::default(),
@@ -164,6 +168,7 @@ impl Watches {
             return;
         };
         gone.view.unhear(watch, &mut self.heard);
+        unrange(&mut self.ranged, watch, gone.view.ranging());
         self.queued.remove(&watch);
         self.readers.delete(watch, &gone.reads);
         outbox.pay(watch);
@@ -505,28 +510,17 @@ impl Watches {
         );
         hit.retain(|watch| self.waits(*watch));
         let tables: BTreeSet<&str> = rows.iter().map(|row| row.table.as_str()).collect();
-        #[cfg(feature = "bench")]
-        let mut visited = 0;
-        hit.extend(
-            self.watched
-                .iter()
-                .filter(|(_, entry)| {
-                    #[cfg(feature = "bench")]
-                    {
-                        visited += 1;
-                    }
-                    entry
-                        .view
-                        .ranging()
-                        .iter()
-                        .any(|table| tables.contains(table.as_str()))
-                })
-                .map(|(watch, _)| *watch),
-        );
+        let ranging: BTreeSet<Watch> = tables
+            .iter()
+            .filter_map(|table| self.ranged.get(*table))
+            .flatten()
+            .copied()
+            .collect();
         #[cfg(feature = "bench")]
         {
-            self.kept_visits += visited;
+            self.kept_visits += ranging.len() as u64;
         }
+        hit.extend(ranging);
         if !hit.is_empty() {
             self.owe(hit, outbox);
         }
@@ -635,6 +629,17 @@ impl Watches {
             image = store.doc().image(table, id);
         });
         ran.and(image)
+    }
+}
+
+fn unrange(ranged: &mut BTreeMap<String, BTreeSet<Watch>>, watch: Watch, tables: &[String]) {
+    for table in tables {
+        if let Some(watches) = ranged.get_mut(table) {
+            watches.remove(&watch);
+            if watches.is_empty() {
+                ranged.remove(table);
+            }
+        }
     }
 }
 

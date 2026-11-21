@@ -17,10 +17,10 @@ use crate::handlers::tracker::{Copied, Paged, ReadEnd};
 use crate::handlers::{Done, Pins, ReadSet, Reads, stood};
 use crate::outbox::Outbox;
 
-use super::Watches;
 use super::heard::{Filed, Heard, Inbox};
 use super::retained::{Edits, Hold, Reading, Retained};
 use super::scope::{Held, Scope, Watch};
+use super::{Watches, unrange};
 
 /// The leading hex digits of a result's key, which every page of its query from one start shares.
 const SPAN: usize = 32;
@@ -1434,7 +1434,7 @@ impl Watches {
             },
             Hold::Archived | Hold::Free => false,
         };
-        view.ranging = match refused {
+        let ranging: Vec<String> = match refused {
             Some(Some(at)) => {
                 let tables = ranged(&reads.set);
                 if !own && store.remote().settled().written(&tables, at)? {
@@ -1444,6 +1444,11 @@ impl Watches {
             }
             _ => Vec::new(),
         };
+        unrange(&mut self.ranged, watch, &view.ranging);
+        for table in &ranging {
+            self.ranged.entry(table.clone()).or_default().insert(watch);
+        }
+        view.ranging = ranging;
         Ok((own, archived))
     }
 
