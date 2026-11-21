@@ -2,7 +2,7 @@ use super::scoped;
 use crate::keyspace::session::Chain;
 use crate::push::Frame;
 use crate::store::StorageError;
-use crate::store::session::{Given, Placed};
+use crate::store::session::{Decided, Given, Placed};
 use crate::types::CommitResult;
 
 scoped! {
@@ -78,6 +78,22 @@ impl Session<'_> {
     /// rejected.
     pub fn retract(&self, author: u32, counter: u64) -> Result<Option<CommitResult>, StorageError> {
         self.store.read(|txn| txn.session_retract(author, counter))
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the verdict this member holds of `frame`'s record,
+    /// `(rejected, inserts)`.
+    pub fn verdict(&self, frame: &Frame) -> Result<Option<Decided>, StorageError> {
+        self.store.read(|txn| txn.session_verdict(frame))
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the records of other members whose cells this member
+    /// still shows unfiled.
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's receiver lifetimes are not general enough for a path"
+    )]
+    pub fn undecided(&self) -> Result<Vec<(u32, u64)>, StorageError> {
+        self.store.read(|txn| txn.session_undecided())
     }
 
     /// docs/spec/sync/peers.yaml, Placed: an author's verdict frame named the hosted id its

@@ -78,6 +78,9 @@ pub enum Message {
     /// The end holds each author's frames through the counter: an author who left, whose frames
     /// the end that lacks them takes from the one that holds them.
     Holds(Vec<(u32, u64)>),
+    /// docs/spec/sync/peers.yaml, Released: the records of other members whose cells the end
+    /// still shows, each answered by the far end's verdict where it holds one.
+    Undecided(Vec<(u32, u64)>),
 }
 
 /// A frame's prior, its tag past 3 where a barrier follows the frame, which most frames lack.
@@ -202,13 +205,17 @@ impl Message {
                 out.u64(10);
                 pairs(out, holds);
             }
+            Self::Undecided(records) => {
+                out.u64(11);
+                pairs(out, records);
+            }
         }
     }
 
     /// Decodes one message's body.
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut input = Reader::new(bytes);
-        let message = match input.tag(11)? {
+        let message = match input.tag(12)? {
             0 => Self::Hello {
                 vector: decode_entries(&mut input)?,
             },
@@ -266,7 +273,8 @@ impl Message {
             7 => Self::Take(decode_pairs(&mut input)?),
             8 => Self::Leave(input.list(&mut |input| input.u32())?),
             9 => Self::Left(decode_pairs(&mut input)?),
-            _ => Self::Holds(decode_pairs(&mut input)?),
+            10 => Self::Holds(decode_pairs(&mut input)?),
+            _ => Self::Undecided(decode_pairs(&mut input)?),
         };
         input.finish()?;
         Ok(message)

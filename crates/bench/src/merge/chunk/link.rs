@@ -1,4 +1,4 @@
-//! `chunk link <topology|heal|carry|lanes|restart|partial|removed|identity|early|adopt|rank|reject|stranded|shared> [seeds]`: arch/p2p-h/lanes-records.md §L,
+//! `chunk link <topology|heal|carry|lanes|restart|partial|removed|identity|early|adopt|rank|reject|verdicts|stranded|shared> [seeds]`: arch/p2p-h/lanes-records.md §L,
 //! the link machine (`remote::link::Links`) on every member's real store, its links FIFO pipes
 //! that carry the bytes it writes one round later, and the deployment one more end that admits
 //! each author's records in counter order (docs/spec/sync/peers.yaml, Link, Tree, Chain,
@@ -1091,6 +1091,7 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
         "adopt" => Some(adopt()?),
         "rank" => Some(ranks()?),
         "reject" => Some(reject()?),
+        "verdicts" => Some(verdicts()?),
         "stranded" => Some(stranded()?),
         "shared" => Some(shared()?),
         _ => None,
@@ -1862,6 +1863,253 @@ fn reject() -> Out<serde_json::Value> {
     }))
 }
 
+/// The bytes `links` sends over `link`, its other effects dropped.
+fn over(links: &mut Links, link: u32) -> Vec<u8> {
+    links
+        .effects()
+        .filter_map(|effect| match effect {
+            Effect::Send { link: to, bytes } if to == link => Some(bytes),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// Two ends linked over link 1, their bytes carried until neither sends any.
+fn linked(
+    (one, one_store): (&mut Links, &storage::EmbeddedStore),
+    (two, two_store): (&mut Links, &storage::EmbeddedStore),
+    keys: ([u8; 32], [u8; 32]),
+) -> Out<()> {
+    one.opened(one_store, 1, keys.1, true).map_err(fail)?;
+    two.opened(two_store, 1, keys.0, true).map_err(fail)?;
+    loop {
+        let (to_two, to_one) = (over(one, 1), over(two, 1));
+        if to_two.is_empty() && to_one.is_empty() {
+            return Ok(());
+        }
+        two.received(two_store, 1, &to_two).map_err(fail)?;
+        one.received(one_store, 1, &to_one).map_err(fail)?;
+    }
+}
+
+/// An end's link 1 ends, its effects dropped.
+fn unlinked(links: &mut Links, store: &storage::EmbeddedStore) -> Out<()> {
+    links.ended(store, 1).map_err(fail)?;
+    links.effects().for_each(drop);
+    Ok(())
+}
+
+/// `verdict` heard by `links` from author 2 over link 9.
+fn heard(
+    links: &mut Links,
+    store: &storage::EmbeddedStore,
+    verdict: remote::link::wire::Verdict,
+) -> Out<()> {
+    links
+        .received(
+            store,
+            9,
+            &remote::link::wire::Message::Verdict(verdict).encode(),
+        )
+        .map_err(fail)?;
+    links.effects().for_each(drop);
+    Ok(())
+}
+
+/// docs/spec/sync/peers.yaml, Released: verdicts are kept by no end at rest, and a member away
+/// while they went round learns them as it links. At `k` rejected records of author 2 placed at
+/// members 0 and 1: both hear every verdict, then relink (the replay bytes); member 1 hears none,
+/// then links to member 0 (its `Undecided`, member 0's answers, its cells after); and a record
+/// whose run inserted a row, adopted at member 4 from the author's verdict and at member 5 from
+/// member 0's answer.
+fn verdicts() -> Out<serde_json::Value> {
+    use remote::link::wire::Verdict;
+    let keys = ([1_u8; 32], [2_u8; 32]);
+    let mut rows = Vec::new();
+    let mut held = true;
+    for k in [100_u64, 1000] {
+        let rejected = |counter: u64| Verdict {
+            author: 2,
+            counter,
+            rejected: true,
+            inserts: Vec::new(),
+        };
+        let open = |name: &str, me: u32| -> Out<(std::path::PathBuf, storage::EmbeddedStore)> {
+            let (dir, store) = kept(&format!("verdicts-{name}-{k}"), me)?;
+            let ids: Vec<(String, f64)> = (1..=k)
+                .map(|row| (super::effects::hosted(row), 0.0))
+                .collect();
+            store
+                .remote()
+                .page()
+                .write(super::effects::answer("docs", 1, &ids))
+                .map_err(fail)?;
+            let frames: Vec<Frame> = (1..=k)
+                .map(|counter| {
+                    wrote(
+                        (2, counter, counter),
+                        &super::effects::hosted(counter),
+                        &[("title", Value::String("peer".to_owned()))],
+                    )
+                })
+                .collect();
+            store.session().place(&frames, &[]).map_err(fail)?;
+            Ok((dir, store))
+        };
+        let (one_dir, one) = open("one", 0)?;
+        let (two_dir, two) = open("two", 1)?;
+        let mut first = Links::open(&one, 0, keys.0, true).map_err(fail)?;
+        let mut second = Links::open(&two, 1, keys.1, true).map_err(fail)?;
+        for (links, store) in [(&mut first, &one), (&mut second, &two)] {
+            links.opened(store, 9, [9; 32], true).map_err(fail)?;
+            links.effects().for_each(drop);
+        }
+        for counter in 1..=k {
+            heard(&mut first, &one, rejected(counter))?;
+            heard(&mut second, &two, rejected(counter))?;
+        }
+        let before = (first.counts.replayed, second.counts.replayed);
+        linked((&mut first, &one), (&mut second, &two), keys)?;
+        let replay = first.counts.replayed + second.counts.replayed - before.0 - before.1;
+        let rest = (first.kept(), second.kept());
+        let shown = (
+            one.session().undecided().map_err(fail)?.len(),
+            two.session().undecided().map_err(fail)?.len(),
+        );
+        drop((first, second, one, two));
+        std::fs::remove_dir_all(&one_dir).ok();
+        std::fs::remove_dir_all(&two_dir).ok();
+
+        let (one_dir, one) = open("away-one", 0)?;
+        let (two_dir, two) = open("away-two", 1)?;
+        let mut first = Links::open(&one, 0, keys.0, true).map_err(fail)?;
+        let mut second = Links::open(&two, 1, keys.1, true).map_err(fail)?;
+        first.opened(&one, 9, [9; 32], true).map_err(fail)?;
+        first.effects().for_each(drop);
+        for counter in 1..=k {
+            heard(&mut first, &one, rejected(counter))?;
+        }
+        let away = two.session().undecided().map_err(fail)?.len();
+        let asked = second.counts.replayed;
+        linked((&mut first, &one), (&mut second, &two), keys)?;
+        let asked = second.counts.replayed - asked;
+        let answered = first.counts.answered;
+        let after = two.session().undecided().map_err(fail)?.len();
+        let titled = (1..=k)
+            .filter(|row| {
+                shows(&two, &super::effects::hosted(*row))
+                    .is_ok_and(|shown| shown.get("title").is_some())
+            })
+            .count();
+        unlinked(&mut first, &one)?;
+        unlinked(&mut second, &two)?;
+        let again = (first.counts.replayed, second.counts.replayed);
+        linked((&mut first, &one), (&mut second, &two), keys)?;
+        let relinked = first.counts.replayed + second.counts.replayed - again.0 - again.1;
+        let kept_after = first.kept() + second.kept();
+        drop((first, second, one, two));
+        std::fs::remove_dir_all(&one_dir).ok();
+        std::fs::remove_dir_all(&two_dir).ok();
+        let row = json!({
+            "k": k,
+            "replayBytes": replay,
+            "keptAtRest": [rest.0, rest.1],
+            "undecidedAtRest": [shown.0, shown.1],
+            "away": away,
+            "askedBytes": asked,
+            "answered": answered,
+            "awayAfter": after,
+            "awayTitled": titled,
+            "relinkBytes": relinked,
+            "keptAfter": kept_after,
+        });
+        held &= replay == 0
+            && rest == (0, 0)
+            && shown == (0, 0)
+            && away == usize::try_from(k).unwrap_or(usize::MAX)
+            && answered == k
+            && after == 0
+            && titled == 0
+            && relinked == 0
+            && kept_after == 0;
+        rows.push(row);
+    }
+
+    let minted = id(DOCS, 6);
+    let hosted = super::effects::hosted(1);
+    let insert = super::effects::authored((2, 1, 1), &[], &[], Some((&minted, 1.0)));
+    let original = Verdict {
+        author: 2,
+        counter: 1,
+        rejected: false,
+        inserts: vec![(DOCS.to_owned(), minted.clone(), hosted.clone())],
+    };
+    let mut ends = Vec::new();
+    for (name, me) in [("insert-one", 0), ("insert-heard", 4), ("insert-asked", 5)] {
+        let (dir, store) = kept(&format!("verdicts-{name}"), me)?;
+        store
+            .session()
+            .place(std::slice::from_ref(&insert), &[])
+            .map_err(fail)?;
+        let mut links =
+            Links::open(&store, me, [u8::try_from(me).unwrap_or(0) + 1; 32], true).map_err(fail)?;
+        links.opened(&store, 9, [9; 32], true).map_err(fail)?;
+        links.effects().for_each(drop);
+        ends.push((dir, store, links));
+    }
+    let [
+        (one_dir, one, mut first),
+        (heard_dir, heard_store, mut heard_links),
+        (asked_dir, asked, mut asking),
+    ] = <[_; 3]>::try_from(ends).map_err(|_| "three ends".to_owned())?;
+    heard(&mut first, &one, original.clone())?;
+    heard(&mut heard_links, &heard_store, original.clone())?;
+    let mut answers = Vec::new();
+    first.opened(&one, 1, [4; 32], true).map_err(fail)?;
+    asking.opened(&asked, 1, [1; 32], true).map_err(fail)?;
+    loop {
+        let (to_asking, to_first) = (over(&mut first, 1), over(&mut asking, 1));
+        if to_asking.is_empty() && to_first.is_empty() {
+            break;
+        }
+        answers.extend_from_slice(&to_asking);
+        asking.received(&asked, 1, &to_asking).map_err(fail)?;
+        first.received(&one, 1, &to_first).map_err(fail)?;
+    }
+    let original_bytes = remote::link::wire::Message::Verdict(original).encode();
+    let rebuilt = answers
+        .windows(original_bytes.len())
+        .any(|window| window == original_bytes.as_slice());
+    let state = |store: &storage::EmbeddedStore| -> Out<serde_json::Value> {
+        Ok(json!({
+            "minted": shows(store, &minted)?,
+            "hosted": shows(store, &hosted)?,
+            "undecided": store.session().undecided().map_err(fail)?.len(),
+        }))
+    };
+    let (heard_state, asked_state) = (state(&heard_store)?, state(&asked)?);
+    let same = heard_state == asked_state;
+    let answered = first.counts.answered;
+    held &= rebuilt && same && asking.counts.answered == 0 && answered == 1;
+    drop((first, heard_links, asking, one, heard_store, asked));
+    for dir in [one_dir, heard_dir, asked_dir] {
+        std::fs::remove_dir_all(&dir).ok();
+    }
+    Ok(json!({
+        "case": "verdicts",
+        "held": held,
+        "rows": rows,
+        "insert": {
+            "rebuiltEqualsOriginal": rebuilt,
+            "answered": answered,
+            "heard": heard_state,
+            "asked": asked_state,
+            "same": same,
+        },
+    }))
+}
+
 /// docs/spec/sync/peers.yaml, Link: member 0 takes author 5's frames over its link to member 1,
 /// two of them waiting there on author 6's first frame; author 5 moves to member 2's side, the
 /// switch's `left` names both, and the link to member 1 closes before author 6's frame arrives
@@ -1986,6 +2234,7 @@ const fn kind(message: &remote::link::wire::Message) -> &'static str {
         Message::Leave(_) => "leave",
         Message::Left(_) => "left",
         Message::Holds(_) => "holds",
+        Message::Undecided(_) => "undecided",
     }
 }
 

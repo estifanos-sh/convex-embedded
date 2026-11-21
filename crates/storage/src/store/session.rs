@@ -128,6 +128,10 @@ impl<'f> Inserts<'f> {
     }
 }
 
+/// What a member decided of a record: whether a verdict named it rejected, and the hosted id of
+/// each row its run inserted, `(table, minted, hosted)`.
+pub(super) type Decided = (bool, Vec<(String, String, String)>);
+
 /// The frame's held writes, each naming its row by the place of the image that writes it.
 pub(super) fn held(images: &[Image], rows: &[HeldRow]) -> Result<Vec<HeldWrite>, StorageError> {
     let mut places: FxHashMap<(&str, &str), usize> = FxHashMap::default();
@@ -1034,6 +1038,10 @@ impl Txn<'_> {
             let Some(frame) = self.session_frame(author, counter)? else {
                 return Ok(None);
             };
+            let identity = self.identity_key.read();
+            self.driver
+                .keys(&mut |keys| keys.session_reject(&identity, author, counter))?;
+            drop(identity);
             if author == head.me {
                 return self.session_reverted(&frame);
             }
@@ -1238,6 +1246,76 @@ impl Txn<'_> {
             }
             self.session_commit(rows)
         })
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the verdict this member holds of `frame`'s record,
+    /// `(rejected, inserts)`: rejected where a verdict named it so here, else the hosted id of
+    /// each row its run inserted where this member maps every one; none otherwise. One rule for
+    /// every verdict an end sends of a record it did not just hear.
+    pub(super) fn session_verdict(&self, frame: &Frame) -> Result<Option<Decided>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            if keys.session_rejected(&identity, frame.author, frame.counter)? {
+                return Ok(Some((true, Vec::new())));
+            }
+            if frame.inserts.is_empty() {
+                return Ok(None);
+            }
+            let mut inserts = Vec::with_capacity(frame.inserts.len());
+            for insert in &frame.inserts {
+                let mapped = keys
+                    .id_mapping_read(&identity, &insert.table, &insert.local_id)?
+                    .and_then(|mapping| match mapping.mapping {
+                        IdMappingContent::Mapped { convex_id } => Some(convex_id),
+                        _ => None,
+                    });
+                let Some(hosted) = mapped else {
+                    return Ok(None);
+                };
+                inserts.push((insert.table.clone(), insert.local_id.clone(), hosted));
+            }
+            Ok(Some((false, inserts)))
+        })
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the records of other members whose cells this member
+    /// still shows with no verdict, each once: what it asks its links' verdicts of as a link
+    /// opens. One walk of the cells, which hold only what no answer has released; a record a row
+    /// of which a verdict mapped is decided.
+    pub(super) fn session_undecided(&self) -> Result<Vec<(u32, u64)>, StorageError> {
+        let Some(head) = self.session_head()? else {
+            return Ok(Vec::new());
+        };
+        let identity = self.identity_key.read();
+        let mut undecided = Vec::new();
+        let mut decided = BTreeSet::new();
+        self.driver.keys(&mut |keys| {
+            for (table, row, _, cell) in keys.session_cells(&identity)? {
+                if cell.did == Did::Adopted
+                    || cell.order.author == head.me
+                    || cell.order.author == Rank::UNASSIGNED
+                {
+                    continue;
+                }
+                let adopted = cell.did == Did::Inserted
+                    && keys
+                        .id_mapping_read(&identity, &table, &row)?
+                        .is_some_and(|mapping| {
+                            matches!(mapping.mapping, IdMappingContent::Mapped { .. })
+                        });
+                let record = (cell.order.author, cell.order.counter);
+                if adopted {
+                    decided.insert(record);
+                } else {
+                    undecided.push(record);
+                }
+            }
+            Ok(())
+        })?;
+        undecided.retain(|record| !decided.contains(record));
+        undecided.sort_unstable();
+        undecided.dedup();
+        Ok(undecided)
     }
 
     #[cfg(feature = "bench")]

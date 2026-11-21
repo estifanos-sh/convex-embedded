@@ -132,6 +132,12 @@ impl Fields<'_> {
             .read(|txn| Ok(!txn.fields_needs(fields)?.is_empty()))
     }
 
+    /// docs/spec/fields/log.yaml, Spent: a link opened; answers how many rows of other members
+    /// it asks the deployment's log of.
+    pub fn reask(&self) -> Result<usize, StorageError> {
+        self.store.read(|txn| txn.atomic(|| txn.fields_reasked()))
+    }
+
     /// docs/spec/fields/log.yaml, Spent: the rows to ask the deployment's log of, at most `limit`.
     pub fn asking(&self, limit: usize) -> Result<Vec<Asked>, StorageError> {
         self.store.read(|txn| txn.fields_asking(limit))

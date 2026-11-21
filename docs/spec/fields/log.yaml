@@ -727,9 +727,11 @@ Spent:
     rows and its replica's `readyThrough` moving in one transaction
     (`packages/embedded/src/component/fields.ts`, the commit's append and settle), so the member
     answers the row refused as a feed's refusal does. The question is kept in the store by the row's dot until the row is answered, so a
-    restart asks it again, and a member that links after the verdict hears it replayed as its
-    link opens (sync/peers.Link). A verdict is only the event that asks: a forged one opens one
-    query the deployment answers, and moves nothing.
+    restart asks it again; and as a link opens the member asks it of every row of another writer it
+    holds unanswered, for a verdict may have gone round while it was away (sync/peers.Released),
+    so the question costs what the member holds and nothing at rest. A verdict or a link's open is
+    only the event that asks: a forged verdict opens one query the deployment answers, and moves
+    nothing.
   from:
     [Feed, Owed, sync/peers.Placed, sync/peers.Link, mutations/admission.Verdict, principles.Events]
 

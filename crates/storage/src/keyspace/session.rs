@@ -4,8 +4,9 @@
 //! - head: `[Session][identity]` → the member's index and the greatest stamp it has given or
 //!   placed; held while a session is open; and `[Session][identity][writer]` → the member whose
 //!   frames carry that field writer's rows;
-//! - frames: `[SessionFrames][identity][author][counter]` → whether the member knows the author's
-//!   chain through the frame (Chain), the chain (8 bytes, zero where unknown) and the frame, encoded: an author's last key is its entry
+//! - frames: `[SessionFrames][identity][author][counter]` → flags (the member knows the author's
+//!   chain through the frame (Chain), and a verdict named the record rejected (Released)), the
+//!   chain (8 bytes, zero where unknown) and the frame, encoded: an author's last key is its entry
 //!   in the member's vector (Link), so no vector is kept beside them;
 //! - cells: `[SessionCells][identity][table][row][field]` → the key of the write a field shows and
 //!   what the field held before the session's first write to it; the field `""` is the row's own
@@ -217,15 +218,20 @@ pub(crate) enum Wait {
 }
 
 /// A held frame's record: whether its chain is known, the chain, and the frame.
+/// A frame record's first byte: the author's chain through it is known.
+const KNOWN: u8 = 1;
+/// A frame record's first byte: a verdict named the record rejected (docs/spec/sync/peers.yaml,
+/// Released).
+const REJECTED: u8 = 2;
+
 fn chained(bytes: &[u8]) -> Result<(Frame, Option<Chain>), StorageError> {
     let mut input = Reader::new(bytes);
-    let known = input.byte().map_err(|_| corrupt("a chain"))?;
+    let flags = input.byte().map_err(|_| corrupt("a chain"))?;
     let chain = input.array::<8>().map_err(|_| corrupt("a chain"))?;
-    let chain = match known {
-        0 => None,
-        1 => Some(chain),
-        _ => return Err(corrupt("a chain")),
-    };
+    if flags & !(KNOWN | REJECTED) != 0 {
+        return Err(corrupt("a chain"));
+    }
+    let chain = (flags & KNOWN != 0).then_some(chain);
     let frame = Frame::decode(&mut input).map_err(|_| corrupt("a frame"))?;
     Ok((frame, chain))
 }
@@ -424,11 +430,47 @@ impl Keys<'_> {
         let mut bytes = out.finish();
         let chain = prior.map(|prior| prior.chain(bytes.get(9..).unwrap_or_default()));
         if let (Some(chain), Some(head)) = (chain, bytes.get_mut(..9)) {
-            head[0] = 1;
+            head[0] = KNOWN;
             head[1..].copy_from_slice(&chain);
         }
         self.write(key, bytes);
         Ok((length, chain))
+    }
+
+    /// Marks `author`'s frame `counter` rejected; nothing where the member holds no such frame.
+    pub(crate) fn session_reject(
+        &mut self,
+        identity: &str,
+        author: u32,
+        counter: u64,
+    ) -> Result<(), StorageError> {
+        let Some(mut bytes) = self.read(self.frame_key(identity, author, counter)?)? else {
+            return Ok(());
+        };
+        let Some(flags) = bytes.first_mut() else {
+            return Err(corrupt("a chain"));
+        };
+        if *flags & REJECTED != 0 {
+            return Ok(());
+        }
+        *flags |= REJECTED;
+        let key = self.frame_key(identity, author, counter)?.into_bytes();
+        self.write(key, bytes);
+        Ok(())
+    }
+
+    /// Whether a verdict named `author`'s record `counter` rejected here: one point read.
+    pub(crate) fn session_rejected(
+        &self,
+        identity: &str,
+        author: u32,
+        counter: u64,
+    ) -> Result<bool, StorageError> {
+        let mut rejected = false;
+        self.read_with(self.frame_key(identity, author, counter)?, &mut |bytes| {
+            rejected = bytes.first().is_some_and(|flags| flags & REJECTED != 0);
+        })?;
+        Ok(rejected)
     }
 
     fn cell_key(
@@ -688,6 +730,44 @@ impl Keys<'_> {
             },
         )?;
         Ok(out)
+    }
+
+    /// Every field row of another member the partition holds unanswered, `(place, writer,
+    /// counter)`: one walk of the rows no answer has released.
+    pub(crate) fn session_placed(
+        &self,
+        identity: &str,
+    ) -> Result<Vec<(FieldPlace, sequence::Writer, u64)>, StorageError> {
+        let prefix = self.scoped(Table::FieldPending, identity)?;
+        let mut held = Vec::new();
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut key, _| {
+                let table = self.named(Kind::Table, key.ordinal()?)?;
+                let id = read_id(&mut key, &table)?;
+                let field = self.named(Kind::Field, key.ordinal()?)?;
+                let writer = <[u8; sequence::WRITER]>::try_from(key.fixed(sequence::WRITER)?)
+                    .map_err(|_| corrupt("a held row's writer"))?;
+                let counter = key
+                    .fixed(8)?
+                    .as_array::<8>()
+                    .copied()
+                    .map(u64::from_be_bytes)
+                    .ok_or_else(|| corrupt("a held row's counter"))?;
+                held.push(((table, id, field), sequence::Writer(writer), counter));
+                Ok(true)
+            },
+        )?;
+        let mut placed = Vec::with_capacity(held.len());
+        for row in held {
+            if self.session_author(identity, &row.1)?.is_some() {
+                placed.push(row);
+            }
+        }
+        Ok(placed)
     }
 
     /// How many field rows of the partition's frames wait.

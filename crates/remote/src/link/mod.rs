@@ -86,6 +86,10 @@ pub struct Counts {
     pub carried: u64,
     pub carried_bytes: u64,
     pub verdicts: u64,
+    /// Bytes of the verdicts and the `Undecided` an end sends as a link's `hello` arrives.
+    pub replayed: u64,
+    /// Verdicts sent answering a far end's `Undecided`.
+    pub answered: u64,
     pub notes: u64,
     pub refused: u64,
     pub pushed: u64,
@@ -322,6 +326,7 @@ pub struct Links {
     /// link that told it, which hears none of them back: one message a link for every admission
     /// the effects since the last drain carry.
     told: BTreeMap<u32, (u64, Option<u32>)>,
+    /// Verdicts on records whose frame this end does not hold yet, each taken when it is placed.
     verdicts: BTreeMap<(u32, u64), Verdict>,
     /// The link each author's frames last came over: the tree's way toward it.
     via: BTreeMap<u32, u32>,
@@ -815,6 +820,26 @@ impl Links {
             }
             Message::Frame { .. } => Ok(()),
             Message::Verdict(verdict) => self.verdict(store, verdict, Some(link)),
+            Message::Undecided(records) => {
+                for (author, counter) in records {
+                    let Some(frame) = store.session().frame(author, counter)? else {
+                        continue;
+                    };
+                    let Some((rejected, inserts)) = store.session().verdict(&frame)? else {
+                        continue;
+                    };
+                    let bytes = Message::Verdict(Verdict {
+                        author,
+                        counter,
+                        rejected,
+                        inserts,
+                    })
+                    .encode();
+                    self.counts.answered += 1;
+                    self.send(link, bytes);
+                }
+                Ok(())
+            }
             Message::Note(note) => {
                 if self.heard(note.clone()) {
                     let bytes = Message::Note(note).encode();
@@ -868,15 +893,21 @@ impl Links {
             return Ok(());
         };
         open.hello = true;
-        let verdicts: Vec<Vec<u8>> = self
+        let mut replay: Vec<Vec<u8>> = self
             .verdicts
             .values()
             .map(|verdict| Message::Verdict(verdict.clone()).encode())
             .collect();
-        for bytes in verdicts {
-            self.counts.verdicts += 1;
+        self.counts.verdicts += replay.len() as u64;
+        let undecided = store.session().undecided()?;
+        if !undecided.is_empty() {
+            replay.push(Message::Undecided(undecided).encode());
+        }
+        for bytes in replay {
+            self.counts.replayed += bytes.len() as u64;
             self.send(link, bytes);
         }
+        store.fields().reask()?;
         self.custody();
         self.push();
         self.rechoose();
@@ -1046,6 +1077,7 @@ impl Links {
             .collect();
         for verdict in &decided {
             self.decide(store, verdict)?;
+            self.verdicts.remove(&(verdict.author, verdict.counter));
         }
         if !rose.is_empty() {
             let bytes = Message::Holds(rose.into_iter().collect()).encode();
@@ -1325,12 +1357,21 @@ impl Links {
         if self.verdicts.contains_key(&key) {
             return Ok(());
         }
+        let frame = store.session().frame(verdict.author, verdict.counter)?;
+        if let Some(frame) = &frame
+            && from.is_some()
+            && store.session().verdict(frame)?.is_some()
+        {
+            return Ok(());
+        }
         self.decide(store, &verdict)?;
         if !verdict.rejected && verdict.inserts.is_empty() {
             return Ok(());
         }
         let bytes = Message::Verdict(verdict.clone()).encode();
-        self.verdicts.insert(key, verdict);
+        if frame.is_none() {
+            self.verdicts.insert(key, verdict);
+        }
         for link in self.tree.clone() {
             if Some(link) != from {
                 self.counts.verdicts += 1;
@@ -1508,10 +1549,24 @@ impl Links {
                 }
             };
             open.sent.insert(frame.author, frame.counter);
+            let decided = store.session().verdict(&frame)?;
+            let (author, counter) = (frame.author, frame.counter);
             let bytes = Message::Frame { prior, frame, past }.encode();
             self.counts.frames += 1;
             self.counts.frame_bytes += bytes.len() as u64;
             out.extend_from_slice(&bytes);
+            if let Some((rejected, inserts)) = decided {
+                self.counts.verdicts += 1;
+                out.extend_from_slice(
+                    &Message::Verdict(Verdict {
+                        author,
+                        counter,
+                        rejected,
+                        inserts,
+                    })
+                    .encode(),
+                );
+            }
         }
         if !open.owed.is_empty() {
             let left = std::mem::take(&mut open.owed)
@@ -1744,6 +1799,13 @@ impl Links {
             })
             .map(|(pair, _)| *pair)
             .collect()
+    }
+
+    /// The verdicts this end keeps for frames it does not hold yet.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn kept(&self) -> usize {
+        self.verdicts.len()
     }
 
     /// The spanning tree this end holds, each link as its two keys in order.

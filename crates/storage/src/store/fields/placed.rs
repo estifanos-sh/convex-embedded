@@ -370,6 +370,21 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// docs/spec/fields/log.yaml, Spent: a link opened, so each row of another member this
+    /// member holds unanswered is asked of the deployment's log, for a verdict on its record may
+    /// have gone round while this member was away; a row the log holds or will hold answers
+    /// nothing until its feed does.
+    pub(in crate::store) fn fields_reasked(&self) -> Result<usize, StorageError> {
+        let identity = self.fields_identity();
+        self.driver.keys(&mut |keys| {
+            let placed = keys.session_placed(&identity)?;
+            for (place, writer, counter) in &placed {
+                keys.session_ask_write(at_place(&identity, place), writer, *counter)?;
+            }
+            Ok(placed.len())
+        })
+    }
+
     /// The rows asked of the deployment's log, at most `limit`: each goes at its answer.
     pub(in crate::store) fn fields_asking(&self, limit: usize) -> Result<Vec<Asked>, StorageError> {
         let identity = self.fields_identity();

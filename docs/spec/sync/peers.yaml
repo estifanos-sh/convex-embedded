@@ -299,7 +299,15 @@ Released:
     Applied), each field released alone, or the author's verdict frame names the record `rejected`,
     which takes its fields back to the deployment's last answer (sync/pages.yaml, Rejected). An
     author sends a verdict frame only for a record rejected or one whose run inserted (Placed): an
-    accepted record that inserted nothing has none, the deployment's answer releasing its cells. A cell
+    accepted record that inserted nothing has none, the deployment's answer releasing its cells.
+    A verdict goes round the tree once as it is heard and is then kept by no end in memory, only
+    as what the end decided of the frame it holds: the frame's record marked rejected, or the
+    hosted id its map holds of each row the run inserted; one heard before its frame is kept
+    until the frame is placed. Every verdict an end sends of a record it did not just hear is
+    read from that one fact of its frame: after the frame on each link it streams it on, and in
+    answer to a link's `Undecided`, the records whose cells the far end still shows, which each
+    end sends as a link opens. A member away while a verdict went round so learns it at its
+    next link, and the exchange costs what the members still show: nothing at rest. A cell
     an answer does not carry stays over it and takes it as its base, and one on a row the member did
     not hold shows over that row's first answer; a row another member's delete stands on stays
     deleted while the deployment's answer carries it, mapped and with no document, as a pending
