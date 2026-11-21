@@ -69,6 +69,8 @@ pub static COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 #[cfg(feature = "bench")]
 pub static FILES: lsm::counted::Counts = lsm::counted::Counts::new();
 #[cfg(feature = "bench")]
+pub use store::Ranked;
+#[cfg(feature = "bench")]
 pub use store::Samples;
 pub use store::views::deployment::Epoch;
 pub use store::views::fields::Fields;

@@ -12,7 +12,8 @@
 //!   each only under its own author's later frame;
 //! - a record to push crosses a link only by custody or need, in format (a);
 //! - a record waits to be pushed for its insert dependencies, until each is admitted, or its
-//!   record arrives and is admitted, or its author leaves the link set.
+//!   record arrives and is admitted, or a note names its author and its author leaves the link
+//!   set.
 
 mod tree;
 pub mod wire;
@@ -603,7 +604,10 @@ impl Links {
                 }
                 Ok(())
             }
-            Message::Carried { to, frame, push } => self.carried(store, link, to, frame, *push),
+            Message::Carried { to, frame, push } => {
+                self.carried(link, to, frame, *push);
+                Ok(())
+            }
             Message::Admitted(admitted) => {
                 let mut moved = Vec::new();
                 for (author, counter) in admitted {
@@ -879,26 +883,19 @@ impl Links {
         self.send(link, bytes);
     }
 
-    fn carried(
-        &mut self,
-        store: &EmbeddedStore,
-        link: u32,
-        to: Option<u32>,
-        frame: Frame,
-        push: Push,
-    ) -> Result<(), StorageError> {
+    /// A record to push reached this end: it is held, never placed, since its frame reaches
+    /// the end by the stream in its causal place (docs/spec/sync/peers.yaml, Carried).
+    fn carried(&mut self, link: u32, to: Option<u32>, frame: Frame, push: Push) {
         let key = (frame.author, frame.counter);
         if let Some(open) = self.ends.get_mut(&link) {
             open.carried.insert(key);
         }
-        let mut frames = vec![frame.clone()];
-        self.place(store, link, &mut frames, &mut Vec::new())?;
         if self
             .admitted
             .get(&key.0)
             .is_some_and(|through| *through >= key.1)
         {
-            return Ok(());
+            return;
         }
         self.records.entry(key).or_insert(Record { frame, push });
         match to {
@@ -912,7 +909,6 @@ impl Links {
             _ => self.custody(),
         }
         self.push();
-        Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Carried (custody): with this member's lane down, each record it
@@ -951,8 +947,9 @@ impl Links {
 
     /// docs/spec/sync/peers.yaml, Return: with the lane up, each record this member holds that
     /// the deployment lacks is pushed in stamp order, once its insert dependencies are admitted,
-    /// or their authors left the link set with no record of them here; an author's records go one
-    /// at a time.
+    /// or their authors left the link set with no record of them here; an author no note has
+    /// named has not left, so its dependants wait for the note; an author's records go one at a
+    /// time.
     fn push(&mut self) {
         if !self.lane {
             return;
@@ -984,7 +981,7 @@ impl Links {
                 let left = self
                     .authors
                     .get(&need.author)
-                    .is_none_or(|key| !self.reached.contains(key));
+                    .is_some_and(|key| !self.reached.contains(key));
                 !admitted && (!left || self.records.contains_key(&(need.author, need.counter)))
             });
             busy.insert(key.0);

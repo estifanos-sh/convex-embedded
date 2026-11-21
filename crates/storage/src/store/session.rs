@@ -30,6 +30,10 @@ pub struct Placed {
     pub forked: Vec<(u32, u64)>,
 }
 
+/// A cell, `(table, row, field)`, and the ranks it names, the one it shows first.
+#[cfg(feature = "bench")]
+pub type Ranked = ((String, String, String), Vec<Rank>);
+
 /// What a frame's sender said its author's chain stood at before it, where the member may not
 /// hold the frame before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -644,6 +648,7 @@ impl Txn<'_> {
                 }
                 Did::Inserted => inserted = true,
                 Did::Wrote => {}
+                Did::Adopted => return Ok(()),
             }
         }
         let staged = self.session_staged(rows, table, id)?;
@@ -700,7 +705,10 @@ impl Txn<'_> {
         let row = self
             .driver
             .keys(&mut |keys| keys.session_cell(&identity, table, id, ROW))?;
-        if row.as_ref().is_some_and(|cell| cell.did == Did::Deleted) {
+        if row
+            .as_ref()
+            .is_some_and(|cell| matches!(cell.did, Did::Deleted | Did::Adopted))
+        {
             placed.lost += fields.len();
             return Ok(());
         }
@@ -830,6 +838,23 @@ impl Txn<'_> {
             .iter()
             .filter(|(_, _, _, cell)| cell.order.author == author)
             .count())
+    }
+
+    /// Every cell, `(table, row, field)`, with the ranks it names, the one it shows first.
+    #[cfg(feature = "bench")]
+    pub(super) fn session_ranks(&self) -> Result<Vec<Ranked>, StorageError> {
+        let identity = self.identity_key.read();
+        let cells = self
+            .driver
+            .keys(&mut |keys| keys.session_cells(&identity))?;
+        Ok(cells
+            .into_iter()
+            .map(|(table, id, field, cell)| {
+                let mut ranks = vec![cell.order];
+                ranks.extend(cell.deletes);
+                ((table, id, field), ranks)
+            })
+            .collect())
     }
 
     /// The field cells waiting on a row the member holds no insert or delete of and does not
@@ -978,7 +1003,8 @@ impl Txn<'_> {
     /// docs/spec/sync/peers.yaml, Placed: an author's verdict frame named the hosted id its
     /// record's run gave each row it inserted, `(table, minted, hosted)`. A row this member placed
     /// under the minted id is filed as that pair, so the row's answer lands on it; where the answer
-    /// landed first, under the hosted id, the placed row goes and the answer's stands.
+    /// landed first, under the hosted id, the placed row goes and the answer's stands, its cell
+    /// kept as adopted so the author's later writes to the minted id place nothing.
     pub(super) fn session_adopt(
         &self,
         inserts: &[(String, String, String)],
@@ -994,22 +1020,28 @@ impl Txn<'_> {
                 let cell = self
                     .driver
                     .keys(&mut |keys| keys.session_cell(&identity, table, minted, ROW))?;
-                if !cell
-                    .is_some_and(|cell| cell.did == Did::Inserted && cell.order.author != head.me)
-                {
+                let Some(cell) =
+                    cell.filter(|cell| cell.did == Did::Inserted && cell.order.author != head.me)
+                else {
                     continue;
-                }
+                };
                 match self.id_hosted(table, hosted)? {
                     Some(mapping) if mapping.local_id == *minted => {}
                     Some(_) => {
                         let staged = self.session_staged(&mut rows, table, minted)?;
                         staged.present = false;
                         staged.changed = true;
+                        let adopted = Cell {
+                            did: Did::Adopted,
+                            base: Base::Inserted,
+                            deletes: Vec::new(),
+                            ..cell
+                        };
                         self.driver.keys(&mut |keys| {
                             for (field, _) in keys.session_row_cells(&identity, table, minted)? {
                                 keys.session_cell_delete(&identity, table, minted, &field)?;
                             }
-                            Ok(())
+                            keys.session_cell_write(&identity, table, minted, ROW, &adopted)
                         })?;
                     }
                     None => self.id_write(&IdMapping {

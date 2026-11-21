@@ -35,7 +35,9 @@ Placed:
     minted, and the author's verdict frame names the hosted id its record's run gave the row, which
     the member files as a pair (storage/ids.md, Named) so the row's answer lands on the placed row
     and not beside it; where that answer landed first, under the hosted id, the placed row goes
-    and the answer's stands, so the row shows once in either order.
+    and the answer's stands, so the row shows once in either order, and the member keeps the
+    minted id's cell as adopted: a later write or delete its author's frames make to the minted id
+    places nothing and holds no cell, the deployment's answers to the author's records carrying it.
   from: [Effects, Stamp, fields/ids.Named, principles.Deterministic]
   source:
     - name: Conflict-free replicated data types
@@ -300,8 +302,11 @@ Return:
     replica) and a member's pull names the fingerprints it holds; any member with its lane up pushes
     what the deployment lacks, in causal order, each record carried as another replica of the
     member's own principal (mutations/admission.yaml, Carried), a creator's batch answered before the
-    batch that read its row.
-  from: [Link, mutations/admission.Carried, mutations/admission.Verdict, principles.NoLoss]
+    batch that read its row. A record whose run read a row another member inserted is pushed once
+    that insert is admitted, or once its author has left the link set with no record of it here; an
+    author no link note (Tree) has named is not known to have left, so the record waits for the
+    note.
+  from: [Link, Tree, mutations/admission.Carried, mutations/admission.Verdict, principles.NoLoss]
 
 Carried:
   rule: >-
@@ -309,8 +314,10 @@ Carried:
     farther from the deployment than a sender whose lane is down (distance 1 with the lane up, else 1
     plus the nearest neighbour's, infinite with none, re-sent in `hello` on the lane's event); or by
     need, the far end holding a record whose run read a row this record inserts, named by the insert
-    key on its frame; with every member online no record to carry crosses a link.
-  from: [Return, principles.Cost, principles.Events]
+    key on its frame; with every member online no record to carry crosses a link. An end holds a
+    carried record only to push it and never places it, since a record crosses outside the stream:
+    its frame reaches the end by the stream, in its causal place (Link).
+  from: [Return, Link, principles.Cost, principles.Events]
 
 Held:
   rule: >-

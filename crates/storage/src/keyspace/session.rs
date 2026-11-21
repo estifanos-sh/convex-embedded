@@ -77,6 +77,10 @@ pub(crate) enum Did {
     Wrote = 0,
     Inserted = 1,
     Deleted = 2,
+    /// The row another member inserted is filed under the deployment's answer, which landed
+    /// before its author's verdict (docs/spec/sync/peers.yaml, Placed): its author's later
+    /// writes to the id it minted place nothing, the answer carrying them.
+    Adopted = 3,
 }
 
 /// What a retraction puts back for a cell: what its field, or for the row's own cell its row,
@@ -157,6 +161,7 @@ impl Cell {
             0 => Did::Wrote,
             1 => Did::Inserted,
             2 => Did::Deleted,
+            3 => Did::Adopted,
             _ => return Err(corrupt("a cell's write")),
         };
         let base = match (values.int()?, values.opt_value()?) {

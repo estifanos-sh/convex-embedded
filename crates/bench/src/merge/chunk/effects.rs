@@ -903,12 +903,16 @@ pub(super) fn number(row_id: &str) -> Option<u64> {
         .and_then(|bits| u64::try_from(bits).ok())
 }
 
-fn hosted(number: u64) -> String {
+pub(super) fn hosted(number: u64) -> String {
     crate::scale::store::convex_id(usize::try_from(number).unwrap_or(usize::MAX))
 }
 
 /// The deployment's answer of `rows`, each `(id, slug)`, under `subscription`, at `clock`.
-fn answer(subscription: &str, clock: i64, rows: &[(String, f64)]) -> storage::RemotePageWrite {
+pub(super) fn answer(
+    subscription: &str,
+    clock: i64,
+    rows: &[(String, f64)],
+) -> storage::RemotePageWrite {
     storage::RemotePageWrite {
         withheld: Vec::new(),
         subscription: subscription.to_owned(),
@@ -954,7 +958,7 @@ fn answer(subscription: &str, clock: i64, rows: &[(String, f64)]) -> storage::Re
 
 /// Author `author`'s frame `counter` at `stamp`: a slug written to each of `slugs`, each row
 /// of `deletes` deleted, and `insert` inserted with its slug.
-fn authored(
+pub(super) fn authored(
     (author, counter, stamp): (u32, u64, u64),
     slugs: &[(&str, f64)],
     deletes: &[&str],

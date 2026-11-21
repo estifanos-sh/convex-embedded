@@ -63,6 +63,8 @@ pub mod walk;
 pub use migration::target::Target;
 #[cfg(feature = "bench")]
 pub use records::Samples;
+#[cfg(feature = "bench")]
+pub use session::Ranked;
 pub use session::{Given, Placed};
 pub(crate) use txn::Txn;
 pub use views::{FieldAt, doc::Builds, doc::Built, doc::Documents, maintenance::MaintenanceStep};
