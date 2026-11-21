@@ -40,7 +40,11 @@ impl Values {
     /// Whether `value` holds a commit timestamp placeholder anywhere.
     #[must_use]
     pub fn pending(value: &Value) -> bool {
-        let mut stack = vec![value];
+        let mut stack = match value {
+            Value::CommitTs => return true,
+            Value::Array(_) | Value::Object(_) => vec![value],
+            _ => return false,
+        };
         while let Some(next) = stack.pop() {
             match next {
                 Value::CommitTs => return true,
