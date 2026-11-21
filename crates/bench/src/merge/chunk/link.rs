@@ -1,4 +1,4 @@
-//! `chunk link <topology|heal|carry|custody|restart|identity|early|adopt|rank> [seeds]`: arch/p2p-h/lanes-records.md §L,
+//! `chunk link <topology|heal|carry|custody|restart|partial|removed|identity|early|adopt|rank|reject|stranded> [seeds]`: arch/p2p-h/lanes-records.md §L,
 //! the link machine (`remote::link::Links`) on every member's real store, its links FIFO pipes
 //! that carry the bytes it writes one round later, and the deployment one more end that admits
 //! each author's records in counter order (docs/spec/sync/peers.yaml, Link, Tree, Chain,
@@ -17,12 +17,23 @@
 //! - `restart`: every lane down, member 0 leaves for good with its records unpushed, then every
 //!   other member restarts (its links' memory gone, its store kept) until member 1's lane rises:
 //!   every other member's record admitted, though no note names member 0 any more;
+//! - `partial`: a cycle of 8, member 0 partitioned for the middle third, member 4 restarting
+//!   inside the partition, member 0 at its heal and member 6 eight rounds after (each its links'
+//!   memory gone, its store kept), lanes up and every lane down: no link note hidden by one its end
+//!   made before restarting, every frame placed and every record pushed;
+//! - `removed`: a mesh of 4 whose account removes member 3's device a third of the way in, the
+//!   deployment refusing its records from then: no other member places a frame of it after, or
+//!   holds it in its link set, and every other member's record is pushed;
 //! - `identity`: an author that sends two frames at one counter, and a key the directory does not
 //!   name, each refused `identity`;
 //! - `early`: a record carried before any note names the author of an insert it read waits for
 //!   that note;
 //! - `adopt`: an author's later write to a row it inserted, the verdict before the deployment's
 //!   answer and the answer first;
+//! - `reject`: an author's own record and its frame on another member, over a cell a third member
+//!   wrote, both rejected, then a frame below it: the two rows, and the trace each keeps;
+//! - `stranded`: two frames waiting on a link for another author's frame when their author's
+//!   switch off that link is answered and the link closes: both still place;
 //! - `rank`: two members placing one set of frames in opposite orders, then a verdict and
 //!   retractions, name one set of ranks.
 //!
@@ -98,11 +109,25 @@ struct Run {
     lanes: Lanes,
     /// Member 1 sends a second frame at one of its counters to member 2.
     equivocate: bool,
-    /// Member 0 leaves for good a third of the way in, its records unpushed, and every other
-    /// member restarts four rounds later: its links' memory goes, its store stays.
-    restart: bool,
+    churn: Churn,
     seed: u64,
 }
+
+/// What happens to the members beside their links.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Churn {
+    None,
+    /// Member 0 leaves for good a third of the way in, its records unpushed, and every other
+    /// member restarts four rounds later: its links' memory goes, its store stays.
+    Restart,
+    /// Members 4, 0 and 6 restart in turn: inside the partition, at its heal and after it.
+    Partial,
+    /// The account removes member `REMOVED`'s device a third of the way in.
+    Remove,
+}
+
+/// The member whose device `Churn::Remove` removes.
+const REMOVED: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lanes {
@@ -160,6 +185,9 @@ fn encoded(push: &Push) -> u64 {
 #[derive(Default)]
 struct Deployment {
     ready: BTreeMap<u32, u64>,
+    /// An author whose replica is retired, its records refused.
+    retired: Option<u32>,
+    refused: u64,
     pushed: u64,
     again: u64,
     gaps: u64,
@@ -169,6 +197,10 @@ struct Deployment {
 impl Deployment {
     fn push(&mut self, author: u32, counter: u64, frame: Option<&Frame>) -> bool {
         self.pushed += 1;
+        if self.retired == Some(author) {
+            self.refused += 1;
+            return false;
+        }
         let ready = self.ready.get(&author).copied().unwrap_or_default();
         if counter <= ready {
             self.again += 1;
@@ -398,10 +430,66 @@ fn run(config: &Run) -> Out<serde_json::Value> {
     let mut upstream = Upstream::default();
     let mut ups: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     let mut looping: BTreeMap<(usize, usize), u64> = BTreeMap::new();
+    let lane = |me: usize, round: usize| match config.lanes {
+        Lanes::Up => true,
+        Lanes::AuthorDown => me != 0,
+        Lanes::AllDown => me == 1 && round >= rises,
+    };
+    let mut removed_at: BTreeMap<usize, u64> = BTreeMap::new();
+    let restarts = [
+        (4, third + (healed - third) / 2),
+        (0, healed),
+        (6, healed + 8),
+    ];
     loop {
         let down = config.partition && round >= third && round < healed;
-        let gone = config.restart && round >= third;
-        if config.restart && round == third + 4 {
+        let gone = (config.churn == Churn::Restart) && round >= third;
+        for (who, _) in restarts
+            .iter()
+            .filter(|(_, at)| (config.churn == Churn::Partial) && *at == round)
+        {
+            for pair in open.clone() {
+                if pair.0 != *who && pair.1 != *who {
+                    continue;
+                }
+                open.remove(&pair);
+                for pipe in [pair, (pair.1, pair.0)] {
+                    for bytes in pipes.remove(&pipe).into_iter().flatten() {
+                        tally.lost += messages(&bytes)
+                            .iter()
+                            .filter(|message| {
+                                matches!(message, remote::link::wire::Message::Frame { .. })
+                            })
+                            .count() as u64;
+                    }
+                }
+                let far = if pair.0 == *who { pair.1 } else { pair.0 };
+                let peer = peers.get_mut(far).ok_or("a peer")?;
+                peer.links
+                    .ended(&peer.member.store, u32::try_from(*who).map_err(fail)?)
+                    .map_err(fail)?;
+            }
+            let peer = peers.get_mut(*who).ok_or("a peer")?;
+            let store = &peer.member.store;
+            peer.links =
+                Links::open(store, peer.member.me, key(*who), lane(*who, round)).map_err(fail)?;
+            let ready = deployment
+                .ready
+                .get(&peer.member.me)
+                .copied()
+                .unwrap_or_default();
+            for (frame, _) in store
+                .session()
+                .frames(peer.member.me, ready)
+                .map_err(fail)?
+            {
+                let push = record(&frame);
+                peer.links
+                    .queued(store, frame.counter, push)
+                    .map_err(fail)?;
+            }
+        }
+        if (config.churn == Churn::Restart) && round == third + 4 {
             open.clear();
             pipes.clear();
             for (me, peer) in peers.iter_mut().enumerate().skip(1) {
@@ -422,6 +510,25 @@ fn run(config: &Run) -> Out<serde_json::Value> {
                         .queued(store, frame.counter, push)
                         .map_err(fail)?;
                 }
+            }
+        }
+        if (config.churn == Churn::Remove) && round == third {
+            deployment.retired = Some(u32::try_from(REMOVED).map_err(fail)?);
+            for (me, peer) in peers.iter_mut().enumerate() {
+                if me == REMOVED {
+                    continue;
+                }
+                peer.links
+                    .removed(&peer.member.store, key(REMOVED))
+                    .map_err(fail)?;
+                let vector = peer.member.store.session().vector().map_err(fail)?;
+                removed_at.insert(
+                    me,
+                    vector
+                        .iter()
+                        .find(|(author, _)| *author as usize == REMOVED)
+                        .map_or_default(|(_, counter)| *counter),
+                );
             }
         }
         let mut opening = Vec::new();
@@ -664,12 +771,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         }
         for (author, counter) in admitted {
             for (me, peer) in peers.iter_mut().enumerate() {
-                let up = match config.lanes {
-                    Lanes::Up => true,
-                    Lanes::AuthorDown => me != 0,
-                    Lanes::AllDown => me == 1 && round >= rises,
-                };
-                if up {
+                if lane(me, round) {
                     peer.links.admitted(author, counter);
                 }
             }
@@ -729,7 +831,10 @@ fn run(config: &Run) -> Out<serde_json::Value> {
                         .into_iter()
                         .flatten()
                     {
-                        if *of != peer.member.me && now.get(of).copied().unwrap_or_default() < *at {
+                        if *of != peer.member.me
+                            && !((config.churn == Churn::Remove) && *of as usize == REMOVED)
+                            && now.get(of).copied().unwrap_or_default() < *at
+                        {
                             tally.violations += 1;
                             if by_carry.get(me).is_some_and(|carried| {
                                 carried.contains(&(frame.author, frame.counter))
@@ -769,8 +874,37 @@ fn run(config: &Run) -> Out<serde_json::Value> {
     let mut held_records = 0_u64;
     let mut off_tree = 0_u64;
     let mut trees: BTreeSet<(u32, [u8; 32])> = BTreeSet::new();
+    let linked: BTreeSet<([u8; 32], [u8; 32])> = open
+        .iter()
+        .map(|(a, b)| (key(*a).min(key(*b)), key(*a).max(key(*b))))
+        .collect();
+    let mut hidden = 0_usize;
+    let mut removed_placed = 0_u64;
+    let mut removed_linked = 0_usize;
     for peer in &peers {
-        if !(config.restart && peer.member.me == 0) {
+        let me = peer.member.me as usize;
+        hidden += linked.difference(&peer.links.linked()).count();
+        if (config.churn == Churn::Remove) && me != REMOVED {
+            let vector = peer.member.store.session().vector().map_err(fail)?;
+            let now = vector
+                .iter()
+                .find(|(author, _)| *author as usize == REMOVED)
+                .map_or_default(|(_, counter)| *counter);
+            removed_placed += now.saturating_sub(removed_at.get(&me).copied().unwrap_or_default());
+            removed_linked += peer
+                .links
+                .linked()
+                .iter()
+                .filter(|(a, b)| *a == key(REMOVED) || *b == key(REMOVED))
+                .count();
+            removed_linked += usize::from(peer.links.tree().contains(&key(REMOVED)));
+        }
+        let left = match config.churn {
+            Churn::Restart => me == 0,
+            Churn::Remove => me == REMOVED,
+            Churn::None | Churn::Partial => false,
+        };
+        if !left {
             views.insert(peer.member.view(&ids)?);
         }
         let counts = peer.links.counts;
@@ -798,7 +932,9 @@ fn run(config: &Run) -> Out<serde_json::Value> {
             .collect();
         for (author, counter) in deps.keys() {
             if *author != peer.member.me
-                && !(config.restart && peer.member.me == 0)
+                && !((config.churn == Churn::Restart) && peer.member.me == 0)
+                && !((config.churn == Churn::Remove)
+                    && (me == REMOVED || *author as usize == REMOVED))
                 && vector.get(author).copied().unwrap_or_default() < *counter
             {
                 held_records += 1;
@@ -822,6 +958,9 @@ fn run(config: &Run) -> Out<serde_json::Value> {
     let unpushed = |gone: bool| -> u64 {
         authored
             .iter()
+            .filter(|(author, _)| {
+                !((config.churn == Churn::Remove) && **author as usize == REMOVED)
+            })
             .filter(|(author, _)| (**author == 0) == gone)
             .map(|(author, count)| {
                 count.saturating_sub(deployment.ready.get(author).copied().unwrap_or_default())
@@ -842,6 +981,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         "againUnhanded": again.unhanded,
         "againSameRound": again.same_round,
         "goneUnpushed": unpushed(true),
+        "refused": deployment.refused,
     });
     let rounds = json!({
         "liveMean": latency.sum as f64 / latency.count.max(1) as f64,
@@ -855,7 +995,15 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         "records": tally.records,
         "partition": config.partition,
         "lanes": match config.lanes { Lanes::Up => "up", Lanes::AuthorDown => "authorDown", Lanes::AllDown => "allDown" },
-        "restart": config.restart,
+        "churn": match config.churn {
+            Churn::None => "none",
+            Churn::Restart => "restart",
+            Churn::Partial => "partial",
+            Churn::Remove => "remove",
+        },
+        "hiddenLinks": hidden,
+        "removedPlaced": removed_placed,
+        "removedLinked": removed_linked,
         "views": views.len(),
         "unheld": held_records,
         "causalViolations": tally.violations,
@@ -896,6 +1044,8 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
         "early" => Some(early()?),
         "adopt" => Some(adopt()?),
         "rank" => Some(ranks()?),
+        "reject" => Some(reject()?),
+        "stranded" => Some(stranded()?),
         _ => None,
     };
     if let Some(line) = probe {
@@ -918,7 +1068,7 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
         partition: false,
         lanes: Lanes::Up,
         equivocate: false,
-        restart: false,
+        churn: Churn::None,
         seed: 1,
     };
     let mut runs = Vec::new();
@@ -983,7 +1133,31 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
                         records,
                         shape: Shape::Cycle,
                         lanes: Lanes::AllDown,
-                        restart: true,
+                        churn: Churn::Restart,
+                        ..base
+                    });
+                }
+            }
+            "partial" => {
+                for lanes in [Lanes::Up, Lanes::AllDown] {
+                    for records in [1000, 10_000] {
+                        runs.push(Run {
+                            members: 8,
+                            records,
+                            shape: Shape::Cycle,
+                            partition: true,
+                            lanes,
+                            churn: Churn::Partial,
+                            ..base
+                        });
+                    }
+                }
+            }
+            "removed" => {
+                for records in [1000, 10_000] {
+                    runs.push(Run {
+                        records,
+                        churn: Churn::Remove,
                         ..base
                     });
                 }
@@ -1001,6 +1175,22 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
         let line = run(config)?;
         let red = match case {
             "identity" => line["refused"].as_u64().unwrap_or_default() == 0,
+            "removed" => {
+                line["removedPlaced"] != 0
+                    || line["removedLinked"] != 0
+                    || line["unheld"] != 0
+                    || line["deployment"]["neverPushed"] != 0
+                    || line["causalViolations"] != 0
+            }
+            "partial" => {
+                line["hiddenLinks"] != 0
+                    || line["unheld"] != 0
+                    || line["deployment"]["neverPushed"] != 0
+                    || line["deployment"]["unadmitted"] != 0
+                    || line["deployment"]["gaps"] != 0
+                    || line["views"] != 1
+                    || line["causalViolations"] != 0
+            }
             "restart" => {
                 line["deployment"]["neverPushed"] != 0
                     || line["deployment"]["gaps"] != 0
@@ -1364,5 +1554,366 @@ fn ranks() -> Out<serde_json::Value> {
         "writtenShows": written_shows,
         "mintedShows": minted_shows,
         "cells": cells,
+    }))
+}
+
+/// A frame of `author` writing `fields` to the row `id`.
+fn wrote((author, counter, stamp): (u32, u64, u64), id: &str, fields: &[(&str, Value)]) -> Frame {
+    let mut value = Object::new();
+    for (name, field) in fields {
+        value.insert(*name, field.clone());
+    }
+    Frame {
+        author,
+        counter,
+        stamp,
+        needs: Vec::new(),
+        inserts: Vec::new(),
+        fields: Vec::new(),
+        held: Vec::new(),
+        images: vec![Image::Value {
+            table: DOCS.to_owned(),
+            row_id: id.to_owned(),
+            value: Value::Object(value),
+            collaborative: Vec::new(),
+            creation_time: 1.0,
+        }],
+        unset: Vec::new(),
+    }
+}
+
+/// The row `id` as `store` shows it, its fields in name order.
+fn shows(store: &storage::EmbeddedStore, id: &str) -> Out<serde_json::Value> {
+    Ok(match store.doc().image(DOCS, id).map_err(fail)? {
+        Some(Value::Object(row)) => {
+            let mut out = serde_json::Map::new();
+            for (name, value) in row.entries().filter(|(name, _)| !name.starts_with('_')) {
+                let shown = match value {
+                    Value::Float64(number) => json!(number),
+                    Value::String(text) => json!(text),
+                    _ => json!("?"),
+                };
+                out.insert(name.to_string(), shown);
+            }
+            serde_json::Value::Object(out)
+        }
+        _ => serde_json::Value::Null,
+    })
+}
+
+const REVISIONS: &str = "__e_revisions";
+
+/// The revisions `store` keeps.
+fn revisions(store: &storage::EmbeddedStore) -> Out<i64> {
+    store.doc().count().read(REVISIONS).map_err(fail)
+}
+
+/// A member `me` whose schema keeps revisions, its session open.
+fn kept(name: &str, me: u32) -> Out<(std::path::PathBuf, storage::EmbeddedStore)> {
+    let dir = std::env::temp_dir().join(format!("bench-link-{name}"));
+    let path = crate::fixture::fresh(&dir, "member");
+    let mut seed = [0_u8; 32];
+    seed[..4].copy_from_slice(&me.to_le_bytes());
+    let store = storage::EmbeddedStore::open(
+        &path,
+        "",
+        "unauthenticated",
+        seed,
+        crate::KEY,
+        value::Time::ZERO,
+    )
+    .map_err(fail)?;
+    let mut schema = super::effects::schema(false);
+    schema.tables.push(std::sync::Arc::new(storage::TableDef {
+        name: REVISIONS.to_owned(),
+        placement: storage::TablePlacement::Replicated,
+        columns: vec![storage::ColumnDef {
+            name: "revId".to_owned(),
+            field: Some("revId".to_owned()),
+        }],
+        merge_fields: Vec::new(),
+        document: None,
+        indexes: vec![storage::IndexDef {
+            name: "by_revid".to_owned(),
+            fields: vec!["revId".to_owned()],
+            columns: None,
+        }],
+        search_indexes: Vec::new(),
+    }));
+    store.migration().prepare(&schema).map_err(fail)?;
+    store
+        .deployment()
+        .epoch_write(&storage::Epoch::Before)
+        .map_err(fail)?;
+    store.session().open(me).map_err(fail)?;
+    Ok((dir, store))
+}
+
+/// docs/spec/sync/peers.yaml, Released: member 0 writes a row's slug over the title member 2
+/// wrote, then member 2 writes its body; the deployment rejects member 0's record. Member 0 takes
+/// its own rejection, member 1 the verdict on the frame it placed; then member 3's frame, ranked
+/// below the rejected one, writes the slug. Both show one row, member 2's title and body and
+/// member 3's slug over the deployment's answer, no cell of the rejected record, and only member
+/// 0, the author, keeps the rejected write's revision.
+fn reject() -> Out<serde_json::Value> {
+    let (dir, store) = kept("reject", 0)?;
+    let (other_dir, other) = kept("reject-other", 1)?;
+    let row = super::effects::hosted(1);
+    let peer = wrote(
+        (2, 1, 1),
+        &row,
+        &[("title", Value::String("peer".to_owned()))],
+    );
+    let after = wrote(
+        (2, 2, 3),
+        &row,
+        &[("body", Value::String("later".to_owned()))],
+    );
+    let below = wrote((3, 1, 1), &row, &[("slug", Value::Float64(7.0))]);
+    for member in [&store, &other] {
+        member
+            .remote()
+            .page()
+            .write(super::effects::answer("docs", 1, &[(row.clone(), 0.0)]))
+            .map_err(fail)?;
+        member
+            .session()
+            .place(std::slice::from_ref(&peer), &[])
+            .map_err(fail)?;
+    }
+    store
+        .run()
+        .start(storage::RunStart {
+            device: false,
+            args: Some(Value::Object(Object::new())),
+            call: None,
+            push: Some(storage::RunPush {
+                mutation_id: "own".to_owned(),
+                function: "docs:call".to_owned(),
+                id_paths: Vec::new(),
+                schema_hash: "0".repeat(64),
+                module_graph_hash: "0".repeat(64),
+                handed: None,
+                declared: Vec::new(),
+            }),
+        })
+        .map_err(fail)?;
+    let mut slug = Object::new();
+    slug.insert("slug", Value::Float64(5.0));
+    store
+        .run()
+        .write(
+            &storage::RunWrite::Patch {
+                table: DOCS.to_owned(),
+                id: row.clone(),
+                unset: Vec::new(),
+                time: None,
+                root: true,
+            },
+            storage::RunRoom {
+                read: usize::MAX,
+                written: usize::MAX,
+            },
+            &Value::Object(slug).encode(),
+        )
+        .map_err(fail)?;
+    let seq = store
+        .run()
+        .finish(storage::RunFinish::Returned {
+            result: None,
+            commit_ts: false,
+            effects: storage::RunEffects::default(),
+            changes: false,
+        })
+        .map_err(fail)?
+        .commit_seq;
+    let counter = store
+        .session()
+        .vector()
+        .map_err(fail)?
+        .iter()
+        .find(|(author, _)| *author == 0)
+        .map(|(_, counter)| *counter)
+        .ok_or("the own record's frame")?;
+    let frame = store
+        .session()
+        .send(counter)
+        .map_err(fail)?
+        .ok_or("the own frame")?;
+    other
+        .session()
+        .place(std::slice::from_ref(&frame), &[])
+        .map_err(fail)?;
+    for member in [&store, &other] {
+        member
+            .session()
+            .place(std::slice::from_ref(&after), &[])
+            .map_err(fail)?;
+    }
+    let pending = [shows(&store, &row)?, shows(&other, &row)?];
+    store
+        .remote()
+        .settlement()
+        .write(&storage::RemoteSettlementWrite {
+            rows: None,
+            mutation_id: "own".to_owned(),
+            expected_commit_seq: seq,
+            now_ms: 2,
+            outcome: storage::RemoteSettlementOutcome::Rejected {
+                rejection: storage::Rejection::Rejected,
+                schedules: Vec::new(),
+                targets: vec![storage::RemoteRowTarget {
+                    table: DOCS.to_owned(),
+                    local_document_id: row.clone(),
+                    retain: true,
+                }],
+                projections: Vec::new(),
+            },
+            observed: None,
+        })
+        .map_err(fail)?;
+    let mut links = Links::open(&store, 0, key(0), true).map_err(fail)?;
+    links
+        .settled(&store, counter, true, Vec::new())
+        .map_err(fail)?;
+    other.session().retract(0, counter).map_err(fail)?;
+    let rejected = [shows(&store, &row)?, shows(&other, &row)?];
+    let cells = [
+        store.session().held(0).map_err(fail)?,
+        other.session().held(0).map_err(fail)?,
+    ];
+    for member in [&store, &other] {
+        member
+            .session()
+            .place(std::slice::from_ref(&below), &[])
+            .map_err(fail)?;
+    }
+    let shown = [shows(&store, &row)?, shows(&other, &row)?];
+    let kept = [revisions(&store)?, revisions(&other)?];
+    let expected = json!({ "body": "later", "slug": 7.0, "title": "peer" });
+    drop((store, other));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&other_dir).ok();
+    Ok(json!({
+        "case": "reject",
+        "held": rejected[0] == rejected[1]
+            && shown[0] == expected
+            && shown[1] == expected
+            && kept == [1, 0]
+            && cells == [0, 0],
+        "pending": pending,
+        "rejected": rejected,
+        "shown": shown,
+        "revisions": kept,
+        "rejectedCells": cells,
+    }))
+}
+
+/// docs/spec/sync/peers.yaml, Link: member 0 takes author 5's frames over its link to member 1,
+/// two of them waiting there on author 6's first frame; author 5 moves to member 2's side, the
+/// switch's `left` names both, and the link to member 1 closes before author 6's frame arrives
+/// over member 2's link, then author 5's next. Every frame of author 5 below the vector places.
+fn stranded() -> Out<serde_json::Value> {
+    use remote::link::wire::{Message, Note};
+    let (dir, member) = one("stranded")?;
+    let store = &member.store;
+    let row = super::effects::hosted(1);
+    let mut links = Links::open(store, 0, key(0), true).map_err(fail)?;
+    for far in [1, 2] {
+        links
+            .opened(store, far, key(far as usize), true)
+            .map_err(fail)?;
+    }
+    let note = |from: usize, to: usize, generation: u64, open: bool| {
+        Message::Note(Note {
+            from: key(from),
+            author: u32::try_from(from).unwrap_or_default(),
+            to: key(to),
+            generation,
+            open,
+        })
+    };
+    let frame = |(author, counter, stamp): (u32, u64, u64), past: Vec<(u32, u64)>| Message::Frame {
+        prior: (counter == 1).then_some(storage::Prior::First),
+        frame: wrote(
+            (author, counter, stamp),
+            &row,
+            &[("slug", Value::Float64(counter as f64))],
+        ),
+        past,
+    };
+    let feed = |links: &mut Links, link: u32, messages: Vec<Message>| -> Out<()> {
+        let bytes: Vec<u8> = messages.iter().flat_map(Message::encode).collect();
+        links.received(store, link, &bytes).map_err(fail)
+    };
+    feed(
+        &mut links,
+        1,
+        vec![
+            Message::Hello { vector: Vec::new() },
+            note(1, 0, 1, true),
+            note(1, 5, 1, true),
+            note(5, 1, 1, true),
+        ],
+    )?;
+    feed(
+        &mut links,
+        2,
+        vec![
+            Message::Hello { vector: Vec::new() },
+            note(2, 0, 1, true),
+            note(2, 6, 1, true),
+            note(6, 2, 1, true),
+        ],
+    )?;
+    let took = links
+        .effects()
+        .filter_map(|effect| match effect {
+            Effect::Send { link, bytes } => Some((link, messages(&bytes))),
+            _ => None,
+        })
+        .any(|(link, sent)| {
+            link == 1
+                && sent.iter().any(
+                    |message| matches!(message, Message::Take(take) if take.iter().any(|(author, _)| *author == 5)),
+                )
+        });
+    feed(
+        &mut links,
+        1,
+        vec![
+            frame((5, 1, 2), vec![(6, 1)]),
+            frame((5, 2, 3), vec![(6, 1)]),
+        ],
+    )?;
+    feed(
+        &mut links,
+        2,
+        vec![note(2, 5, 1, true), note(5, 2, 2, true)],
+    )?;
+    feed(&mut links, 1, vec![note(1, 5, 2, false)])?;
+    feed(&mut links, 1, vec![Message::Left(vec![(5, 2)])])?;
+    links.ended(store, 1).map_err(fail)?;
+    feed(
+        &mut links,
+        2,
+        vec![frame((6, 1, 1), Vec::new()), frame((5, 3, 4), Vec::new())],
+    )?;
+    let through = store
+        .session()
+        .vector()
+        .map_err(fail)?
+        .iter()
+        .find(|(author, _)| *author == 5)
+        .map_or_default(|(_, counter)| *counter);
+    let placed = store.session().frames(5, 0).map_err(fail)?.len();
+    drop(member);
+    std::fs::remove_dir_all(&dir).ok();
+    Ok(json!({
+        "case": "stranded",
+        "held": took && through == 3 && placed == 3,
+        "tookOverFirst": took,
+        "vector": through,
+        "placed": placed,
     }))
 }

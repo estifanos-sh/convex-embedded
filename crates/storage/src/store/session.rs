@@ -385,6 +385,16 @@ impl Txn<'_> {
         })
     }
 
+    /// docs/spec/sync/peers.yaml, Tree: gives a link note the next stamp, in its own commit.
+    pub(super) fn session_note(&self) -> Result<u64, StorageError> {
+        self.atomic(|| {
+            let mut head = self.session_head()?.ok_or_else(closed)?;
+            head.stamp += 1;
+            self.session_head_write(head)?;
+            Ok(head.stamp)
+        })
+    }
+
     /// The vector: each author's last counter this member holds, its own last queued.
     pub(super) fn session_vector(&self) -> Result<Vec<(u32, u64)>, StorageError> {
         let identity = self.identity_key.read();
@@ -943,6 +953,9 @@ impl Txn<'_> {
 
     /// docs/spec/sync/peers.yaml, Released: the author's verdict frame named its record
     /// `rejected`, so every cell its writes still hold goes back to what the field held before.
+    /// This member's own record was taken back to the deployment's last answer by its settlement
+    /// (sync/pages.yaml, Rejected): its cells go and every other member's cell on its rows stands
+    /// over that answer again.
     pub(super) fn session_retract(
         &self,
         author: u32,
@@ -950,12 +963,12 @@ impl Txn<'_> {
     ) -> Result<Option<CommitResult>, StorageError> {
         self.atomic(|| {
             let head = self.session_head()?.ok_or_else(closed)?;
-            if author == head.me {
-                return Ok(None);
-            }
             let Some(frame) = self.session_frame(author, counter)? else {
                 return Ok(None);
             };
+            if author == head.me {
+                return self.session_reverted(&frame);
+            }
             let identity = self.identity_key.read();
             let mut rows = Rows::default();
             let mut seen = BTreeSet::new();
@@ -998,6 +1011,105 @@ impl Txn<'_> {
             }
             self.session_commit(rows)
         })
+    }
+
+    /// This member's own `frame`, rejected: each row it wrote shows the deployment's last answer,
+    /// over which every other member's cell stands again, its base that answer, and the frame's
+    /// own cells go.
+    fn session_reverted(&self, frame: &Frame) -> Result<Option<CommitResult>, StorageError> {
+        let identity = self.identity_key.read();
+        let own = |rank: &Rank| (rank.author, rank.counter) == (frame.author, frame.counter);
+        let mut rows = Rows::default();
+        let mut seen = BTreeSet::new();
+        for image in &frame.images {
+            let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
+            if !seen.insert((table.as_str(), row_id.as_str())) {
+                continue;
+            }
+            let cells = self
+                .driver
+                .keys(&mut |keys| keys.session_row_cells(&identity, table, row_id))?;
+            let staged = self.session_staged(&mut rows, table, row_id)?;
+            for (field, cell) in cells {
+                let kept = if field == ROW {
+                    match cell.kept(&|rank| !own(rank)) {
+                        Some(cell) if cell.did == Did::Deleted && staged.present => {
+                            let base = Base::Held(Value::Object(staged.fields.clone()));
+                            let created = staged.created;
+                            staged.present = false;
+                            staged.changed = true;
+                            Some(Cell {
+                                base,
+                                created,
+                                ..cell
+                            })
+                        }
+                        Some(cell) if cell.did == Did::Inserted && !staged.present => {
+                            staged.present = true;
+                            staged.created = cell.created;
+                            staged.changed = true;
+                            let mut fields = Object::new();
+                            self.session_take_row(cell.order, (table, row_id), &mut fields)?;
+                            staged.fields = fields;
+                            Some(cell)
+                        }
+                        kept => kept,
+                    }
+                } else if own(&cell.order) {
+                    None
+                } else if staged.present {
+                    let base = match cell.base {
+                        Base::Inserted => Base::Inserted,
+                        _ => staged
+                            .fields
+                            .get(&field)
+                            .cloned()
+                            .map_or(Base::Absent, Base::Held),
+                    };
+                    self.session_take(cell.order, (table, row_id), &field, &mut staged.fields)?;
+                    staged.changed = true;
+                    Some(Cell { base, ..cell })
+                } else {
+                    Some(cell)
+                };
+                self.driver.keys(&mut |keys| match &kept {
+                    Some(kept) => keys.session_cell_write(&identity, table, row_id, &field, kept),
+                    None => keys.session_cell_delete(&identity, table, row_id, &field),
+                })?;
+            }
+        }
+        self.session_commit(rows)
+    }
+
+    /// Takes into `fields` every field the frame `rank` names wrote to the row.
+    fn session_take_row(
+        &self,
+        rank: Rank,
+        (table, id): (&str, &str),
+        fields: &mut Object,
+    ) -> Result<(), StorageError> {
+        let Some(frame) = self.session_frame(rank.author, rank.counter)? else {
+            return Ok(());
+        };
+        let unsets = Unsets::new(&frame);
+        for (at, image) in frame.images.iter().enumerate() {
+            if let Image::Value {
+                table: written_table,
+                row_id,
+                value,
+                ..
+            } = image
+                && written_table == table
+                && row_id == id
+            {
+                for (name, value) in unsets.written(at, value) {
+                    if let Some(value) = value {
+                        fields.insert(name, value.clone());
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Placed: an author's verdict frame named the hosted id its

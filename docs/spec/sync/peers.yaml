@@ -14,9 +14,9 @@ Effects:
 
 Stamp:
   rule: >-
-    A frame's stamp is a Lamport clock, one past the greatest of the member's last and every stamp it
-    has placed, assigned in the commit that marks the frame first sent; the store's clock is never fed
-    a peer's time.
+    A frame's stamp is a Lamport clock, one past the greatest of the member's last, a frame's or a
+    link note's (Tree), and every stamp it has placed, assigned in the commit that marks the frame
+    first sent; the store keeps it, and the store's clock is never fed a peer's time.
   from: [Effects, principles.Deterministic, principles.Events]
   source:
     - name: Lamport, Time, Clocks, and the Ordering of Events in a Distributed System (1978)
@@ -60,7 +60,9 @@ Link:
     every author on the sender's side), and an end places a frame once it holds the barrier and
     every frame before it on its link whose stamp is below its own: each wait is on a frame of a
     lesser stamp, so none is circular, and the frames that end it come over the links the end
-    chose. Frames still queued for a link that takes no bytes yet coalesce: a frame of the end's
+    chose. A frame still waiting when its link closes keeps waiting, behind the frames that arrived
+    before it there, and places once its wait ends: the `left` of its author's switch may have
+    named it, so the next upstream streams only past it. Frames still queued for a link that takes no bytes yet coalesce: a frame of the end's
     own that inserts, deletes, needs and holds nothing and whose every cell a later queued frame
     of its own supersedes, with no other author's frame queued between them and the same barrier,
     is dropped. A frame the end authored follows every frame it held, so nothing queued before it
@@ -92,7 +94,16 @@ Members:
     (mutations/admission.yaml, Retired), or a replica bound to another principal, holds none. A
     device writes its row only when the directory it reads lacks its key at its endpoint's relay:
     once, and again when the relay changes, never on a reopen that changed neither, and a refusal
-    holds only for the listing it answered; `replicas:retire` deletes it. A device reads its own
+    holds only for the listing it answered; `replicas:retire` deletes it. The account log's `Remove`
+    of a device (sync/keys.yaml, Keyring), which only the account's own devices sign, removes it from
+    every session too, whatever the directory still lists: each member that reads it closes its
+    links to the device `identity` and refuses its dials, holds no note naming it, so it leaves
+    every tree, and from then places none of its frames and sends none on, drops the records of it
+    it held to push, which the deployment refuses as a retired replica's, and counts a barrier
+    naming one of its frames as met; its cells placed before stay as a vanished member's do
+    (Closed). The directory itself needs no pin: a frame carries only rows and fields the
+    deployment may read, so a device the deployment adds learns nothing it could not, and the
+    account log, which it cannot write, decides who is removed. A device reads its own
     principal's rows alone, through `embedded:pull`, while its endpoint is open, and the book keeps
     them for when the deployment is out of reach. The device's wanted set is derived from them: the
     members of its open session, the principal the store stands in, less this device, and none while
@@ -104,6 +115,7 @@ Members:
       principles.Events,
       errors/codes.PeerRefused,
       mutations/admission.Retired,
+      sync/keys.Keyring,
     ]
   checked: [directory, nearby]
   source:
@@ -225,7 +237,9 @@ Tree:
     the minimum spanning tree of the session's open links under the weight `fnv(min(a, b), max(a,
     b))`, recomputed on each link's open or close note, so every end of one link set computes one
     tree and each author's frames flow out from it along the tree. Each end notes its own links'
-    opens and closes, a later generation of its note replacing an earlier, and sends each note it
+    opens and closes, a later generation of its note replacing an earlier, each generation a stamp
+    of the end's clock (Stamp), given in its own commit, so a note an end makes after a restart
+    replaces every note it made before, which another end may still hold; and sends each note it
     had not held to every link, `hello` carrying all it holds; a link is in the set while both its
     ends' notes say it is open. Ends whose notes still differ compute different trees and each
     chooses by its own, which costs an answered switch (Link) and never a second copy of a frame.
@@ -242,7 +256,14 @@ Tree:
 
 Released:
   rule: >-
-    A foreign cell stays in a member's overlay until the deployment's row carries the value it shows
+    A session's writes show before the deployment's copy in one way, the one way they differ from
+    an online answer (principles.Deterministic): every unconfirmed write, this member's own or
+    another member's placed frame, renders at once, as a Convex optimistic update does
+    (queries/watches.yaml, OwnWrites), and a rejection takes it back as an own rejection does, the
+    record's cells going, its fields back to the deployment's last answer, and every other
+    member's unconfirmed cell on its rows standing over that answer again, its base that answer;
+    the rejected write's revision is kept once, on its author's device (mutations/revisions.yaml,
+    Archive), and no other member keeps a trace of it. A foreign cell stays in a member's overlay until the deployment's row carries the value it shows
     for its field (the fingerprint of the row with the cell is the deployment's, sync/pages.yaml,
     Applied), each field released alone, or the author's verdict frame names the record `rejected`,
     which takes its fields back to the deployment's last answer (sync/pages.yaml, Rejected). A cell
@@ -250,7 +271,17 @@ Released:
     not hold shows over that row's first answer; a row another member's delete stands on stays
     deleted while the deployment's answer carries it, mapped and with no document, as a pending
     write stands over its row, the answer its base.
-  from: [Placed, sync/pages.Applied, sync/pages.Rejected, sync/pages.Fingerprint, principles.NoLoss]
+  from:
+    [
+      Placed,
+      sync/pages.Applied,
+      sync/pages.Rejected,
+      sync/pages.Fingerprint,
+      queries/watches.OwnWrites,
+      mutations/revisions.Archive,
+      principles.Deterministic,
+      principles.NoLoss,
+    ]
 
 Closed:
   rule: >-

@@ -29,6 +29,16 @@ impl Session<'_> {
         self.store.read(|txn| txn.session_send(counter))
     }
 
+    /// docs/spec/sync/peers.yaml, Tree: the generation of this member's next link note, a stamp
+    /// of its clock, so a note made after a restart replaces each one made before it.
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's receiver lifetimes are not general enough for a path"
+    )]
+    pub fn note(&self) -> Result<u64, StorageError> {
+        self.store.read(|txn| txn.session_note())
+    }
+
     /// The frame `author` wrote at `counter`, as this member holds it.
     pub fn frame(&self, author: u32, counter: u64) -> Result<Option<Frame>, StorageError> {
         self.store.read(|txn| txn.session_frame(author, counter))

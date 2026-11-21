@@ -136,7 +136,7 @@ fn table(name: &str, text: bool) -> std::sync::Arc<TableDef> {
     })
 }
 
-fn schema(text: bool) -> StoreSchema {
+pub(super) fn schema(text: bool) -> StoreSchema {
     StoreSchema {
         hash: "0".repeat(64),
         tables: vec![

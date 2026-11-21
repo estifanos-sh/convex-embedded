@@ -18,6 +18,8 @@
 //! - a record waits to be pushed for its insert dependencies, until each is admitted, or its
 //!   record arrives and is admitted, or a note names its author and its author leaves the link
 //!   set.
+//! - a device the account log removed leaves every session: its links close `identity`, notes
+//!   naming it are dropped and its frames and records are taken from no one.
 
 mod tree;
 pub mod wire;
@@ -86,6 +88,8 @@ pub struct Counts {
     pub notes: u64,
     pub refused: u64,
     pub pushed: u64,
+    /// Frames of a device the account log removed, dropped as they arrived.
+    pub exiled: u64,
 }
 
 /// A message bound: a frame or a carried record writes and takes no more than a Convex mutation
@@ -277,9 +281,13 @@ pub struct Links {
     key: Key,
     lane: bool,
     ends: BTreeMap<u32, Link>,
-    /// Every end's last note of each of its links, and this end's generation.
+    /// Every end's last note of each of its links.
     notes: BTreeMap<(Key, Key), Note>,
-    generation: u64,
+    /// The devices the account log removed (docs/spec/sync/peers.yaml, Members).
+    removed: BTreeSet<Key>,
+    /// Frames that waited on a link that closed, in arrival order: a `left` may have named them,
+    /// so the next upstream of their author starts past them and they place from here.
+    stranded: Vec<Waiting>,
     /// The member each author index names, from the notes.
     authors: BTreeMap<u32, Key>,
     /// The authors whose frames the session holds: each is known, though no note has named it
@@ -330,7 +338,8 @@ impl Links {
             lane,
             ends: BTreeMap::new(),
             notes: BTreeMap::new(),
-            generation: 0,
+            removed: BTreeSet::new(),
+            stranded: Vec::new(),
             authors: BTreeMap::from([(me, key)]),
             framed: vector.iter().map(|(author, _)| *author).collect(),
             tree: BTreeSet::new(),
@@ -379,7 +388,7 @@ impl Links {
         peer: Key,
         member: bool,
     ) -> Result<(), StorageError> {
-        if !member {
+        if !member || self.removed.contains(&peer) {
             self.refuse(link, Refusal::Identity);
             return Ok(());
         }
@@ -417,7 +426,7 @@ impl Links {
             self.counts.notes += 1;
             self.send(link, bytes);
         }
-        self.note(peer, true);
+        self.note(store, peer, true)?;
         self.send(link, Message::Distance(self.distance(Some(link))).encode());
         if !self.admitted.is_empty() {
             let admitted = self.admitted.iter().map(|(a, c)| (*a, *c)).collect();
@@ -426,13 +435,70 @@ impl Links {
         self.retree(store)
     }
 
+    /// docs/spec/sync/peers.yaml, Members: the account log removed the device `key`. Its links
+    /// close `identity`, no note naming it holds, so it leaves every tree, and no frame or record
+    /// of its author is taken or sent on from then; a barrier that names one of its frames waits
+    /// on nothing.
+    pub fn removed(&mut self, store: &EmbeddedStore, key: Key) -> Result<(), StorageError> {
+        if !self.removed.insert(key) {
+            return Ok(());
+        }
+        let links: Vec<u32> = self
+            .ends
+            .iter()
+            .filter(|(_, open)| open.peer == key)
+            .map(|(link, _)| *link)
+            .collect();
+        for link in links {
+            self.refuse(link, Refusal::Identity);
+            self.upstreams.retain(|_, up| up.link() != link);
+            self.note(store, key, false)?;
+        }
+        self.notes
+            .retain(|(from, to), _| *from != key && *to != key);
+        let gone: BTreeSet<u32> = self
+            .authors
+            .iter()
+            .filter(|(_, of)| **of == key)
+            .map(|(author, _)| *author)
+            .collect();
+        for open in self.ends.values_mut() {
+            open.waiting
+                .retain(|waiting| !gone.contains(&waiting.frame.author));
+            open.takes.retain(|author| !gone.contains(author));
+        }
+        self.stranded
+            .retain(|waiting| !gone.contains(&waiting.frame.author));
+        self.records.retain(|(author, _), _| !gone.contains(author));
+        self.pushing.retain(|(author, _)| !gone.contains(author));
+        let mut leaves: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for author in &gone {
+            if let Some(Up::Taking(link)) = self.upstreams.get(author).copied() {
+                leaves.entry(link).or_default().push(*author);
+                self.upstreams.insert(*author, Up::Leaving(link));
+            }
+        }
+        for (link, authors) in leaves {
+            self.send(link, Message::Leave(authors).encode());
+        }
+        self.retree(store)
+    }
+
+    /// Whether the account log removed the device `author` names.
+    fn exiled(&self, author: u32) -> bool {
+        self.authors
+            .get(&author)
+            .is_some_and(|key| self.removed.contains(key))
+    }
+
     /// A link ended, by either end or the transport.
     pub fn ended(&mut self, store: &EmbeddedStore, link: u32) -> Result<(), StorageError> {
         let Some(gone) = self.ends.remove(&link) else {
             return Ok(());
         };
+        self.stranded.extend(gone.waiting);
         self.upstreams.retain(|_, up| up.link() != link);
-        self.note(gone.peer, false);
+        self.note(store, gone.peer, false)?;
         self.retree(store)
     }
 
@@ -547,6 +613,9 @@ impl Links {
         let mut arrived = false;
         for message in messages {
             match message {
+                Message::Frame { frame, .. } if self.exiled(frame.author) => {
+                    self.counts.exiled += 1;
+                }
                 Message::Frame { prior, frame, past } => {
                     let given = prior.map(|prior| Given {
                         author: frame.author,
@@ -735,9 +804,8 @@ impl Links {
         Ok(true)
     }
 
-    /// Places every waiting frame that may be placed, each link's in one commit, until none
-    /// may: a frame waits until this end holds its barrier and every frame before it on its link
-    /// with a lesser stamp, so each wait is on a frame of a lesser stamp and none is circular.
+    /// Places every waiting frame that may be placed, each link's in one commit and those a
+    /// closed link stranded in another, until none may.
     fn release(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
         loop {
             let mut moved = false;
@@ -748,27 +816,23 @@ impl Links {
                 if open.waiting.is_empty() {
                     continue;
                 }
-                let mut lowest = u64::MAX;
-                let mut ready = Vec::new();
-                let mut kept = Vec::new();
-                for waiting in std::mem::take(&mut open.waiting) {
-                    let stamp = waiting.frame.stamp;
-                    let holds = waiting.past.iter().all(|(author, counter)| {
-                        self.held
-                            .get(author)
-                            .is_some_and(|(through, _)| through >= counter)
-                    });
-                    if holds && stamp < lowest {
-                        ready.push(waiting);
-                    } else {
-                        lowest = lowest.min(stamp);
-                        kept.push(waiting);
-                    }
+                let arrived = std::mem::take(&mut open.waiting);
+                let (ready, kept) = self.ready(arrived);
+                if let Some(open) = self.ends.get_mut(&link) {
+                    open.waiting = kept;
                 }
-                open.waiting = kept;
                 if !ready.is_empty() {
                     moved = true;
-                    self.place(store, link, ready)?;
+                    self.place(store, Some(link), ready)?;
+                }
+            }
+            if !self.stranded.is_empty() {
+                let arrived = std::mem::take(&mut self.stranded);
+                let (ready, kept) = self.ready(arrived);
+                self.stranded = kept;
+                if !ready.is_empty() {
+                    moved = true;
+                    self.place(store, None, ready)?;
                 }
             }
             if !moved {
@@ -777,12 +841,37 @@ impl Links {
         }
     }
 
+    /// Splits frames that arrived in order into those that may be placed and those that wait: a
+    /// frame waits until this end holds its barrier and every frame before it with a lesser
+    /// stamp, so each wait is on a frame of a lesser stamp and none is circular.
+    fn ready(&self, arrived: Vec<Waiting>) -> (Vec<Waiting>, Vec<Waiting>) {
+        let mut lowest = u64::MAX;
+        let mut ready = Vec::new();
+        let mut kept = Vec::new();
+        for waiting in arrived {
+            let stamp = waiting.frame.stamp;
+            let holds = waiting.past.iter().all(|(author, counter)| {
+                self.held
+                    .get(author)
+                    .is_some_and(|(through, _)| through >= counter)
+                    || self.exiled(*author)
+            });
+            if holds && stamp < lowest {
+                ready.push(waiting);
+            } else {
+                lowest = lowest.min(stamp);
+                kept.push(waiting);
+            }
+        }
+        (ready, kept)
+    }
+
     /// Places the frames `ready` in one commit, refusing the link on a fork, and sends each on
     /// to the links whose far ends take its author from this end.
     fn place(
         &mut self,
         store: &EmbeddedStore,
-        link: u32,
+        link: Option<u32>,
         ready: Vec<Waiting>,
     ) -> Result<(), StorageError> {
         let given: Vec<Given> = ready.iter().filter_map(|waiting| waiting.given).collect();
@@ -790,20 +879,24 @@ impl Links {
         let placed = store.session().place(&taken, &given)?;
         self.counts.duplicates += placed.skipped as u64;
         if !placed.forked.is_empty() {
-            self.refuse(link, Refusal::Identity);
+            if let Some(link) = link {
+                self.refuse(link, Refusal::Identity);
+            }
             return Ok(());
         }
         let mut rows = Vec::new();
         let mut known = false;
         let mut rose = BTreeMap::new();
         for frame in &taken {
-            if let Some(open) = self.ends.get_mut(&link) {
-                let far = open.far.entry(frame.author).or_default();
-                *far = (*far).max(frame.counter);
-                let sent = open.sent.entry(frame.author).or_default();
-                *sent = (*sent).max(frame.counter);
+            if let Some(link) = link {
+                if let Some(open) = self.ends.get_mut(&link) {
+                    let far = open.far.entry(frame.author).or_default();
+                    *far = (*far).max(frame.counter);
+                    let sent = open.sent.entry(frame.author).or_default();
+                    *sent = (*sent).max(frame.counter);
+                }
+                self.via.insert(frame.author, link);
             }
-            self.via.insert(frame.author, link);
             known |= self.framed.insert(frame.author);
             let held = self.held.entry(frame.author).or_default();
             if frame.counter > held.0 {
@@ -820,8 +913,10 @@ impl Links {
                 let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
                 rows.push((table.clone(), row_id.clone()));
             }
-            self.forward(store, frame, Some(link))?;
-            self.need(link, frame);
+            self.forward(store, frame, link)?;
+            if let Some(toward) = link.or_else(|| self.via.get(&frame.author).copied()) {
+                self.need(toward, frame);
+            }
         }
         if placed.commit.is_some() && !rows.is_empty() {
             rows.sort_unstable();
@@ -840,7 +935,7 @@ impl Links {
         if !rose.is_empty() {
             let bytes = Message::Holds(rose.into_iter().collect()).encode();
             for other in self.tree.clone() {
-                if other != link {
+                if Some(other) != link {
                     self.send(other, bytes.clone());
                 }
             }
@@ -936,10 +1031,11 @@ impl Links {
         if let Some(open) = self.ends.get_mut(&link) {
             open.carried.insert(key);
         }
-        if self
-            .admitted
-            .get(&key.0)
-            .is_some_and(|through| *through >= key.1)
+        if self.exiled(key.0)
+            || self
+                .admitted
+                .get(&key.0)
+                .is_some_and(|through| *through >= key.1)
         {
             return;
         }
@@ -1072,9 +1168,7 @@ impl Links {
         if self.verdicts.contains_key(&key) {
             return Ok(());
         }
-        if from.is_some() {
-            self.decide(store, &verdict)?;
-        }
+        self.decide(store, &verdict)?;
         let bytes = Message::Verdict(verdict.clone()).encode();
         if verdict.rejected || !verdict.inserts.is_empty() {
             self.verdicts.insert(key, verdict);
@@ -1096,6 +1190,9 @@ impl Links {
         frame: &Frame,
         from: Option<u32>,
     ) -> Result<(), StorageError> {
+        if self.exiled(frame.author) {
+            return Ok(());
+        }
         for link in self.opened_links() {
             if Some(link) == from {
                 continue;
@@ -1180,7 +1277,7 @@ impl Links {
         let mut others: BTreeMap<u32, Vec<(u64, u64)>> = BTreeMap::new();
         for (author, (last, _)) in &self.held {
             let held = far.get(author).copied().unwrap_or_default();
-            if *last <= held {
+            if *last <= held || self.exiled(*author) {
                 continue;
             }
             let asked = take.iter().any(|(of, _)| of == author);
@@ -1297,13 +1394,14 @@ impl Links {
     }
 
     /// This end's own note of its link to `peer`, sent to every link.
-    fn note(&mut self, peer: Key, open: bool) {
-        self.generation += 1;
+    /// docs/spec/sync/peers.yaml, Tree: its generation is a stamp of the store's clock, so a note
+    /// this end makes after a restart replaces every note it made before.
+    fn note(&mut self, store: &EmbeddedStore, peer: Key, open: bool) -> Result<(), StorageError> {
         let note = Note {
             from: self.key,
             author: self.me,
             to: peer,
-            generation: self.generation,
+            generation: store.session().note()?,
             open,
         };
         self.heard(note.clone());
@@ -1312,11 +1410,16 @@ impl Links {
             self.counts.notes += 1;
             self.send(link, bytes.clone());
         }
+        Ok(())
     }
 
-    /// Takes `note` where it is newer than the one held of its link; answers whether it was.
+    /// Takes `note` where it is newer than the one held of its link and names no removed device;
+    /// answers whether it was.
     fn heard(&mut self, note: Note) -> bool {
         self.authors.insert(note.author, note.from);
+        if self.removed.contains(&note.from) || self.removed.contains(&note.to) {
+            return false;
+        }
         let key = (note.from, note.to);
         if self
             .notes
@@ -1391,6 +1494,7 @@ impl Links {
             authors.extend(open.far.keys().copied());
         }
         authors.remove(&self.me);
+        authors.retain(|author| !self.exiled(*author));
         let mut takes: BTreeMap<u32, Vec<(u32, u64)>> = BTreeMap::new();
         let mut leaves: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for author in authors {
@@ -1491,6 +1595,13 @@ impl Links {
     #[must_use]
     pub fn spanning(&self) -> BTreeSet<(Key, Key)> {
         self.spanning.clone()
+    }
+
+    /// The link set this end holds, each link as its two keys in order.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn linked(&self) -> BTreeSet<(Key, Key)> {
+        self.set()
     }
 
     /// The distance this end tells `link`, or its own with none: 1 with the lane up, else one
