@@ -104,8 +104,6 @@ pub struct Counts {
     classes: [[AtomicU64; 9]; 5],
     full: AtomicU64,
     failing: AtomicU64,
-    /// The class whose reads the device answers `EIO`, plus one; 0 none.
-    unread: AtomicU64,
 }
 
 impl Default for Counts {
@@ -121,21 +119,12 @@ impl Counts {
             classes: [const { [const { AtomicU64::new(0) }; 9] }; 5],
             full: AtomicU64::new(0),
             failing: AtomicU64::new(0),
-            unread: AtomicU64::new(0),
         }
     }
 
     /// Fails every write longer than `bytes`, 0 none: a full disk a short write still fits.
     pub fn fill(&self, bytes: u64) {
         self.full.store(bytes, Ordering::Relaxed);
-    }
-
-    /// Makes every read of `class`'s files fail as one the device cannot make, `None` none.
-    pub fn unread(&self, class: Option<Class>) {
-        self.unread.store(
-            class.map_or_default(|class| class as u64 + 1),
-            Ordering::Relaxed,
-        );
     }
 
     pub fn fail_after(&self, operations: Option<u64>) {
@@ -253,13 +242,6 @@ impl File for CountedFile {
     fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, Error> {
         self.counts.add(self.class, READS, 1);
         self.counts.add(self.class, FETCHED, buffer.len() as u64);
-        #[cfg(unix)]
-        if self.counts.unread.load(Ordering::Relaxed) == self.class as u64 + 1 {
-            return Err(crate::fs::unread(
-                self.class.label(),
-                &std::io::Error::from_raw_os_error(libc::EIO),
-            ));
-        }
         self.file.read(at, buffer)
     }
 

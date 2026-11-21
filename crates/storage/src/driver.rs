@@ -898,6 +898,7 @@ impl Driver {
         identity: &str,
         work: Restoring<'_>,
     ) -> Result<Restored, StorageError> {
+        self.outbox_keep(&mut |outbox| outbox.unleft(identity))?;
         self.outbox_land()?;
         let Some(mut items) = self.outbox_read(&mut |outbox| outbox.items(identity)) else {
             return Ok(Restored::default());

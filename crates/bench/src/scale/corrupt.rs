@@ -1,4 +1,4 @@
-//! `corrupt`: a segment block flipped after open, every segment read answered `EIO` after open, a log frame a later one vouches for, the salt a
+//! `corrupt`: a segment block flipped after open, a log frame a later one vouches for, the salt a
 //! run's first frame carries with a later one vouching for it, a torn tail and an arena record, each with `n` and `10n` calls queued and as many applied
 //! (docs/spec/storage/end.md, Corrupt and Torn).
 use std::path::Path;
@@ -45,14 +45,6 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         (
             Flaw::Block,
             "block",
-            Some("EMBEDDED_STORE_ENDED"),
-            2,
-            true,
-            true,
-        ),
-        (
-            Flaw::Unread,
-            "unread",
             Some("EMBEDDED_STORE_ENDED"),
             2,
             true,

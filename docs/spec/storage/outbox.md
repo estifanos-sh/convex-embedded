@@ -27,15 +27,16 @@ has compared the position the open read with the one it recorded (Stale); it is 
 written again as format 8, under a newly drawn id, by a compaction that first moves every kept run,
 sealed, to the other kept file, and leaves out each call Stale settles; once a sync makes that
 durable, the files of format 6 or 7 and the kept file it named are emptied and synced, and an open
-that finds, beside a current file of format 8, a file of calls of format 6 or 7, or one that holds
-bytes but no header, empties it so at its first fence, once the current file is ordered. No
+that finds, beside a current file of format 8, a file of calls of format 6 or 7, one of a higher
+epoch, or one that holds bytes but no header it can read, empties it so at its first fence, once the current file is ordered. No
 plaintext then outlives that fence except the blocks a truncate frees, which the file system holds
-until it reuses them, and the files of an outbox none of whose files of calls holds, which it writes
-over as it grows. An upgrade that fails refuses the open `EMBEDDED_STORAGE`, whatever failed. The
+until it reuses them, the files of an outbox none of whose files of calls holds, which it writes
+over as it grows, and a kept file of format 6 or 7 a partition of which the upgrade could not read,
+which stays whole until a later move reads it (Shelved). An upgrade that fails refuses the open `EMBEDDED_STORAGE`, whatever failed. The
 format 6 or 7 file of calls and the kept file its index names are left whole; only bytes no file of
 calls reads are emptied (the older file of calls, a kept file no index names). The next open writes
-it again. A kept item whose read fails for good is carried as damage (Damaged), so it refuses no
-open.
+it again. A kept run it cannot read fails no upgrade: its partition is left (Shelved), and a kept
+range that does not read refuses no open.
 
 ## Call
 
@@ -95,18 +96,18 @@ frame's offset in a kept file, or 3, the kept file and the offset for a frame a 
 that does not read (Damaged). A nonce is the open's salt with 2^63
 plus the count of the outbox's draws, its messages and its id, added into its last eight bytes
 (storage/cipher.md, Nonce: Counted), so no outbox nonce meets one of the engine's. A move re-seals
-each frame that reads and carries each that does not, its payload sealed under 3 at its length, and
+each frame whose checksum or tag holds and carries each whose does not, its payload sealed under 3 at its length, and
 the rest of a run whose length cannot be trusted in such frames of at most 64 KiB (Damaged), so a
 move never makes damage read and never joins it to the partition's next run. In a file of calls the
 payload is one UTF-8 JSON object of one kind:
 
-| Payload                                                                                                                           | Holds                                                                                                        |
-| --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `{"call":ID,"identity":KEY,"path":PATH,"args":ARGS,"inserts":[[TABLE,ID],...],"images":[...],"receipt":[CLIENT,MUTATION,RESULT]}` | a committed write, `receipt` only for a call a client awaits                                                 |
-| `{"base":[TABLE,ID,VALUE],"identity":KEY}`                                                                                        | a row's base, `VALUE` its plain fields                                                                       |
-| `{"settled":[ID,...]}`                                                                                                            | calls never to replay: answered, cut by a migration, or found settled by an open (Stale)                     |
-| `{"bound":[[FROM,TO],...],"identity":KEY}`                                                                                        | renames in `KEY`'s partition: a device id to its insert's hosted id, or a recorded insert id to its replay's |
-| `{"kept":[[KEY,AT,LENGTH],...],"in":F}`                                                                                           | the kept index (Shelved): the runs of kept file `F` that hold each partition's kept items                    |
+| Payload                                                                                                                           | Holds                                                                                                                                                                                 |
+| --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{"call":ID,"identity":KEY,"path":PATH,"args":ARGS,"inserts":[[TABLE,ID],...],"images":[...],"receipt":[CLIENT,MUTATION,RESULT]}` | a committed write, `receipt` only for a call a client awaits                                                                                                                          |
+| `{"base":[TABLE,ID,VALUE],"identity":KEY}`                                                                                        | a row's base, `VALUE` its plain fields                                                                                                                                                |
+| `{"settled":[ID,...]}`                                                                                                            | calls never to replay: answered, cut by a migration, or found settled by an open (Stale)                                                                                              |
+| `{"bound":[[FROM,TO],...],"identity":KEY}`                                                                                        | renames in `KEY`'s partition: a device id to its insert's hosted id, or a recorded insert id to its replay's                                                                          |
+| `{"kept":[[KEY,AT,LENGTH],...],"in":F,"left":[[KEY,AT,LENGTH],...]}`                                                              | the kept index (Shelved): the runs of kept file `F` that hold each partition's kept items, and, `left` only when it names any, the runs of the other kept file still of format 6 or 7 |
 
 ## Items
 
@@ -126,22 +127,26 @@ time, never the file.
 
 The newest kept index a file of calls holds names, by partition, each run of bytes of one kept file
 that holds kept items whole: every item lies in one run, read from its start. An open reads no kept
-file, and a restore reads only its partition's runs.
+file, and a restore reads only its partition's runs. An index of format 8 may also name, left, a
+partition's runs of the other kept file still of format 6 or 7: the whole partition, once the
+upgrade could not read one of its runs, so its items keep their order. A compaction, and a restore
+of the partition first, moves a left partition and then its runs in kept file `F` to the end of
+`F`, each frame sealed; one that cannot read it leaves it where it lies, and a restore of it then
+fails. The other kept file is emptied (Compact) only once no index names a run left in it.
 
 ## Damaged
 
-A kept item that does not read (its length or checksum fails, its payload is no item of its
-partition, a file's chunks fail or do not make its size, or the read of it fails for good: the
-device answers its bytes unreadable, storage/end.md, Corrupt) is passed by its
-length, or with the rest of its run when its length cannot be trusted, and never stops what reads:
+A kept item that does not read (its length, checksum or tag fails, its payload is no item of its
+partition, or a file's chunks fail or do not make its size) is passed by its length, or with the rest of its run when its length cannot be trusted, and never stops what reads:
 every other item restores, every later write lands. A rewrite carries the rest of a run unread, and a
 frame inside it may be a row newer than a copy the rewrite moved past it, read by no later open
 either; no version scans past damage. A move carries each frame that does not read, sealed under 3
-at its new place, its bytes as they lay or zeros where a read failed for good, and the rest of a
+at its new place, its bytes as they lay, and the rest of a
 run whose length cannot be trusted so too, in frames of at most 64 KiB that each read as one damaged
 item. No reader opens 3, so a carried frame is damage at every later place and holds no plaintext.
-Any other read that fails fails what reads (a restore, a rewrite (Renames) or a move), which leaves
-the runs where they lie (Compact), and the next one reads them again. Its bytes stay named, a compaction and a copy carrying them, and each restore of the
+A read that fails is never damage: it fails what reads (a restore, a rewrite (Renames), a move or
+the upgrade's move of a partition), which leaves those runs where they lie and named (Compact,
+Shelved), what called it going on, and the next one reads them again. Its bytes stay named, a compaction and a copy carrying them, and each restore of the
 partition reports them, `EMBEDDED_STORE_INCOMPATIBLE`, on the core's trace.
 
 ## Args
@@ -187,7 +192,8 @@ An id reads through every rename chaining from it. A rename is bound in the part
 minted the device id it renames, and a row of another partition that holds its spelling names no row
 there, as its store's own references leave it; a compaction writes each kept row of a partition that
 bound renames since the region again at the end of its kept file, read through them, and names those
-runs instead.
+runs instead. A partition the rewrite cannot read keeps its runs, and its renames are written again
+in the region as its `bound` frame, so the compaction goes on and the next one rewrites it.
 
 ## Current
 
@@ -196,12 +202,12 @@ header holds when either copy does, and one of which neither does is no file. An
 files' headers and then, a window at a time, only the files from the newest down to the first whose
 region holds, so the file a compaction left behind costs no open. It writes again a copy of the
 current file's header that does not hold, before the first sync covers it, since a crash between the
-copies or rot would otherwise leave one for as long as the file stays current.
+copies or rot would otherwise leave one for as long as the file stays current. A read of a file of calls that fails at an open is a frame that does not hold: in a header copy, that copy does not hold; in the region, the region does not; past it, a torn tail (Tail), and the cut zeroes the file to its end.
 
 ## Tail
 
 Frames are read from the header on, through the region and the appends after it, until the first
-whose length or checksum fails: a torn tail.
+whose length or checksum fails, or whose read fails: a torn tail.
 
 ## Cut
 

@@ -20,7 +20,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use lsm::{Cipher, Data, Kind, NONCE, TAG};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use value::{Object, Value};
 
 use crate::error::StorageError;
@@ -192,26 +192,11 @@ fn io(error: lsm::Error) -> StorageError {
     })
 }
 
-/// docs/spec/storage/outbox.md, Damaged: a read the device answers it can never make.
-const fn lasting(error: &lsm::Error) -> bool {
-    matches!(error, lsm::Error::Corrupt { .. })
-}
-
-/// Reads `buffer` of a kept file at `at`, none of it once the read fails for good
-/// (docs/spec/storage/outbox.md, Damaged).
-fn kept_read(file: &dyn lsm::File, at: u64, buffer: &mut [u8]) -> Result<usize, StorageError> {
-    match file.read(at, buffer) {
-        Ok(read) => Ok(read),
-        Err(error) if lasting(&error) => Ok(0),
-        Err(error) => Err(io(error)),
-    }
-}
-
 #[cold]
 #[optimize(size)]
 #[inline(never)]
 fn unupgraded() -> StorageError {
-    StorageError::Invariant("an append before the outbox's upgrade ran".to_owned())
+    StorageError::Invariant("a write before the outbox's upgrade ran".to_owned())
 }
 
 #[cold]
@@ -292,11 +277,62 @@ struct Run {
     length: u64,
 }
 
-/// docs/spec/storage/outbox.md, Shelved
+/// docs/spec/storage/outbox.md, Shelved: the runs of kept file `file`, and those `left` of format
+/// 6 or 7 in the other.
 #[derive(Clone, Default)]
 struct Kept {
     file: usize,
     runs: Vec<Run>,
+    left: Vec<Run>,
+}
+
+impl Kept {
+    /// Whether the index names any byte of kept file `file`.
+    const fn names(&self, file: usize) -> bool {
+        if file == self.file {
+            !self.runs.is_empty()
+        } else {
+            !self.left.is_empty()
+        }
+    }
+
+    const fn any(&self) -> bool {
+        !self.runs.is_empty() || !self.left.is_empty()
+    }
+}
+
+fn runs_payload(runs: &[Run], out: &mut String) {
+    out.push('[');
+    for (index, run) in runs.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        json::write_text(&run.identity, out);
+        out.push(',');
+        out.push_str(&run.at.to_string());
+        out.push(',');
+        out.push_str(&run.length.to_string());
+        out.push(']');
+    }
+    out.push(']');
+}
+
+fn runs_decode(raw: &str) -> Result<Vec<Run>, StorageError> {
+    json::array(raw)?
+        .into_iter()
+        .map(|run| {
+            let parts = json::array(run.get())?;
+            let [identity, at, length] = parts.as_slice() else {
+                return Err(unreadable("a run is not [identity, at, length]"));
+            };
+            Ok(Run {
+                identity: string(identity.get())?,
+                at: number(at.get())?,
+                length: number(length.get())?,
+            })
+        })
+        .collect()
 }
 
 enum Written<'a> {
@@ -379,21 +415,14 @@ impl Written<'_> {
                 out.push('}');
             }
             Self::Kept(kept) => {
-                out.push_str("{\"kept\":[");
-                for (index, run) in kept.runs.iter().enumerate() {
-                    if index > 0 {
-                        out.push(',');
-                    }
-                    out.push('[');
-                    json::write_text(&run.identity, out);
-                    out.push(',');
-                    out.push_str(&run.at.to_string());
-                    out.push(',');
-                    out.push_str(&run.length.to_string());
-                    out.push(']');
-                }
-                out.push_str("],\"in\":");
+                out.push_str("{\"kept\":");
+                runs_payload(&kept.runs, out);
+                out.push_str(",\"in\":");
                 out.push(if kept.file == 0 { '0' } else { '1' });
+                if !kept.left.is_empty() {
+                    out.push_str(",\"left\":");
+                    runs_payload(&kept.left, out);
+                }
                 out.push('}');
             }
         }
@@ -456,21 +485,14 @@ impl Written<'_> {
                 "1" => 1,
                 _ => return Err(unreadable("a kept index names no kept file")),
             };
-            let runs = json::array(runs)?
-                .into_iter()
-                .map(|run| {
-                    let parts = json::array(run.get())?;
-                    let [identity, at, length] = parts.as_slice() else {
-                        return Err(unreadable("a run is not [identity, at, length]"));
-                    };
-                    Ok(Run {
-                        identity: string(identity.get())?,
-                        at: number(at.get())?,
-                        length: number(length.get())?,
-                    })
-                })
-                .collect::<Result<_, StorageError>>()?;
-            return Ok(Written::Kept(Cow::Owned(Kept { file, runs })));
+            return Ok(Written::Kept(Cow::Owned(Kept {
+                file,
+                runs: runs_decode(runs)?,
+                left: field("left")
+                    .map(runs_decode)
+                    .transpose()?
+                    .unwrap_or_default(),
+            })));
         }
         Err(unreadable("a frame of a kind this version does not hold"))
     }
@@ -748,21 +770,17 @@ impl Header {
         file.write(COPY as u64, &self.bytes)
     }
 
-    /// docs/spec/storage/outbox.md, Current
+    /// docs/spec/storage/outbox.md, Current: a copy whose read fails holds nothing.
     fn read(file: &dyn lsm::File, cipher: &Cipher) -> Result<Option<Self>, StorageError> {
-        let mut failed = None;
         for at in [0, COPY as u64] {
             let mut head = [0; SEALED_HEADER];
-            match file.read(at, &mut head) {
-                Ok(read) => {
-                    if let Some(header) = Self::decode(&head[..read], cipher)? {
-                        return Ok(Some(header));
-                    }
-                }
-                Err(error) => failed = Some(error),
+            if let Ok(read) = file.read(at, &mut head)
+                && let Some(header) = Self::decode(&head[..read], cipher)?
+            {
+                return Ok(Some(header));
             }
         }
-        failed.map_or(Ok(None), |error| Err(io(error)))
+        Ok(None)
     }
 
     /// docs/spec/storage/outbox.md, Current
@@ -846,8 +864,12 @@ struct Reader {
     /// Where the frames opened in the buffer end: a seek before it reads the file again, since
     /// the buffer holds what they opened to.
     opened: u64,
-    /// docs/spec/storage/outbox.md, Damaged: a kept file's read that fails for good is damage.
-    kept: bool,
+    /// docs/spec/storage/outbox.md, Current: at an open, a read that fails ends the frames as one
+    /// that does not hold, and is recorded in `unread`. Once a window's read failed, each read
+    /// takes only what the next frame needs, so the frames end at the one the failure lies in.
+    scanning: bool,
+    narrow: bool,
+    unread: bool,
     /// docs/spec/storage/outbox.md, Version: the region's checksum, over each frame as it lies
     /// that ends by `summing`.
     sum: Option<lsm::Running>,
@@ -864,7 +886,9 @@ impl Reader {
             start: 0,
             limit,
             opened: 0,
-            kept: false,
+            scanning: false,
+            narrow: false,
+            unread: false,
             sum: None,
             summing: 0,
         }
@@ -900,15 +924,27 @@ impl Reader {
         self.start = 0;
         let left = usize::try_from(self.limit - at).unwrap_or(usize::MAX);
         let held = self.buffer.len();
-        self.buffer.resize(need.max(PIECE).min(left), 0);
+        let window = if self.narrow { need } else { need.max(PIECE) };
+        self.buffer.resize(window.min(left), 0);
         let read = match self.file.read(at + held as u64, &mut self.buffer[held..]) {
             Ok(read) => read,
-            Err(error) if self.kept && lasting(&error) => kept_read(
-                self.file.as_ref(),
-                at + held as u64,
-                &mut self.buffer[held..need],
-            )?,
-            Err(error) => return Err(io(error)),
+            Err(error) if !self.scanning => return Err(io(error)),
+            Err(_) if self.narrow => {
+                self.unread = true;
+                0
+            }
+            Err(_) => {
+                self.narrow = true;
+                if let Ok(read) = self
+                    .file
+                    .read(at + held as u64, &mut self.buffer[held..need])
+                {
+                    read
+                } else {
+                    self.unread = true;
+                    0
+                }
+            }
         };
         self.buffer.truncate(held + read);
         Ok(self.buffer.len() >= need)
@@ -1155,9 +1191,9 @@ impl<'f> Writer<'f> {
         Ok((at, (AROUND + size) as u64))
     }
 
-    /// Lays one frame of `length` bytes read from `source` at `at` a piece at a time, zeros where a
-    /// read fails for good, sealed as carried into kept `file`, where no reader opens it, so it
-    /// reads as damage of that length at its place (docs/spec/storage/outbox.md, Damaged).
+    /// Lays one frame of `length` bytes read from `source` at `at` a piece at a time, sealed as
+    /// carried into kept `file`, where no reader opens it, so it reads as damage of that length at
+    /// its place (docs/spec/storage/outbox.md, Damaged). A read that fails answers `Ok(Err)`.
     fn carried(
         &mut self,
         file: u8,
@@ -1165,7 +1201,7 @@ impl<'f> Writer<'f> {
         at: u64,
         length: usize,
         piece: &mut Vec<u8>,
-    ) -> Result<(), StorageError> {
+    ) -> Result<Result<(), StorageError>, StorageError> {
         let size = u32::try_from(length).map_err(|_| oversized())?;
         let start = self.end();
         let Self {
@@ -1181,14 +1217,17 @@ impl<'f> Writer<'f> {
         let mut done = 0;
         while done < length {
             piece.resize((length - done).min(PIECE), 0);
-            let read = kept_read(source, at + done as u64, piece)?;
+            let read = match source.read(at + done as u64, piece) {
+                Ok(read) => read,
+                Err(error) => return Ok(Err(io(error))),
+            };
             piece[read..].fill(0);
             pieces
                 .seal(piece, &mut stream, cipher, &mut None)
                 .map_err(io)?;
             done += piece.len();
         }
-        pieces.push(&stream.finish()).map_err(io)
+        pieces.push(&stream.finish()).map_err(io).map(Ok)
     }
 
     fn write(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
@@ -1222,8 +1261,7 @@ pub(crate) struct Items {
 
 impl Items {
     fn new(file: Arc<dyn lsm::File>, form: Form, runs: Vec<(u64, u64)>, identity: &str) -> Self {
-        let mut reader = Reader::new(file, form, 0, 0);
-        reader.kept = true;
+        let reader = Reader::new(file, form, 0, 0);
         Self {
             reader,
             runs,
@@ -1403,8 +1441,9 @@ impl Placing for Unplaced {
 struct Index {
     rows: Option<Rows>,
     bound: FxHashMap<String, String>,
-    /// The partitions renames were bound in since the region was written.
-    renamed: FxHashSet<String>,
+    /// The partitions renames were bound in since the region was written, each with the device ids
+    /// it renamed.
+    renamed: FxHashMap<String, Vec<String>>,
     rewrites: u64,
     kept: Kept,
     listed: u64,
@@ -1618,7 +1657,12 @@ impl Index {
         if pairs.is_empty() {
             return;
         }
-        if self.renamed.insert(identity.to_owned()) {
+        let fresh = !self.renamed.contains_key(identity);
+        self.renamed
+            .entry(identity.to_owned())
+            .or_default()
+            .extend(pairs.iter().map(|(from, _)| from.clone()));
+        if fresh {
             self.rewrites = self.rewriting(&self.kept);
         }
         self.bound.extend(pairs.iter().cloned());
@@ -1626,14 +1670,14 @@ impl Index {
 
     /// docs/spec/storage/outbox.md, Shelved
     fn take_kept(&mut self, kept: Kept, length: u64) {
-        if !self.kept.runs.is_empty() {
+        if self.kept.any() {
             self.live -= self.listed;
             self.dead += self.listed;
         }
-        if kept.runs.is_empty() {
-            self.dead += length;
-        } else {
+        if kept.any() {
             self.live += length;
+        } else {
+            self.dead += length;
         }
         self.rewrites = self.rewriting(&kept);
         self.kept = kept;
@@ -1643,7 +1687,8 @@ impl Index {
     fn rewriting(&self, kept: &Kept) -> u64 {
         kept.runs
             .iter()
-            .filter(|run| self.renamed.contains(&run.identity))
+            .chain(&kept.left)
+            .filter(|run| self.renamed.contains_key(&run.identity))
             .map(|run| run.length)
             .sum()
     }
@@ -1673,6 +1718,7 @@ fn scan(
     let start = header.frames();
     let region = start.saturating_add(header.region);
     let mut reader = Reader::new(Arc::clone(file), form, start, size);
+    reader.scanning = true;
     reader.sum = Some(lsm::Running::new());
     reader.summing = region;
     let held = |reader: &Reader| {
@@ -1721,10 +1767,15 @@ fn scan(
     if let Some(error) = refused {
         return Err(error);
     }
+    let last = reader.last_nonzero()?;
     Ok(Some(Scanned {
         index,
         end,
-        last: reader.last_nonzero()?,
+        last: if reader.unread {
+            size.checked_sub(1)
+        } else {
+            last
+        },
     }))
 }
 
@@ -1835,8 +1886,10 @@ impl Outbox {
         }
         headers.sort_unstable_by_key(|(_, header)| std::cmp::Reverse(header.epoch));
         let mut versions = [None; 2];
+        let mut epochs = [0; 2];
         for (index, header) in &headers {
             versions[*index] = Some(header.version);
+            epochs[*index] = header.epoch;
         }
         let filled = [
             shelves[0].size().map_err(io)?,
@@ -1890,11 +1943,11 @@ impl Outbox {
             // docs/spec/storage/outbox.md, Order
             outbox.written = true;
             for (file, retired) in outbox.retired.iter_mut().enumerate() {
-                *retired = outbox.index.kept.runs.is_empty() || file != outbox.index.kept.file;
+                *retired = !outbox.index.kept.names(file);
             }
             let other = 1 - index;
             let earlier = match versions[other] {
-                Some(version) => version != VERSION,
+                Some(version) => version != VERSION || epochs[other] > header.epoch,
                 None => outbox.files[other].size().map_err(io)? > 0,
             };
             outbox.earlier = earlier.then_some(other);
@@ -1927,12 +1980,12 @@ impl Outbox {
         let earlier = self.current;
         let kept = self.index.kept.clone();
         if !kept.runs.is_empty() {
-            let moved = self.move_runs(&kept)?;
-            self.retiring[kept.file] = true;
+            let moved = self.move_runs(&kept, true)?;
+            self.retiring[kept.file] = moved.left.is_empty();
             self.naming = Some(moved);
         }
         self.shelved = VERSION;
-        self.compact()?;
+        self.compact(false)?;
         self.earlier = Some(earlier);
         self.sync()
     }
@@ -2056,7 +2109,9 @@ impl Outbox {
     fn named(&mut self) {
         self.naming = None;
         self.named = 0;
-        self.pinned[self.index.kept.file] |= !self.index.kept.runs.is_empty();
+        for (file, pinned) in self.pinned.iter_mut().enumerate() {
+            *pinned |= self.index.kept.names(file);
+        }
         for (retired, retiring) in self.retired.iter_mut().zip(&mut self.retiring) {
             *retired |= std::mem::take(retiring);
         }
@@ -2101,6 +2156,9 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Compact
     pub(crate) fn tidy(&mut self) -> Result<(), StorageError> {
+        if self.version != VERSION {
+            return Err(unupgraded());
+        }
         if self.end == 0 || !self.index.due(self.end) {
             return Ok(());
         }
@@ -2117,7 +2175,7 @@ impl Outbox {
         if self.index.live > 0 && !self.durable {
             self.sync()?;
         }
-        self.compact()
+        self.compact(true)
     }
 
     /// Cuts what a failed write meant to lay from the current file's end to `to`
@@ -2372,15 +2430,31 @@ impl Outbox {
 
     /// Writes the live calls, each after the bases it stands on and every binding applied, and
     /// the kept index, as the region of the other file under the next epoch, a piece at a time,
-    /// which then is the current one. The file left keeps everything it held, for a power cut
-    /// before the next sync to fall back to.
-    fn compact(&mut self) -> Result<(), StorageError> {
+    /// which then is the current one; a partition left of format 6 or 7 is first read again when
+    /// `retry`. The file left keeps everything it held, for a power cut before the next sync to
+    /// fall back to.
+    fn compact(&mut self, retry: bool) -> Result<(), StorageError> {
+        if self.shelved != VERSION {
+            return Err(unupgraded());
+        }
         let kept = self
             .naming
             .clone()
             .unwrap_or_else(|| self.index.kept.clone());
-        let kept = match self.rebind(&kept) {
-            Ok(rebound) => rebound.unwrap_or(kept),
+        let leaving = !kept.left.is_empty();
+        let rebound = if retry && leaving {
+            self.unleave(kept, None).map(|(kept, _)| kept)
+        } else {
+            Ok(kept)
+        }
+        .and_then(|kept| {
+            Ok(match self.rebind(&kept)? {
+                Some(rebound) => rebound,
+                None => (kept, Vec::new()),
+            })
+        });
+        let (kept, unbound) = match rebound {
+            Ok(rebound) => rebound,
             Err(error) => {
                 if !self.holding {
                     self.index.rows = None;
@@ -2391,7 +2465,7 @@ impl Outbox {
         let (kept, moved) = self.reclaim(kept);
         let other = 1 - self.current;
         let file = Arc::clone(&self.files[other]);
-        let laid = self.lay(file.as_ref(), &kept);
+        let laid = self.lay(file.as_ref(), &kept, &unbound);
         let (index, region) = match laid {
             Ok(laid) => laid,
             Err(error) => {
@@ -2422,13 +2496,24 @@ impl Outbox {
         if let Some(from) = moved {
             self.retiring[from] = true;
         }
+        if leaving && kept.left.is_empty() {
+            self.retiring[1 - kept.file] = true;
+        }
         self.named();
         self.written = true;
         self.durable = false;
         Ok(())
     }
 
-    fn lay(&self, file: &dyn lsm::File, kept: &Kept) -> Result<(Index, u64), StorageError> {
+    /// Lays the region into `file`: the live calls and their bases, the renames of each partition
+    /// `unbound` names, whose kept rows no rewrite read (docs/spec/storage/outbox.md, Renames),
+    /// then the kept index.
+    fn lay(
+        &self,
+        file: &dyn lsm::File,
+        kept: &Kept,
+        unbound: &[String],
+    ) -> Result<(Index, u64), StorageError> {
         let held = self
             .index
             .rows
@@ -2458,12 +2543,36 @@ impl Outbox {
                 index.take(frame, at, length)
             })?;
         }
-        if kept.runs.is_empty() {
-            index.kept.file = kept.file;
-        } else {
+        for identity in unbound {
+            let pairs: Vec<(String, String)> = self
+                .index
+                .renamed
+                .get(identity)
+                .into_iter()
+                .flatten()
+                .filter_map(|from| {
+                    self.index
+                        .bound
+                        .get(from)
+                        .map(|to| (from.clone(), to.clone()))
+                })
+                .collect();
+            if pairs.is_empty() {
+                continue;
+            }
+            let frame = Written::Bound {
+                identity: Cow::Borrowed(identity),
+                pairs: Cow::Owned(pairs),
+            };
+            let (at, length) = writer.written(&frame)?;
+            index.take(frame, at, length)?;
+        }
+        if kept.any() {
             let frame = Written::Kept(Cow::Borrowed(kept));
             let (at, length) = writer.written(&frame)?;
             index.take(frame, at, length)?;
+        } else {
+            index.kept.file = kept.file;
         }
         let end = writer.end();
         // Two reserves, as a header's, land before the region's last piece, the farther first, so
@@ -2574,21 +2683,24 @@ impl Outbox {
     }
 
     /// The kept index `kept` with the rows of each partition renames were bound in since the
-    /// region written again at the end of its kept file, read through them; `None` when no
+    /// region written again at the end of its kept file, read through them, and the partitions
+    /// whose rows no read could make, which keep their runs and their renames; `None` when no
     /// partition holds any (docs/spec/storage/outbox.md, Renames).
-    fn rebind(&mut self, kept: &Kept) -> Result<Option<Kept>, StorageError> {
+    fn rebind(&mut self, kept: &Kept) -> Result<Option<(Kept, Vec<String>)>, StorageError> {
         let bound = &self.index.bound;
-        let mut renamed: Vec<&str> = kept
+        let renamed = &self.index.renamed;
+        let mut partitions: Vec<&str> = kept
             .runs
             .iter()
-            .filter(|run| self.index.renamed.contains(&run.identity))
+            .chain(&kept.left)
+            .filter(|run| renamed.contains_key(&run.identity))
             .map(|run| run.identity.as_str())
             .collect();
-        if bound.is_empty() || renamed.is_empty() {
+        if bound.is_empty() || partitions.is_empty() {
             return Ok(None);
         }
-        renamed.sort_unstable();
-        renamed.dedup();
+        partitions.sort_unstable();
+        partitions.dedup();
         let source = Arc::clone(&self.shelves[kept.file]);
         let mut writer = Writer::new(
             source.as_ref(),
@@ -2598,67 +2710,95 @@ impl Outbox {
         let mut runs: Vec<Run> = kept
             .runs
             .iter()
-            .filter(|run| !self.index.renamed.contains(&run.identity))
+            .filter(|run| !renamed.contains_key(&run.identity))
             .cloned()
             .collect();
-        for identity in renamed {
-            let mut items = Items::new(
-                Arc::clone(&source),
-                self.shelf(kept.file),
-                kept.runs
-                    .iter()
-                    .filter(|run| run.identity == identity)
-                    .map(|run| (run.at, run.length))
-                    .collect(),
-                identity,
-            );
-            let from = writer.end();
-            while let Some(keep) = items.next()? {
-                match keep {
-                    Keep::Row {
-                        table,
-                        id,
-                        mut value,
-                    } => {
-                        rename(&mut value, bound);
-                        writer.plain(&mut |out| {
-                            row_payload(identity, &table, &id, out, &mut |out| {
-                                json::write(&value, out);
-                            });
-                        })?;
-                    }
-                    Keep::File { .. } => {
-                        let (at, length) = items.done()?;
-                        runs.push(Run {
-                            identity: identity.to_owned(),
-                            at,
-                            length,
-                        });
-                    }
-                }
-            }
-            runs.extend(items.damaged.iter().map(|&(at, length)| Run {
-                identity: identity.to_owned(),
-                at,
-                length,
-            }));
-            if writer.end() > from {
-                runs.push(Run {
-                    identity: identity.to_owned(),
-                    at: from,
-                    length: writer.end() - from,
-                });
+        let mut unbound = Vec::new();
+        for identity in partitions {
+            let own = || kept.runs.iter().filter(move |run| run.identity == identity);
+            let rewritten = !kept.left.iter().any(|run| run.identity == identity)
+                && Self::rewritten(
+                    Items::new(
+                        Arc::clone(&source),
+                        self.shelf(kept.file),
+                        own().map(|run| (run.at, run.length)).collect(),
+                        identity,
+                    ),
+                    bound,
+                    &mut writer,
+                    &mut runs,
+                )?;
+            if !rewritten {
+                runs.extend(own().cloned());
+                unbound.push(identity.to_owned());
             }
         }
         writer.flush()?;
         source.order().map_err(io)?;
-        let end = writer.end();
-        self.filled[kept.file] = end;
-        coalesce(&mut runs);
-        Ok(Some(Kept {
-            file: kept.file,
-            runs,
-        }))
+        self.filled[kept.file] = writer.end();
+        sorted(&mut runs);
+        Ok(Some((
+            Kept {
+                file: kept.file,
+                runs,
+                left: kept.left.clone(),
+            },
+            unbound,
+        )))
+    }
+
+    /// Writes the rows `items` reads again at `writer`'s end through `bound`, and pushes to `runs`
+    /// the run they make, each file's extent and each damaged extent, none joined to another
+    /// (docs/spec/storage/outbox.md, Damaged); answers false, pushing nothing, once a read fails.
+    fn rewritten(
+        mut items: Items,
+        bound: &FxHashMap<String, String>,
+        writer: &mut Writer<'_>,
+        runs: &mut Vec<Run>,
+    ) -> Result<bool, StorageError> {
+        let identity = items.identity.clone();
+        let from = writer.end();
+        let mut files = Vec::new();
+        loop {
+            let Ok(next) = items.next() else {
+                return Ok(false);
+            };
+            match next {
+                None => break,
+                Some(Keep::Row {
+                    table,
+                    id,
+                    mut value,
+                }) => {
+                    rename(&mut value, bound);
+                    writer.plain(&mut |out| {
+                        row_payload(&identity, &table, &id, out, &mut |out| {
+                            json::write(&value, out);
+                        });
+                    })?;
+                }
+                Some(Keep::File { .. }) => {
+                    let Ok((at, length)) = items.done() else {
+                        return Ok(false);
+                    };
+                    extend(&mut files, &identity, at, length);
+                }
+            }
+        }
+        runs.append(&mut files);
+        runs.extend(items.damaged.iter().map(|&(at, length)| Run {
+            identity: identity.clone(),
+            at,
+            length,
+        }));
+        if writer.end() > from {
+            runs.push(Run {
+                identity,
+                at: from,
+                length: writer.end() - from,
+            });
+        }
+        Ok(true)
     }
 
     fn kept_now(&self) -> &Kept {
@@ -2706,6 +2846,9 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Kept
     pub(crate) fn keep_begin(&mut self) -> Result<(), StorageError> {
+        if self.version != VERSION {
+            return Err(unupgraded());
+        }
         self.keeping.clear();
         self.unkept = None;
         if self.naming.is_some() {
@@ -2713,7 +2856,9 @@ impl Outbox {
         }
         self.tidy()?;
         if self.index.kept.runs.is_empty() {
-            self.retired = [true, true];
+            for (file, retired) in self.retired.iter_mut().enumerate() {
+                *retired |= !self.index.kept.names(file);
+            }
         }
         if self.retired.contains(&true) {
             self.sync()?;
@@ -2816,7 +2961,7 @@ impl Outbox {
         let before = self.index.kept.clone();
         let mut kept = before.clone();
         kept.runs.append(&mut self.keeping);
-        coalesce(&mut kept.runs);
+        sorted(&mut kept.runs);
         self.naming = Some(kept);
         if let Err(error) = self.append(&[], &mut Unplaced) {
             self.naming = None;
@@ -2854,10 +2999,13 @@ impl Outbox {
         let kept = Kept {
             file: kept.file,
             runs,
+            left: kept.left,
         };
         if kept.runs.is_empty() {
+            for (file, retiring) in self.retiring.iter_mut().enumerate() {
+                *retiring |= !kept.names(file);
+            }
             self.naming = Some(kept);
-            self.retiring = [true, true];
             return;
         }
         let (kept, moved) = self.reclaim(kept);
@@ -2867,16 +3015,18 @@ impl Outbox {
         self.naming = Some(kept);
     }
 
-    /// docs/spec/storage/outbox.md, Compact
+    /// docs/spec/storage/outbox.md, Compact: a partition left of format 6 or 7 keeps the other
+    /// kept file, so no move overwrites it.
     fn reclaim(&mut self, kept: Kept) -> (Kept, Option<usize>) {
         let live: u64 = kept.runs.iter().map(|run| run.length).sum();
         let from = kept.file;
-        if self.pinned[1 - from]
+        if !kept.left.is_empty()
+            || self.pinned[1 - from]
             || self.filled[from].saturating_sub(live) < live.max(RESERVE as u64)
         {
             return (kept, None);
         }
-        if let Ok(moved) = self.move_runs(&kept) {
+        if let Ok(moved) = self.move_runs(&kept, false) {
             (moved, Some(from))
         } else {
             self.retired[1 - from] = true;
@@ -2885,15 +3035,14 @@ impl Outbox {
     }
 
     /// Copies the runs `kept` names to the other kept file, each partition's together, each frame
-    /// sealed again at its new place; one that does not read is carried at its length in a frame
-    /// no reader opens, and the rest of its run so too once that length cannot be trusted
-    /// (docs/spec/storage/outbox.md, Frame, Damaged). A read that fails, but for good, fails the
-    /// move, which leaves the runs where they lie.
-    fn move_runs(&mut self, kept: &Kept) -> Result<Kept, StorageError> {
+    /// sealed again at its new place (docs/spec/storage/outbox.md, Frame, Damaged). A read that
+    /// fails fails the move, which leaves the runs where they lie, or when `leaving` leaves that
+    /// partition's runs where they lie, named left (Shelved).
+    fn move_runs(&mut self, kept: &Kept, leaving: bool) -> Result<Kept, StorageError> {
         let from = kept.file;
         let to = 1 - from;
         let mut runs = kept.runs.clone();
-        runs.sort_unstable_by(|one, two| (&one.identity, one.at).cmp(&(&two.identity, two.at)));
+        sorted(&mut runs);
         let (source, target) = (
             Arc::clone(&self.shelves[from]),
             Arc::clone(&self.shelves[to]),
@@ -2903,46 +3052,28 @@ impl Outbox {
         self.retiring[to] = false;
         self.filled[to] = 0;
         let mut reader = Reader::new(Arc::clone(&source), self.shelf(from), 0, 0);
-        reader.kept = true;
-        let (lead, around) = (reader.form.head(), reader.form.head() + reader.form.tail());
         let into = Self::kept(to);
         let mut writer = Writer::new(target.as_ref(), 0, self.sealing(Place::Kept(into)));
         let mut piece = Vec::new();
-        let mut moved = Vec::with_capacity(runs.len());
-        for run in runs {
-            let begin = writer.end();
-            reader.seek(run.at, run.at + run.length);
-            while reader.at() < reader.limit {
-                let at = reader.at();
-                if let Some(frame) = reader.frame()? {
-                    writer.laid(frame.payload(), &[])?;
-                    continue;
+        let (mut moved, mut left) = (Vec::with_capacity(runs.len()), Vec::new());
+        for partition in runs.chunk_by(|one, two| one.identity == two.identity) {
+            let begin = moved.len();
+            let copied = copy(
+                &mut reader,
+                source.as_ref(),
+                partition,
+                &mut writer,
+                into,
+                &mut piece,
+                &mut moved,
+            )?;
+            if let Err(error) = copied {
+                if !leaving {
+                    return Err(error);
                 }
-                let held = reader.pass()?;
-                if !held {
-                    reader.end_run();
-                }
-                let length = usize::try_from(reader.at() - at).unwrap_or(usize::MAX);
-                if held {
-                    let at = at + lead as u64;
-                    writer.carried(into, source.as_ref(), at, length - around, &mut piece)?;
-                } else {
-                    let mut done = 0;
-                    while done < length {
-                        let take = (length - done).min(PIECE);
-                        writer.carried(
-                            into,
-                            source.as_ref(),
-                            at + done as u64,
-                            take,
-                            &mut piece,
-                        )?;
-                        done += take;
-                    }
-                }
+                moved.truncate(begin);
+                left.extend_from_slice(partition);
             }
-            writer.flush()?;
-            extend(&mut moved, &run.identity, begin, writer.end() - begin);
         }
         writer.flush()?;
         target.order().map_err(io)?;
@@ -2950,7 +3081,108 @@ impl Outbox {
         Ok(Kept {
             file: to,
             runs: moved,
+            left,
         })
+    }
+
+    /// docs/spec/storage/outbox.md, Shelved: moves each partition `kept` leaves of format 6 or 7,
+    /// or only `identity`'s, then its runs in the kept file the index names, to that file's end,
+    /// each frame sealed again; a partition a read fails in stays left, and the first such failure
+    /// is answered beside the index.
+    fn unleave(
+        &mut self,
+        mut kept: Kept,
+        identity: Option<&str>,
+    ) -> Result<(Kept, Option<StorageError>), StorageError> {
+        let mut left = std::mem::take(&mut kept.left);
+        sorted(&mut left);
+        let (into, from) = (kept.file, 1 - kept.file);
+        let (source, target) = (
+            Arc::clone(&self.shelves[from]),
+            Arc::clone(&self.shelves[into]),
+        );
+        let mut summed = Reader::new(Arc::clone(&source), Form::Summed, 0, 0);
+        let mut sealed = Reader::new(Arc::clone(&target), self.shelf(into), 0, 0);
+        let place = Self::kept(into);
+        let mut writer = Writer::new(
+            target.as_ref(),
+            self.filled[into],
+            self.sealing(Place::Kept(place)),
+        );
+        let mut piece = Vec::new();
+        let (mut stays, mut unread) = (Vec::new(), None);
+        for partition in left.chunk_by(|one, two| one.identity == two.identity) {
+            let named = partition[0].identity.as_str();
+            if identity.is_some_and(|identity| identity != named) {
+                stays.extend_from_slice(partition);
+                continue;
+            }
+            let own: Vec<Run> = kept
+                .runs
+                .iter()
+                .filter(|run| run.identity == named)
+                .cloned()
+                .collect();
+            let mut moved = Vec::new();
+            let mut copied = copy(
+                &mut summed,
+                source.as_ref(),
+                partition,
+                &mut writer,
+                place,
+                &mut piece,
+                &mut moved,
+            )?;
+            if copied.is_ok() {
+                copied = copy(
+                    &mut sealed,
+                    target.as_ref(),
+                    &own,
+                    &mut writer,
+                    place,
+                    &mut piece,
+                    &mut moved,
+                )?;
+            }
+            match copied {
+                Ok(()) => {
+                    kept.runs.retain(|run| run.identity != named);
+                    kept.runs.append(&mut moved);
+                }
+                Err(error) => {
+                    stays.extend_from_slice(partition);
+                    unread.get_or_insert(error);
+                }
+            }
+        }
+        writer.flush()?;
+        if writer.end() > self.filled[into] {
+            target.order().map_err(io)?;
+            self.filled[into] = writer.end();
+        }
+        sorted(&mut kept.runs);
+        kept.left = stays;
+        Ok((kept, unread))
+    }
+
+    /// docs/spec/storage/outbox.md, Shelved: moves `identity`'s partition, when left of format 6
+    /// or 7, before its restore reads it, the index naming it waiting to be written; one whose
+    /// read fails fails the restore.
+    pub(crate) fn unleft(&mut self, identity: &str) -> Result<(), StorageError> {
+        let kept = self.kept_now();
+        if !kept.left.iter().any(|run| run.identity == identity) {
+            return Ok(());
+        }
+        let (from, kept) = (1 - kept.file, kept.clone());
+        let (moved, unread) = self.unleave(kept, Some(identity))?;
+        if let Some(error) = unread {
+            return Err(error);
+        }
+        if moved.left.is_empty() {
+            self.retiring[from] = true;
+        }
+        self.naming = Some(moved);
+        Ok(())
     }
 
     /// Makes every frame written so far durable, then empties the kept files retired.
@@ -3009,17 +3241,16 @@ impl Outbox {
             self.written = false;
         }
         self.fenced();
-        if self.earlier.is_some() {
+        if self.earlier.is_some() || self.retired.contains(&true) {
+            written |= self.earlier.is_some();
             self.empty(|file| file.order());
-            written = true;
         }
         Ok(written)
     }
 
     fn fenced(&mut self) {
         self.durable = true;
-        self.pinned = [false; 2];
-        self.pinned[self.index.kept.file] = !self.index.kept.runs.is_empty();
+        self.pinned = [self.index.kept.names(0), self.index.kept.names(1)];
     }
 
     pub(crate) const fn position(&self) -> (u64, u64) {
@@ -3199,13 +3430,68 @@ fn extend(runs: &mut Vec<Run>, identity: &str, at: u64, length: u64) {
     });
 }
 
-fn coalesce(runs: &mut Vec<Run>) {
+/// Orders `runs` by partition, then place, joining none: a run may end in bytes whose length
+/// cannot be trusted, which never reach into the next (docs/spec/storage/outbox.md, Damaged).
+fn sorted(runs: &mut [Run]) {
     runs.sort_unstable_by(|one, two| (&one.identity, one.at).cmp(&(&two.identity, two.at)));
-    let mut joined: Vec<Run> = Vec::with_capacity(runs.len());
-    for run in runs.drain(..) {
-        extend(&mut joined, &run.identity, run.at, run.length);
+}
+
+/// Copies `runs` of `source`, read through `reader`, to `writer` in kept file `into`, each frame
+/// sealed again, each that does not hold carried at its length, and the rest of a run whose length
+/// cannot be trusted in frames of at most a piece, extending `moved` by what it wrote of each run
+/// (docs/spec/storage/outbox.md, Frame, Damaged). A read that fails answers `Ok(Err)`.
+fn copy(
+    reader: &mut Reader,
+    source: &dyn lsm::File,
+    runs: &[Run],
+    writer: &mut Writer<'_>,
+    into: u8,
+    piece: &mut Vec<u8>,
+    moved: &mut Vec<Run>,
+) -> Result<Result<(), StorageError>, StorageError> {
+    let (lead, around) = (reader.form.head(), reader.form.head() + reader.form.tail());
+    for run in runs {
+        let begin = writer.end();
+        reader.seek(run.at, run.at + run.length);
+        while reader.at() < reader.limit {
+            let at = reader.at();
+            match reader.frame() {
+                Ok(Some(frame)) => {
+                    writer.laid(frame.payload(), &[])?;
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => return Ok(Err(error)),
+            }
+            let held = match reader.pass() {
+                Ok(held) => held,
+                Err(error) => return Ok(Err(error)),
+            };
+            if !held {
+                reader.end_run();
+            }
+            let length = usize::try_from(reader.at() - at).unwrap_or(usize::MAX);
+            let mut carried = Vec::with_capacity(1);
+            if held {
+                carried.push((at + lead as u64, length - around));
+            } else {
+                let mut done = 0;
+                while done < length {
+                    let take = (length - done).min(PIECE);
+                    carried.push((at + done as u64, take));
+                    done += take;
+                }
+            }
+            for (from, length) in carried {
+                if let Err(error) = writer.carried(into, source, from, length, piece)? {
+                    return Ok(Err(error));
+                }
+            }
+        }
+        writer.flush()?;
+        extend(moved, &run.identity, begin, writer.end() - begin);
     }
-    *runs = joined;
+    Ok(Ok(()))
 }
 
 /// Pushes to `out` what of `run` lies outside every extent of `restored`, which is sorted.
@@ -4726,8 +5012,12 @@ pub fn resynced(n: usize) -> Result<(u64, u64, u64), StorageError> {
     Ok((reached, found, scanned))
 }
 
+/// docs/spec/storage/outbox.md, Renames and Damaged: M4 of review-wsealoutbox3. `n` kept rows
+/// naming a device id a rename binds, every read of the kept file failing through 256 round trips,
+/// then reading again. Answers the appends refused, the kept rows unread, and those a reopen does
+/// not read through the rename.
 #[cfg(feature = "bench")]
-pub fn unread_page(n: usize, lasting: bool) -> Result<(u64, u64), StorageError> {
+pub fn unread_page(n: usize) -> Result<(u64, u64, u64), StorageError> {
     let memory = lsm::MemoryIo::new();
     let all = probed(&memory, "unread", &|file| file)?;
     let unread = Unread::new(&all[2], 0, u64::MAX);
@@ -4737,19 +5027,22 @@ pub fn unread_page(n: usize, lasting: bool) -> Result<(u64, u64), StorageError> 
     outbox.keep_end()?;
     outbox.sync()?;
     outbox.probe(&[bound_to("probe", "minted", "hosted")])?;
-    let failing = if lasting {
-        &unread.lasting
-    } else {
-        &unread.failing
-    };
-    failing.store(true, std::sync::atomic::Ordering::Release);
+    unread.fail(true);
     let (mut at, mut refused) = (0, 0);
-    for _ in 0..128 {
+    for _ in 0..256 {
         churned(&mut outbox, &mut at, &mut refused);
     }
-    failing.store(false, std::sync::atomic::Ordering::Release);
+    unread.fail(false);
     outbox.sync()?;
-    Ok((refused, (n as u64).saturating_sub(readable(&outbox).0)))
+    let read = readable(&outbox).0;
+    drop(outbox);
+    let outbox = Outbox::open(unread.files(&all), keyed())?;
+    let size = n as u64;
+    Ok((
+        refused,
+        size.saturating_sub(read),
+        size.saturating_sub(readable(&outbox).1),
+    ))
 }
 
 #[cfg(feature = "bench")]
@@ -5140,16 +5433,16 @@ pub fn relaid(n: usize) -> Result<Relaid, StorageError> {
     Ok(report)
 }
 
-/// A kept file whose reads that reach `[from, to)` fail: for good while `lasting`, otherwise
-/// while `failing`, or at the `transient`th.
+/// A file whose reads that reach `[from, to)` fail while `failing`, or at the `transient`th.
 #[cfg(feature = "bench")]
 struct Unread {
     file: Arc<dyn lsm::File>,
     from: u64,
     to: u64,
-    lasting: std::sync::atomic::AtomicBool,
     failing: std::sync::atomic::AtomicBool,
     transient: std::sync::atomic::AtomicU64,
+    /// The reads that failed.
+    failed: std::sync::atomic::AtomicU64,
 }
 
 #[cfg(feature = "bench")]
@@ -5159,20 +5452,39 @@ impl Unread {
             file: Arc::clone(file),
             from,
             to,
-            lasting: std::sync::atomic::AtomicBool::new(false),
             failing: std::sync::atomic::AtomicBool::new(false),
             transient: std::sync::atomic::AtomicU64::new(0),
+            failed: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
     /// The four files of a probe's outbox in `all`, its first kept file read through `self`.
     fn files(self: &Arc<Self>, all: &[Arc<dyn lsm::File>; 4]) -> [Arc<dyn lsm::File>; 4] {
-        [
-            Arc::clone(&all[0]),
-            Arc::clone(&all[1]),
-            Arc::clone(self) as Arc<dyn lsm::File>,
-            Arc::clone(&all[3]),
-        ]
+        self.at(all, 2)
+    }
+
+    /// The four files of a probe's outbox in `all`, file `index` read through `self`.
+    fn at(
+        self: &Arc<Self>,
+        all: &[Arc<dyn lsm::File>; 4],
+        index: usize,
+    ) -> [Arc<dyn lsm::File>; 4] {
+        std::array::from_fn(|file| {
+            if file == index {
+                Arc::clone(self) as Arc<dyn lsm::File>
+            } else {
+                Arc::clone(&all[file])
+            }
+        })
+    }
+
+    fn fail(&self, failing: bool) {
+        self.failing
+            .store(failing, std::sync::atomic::Ordering::Release);
+    }
+
+    fn failed(&self) -> u64 {
+        self.failed.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -5180,16 +5492,12 @@ impl Unread {
 impl lsm::File for Unread {
     fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, lsm::Error> {
         let reaches = at < self.to && at + buffer.len() as u64 > self.from;
-        if reaches && self.lasting.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(lsm::Error::Corrupt {
-                what: "a kept file's bytes",
-                detail: "the device cannot read them".to_owned(),
-            });
-        }
         if reaches
             && (self.failing.load(std::sync::atomic::Ordering::Acquire)
                 || Faults::spent(&self.transient))
         {
+            self.failed
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             return Err(Faults::failure());
         }
         self.file.read(at, buffer)
@@ -5214,62 +5522,6 @@ impl lsm::File for Unread {
     fn truncate(&self, size: u64) -> Result<(), lsm::Error> {
         self.file.truncate(size)
     }
-}
-
-/// docs/spec/storage/outbox.md, Damaged and Key: a format 7 outbox of `n` calls and `n` kept
-/// rows, the read of kept row `n / 2`'s payload failing for good, or once.
-#[cfg(feature = "bench")]
-#[derive(Default)]
-pub struct Unread7 {
-    /// Of two opens, those refused, and the code the first refusal answered.
-    pub refused: u64,
-    pub code: &'static str,
-    /// Calls and kept rows the open that wrote it again read back, and the damaged items it
-    /// passed.
-    pub calls: u64,
-    pub rows: u64,
-    pub damaged: u64,
-    /// Times [`MARK`] lies in the four files once the open synced.
-    pub plain: u64,
-}
-
-/// docs/spec/storage/outbox.md, Damaged
-#[cfg(feature = "bench")]
-pub fn unread7(n: usize, lasting: bool) -> Result<Unread7, StorageError> {
-    let memory = lsm::MemoryIo::new();
-    let all = probed(&memory, "unread7", &|file| file)?;
-    let (_, starts) = earlier(&all, n, n)?;
-    let bad = starts
-        .get(n / 2)
-        .copied()
-        .ok_or_else(|| unreadable("the probe keeps too few rows"))?
-        + 10;
-    let unread = Unread::new(&all[2], bad, bad + 1);
-    unread
-        .lasting
-        .store(lasting, std::sync::atomic::Ordering::Release);
-    unread
-        .transient
-        .store(u64::from(!lasting), std::sync::atomic::Ordering::Release);
-    let mut report = Unread7::default();
-    for _ in 0..2 {
-        match open_earlier(unread.files(&all)) {
-            Ok(mut outbox) => {
-                outbox.sync()?;
-                report.calls = replayed(&mut outbox)?;
-                (report.rows, _, report.damaged) = readable(&outbox);
-                report.plain = plain(&all.each_ref())?;
-                break;
-            }
-            Err(error) => {
-                if report.refused == 0 {
-                    report.code = error.code();
-                }
-                report.refused += 1;
-            }
-        }
-    }
-    Ok(report)
 }
 
 /// docs/spec/storage/outbox.md, Key: a format 7 outbox of `n` calls whose call `n / 2` a byte of
@@ -5356,7 +5608,7 @@ pub fn misjoined(n: usize) -> Result<(u64, u64), StorageError> {
     flip(file.as_ref(), at, 0x40)?;
     let before = readable(&outbox).0;
     let kept = outbox.index.kept.clone();
-    let moved = outbox.move_runs(&kept)?;
+    let moved = outbox.move_runs(&kept, false)?;
     outbox.naming = Some(moved);
     outbox.probe(&[])?;
     outbox.sync()?;
@@ -5376,7 +5628,7 @@ pub fn guessed(n: usize) -> Result<u64, StorageError> {
     }
     outbox.sync()?;
     outbox.rows()?;
-    outbox.compact()?;
+    outbox.compact(true)?;
     let file = Arc::clone(&outbox.files[outbox.current]);
     let header = Header::read(file.as_ref(), &outbox.cipher)?
         .ok_or_else(|| unreadable("the probe's compaction left no header"))?;
@@ -5405,6 +5657,267 @@ pub fn early(n: usize) -> Result<(u64, u64), StorageError> {
     drop(outbox);
     let mut outbox = Outbox::open(files()?, keyed())?;
     Ok((taken, replayed(&mut outbox)?))
+}
+
+/// Where the `index`th sealed frame of `file` begins.
+#[cfg(feature = "bench")]
+fn sealed_at(file: &dyn lsm::File, index: usize) -> Result<u64, StorageError> {
+    let mut at = 0;
+    for _ in 0..index {
+        let mut head = [0; 4];
+        file.read(at, &mut head).map_err(io)?;
+        at += AROUND as u64 + u64::from(u32::from_be_bytes(head));
+    }
+    Ok(at)
+}
+
+/// Churns `outbox` until a compaction ran: answers the appends refused on the way.
+#[cfg(feature = "bench")]
+fn compacted_once(outbox: &mut Outbox) -> Result<u64, StorageError> {
+    let (epoch, mut at, mut refused) = (outbox.epoch, 0, 0);
+    while outbox.epoch == epoch {
+        if at > 10_000 {
+            return Err(unreadable("the probe's appends never compacted"));
+        }
+        churned(outbox, &mut at, &mut refused);
+    }
+    Ok(refused)
+}
+
+/// docs/spec/storage/outbox.md, Renames and Damaged: M1 of review-wsealoutbox3. `n` kept rows
+/// naming a device id a rename binds, row `n / 2`'s length gone bad, then a compaction that
+/// writes them again. Answers the appends refused, and the rows a reopen reads through the rename.
+#[cfg(feature = "bench")]
+pub fn rejoined(n: usize) -> Result<(u64, u64), StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let files = || probed(&memory, "rejoined", &|file| file);
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    outbox.keep_begin()?;
+    outbox.keep_rows("probe", "drafts", &drafts(n, 1024, "minted"))?;
+    outbox.keep_end()?;
+    outbox.sync()?;
+    let file = Arc::clone(&outbox.shelves[outbox.index.kept.file]);
+    flip(file.as_ref(), sealed_at(file.as_ref(), n / 2)?, 0x40)?;
+    let mut refused = u64::from(
+        outbox
+            .probe(&[bound_to("probe", "minted", "hosted")])
+            .is_err(),
+    );
+    refused += compacted_once(&mut outbox)?;
+    outbox.sync()?;
+    drop(outbox);
+    let outbox = Outbox::open(files()?, keyed())?;
+    Ok((refused, readable(&outbox).1))
+}
+
+/// docs/spec/storage/outbox.md, Kept and Damaged: M2 of review-wsealoutbox3. `n` kept rows, row
+/// 1's length gone bad, row 0 restored, then `n` more kept. Answers the rows a reopen reads.
+#[cfg(feature = "bench")]
+pub fn rekept(n: usize) -> Result<u64, StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let files = || probed(&memory, "rekept", &|file| file);
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    outbox.keep_begin()?;
+    outbox.keep_rows("probe", "drafts", &drafts(n, 1024, "minted"))?;
+    outbox.keep_end()?;
+    outbox.sync()?;
+    let file = Arc::clone(&outbox.shelves[outbox.index.kept.file]);
+    flip(file.as_ref(), sealed_at(file.as_ref(), 1)?, 0x40)?;
+    let mut items = outbox
+        .items("probe")
+        .ok_or_else(|| unreadable("the probe kept nothing"))?;
+    let mut restored = Vec::new();
+    while items.next()?.is_some() {
+        restored.push(items.done()?);
+    }
+    outbox.shelve("probe", &restored);
+    outbox.probe(&[])?;
+    outbox.sync()?;
+    outbox.keep_begin()?;
+    outbox.keep_rows("probe", "notes", &drafts(n, 1024, "minted"))?;
+    outbox.keep_end()?;
+    outbox.sync()?;
+    drop(outbox);
+    let outbox = Outbox::open(files()?, keyed())?;
+    Ok(readable(&outbox).0)
+}
+
+/// docs/spec/storage/outbox.md, Current and Tail: M3 of review-wsealoutbox3.
+#[cfg(feature = "bench")]
+#[derive(Default)]
+pub struct Unopened {
+    /// Opens refused, of one.
+    pub refused: u64,
+    /// Of the calls the other file of calls, or the frames before the failed read, hold, those
+    /// the open lacks.
+    pub lost: u64,
+    /// Whether a call settled after that open reads live again once the read no longer fails.
+    pub revived: u64,
+}
+
+/// docs/spec/storage/outbox.md, Current and Tail: `n` calls in the current file of calls, a read
+/// of it failing at an open: in its region (`place` 0, the calls compacted there and still in the
+/// other file), past it (1, at call `n / 2`), or in its first header copy (2).
+#[cfg(feature = "bench")]
+pub fn unopened(n: usize, place: u8) -> Result<Unopened, StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let all = probed(&memory, "unopened", &|file| file)?;
+    let mut outbox = Outbox::open(all.clone(), keyed())?;
+    let mut starts = Vec::with_capacity(n);
+    for at in 0..n {
+        starts.push(outbox.probe(&[marked(at)])?);
+    }
+    outbox.sync()?;
+    if place == 0 {
+        outbox.rows()?;
+        outbox.compact(true)?;
+        outbox.sync()?;
+    }
+    let current = outbox.current;
+    drop(outbox);
+    let (from, held) = match place {
+        0 => (FRAMES as u64 + 10, n),
+        1 => (starts.get(n / 2).copied().unwrap_or_default() + 10, n / 2),
+        _ => (0, n),
+    };
+    let unread = Unread::new(&all[current], from, from + 1);
+    unread.fail(true);
+    let mut report = Unopened::default();
+    let Ok(mut outbox) = Outbox::open(unread.at(&all, current), keyed()) else {
+        report.refused = 1;
+        return Ok(report);
+    };
+    for at in 0..held {
+        report.lost += u64::from(!outbox.holds(&format!("call{at:06}"))?);
+    }
+    outbox.order()?;
+    outbox.probe(&[Frame::Settled(vec!["call000000".to_owned()])])?;
+    outbox.sync()?;
+    drop(outbox);
+    unread.fail(false);
+    let mut outbox = Outbox::open(unread.at(&all, current), keyed())?;
+    report.revived = u64::from(outbox.holds("call000000")?);
+    Ok(report)
+}
+
+/// docs/spec/storage/outbox.md, Compact: L5 of review-wsealoutbox3. `n` kept rows, all restored,
+/// the index naming none landed, then a fence. Answers the bytes the kept files hold after it.
+#[cfg(feature = "bench")]
+pub fn unretired(n: usize) -> Result<u64, StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let mut outbox = Outbox::open(probed(&memory, "unretired", &|file| file)?, keyed())?;
+    outbox.keep_begin()?;
+    outbox.keep_rows("probe", "drafts", &drafts(n, 1024, "minted"))?;
+    outbox.keep_end()?;
+    outbox.sync()?;
+    let mut items = outbox
+        .items("probe")
+        .ok_or_else(|| unreadable("the probe kept nothing"))?;
+    let mut restored = Vec::new();
+    while items.next()?.is_some() {
+        restored.push(items.done()?);
+    }
+    outbox.shelve("probe", &restored);
+    outbox.probe(&[])?;
+    outbox.order()?;
+    Ok(outbox.shelves[0].size().map_err(io)? + outbox.shelves[1].size().map_err(io)?)
+}
+
+/// docs/spec/storage/outbox.md, Key and Shelved: a format 7 outbox of `n` calls and `n` kept rows,
+/// the read of kept row `n / 2` failing through its upgrade, then reading again before a
+/// compaction.
+#[cfg(feature = "bench")]
+#[derive(Default)]
+pub struct Unread7 {
+    /// Opens refused, of one, and the code it answered.
+    pub refused: u64,
+    pub code: &'static str,
+    /// Calls the open read back, and kept rows while the read fails.
+    pub calls: u64,
+    pub rows: u64,
+    /// Times [`MARK`] lies in the four files once the open synced.
+    pub plain: u64,
+    /// Kept rows a reopen after the compaction reads, and times [`MARK`] then lies in the files.
+    pub moved: u64,
+    pub sealed: u64,
+    /// The appends refused on the way.
+    pub appends: u64,
+}
+
+/// docs/spec/storage/outbox.md, Key and Shelved
+#[cfg(feature = "bench")]
+pub fn unread7(n: usize) -> Result<Unread7, StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let all = probed(&memory, "unread7", &|file| file)?;
+    let (_, starts) = earlier(&all, n, n)?;
+    let bad = starts
+        .get(n / 2)
+        .copied()
+        .ok_or_else(|| unreadable("the probe keeps too few rows"))?
+        + 10;
+    let unread = Unread::new(&all[2], bad, bad + 1);
+    unread.fail(true);
+    let mut report = Unread7::default();
+    let mut outbox = match open_earlier(unread.files(&all)) {
+        Ok(outbox) => outbox,
+        Err(error) => {
+            report.refused = 1;
+            report.code = error.code();
+            return Ok(report);
+        }
+    };
+    outbox.sync()?;
+    report.calls = replayed(&mut outbox)?;
+    report.rows = readable(&outbox).0;
+    report.plain = plain(&all.each_ref())?;
+    unread.fail(false);
+    report.appends = compacted_once(&mut outbox)?;
+    outbox.sync()?;
+    drop(outbox);
+    let mut outbox = Outbox::open(unread.files(&all), keyed())?;
+    outbox.sync()?;
+    report.moved = readable(&outbox).0;
+    report.sealed = plain(&all.each_ref())?;
+    Ok(report)
+}
+
+/// docs/spec/storage/outbox.md, Damaged: L7 of review-wsealoutbox3. A format 7 outbox of `n` kept
+/// rows, the read of row `n / 2` failing through its upgrade. Answers the reads that failed.
+#[cfg(feature = "bench")]
+pub fn missed(n: usize) -> Result<u64, StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let all = probed(&memory, "missed", &|file| file)?;
+    let (_, starts) = earlier(&all, 0, n)?;
+    let bad = starts
+        .get(n / 2)
+        .copied()
+        .ok_or_else(|| unreadable("the probe keeps too few rows"))?
+        + 10;
+    let unread = Unread::new(&all[2], bad, bad + 1);
+    unread.fail(true);
+    drop(open_earlier(unread.files(&all)));
+    Ok(unread.failed())
+}
+
+/// docs/spec/storage/outbox.md, Key: I2 of review-wsealoutbox3. A format 7 outbox of `n` calls and
+/// `n` kept rows opened, then a tidy, a keep and a compaction before its upgrade. Answers those
+/// taken, and the calls and rows a reopen after the upgrade reads back.
+#[cfg(feature = "bench")]
+pub fn unguarded(n: usize) -> Result<(u64, u64), StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let files = || probed(&memory, "unguarded", &|file| file);
+    earlier(&files()?, n, n)?;
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    let mut taken = u64::from(outbox.tidy().is_ok());
+    taken += u64::from(outbox.keep_begin().is_ok());
+    outbox.rows()?;
+    taken += u64::from(outbox.compact(true).is_ok());
+    if outbox.upgrade(&[]).is_ok() {
+        outbox.sync()?;
+    }
+    drop(outbox);
+    let mut outbox = Outbox::open(files()?, keyed())?;
+    Ok((taken, replayed(&mut outbox)? + readable(&outbox).0))
 }
 
 /// The reads and the writes, syncs, orders and truncates still to land before the one that
@@ -5614,7 +6127,7 @@ pub fn mixed() -> Result<(u64, u64), StorageError> {
     outbox.sync()?;
     let durable = images(&outbox)?;
     outbox.rows()?;
-    outbox.compact()?;
+    outbox.compact(true)?;
     let laid = Arc::clone(&outbox.files[outbox.current]);
     let mut first = vec![0; usize::try_from(laid.size().map_err(io)?).unwrap_or(0)];
     laid.read(0, &mut first).map_err(io)?;
@@ -5624,7 +6137,7 @@ pub fn mixed() -> Result<(u64, u64), StorageError> {
     outbox.probe(&[Frame::Settled(vec!["callb".to_owned()]), call("calld")])?;
     outbox.sync()?;
     outbox.rows()?;
-    outbox.compact()?;
+    outbox.compact(true)?;
     let file = Arc::clone(&outbox.files[outbox.current]);
     let region = outbox.end - FRAMES as u64;
     drop(outbox);
