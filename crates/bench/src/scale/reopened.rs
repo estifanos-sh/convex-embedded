@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use remote::{ChangedRow, Command, Effect, Input, Operations, RemoteDriver, RemoteScope};
 use remote::{RemoteSubscription, TickEvent};
-use sequence::fold::{Fold, Op, Row};
+use sequence::fold::{Bases, Fold, Op, Row};
 use sequence::{Kind, Writer};
 use storage::{EmbeddedStore, Value};
 use value::Object;
@@ -423,7 +423,7 @@ impl Played {
     fn tailed(&self, follow: &serde_json::Value) -> String {
         if self.answers == Answers::Walked {
             return format!(
-                r#"{{"field":{},"rows":[],"cursor":{},"more":true,"named":[],"upTo":{}}}"#,
+                r#"{{"field":{},"rows":[],"prefix":0,"cursor":{},"more":true,"named":[],"upTo":{}}}"#,
                 follow["field"],
                 follow["cursor"],
                 self.up_to(follow)
@@ -432,14 +432,15 @@ impl Played {
         let at = Self::integer(&follow["cursor"]["ts"]);
         if self.unbounded.take() {
             let rows = self
-                .log
-                .iter()
+                .spelled()
+                .into_iter()
                 .skip(at)
                 .map(|row| format!(r#"{{"row":{{"$bytes":"{row}"}}}}"#))
-                .collect::<Vec<_>>()
-                .join(",");
+                .collect::<Vec<_>>();
+            let prefix = rows.len();
+            let rows = rows.join(",");
             return format!(
-                r#"{{"field":{},"rows":[{rows}],"cursor":{{"ts":{},"seq":0}},"more":false,"named":[],"upTo":{}}}"#,
+                r#"{{"field":{},"rows":[{rows}],"prefix":{prefix},"cursor":{{"ts":{},"seq":0}},"more":false,"named":[],"upTo":{}}}"#,
                 follow["field"],
                 self.log.len(),
                 self.bound + self.ahead
@@ -448,8 +449,8 @@ impl Played {
         let up_to = self.up_to(follow);
         if self.whole {
             let rows = self
-                .log
-                .iter()
+                .spelled()
+                .into_iter()
                 .skip(at)
                 .map(|row| format!(r#"{{"row":{{"$bytes":"{row}"}}}}"#))
                 .collect::<Vec<_>>();
@@ -459,9 +460,10 @@ impl Played {
                 format!(r#"{{"ts":{},"seq":0}}"#, self.log.len())
             };
             return format!(
-                r#"{{"field":{},"rows":[{}],"cursor":{cursor},"more":false,"named":[],"upTo":{up_to}}}"#,
+                r#"{{"field":{},"rows":[{}],"prefix":{},"cursor":{cursor},"more":false,"named":[],"upTo":{up_to}}}"#,
                 follow["field"],
-                rows.join(",")
+                rows.join(","),
+                rows.len()
             );
         }
         let bounded = self
@@ -472,7 +474,8 @@ impl Played {
             .reach
             .map_or(self.log.len(), |reach| reach.min(self.log.len()))
             .min(bounded);
-        let (rows, cursor, more) = self.log.get(at).filter(|_| at < reached).map_or_else(
+        let spelled = self.spelled();
+        let (rows, cursor, more) = spelled.get(at).filter(|_| at < reached).map_or_else(
             || (String::new(), "null".to_owned(), false),
             |row| {
                 let refused = if self.flips.is_some_and(|from| at >= from) {
@@ -493,9 +496,25 @@ impl Played {
             String::new()
         };
         format!(
-            r#"{{"field":{},"rows":[{rows}],"cursor":{cursor},"more":{more},"named":[],"upTo":{up_to}{shown}}}"#,
+            r#"{{"field":{},"rows":[{rows}],"prefix":{},"cursor":{cursor},"more":{more},"named":[],"upTo":{up_to}{shown}}}"#,
             follow["field"],
+            usize::from(!rows.is_empty()),
         )
+    }
+
+    /// The log's rows as the deployment feeds them (docs/spec/fields/log.yaml, Spelled): each
+    /// closed over its writer's last logged row and spelled against it.
+    fn spelled(&self) -> Vec<String> {
+        let mut bases = Bases::default();
+        self.log
+            .iter()
+            .map(|row| {
+                Row::decode(&super::driver::unbase64(row)).map_or_else(
+                    |_| row.clone(),
+                    |row| super::driver::base64(&bases.log(&row)),
+                )
+            })
+            .collect()
     }
 
     fn up_to(&self, follow: &serde_json::Value) -> u64 {
