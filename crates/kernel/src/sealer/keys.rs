@@ -218,6 +218,8 @@ struct Owed {
     table: String,
     row: String,
     user: String,
+    /// The membership's `verified: true`: only an account root this device's own log pins.
+    verified: bool,
 }
 
 pub(crate) struct Keys {
@@ -850,11 +852,12 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Added: `user` joins the audience row `row` of `table`, by the id
     /// this device holds it under, once the deployment filed the row and this device holds both.
-    pub(crate) fn owe(&mut self, table: &str, row: &str, user: &str) {
+    pub(crate) fn owe(&mut self, table: &str, row: &str, user: &str, verified: bool) {
         self.owed.insert(Owed {
             table: table.to_owned(),
             row: row.to_owned(),
             user: user.to_owned(),
+            verified,
         });
         if user != self.user {
             self.users.entry(user.to_owned()).or_insert(None);
@@ -1009,17 +1012,25 @@ impl Keys {
         Ok(())
     }
 
-    /// The newest generation of `user`'s account the directory answered and this device verified:
-    /// its root and public half.
-    fn member(&self, user: &str) -> Option<(Digest, [u8; 32])> {
+    /// The newest generation of `user`'s account the directory answered and this device verified,
+    /// its root naming `user`: its root and public half. With `verified`, only a root this device's
+    /// own account log pins (docs/spec/sync/keys.yaml, Added).
+    fn member(&self, user: &str, verified: bool) -> Option<(Digest, [u8; 32])> {
+        let own = self.account.as_ref()?.root;
         if user == self.user {
-            let root = self.account.as_ref()?.root;
-            let (_, public) = self.holdings.accounts.get(&root)?.key()?;
-            return Some((root, *public));
+            let (_, public) = self.holdings.accounts.get(&own)?.key()?;
+            return Some((own, *public));
         }
+        let pins = self.holdings.accounts.get(&own)?;
+        let named = Name::Account {
+            user: user.to_owned(),
+        };
         let roots = self.users.get(user)?.as_ref()?;
         roots.iter().find_map(|root| {
             let log = self.holdings.accounts.get(root)?;
+            if !log.names(&named) || (verified && !pins.pinned(root)) {
+                return None;
+            }
             let (_, public) = log.key()?;
             Some((*root, *public))
         })
@@ -1046,7 +1057,7 @@ impl Keys {
             self.audiences
                 .entry(name.clone())
                 .or_insert_with(Audience::new);
-            let Some(member) = self.member(&each.user) else {
+            let Some(member) = self.member(&each.user, each.verified) else {
                 continue;
             };
             let Some(audience) = self.audiences.get(&name) else {
@@ -1856,10 +1867,12 @@ impl Bench {
         root: [u8; 32],
         verified: bool,
     ) -> Result<(), String> {
-        let _ = verified;
         let name = (audience.0.to_owned(), audience.1.to_owned());
         self.keys.users.insert(user.to_owned(), Some(vec![root]));
-        let member = self.keys.member(user).ok_or("a member account held")?;
+        let member = self
+            .keys
+            .member(user, verified)
+            .ok_or("a member account held")?;
         let id = self
             .keys
             .audiences

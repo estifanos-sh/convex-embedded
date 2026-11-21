@@ -33,6 +33,7 @@ struct Readers {
     field: String,
     audience: String,
     table: String,
+    verified: bool,
 }
 
 /// A delivery whose sealed values wait on a key the deployment has not answered yet.
@@ -112,6 +113,7 @@ impl Sealer {
                         field: held.field.clone(),
                         audience: held.audience.clone(),
                         table: held.table.clone(),
+                        verified: held.verified,
                     },
                 );
             }
@@ -443,7 +445,7 @@ impl Sealer {
             let audience = doc.get(&readers.audience).and_then(Value::as_str);
             let user = doc.get(&readers.field).and_then(Value::as_str);
             if let (Some(audience), Some(user)) = (audience, user) {
-                keys.owe(&readers.table, audience, user);
+                keys.owe(&readers.table, audience, user, readers.verified);
             }
         }
     }
