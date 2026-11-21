@@ -445,6 +445,11 @@ pub(crate) struct PushLane {
 
 impl PushLane {
     #[cfg(feature = "bench")]
+    pub(crate) fn walked(&self) -> u64 {
+        self.held.as_ref().map_or(0, |held| held.counts.walked)
+    }
+
+    #[cfg(feature = "bench")]
     pub(crate) fn stall(&self) -> String {
         let call = self.call.as_ref().map_or_else(
             || "none".to_owned(),

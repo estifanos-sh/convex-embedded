@@ -373,6 +373,8 @@ pub struct Counts {
     pub kept: u64,
     pub runs: u64,
     pub records: u64,
+    /// Held records a mint read to size its call.
+    pub walked: u64,
 }
 
 pub struct Held {
@@ -713,11 +715,14 @@ impl Held {
     ) -> Out<(Vec<Edited>, Pair, bool)> {
         self.hold(name);
         let held = field(fields, name)?;
+        let mut walked = 0;
         let limit = held
             .recorded()
+            .inspect(|_| walked += 1)
             .filter(|record| record.phase != Phase::Sent)
             .take_while(|record| record.counter <= counter)
             .count();
+        self.counts.walked += walked;
         let pair = self.holding(name)?.pair();
         let minted = held.mint(limit, self.writer, pair)?;
         let pair = held
@@ -1485,11 +1490,7 @@ fn land_text(
                         }
                     }
                 }
-                let deletes: Vec<Span> = had
-                    .into_iter()
-                    .filter(|key| !keys.contains(key))
-                    .map(|(run, off)| Span { run, off, len: 1 })
-                    .collect();
+                let deletes = cut(had.into_iter().filter(|key| !keys.contains(key)));
                 if !deletes.is_empty() {
                     ops.push(Op::Delete { spans: deletes });
                 }
@@ -1507,6 +1508,15 @@ fn land_text(
         }
     }
     Ok(())
+}
+
+/// The spans a landing deletes: one for each cell `cells` names.
+#[must_use]
+pub fn cut(cells: impl IntoIterator<Item = (Run, i64)>) -> Vec<Span> {
+    cells
+        .into_iter()
+        .map(|(run, off)| Span { run, off, len: 1 })
+        .collect()
 }
 
 /// Any other kind's answer lands as a clean jump: each container's router and shelves the

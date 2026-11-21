@@ -31,7 +31,8 @@
 //!   answer does not carry (`blind.rs`, alone as `blind`), a record's insert a page carries
 //!   before its answer (`adopted.rs`, alone as `adopted`), the push calls a record stream
 //!   makes beside unrelated turns (`batching.rs`, alone as `batching`), and after a call that
-//!   failed, in halves (`alone.rs`, alone as `alone`);
+//!   failed, in halves (`alone.rs`, alone as `alone`), and the held fields' share of a turn
+//!   (`turns.rs`, alone as `driver turns`);
 //! - `tick`: the bytes and allocations of a replication turn's `tick` effect as rows change
 //!   (`tick.rs`, the `device` feature);
 //! - `host`: the allocations of a native host loop reading one turn's effects as their number and
@@ -197,6 +198,8 @@ pub(crate) mod store;
 mod taken;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod tick;
+#[cfg(not(target_arch = "wasm32"))]
+mod turns;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod typing;
 #[cfg(not(target_arch = "wasm32"))]
@@ -456,7 +459,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(not(target_arch = "wasm32"))]
         Some("outbox") => outbox::run(&args[1..]),
         #[cfg(not(target_arch = "wasm32"))]
-        Some("driver") => driver::run(),
+        Some("driver") => driver::run(args),
         #[cfg(not(target_arch = "wasm32"))]
         Some("fold") => fold::run(&args[1..]),
         #[cfg(not(target_arch = "wasm32"))]

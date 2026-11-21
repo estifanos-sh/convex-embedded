@@ -490,6 +490,13 @@ impl RemoteDriver {
         self.session.store.refuse();
     }
 
+    /// Held records the driver's mints read to size their calls.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn walked(&self) -> u64 {
+        self.pushes.walked()
+    }
+
     /// Operations outstanding in the driver's table.
     #[cfg(feature = "bench")]
     #[must_use]

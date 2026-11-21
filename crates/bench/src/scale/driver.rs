@@ -2519,7 +2519,7 @@ fn followed(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
-fn crowded(
+pub(super) fn crowded(
     dir: &Path,
     name: &str,
     n: usize,
@@ -3398,9 +3398,28 @@ fn as_i64(value: usize) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-pub(crate) fn run() -> ExitCode {
+pub(crate) fn run(args: &[String]) -> ExitCode {
     let dir = std::env::temp_dir().join(format!("remote-driver-{}", std::process::id()));
-    let ran = held(&dir).and_then(|held| {
+    let only = args.get(1).is_some_and(|only| only == "turns");
+    let ran = if only {
+        super::turns::run(&dir)
+    } else {
+        everything(&dir)
+    };
+    std::fs::remove_dir_all(&dir).ok();
+    match ran {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            println!("driver: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn everything(dir: &Path) -> Result<bool, String> {
+    let dir = dir.to_path_buf();
+    held(&dir).and_then(|held| {
         let dispatched = dispatches(&dir)?;
         let begun = begun(&dir)? & fenced(&dir)?;
         let reopened = super::reopened::run(&dir)?;
@@ -3417,6 +3436,7 @@ pub(crate) fn run() -> ExitCode {
         let blind = super::blind::run(&dir)?;
         let adopted = super::adopted::run(&dir)?;
         let batched = super::batching::run(&dir)? & super::alone::run(&dir)?;
+        let turned = super::turns::run(&dir)?;
         Ok(authenticated(&dir, 100)?
             && sharing(&dir)?
             && held
@@ -3432,15 +3452,7 @@ pub(crate) fn run() -> ExitCode {
             && kept
             && blind
             && adopted
-            && batched)
-    });
-    std::fs::remove_dir_all(&dir).ok();
-    match ran {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
-        Err(error) => {
-            println!("driver: {error}");
-            ExitCode::FAILURE
-        }
-    }
+            && batched
+            && turned)
+    })
 }
