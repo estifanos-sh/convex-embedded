@@ -27,10 +27,15 @@ has compared the position the open read with the one it recorded (Stale); it is 
 written again as format 8, under a newly drawn id, by a compaction that first moves every kept run,
 sealed, to the other kept file, and leaves out each call Stale settles; once a sync makes that
 durable, the files of format 6 or 7 and the kept file it named are emptied and synced, and an open
-that finds a file of calls of format 6 or 7 beside a current one of format 8 empties it so at its
-first sync, so no plaintext outlives the first open of a version that writes 8. An upgrade that
-fails refuses the open `EMBEDDED_STORAGE`, every byte of the earlier format left, and the next open
-writes it again.
+that finds, beside a current file of format 8, a file of calls of format 6 or 7, or one that holds
+bytes but no header, empties it so at its first fence, once the current file is ordered. No
+plaintext then outlives that fence except the blocks a truncate frees, which the file system holds
+until it reuses them, and the files of an outbox none of whose files of calls holds, which it writes
+over as it grows. An upgrade that fails refuses the open `EMBEDDED_STORAGE`, whatever failed. The
+format 6 or 7 file of calls and the kept file its index names are left whole; only bytes no file of
+calls reads are emptied (the older file of calls, a kept file no index names). The next open writes
+it again. A kept item whose read fails for good is carried as damage (Damaged), so it refuses no
+open.
 
 ## Call
 
@@ -68,8 +73,8 @@ flash or of a 16 KiB kernel's cache holds both.
 | 32–35 | the checksum of bytes 0–31, `u32`                                  |
 
 Format 8 is 7 with byte 8 `0x08` and bytes 9–11 zero, each header copy 80 bytes, frames from byte
-16464, the region's checksum taken over its frames as they read, each payload opened, so no two
-lays of one epoch mix, and every frame sealed:
+16464, the region's checksum taken over its frames as written, each payload sealed, so no two lays of one
+epoch mix and it confirms no guess of a payload without the key, and every frame sealed:
 
 | Bytes | Header field                                                                                          |
 | ----- | ----------------------------------------------------------------------------------------------------- |
@@ -87,11 +92,12 @@ In format 8 a frame is its payload's length (`u32`, never 0), a 12-byte nonce, t
 and its 16-byte tag; its additional data is the kind 6, the outbox's id, then 1, the file's epoch
 (`u64`) and the frame's offset (`u64`) in a file of calls, or 2, the kept file (one byte) and the
 frame's offset in a kept file, or 3, the kept file and the offset for a frame a move carried there
-from a file of format 6 or 7 that does not read (Damaged). A nonce is the open's salt with 2^63
+that does not read (Damaged). A nonce is the open's salt with 2^63
 plus the count of the outbox's draws, its messages and its id, added into its last eight bytes
 (storage/cipher.md, Nonce: Counted), so no outbox nonce meets one of the engine's. A move re-seals
-each frame that reads, and copies a damaged frame as it lies, or from format 6 or 7 its payload
-sealed under 3 at its length (Damaged), so a move never makes damage read. In a file of calls the
+each frame that reads and carries each that does not, its payload sealed under 3 at its length, and
+the rest of a run whose length cannot be trusted in such frames of at most 64 KiB (Damaged), so a
+move never makes damage read and never joins it to the partition's next run. In a file of calls the
 payload is one UTF-8 JSON object of one kind:
 
 | Payload                                                                                                                           | Holds                                                                                                        |
@@ -125,16 +131,17 @@ file, and a restore reads only its partition's runs.
 ## Damaged
 
 A kept item that does not read (its length or checksum fails, its payload is no item of its
-partition, a file's chunks fail or do not make its size, or the read of it fails) is passed by its
+partition, a file's chunks fail or do not make its size, or the read of it fails for good: the
+device answers its bytes unreadable, storage/end.md, Corrupt) is passed by its
 length, or with the rest of its run when its length cannot be trusted, and never stops what reads:
 every other item restores, every later write lands. A rewrite carries the rest of a run unread, and a
 frame inside it may be a row newer than a copy the rewrite moved past it, read by no later open
-either; no version scans past damage. A sealed frame a move copies as it lies opens nowhere, its
-additional data naming the place it left, which nothing records; a frame of format 6 or 7 a move
-carries is sealed under 3 at its new place, its payload kept for a scan, and the rest of a run of
-format 6 or 7 whose length cannot be trusted is carried so too, in frames of at most 64 KiB that
-each read as one damaged item. A read that fails fails a move, which leaves the runs where they
-lie (Compact). Its bytes stay named, a compaction and a copy carrying them, and each restore of the
+either; no version scans past damage. A move carries each frame that does not read, sealed under 3
+at its new place, its bytes as they lay or zeros where a read failed for good, and the rest of a
+run whose length cannot be trusted so too, in frames of at most 64 KiB that each read as one damaged
+item. No reader opens 3, so a carried frame is damage at every later place and holds no plaintext.
+Any other read that fails fails what reads (a restore, a rewrite (Renames) or a move), which leaves
+the runs where they lie (Compact), and the next one reads them again. Its bytes stay named, a compaction and a copy carrying them, and each restore of the
 partition reports them, `EMBEDDED_STORE_INCOMPATIBLE`, on the core's trace.
 
 ## Args

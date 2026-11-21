@@ -3199,6 +3199,8 @@ pub(super) fn retyping(dir: &Path, held: usize) -> Result<u64, StorageError> {
 #[derive(Clone, Copy)]
 pub(super) enum Flaw {
     Block,
+    /// Every segment read the device answers `EIO`, once the store opened.
+    Unread,
     Frame,
     /// The salt a run's first frame carries, a frame after it vouching for it.
     Salt,
@@ -3389,7 +3391,7 @@ fn damage(
             flip(&file, &mut bytes, target.0 + into.unwrap_or(target.3))?;
         }
         Flaw::Arena => arena(&path)?,
-        Flaw::Block => {}
+        Flaw::Block | Flaw::Unread => {}
     }
     Ok(path)
 }
@@ -3413,6 +3415,7 @@ fn keyed(
 pub(super) fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, StorageError> {
     let label = match flaw {
         Flaw::Block => "block",
+        Flaw::Unread => "unread",
         Flaw::Frame => "frame",
         Flaw::Salt => "salt",
         Flaw::Tail => "tail",
@@ -3457,6 +3460,12 @@ pub(super) fn corrupt(dir: &Path, n: usize, flaw: Flaw) -> Result<Recovery, Stor
                 std::fs::write(&segment, &bytes).map_err(|error| io(&error))?;
             }
             store.outbox().carry().err()
+        }
+        Flaw::Unread => {
+            storage::FILES.unread(Some(lsm::counted::Class::Segment));
+            let met = store.outbox().carry().err();
+            storage::FILES.unread(None);
+            met
         }
         Flaw::Arena => chunk(&store, content).err(),
         Flaw::Frame | Flaw::Salt | Flaw::Tail => None,

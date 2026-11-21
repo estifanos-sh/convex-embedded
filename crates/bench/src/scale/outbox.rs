@@ -1097,27 +1097,50 @@ fn resynced(n: usize) -> Result<bool, String> {
     Ok(pass)
 }
 
+/// docs/spec/storage/outbox.md, Damaged: a read that fails for good is damage and refuses nothing;
+/// any other fails the compaction that reads, and so each append that runs it, until it reads.
 fn unread_page(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
-    let (small, large) = (
-        storage::unread_page(n).map_err(fail)?,
-        storage::unread_page(10 * n).map_err(fail)?,
+    let (lasting, small, large) = (
+        (
+            storage::unread_page(n, true).map_err(fail)?,
+            storage::unread_page(10 * n, true).map_err(fail)?,
+        ),
+        storage::unread_page(n, false).map_err(fail)?,
+        storage::unread_page(10 * n, false).map_err(fail)?,
     );
-    Ok(super::none(
+    let mut pass = super::none(
         "F26",
-        "outbox a kept page answering a failed read: appends refused",
+        "outbox a kept page answering a read that fails for good: appends refused",
         "appends",
         n as u64,
-        small.0,
-        large.0,
-    ) & super::none(
+        lasting.0.0,
+        lasting.1.0,
+    );
+    pass &= super::none(
+        "F26",
+        "outbox a kept page answering a read that fails for good, then reading: items unread",
+        "items",
+        n as u64,
+        lasting.0.1,
+        lasting.1.1,
+    );
+    printed(
+        "F26",
+        "outbox a kept page answering a failed read, of 256 appends: refused while it fails",
+        "appends",
+        n as u64,
+        (small.0, large.0),
+    );
+    pass &= super::none(
         "F26",
         "outbox a kept page answering a failed read, then reading: items unread",
         "items",
         n as u64,
         small.1,
         large.1,
-    ))
+    );
+    Ok(pass)
 }
 
 fn uncarried(n: usize) -> Result<bool, String> {
@@ -1662,6 +1685,13 @@ fn sealed(n: usize) -> Result<bool, String> {
         rotted7(n)?,
         reupgraded()?,
         mixed()?,
+        relaid(n)?,
+        unread7(n)?,
+        misread(n)?,
+        misbound(n)?,
+        misjoined(n)?,
+        guessed(n)?,
+        early(n)?,
     ] {
         pass &= gate;
     }
@@ -1941,6 +1971,251 @@ fn reupgraded() -> Result<bool, String> {
     Ok(pass)
 }
 
+fn equal(item: &str, name: &str, unit: &str, n: u64, at: (u64, u64), want: (u64, u64)) -> bool {
+    let pass = at == want;
+    println!(
+        "{}",
+        super::gate(
+            item,
+            name,
+            unit,
+            (n, 10 * n),
+            at,
+            &format!("= {} and {}", want.0, want.1),
+            pass
+        )
+    );
+    pass
+}
+
+/// docs/spec/storage/outbox.md, Key: N1 of review-wsealoutbox2.
+fn relaid(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        storage::relaid(n).map_err(fail)?,
+        storage::relaid(10 * n).map_err(fail)?,
+    );
+    let size = n as u64;
+    let mut pass = super::none(
+        "F38",
+        "relaid: plaintext once the reopen's first fence ordered the outbox",
+        "marks",
+        size,
+        small.fenced,
+        large.fenced,
+    );
+    pass &= super::none(
+        "F38",
+        "relaid: of 2n live calls, those a reopen lacks after a compaction into the format 7 file",
+        "calls",
+        size,
+        small.lost,
+        large.lost,
+    );
+    pass &= super::none(
+        "F38",
+        "relaid: appends refused",
+        "appends",
+        size,
+        small.refused,
+        large.refused,
+    );
+    Ok(pass)
+}
+
+/// docs/spec/storage/outbox.md, Damaged and Key: N2 of review-wsealoutbox2.
+fn unread7(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let size = n as u64;
+    let mut pass = true;
+    for (lasting, name, refused, rows) in [
+        (true, "for good", (0, 0), (size - 1, 10 * size - 1)),
+        (false, "once", (1, 1), (size, 10 * size)),
+    ] {
+        let (small, large) = (
+            storage::unread7(n, lasting).map_err(fail)?,
+            storage::unread7(10 * n, lasting).map_err(fail)?,
+        );
+        let both = |at: &dyn Fn(&storage::Unread7) -> u64| (at(&small), at(&large));
+        pass &= equal(
+            "F39",
+            &format!(
+                "unread7 {name}: of two opens, refused ({} and {})",
+                small.code, large.code
+            ),
+            "opens",
+            size,
+            both(&|at| at.refused),
+            refused,
+        );
+        let typed = |code: &str| u64::from(!code.is_empty() && code != "EMBEDDED_STORAGE");
+        pass &= super::none(
+            "F39",
+            &format!("unread7 {name}: refusals answered with another code than EMBEDDED_STORAGE"),
+            "codes",
+            size,
+            typed(small.code),
+            typed(large.code),
+        );
+        pass &= whole(
+            "F39",
+            &format!("unread7 {name}: calls the open read back"),
+            "calls",
+            size,
+            both(&|at| at.calls),
+        );
+        pass &= equal(
+            "F39",
+            &format!("unread7 {name}: kept rows the open read back"),
+            "rows",
+            size,
+            both(&|at| at.rows),
+            rows,
+        );
+        printed(
+            "F39",
+            &format!("unread7 {name}: damaged items a restore reports"),
+            "items",
+            size,
+            both(&|at| at.damaged),
+        );
+        pass &= super::none(
+            "F39",
+            &format!("unread7 {name}: plaintext after the open's sync"),
+            "marks",
+            size,
+            small.plain,
+            large.plain,
+        );
+    }
+    Ok(pass)
+}
+
+/// docs/spec/storage/outbox.md, Key: L2 of review-wsealoutbox2.
+fn misread(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        storage::misread(n).map_err(fail)?,
+        storage::misread(10 * n).map_err(fail)?,
+    );
+    let size = n as u64;
+    let other = |code: &str| u64::from(code != "EMBEDDED_STORAGE");
+    let mut pass = super::none(
+        "F40",
+        &format!(
+            "misread: upgrades refused with another code than EMBEDDED_STORAGE ({} and {})",
+            small.0, large.0
+        ),
+        "codes",
+        size,
+        other(small.0),
+        other(large.0),
+    );
+    pass &= whole(
+        "F40",
+        "misread: calls the retry read back",
+        "calls",
+        size,
+        (small.1, large.1),
+    );
+    Ok(pass)
+}
+
+/// docs/spec/storage/outbox.md, Renames and Damaged: L3 of review-wsealoutbox2.
+fn misbound(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        storage::misbound(n).map_err(fail)?,
+        storage::misbound(10 * n).map_err(fail)?,
+    );
+    let size = n as u64;
+    let refused = small.0 == 1 && large.0 == 1;
+    println!(
+        "{}",
+        super::gate(
+            "F41",
+            "misbound: appends refused by the compaction whose read failed once",
+            "appends",
+            (size, 10 * size),
+            (small.0, large.0),
+            "= 1",
+            refused
+        )
+    );
+    Ok(whole(
+        "F41",
+        "misbound: kept rows a reopen reads through the rename",
+        "rows",
+        size,
+        (small.1, large.1),
+    ) && refused)
+}
+
+/// docs/spec/storage/outbox.md, Damaged: N3 of review-wsealoutbox2.
+fn misjoined(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        storage::misjoined(n).map_err(fail)?,
+        storage::misjoined(10 * n).map_err(fail)?,
+    );
+    let size = n as u64;
+    let want = (size / 2 + size, 5 * size + 10 * size);
+    let pass = equal(
+        "F42",
+        "misjoined: of 2n kept rows, those read before the move",
+        "rows",
+        size,
+        (small.0, large.0),
+        want,
+    );
+    Ok(equal(
+        "F42",
+        "misjoined: of 2n kept rows, those read after the move",
+        "rows",
+        size,
+        (small.1, large.1),
+        want,
+    ) && pass)
+}
+
+/// docs/spec/storage/outbox.md, Version: L1 of review-wsealoutbox2.
+fn guessed(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    Ok(super::none(
+        "F43",
+        "guessed: region checksums a guess of the payloads confirms",
+        "regions",
+        n as u64,
+        storage::guessed(n).map_err(fail)?,
+        storage::guessed(10 * n).map_err(fail)?,
+    ))
+}
+
+/// docs/spec/storage/outbox.md, Key: I1 of review-wsealoutbox2.
+fn early(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        storage::early(n).map_err(fail)?,
+        storage::early(10 * n).map_err(fail)?,
+    );
+    let size = n as u64;
+    let pass = super::none(
+        "F44",
+        "early: appends a format 7 outbox took before its upgrade",
+        "appends",
+        size,
+        small.0,
+        large.0,
+    );
+    Ok(whole(
+        "F44",
+        "early: calls the upgrade then read back",
+        "calls",
+        size,
+        (small.1, large.1),
+    ) && pass)
+}
+
 fn mixed() -> Result<bool, String> {
     let (revived, lost) = storage::mixed().map_err(|error| error.to_string())?;
     let pass = super::none(
@@ -1966,6 +2241,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     let alone = match args.first().map(String::as_str) {
         Some("sealed") => Some(sealed(100)),
         Some("grown") => Some(grown(1_000)),
+        Some("unread") => Some(unread_page(10)),
         _ => None,
     };
     if let Some(alone) = alone {

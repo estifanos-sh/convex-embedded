@@ -23,8 +23,9 @@ thiserror = { workspace = true }
 value = { workspace = true }
 zeroize = { workspace = true }
 
-# `F_BARRIERFSYNC`, which std does not expose: maintenance orders its writes with it.
-[target.'cfg(target_vendor = "apple")'.dependencies]
+# `F_BARRIERFSYNC`, which std does not expose: maintenance orders its writes with it; and `EIO`,
+# a read the device cannot make.
+[target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
 [lints]

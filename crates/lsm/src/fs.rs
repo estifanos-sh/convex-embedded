@@ -37,6 +37,19 @@ fn failed(name: &str, error: &std::io::Error) -> Error {
     }
 }
 
+/// A read that failed: corrupt when the device answers its bytes unreadable, which no later read
+/// mends (docs/spec/storage/end.md, Corrupt), else as any failed operation.
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+pub(crate) fn unread(name: &str, error: &std::io::Error) -> Error {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::EIO) {
+        return Error::corrupt("a file's bytes", format!("{name}: {error}"));
+    }
+    failed(name, error)
+}
+
 impl FsIo {
     /// The files of `dir`, which is created when absent.
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self, Error> {
@@ -187,7 +200,7 @@ impl File for FsFile {
             let got = std::os::unix::fs::FileExt::read_at(file, &mut buffer[read..], offset);
             #[cfg(windows)]
             let got = std::os::windows::fs::FileExt::seek_read(file, &mut buffer[read..], offset);
-            match got.map_err(|error| failed(&self.name, &error))? {
+            match got.map_err(|error| unread(&self.name, &error))? {
                 0 => break,
                 count => read += count,
             }
