@@ -4,6 +4,8 @@
 //! so a fold of an unbounded chunk costs the pages its ops touch (docs/spec/fields/log.yaml,
 //! Paged). A page is a part of one document, never one any key, map or record names.
 
+#[cfg(feature = "bench")]
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -14,6 +16,29 @@ pub const PAGE: usize = 4096;
 /// page: a page weighs what its elements encode to, so a chunk within the bound is one page.
 pub trait Weighed {
     fn bytes(&self, prev: Option<&Self>) -> usize;
+}
+
+#[cfg(feature = "bench")]
+thread_local! {
+    /// The pages scans and descents have looked at on this thread: a bench counter, so shipped
+    /// builds hold no state.
+    static STEPS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The pages looked at on this thread so far.
+#[cfg(feature = "bench")]
+#[must_use]
+pub fn steps() -> u64 {
+    STEPS.with(Cell::get)
+}
+
+#[cfg_attr(
+    not(feature = "bench"),
+    expect(unused_variables, reason = "counted only by the bench")
+)]
+fn step(n: usize) {
+    #[cfg(feature = "bench")]
+    STEPS.with(|steps| steps.set(steps.get() + u64::try_from(n).unwrap_or(u64::MAX)));
 }
 
 /// The elements of a page to change, with room for `more`: a page another holds is copied once,
@@ -181,6 +206,7 @@ impl<'a, T> IntoIterator for &'a Pages<T> {
 impl<T> Pages<T> {
     #[must_use]
     pub fn len(&self) -> usize {
+        step(self.pages.len());
         self.pages.iter().map(|page| page.items.len()).sum()
     }
 
@@ -220,6 +246,7 @@ impl<T> Pages<T> {
     fn locate(&self, index: usize) -> (usize, usize) {
         let mut at = index;
         for (page, held) in self.pages.iter().enumerate() {
+            step(1);
             let n = held.items.len();
             if at < n {
                 return (page, at);
@@ -280,6 +307,7 @@ impl<T> Pages<T> {
     pub fn partition_point(&self, pred: impl Fn(&T) -> bool) -> usize {
         let mut before = 0;
         for page in &self.pages {
+            step(1);
             match page.items.last() {
                 Some(last) if pred(last) => before += page.items.len(),
                 _ => return before + page.items.partition_point(&pred),

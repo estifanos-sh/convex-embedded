@@ -22,6 +22,11 @@
 //!   (docs/spec/mutations/scheduler.yaml, Unreplicated) and flushed: the bytes the last 20 folds
 //!   allocated and their flushes wrote, a write. The head's chunk takes every insert, for a local
 //!   fold mints no incarnation (arch/held-seed-chunks.md), so it is red.
+//! - `page steps` (Unreplicated): 10,000 and 100,000 values written in one write at one place of
+//!   a list of 100 and folded into the head's one chunk, then 20 more inserted in their middle: the
+//!   pages and page nodes a write and its fold look at (`pages::steps`), within 2x of the
+//!   logarithm of the documents the chunk is written as times its count at the smaller size, so
+//!   a write to an unbounded chunk costs a descent of its pages, never a scan of them.
 //! - `pending inserts` (Born): 1,000 and 10,000 values inserted at one place of a list of 100,
 //!   each write left pending, so they pile up in one chunk of the view: the bytes the last 20
 //!   writes allocated past their diffs, a write.
@@ -350,6 +355,40 @@ fn local(n: usize) -> Out<(u64, u64)> {
         }
     }
     Ok((bytes.div_ceil(20), written.div_ceil(20)))
+}
+
+/// `n` values written at one place of a list of 100 in one write and folded into the head's one
+/// chunk, then 20 more inserted in their middle, each folded: the page steps a write and its fold
+/// take, and the documents the first flush wrote.
+fn paged(n: usize) -> Out<(u64, u64)> {
+    let mut values: Vec<Value> = (0..100).map(int).collect();
+    let mut field = seeded(
+        Kind::List(Box::new(Kind::Value)),
+        &Value::Array(values.clone()),
+    )?;
+    values.splice(50..50, (0..n).map(|at| int(100 + at)));
+    let fold = |field: &mut Containers, values: &[Value]| -> Out<()> {
+        let version = field.sequence;
+        let counter = field
+            .write(
+                &Value::Array(values.to_vec()),
+                version,
+                0,
+                Mutation::default(),
+            )
+            .map_err(held)?
+            .ok_or("the write authors nothing")?;
+        field.fold(counter).map_err(held)?;
+        Ok(())
+    };
+    fold(&mut field, &values)?;
+    let (docs, _, _) = written_by(&mut field)?;
+    let steps = sequence::chunk::pages::steps();
+    for at in 0..20 {
+        values.insert(50 + n / 2, int(100 + n + at));
+        fold(&mut field, &values)?;
+    }
+    Ok(((sequence::chunk::pages::steps() - steps).div_ceil(20), docs))
 }
 
 /// A text the device folds its own keystrokes into: typed to `peak` chars at random places, then
@@ -749,6 +788,17 @@ fn lines() -> Out<Vec<String>> {
             ("bytes allocated a write", small.0, large.0),
             ("bytes written a write", small.1, large.1),
         ],
+    ));
+    let ((small, pages), (large, pages_m)) = (paged(10_000)?, paged(100_000)?);
+    let (log, log_m) = (pages.max(2).ilog2(), pages_m.max(2).ilog2());
+    out.push(gate(
+        "Unreplicated",
+        "page steps",
+        "page steps a write",
+        (10_000, 100_000),
+        (small, large),
+        &format!("<= 2 x {small} / log2 {pages} documents x log2 {pages_m} documents"),
+        large * u64::from(log) <= 2 * small * u64::from(log_m),
     ));
     let (small, large) = (pending(1_000)?, pending(10_000)?);
     out.extend(flat(
