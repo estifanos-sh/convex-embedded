@@ -5,7 +5,8 @@
 //!
 //! - `delete`: a seeded text of L chars written empty, then minted, folded, landed and forgotten;
 //! - `paste`: L chars written into a seed of two, then minted, folded, landed and forgotten;
-//! - `steps`: 1,000 and 10,000 records minted and sent one at a time (item 8);
+//! - `steps`: 1,000 and 10,000 records minted and sent one at a time (item 8), and as many
+//!   windows taken at the head (item 9);
 //! - `own`: that paste's row landed back one insert a char, as a landing hands an own run back
 //!   cell by cell (item 3), under chunks of 4,096 and 40,960 bytes: a landed cell costs what it
 //!   holds, never the rest of the piece its chunk bounds.
@@ -155,13 +156,19 @@ fn own(chars: usize, bound: Bound) -> Out<Json> {
     }))
 }
 
-/// `records` one-char inserts, and as many writes of a count, each record then minted and sent
-/// alone: the records a mint and a send step over a record (item 8).
+/// `records` one-char inserts, and as many writes of a count, each at the version the last left,
+/// each record then minted and sent alone: the records a mint and a send step over a record
+/// (item 8), and those a window at the head steps over (item 9).
 fn steps(records: u32) -> Out<Json> {
     let mut text = Chars::seed(&".".repeat(2000)).map_err(held)?;
     for k in 0..records {
         text.insert(u64::from(k), "y").map_err(held)?;
     }
+    let mut landings = 0;
+    for _ in 0..records {
+        landings += text.window(text.sequence, 0);
+    }
+    let text_windowed = text.windowed.get();
     let before = text.work.stepped;
     for _ in 0..records {
         text.mint(1).map_err(held)?;
@@ -177,6 +184,7 @@ fn steps(records: u32) -> Out<Json> {
             .write(&value, version, 0, Mutation::default())
             .map_err(held)?;
     }
+    let windowed = count.windowed.get();
     for _ in 0..records {
         count.mint(1);
         let n = count.size(ROW_BOUND).map_err(held)?;
@@ -189,6 +197,9 @@ fn steps(records: u32) -> Out<Json> {
         "records": records,
         "textMintSteps/record": per(minted),
         "countMintSteps/record": per(count.folds.stepped),
+        "textWindowSteps/call": per(text_windowed),
+        "textWindowLandings": landings,
+        "countWindowSteps/write": per(windowed),
     }))
 }
 
@@ -208,7 +219,12 @@ pub(super) fn run(red: &mut Vec<String>) -> Out<()> {
         "runs steps",
         &small,
         &large,
-        &["textMintSteps/record", "countMintSteps/record"],
+        &[
+            "textMintSteps/record",
+            "countMintSteps/record",
+            "textWindowSteps/call",
+            "countWindowSteps/write",
+        ],
     );
     let small = own(10_000, BOUND)?;
     let large = own(10_000, bound(BOUND.bytes * 10))?;

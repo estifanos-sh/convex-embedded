@@ -132,7 +132,9 @@ impl Chars {
     }
 
     /// The landings past `version` other than `client`'s own (build5.md §9.3): when there are
-    /// any, the kernel runs the handler again on [`Chars::rebase`].
+    /// any, the kernel runs the handler again on [`Chars::rebase`]. Records commit in counter
+    /// order at rising sequences, so those past `version` are a suffix of them, the only ones it
+    /// steps over.
     #[must_use]
     pub fn window(&self, version: u64, client: u32) -> usize {
         let writer = self.writer();
@@ -143,9 +145,13 @@ impl Chars {
                 !sees(writer, version, client, landing.client, **sequence)
             })
             .count();
+        let mut stepped = 0;
         let committed = self
             .records
             .values()
+            .rev()
+            .take_while(|record| record.sequence > version)
+            .inspect(|_| stepped += 1)
             .filter(|record| {
                 !sees(
                     writer,
@@ -156,6 +162,7 @@ impl Chars {
                 )
             })
             .count();
+        self.windowed.set(self.windowed.get() + stepped);
         landed + committed
     }
 

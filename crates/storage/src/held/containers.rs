@@ -308,6 +308,8 @@ pub struct Containers {
     /// The writer's key counter: the next key or id a diff mints.
     pub offs: i64,
     pub records: BTreeMap<i64, Pending>,
+    /// Records a window stepped over.
+    pub windowed: std::cell::Cell<u64>,
     /// Every record below it is on the wire: where a mint, a size or a send starts.
     unsent: i64,
     pub sequence: u64,
@@ -416,6 +418,7 @@ impl Containers {
             offs: 1,
             records: BTreeMap::new(),
             unsent: 0,
+            windowed: std::cell::Cell::new(0),
             sequence: 0,
             retained: BTreeMap::new(),
             acks: BTreeMap::new(),
@@ -1146,13 +1149,20 @@ impl Containers {
     /// The landings past `version` and the other clients' calls committed past it: when there are
     /// any, the kernel runs the handler again on [`Containers::rebase`] (build5.md §9.3).
     #[must_use]
+    /// Records commit in counter order at rising sequences, so those past `version` are a
+    /// suffix of them, the only ones it steps over.
     pub fn window(&self, version: u64, client: u32) -> usize {
-        self.retained.range(version + 1..).count()
-            + self
-                .records
-                .values()
-                .filter(|record| !Self::sees(version, client, record.client, record.sequence))
-                .count()
+        let mut stepped = 0;
+        let committed = self
+            .records
+            .values()
+            .rev()
+            .take_while(|record| record.sequence > version)
+            .inspect(|_| stepped += 1)
+            .filter(|record| !Self::sees(version, client, record.client, record.sequence))
+            .count();
+        self.windowed.set(self.windowed.get() + stepped);
+        self.retained.range(version + 1..).count() + committed
     }
 
     fn edits(

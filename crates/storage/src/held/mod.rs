@@ -71,6 +71,8 @@ pub struct Chars {
     /// The writer's key counter: the offset its next minted run starts at.
     pub offs: i64,
     pub records: BTreeMap<i64, Record>,
+    /// Records a window stepped over.
+    pub windowed: std::cell::Cell<u64>,
     /// Every record below it is on the wire: where a mint, a size or a send starts.
     unsent: i64,
     pub work: Work,
@@ -120,6 +122,7 @@ impl Chars {
             offs: 1,
             records: BTreeMap::new(),
             unsent: 0,
+            windowed: std::cell::Cell::new(0),
             work: Work::default(),
             sequence: 0,
             retained: BTreeMap::new(),
