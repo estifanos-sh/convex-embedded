@@ -582,17 +582,14 @@ impl Held {
         names.into_iter().cloned().collect()
     }
 
-    /// The fields a transition may move: those it answers, and those with records pending.
+    /// The fields a transition may move: those it answers.
     #[must_use]
-    pub fn touched(&self, transition: &Transition) -> Vec<String> {
-        let mut names: BTreeSet<&String> = self
-            .fields
-            .iter()
-            .filter(|(_, holding)| !holding.pending.is_empty())
-            .map(|(name, _)| name)
-            .collect();
+    pub fn touched(transition: &Transition) -> Vec<String> {
+        let mut names: BTreeSet<&String> = BTreeSet::new();
         names.extend(transition.chunks.iter().map(|(name, _)| name));
         names.extend(transition.markers.iter().map(|marker| &marker.field));
+        names.extend(transition.status.iter().map(|(_, name, _)| name));
+        names.extend(transition.pages.iter().map(|(name, _)| name));
         names.into_iter().cloned().collect()
     }
 
@@ -1069,6 +1066,7 @@ impl Held {
         self.seen += 1;
         let at = self.seen;
         let ts = transition.ts;
+        let touched = Self::touched(&transition);
         let mine: Vec<Writer> = std::iter::once(self.writer)
             .chain(self.retired.iter().copied())
             .collect();
@@ -1138,7 +1136,10 @@ impl Held {
                 )?;
             }
         }
-        for (name, holding) in &mut self.fields {
+        for name in &touched {
+            let Some(holding) = self.fields.get_mut(name) else {
+                continue;
+            };
             let pending = holding.pending.len();
             settled.extend(forget_folded(name, holding, field(fields, name)?)?);
             if holding.pending.len() != pending {

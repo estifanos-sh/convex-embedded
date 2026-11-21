@@ -176,7 +176,7 @@ impl Watch {
             return Ok((Vec::new(), storage::Written::default()));
         }
         self.transitions += 1;
-        let touched = held.touched(&transition);
+        let touched = Held::touched(&transition);
         session.store.write(|store| {
             Ok(store.fields().held(&touched, |holds| {
                 let settled = held

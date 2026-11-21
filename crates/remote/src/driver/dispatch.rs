@@ -456,6 +456,11 @@ impl PushLane {
     }
 
     #[cfg(feature = "bench")]
+    pub(crate) fn transitions(&self) -> u64 {
+        self.watch.transitions
+    }
+
+    #[cfg(feature = "bench")]
     pub(crate) fn walked(&self) -> u64 {
         self.held.as_ref().map_or_default(|held| held.counts.walked)
     }

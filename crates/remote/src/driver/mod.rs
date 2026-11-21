@@ -526,6 +526,13 @@ impl RemoteDriver {
         self.pushes.reads()
     }
 
+    /// The transitions the held fields took up.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn transitions(&self) -> u64 {
+        self.pushes.transitions()
+    }
+
     /// Operations outstanding in the driver's table.
     #[cfg(feature = "bench")]
     #[must_use]

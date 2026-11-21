@@ -9,7 +9,9 @@ use remote::{Effect, Input};
 use storage::{EmbeddedStore, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite, Value};
 use value::Object;
 
-use super::driver::{linked, prepare, report, store};
+use super::driver::{
+    identity_read, linked, prepare, report, requested, response, store, timestamp,
+};
 use crate::HEAP;
 use crate::fixture::device::schema;
 
@@ -107,6 +109,85 @@ fn idle(dir: &Path, n: usize) -> Result<(u64, u64), String> {
     Ok((usage.blocks, operations))
 }
 
+/// What a turn allocates when one of `n` held fields, each with its records answered and not
+/// yet folded, has its chunks answered.
+fn answering(dir: &Path, n: usize) -> Result<u64, String> {
+    let (store, mut entropy) = store(dir, &format!("answering-{n}"))?;
+    written(&store, n, 1)?;
+    let (mut driver, socket, flight) = linked(store, value::Entropy::new(entropy.read()))?;
+    let request = requested(&flight).ok_or("the driver sent no push")?;
+    let (_, identity) = identity_read(&flight).ok_or("the session read no identity")?;
+    let mut answers = Vec::new();
+    let mut chunks = None;
+    let mut version = 0;
+    let mut sent = flight;
+    for effect in &sent {
+        let Effect::Send { frame, .. } = effect else {
+            continue;
+        };
+        let frame: serde_json::Value =
+            serde_json::from_str(frame).map_err(|error| error.to_string())?;
+        for record in frame["args"][0]["request"]["records"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let counter = record["counter"].as_i64().unwrap_or(0);
+            answers.push(format!(
+                r#"{{"outcome":"none","readyThrough":{counter},"rows":[],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+            ));
+        }
+    }
+    driver.input(
+        value::Time::ZERO,
+        Input::Frame {
+            socket,
+            text: &response(request, &answers.join(",")),
+        },
+    );
+    sent.extend(driver.effects());
+    for effect in &sent {
+        let Effect::Send { frame, .. } = effect else {
+            continue;
+        };
+        let frame: serde_json::Value =
+            serde_json::from_str(frame).map_err(|error| error.to_string())?;
+        if frame["type"] != "ModifyQuerySet" {
+            continue;
+        }
+        version = version.max(frame["newVersion"].as_u64().unwrap_or(0));
+        for change in frame["modifications"].as_array().into_iter().flatten() {
+            if change["type"] == "Add"
+                && change["args"][0]["request"]["kind"] == "chunks"
+                && chunks.is_none()
+            {
+                chunks = change["queryId"].as_u64();
+            }
+        }
+    }
+    let query = chunks.ok_or("no chunks read was opened")?;
+    let text = format!(
+        r#"{{"type":"Transition","startVersion":{{"querySet":{identity},"identity":0,"ts":"{}"}},"endVersion":{{"querySet":{version},"identity":0,"ts":"{}"}},"modifications":[{{"type":"QueryUpdated","queryId":{query},"value":{{"kind":"unstarted","row":{{"digest":"0"}}}},"logLines":[]}}]}}"#,
+        timestamp(1),
+        timestamp(2),
+    );
+    let before = driver.transitions();
+    let (usage, ()) = HEAP.measure(|| {
+        driver.input(
+            value::Time::ZERO,
+            Input::Frame {
+                socket,
+                text: &text,
+            },
+        );
+    });
+    driver.effects();
+    if driver.transitions() != before + 1 {
+        return Err(format!("{n} held fields: the answer moved no transition"));
+    }
+    Ok(usage.blocks)
+}
+
 /// `n` typed records of one field, and the connecting turn's push.
 fn burst(dir: &Path, n: usize) -> Result<u64, String> {
     let (store, mut entropy) = store(dir, &format!("burst-{n}"))?;
@@ -161,6 +242,16 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         count(large_ops),
         "<= 2x",
         large_ops <= 2 * small_ops.max(1),
+    );
+    let (small, large) = (answering(dir, n)?, answering(dir, 10 * n)?);
+    held &= report(
+        "held: a turn that answers one field",
+        "allocations",
+        n,
+        count(small),
+        count(large),
+        "<= 2x",
+        large <= 2 * small.max(1),
     );
     let (small, large) = (burst(dir, n)?, burst(dir, 10 * n)?);
     held &= report(
