@@ -385,7 +385,7 @@ impl Session<'_, '_> {
                             &format!("unknown index {index} on table {}", def.name),
                         ));
                     };
-                    stream.index = (index != CREATION_INDEX).then(|| index.to_owned());
+                    stream.index = Some(index.to_owned());
                     stream.index_fields.clone_from(&declared.fields);
                 }
                 stream.bounds = bounds_of(&stream.index_fields, range)?;
