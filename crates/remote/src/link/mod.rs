@@ -918,7 +918,11 @@ impl Links {
                 self.need(toward, frame);
             }
         }
-        if placed.commit.is_some() && !rows.is_empty() {
+        if placed.commit.is_none() {
+            rows.clear();
+        }
+        rows.extend(placed.rendered);
+        if !rows.is_empty() {
             rows.sort_unstable();
             rows.dedup();
             self.effects.push(Effect::Held { rows });

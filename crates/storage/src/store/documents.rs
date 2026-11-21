@@ -583,6 +583,13 @@ impl Txn<'_> {
                 // past the record's, so an author's first frame is 1 and 0 holds none.
                 frame.counter = push.record.counter + 1;
                 frame.fields.clone_from(&push.record.fields);
+                for (author, counter) in self.fields_needs(&frame.fields)? {
+                    frame.needs.push(crate::push::Need { author, counter });
+                }
+                frame
+                    .needs
+                    .sort_unstable_by_key(|need| (need.author, need.counter));
+                frame.needs.dedup();
                 frame.held = super::session::held(&frame.images, &push.record.held)?;
                 self.session_queued(&frame, &before)?;
             }

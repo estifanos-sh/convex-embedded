@@ -1487,6 +1487,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["store cipher", bench, ["scale", "cipher", stores]],
     ["device fields", bench, ["scale", "fielded", join(stores, "fielded")]],
     ["device field log", bench, ["scale", "fold", join(stores, "fold")]],
+    ["device peer fields", bench, ["scale", "peered", join(stores, "peered")]],
     ["device rich feed", bench, ["scale", "rich", stores]],
     ["search scale", bench, ["scale", "search", stores]],
     ["index order", bench, ["scale", "order", stores]],

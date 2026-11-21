@@ -8,6 +8,8 @@
 //! - `fielded`: a field's cost under what the device holds (`fielded.rs`) and a page write's
 //!   dropped members (`exited.rs`), with `<dir>` as `store`;
 //!   `feed` and `rich` its feed alone, `fold <dir>` the field log's own laws (`fold.rs`);
+//! - `peered`: another member's field-log rows placed, fed, waiting and closed (`peered.rs`),
+//!   with `<dir>` as `store`;
 //! - `search`: the search index's re-index and term choice (`search.rs`), with `<dir>` as `store`;
 //! - `order`: the device's index order against Convex's over drawn values of every type
 //!   (`order.rs`), with `<dir>` as `store`;
@@ -144,6 +146,8 @@ mod members;
 mod order;
 #[cfg(not(target_arch = "wasm32"))]
 mod outbox;
+#[cfg(not(target_arch = "wasm32"))]
+mod peered;
 #[cfg(not(target_arch = "wasm32"))]
 mod refs;
 #[cfg(not(target_arch = "wasm32"))]
@@ -420,6 +424,10 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(not(target_arch = "wasm32"))]
         Some("fielded") => stores(args, &|dir| {
             verdict(fielded::run(dir), "a field gate is not held")
+        }),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("peered") => stores(args, &|dir| {
+            verdict(peered::run(dir), "a placed field row broke its rule")
         }),
         #[cfg(not(target_arch = "wasm32"))]
         Some("search") => stores(args, &search::run),

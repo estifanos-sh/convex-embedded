@@ -31,7 +31,7 @@ use crate::keyspace::ledger::MutationRow;
 use crate::keyspace::marks::Mark;
 use crate::keyspace::remote::Watermark;
 use crate::keyspace::revisions::Base;
-use crate::keyspace::session::{Cell, Did, Head, Prior, Rank};
+use crate::keyspace::session::{Cell, Did, Head, Prior, Rank, Wait};
 use crate::keyspace::table::{Entry, Table};
 use crate::types::{
     ColValue, ColumnDef, FileMetadata, HostedFile, IdMapping, IdMappingContent, IndexDef, Lease,
@@ -1104,7 +1104,10 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::FieldKept
         | Table::FieldOwed => field_samples(keys)?,
         Table::FieldHeld | Table::FieldHeldDocs | Table::FieldHeldRecords => held_samples(keys)?,
-        Table::Session => keys.session_head_write(IDENTITY, Head { me: 2, stamp: 300 })?,
+        Table::Session => {
+            keys.session_head_write(IDENTITY, Head { me: 2, stamp: 300 })?;
+            keys.session_author_write(IDENTITY, &sequence::Writer([1; sequence::WRITER]), 3)?;
+        }
         Table::SessionFrames => {
             keys.session_frame_write(IDENTITY, &frame(), Some(Prior::First))?;
         }
@@ -1145,6 +1148,21 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         counter: 2,
                     }],
                 },
+            )?;
+        }
+        Table::SessionFields => {
+            let place = crate::keyspace::fields::Place {
+                identity: IDENTITY,
+                table: TABLE,
+                row: ROW,
+                field: "body",
+            };
+            keys.session_wait_write(place, Wait::Landing, 3, 41)?;
+            keys.session_wait_write(
+                place,
+                Wait::Dot(sequence::Writer([1; sequence::WRITER]), 7),
+                4,
+                2,
             )?;
         }
         Table::FileHoldersByFile

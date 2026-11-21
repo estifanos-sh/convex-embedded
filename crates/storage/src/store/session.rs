@@ -28,6 +28,14 @@ pub struct Placed {
     /// Frames at an `(author, counter)` the member holds another frame at, by their chains
     /// (docs/spec/sync/peers.yaml, Chain).
     pub forked: Vec<(u32, u64)>,
+    /// Field-log rows filed, those of them a wait woke among them, and rows left waiting on a row
+    /// the member does not hold yet.
+    pub fields: usize,
+    pub waits: usize,
+    /// The rows, `(table, id)`, whose field the filed rows moved, and the revisions a field past
+    /// Depth kept (docs/spec/fields/log.yaml, Deep).
+    pub rendered: Vec<(String, String)>,
+    pub flipped: Vec<crate::types::RetainedRevision>,
 }
 
 /// A cell, `(table, row, field)`, and the ranks it names, the one it shows first.
@@ -586,18 +594,25 @@ impl Txn<'_> {
                 .iter()
                 .map(|given| ((given.author, given.counter), given.prior))
                 .collect();
+            let mut fielded = Vec::new();
             for frame in frames {
                 let prior = priors.get(&(frame.author, frame.counter)).copied();
-                self.session_frame_place(&mut head, &mut rows, &mut placed, frame, prior)?;
+                if self.session_frame_place(&mut head, &mut rows, &mut placed, frame, prior)?
+                    && !frame.fields.is_empty()
+                {
+                    fielded.push(frame);
+                }
             }
             self.session_head_write(head)?;
             placed.commit = self.session_commit(rows)?;
+            self.fields_place(&fielded, &mut placed)?;
             Ok(placed)
         })
     }
 
     /// Skips a frame only where the member holds it, so an author's frames reaching it out of
     /// counter order each place; one held whose chain differs from the arriving one's is forked.
+    /// Answers whether it placed the frame.
     fn session_frame_place(
         &self,
         head: &mut Head,
@@ -605,7 +620,7 @@ impl Txn<'_> {
         placed: &mut Placed,
         frame: &Frame,
         given: Option<Prior>,
-    ) -> Result<(), StorageError> {
+    ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         let prior = match given {
             Some(prior) => Some(prior),
@@ -634,11 +649,11 @@ impl Txn<'_> {
             if forked {
                 placed.forked.push((frame.author, frame.counter));
             }
-            return Ok(());
+            return Ok(false);
         }
         if frame.author == head.me {
             placed.skipped += 1;
-            return Ok(());
+            return Ok(false);
         }
         self.driver
             .keys(&mut |keys| keys.session_frame_write(&identity, frame, prior).map(drop))?;
@@ -675,7 +690,7 @@ impl Txn<'_> {
                 }
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// A delete is final: the row's cell names it, and what the row held before the session's
@@ -1224,6 +1239,20 @@ impl Txn<'_> {
         })
     }
 
+    #[cfg(feature = "bench")]
+    pub(super) fn session_waiting(&self) -> Result<(usize, u64), StorageError> {
+        let identity = self.identity_key.read();
+        let waiting = self
+            .driver
+            .keys(&mut |keys| keys.session_waiting(&identity))?;
+        Ok((
+            waiting,
+            self.store()
+                .woken
+                .load(std::sync::atomic::Ordering::Relaxed),
+        ))
+    }
+
     /// docs/spec/sync/peers.yaml, Closed: drops every other member's cell, leaving each row as the
     /// deployment last answered it and this member's own writes as they stand, and ends the
     /// session.
@@ -1244,9 +1273,22 @@ impl Txn<'_> {
                 let staged = self.session_staged(&mut rows, table, id)?;
                 self.session_restore(staged, (table, id), field, cell)?;
             }
+            let mut frames = Vec::new();
+            for (author, _) in self.session_vector()? {
+                if author != head.me {
+                    frames.extend(
+                        self.session_frames(author, 0)?
+                            .into_iter()
+                            .map(|(frame, _)| frame)
+                            .filter(|frame| !frame.fields.is_empty()),
+                    );
+                }
+            }
             self.driver
                 .keys(&mut |keys| keys.session_clear(&identity))?;
-            self.session_commit(rows)
+            let commit = self.session_commit(rows)?;
+            self.fields_closed(&frames)?;
+            Ok(commit)
         })
         .inspect(|_| self.store().peers.write(Peers::Closed))
     }

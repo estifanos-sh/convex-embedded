@@ -31,7 +31,15 @@ Placed:
     A member places a frame in one commit through its write path: each plain field takes the write whose
     `(stamp, author, counter)` is greatest, a delete is final, an insert creates its row under the
     author's `_creationTime`, and field rows go into the held field by key; so placement is
-    order-independent and idempotent, and a late frame changes only the fields it wins. A frame is
+    order-independent and idempotent, and a late frame changes only the fields it wins. A field-log
+    row, the bytes the record's push carries, is filed as its writer's pending row, as an own
+    pending row is (fields/merge.yaml, Pending), once the member knows every row its frontier names,
+    its writer's last row in the field among them (fields/merge.yaml, Ready); until then it waits on
+    the first it lacks, and that row's arrival, by a frame or the feed, wakes it alone, so frames in
+    any order cost what they file. A field the member has not landed waits for its landing, unless
+    the frame inserts its row or the member's row holds none of it (fields/disclosure.yaml, Absent);
+    a dot the member holds placed, fed, settled or spent is skipped, and the feed's later rows of it
+    settle, replace or refuse it as they do an own pending row. A frame is
     skipped only where the member holds it, so an author's frames reaching it in any order each
     place; a row several members deleted keeps every delete on its row's own cell, ordered by rank,
     and stays deleted until each is retracted. An insert's row is filed under the id its author
@@ -41,7 +49,17 @@ Placed:
     and the answer's stands, so the row shows once in either order, and the member keeps the
     minted id's cell as adopted: a later write or delete its author's frames make to the minted id
     places nothing and holds no cell, the deployment's answers to the author's records carrying it.
-  from: [Effects, Stamp, fields/ids.Named, principles.Deterministic]
+  from:
+    [
+      Effects,
+      Stamp,
+      fields/ids.Named,
+      fields/merge.Pending,
+      fields/merge.Ready,
+      fields/disclosure.Absent,
+      principles.Deterministic,
+      principles.Cost,
+    ]
   source:
     - name: Conflict-free replicated data types
       what: a last-writer-wins register per field under a total order, a delete the top of the semilattice
@@ -283,7 +301,8 @@ Released:
     an answer does not carry stays over it and takes it as its base, and one on a row the member did
     not hold shows over that row's first answer; a row another member's delete stands on stays
     deleted while the deployment's answer carries it, mapped and with no document, as a pending
-    write stands over its row, the answer its base.
+    write stands over its row, the answer its base. Another member's field-log row stays pending
+    until the member's feed brings its dot.
   from:
     [
       Placed,
@@ -300,8 +319,13 @@ Closed:
   rule: >-
     Closing a session drops every foreign cell and leaves the store as the deployment last answered
     it, the member's own records untouched; it is the session's only end, and a member that vanishes
-    without it leaves its cells placed until each member's own close or its records settle.
-  from: [Released, principles.Events]
+    without it leaves its cells placed until each member's own close or its records settle. Another
+    member's pending field-log row goes too, with every row standing on it, unless the member's own
+    last pending row of its field stands on it, for that row's ops name its ids; it goes then at
+    the feed's answer to the member's last own row standing on it, which the deployment compiled
+    without it, as it goes at that answer while the session is open (Return). The field's known
+    rows fall back below what went, so the feed files it if it lands later.
+  from: [Released, Return, fields/merge.Pending, principles.Events, principles.NoLoss]
 
 Chain:
   rule: >-
@@ -363,8 +387,12 @@ Return:
     what the deployment lacks, in causal order, each record carried as another replica of the
     member's own principal (mutations/admission.yaml, Carried), a creator's batch answered before the
     batch that read its row, and an author's record only once the deployment admitted the one before
-    it. A record whose run read a row another member inserted is pushed once that insert is
-    admitted, or once its author has left the link set with no record of it here. An author is known
+    it. A record that stands on another member's record, its run having read a row that record
+    inserted or its field rows standing on a field-log row that record's frame placed here and the
+    deployment has not answered, is pushed once that record is admitted, or once its author has
+    left the link set with no record of it here; a record pushed past such an absent author lands
+    what its run wrote, and that author's record, should it return unsent, lands once more beside
+    it: nothing is lost, and the duplicate is the escape's one cost. An author is known
     by a link note (Tree) naming it or by its frames the session holds, which outlive a restart of
     every member; each member the link set reaches is named by its own note, so a known author no
     note places in the set has left, and one neither names is not known to have left, so the record

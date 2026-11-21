@@ -4,6 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod placed;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::fold::{Fold, Frontier, Op, PENDING, Reading, Row};
 use sequence::{Kind, SAFE, Step, Writer};
@@ -2323,6 +2325,7 @@ impl Txn<'_> {
         };
         let writer = self.fields_replica()?.writer;
         let kind = self.fields_kind(&place.0, &place.2)?;
+        let before = meta.known.clone();
         let mut moved = false;
         let mut stalled = false;
         let mut answered = false;
@@ -2361,12 +2364,30 @@ impl Txn<'_> {
                     let counter = row.counter;
                     self.driver
                         .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
+                    self.fields_risen(place, &before, &meta, false)?;
                     return Ok((Fed::Wait(counter), committed));
                 }
                 if !held.refused && !known_covers(&meta.known, row) {
                     stalled = true;
                     break;
                 }
+                let stood = match writer {
+                    Some(own)
+                        if own == row.writer
+                            && self
+                                .driver
+                                .keys(&mut |keys| keys.field_held_other(at, &own))? =>
+                    {
+                        match self
+                            .driver
+                            .keys(&mut |keys| keys.field_row_read(at, ordinal))?
+                        {
+                            Some(Logged::Held(mine)) => Some(mine.frontier),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
                 let after = meta.after(writer, row);
                 let (listed, kept) = self.fields_answered(
                     place,
@@ -2378,6 +2399,9 @@ impl Txn<'_> {
                 )?;
                 self.fields_unstood(at, &mut meta, (&row.writer, row.counter))?;
                 self.fields_unretire(at, writer, &mut meta)?;
+                if let Some(stood) = stood {
+                    self.fields_unkept(place, &mut meta, (&stood, &row.frontier))?;
+                }
                 committed.extend(listed);
                 flipped.extend(kept);
                 moved = true;
@@ -2421,6 +2445,7 @@ impl Txn<'_> {
                     let counter = row.counter;
                     self.driver
                         .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
+                    self.fields_risen(place, &before, &meta, false)?;
                     return Ok((Fed::Wait(counter), committed));
                 }
                 let logged = if held.refused {
@@ -2486,6 +2511,12 @@ impl Txn<'_> {
             }
             if handed.is_some() {
                 self.store().fields.lock().changed.insert(place.clone());
+            }
+        }
+        if meta.landed && self.fields_risen(place, &before, &meta, landing)? {
+            moved = true;
+            if let Some(risen) = self.driver.keys(&mut |keys| keys.field_meta_read(at))? {
+                meta = risen;
             }
         }
         let render = meta.landed && (moved || landing || meta.unrendered);

@@ -115,6 +115,17 @@ impl Session<'_> {
         self.store.read(|txn| txn.session_held(author))
     }
 
+    /// The field-log rows of frames this member holds that wait on a row it lacks, and the
+    /// rows a wait woke since the store opened.
+    #[cfg(feature = "bench")]
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's receiver lifetimes are not general enough for a path"
+    )]
+    pub fn waiting(&self) -> Result<(usize, u64), StorageError> {
+        self.store.read(|txn| txn.session_waiting())
+    }
+
     /// docs/spec/sync/peers.yaml, Closed
     #[expect(
         clippy::redundant_closure_for_method_calls,

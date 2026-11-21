@@ -2,17 +2,22 @@
 //! partition:
 //!
 //! - head: `[Session][identity]` → the member's index and the greatest stamp it has given or
-//!   placed; held while a session is open;
+//!   placed; held while a session is open; and `[Session][identity][writer]` → the member whose
+//!   frames carry that field writer's rows;
 //! - frames: `[SessionFrames][identity][author][counter]` → whether the member knows the author's
 //!   chain through the frame (Chain), the chain (8 bytes, zero where unknown) and the frame, encoded: an author's last key is its entry
 //!   in the member's vector (Link), so no vector is kept beside them;
 //! - cells: `[SessionCells][identity][table][row][field]` → the key of the write a field shows and
 //!   what the field held before the session's first write to it; the field `""` is the row's own
-//!   cell, a session's insert or delete of it, a deleted row's naming every delete placed of it.
+//!   cell, a session's insert or delete of it, a deleted row's naming every delete placed of it;
+//! - waits: `[SessionFields][identity][table][row][field][wait][author][counter]` → nothing: a
+//!   frame's field row its member cannot file yet, under what it waits on, the field's landing or
+//!   one dot its frontier names (`[1][writer][counter]`), so the arrival of that dot wakes it alone.
 
 use value::{Reader, Value, Writer};
 
 use super::Keys;
+use super::fields::Place;
 use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
@@ -198,6 +203,14 @@ impl Cell {
     }
 }
 
+/// What a frame's field row waits on before its member files it (docs/spec/sync/peers.yaml,
+/// Placed): the field's landing, or a dot its frontier names that the member does not know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Wait {
+    Landing,
+    Dot(sequence::Writer, u64),
+}
+
 /// A held frame's record: whether its chain is known, the chain, and the frame.
 fn chained(bytes: &[u8]) -> Result<(Frame, Option<Chain>), StorageError> {
     let mut input = Reader::new(bytes);
@@ -246,6 +259,40 @@ impl Keys<'_> {
             .int(head.stamp.cast_signed());
         self.write(key, record.into_bytes());
         Ok(())
+    }
+
+    /// Names `author` as the member whose frames carry `writer`'s field rows.
+    pub(crate) fn session_author_write(
+        &mut self,
+        identity: &str,
+        writer: &sequence::Writer,
+        author: u32,
+    ) -> Result<(), StorageError> {
+        let key = self
+            .scoped(Table::Session, identity)?
+            .fixed(&writer.0)
+            .into_bytes();
+        self.write(key, Record::default().int(i64::from(author)).into_bytes());
+        Ok(())
+    }
+
+    /// The member whose frames carry `writer`'s field rows, where this member placed one.
+    pub(crate) fn session_author(
+        &self,
+        identity: &str,
+        writer: &sequence::Writer,
+    ) -> Result<Option<u32>, StorageError> {
+        let mut found = Ok(None);
+        let key = self.scoped(Table::Session, identity)?.fixed(&writer.0);
+        self.read_with(key, &mut |bytes| {
+            found = (|| {
+                let mut values = Values::new(bytes);
+                let author = u32::try_from(values.int()?).map_err(|_| corrupt("an author"))?;
+                values.end()?;
+                Ok(Some(author))
+            })();
+        })?;
+        found
     }
 
     /// The last counter of `author`'s frames this member holds, 0 for none.
@@ -485,9 +532,108 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// Drops the partition's session: its head, vector, frames and cells.
+    fn wait_key(&self, place: Place<'_>, wait: Wait) -> Result<Key, StorageError> {
+        let key = self.place(Table::SessionFields, place)?;
+        Ok(match wait {
+            Wait::Landing => key.fixed(&[0]),
+            Wait::Dot(writer, counter) => key
+                .fixed(&[1])
+                .fixed(&writer.0)
+                .fixed(&counter.to_be_bytes()),
+        })
+    }
+
+    /// Files author's frame `counter` as waiting in `place` on `wait`.
+    pub(crate) fn session_wait_write(
+        &mut self,
+        place: Place<'_>,
+        wait: Wait,
+        author: u32,
+        counter: u64,
+    ) -> Result<(), StorageError> {
+        let key = self
+            .wait_key(place, wait)?
+            .ordinal(u64::from(author))
+            .ordinal(counter)
+            .into_bytes();
+        self.write(key, Vec::new());
+        Ok(())
+    }
+
+    /// Takes the frames waiting in `place` on its landing, or on a dot of `writer` at or below
+    /// `known`: one seek, and one step for each frame it wakes.
+    pub(crate) fn session_wake(
+        &mut self,
+        place: Place<'_>,
+        woken: Option<(sequence::Writer, u64)>,
+    ) -> Result<Vec<(u32, u64)>, StorageError> {
+        let prefix = match woken {
+            None => self.wait_key(place, Wait::Landing)?,
+            Some((writer, _)) => self
+                .place(Table::SessionFields, place)?
+                .fixed(&[1])
+                .fixed(&writer.0),
+        };
+        let known = woken.map(|(_, known)| known);
+        let mut taken = Vec::new();
+        self.range(
+            &prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, _| {
+                let waited = match known {
+                    None => None,
+                    Some(known) => {
+                        let at = fields
+                            .fixed(8)?
+                            .as_array::<8>()
+                            .copied()
+                            .map(u64::from_be_bytes)
+                            .ok_or_else(|| corrupt("a wait"))?;
+                        if at > known {
+                            return Ok(false);
+                        }
+                        Some(at)
+                    }
+                };
+                let author = u32::try_from(fields.ordinal()?).map_err(|_| corrupt("an author"))?;
+                taken.push((waited, author, fields.ordinal()?));
+                Ok(true)
+            },
+        )?;
+        let mut frames = Vec::with_capacity(taken.len());
+        for (waited, author, counter) in taken {
+            let key = match waited {
+                None => prefix.clone(),
+                Some(at) => prefix.clone().fixed(&at.to_be_bytes()),
+            };
+            self.delete(key.ordinal(u64::from(author)).ordinal(counter).into_bytes());
+            frames.push((author, counter));
+        }
+        Ok(frames)
+    }
+
+    /// How many field rows of the partition's frames wait.
+    #[cfg(feature = "bench")]
+    pub(crate) fn session_waiting(&self, identity: &str) -> Result<usize, StorageError> {
+        let prefix = self.scoped(Table::SessionFields, identity)?;
+        let mut count = 0;
+        self.range(prefix, None, lsm::Order::Asc, usize::MAX, &mut |_, _| {
+            count += 1;
+            Ok(true)
+        })?;
+        Ok(count)
+    }
+
+    /// Drops the partition's session: its head, vector, frames, cells and waits.
     pub(crate) fn session_clear(&mut self, identity: &str) -> Result<(), StorageError> {
-        for table in [Table::Session, Table::SessionFrames, Table::SessionCells] {
+        for table in [
+            Table::Session,
+            Table::SessionFrames,
+            Table::SessionCells,
+            Table::SessionFields,
+        ] {
             let prefix = self.scoped(table, identity)?;
             self.clear(&prefix);
         }

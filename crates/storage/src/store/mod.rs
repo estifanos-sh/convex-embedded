@@ -167,6 +167,9 @@ pub struct EmbeddedStore {
     /// The steps the bases of declared writes took (docs/spec/fields/base.yaml, Device).
     #[cfg(feature = "bench")]
     based: AtomicU64,
+    /// The frame rows a wait woke (docs/spec/sync/peers.yaml, Placed).
+    #[cfg(feature = "bench")]
+    woken: AtomicU64,
     /// The file bytes this instance is streaming in, by stage handle.
     stages: Guarded<content::Stages>,
     /// Every shape a page has named, by id (`Txn::shape_id`).
