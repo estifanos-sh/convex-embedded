@@ -48,6 +48,8 @@
  * - `prepared` counts the rows `_settle:rows` reads and the records `fields/walk` walks a record a
  *   push call settles, over `n` and `10n` records forced into runs of two, as `walker/prepared.ts`
  *   does (S8);
+ * - `finds` counts the elements `find` visits a placing of `u` and `10u` typed units and a cut of
+ *   `m` and `10m` mark stretches, as `walker/finds.ts` does (G6, G7);
  * - `written` counts what a shared run of `r` and `10r` records patching one row touches a
  *   record, as `walker/written.ts` does (S3);
  * - `split` opens a page whose rows exceed one transaction's reads or one return and reads its
@@ -80,6 +82,7 @@ import { BoundCost } from "./walker/bound";
 import { SeatCost } from "./walker/seats";
 import { SliceCost } from "./walker/sliced";
 import { PreparedCost } from "./walker/prepared";
+import { FindCost } from "./walker/finds";
 import { WrittenCost } from "./walker/written";
 import { WalkCost } from "./walker/walkcost";
 import { WalkParity } from "./walker/walkparity";
@@ -194,6 +197,10 @@ if (command === "scale") {
   if (!flat) process.exitCode = 1;
 } else if (command === "prepared") {
   const { lines, flat } = await PreparedCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "finds") {
+  const { lines, flat } = await FindCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "written") {
