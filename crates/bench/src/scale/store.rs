@@ -9,9 +9,6 @@
 //! - `staged` (8, 9): a mutation's write and then its read of one table, once it staged `n` rows
 //!   there and read them in that order before: rows it inserted read by position
 //!   (`order("desc").first()`), stored rows it patched read by one key (`withIndex` `eq`, `first`).
-//! - `page ids` (S9): a 32-row page read in creation order of the rows whose `_id` lies in a bound
-//!   holding all `n` of a table's rows, counted in allocations: a page costs the rows it holds,
-//!   never the heads the bound admits.
 //! - `staged window` (S11): the first 32 of `n` rows a mutation staged, read inside an end key,
 //!   counted in allocations: a row costs what it is compared with, not its keys re-encoded.
 //! - `nested undo` (S12): `n` nested mutations each patching one row, counted in the bytes the run
@@ -231,54 +228,6 @@ fn staged(dir: &Path, staged: Staged, n: usize) -> Result<u64, StorageError> {
     });
     ran?;
     store.run().finish(RunFinish::Threw)?;
-    Ok(usage.blocks)
-}
-
-/// A 32-row page of the rows whose `_id` a bound holding all `n` admits.
-fn ids(dir: &Path, n: usize) -> Result<u64, StorageError> {
-    let path = fresh(dir, &format!("scale-ids-{n}"));
-    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(
-        &path,
-        "selector",
-        "identity",
-        inputs.entropy,
-        crate::KEY,
-        inputs.now,
-    )?;
-    store.migration().prepare(&items())?;
-    start(&store)?;
-    for at in 0..n {
-        insert(&store, at)?;
-    }
-    store.run().finish(RunFinish::Returned {
-        result: None,
-        commit_ts: false,
-        effects: RunEffects::default(),
-        changes: false,
-    })?;
-    let plan = Plan {
-        table: ITEMS.to_owned(),
-        index: None,
-        bounds: Some(vec![Bound::Range {
-            lower: Some(ColValue::Text(item(0))),
-            lower_inclusive: true,
-            upper: Some(ColValue::Text(format!("{ITEMS}|~"))),
-            upper_inclusive: false,
-        }]),
-        order: Order::Asc,
-        after: None,
-        filters: Vec::new(),
-        declared: Vec::new(),
-        run: None,
-        take: 32,
-        page: None,
-        end: None,
-        budget: Budget::default(),
-        hosted: 0,
-    };
-    let (usage, read) = HEAP.measure(|| store.doc().plan().read(&plan));
-    read?;
     Ok(usage.blocks)
 }
 
@@ -1372,14 +1321,6 @@ fn plans(dir: &Path) -> Result<bool, StorageError> {
         1_000,
         staged(dir, Staged::Window, 1_000)?,
         staged(dir, Staged::Window, 10_000)?,
-    );
-    flat &= super::flat(
-        "S9",
-        "page ids",
-        "allocations a page",
-        1_000,
-        ids(dir, 1_000)?,
-        ids(dir, 10_000)?,
     );
     flat &= super::flat(
         "S12",

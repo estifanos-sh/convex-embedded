@@ -128,14 +128,13 @@ impl EmbeddedStore {
     }
 }
 
-/// The typed scan a read of `index` under `bounds` takes, and a filter on the id when the bounds
-/// name no index (they then bound the id, while the rows read in creation order).
+/// The typed scan a read of `index` under `bounds` takes; a read that names no index takes no bounds.
 pub(super) fn doc_scan(
     runtime: &TableRuntime,
     index: Option<&str>,
     bounds: &[Bound],
     descending: bool,
-) -> Result<(Scan, Option<Vec<Bound>>), StorageError> {
+) -> Result<Scan, StorageError> {
     let path = runtime.layout.path(&runtime.def, index)?;
     let mut scan = Scan {
         path,
@@ -149,12 +148,9 @@ pub(super) fn doc_scan(
         budget: usize::MAX,
     };
     if index.is_none() && !bounds.is_empty() {
-        if bounds.len() > 1 {
-            return Err(StorageError::Unsatisfiable(
-                "more bounds than indexed columns".to_owned(),
-            ));
-        }
-        return Ok((scan, Some(bounds.to_vec())));
+        return Err(StorageError::Unsatisfiable(
+            "bounds name no index".to_owned(),
+        ));
     }
     let keyed = match path {
         Path::Rows | Path::Ids => 1,
@@ -191,76 +187,7 @@ pub(super) fn doc_scan(
             }
         }
     }
-    Ok((scan, None))
-}
-
-fn id_text(value: &ColValue) -> Option<&str> {
-    match value {
-        ColValue::Text(id) => Some(id),
-        _ => None,
-    }
-}
-
-/// The id bounds of a read, each side encoded once as the order keys it.
-struct IdBounds(Vec<Edges>);
-
-enum Edges {
-    Eq(Vec<u8>),
-    Range {
-        lower: Option<(Vec<u8>, bool)>,
-        upper: Option<(Vec<u8>, bool)>,
-    },
-}
-
-impl IdBounds {
-    fn new(bounds: &[Bound]) -> Self {
-        Self(
-            bounds
-                .iter()
-                .map(|bound| match bound {
-                    Bound::Eq { value } => Edges::Eq(value.encode_key()),
-                    Bound::Range {
-                        lower,
-                        lower_inclusive,
-                        upper,
-                        upper_inclusive,
-                    } => Edges::Range {
-                        lower: lower
-                            .as_ref()
-                            .map(|lower| (lower.encode_key(), *lower_inclusive)),
-                        upper: upper
-                            .as_ref()
-                            .map(|upper| (upper.encode_key(), *upper_inclusive)),
-                    },
-                })
-                .collect(),
-        )
-    }
-
-    /// Whether `id` lies within every bound; `key` is a buffer its key is written into.
-    fn admits(&self, key: &mut Vec<u8>, id: &str) -> bool {
-        key.clear();
-        ColValue::write_text_in(key, id.as_bytes(), None);
-        let key: &[u8] = key;
-        self.0.iter().all(|edges| match edges {
-            Edges::Eq(equal) => equal == key,
-            Edges::Range { lower, upper } => {
-                lower.as_ref().is_none_or(|(lower, inclusive)| {
-                    if *inclusive {
-                        key >= lower
-                    } else {
-                        key > lower
-                    }
-                }) && upper.as_ref().is_none_or(|(upper, inclusive)| {
-                    if *inclusive {
-                        key <= upper
-                    } else {
-                        key < upper
-                    }
-                })
-            }
-        })
-    }
+    Ok(scan)
 }
 
 /// The documents `scan` finds, up to `limit`, the first `bodies` of them with their bodies.
@@ -268,47 +195,15 @@ pub(super) fn doc_scan_run(
     txn: &Txn<'_>,
     runtime: &TableRuntime,
     mut scan: Scan,
-    filter: Option<&[Bound]>,
     limit: usize,
     bodies: usize,
     visit: &mut Bodies<'_>,
 ) -> Result<Found, StorageError> {
     scan.limit = limit;
     let identity = txn.identity_key.read();
-    let Some(bounds) = filter else {
-        return txn.driver.keys(&mut |keys| {
-            keys.documents(&runtime.def.name, &identity, &runtime.layout)
-                .scan(&scan, bodies, visit)
-        });
-    };
-    let (lower, upper) = match bounds {
-        [Bound::Eq { value }] => (Some((value, true)), Some((value, true))),
-        [
-            Bound::Range {
-                lower,
-                lower_inclusive,
-                upper,
-                upper_inclusive,
-            },
-        ] => (
-            lower.as_ref().map(|value| (value, *lower_inclusive)),
-            upper.as_ref().map(|value| (value, *upper_inclusive)),
-        ),
-        _ => (None, None),
-    };
-    let edges = IdBounds::new(bounds);
-    let key = std::cell::RefCell::new(Vec::new());
-    let admits = |id: &str| edges.admits(&mut key.borrow_mut(), id);
     txn.driver.keys(&mut |keys| {
         keys.documents(&runtime.def.name, &identity, &runtime.layout)
-            .scan_id_bounded(
-                &scan,
-                lower.and_then(|(value, inclusive)| Some((id_text(value)?, inclusive))),
-                upper.and_then(|(value, inclusive)| Some((id_text(value)?, inclusive))),
-                &admits,
-                bodies,
-                visit,
-            )
+            .scan(&scan, bodies, visit)
     })
 }
 
@@ -351,7 +246,7 @@ impl Txn<'_> {
                 "scan: page size {page_size} outside 1..={READ_CAP}"
             )));
         }
-        let (mut scan, filter) = doc_scan(
+        let mut scan = doc_scan(
             &runtime,
             spec.index.as_deref(),
             spec.bounds.as_deref().unwrap_or(&[]),
@@ -367,7 +262,6 @@ impl Txn<'_> {
                 self,
                 &runtime,
                 scan.clone(),
-                filter.as_deref(),
                 page_size + 1,
                 page_size,
                 visit,

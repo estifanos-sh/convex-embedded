@@ -354,7 +354,7 @@ impl Txn<'_> {
     /// first, else the one derived from the revision's id, so one revision is one row here.
     fn rev_local_id(&self, rev_id: &str) -> Result<String, StorageError> {
         let runtime = self.store().runtime(REVISIONS)?;
-        let (scan, filter) = super::documents::doc_scan(
+        let scan = super::documents::doc_scan(
             &runtime,
             Some("by_revid"),
             &[Bound::Eq {
@@ -362,15 +362,8 @@ impl Txn<'_> {
             }],
             false,
         )?;
-        let hits = super::documents::doc_scan_run(
-            self,
-            &runtime,
-            scan,
-            filter.as_deref(),
-            1,
-            0,
-            &mut |_, _, _| Ok(true),
-        )?;
+        let hits =
+            super::documents::doc_scan_run(self, &runtime, scan, 1, 0, &mut |_, _, _| Ok(true))?;
         Ok(hits.hits.first().map_or_else(
             || {
                 let hash = value::Domain::REVISION_ROW.hash(rev_id.as_bytes());

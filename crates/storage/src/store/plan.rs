@@ -399,7 +399,7 @@ impl Txn<'_> {
     pub(super) fn plan_read(&self, plan: &Plan) -> Result<PlanAnswer, StorageError> {
         let runtime = self.store().runtime(&plan.table)?;
         let bounds = plan.bounds.as_deref().unwrap_or(&[]);
-        let (mut scan, filter) = doc_scan(
+        let mut scan = doc_scan(
             &runtime,
             plan.index.as_deref(),
             bounds,
@@ -444,14 +444,7 @@ impl Txn<'_> {
         let mut kept: Vec<Found> = Vec::new();
         loop {
             scan.after.clone_from(&walk.after);
-            let (found, done) = self.plan_chunk(
-                &reading,
-                &mut walk,
-                &scan,
-                filter.as_deref(),
-                chunk,
-                kept.len(),
-            )?;
+            let (found, done) = self.plan_chunk(&reading, &mut walk, &scan, chunk, kept.len())?;
             let bodies = found.read;
             let more = found.hits.len() > bodies;
             if let Some(at) = walk.after_at.take() {
@@ -488,7 +481,6 @@ impl Txn<'_> {
         reading: &Reading<'_>,
         walk: &mut Walk<'_>,
         scan: &crate::keyspace::documents::Scan,
-        filter: Option<&[crate::types::Bound]>,
         chunk: usize,
         place: usize,
     ) -> Result<(Found, bool), StorageError> {
@@ -501,7 +493,6 @@ impl Txn<'_> {
             self,
             runtime,
             scan.clone(),
-            filter,
             chunk + 1,
             chunk,
             &mut |found, index, stored| {

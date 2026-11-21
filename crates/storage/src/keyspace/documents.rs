@@ -20,8 +20,6 @@
 //! derives the old ones from the stored data, so an entry the write leaves unchanged is not
 //! rewritten.
 
-use std::cmp::Ordering;
-use std::collections::BinaryHeap;
 use std::ops::{Bound, ControlFlow};
 use std::sync::Arc;
 
@@ -266,38 +264,6 @@ pub(crate) struct Scan {
     pub(crate) budget: usize,
 }
 
-/// A hit of an `_id`-bounded scan by its key in creation order, ranked in the scan's direction.
-struct Ranked {
-    key: Vec<u8>,
-    at: usize,
-    descending: bool,
-}
-
-impl Ord for Ranked {
-    fn cmp(&self, other: &Self) -> Ordering {
-        let order = self.key.cmp(&other.key);
-        if self.descending {
-            order.reverse()
-        } else {
-            order
-        }
-    }
-}
-
-impl PartialOrd for Ranked {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl PartialEq for Ranked {
-    fn eq(&self, other: &Self) -> bool {
-        self.key == other.key
-    }
-}
-
-impl Eq for Ranked {}
-
 /// How the key of `created` then `id` orders against `other`, without joining them.
 type Bounds<'a> = (Bound<&'a [u8]>, Bound<&'a [u8]>);
 
@@ -318,13 +284,6 @@ fn split<'a>(
             (Bound::Excluded(until), upper),
         )
     }
-}
-
-fn cmp_created(created: &[u8], id: &[u8], other: &[u8]) -> Ordering {
-    let head = other.get(..created.len()).unwrap_or(other);
-    created
-        .cmp(head)
-        .then_with(|| id.cmp(other.get(created.len()..).unwrap_or_default()))
 }
 
 /// A row write as its search indexes take it: the row's number and the document written, or
@@ -1391,114 +1350,6 @@ impl Documents<'_, '_> {
         Ok(())
     }
 
-    /// The documents a default-order scan bounded on `_id` finds, up to `limit`, in creation
-    /// order, the first `bodies` of them with their bodies: the rows whose ids lie within `lower`
-    /// and `upper` (each a text id) are found in id order as heads alone, ordered by creation time
-    /// and cut past the scan's cursor and to its limit, and only then are bodies read, in result
-    /// order and under the scan's byte budget, as every other scan reads them. A named id is its
-    /// text, so its range is exact; a minted id is its sixteen bytes, and a bound that is not one
-    /// narrows the minted ids only where the text order decides it, so `admits` keeps exactly the
-    /// ids the bound holds. The work is the heads within the bound and the bodies the page holds,
-    /// never the table.
-    pub(crate) fn scan_id_bounded(
-        &mut self,
-        scan: &Scan,
-        lower: Option<(&str, bool)>,
-        upper: Option<(&str, bool)>,
-        admits: &dyn Fn(&str) -> bool,
-        bodies: usize,
-        visit: &mut Bodies<'_>,
-    ) -> Result<Found, StorageError> {
-        let Some(prefix) = self.partition(false)? else {
-            return Ok(Found::default());
-        };
-        let rows = prefix.clone().tag(ROWS);
-        let skip = rows.as_bytes().len();
-        let table = self.table;
-        let mut found = Found::new(&[Column::Id, Column::Time]);
-        for tag in [MINTED, NAMED, HOSTED] {
-            let base = rows.clone().tag(tag);
-            let spans = if tag == HOSTED {
-                hosted_spans(&base, lower, upper)
-            } else {
-                id_span(table, &base, tag, lower, upper)
-                    .into_iter()
-                    .collect()
-            };
-            for (from, to) in spans {
-                let mut failed = None;
-                self.keys.visit(
-                    as_slice(&from),
-                    as_slice(&to),
-                    lsm::Order::Asc,
-                    usize::MAX,
-                    &mut |key, value| match found.hit(key, value, skip, table, Path::Ids) {
-                        Ok(_) => ControlFlow::Continue(()),
-                        Err(error) => {
-                            failed = Some(error);
-                            ControlFlow::Break(())
-                        }
-                    },
-                )?;
-                if let Some(error) = failed {
-                    return Err(error);
-                }
-            }
-        }
-        let after = scan.after.as_ref().map(|after| {
-            after
-                .iter()
-                .zip([Column::Time, Column::Id])
-                .fold(Key::default(), |key, (value, physical)| {
-                    column(key, table, &physical, value)
-                })
-                .into_bytes()
-        });
-        // A hit's key in creation order is its creation time's bytes, which its hit's key ends
-        // with, then its id's. The page's rows are the `limit` first of them past the cursor, so
-        // a heap of that many holds the worst kept at its top and a hit no better than it is
-        // never keyed.
-        let mut kept: BinaryHeap<Ranked> = BinaryHeap::new();
-        for (at, hit) in found.hits.iter().enumerate() {
-            if scan.limit == 0 {
-                break;
-            }
-            let hit_key = found.key(hit);
-            let (id, created) = hit_key.split_at(hit_key.len() - 8);
-            let rank = |other: &[u8]| {
-                let order = cmp_created(created, id, other);
-                if scan.descending {
-                    order.reverse()
-                } else {
-                    order
-                }
-            };
-            if after.as_ref().is_some_and(|after| rank(after).is_le()) || !admits(found.id(hit)) {
-                continue;
-            }
-            if kept.len() == scan.limit {
-                if kept.peek().is_none_or(|worst| rank(&worst.key).is_ge()) {
-                    continue;
-                }
-                kept.pop();
-            }
-            kept.push(Ranked {
-                key: [created, id].concat(),
-                at,
-                descending: scan.descending,
-            });
-        }
-        let mut out = Found::new(&[Column::Time, Column::Id]);
-        for ranked in kept.into_sorted_vec() {
-            let hit = &found.hits[ranked.at];
-            let id = out.ids.len();
-            out.ids.push_str(found.id(hit));
-            out.keep(&[&ranked.key], hit.creation_time, id);
-        }
-        self.page_bodies(&prefix, &mut out, bodies, scan.budget, visit)?;
-        Ok(out)
-    }
-
     /// The base of the search index `index`'s keys; `None` when it has none and `create` is not
     /// set.
     fn search_base(
@@ -1718,136 +1569,6 @@ impl Documents<'_, '_> {
 #[inline(never)]
 fn missing(id: &str) -> StorageError {
     StorageError::Invariant(format!("an index entry names a missing document {id}"))
-}
-
-/// The keys a range reads from and to.
-type KeyRange = (Bound<Vec<u8>>, Bound<Vec<u8>>);
-
-/// The keys under `base`, the rows of ids tagged `tag`, that ids within `lower` and `upper` can
-/// hold; `None` when none can.
-fn id_span(
-    table: &str,
-    base: &Key,
-    tag: u8,
-    lower: Option<(&str, bool)>,
-    upper: Option<(&str, bool)>,
-) -> Option<KeyRange> {
-    let minted_prefix = format!("{table}|");
-    // Where a text bound falls among the minted ids: below them all, above them all, or among
-    // them (`None` when it is no minted id, and every minted id is kept on that side).
-    let among = |id: &str| -> Result<Option<[u8; 16]>, std::cmp::Ordering> {
-        if let Some(bytes) = minted(table, id) {
-            return Ok(Some(bytes));
-        }
-        if id.starts_with(&minted_prefix) {
-            return Ok(None);
-        }
-        Err(id.cmp(minted_prefix.as_str()))
-    };
-    let from = match lower {
-        None => Bound::Included(base.as_bytes().to_vec()),
-        Some((id, inclusive)) if tag == NAMED => {
-            let key = base.clone().text(id).into_bytes();
-            if inclusive {
-                Bound::Included(key)
-            } else {
-                Bound::Excluded(key)
-            }
-        }
-        Some((id, inclusive)) => match among(id) {
-            Ok(Some(bytes)) => {
-                let key = base.clone().fixed(&bytes).into_bytes();
-                if inclusive {
-                    Bound::Included(key)
-                } else {
-                    Bound::Excluded(key)
-                }
-            }
-            Ok(None) | Err(std::cmp::Ordering::Less | std::cmp::Ordering::Equal) => {
-                Bound::Included(base.as_bytes().to_vec())
-            }
-            Err(std::cmp::Ordering::Greater) => return None,
-        },
-    };
-    let to = match upper {
-        None => Bound::Excluded(base.end()),
-        Some((id, inclusive)) if tag == NAMED => {
-            let key = base.clone().text(id);
-            Bound::Excluded(if inclusive {
-                key.end()
-            } else {
-                key.into_bytes()
-            })
-        }
-        Some((id, inclusive)) => match among(id) {
-            Ok(Some(bytes)) => {
-                let key = base.clone().fixed(&bytes);
-                Bound::Excluded(if inclusive {
-                    key.end()
-                } else {
-                    key.into_bytes()
-                })
-            }
-            Ok(None) | Err(std::cmp::Ordering::Greater) => Bound::Excluded(base.end()),
-            Err(std::cmp::Ordering::Less | std::cmp::Ordering::Equal) => return None,
-        },
-    };
-    Some((from, to))
-}
-
-/// The keys under `base`, the rows of hosted ids, that ids within `lower` and `upper` can hold.
-/// The ids of one table number order as their text does, so bounds that are ids of one number
-/// narrow that number's ids; the ids of any other number, which a table holds only across its
-/// incarnations, and every id under a bound of any other text, are read whole for `admits` to
-/// decide.
-fn hosted_spans(
-    base: &Key,
-    lower: Option<(&str, bool)>,
-    upper: Option<(&str, bool)>,
-) -> Vec<KeyRange> {
-    let whole = || {
-        (
-            Bound::Included(base.as_bytes().to_vec()),
-            Bound::Excluded(base.end()),
-        )
-    };
-    let decode = |bound: Option<(&str, bool)>| match bound {
-        None => Ok(None),
-        Some((id, inclusive)) => Hosted::decode(id)
-            .map(|hosted| Some((hosted, inclusive)))
-            .ok_or(()),
-    };
-    let (Ok(lower), Ok(upper)) = (decode(lower), decode(upper)) else {
-        return vec![whole()];
-    };
-    let number = match (lower, upper) {
-        (Some((low, _)), Some((high, _))) if low.table != high.table => return vec![whole()],
-        (Some((hosted, _)), _) | (None, Some((hosted, _))) => hosted.table,
-        (None, None) => return vec![whole()],
-    };
-    let group = base.clone().ordinal(u64::from(number));
-    let from = match lower {
-        Some((hosted, true)) => Bound::Included(group.clone().fixed(&hosted.internal).into_bytes()),
-        Some((hosted, false)) => {
-            Bound::Excluded(group.clone().fixed(&hosted.internal).into_bytes())
-        }
-        None => Bound::Included(group.as_bytes().to_vec()),
-    };
-    let to = match upper {
-        Some((hosted, true)) => Bound::Excluded(group.clone().fixed(&hosted.internal).end()),
-        Some((hosted, false)) => {
-            Bound::Excluded(group.clone().fixed(&hosted.internal).into_bytes())
-        }
-        None => Bound::Excluded(group.end()),
-    };
-    vec![
-        (
-            Bound::Included(base.as_bytes().to_vec()),
-            Bound::Excluded(group.as_bytes().to_vec()),
-        ),
-        (from, to),
-        (Bound::Included(group.end()), Bound::Excluded(base.end())),
-    ]
 }
 
 /// How many of a path's columns its keys hold: a row holds the id, and its value the creation
