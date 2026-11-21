@@ -74,6 +74,7 @@ export class CloneCost {
         posted.resolve();
       },
       provider: 1,
+      sessions: 0,
       remoteConfigured: false,
       watches: new Map(),
     };

@@ -5,9 +5,6 @@ use storage::push::{FieldRow, Frame, HeldWrite, Image, Insert, Need, Push, Unset
 use storage::{Chain, Prior};
 use value::{Reader, Refusal, Writer};
 
-/// A distance to the deployment no lane reaches (docs/spec/sync/peers.yaml, Carried).
-pub const UNREACHED: u64 = u64::MAX;
-
 /// What an end holds of one author: its last counter and its chain through that frame, where it
 /// knows the chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,8 +39,8 @@ pub struct Verdict {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
     /// docs/spec/sync/peers.yaml, Link, Chain and Frozen: the end's vector, each author's chain
-    /// at its counter. Its distance, the admissions it heard and the link notes it holds follow
-    /// as their own messages.
+    /// at its counter. The admissions it heard and the link notes it holds follow as their own
+    /// messages.
     Hello {
         vector: Vec<Entry>,
     },
@@ -57,14 +54,12 @@ pub enum Message {
         past: Vec<(u32, u64)>,
     },
     Verdict(Verdict),
-    /// The end's distance to the deployment, re-sent on its lane's events.
-    Distance(u64),
     Note(Note),
     /// docs/spec/sync/peers.yaml, Carried: a record to push, in format (a), the push record whose
     /// ops are the effects: the frame's inserts and field rows are the record's, never sent
-    /// twice. `to` names the member whose need sends it; custody names none.
+    /// twice. `to` names the member whose need sends it.
     Carried {
-        to: Option<u32>,
+        to: u32,
         frame: Frame,
         push: Box<Push>,
     },
@@ -170,38 +165,34 @@ impl Message {
                     out.id(hosted);
                 });
             }
-            Self::Distance(distance) => {
-                out.u64(3);
-                out.u64(*distance);
-            }
             Self::Note(entry) => {
-                out.u64(4);
+                out.u64(3);
                 note(out, entry);
             }
             Self::Carried { to, frame, push } => {
-                out.u64(5);
-                out.option(to.as_ref(), &mut |out, to| out.u32(*to));
+                out.u64(4);
+                out.u32(*to);
                 header(out, frame);
                 push.encode(out);
             }
             Self::Admitted(admitted) => {
-                out.u64(6);
+                out.u64(5);
                 pairs(out, admitted);
             }
             Self::Take(take) => {
-                out.u64(7);
+                out.u64(6);
                 pairs(out, take);
             }
             Self::Leave(authors) => {
-                out.u64(8);
+                out.u64(7);
                 out.list(authors, &mut |out, author| out.u32(*author));
             }
             Self::Left(left) => {
-                out.u64(9);
+                out.u64(8);
                 pairs(out, left);
             }
             Self::Holds(holds) => {
-                out.u64(10);
+                out.u64(9);
                 pairs(out, holds);
             }
         }
@@ -210,7 +201,7 @@ impl Message {
     /// Decodes one message's body.
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut input = Reader::new(bytes);
-        let message = match input.tag(11)? {
+        let message = match input.tag(10)? {
             0 => Self::Hello {
                 vector: decode_entries(&mut input)?,
             },
@@ -235,10 +226,9 @@ impl Message {
                 rejected: input.bool()?,
                 inserts: input.list(&mut |input| Ok((input.str()?, input.id()?, input.id()?)))?,
             }),
-            3 => Self::Distance(input.u64()?),
-            4 => Self::Note(decode_note(&mut input)?),
-            5 => {
-                let to = input.option(&mut |input| input.u32())?;
+            3 => Self::Note(decode_note(&mut input)?),
+            4 => {
+                let to = input.u32()?;
                 let author = input.u32()?;
                 let counter = input.u64()?;
                 let stamp = input.u64()?;
@@ -264,10 +254,10 @@ impl Message {
                     push: Box::new(push),
                 }
             }
-            6 => Self::Admitted(decode_pairs(&mut input)?),
-            7 => Self::Take(decode_pairs(&mut input)?),
-            8 => Self::Leave(input.list(&mut |input| input.u32())?),
-            9 => Self::Left(decode_pairs(&mut input)?),
+            5 => Self::Admitted(decode_pairs(&mut input)?),
+            6 => Self::Take(decode_pairs(&mut input)?),
+            7 => Self::Leave(input.list(&mut |input| input.u32())?),
+            8 => Self::Left(decode_pairs(&mut input)?),
             _ => Self::Holds(decode_pairs(&mut input)?),
         };
         input.finish()?;

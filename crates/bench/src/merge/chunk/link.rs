@@ -1,4 +1,4 @@
-//! `chunk link <topology|heal|carry|custody|restart|partial|removed|identity|early|adopt|rank|reject|stranded> [seeds]`: arch/p2p-h/lanes-records.md §L,
+//! `chunk link <topology|heal|carry|lanes|restart|partial|removed|identity|early|adopt|rank|reject|stranded|shared> [seeds]`: arch/p2p-h/lanes-records.md §L,
 //! the link machine (`remote::link::Links`) on every member's real store, its links FIFO pipes
 //! that carry the bytes it writes one round later, and the deployment one more end that admits
 //! each author's records in counter order (docs/spec/sync/peers.yaml, Link, Tree, Chain,
@@ -11,12 +11,12 @@
 //!   frames and bytes, beside the records it lacked, and what coalescing dropped;
 //! - `carry`: text, everyone online, 2, 4 and 8 members: the link's bytes a keystroke beside the
 //!   push, which no carried record joins;
-//! - `custody`: member 0's lane down (one hop carries each of its records), then every lane down
-//!   (every member holds each record) until member 1's rises: every record admitted once, in
-//!   counter order and after the inserts it read;
+//! - `lanes`: member 0's lane down, then every lane down, until they rise: no member carries
+//!   another's record for its lane, each author pushing its own once its lane rises, every record
+//!   admitted once, in counter order and after the inserts it read;
 //! - `restart`: every lane down, member 0 leaves for good with its records unpushed, then every
-//!   other member restarts (its links' memory gone, its store kept) until member 1's lane rises:
-//!   every other member's record admitted, though no note names member 0 any more;
+//!   other member restarts (its links' memory gone, its store kept) until the lanes rise: every
+//!   other member's record admitted, though no note names member 0 any more;
 //! - `partial`: a cycle of 8, member 0 partitioned for the middle third, member 4 restarting
 //!   inside the partition, member 0 at its heal and member 6 eight rounds after (each its links'
 //!   memory gone, its store kept), lanes up and every lane down: no link note hidden by one its end
@@ -35,7 +35,9 @@
 //! - `stranded`: two frames waiting on a link for another author's frame when their author's
 //!   switch off that link is answered and the link closes: both still place;
 //! - `rank`: two members placing one set of frames in opposite orders, then a verdict and
-//!   retractions, name one set of ranks.
+//!   retractions, name one set of ranks;
+//! - `shared`: the `shared` product check's two members, one offline and then back: the round
+//!   trips each one's records take to land and the messages each end sends a record.
 //!
 //! One line a run, then a tally; a run whose check misses fails the gate.
 
@@ -189,7 +191,8 @@ fn encoded(push: &Push) -> u64 {
     out.finish().len() as u64
 }
 
-/// The deployment's end: each author's records admitted in counter order.
+/// The deployment's end: each author's records admitted in counter order, from the one after its
+/// base record, which [`floors`] counts decided.
 #[derive(Default)]
 struct Deployment {
     ready: BTreeMap<u32, u64>,
@@ -328,7 +331,6 @@ fn hop(tree: &BTreeSet<([u8; 32], [u8; 32])>, from: [u8; 32], to: [u8; 32]) -> O
 #[derive(Default)]
 struct Again {
     own: u64,
-    custody: u64,
     need: u64,
     unhanded: u64,
     /// Pushed in the round its first push was admitted, before any pusher heard the admission.
@@ -417,7 +419,12 @@ fn run(config: &Run) -> Out<serde_json::Value> {
     let wanted = config.shape.links(config.members);
     let mut open: BTreeSet<(usize, usize)> = BTreeSet::new();
     let mut pipes: BTreeMap<(usize, usize), VecDeque<Vec<u8>>> = BTreeMap::new();
-    let mut deployment = Deployment::default();
+    let mut deployment = Deployment {
+        ready: (0..config.members)
+            .map(|author| (u32::try_from(author).unwrap_or(u32::MAX), 1))
+            .collect(),
+        ..Deployment::default()
+    };
     let mut deps: BTreeMap<(u32, u64), Vec<(u32, u64)>> = BTreeMap::new();
     let mut frames_of: BTreeMap<(u32, u64), Frame> = BTreeMap::new();
     let mut tally = Tally::default();
@@ -431,7 +438,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
     let mut quiet = 0;
     let mut seen: Vec<BTreeMap<u32, u64>> = vec![BTreeMap::new(); config.members];
     let mut by_carry: Vec<BTreeSet<(u32, u64)>> = vec![BTreeSet::new(); config.members];
-    let mut handed: Vec<BTreeMap<(u32, u64), bool>> = vec![BTreeMap::new(); config.members];
+    let mut handed: Vec<BTreeSet<(u32, u64)>> = vec![BTreeSet::new(); config.members];
     let mut admitted_in: BTreeMap<(u32, u64), usize> = BTreeMap::new();
     let mut again = Again::default();
     let mut authored_at: BTreeMap<(u32, u64), usize> = BTreeMap::new();
@@ -441,8 +448,8 @@ fn run(config: &Run) -> Out<serde_json::Value> {
     let mut looping: BTreeMap<(usize, usize), u64> = BTreeMap::new();
     let lane = |me: usize, round: usize| match config.lanes {
         Lanes::Up => true,
-        Lanes::AuthorDown => me != 0,
-        Lanes::AllDown => me == 1 && round >= rises,
+        Lanes::AuthorDown => me != 0 || round >= rises,
+        Lanes::AllDown => round >= rises,
     };
     let mut removed_at: BTreeMap<usize, u64> = BTreeMap::new();
     let restarts = [
@@ -584,8 +591,12 @@ fn run(config: &Run) -> Out<serde_json::Value> {
                     .map_err(fail)?;
             }
         }
-        if config.lanes == Lanes::AllDown && round == rises {
-            peers.get_mut(1).ok_or("a peer")?.links.lane(true);
+        if config.lanes != Lanes::Up && round == rises {
+            for (me, peer) in peers.iter_mut().enumerate() {
+                if config.lanes == Lanes::AllDown || me == 0 {
+                    peer.links.lane(true);
+                }
+            }
         }
         let mut delivered = 0_u64;
         for ((from, to), chunks) in std::mem::take(&mut pipes) {
@@ -596,12 +607,10 @@ fn run(config: &Run) -> Out<serde_json::Value> {
             for bytes in chunks {
                 delivered += bytes.len() as u64;
                 for message in messages(&bytes) {
-                    if let remote::link::wire::Message::Carried { to, frame, .. } = &message
+                    if let remote::link::wire::Message::Carried { frame, .. } = &message
                         && let Some(handed) = handed.get_mut(to_member)
                     {
-                        handed
-                            .entry((frame.author, frame.counter))
-                            .or_insert_with(|| to.is_some());
+                        handed.insert((frame.author, frame.counter));
                     }
                     if let remote::link::wire::Message::Carried { frame, .. } = message
                         && peer
@@ -737,14 +746,13 @@ fn run(config: &Run) -> Out<serde_json::Value> {
                             admitted.push((author, counter));
                         }
                         if deployment.again > before {
-                            let how = handed
+                            let need = handed
                                 .get(me)
-                                .and_then(|handed| handed.get(&(author, counter)));
-                            match how {
+                                .is_some_and(|handed| handed.contains(&(author, counter)));
+                            match need {
                                 _ if author == peer.member.me => again.own += 1,
-                                Some(true) => again.need += 1,
-                                Some(false) => again.custody += 1,
-                                None => again.unhanded += 1,
+                                true => again.need += 1,
+                                false => again.unhanded += 1,
                             }
                             if admitted_in.get(&(author, counter)) == Some(&round) {
                                 again.same_round += 1;
@@ -863,7 +871,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         } else {
             0
         };
-        let settled = config.lanes != Lanes::AllDown || round > rises;
+        let settled = config.lanes == Lanes::Up || round > rises;
         if quiet > 2 && settled && pipes.values().all(VecDeque::is_empty) {
             break;
         }
@@ -959,7 +967,11 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         })
         .count();
     let records = tally.records.max(1) as f64;
-    let admitted: u64 = deployment.ready.values().sum();
+    let admitted: u64 = deployment
+        .ready
+        .values()
+        .map(|ready| ready.saturating_sub(1))
+        .sum();
     let unadmitted = tally.records.saturating_sub(admitted);
     let mut authored: BTreeMap<u32, u64> = BTreeMap::new();
     for (author, _) in deps.keys() {
@@ -973,7 +985,12 @@ fn run(config: &Run) -> Out<serde_json::Value> {
             })
             .filter(|(author, _)| (**author == 0) == gone)
             .map(|(author, count)| {
-                count.saturating_sub(deployment.ready.get(author).copied().unwrap_or_default())
+                count.saturating_sub(
+                    deployment
+                        .ready
+                        .get(author)
+                        .map_or_default(|ready| ready.saturating_sub(1)),
+                )
             })
             .sum()
     };
@@ -986,7 +1003,6 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         "unadmitted": unadmitted,
         "neverPushed": unpushed(false),
         "againOwn": again.own,
-        "againCustody": again.custody,
         "againNeed": again.need,
         "againUnhanded": again.unhanded,
         "againSameRound": again.same_round,
@@ -1056,6 +1072,7 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
         "rank" => Some(ranks()?),
         "reject" => Some(reject()?),
         "stranded" => Some(stranded()?),
+        "shared" => Some(shared()?),
         _ => None,
     };
     if let Some(line) = probe {
@@ -1123,7 +1140,7 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
                     }
                 }
             }
-            "custody" => {
+            "lanes" => {
                 for lanes in [Lanes::AuthorDown, Lanes::AllDown] {
                     for records in [1000, 10_000] {
                         runs.push(Run {
@@ -1207,7 +1224,7 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
                     || line["views"] != 1
                     || line["causalViolations"] != 0
             }
-            "custody" => {
+            "lanes" => {
                 line["deployment"]["unadmitted"] != 0
                     || line["deployment"]["gaps"] != 0
                     || line["deployment"]["early"] != 0
@@ -1316,7 +1333,7 @@ fn pushed(links: &mut Links, key: (u32, u64)) -> u64 {
 }
 
 /// docs/spec/sync/peers.yaml, Return: member 1 carries its record, which read a row member 2
-/// inserted, to member 0 before any note names member 2. Member 0 holds it while member 2 is
+/// inserted, to member 0, whose need names it, before any note names member 2. Member 0 holds it while member 2 is
 /// unknown, and pushes it once a note names member 2 and its links leave it unreached.
 fn early() -> Out<serde_json::Value> {
     let (dir, member) = one("early")?;
@@ -1341,7 +1358,7 @@ fn early() -> Out<serde_json::Value> {
     let carried = [
         remote::link::wire::Message::Hello { vector: Vec::new() },
         remote::link::wire::Message::Carried {
-            to: None,
+            to: 0,
             frame: frame.clone(),
             push: Box::new(record(&frame)),
         },
@@ -1925,5 +1942,232 @@ fn stranded() -> Out<serde_json::Value> {
         "tookOverFirst": took,
         "vector": through,
         "placed": placed,
+    }))
+}
+
+/// One wire message's name, for the counts.
+const fn kind(message: &remote::link::wire::Message) -> &'static str {
+    use remote::link::wire::Message;
+    match message {
+        Message::Hello { .. } => "hello",
+        Message::Frame { .. } => "frame",
+        Message::Verdict(_) => "verdict",
+        Message::Note(_) => "note",
+        Message::Carried { .. } => "carried",
+        Message::Admitted(_) => "admitted",
+        Message::Take(_) => "take",
+        Message::Leave(_) => "leave",
+        Message::Left(_) => "left",
+        Message::Holds(_) => "holds",
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Return, Carried: the `shared` product check's shape on two members
+/// linked to each other, the deployment answering each round's pushes one round later as one
+/// call, its verdicts going to each record's author as the core hands them (`settled`) and to no
+/// one else. `peer`: member 0, its lane up, queues `RECORDS` records of one row's plain field;
+/// `both`: member 1, its lane down, queues as many; `land`: member 1's lane rises; `relink`: the
+/// link ends and opens again with nothing new on either end. Counted for
+/// each phase: the rounds (round trips to the deployment) until every record of it is admitted,
+/// the most records one round pushed, the messages and bytes each end sent by kind, and the
+/// records a member released to push that are another's, which no product path sends. Without a
+/// session the driver pushes every queued record in its batches, so a phase lands in one round.
+fn shared() -> Out<serde_json::Value> {
+    const RECORDS: u64 = 200;
+    let dir = std::env::temp_dir().join("bench-link-shared");
+    let config = Config {
+        members: 2,
+        records: 0,
+        workload: Workload::Plain,
+        links: Delivery::Ordered,
+        authz: false,
+        poison: false,
+        seed: 1,
+    };
+    let mut peers = Vec::new();
+    let mut lanes = [true, false];
+    for (me, up) in lanes.into_iter().enumerate() {
+        let member = Member::open(&dir, u32::try_from(me).map_err(fail)?, &config)?;
+        member.base(2, false, false)?;
+        member.store.session().open(member.me).map_err(fail)?;
+        let mut links = Links::open(&member.store, member.me, key(me), up).map_err(fail)?;
+        floors(&mut links, 2);
+        peers.push(Peer { member, links });
+    }
+    for (me, far) in [(0_usize, 1_usize), (1, 0)] {
+        let peer = peers.get_mut(me).ok_or("a peer")?;
+        peer.links
+            .opened(
+                &peer.member.store,
+                u32::try_from(far).map_err(fail)?,
+                key(far),
+                true,
+            )
+            .map_err(fail)?;
+    }
+    let mut pipes: [VecDeque<Vec<u8>>; 2] = [VecDeque::new(), VecDeque::new()];
+    let mut deployment = Deployment {
+        ready: BTreeMap::from([(0, 1), (1, 1)]),
+        ..Deployment::default()
+    };
+    let mut answering: Vec<(u32, u64)> = Vec::new();
+    let mut round = 0_usize;
+    let mut phases = Vec::new();
+    for (phase, author) in [
+        ("peer", Some(0_usize)),
+        ("both", Some(1)),
+        ("land", None),
+        ("relink", None),
+    ] {
+        if author.is_none() {
+            lanes[1] = true;
+            peers.get_mut(1).ok_or("a peer")?.links.lane(true);
+        }
+        if phase == "relink" {
+            for (me, far) in [(0_usize, 1_usize), (1, 0)] {
+                let peer = peers.get_mut(me).ok_or("a peer")?;
+                let link = u32::try_from(far).map_err(fail)?;
+                peer.links.ended(&peer.member.store, link).map_err(fail)?;
+                peer.links
+                    .opened(&peer.member.store, link, key(far), true)
+                    .map_err(fail)?;
+            }
+        }
+        let mut sent: [BTreeMap<&'static str, (u64, u64)>; 2] = [BTreeMap::new(), BTreeMap::new()];
+        let mut uncarried = 0_u64;
+        let mut widest = 0_usize;
+        if let Some(author) = author {
+            let peer = peers.get_mut(author).ok_or("a peer")?;
+            for at in 0..RECORDS {
+                let counter = 2 + at;
+                let slug = i64::try_from(counter).map_err(fail)?;
+                peer.member
+                    .call(Call::Slug { doc: 1, slug }, round, counter, false)?;
+                let queued = peer.member.queued()?;
+                let frame = peer
+                    .member
+                    .store
+                    .session()
+                    .frame(peer.member.me, queued)
+                    .map_err(fail)?
+                    .ok_or("a queued frame")?;
+                peer.links
+                    .queued(&peer.member.store, queued, record(&frame))
+                    .map_err(fail)?;
+            }
+        }
+        let goal = author.map_or(2 * RECORDS, |_| RECORDS);
+        let began = deployment.pushed;
+        let start = round;
+        let mut landed = round;
+        let mut quiet = 0;
+        while quiet < 4 && round < start + 10_000 {
+            round += 1;
+            let mut moved = false;
+            for (me, answered) in std::mem::take(&mut answering)
+                .into_iter()
+                .fold([Vec::new(), Vec::new()], |mut by, (author, counter)| {
+                    if let Some(of) = by.get_mut(author as usize) {
+                        of.push(counter);
+                    }
+                    by
+                })
+                .into_iter()
+                .enumerate()
+            {
+                let peer = peers.get_mut(me).ok_or("a peer")?;
+                for counter in answered {
+                    moved = true;
+                    peer.links
+                        .settled(&peer.member.store, counter, false, Vec::new())
+                        .map_err(fail)?;
+                }
+            }
+            for (to, pipe) in pipes.iter_mut().enumerate() {
+                let peer = peers.get_mut(to).ok_or("a peer")?;
+                peer.member.time(round)?;
+                let far = u32::try_from(1 - to).map_err(fail)?;
+                for bytes in std::mem::take(pipe) {
+                    moved = true;
+                    peer.links
+                        .received(&peer.member.store, far, &bytes)
+                        .map_err(fail)?;
+                }
+                peer.links.writable(&peer.member.store, far).map_err(fail)?;
+            }
+            let mut pushed = 0;
+            for (me, up) in lanes.into_iter().enumerate() {
+                let peer = peers.get_mut(me).ok_or("a peer")?;
+                for effect in peer.links.effects() {
+                    match effect {
+                        Effect::Send { bytes, .. } => {
+                            moved = true;
+                            for message in messages(&bytes) {
+                                let counted = sent
+                                    .get_mut(me)
+                                    .ok_or("a count")?
+                                    .entry(kind(&message))
+                                    .or_default();
+                                counted.0 += 1;
+                                counted.1 += message.encode().len() as u64;
+                            }
+                            pipes.get_mut(1 - me).ok_or("a pipe")?.push_back(bytes);
+                        }
+                        Effect::Push { author, counter } if author == peer.member.me && up => {
+                            moved = true;
+                            pushed += 1;
+                            if deployment.push(author, counter, None) {
+                                answering.push((author, counter));
+                            }
+                        }
+                        Effect::Push { .. } => uncarried += 1,
+                        Effect::Refuse { .. } | Effect::Close { .. } | Effect::Held { .. } => {}
+                    }
+                }
+            }
+            widest = widest.max(pushed);
+            if pushed > 0 {
+                landed = round;
+            }
+            quiet = if moved { 0 } else { quiet + 1 };
+        }
+        let admitted = deployment.pushed - began;
+        let per = |count: u64| count as f64 / RECORDS as f64;
+        let ends: Vec<serde_json::Value> = sent
+            .iter()
+            .map(|kinds| {
+                let messages: u64 = kinds.values().map(|(count, _)| count).sum();
+                let bytes: u64 = kinds.values().map(|(_, bytes)| bytes).sum();
+                json!({
+                    "messagesPerRecord": per(messages),
+                    "bytesPerRecord": per(bytes),
+                    "kinds": kinds
+                        .iter()
+                        .map(|(name, (count, bytes))| (name.to_string(), json!([count, bytes])))
+                        .collect::<serde_json::Map<_, _>>(),
+                })
+            })
+            .collect();
+        phases.push(json!({
+            "phase": phase,
+            "roundTrips": landed.saturating_sub(start),
+            "widestPush": widest,
+            "admitted": admitted,
+            "goal": goal,
+            "uncarried": uncarried,
+            "a": ends.first(),
+            "b": ends.get(1),
+        }));
+    }
+    let landed = deployment.ready.get(&0).copied().unwrap_or_default() == RECORDS + 1
+        && deployment.ready.get(&1).copied().unwrap_or_default() == RECORDS + 1;
+    drop(peers);
+    std::fs::remove_dir_all(&dir).ok();
+    Ok(json!({
+        "case": "shared",
+        "held": landed,
+        "phases": phases,
+        "gaps": deployment.gaps,
+        "again": deployment.again,
     }))
 }

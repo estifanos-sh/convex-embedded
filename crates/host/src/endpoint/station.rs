@@ -197,11 +197,14 @@ impl Station {
         let events: Vec<Event> = self.net.endpoint().events().collect();
         for event in events {
             match event {
-                Event::Opened { link, peer, dialed } => self.heard.push(Heard::Opened {
-                    link: link.0,
-                    key: peer,
-                    dialed,
-                }),
+                Event::Opened { link, peer, dialed } => {
+                    self.unsent.opened(link);
+                    self.heard.push(Heard::Opened {
+                        link: link.0,
+                        key: peer,
+                        dialed,
+                    });
+                }
                 Event::Received { link, bytes } => self.heard.push(Heard::Received {
                     link: link.0,
                     bytes,

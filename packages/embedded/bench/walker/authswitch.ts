@@ -131,6 +131,7 @@ export class AuthSwitchCost {
       id: "page",
       observed: false,
       post: (response: WorkerResponse) => page?.answer(response),
+      sessions: 0,
       remoteConfigured: true,
       watches: new Map(),
     };

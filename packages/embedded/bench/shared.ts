@@ -90,13 +90,21 @@ function token(answer: unknown): Tokens {
  *    records wait for its own lane ({@link Return}).
  * 4. `land`: B's socket comes back; once both are idle the deployment's name holds every
  *    keystroke of both, once, and each device's name is the deployment's: 0 writes lost.
+ *
+ * `plain` (`shared-plain`, its control) runs the same devices, writes, cut and return with no
+ * session: no link, and a keystroke is awaited only on its own device, so its pushes and write
+ * conflicts are the plain path's ({@link Return}).
  */
 export class SharedCheck {
-  constructor(private readonly setting: Setting) {}
+  constructor(
+    private readonly setting: Setting,
+    private readonly plain = false,
+  ) {}
 
   async run(): Promise<void> {
     const { url, scale, operations, out, stores, settleMs, guardMs } = this.setting;
-    const verdict = new Verdict(out, scale, "shared");
+    const name = this.plain ? "shared-plain" : "shared";
+    const verdict = new Verdict(out, scale, name);
     verdict.watch();
     let stage = "signup";
     const guard = setTimeout(
@@ -173,10 +181,12 @@ export class SharedCheck {
     stage = "link";
     console.error(`shared: ${stage}`);
     const linking = performance.now();
-    const opened = await bounded(
-      "link: open",
-      Promise.all([Session.open(a.embedded), Session.open(b.embedded)]),
-    );
+    const opened = this.plain
+      ? []
+      : await bounded(
+          "link: open",
+          Promise.all([Session.open(a.embedded), Session.open(b.embedded)]),
+        );
     if (opened === undefined) throw new Error(`shared: ${failures.join("; ")}`);
     const sessions = opened;
     const states = await bounded("link", Promise.all(sessions.map(linked)));
@@ -200,6 +210,10 @@ export class SharedCheck {
       for (let at = 0; at < operations; at++) {
         const want = expected();
         await from.mutation(rename, { run, name: want });
+        if (this.plain) {
+          seen += 1;
+          continue;
+        }
         const got = await bounded(
           `${stage}: keystroke ${at}`,
           to.until<unknown>(snapshot, { run }, (shown) => named(shown) === want),
@@ -234,6 +248,8 @@ export class SharedCheck {
 
     stage = "land";
     console.error(`shared: ${stage}`);
+    const beforeLandA = await peered(a);
+    const beforeLandB = await peered(b);
     b.network.raise();
     const landing = performance.now();
     await bounded(`${stage}: a idle`, a.idle());
@@ -250,7 +266,11 @@ export class SharedCheck {
       failures.push(
         `land: a holds ${JSON.stringify(heldA)}, b ${JSON.stringify(heldB)}, the deployment ${JSON.stringify(deployed)}`,
       );
-    const land = { ms: landed, a: await peered(a), b: await peered(b) };
+    const land = {
+      ms: landed,
+      a: less(await peered(a), beforeLandA),
+      b: less(await peered(b), beforeLandB),
+    };
 
     for (const session of sessions) await session.close();
     const closed = sessions.map((session) => session.state().kind);
@@ -268,7 +288,7 @@ export class SharedCheck {
       browser: "node",
       scale,
       subject: "embedded",
-      workload: "shared",
+      workload: name,
       phase: "once",
       ops: 2 * operations,
       ms: performance.now() - started,
@@ -291,7 +311,7 @@ export class SharedCheck {
     };
     console.log(`shared: ${JSON.stringify(report)}`);
     if (out !== undefined) {
-      const path = `${out}.backend.${scale}.shared.json`;
+      const path = `${out}.backend.${scale}.${name}.json`;
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, JSON.stringify(report, null, 2));
     }

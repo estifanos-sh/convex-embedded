@@ -297,7 +297,9 @@ Released:
     Archive), and no other member keeps a trace of it. A foreign cell stays in a member's overlay until the deployment's row carries the value it shows
     for its field (the fingerprint of the row with the cell is the deployment's, sync/pages.yaml,
     Applied), each field released alone, or the author's verdict frame names the record `rejected`,
-    which takes its fields back to the deployment's last answer (sync/pages.yaml, Rejected). A cell
+    which takes its fields back to the deployment's last answer (sync/pages.yaml, Rejected). An
+    author sends a verdict frame only for a record rejected or one whose run inserted (Placed): an
+    accepted record that inserted nothing has none, the deployment's answer releasing its cells. A cell
     an answer does not carry stays over it and takes it as its base, and one on a row the member did
     not hold shows over that row's first answer; a row another member's delete stands on stays
     deleted while the deployment's answer carries it, mapped and with no document, as a pending
@@ -383,16 +385,20 @@ Gated:
 Return:
   rule: >-
     The deployment is one more end of the link rule: its vector is its admission rows (`readyThrough` a
-    replica) and a member's pull names the fingerprints it holds; any member with its lane up pushes
-    what the deployment lacks, in causal order, each record carried as another replica of the
-    member's own principal (mutations/admission.yaml, Carried), a creator's batch answered before the
-    batch that read its row, and an author's record only once the deployment admitted the one before
-    it. A record that stands on another member's record, its run having read a row that record
-    inserted or its field rows standing on a field-log row that record's frame placed here and the
-    deployment has not answered, is pushed once that record is admitted, or once its author has
-    left the link set with no record of it here; a record pushed past such an absent author lands
-    what its run wrote, and that author's record, should it return unsent, lands once more beside
-    it: nothing is lost, and the duplicate is the escape's one cost. An author is known
+    replica) and a member's pull names the fingerprints it holds; a member with its lane up pushes
+    what the deployment lacks of the records it holds, its own and those a need carried to it
+    (Carried), in causal order, each carried record as another replica of the member's own principal
+    (mutations/admission.yaml, Carried), a creator's batch answered before the batch that read its
+    row, and an author's records as one run in counter order from the one after the last the
+    deployment admitted, which admits a batch in its order: the member's own go in the batches its
+    driver pushes with no session, held back from the first that waits. A record that stands on
+    another member's record, its run having read a row that record inserted or its field rows
+    standing on a field-log row that record's frame placed here and the deployment has not answered,
+    is pushed once that record is admitted, or once its author has left the link set with no record
+    of it here; a record pushed past such an absent author lands what its run wrote, and that
+    author's record, should it return unsent, lands once more beside it: nothing is lost, and the
+    duplicate is the escape's one cost. Each end tells its links the admissions it heard once for
+    all an input brought, each author's greatest. An author is known
     by a link note (Tree) naming it or by its frames the session holds, which outlive a restart of
     every member; each member the link set reaches is named by its own note, so a known author no
     note places in the set has left, and one neither names is not known to have left, so the record
@@ -401,17 +407,15 @@ Return:
 
 Carried:
   rule: >-
-    A record to carry crosses a link only toward an end that must push it: by custody, to the one
-    tree neighbour nearest the deployment (the least distance, then the least key) no farther from
-    it than a sender whose lane is down (distance 1 with the lane up, else 1 plus the nearest
-    neighbour's, infinite with none, re-sent in `hello` on the lane's event), unless it holds the
-    record already, so one member pushes each record and a closed link or a moved distance sends it
-    on to the next nearest; or by
-    need, the far end holding a record whose run read a row this record inserts, named by the insert
-    key on its frame; with every member online no record to carry crosses a link. An end holds a
-    carried record only to push it and never places it, since a record crosses outside the stream:
-    its frame reaches the end by the stream, in its causal place (Link).
-  from: [Return, Link, principles.Cost, principles.Events]
+    A record to carry crosses a link only by need, toward an end that must push it: the far end
+    holding a record whose run read a row this record inserts, named by the insert key on its
+    frame. A member whose lane is down pushes its own records once its lane rises, as it would with
+    no session, its outbox keeping them (principles.NoLoss); no member carries them for it, which
+    would cost the deployment a call and the link the record that the plain path does not, so with
+    no such read no record crosses a link. An end holds a carried record only to push it and never
+    places it, since a record crosses outside the stream: its frame reaches the end by the stream,
+    in its causal place (Link).
+  from: [Return, Link, principles.Cost, principles.Events, principles.NoLoss]
 
 Held:
   rule: >-

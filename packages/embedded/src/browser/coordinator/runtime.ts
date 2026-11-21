@@ -181,6 +181,7 @@ export class Coordinator {
       remoteConfigured: init.remote !== undefined,
       landing: new Map(),
       watches: new Map(),
+      sessions: 0,
     };
     this.ready.promise.catch(() => undefined);
     for (const held of init.carried ?? []) {

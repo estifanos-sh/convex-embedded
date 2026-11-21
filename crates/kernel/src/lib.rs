@@ -731,7 +731,8 @@ impl Core {
         for input in decoded {
             self.input(now, input, &mut frames);
         }
-        self.watches.placed(&self.peers.placed(), &mut self.outbox);
+        let placed = self.peers.placed(&mut self.outbox);
+        self.watches.placed(&placed, &mut self.outbox);
         if let Err(error) = self.admit() {
             self.failure.get_or_insert_with(|| error.into());
         }
@@ -763,13 +764,17 @@ impl Core {
                     let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
                     self.watches.write(&lens, client);
                     client.list(now, self.peers.listing());
+                    if let Err(error) = self.peers.offer(&self.store, &mut self.outbox) {
+                        self.failure.get_or_insert_with(|| error.into());
+                    }
                     client.share(now, self.peers.below());
                     let (reads, appends) = self.outbox.sealer.wanted();
                     client.keyrings(now, reads, appends);
                     client.run(now, &mut self.outbox, &mut self.watches, frames);
                     self.peers.moved(client.listed());
                     self.peers.lane(client.connected(), &mut self.outbox);
-                    self.watches.placed(&self.peers.placed(), &mut self.outbox);
+                    let placed = self.peers.placed(&mut self.outbox);
+                    self.watches.placed(&placed, &mut self.outbox);
                     // docs/spec/sync/keys.yaml, Held: what the driver answered, taken in the turn it
                     // landed; what that lets this device sign leaves in the turn this one owes.
                     let answers = client.keyring_answers();

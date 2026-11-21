@@ -154,8 +154,10 @@ impl Peers {
     }
 
     /// The rows the session's placement wrote since this was last asked.
-    pub(crate) fn placed(&mut self) -> Vec<(String, String)> {
-        self.session.as_mut().map_or_default(Session::placed)
+    pub(crate) fn placed(&mut self, outbox: &mut Outbox) -> Vec<(String, String)> {
+        self.session
+            .as_mut()
+            .map_or_default(|session| session.placed(outbox))
     }
 
     /// The deployment decided the record `mutation_id`.
@@ -165,12 +167,25 @@ impl Peers {
         mutation_id: &str,
         rejected: bool,
         inserts: &[(String, String, String)],
-        outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
         match &mut self.session {
-            Some(session) => session.settled(store, mutation_id, rejected, inserts, outbox),
+            Some(session) => session.settled(store, mutation_id, rejected, inserts),
             None => Ok(()),
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Return: offers the session the records queued since it was
+    /// last offered one, before the driver is told what it may push, so no record the machine
+    /// would hold back reaches a push first.
+    pub(crate) fn offer(
+        &mut self,
+        store: &EmbeddedStore,
+        outbox: &mut Outbox,
+    ) -> Result<(), StorageError> {
+        if let Some(session) = &mut self.session {
+            self.redial |= session.queued(store, outbox)?;
+        }
+        Ok(())
     }
 
     /// The lane to the deployment rose or fell.

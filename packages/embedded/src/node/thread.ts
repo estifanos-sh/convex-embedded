@@ -182,6 +182,7 @@ export class Thread {
       remoteConfigured: init.remote !== undefined,
       landing: new Map(),
       watches: new Map(),
+      sessions: 0,
     };
     this.state = { kind: "opening", init };
     let localConfigured: boolean;

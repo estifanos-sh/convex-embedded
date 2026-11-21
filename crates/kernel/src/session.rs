@@ -88,8 +88,10 @@ impl Session {
     }
 
     /// The rows placement wrote since this was last asked, which the watches reading them run
-    /// again over (docs/spec/sync/peers.yaml, Held).
-    pub(crate) fn placed(&mut self) -> Vec<(String, String)> {
+    /// again over (docs/spec/sync/peers.yaml, Held), the machine's effects since its last input
+    /// drained first.
+    pub(crate) fn placed(&mut self, outbox: &mut Outbox) -> Vec<(String, String)> {
+        self.drain(outbox);
         std::mem::take(&mut self.placed)
     }
 
@@ -260,23 +262,21 @@ impl Session {
     }
 
     /// The deployment decided this member's record `mutation_id`: its verdict goes to the
-    /// session, with the hosted id its run gave each row it inserted.
+    /// session, with the hosted id its run gave each row it inserted. Its effects wait for
+    /// [`Session::placed`], so the verdicts one answer brings tell each link their admissions once.
     pub(crate) fn settled(
         &mut self,
         store: &EmbeddedStore,
         mutation_id: &str,
         rejected: bool,
         inserts: &[(String, String, String)],
-        outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
         let Some(counter) = self.ids.remove(mutation_id) else {
             return Ok(());
         };
         self.held.remove(&counter);
         self.links
-            .settled(store, counter, rejected, inserts.to_vec())?;
-        self.drain(outbox);
-        Ok(())
+            .settled(store, counter, rejected, inserts.to_vec())
     }
 
     /// The machine's effects, in order: bytes and closes for the endpoint, this member's records

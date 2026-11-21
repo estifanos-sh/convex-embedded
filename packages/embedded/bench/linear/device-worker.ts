@@ -33,7 +33,6 @@ const MESSAGES = [
   "hello",
   "frame",
   "verdict",
-  "distance",
   "note",
   "carried",
   "admitted",

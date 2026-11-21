@@ -49,6 +49,8 @@ export interface RunnerState {
   watches: Map<number, RunnerWatch>;
   /** The answers of each transition still landing, posted together at its end. */
   landing: Map<Transition, WatchAnswer[]>;
+  /** The session handles the page holds open, each closed for it when the page is gone. */
+  sessions: number;
 }
 
 /** One watch a page opened, which the leader subscribes to the core as that page's. */
@@ -211,6 +213,7 @@ export class Leader {
       remoteConfigured: remote !== undefined,
       landing: new Map(),
       watches: new Map(),
+      sessions: 0,
     };
   }
 
@@ -355,6 +358,8 @@ export class Leader {
     }
     const { path } = request;
     let args = request.args;
+    if (path === "share")
+      runner.sessions = Math.max(0, runner.sessions + (args[0] === true ? 1 : -1));
     if (MADE_AS.has(path)) {
       const options: Record<string, unknown> = {
         ...record(args.at(-1)),
@@ -404,6 +409,8 @@ export class Leader {
     if (this.runners.get(runner.id) !== runner) return;
     this.runtime.store.scope.gone(runner.id, runner.provider);
     for (const watchId of Array.from(runner.watches.keys())) this.stopRunnerWatch(runner, watchId);
+    for (; runner.sessions > 0; runner.sessions -= 1)
+      void this.runtime.runner.share(false).catch(() => undefined);
     if (runner.provider !== undefined) this.providers.delete(runner.provider);
     runner.provider = undefined;
     for (const [id, pending] of this.tokens) {

@@ -522,6 +522,7 @@ const SPECS: Record<string, Spec> = {
   logs: { devices: 1, notes: 0, into: one },
   principal: { devices: 1, notes: 0, into: one },
   shared: { devices: 0, notes: 0, into: one },
+  "shared-plain": { devices: 0, notes: 0, into: one },
   keyrings: { devices: 0, notes: 0, into: one },
   sealed: { devices: 0, notes: 0, into: one },
   directory: { devices: 0, notes: 0, into: one },
@@ -884,6 +885,8 @@ if (workload === "search") {
           { name: browser, built },
         )
   ).run();
+} else if (workload === "shared-plain") {
+  await new SharedCheck({ url, scale, operations, out, stores, settleMs, guardMs }, true).run();
 } else if (workload === "principal") {
   await new PrincipalCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "keyrings") {

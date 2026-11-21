@@ -5,8 +5,8 @@
 //! refusal, a record to push, rows placement held), over the store's session. It keeps no timer:
 //! every wait is a state an input ends (Principle 3).
 //!
-//! - `hello` carries the end's vector with each author's chain; its distance, the deployment's
-//!   admissions as it heard them and the link notes it holds follow it;
+//! - `hello` carries the end's vector with each author's chain; the deployment's admissions as
+//!   it heard them and the link notes it holds follow it;
 //! - an end takes each author's frames over one link, its upstream for the author, which it
 //!   chooses alone: the tree's way toward the author, or for an author who left the tree
 //!   neighbour that holds the most of it; a switch is answered, so the old link's frames land
@@ -14,7 +14,7 @@
 //! - each frame carries a barrier, what precedes it that the far end is not known to hold, and
 //!   the far end places it once it holds them; frames queued for a link that does not
 //!   take bytes coalesce, each only under the end's own later frame with the same barrier;
-//! - a record to push crosses a link only by custody or need, in format (a);
+//! - a record to push crosses a link only by need, in format (a);
 //! - a record waits to be pushed for its insert dependencies, until each is admitted, or its
 //!   record arrives and is admitted, or a note names its author and its author leaves the link
 //!   set.
@@ -31,7 +31,7 @@ use storage::push::{Frame, Image, Push};
 use storage::{EmbeddedStore, Given, Prior, StorageError};
 
 use self::tree::Key;
-use self::wire::{Entry, Message, Note, UNREACHED, Verdict};
+use self::wire::{Entry, Message, Note, Verdict};
 
 /// A refusal of a link, each its QUIC application close code (docs/spec/sync/peers.yaml, Gated):
 /// another contract and another schema the handshake refuses before the machine hears the link.
@@ -234,10 +234,6 @@ struct Link {
     far: BTreeMap<u32, u64>,
     /// The last counter of each author this end wrote to the stream.
     sent: BTreeMap<u32, u64>,
-    /// The far end's distance to the deployment, not through this end.
-    distance: u64,
-    /// The distance this end last told it.
-    told: u64,
     queue: Queue,
     writable: bool,
     buffer: Vec<u8>,
@@ -270,7 +266,7 @@ struct Waiting {
 }
 
 /// A record this member may push: its own, queued and not yet admitted, or another member's
-/// it was handed by custody or need.
+/// it was handed by need.
 struct Record {
     frame: Frame,
     push: Push,
@@ -307,6 +303,10 @@ pub struct Links {
     admitted: BTreeMap<u32, u64>,
     records: BTreeMap<(u32, u64), Record>,
     pushing: BTreeSet<(u32, u64)>,
+    /// Admissions this end heard since it last told its links, each author's greatest, and the
+    /// link that told it, which hears none of them back: one message a link for every admission
+    /// the effects since the last drain carry.
+    told: BTreeMap<u32, (u64, Option<u32>)>,
     verdicts: BTreeMap<(u32, u64), Verdict>,
     /// The link each author's frames last came over: the tree's way toward it.
     via: BTreeMap<u32, u32>,
@@ -351,6 +351,7 @@ impl Links {
             admitted: BTreeMap::new(),
             records: BTreeMap::new(),
             pushing: BTreeSet::new(),
+            told: BTreeMap::new(),
             verdicts: BTreeMap::new(),
             via: BTreeMap::new(),
             effects: Vec::new(),
@@ -358,7 +359,22 @@ impl Links {
         })
     }
 
+    /// The effects since the last drain, the admissions heard since then told each link once,
+    /// in one message.
     pub fn effects(&mut self) -> std::vec::Drain<'_, Effect> {
+        if !self.told.is_empty() {
+            let told = std::mem::take(&mut self.told);
+            for link in self.opened_links() {
+                let admitted: Vec<(u32, u64)> = told
+                    .iter()
+                    .filter(|(_, (_, from))| *from != Some(link))
+                    .map(|(author, (counter, _))| (*author, *counter))
+                    .collect();
+                if !admitted.is_empty() {
+                    self.send(link, Message::Admitted(admitted).encode());
+                }
+            }
+        }
         self.effects.drain(..)
     }
 
@@ -402,8 +418,6 @@ impl Links {
                 waiting: Vec::new(),
                 far: BTreeMap::new(),
                 sent: BTreeMap::new(),
-                distance: UNREACHED,
-                told: self.distance(Some(link)),
                 queue: Queue::default(),
                 writable: true,
                 buffer: Vec::new(),
@@ -427,7 +441,6 @@ impl Links {
             self.send(link, bytes);
         }
         self.note(store, peer, true)?;
-        self.send(link, Message::Distance(self.distance(Some(link))).encode());
         if !self.admitted.is_empty() {
             let admitted = self.admitted.iter().map(|(a, c)| (*a, *c)).collect();
             self.send(link, Message::Admitted(admitted).encode());
@@ -513,8 +526,6 @@ impl Links {
     /// The lane to the deployment rose or fell.
     pub fn lane(&mut self, up: bool) {
         self.lane = up;
-        self.distances();
-        self.custody();
         self.push();
     }
 
@@ -536,7 +547,6 @@ impl Links {
         self.forward(store, &frame, None)?;
         self.records
             .insert((self.me, counter), Record { frame, push });
-        self.custody();
         self.push();
         Ok(())
     }
@@ -546,11 +556,18 @@ impl Links {
         if !self.admit(author, counter) {
             return;
         }
-        let message = Message::Admitted(vec![(author, counter)]).encode();
-        for link in self.opened_links() {
-            self.send(link, message.clone());
-        }
+        self.announce(author, counter, None);
         self.push();
+    }
+
+    /// Notes the admission of `author`'s records through `counter` for every link but `from`.
+    fn announce(&mut self, author: u32, counter: u64, from: Option<u32>) {
+        let told = self.told.entry(author).or_insert((counter, from));
+        if told.0 < counter {
+            *told = (counter, from);
+        } else if told.0 == counter && told.1 != from {
+            told.1 = None;
+        }
     }
 
     /// The deployment decided this member's record `counter`: its verdict goes to the session.
@@ -697,14 +714,6 @@ impl Links {
             }
             Message::Frame { .. } => Ok(()),
             Message::Verdict(verdict) => self.verdict(store, verdict, Some(link)),
-            Message::Distance(distance) => {
-                if let Some(open) = self.ends.get_mut(&link) {
-                    open.distance = distance;
-                }
-                self.distances();
-                self.custody();
-                Ok(())
-            }
             Message::Note(note) => {
                 if self.heard(note.clone()) {
                     let bytes = Message::Note(note).encode();
@@ -723,18 +732,9 @@ impl Links {
                 Ok(())
             }
             Message::Admitted(admitted) => {
-                let mut moved = Vec::new();
                 for (author, counter) in admitted {
                     if self.admit(author, counter) {
-                        moved.push((author, counter));
-                    }
-                }
-                if !moved.is_empty() {
-                    let bytes = Message::Admitted(moved).encode();
-                    for other in self.opened_links() {
-                        if other != link {
-                            self.send(other, bytes.clone());
-                        }
+                        self.announce(author, counter, Some(link));
                     }
                 }
                 self.push();
@@ -765,8 +765,6 @@ impl Links {
             self.counts.verdicts += 1;
             self.send(link, bytes);
         }
-        self.distances();
-        self.custody();
         self.push();
         self.rechoose();
         Ok(())
@@ -1002,12 +1000,12 @@ impl Links {
             {
                 continue;
             }
-            self.carry(link, (need.author, need.counter), Some(frame.author));
+            self.carry(link, (need.author, need.counter), frame.author);
         }
     }
 
     /// Sends the record `key` over `link`, once.
-    fn carry(&mut self, link: u32, key: (u32, u64), to: Option<u32>) {
+    fn carry(&mut self, link: u32, key: (u32, u64), to: u32) {
         let Some(record) = self.records.get(&key) else {
             return;
         };
@@ -1030,7 +1028,7 @@ impl Links {
 
     /// A record to push reached this end: it is held, never placed, since its frame reaches
     /// the end by the stream in its causal place (docs/spec/sync/peers.yaml, Carried).
-    fn carried(&mut self, link: u32, to: Option<u32>, frame: Frame, push: Push) {
+    fn carried(&mut self, link: u32, to: u32, frame: Frame, push: Push) {
         let key = (frame.author, frame.counter);
         if let Some(open) = self.ends.get_mut(&link) {
             open.carried.insert(key);
@@ -1044,51 +1042,13 @@ impl Links {
             return;
         }
         self.records.entry(key).or_insert(Record { frame, push });
-        match to {
-            Some(to) if to != self.me => {
-                if let Some(&toward) = self.via.get(&to)
-                    && toward != link
-                {
-                    self.carry(toward, key, Some(to));
-                }
-            }
-            _ => self.custody(),
+        if to != self.me
+            && let Some(&toward) = self.via.get(&to)
+            && toward != link
+        {
+            self.carry(toward, key, to);
         }
         self.push();
-    }
-
-    /// docs/spec/sync/peers.yaml, Carried (custody): with this member's lane down, each record it
-    /// holds that the deployment lacks goes to its one custodian, the tree neighbour no farther
-    /// from the deployment nearest it (the least distance, then the least key), unless that
-    /// neighbour holds it already, so one member pushes each record.
-    fn custody(&mut self) {
-        if self.lane {
-            return;
-        }
-        let mine = self.distance(None);
-        let Some(nearest) = self
-            .tree
-            .iter()
-            .filter_map(|link| self.ends.get(link).map(|open| (*link, open)))
-            .filter(|(_, open)| open.hello && open.distance <= mine)
-            .min_by_key(|(_, open)| (open.distance, open.peer))
-            .map(|(link, _)| link)
-        else {
-            return;
-        };
-        let keys: Vec<(u32, u64)> = self
-            .records
-            .keys()
-            .filter(|(author, counter)| {
-                self.admitted
-                    .get(author)
-                    .is_none_or(|through| *through < *counter)
-            })
-            .copied()
-            .collect();
-        for key in keys {
-            self.carry(nearest, key, None);
-        }
     }
 
     /// docs/spec/sync/peers.yaml, Return: with the lane up, each record this member holds that
@@ -1096,8 +1056,10 @@ impl Links {
     /// or their authors left the link set with no record of them here; an author is known by a
     /// note or by its frames the session holds, and every member the link set reaches is named
     /// by its own note, so a known author no note maps into the set has left; one neither names
-    /// has not, so its dependants wait for the note; an author's records go one at a time, each
-    /// once the one before it is admitted, so a custodian holding a later one waits for it.
+    /// has not, so its dependants wait for the note. An author's records go as one run in
+    /// counter order from the one after the last the deployment admitted, as one batch is
+    /// admitted in order: a record that waits holds back every later one of its author, and a
+    /// custodian holding a later one than the run reaches waits for the one before it.
     fn push(&mut self) {
         if !self.lane {
             return;
@@ -1113,9 +1075,17 @@ impl Links {
             .map(|(key, record)| (rank(&record.frame), *key))
             .collect();
         order.sort_unstable();
-        let mut busy: BTreeSet<u32> = self.pushing.iter().map(|(author, _)| *author).collect();
+        let mut next: BTreeMap<u32, Option<u64>> = BTreeMap::new();
         for (_, key) in order {
-            if busy.contains(&key.0) {
+            let expected = *next.entry(key.0).or_insert_with(|| {
+                Some(self.admitted.get(&key.0).copied().unwrap_or_default() + 1)
+            });
+            if expected != Some(key.1) {
+                next.insert(key.0, None);
+                continue;
+            }
+            if self.pushing.contains(&key) {
+                next.insert(key.0, Some(key.1 + 1));
                 continue;
             }
             let Some(record) = self.records.get(&key) else {
@@ -1135,11 +1105,11 @@ impl Links {
                         .is_none_or(|key| !self.reached.contains(key));
                 !admitted && (!left || self.records.contains_key(&(need.author, need.counter)))
             });
-            busy.insert(key.0);
-            let next = self.admitted.get(&key.0).copied().unwrap_or_default() + 1 == key.1;
-            if waits || !next {
+            if waits {
+                next.insert(key.0, None);
                 continue;
             }
+            next.insert(key.0, Some(key.1 + 1));
             self.pushing.insert(key);
             self.counts.pushed += 1;
             self.effects.push(Effect::Push {
@@ -1173,10 +1143,11 @@ impl Links {
             return Ok(());
         }
         self.decide(store, &verdict)?;
-        let bytes = Message::Verdict(verdict.clone()).encode();
-        if verdict.rejected || !verdict.inserts.is_empty() {
-            self.verdicts.insert(key, verdict);
+        if !verdict.rejected && verdict.inserts.is_empty() {
+            return Ok(());
         }
+        let bytes = Message::Verdict(verdict.clone()).encode();
+        self.verdicts.insert(key, verdict);
         for link in self.tree.clone() {
             if Some(link) != from {
                 self.counts.verdicts += 1;
@@ -1454,8 +1425,6 @@ impl Links {
             }
         }
         self.tell(&before, &was);
-        self.distances();
-        self.custody();
         self.push();
         self.rechoose();
         self.flush_all(store)
@@ -1606,36 +1575,6 @@ impl Links {
     #[must_use]
     pub fn linked(&self) -> BTreeSet<(Key, Key)> {
         self.set()
-    }
-
-    /// The distance this end tells `link`, or its own with none: 1 with the lane up, else one
-    /// past its nearest tree neighbour's but `link`.
-    fn distance(&self, link: Option<u32>) -> u64 {
-        if self.lane {
-            return 1;
-        }
-        self.tree
-            .iter()
-            .filter(|other| Some(**other) != link)
-            .filter_map(|other| self.ends.get(other))
-            .filter(|open| open.hello)
-            .map(|open| open.distance)
-            .min()
-            .map_or(UNREACHED, |nearest| nearest.saturating_add(1))
-    }
-
-    fn distances(&mut self) {
-        for link in self.opened_links() {
-            let told = self.distance(Some(link));
-            let Some(open) = self.ends.get_mut(&link) else {
-                continue;
-            };
-            if open.told == told || !open.hello {
-                continue;
-            }
-            open.told = told;
-            self.send(link, Message::Distance(told).encode());
-        }
     }
 
     fn vector(store: &EmbeddedStore) -> Result<Vec<Entry>, StorageError> {

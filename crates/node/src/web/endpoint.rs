@@ -140,11 +140,15 @@ impl Peer {
                     }
                     false
                 }
+                Event::Opened { link, .. } => {
+                    unsent.opened(*link);
+                    true
+                }
                 Event::Ended { link, .. } => {
                     unsent.ended(*link);
                     true
                 }
-                _ => true,
+                Event::Received { .. } => true,
             });
             if !wrote {
                 return newly;
