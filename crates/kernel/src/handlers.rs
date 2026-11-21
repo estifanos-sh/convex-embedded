@@ -130,6 +130,8 @@ pub(crate) struct Reads {
     pub(crate) unreached: bool,
     /// docs/spec/queries/watches.yaml, Unreturned
     pub(crate) unreturned: bool,
+    /// docs/spec/fields/sealed.yaml, Served
+    pub(crate) opened: bool,
     pub(crate) foreign: bool,
     pub(crate) misses: Vec<String>,
 }
@@ -142,6 +144,7 @@ impl Reads {
             waiting: false,
             unreached: false,
             unreturned: false,
+            opened: false,
             foreign: false,
             misses: Vec::new(),
         }
@@ -551,6 +554,7 @@ fn sized(size: usize) -> String {
 fn reads_of(state: &mut State, unreached: bool) -> Reads {
     let tracker = std::mem::take(&mut state.tracker);
     let (waiting, foreign, unreturned) = (tracker.waiting, tracker.foreign, tracker.unreturned);
+    let opened = tracker.opened;
     let (set, pages, misses) = tracker.wire();
     Reads {
         set,
@@ -558,6 +562,7 @@ fn reads_of(state: &mut State, unreached: bool) -> Reads {
         waiting,
         unreached,
         unreturned,
+        opened,
         foreign,
         misses,
     }
@@ -752,6 +757,7 @@ impl Handlers {
     fn arguments(
         cx: &mut Context<'_>,
         seals: bool,
+        replicated: bool,
         declared: &Declared,
         call: &Call<'_>,
     ) -> Result<(Value, Vec<u8>), Refused> {
@@ -807,10 +813,19 @@ impl Handlers {
         let original = call.options.replay.is_none()
             && call.options.job.is_none()
             && (!call.options.internal || call.options.push.is_some());
+        let refused = |failure: Failure| Refused::from(Box::new(failure));
         if seals && original && !declared.sealed.is_empty() {
             cx.sealer
                 .seal(store, cx.sealing, &declared.sealed, &mut args)
-                .map_err(|failure| Refused::from(Box::new(failure)))?;
+                .map_err(refused)?;
+        }
+        if seals && original && replicated && call.kind == Kind::Mutation && cx.sealer.filing() {
+            let sealed: Vec<&str> = declared
+                .sealed
+                .iter()
+                .map(|arg| arg.name.as_str())
+                .collect();
+            cx.sealer.name(store, &sealed, &args).map_err(refused)?;
         }
         if let Some(validator) = &declared.args
             && let Some(refusal) = validator.refusal(&args, "args", &|table| {
@@ -854,7 +869,8 @@ impl Handlers {
             Ok(declared) => declared,
             Err(error) => return Ran::failed(typed(error)),
         };
-        let (args, bytes) = match Self::arguments(cx, true, declared, call) {
+        let replicated = placement != Placement::Local;
+        let (args, bytes) = match Self::arguments(cx, true, replicated, declared, call) {
             Ok(args) => args,
             Err(refused) => {
                 return Ran {
@@ -1436,7 +1452,8 @@ impl Handlers {
                 })
                 .and_then(|()| self.registry.declared(function).map_err(typed))
                 .and_then(|declared| {
-                    Self::arguments(cx, false, declared, call).map_err(|refused| refused.fault)
+                    Self::arguments(cx, false, false, declared, call)
+                        .map_err(|refused| refused.fault)
                 })
                 .map(|args| (args, function.placement)),
         };

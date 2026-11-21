@@ -248,6 +248,10 @@ pub(crate) struct Match {
 }
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent fact one evaluation reports, not a state"
+)]
 pub(crate) struct Tracker {
     whole: BTreeSet<String>,
     docs: BTreeMap<String, BTreeSet<String>>,
@@ -260,6 +264,9 @@ pub(crate) struct Tracker {
     /// Whether the evaluation read what the local store could not answer by itself.
     pub(crate) foreign: bool,
     pub(crate) unreturned: bool,
+    /// Whether the evaluation served a sealed file's URL opened, or was refused it, which only the
+    /// device's run answers (docs/spec/fields/sealed.yaml, Served).
+    pub(crate) opened: bool,
     pub(crate) misses: BTreeSet<String>,
 }
 

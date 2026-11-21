@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 
 import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
+import type { GenericId } from "convex/values";
 
 import { Hex } from "../src/lib/digest";
 import { Reader } from "../src/lib/reader";
@@ -14,7 +15,7 @@ import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Call, Delivered, Pending } from "../../../docs/spec/fields/sealed.yaml";
+import type { Call, Delivered, File, Pending, Served } from "../../../docs/spec/fields/sealed.yaml";
 import type { Added, Held } from "../../../docs/spec/sync/keys.yaml";
 
 const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
@@ -33,9 +34,25 @@ const named = makeFunctionReference<"query">("vaults:named");
 const find = makeFunctionReference<"query">("_embedded/keyrings:find");
 const entriesOf = makeFunctionReference<"query">("_embedded/keyrings:entries");
 const wrapOf = makeFunctionReference<"query">("_embedded/keyrings:wrap");
+const uploadUrl = makeFunctionReference<"mutation">("vaults:uploadUrl");
+const attach = makeFunctionReference<"mutation">("vaults:attach");
+const files = makeFunctionReference<"query">("vaults:files");
+
+/** The sealed file's size: 16 of its 64 KiB chunks. */
+const FILE = 1 << 20;
+const CHUNK = 64 * 1024;
+const SEALED = CHUNK + 16;
+const HEADER = 22;
 
 type Pay = { owner: string; salary: number };
 type Secret = { _id: string; n: number; pay: unknown };
+type Filed = {
+  n: number;
+  file: GenericId<"_storage">;
+  url: string | null;
+  size: number | null;
+  contentType: string | null;
+};
 type Usage = {
   calls: number;
   read: number;
@@ -75,19 +92,24 @@ class Member {
  * 7. `unheld`: the inviter's `add` before it holds its own membership row, which the deployment
  *    would decide, refuses `EMBEDDED_PENDING` and writes no row ({@link Added});
  * 8. `forged`: a membership row the deployment inserts itself and delivers to the inviter wraps
- *    nobody, so C, whom it names, stays refused ({@link Added}).
+ *    nobody, so C, whom it names, stays refused ({@link Added});
  * 9. `exact`: the refused add leaves no `Add` of B and B unwrapped, and the add the inviter's
  *    device then runs appends once: one `Add` of B and B's one wrap ({@link Added});
  * 10. `touched`: the inviter's write to the forged row appends nothing ({@link Added});
  * 11. `unread`: a run that reads a row the device does not hold and then inserts a membership
  *     refuses `EMBEDDED_PENDING` and writes no row;
  * 12. `restarted`: the inviter adds D offline and closes before anything is sent; reopened
- *     online, the keyring holds exactly one `Add` of D and D's wrap.
+ *     online, the keyring holds exactly one `Add` of D and D's wrap;
  * 13. `forwarded`: the inviter's `remove` of D before it holds the vault's membership rows, which
  *     the deployment would decide, refuses `EMBEDDED_PENDING`, deletes no row and appends nothing
  *     ({@link Added});
  * 14. `removed`: the `remove` its own device then runs appends once: one `Remove` of D and one
- *     fresh generation, which every later write seals under.
+ *     fresh generation, which every later write seals under;
+ * 15. `file` ({@link File}, {@link Served}): A posts a 1 MiB file to a local upload URL and names
+ *     it in `e.sealed(v.id("_storage"), "vault")`; the deployment's object holds none of its
+ *     plaintext and spans 16 B more per 64 KiB chunk, a 22-byte header and `last`; B's device
+ *     serves its URL opened under its own content type, its `_storage` row the envelope's; C is
+ *     refused `EMBEDDED_PENDING`.
  *
  * Counted, from the function log: the calls, documents and bytes the sealed writes and the plain
  * ones read and wrote, and the keyring calls each step cost. Waits end on their answers;
@@ -560,7 +582,7 @@ export class SealedCheck {
           expected !== undefined && pay?.owner === expected.owner && pay.salary === expected.salary
         );
       }).length;
-    const pending = { member: 0 };
+    const pending = { member: 0, file: 0 };
     /**
      * The device's watch of the vault's rows, held until the device closes so its store keeps them: its first answer of every row, or its first refusal;
      * a member's `EMBEDDED_PENDING` before its wrap lands is counted and waited past.
@@ -624,6 +646,108 @@ export class SealedCheck {
     if (stored.length !== scale || leaked.length > 0)
       failures.push(`stored: ${leaked.length} of ${stored.length} stored rows are no envelope`);
     const envelope = stored[0]?.pay instanceof ArrayBuffer ? stored[0].pay.byteLength : 0;
+
+    stage = "file";
+    const filling = `file-${run}-plaintext `;
+    const plaintext = Buffer.alloc(FILE, filling);
+    const fileType = "application/x-sealed-check";
+    let fileId = "";
+    const filed = await measure(async () => {
+      const posted = text(await a.device.mutation(uploadUrl, {})) ?? verdict.fail("no upload URL");
+      fileId = (await a.device.upload(posted, new Blob([plaintext], { type: fileType }))).storageId;
+      await a.device.mutation(attach, { vault, n: 0, file: fileId });
+      await bounded(a.device.idle());
+    });
+    const uploaded = await bounded(
+      new Promise<Filed>((resolve) => {
+        const stop = watcher.onUpdate(files, { vault }, (rows: unknown) => {
+          const row = Array.isArray(rows) ? (rows[0] as Filed | undefined) : undefined;
+          if (row?.url === null || row?.url === undefined || row.size === null) return;
+          stop();
+          resolve(row);
+        });
+      }),
+    );
+    const object = Buffer.from(await (await fetch(uploaded.url ?? "")).arrayBuffer());
+    const body = object.length - HEADER;
+    const chunks = Math.floor(body / SEALED);
+    const wire = {
+      plain: FILE,
+      stored: object.length,
+      header: HEADER,
+      chunks,
+      perChunk: (chunks * SEALED - FILE) / chunks,
+      last: body % SEALED,
+      contentType: uploaded.contentType,
+    };
+    if (object.includes(Buffer.from(filling)))
+      failures.push("file: the deployment's object holds the file's plaintext");
+    if (chunks !== FILE / CHUNK || wire.perChunk !== 16 || uploaded.size !== object.length)
+      failures.push(`file: the stored object spans ${JSON.stringify(wire)}`);
+    if (uploaded.contentType !== "application/octet-stream")
+      failures.push(`file: the deployment stores it as ${uploaded.contentType}`);
+    /**
+     * The device's watch of the vault's file rows, until it answers a URL the device minted or a
+     * refusal; a member's `EMBEDDED_PENDING` is counted and waited past. Each answer it gave is
+     * kept in `trail`, and half the settle bound ends the wait with the last one.
+     */
+    const fileAnswer = (
+      device: Replica,
+      member: boolean,
+    ): Promise<{ row?: Filed; error?: string; trail: string[] }> =>
+      new Promise((resolve) => {
+        const trail: string[] = [];
+        let last: Filed | undefined;
+        const end = (answer: { row?: Filed; error?: string }) => {
+          clearTimeout(bound);
+          stop();
+          resolve({ ...answer, trail });
+        };
+        const bound = setTimeout(() => end({ row: last }), settleMs / 2);
+        const stop = device.watch<Filed[]>(
+          files,
+          { vault },
+          (rows) => {
+            const row = rows[0];
+            trail.push(`url ${String(row?.url).slice(0, 40)}`);
+            last = row;
+            if (row?.url?.startsWith("blob:") === true) end({ row });
+          },
+          (error: unknown) => {
+            trail.push(`refused ${code(error)}`);
+            if (member && code(error) === "EMBEDDED_PENDING") {
+              pending.file += 1;
+              return;
+            }
+            end({ error: code(error) });
+          },
+        );
+      });
+    const downloaded = await fileAnswer(b.device, true);
+    const served =
+      downloaded.row?.url === undefined || downloaded.row.url === null
+        ? undefined
+        : await b.device.resolve(downloaded.row.url);
+    if (served === undefined)
+      failures.push(`file: the member's device answered ${downloaded.error ?? "no URL it serves"}`);
+    else if (!Buffer.from(served.bytes).equals(plaintext) || served.type !== fileType)
+      failures.push(
+        `file: the member's URL serves ${served.bytes.byteLength} bytes of ${served.type}, not the file`,
+      );
+    if (downloaded.row !== undefined && downloaded.row.size !== object.length)
+      failures.push(`file: the member's _storage row names ${downloaded.row.size} bytes`);
+    const withheld = await fileAnswer(c.device, false);
+    if (withheld.error !== "EMBEDDED_PENDING")
+      failures.push(
+        `file: the non-member's device answered ${withheld.error ?? JSON.stringify(withheld.row)}`,
+      );
+    const file = {
+      wire,
+      member: { bytes: served?.bytes.byteLength, type: served?.type, size: downloaded.row?.size },
+      nonMember: withheld.error,
+      trail: { member: downloaded.trail, nonMember: withheld.trail },
+      usage: filed,
+    };
 
     stage = "reopened";
     await b.device.close();
@@ -719,6 +843,7 @@ export class SealedCheck {
       restarted,
       forwarded,
       removed,
+      file,
       perWrite: {
         sealed: push(sealed),
         plain: push(plain),

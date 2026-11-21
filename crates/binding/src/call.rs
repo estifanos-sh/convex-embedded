@@ -1015,6 +1015,7 @@ pub struct Transfer {
     pub op: u32,
     pub size: i64,
     pub chunk: u32,
+    pub content_type: Option<String>,
 }
 
 impl Transfer {
@@ -1022,6 +1023,9 @@ impl Transfer {
         out.u32(self.op);
         out.i64(self.size);
         out.u32(self.chunk);
+        out.option(self.content_type.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -1029,6 +1033,7 @@ impl Transfer {
             op: input.u32()?,
             size: input.i64()?,
             chunk: input.u32()?,
+            content_type: input.option(&mut |input| input.str())?,
         })
     }
 }
@@ -2387,7 +2392,7 @@ pub enum CoreInput<'a> {
     },
     Open {
         call: u32,
-        sha256: String,
+        storage_id: String,
     },
     Release {
         op: u32,
@@ -2640,10 +2645,10 @@ impl<'a> CoreInput<'a> {
                 out.u32(*op);
                 input.encode(out);
             }
-            Self::Open { call, sha256 } => {
+            Self::Open { call, storage_id } => {
                 out.u64(26);
                 out.u32(*call);
-                out.str(sha256);
+                out.str(storage_id);
             }
             Self::Release { op } => {
                 out.u64(27);
@@ -2854,7 +2859,7 @@ impl<'a> CoreInput<'a> {
             },
             26 => Self::Open {
                 call: input.u32()?,
-                sha256: input.str()?,
+                storage_id: input.str()?,
             },
             27 => Self::Release { op: input.u32()? },
             28 => Self::Connected {
@@ -3011,7 +3016,7 @@ impl<'a> CoreInput<'a> {
             Self::Jobs { local } => CoreInput::Jobs { local },
             Self::Stage { call, url } => CoreInput::Stage { call, url },
             Self::Write { call, op, input } => CoreInput::Write { call, op, input },
-            Self::Open { call, sha256 } => CoreInput::Open { call, sha256 },
+            Self::Open { call, storage_id } => CoreInput::Open { call, storage_id },
             Self::Release { op } => CoreInput::Release { op },
             Self::Connected { socket, failure } => CoreInput::Connected { socket, failure },
             Self::Frame { socket, text } => CoreInput::Frame {
@@ -3720,6 +3725,9 @@ impl Transfer {
         input.u32()?;
         input.i64()?;
         input.u32()?;
+        if input.bool()? {
+            input.slice()?;
+        }
         Ok(())
     }
 }

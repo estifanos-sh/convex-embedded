@@ -8,7 +8,9 @@ import * as $app from "../../vaults.js";
 const $transports = Transport.of($app, "vaults", [
   "add",
   "addAfterRead",
+  "attach",
   "create",
+  "files",
   "forge",
   "ledger",
   "list",
@@ -16,13 +18,16 @@ const $transports = Transport.of($app, "vaults", [
   "named",
   "remove",
   "touch",
+  "uploadUrl",
   "write",
 ]);
 
 export const {
   add,
   addAfterRead,
+  attach,
   create,
+  files,
   forge,
   ledger,
   list,
@@ -30,6 +35,7 @@ export const {
   named,
   remove,
   touch,
+  uploadUrl,
   write,
 } = $transports;
 

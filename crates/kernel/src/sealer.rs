@@ -5,6 +5,7 @@
 //! through the keyring reads this asks the driver to hold and the appends it signs, and each wait
 //! ends on that read's or append's answer.
 
+mod files;
 mod keys;
 
 use std::collections::BTreeMap;
@@ -15,6 +16,7 @@ use seal::Entropy;
 use storage::EmbeddedStore;
 use value::{Limits, RowId, Validator, Value};
 
+pub(crate) use files::{Opening, Unread};
 #[cfg(feature = "bench")]
 pub use keys::Bench;
 use keys::{Keys, Unopened};
@@ -26,6 +28,9 @@ struct Field {
     audience: String,
     table: String,
     validator: Validator,
+    /// Whether it holds a file's id, whose bytes are sealed in its place
+    /// (docs/spec/fields/sealed.yaml, File).
+    file: bool,
 }
 
 /// A membership table's `e.readers` field.
@@ -50,6 +55,10 @@ pub(crate) enum Waiting {
 }
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is an independent event a turn or a read answers, not a state of one machine"
+)]
 pub(crate) struct Sealer {
     fields: BTreeMap<String, Vec<Field>>,
     readers: BTreeMap<String, Readers>,
@@ -67,6 +76,9 @@ pub(crate) struct Sealer {
     /// docs/spec/fields/sealed.yaml, Pending: each watch's newest publication refused for a key,
     /// delivered again once a key moves.
     refused: BTreeMap<u32, Waiting>,
+    /// A sealed file's read loaded for a key the deployment has not answered: its answer runs
+    /// the watches again.
+    file_waited: bool,
 }
 
 #[cold]
@@ -102,11 +114,14 @@ impl Sealer {
                 let Ok(json) = Value::parse(&sealed.validator) else {
                     continue;
                 };
+                let file = json.get("type").and_then(Value::as_str) == Some("id")
+                    && json.get("tableName").and_then(Value::as_str) == Some("_storage");
                 fields.entry(table.name.clone()).or_default().push(Field {
                     name: sealed.field.clone(),
                     audience: sealed.audience.clone(),
                     table: sealed.table.clone(),
                     validator: Validator::compile(&json, &[]),
+                    file,
                 });
             }
             if let Some(held) = &table.readers {
@@ -239,6 +254,14 @@ impl Sealer {
                     declared.table
                 )));
             };
+            if declared.file {
+                let Some(id) = plain.as_str() else {
+                    continue;
+                };
+                let audience_table = declared.table.clone();
+                self.attach(store, entropy, id, (&audience_table, &row), (table, field))?;
+                continue;
+            }
             let keys = self.keys.as_mut().ok_or_else(|| {
                 pending("this device holds no key of the signed-in user's account")
             })?;
@@ -547,6 +570,11 @@ impl Sealer {
     /// Whether a keyring answer moved since this was last asked.
     pub(crate) fn keyed(&mut self) -> bool {
         std::mem::take(&mut self.keyed)
+    }
+
+    /// Whether a sealed file's read loaded for a key since this was last asked.
+    pub(crate) fn file_waited(&mut self) -> bool {
+        std::mem::take(&mut self.file_waited)
     }
 
     /// What the driver holds and sends for the keys, none while no key is held.

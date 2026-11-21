@@ -40,7 +40,7 @@ mod slot;
 mod watches;
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::{cell::Cell, marker::PhantomData};
 
@@ -185,6 +185,8 @@ pub struct Core {
     hosted: Hosted,
     schedule: Schedule,
     urls: Urls,
+    /// The sealed files lent to the host to read opened, by their transfer.
+    openings: HashMap<u32, sealer::Opening>,
     identity: Identity,
     watches: Watches,
     /// The application's functions, once the host installed its pack.
@@ -436,6 +438,7 @@ impl Core {
             identity: Identity::new(default_identity_key.to_owned()),
             schedule: Schedule::default(),
             urls: Urls::default(),
+            openings: HashMap::new(),
             tally: Tally::default(),
             session_token: None,
             answers: Vec::new(),
@@ -633,7 +636,7 @@ impl Core {
     }
 
     fn post(
-        &self,
+        &mut self,
         op: u32,
         index: u32,
         out: &mut Vec<u8>,
@@ -643,6 +646,17 @@ impl Core {
             return Ok(false);
         };
         let mut read = Ok(false);
+        if let Some(opening) = self.openings.get_mut(&op) {
+            // docs/spec/fields/sealed.yaml, Served
+            let Some(length) = opening.length(index) else {
+                return Ok(false);
+            };
+            self.store.job(&mut |store| {
+                head(out, length);
+                read = opening.read(store, index, out);
+            })?;
+            return read;
+        }
         self.store
             .job(&mut |store| read = store.file().read_chunk(content, index, out, head))?;
         read
@@ -733,7 +747,15 @@ impl Core {
                     // landed; what that lets this device sign leaves in the turn this one owes.
                     let answers = client.keyring_answers();
                     match self.outbox.sealer.turn(&mut self.sealing, answers) {
-                        Ok(true) => self.outbox.unsealed(),
+                        Ok(true) => {
+                            self.outbox.unsealed();
+                            // docs/spec/fields/sealed.yaml, Served: a sealed file's URL waited on
+                            // a key, which no commit lands, so the answer runs the watches again.
+                            if self.outbox.sealer.file_waited() {
+                                let rereads = self.watches.reread(None, &mut self.outbox);
+                                self.tally.reread(rereads);
+                            }
+                        }
                         Ok(false) => {}
                         Err(error) => {
                             self.failure.get_or_insert_with(|| error.into());

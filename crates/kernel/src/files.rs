@@ -10,6 +10,7 @@ use remote::Lent;
 use storage::StorageError;
 use value::Time;
 
+use crate::sealer::Unread;
 use crate::{Core, failed};
 
 /// How long an upload URL lives, as Convex's do.
@@ -135,8 +136,8 @@ impl Core {
                 self.outbox
                     .settle(call, answer.unwrap_or_else(|f| failed(&f)));
             }
-            CoreInput::Open { call, sha256 } => {
-                let answer = self.lend_body(&sha256);
+            CoreInput::Open { call, storage_id } => {
+                let answer = self.lend_body(&storage_id);
                 self.outbox
                     .settle(call, answer.unwrap_or_else(|f| failed(&f)));
             }
@@ -163,6 +164,7 @@ impl Core {
                     op,
                     size: 0,
                     chunk: bytes(opened.chunk),
+                    content_type: None,
                 }),
             }),
             Err(error) => {
@@ -183,11 +185,17 @@ impl Core {
             return Err(unheld());
         };
         let mut input = Some(storage::FileStoreInput::from(input));
+        // docs/spec/fields/sealed.yaml, Attached: no byte leaves before a call names the file.
+        let unnamed = self.outbox.sealer.filing();
         let file = self.stored(&mut |store| {
             let Some(input) = input.take() else {
                 return Err(StorageError::Ended);
             };
-            let written = store.file().write(stage, input);
+            let written = if unnamed {
+                store.file().keep(stage, input)
+            } else {
+                store.file().write(stage, input)
+            };
             if written.is_err() {
                 store.stage().discard(stage);
             }
@@ -197,21 +205,42 @@ impl Core {
         Ok(CoreAnswer::Written { file: file.into() })
     }
 
-    fn lend_body(&mut self, sha256: &str) -> Result<CoreAnswer, Failure> {
-        let Some(body) = self.stored(&mut |store| store.file().body(sha256))? else {
-            return Ok(CoreAnswer::Transfer { transfer: None });
+    /// A transfer reading the file `storage_id` names: a sealed file's opened, its size and
+    /// content type its envelope's (docs/spec/fields/sealed.yaml, Served).
+    fn lend_body(&mut self, storage_id: &str) -> Result<CoreAnswer, Failure> {
+        let none = CoreAnswer::Transfer { transfer: None };
+        let Some(metadata) = self.stored(&mut |store| store.file().read(storage_id))? else {
+            return Ok(none);
+        };
+        let opening = match self.outbox.sealer.opening(&self.store, &metadata) {
+            Ok(opening) => opening,
+            Err(Unread::Loading) => return Ok(none),
+            Err(Unread::Refused(failure)) => return Err(failure),
+        };
+        let Some(body) = self.stored(&mut |store| store.file().body(&metadata.sha256))? else {
+            return Ok(none);
         };
         let op = self.operations_mut().lend(Lent::Body(body.content))?;
+        let (size, content_type) = match opening {
+            Some(opening) => {
+                let described = (opening.size(), opening.content_type().map(str::to_owned));
+                self.openings.insert(op, opening);
+                described
+            }
+            None => (body.size, None),
+        };
         Ok(CoreAnswer::Transfer {
             transfer: Some(Transfer {
                 op,
-                size: i64::try_from(body.size).unwrap_or(i64::MAX),
+                size: i64::try_from(size).unwrap_or(i64::MAX),
                 chunk: bytes(body.chunk),
+                content_type,
             }),
         })
     }
 
     fn release(&mut self, op: u32) {
+        self.openings.remove(&op);
         if let Some(Lent::Stage(stage)) = self.operations_mut().release(op) {
             self.discard(stage);
         }

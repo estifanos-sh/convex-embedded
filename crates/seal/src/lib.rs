@@ -11,6 +11,7 @@
 mod entropy;
 mod envelope;
 mod error;
+mod file;
 mod key;
 pub mod layout;
 mod log;
@@ -23,6 +24,7 @@ pub use envelope::{
     Bound, HANDLE, NONCE, OVERHEAD, Place, TAG, VERSION, generation, link, sealed_under, unlink,
 };
 pub use error::SealError;
+pub use file::Stream;
 pub use key::{Device, Holder, KEY_ID, Key, agreement};
 pub use log::{Held, Log, Recipient, committed};
 use message::Message;

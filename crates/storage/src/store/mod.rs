@@ -35,6 +35,7 @@ mod dirty;
 mod documents;
 mod fields;
 mod file;
+pub use file::SEALED;
 mod held;
 mod id;
 #[cfg(not(target_arch = "wasm32"))]

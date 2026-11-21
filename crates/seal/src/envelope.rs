@@ -20,7 +20,7 @@ pub const HANDLE: usize = 8;
 pub const OVERHEAD: usize = 2 + HANDLE + NONCE + TAG;
 /// The longest header a value's envelope spells: a version and a generation of five varint bytes
 /// each, the handle and the nonce.
-const HEADER: usize = 10 + HANDLE + NONCE;
+pub(crate) const HEADER: usize = 10 + HANDLE + NONCE;
 
 /// What each kind of additional data is built under, so no envelope opens in another's place.
 const VALUE: &[u8] = b"convex-embedded/seal/value\0";
@@ -69,6 +69,10 @@ impl Bound {
         Ok(Self {
             digest: hash.finish(),
         })
+    }
+
+    pub(crate) const fn digest(&self) -> &Digest {
+        &self.digest
     }
 
     fn aad(&self, place: &Place<'_>, header: &[u8]) -> Result<Message, SealError> {
@@ -246,7 +250,7 @@ pub fn generation(envelope: &[u8]) -> Option<u32> {
     (header.version == VERSION).then_some(header.generation)
 }
 
-fn handle(key: &Key) -> [u8; HANDLE] {
+pub(crate) fn handle(key: &Key) -> [u8; HANDLE] {
     let mut handle = [0; HANDLE];
     handle.copy_from_slice(&key.id()[..HANDLE]);
     handle
@@ -263,7 +267,7 @@ fn counted(counter: u64) -> [u8; NONCE] {
 
 /// Padmé's length for `length` bytes (docs/spec/fields/sealed.yaml, Padded): a slice's length is at
 /// most `isize::MAX`, so the rounding cannot overflow.
-const fn padded(length: usize) -> usize {
+pub(crate) const fn padded(length: usize) -> usize {
     if length < 2 {
         return length;
     }

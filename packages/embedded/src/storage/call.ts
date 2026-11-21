@@ -184,6 +184,7 @@ export interface Transfer {
   op: number;
   size: number;
   chunk: number;
+  contentType?: string;
 }
 export type UploadState = "pending" | "claimed";
 export interface PendingUpload {
@@ -419,7 +420,7 @@ export type CoreInput =
   | { kind: "jobs"; local: boolean }
   | { kind: "stage"; call: number; url?: string }
   | { kind: "write"; call: number; op: number; input: FileStoreInput }
-  | { kind: "open"; call: number; sha256: string }
+  | { kind: "open"; call: number; storageId: string }
   | { kind: "release"; op: number }
   | { kind: "connected"; socket: number; failure?: HostFailure }
   | { kind: "frame"; socket: number; text: string }
@@ -1049,7 +1050,9 @@ function readTransfer(input: Reader): Transfer {
   const $op = input.u32();
   const $size = input.i64();
   const $chunk = input.u32();
+  const $contentType = input.bool() ? input.str() : undefined;
   const result: Transfer = { op: $op, size: $size, chunk: $chunk };
+  if ($contentType !== undefined) result.contentType = $contentType;
   return result;
 }
 function readUploadState(input: Reader): UploadState {
@@ -1753,7 +1756,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
     case "open":
       out.u32(26);
       out.u32(value.call);
-      out.str(value.sha256);
+      out.str(value.storageId);
       return;
     case "release":
       out.u32(27);

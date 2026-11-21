@@ -20,7 +20,9 @@ export class SealedArgs {
   readonly #names: readonly string[];
 
   constructor(private readonly fields: PropertyValidators) {
-    this.#names = Object.keys(sealedArguments(fields));
+    this.#names = Object.entries(sealedArguments(fields))
+      .filter(([, sealing]) => !sealing.file)
+      .map(([name]) => name);
   }
 
   /** {@link Redacted}: refuses an argument at a sealed path that is not an envelope. */

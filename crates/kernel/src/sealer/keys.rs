@@ -939,6 +939,30 @@ impl Keys {
         place: (&str, &str),
         plaintext: &[u8],
     ) -> Result<Vec<u8>, &'static str> {
+        let (bound, newest, sender) = self.sealing(entropy, audience, place)?;
+        let mut out = Vec::new();
+        bound
+            .seal(
+                entropy,
+                &Place::Value(None),
+                newest,
+                &sender,
+                plaintext,
+                &mut out,
+            )
+            .map_err(|_| "sealed value within a document's bound")?;
+        self.counted.sealed += 1;
+        Ok(out)
+    }
+
+    /// What sealing to the audience row `audience` as `place`'s field binds and seals under: its
+    /// Bound, its newest generation and this device's sender key of it.
+    pub(crate) fn sealing(
+        &mut self,
+        entropy: &mut Entropy,
+        audience: (&str, &str),
+        place: (&str, &str),
+    ) -> Result<(Bound, u32, Key), &'static str> {
         let name = (audience.0.to_owned(), audience.1.to_owned());
         let account = self.account.as_ref().map(|account| account.root);
         let held = self
@@ -985,21 +1009,31 @@ impl Keys {
             return Err("verified keyring");
         };
         let root = held.ring.root().ok_or("verified keyring")?;
-        let mut out = Vec::new();
-        Bound::new(&root, place.0, place.1)
-            .and_then(|bound| {
-                bound.seal(
-                    entropy,
-                    &Place::Value(None),
-                    newest,
-                    &sender,
-                    plaintext,
-                    &mut out,
-                )
-            })
+        let bound = Bound::new(&root, place.0, place.1)
             .map_err(|_| "sealed value within a document's bound")?;
-        self.counted.sealed += 1;
-        Ok(out)
+        Ok((bound, newest, sender))
+    }
+
+    /// The audience whose sender key of the generation `at` this device drew under `handle`: its
+    /// own sender record held there.
+    pub(crate) fn own(&self, at: u32, handle: [u8; HANDLE]) -> Option<(String, String)> {
+        let device = self.device.key();
+        let mut lower = [0; KEY_ID];
+        lower[..HANDLE].copy_from_slice(&handle);
+        self.audiences
+            .iter()
+            .find(|(_, audience)| {
+                audience
+                    .records
+                    .get(&at)
+                    .into_iter()
+                    .flat_map(|records| records.range(lower..))
+                    .take_while(|(id, _)| id[..HANDLE] == handle)
+                    .any(|(_, bytes)| {
+                        sender_of(bytes).is_some_and(|record| record.signer == device)
+                    })
+            })
+            .map(|(name, _)| name.clone())
     }
 
     /// This device's sender key of the generation `at`: its own record held, else a fresh key
@@ -1095,6 +1129,29 @@ impl Keys {
         envelope: &[u8],
         asking: bool,
     ) -> Result<Vec<u8>, Unopened> {
+        let (at, handle) = seal::sealed_under(envelope).ok_or(Unopened::Forged)?;
+        let mut out = Vec::new();
+        self.sender(audience, at, handle, asking, &mut |root, key| {
+            out.clear();
+            Bound::new(root, place.0, place.1)
+                .and_then(|bound| bound.open(&Place::Value(None), key, envelope, &mut out))
+                .is_ok()
+        })?;
+        self.counted.opened += 1;
+        Ok(out)
+    }
+
+    /// The admitted sender key of the audience row `audience`'s generation `at` that `handle`
+    /// names and under which `opens` succeeds, given the row's root: its record verified once and
+    /// kept; a key not yet answered loads while `asking`, the deployment then asked for it.
+    pub(crate) fn sender(
+        &mut self,
+        audience: (&str, &str),
+        at: u32,
+        handle: [u8; HANDLE],
+        asking: bool,
+        opens: &mut dyn FnMut(&Digest, &Key) -> bool,
+    ) -> Result<(), Unopened> {
         let name = (audience.0.to_owned(), audience.1.to_owned());
         let wait = |what| {
             if asking {
@@ -1111,7 +1168,6 @@ impl Keys {
             });
         }
         let held = self.audiences.entry(name).or_insert_with(Audience::new);
-        let (at, handle) = seal::sealed_under(envelope).ok_or(Unopened::Forged)?;
         if held.failed && held.opened.is_empty() {
             return Err(Unopened::Pending("keyring"));
         }
@@ -1130,14 +1186,12 @@ impl Keys {
             });
         }
         let root = held.ring.root().ok_or(Unopened::Forged)?;
-        let bound = Bound::new(&root, place.0, place.1).map_err(|_| Unopened::Forged)?;
-        let mut out = Vec::new();
         if let Some(key) = held.senders.get(&(at, handle)) {
-            bound
-                .open(&Place::Value(None), key, envelope, &mut out)
-                .map_err(|_| Unopened::Forged)?;
-            self.counted.opened += 1;
-            return Ok(out);
+            return if opens(&root, key) {
+                Ok(())
+            } else {
+                Err(Unopened::Forged)
+            };
         }
         let generation = Self::generation(held, at).map(|(key, _)| key.clone());
         let Some(generation_key) = generation else {
@@ -1170,14 +1224,9 @@ impl Keys {
                 continue;
             };
             self.counted.unwrapped += 1;
-            out.clear();
-            if bound
-                .open(&Place::Value(None), &key, envelope, &mut out)
-                .is_ok()
-            {
+            if opens(&root, &key) {
                 held.senders.insert((at, handle), key);
-                self.counted.opened += 1;
-                return Ok(out);
+                return Ok(());
             }
         }
         // docs/spec/fields/sealed.yaml, Delivered: a handle no record names once the generation's

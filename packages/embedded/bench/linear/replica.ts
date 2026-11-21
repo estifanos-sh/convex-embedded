@@ -389,6 +389,16 @@ export class Replica implements ReplicaPort {
     return this.opened.deploy(answer, run);
   }
 
+  /** Posts `blob` to the local upload URL `url` a mutation minted, as an application's `fetch` does. */
+  upload(url: string, blob: Blob): Promise<{ storageId: string }> {
+    return this.client()[handle].upload(url, blob);
+  }
+
+  /** The type and bytes of an object URL an answer of this device carried. */
+  resolve(url: string): Promise<{ type: string; bytes: ArrayBuffer } | undefined> {
+    return this.opened.resolve(url);
+  }
+
   /** Hands the core the network's change, as a browser's `online` and `offline` events do. */
   online(online: boolean): Promise<void> {
     return this.opened.online(online);

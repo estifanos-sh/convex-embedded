@@ -60,13 +60,13 @@ export class MobileBlobs implements BlobSurface {
     }
   }
 
-  async read({ storageId: key, sha256, contentType }: FileMetadata): Promise<Blob | undefined> {
+  async read({ storageId: key, contentType }: FileMetadata): Promise<Blob | undefined> {
     const type = contentType ?? "";
     const shared = this.share(key, type);
     if (shared !== undefined) return shared;
     let exporting = this.exporting.get(key);
     if (exporting === undefined) {
-      exporting = this.export(key, sha256).finally(() => this.exporting.delete(key));
+      exporting = this.export(key).finally(() => this.exporting.delete(key));
       this.exporting.set(key, exporting);
     }
     const exported = await exporting;
@@ -95,8 +95,8 @@ export class MobileBlobs implements BlobSurface {
     return blob;
   }
 
-  private async export(key: string, sha256: string): Promise<BlobAnswer> {
-    const body = await this.files.open(sha256);
+  private async export(key: string): Promise<BlobAnswer> {
+    const body = await this.files.open(key);
     if (body === undefined) return null;
     try {
       return await this.native.exportBlob(key, body.op, body.size);

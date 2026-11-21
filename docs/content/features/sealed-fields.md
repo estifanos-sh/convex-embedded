@@ -80,6 +80,46 @@ offline alike.
 - **Validated by the deployment.** The deployment holds only the envelope. A plain field derived
   from a sealed value is attested only by its author.
 
+## Sealed files
+
+`e.sealed(v.id("_storage"), audience)` seals a file. The field holds the file's id in plain, so
+`getUrl`, `delete` and a page's disclosure work as they do for any file. The bytes the id names
+are sealed instead, in 64 KiB chunks:
+
+```ts
+// convex/schema.ts
+const attachment = e.sealed(v.id("_storage"), "team");
+
+export default defineEmbeddedSchema({
+  // ...teams and members as above
+  documents: replicatedTable({ team: v.id("teams"), file: attachment }),
+});
+
+// convex/documents.ts
+export const attach = replicated.mutation({
+  args: { team: v.id("teams"), file: attachment },
+  handler: async (ctx, { team, file }) => await ctx.db.insert("documents", { team, file }),
+});
+```
+
+Post the file to a local upload URL, then call the mutation with its id. The call seals the file
+to the team's members before its handler runs, and only then does the file upload. Where the
+schema has a sealed file field, a file posted to an upload URL uploads nothing until a call names
+it, so no byte leaves the device before a call decides.
+
+- **The deployment** stores the envelope as `application/octet-stream`: 22 bytes of header, 16
+  bytes per 64 KiB chunk (the last chunk is padded to 64 KiB), and a padded record of the file's
+  size and content type.
+- **`ctx.storage.getUrl`** on a member's device serves the opened bytes under the file's own
+  content type, once the file has landed; until then the query loads. A device that holds no key
+  for the file is refused `EMBEDDED_PENDING`.
+- **`ctx.storage.get`, `getMetadata` and `ctx.db.system.get`** answer the envelope's size and
+  digest, on the device as on the deployment.
+
+A file named first in a plain argument, or in a sealed argument of another audience or field, is
+refused `EMBEDDED_INVALID_ARGUMENT` when it is named next in a sealed one. A file a `local`
+action stores with `ctx.storage.store` stays plain.
+
 ## Sealing a row's identity with its value
 
 The envelope binds its audience's keyring, its table and its field. It does not bind its row. A

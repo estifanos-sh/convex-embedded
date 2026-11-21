@@ -590,6 +590,26 @@ impl Keys<'_> {
         Ok(())
     }
 
+    /// The first row a page names the deployment's file `file` in.
+    pub(crate) fn file_holder_first(
+        &mut self,
+        identity: &str,
+        file: &str,
+    ) -> Result<Option<RemoteMember>, StorageError> {
+        let prefix = self.keyed(Table::FileHoldersByFile, identity, &[file])?;
+        let mut first = None;
+        self.range(prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
+            fields.text()?;
+            let table = fields.text()?;
+            first = Some(RemoteMember {
+                table,
+                server_document_id: fields.text()?,
+            });
+            Ok(false)
+        })?;
+        Ok(first)
+    }
+
     /// Whether any page names the deployment's file `file`.
     pub(crate) fn file_held(&mut self, identity: &str, file: &str) -> Result<bool, StorageError> {
         let prefix = self.keyed(Table::FileHoldersByFile, identity, &[file])?;

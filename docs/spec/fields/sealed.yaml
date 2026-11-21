@@ -50,6 +50,61 @@ Padded:
       what: Padmé, padding whose overhead and leakage both shrink with the length
       url: https://petsymposium.org/2019/files/papers/issue4/popets-2019-0056.pdf
 
+File:
+  rule: >-
+    An `e.sealed(v.id("_storage"), audience)` field holds its id plain, so `getUrl`, `delete`, the
+    reserve protocol and a page's disclosure of it work unchanged (files/hosted.yaml, Rows), and
+    seals the bytes the id names: one envelope, `version ‖ generation ‖ sender ‖ nonce ‖ chunk₀ ‖ … ‖
+    chunkₙ₋₁ ‖ last`, its header a value's (Envelope), 22 bytes below a keyring's 128th generation.
+    Each chunk is `AES-256-GCM-SIV(64 KiB of the file) ‖ tag`, the final one padded with zeros to
+    64 KiB; `last` is `AES-256-GCM-SIV(padded codec value { size, contentType }) ‖ tag`, padded to
+    its Padmé length (Padded), the only plaintext of a file Padmé pads. Chunk i's nonce is the
+    envelope's nonce XOR `0⁷ ‖ i as 4 bytes big-endian ‖ 0`, and last's XOR `0⁷ ‖ n ‖ 1`, never
+    carried (STREAM), so a chunk moved, dropped or appended, or a truncated file, does not open; each
+    chunk's additional data is the file label, the Bound digest of its keyring's root, table and
+    field, and the header. A file past 2³² chunks is refused `limitExceeded` before anything is
+    sealed. The deployment stores it as `application/octet-stream` under the envelope's sha256 and
+    size (files/upload.yaml, Reserve), so dedupe across accounts is lost; byte o of the file is in
+    chunk ⌊o / 64 KiB⌋ at offset 22 + ⌊o / 64 KiB⌋ × 65,552, so a range opens only the chunks it
+    reads and `last`.
+  from: [Envelope, Bound, Padded, files/upload.Reserve, files/hosted.Rows, principles.OnePath]
+  source:
+    - name: Hoang, Reyhanitabar, Rogaway, Vizár, Online Authenticated-Encryption and its Nonce-Reuse Misuse-Resistance (CRYPTO 2015)
+      what: STREAM, a chunked AEAD whose nonce counts the chunk and flags the last, so reorder and truncation do not open
+      url: https://eprint.iacr.org/2015/189
+
+Attached:
+  rule: >-
+    A file is sealed at the first call naming it in a sealed argument, before the handler runs, to
+    that argument's audience and the table and field its validator sits at (Call): the device's
+    bytes of it are replaced by its envelope (File) in one commit, its metadata the envelope's, and
+    only then is its upload written. Where the schema seals a file field, a file this device stores
+    through an upload URL uploads nothing until a call names it, so no byte leaves before a call
+    decides: a sealed argument seals it, any other argument names it plain, and a file a run stores
+    is plain, carried by its record (files/storage.yaml, Replayed). A sealed argument naming a file
+    that is plain (named plain, uploaded, or the deployment's) or sealed to another audience, table
+    or field, and a plain argument naming a file this device holds sealed, are refused
+    `EMBEDDED_INVALID_ARGUMENT` at that call, committing nothing; one whose audience's keys the
+    device does not hold is refused `EMBEDDED_PENDING` (Pending), as is one naming a file whose
+    bytes it does not hold.
+  from: [File, Call, Pending, files/upload.Order, principles.NoLoss, principles.Typed]
+
+Served:
+  rule: >-
+    `get`, `getMetadata` and `db.system.get("_storage", id)` of a sealed file answer its envelope,
+    `application/octet-stream` under the envelope's sha256 and size, on the device as on the
+    deployment, so a handler decides as the deployment's run does (Blind). `getUrl` answers the
+    device-local URL (files/reads.yaml, Local), which serves the opened bytes under the content type
+    `last` holds once the file has landed, and until then loads (files/reads.yaml, Pending). The
+    device opens it under the audience whose sender its header names: its own sender of that
+    generation, or the audience a held row naming the file in a sealed field names. It opens one
+    chunk at a time as the URL is read, so a URL costs the chunks it reads and `last`; a file that
+    does not authenticate is refused `EMBEDDED_SEALED` `forged`, and one whose key the device does
+    not hold is Pending's. The deployment's copy of a query names its URL of the envelope, so a
+    watch whose run read a sealed file's URL answers that run, its URL or its refusal, once the
+    copy has landed, online as offline.
+  from: [File, Blind, Pending, files/reads.Local, files/reads.Pending, principles.Deterministic]
+
 Frozen:
   rule: >-
     Envelopes, wraps, sender records and keyring entries are frozen layouts, declared once

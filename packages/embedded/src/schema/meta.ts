@@ -146,9 +146,12 @@ export function describedSealed(
 }
 
 /** The argument fields Convex registers: each sealed one `v.any()`, as optional as declared, so
- * Convex's own validation never prints a value at it (docs/spec/fields/sealed.yaml, Redacted). */
+ * Convex's own validation never prints a value at it (docs/spec/fields/sealed.yaml, Redacted); a
+ * sealed file's id is plain, registered as declared. */
 export function redactedFields(fields: PropertyValidators): PropertyValidators {
-  const sealed = Object.keys(sealedArguments(fields));
+  const sealed = Object.entries(sealedArguments(fields))
+    .filter(([, sealing]) => !sealing.file)
+    .map(([name]) => name);
   if (sealed.length === 0) return fields;
   const registered: Record<string, GenericValidator> = { ...fields };
   for (const name of sealed)

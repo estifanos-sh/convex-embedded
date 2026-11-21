@@ -23,7 +23,9 @@ export const { replicated, revisions } = new Module<typeof schema>({
     vaults: {
       add: "mutation",
       addAfterRead: "mutation",
+      attach: "mutation",
       create: "mutation",
+      files: "query",
       forge: "mutation",
       ledger: "mutation",
       list: "query",
@@ -31,6 +33,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       named: "query",
       remove: "mutation",
       touch: "mutation",
+      uploadUrl: "mutation",
       write: "mutation",
     },
   },

@@ -3,6 +3,9 @@ use super::{
     PendingDownload, PendingUpload, RemoteFile, RemoteFileState, RemoteMember, StorageError, Txn,
 };
 
+/// The content type a sealed file is stored under (docs/spec/fields/sealed.yaml, File).
+pub const SEALED: &str = "application/octet-stream";
+
 impl Txn<'_> {
     /// Deletes a file. One whose upload is still held keeps its bytes and its upload: the
     /// mutations queued before this delete replay against the hosted file, and the delete's own
@@ -45,7 +48,17 @@ impl Txn<'_> {
         stage: u64,
         metadata: &FileMetadata,
     ) -> Result<(), StorageError> {
-        let (created_time, updated_time) = (metadata.created_time, metadata.updated_time);
+        self.file_keep(stage, metadata)?;
+        self.file_upload(metadata)
+    }
+
+    /// [`Self::file_store`] but its upload, which the first call naming the file writes
+    /// (docs/spec/fields/sealed.yaml, Attached).
+    pub(crate) fn file_keep(
+        &self,
+        stage: u64,
+        metadata: &FileMetadata,
+    ) -> Result<(), StorageError> {
         let (sha256, _) = self.stage_publish(stage)?;
         self.file_hold_here(&metadata.storage_id, &sha256)?;
         self.file_meta_write(metadata)?;
@@ -53,9 +66,12 @@ impl Txn<'_> {
             table: "_storage".to_owned(),
             local_id: metadata.storage_id.clone(),
             mapping: IdMappingContent::Local,
-            created_time,
-            updated_time,
-        })?;
+            created_time: metadata.created_time,
+            updated_time: metadata.updated_time,
+        })
+    }
+
+    pub(super) fn file_upload(&self, metadata: &FileMetadata) -> Result<(), StorageError> {
         self.upload_write(&PendingUpload {
             local_storage_id: metadata.storage_id.clone(),
             sha256: metadata.sha256.clone(),
@@ -63,9 +79,56 @@ impl Txn<'_> {
             content_type: metadata.content_type.clone(),
             lease: Lease::Free,
             receipt: None,
-            created_time,
-            updated_time,
+            created_time: metadata.created_time,
+            updated_time: metadata.updated_time,
         })
+    }
+
+    /// Whether the file this device stored as `storage_id` waits for a call to name it: its bytes
+    /// held under its minted id, and no upload written.
+    pub(super) fn file_unnamed(&self, storage_id: &str) -> Result<bool, StorageError> {
+        let local = self
+            .id_read("_storage", storage_id)?
+            .is_some_and(|mapping| matches!(mapping.mapping, IdMappingContent::Local));
+        if !local {
+            return Ok(false);
+        }
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            Ok(keys.upload_read(&identity, storage_id)?.is_none()
+                && keys.file_read(&identity, storage_id)?.is_some())
+        })
+    }
+
+    /// Refiles the unnamed file `metadata` names under the envelope `stage` holds, sealed from its
+    /// bytes, with its upload, in the caller's commit (docs/spec/fields/sealed.yaml, Attached).
+    pub(super) fn file_reseal(
+        &self,
+        stage: u64,
+        metadata: &FileMetadata,
+    ) -> Result<FileMetadata, StorageError> {
+        let (sha256, size) = self.stage_publish(stage)?;
+        self.file_release_here(&metadata.storage_id)?;
+        self.file_hold_here(&metadata.storage_id, &sha256)?;
+        let sealed = FileMetadata {
+            sha256: value::Hex::encode(&sha256),
+            size: i64::try_from(size).map_err(|_| {
+                StorageError::InvalidArgument("the file is too large to size".to_owned())
+            })?,
+            content_type: Some(SEALED.to_owned()),
+            updated_time: self.store().clock.lock().reading.now_ms(),
+            ..metadata.clone()
+        };
+        self.file_meta_write(&sealed)?;
+        self.file_upload(&sealed)?;
+        Ok(sealed)
+    }
+
+    /// The first row a held page names the deployment's file `file` in.
+    pub(super) fn file_holder(&self, file: &str) -> Result<Option<RemoteMember>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.file_holder_first(&identity, file))
     }
 
     pub(super) fn file_meta_write(&self, metadata: &FileMetadata) -> Result<(), StorageError> {

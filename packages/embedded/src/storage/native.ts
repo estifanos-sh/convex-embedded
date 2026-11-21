@@ -152,7 +152,7 @@ export class NativeStore implements StoreBinding {
     this.file = {
       stage: (url) => files.stage(url),
       write: (op, input) => files.write(op, input),
-      open: async (sha256) => files.open(sha256),
+      open: async (storageId) => files.open(storageId),
       release: (op) => files.release(op),
       read: async (storageId) => (await reads.one({ kind: "file", storageId }, "file")).file,
       readMany: async (storageIds) =>

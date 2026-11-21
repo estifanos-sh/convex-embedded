@@ -326,11 +326,13 @@ extension Wire {
     var op: UInt32
     var size: Int64
     var chunk: UInt32
+    var contentType: String?
 
-    init(op: UInt32, size: Int64, chunk: UInt32) {
+    init(op: UInt32, size: Int64, chunk: UInt32, contentType: String? = nil) {
       self.op = op
       self.size = size
       self.chunk = chunk
+      self.contentType = contentType
     }
   }
 
@@ -814,7 +816,7 @@ extension Wire {
     case jobs(local: Bool)
     case stage(call: UInt32, url: String? = nil)
     case write(call: UInt32, op: UInt32, input: FileStoreInput)
-    case open(call: UInt32, sha256: String)
+    case open(call: UInt32, storageId: String)
     case release(op: UInt32)
     case connected(socket: UInt32, failure: HostFailure? = nil)
     case frame(socket: UInt32, text: String)
@@ -1513,13 +1515,15 @@ extension Wire {
     out.u32(value.op)
     out.i64(value.size)
     out.u32(value.chunk)
+    try out.option(value.contentType) { o0 in out.str(o0) }
   }
 
   static func readTransfer(_ input: Reader) throws -> Transfer {
     let f_op = try input.u32()
     let f_size = try input.i64()
     let f_chunk = try input.u32()
-    return Transfer(op: f_op, size: f_size, chunk: f_chunk)
+    let f_contentType = try input.option { try input.str() }
+    return Transfer(op: f_op, size: f_size, chunk: f_chunk, contentType: f_contentType)
   }
 
   static func writeUploadState(_ out: Writer, _ value: UploadState) throws {
@@ -2293,10 +2297,10 @@ extension Wire {
       out.u32(f_call)
       out.u32(f_op)
       try Wire.writeFileStoreInput(out, f_input)
-      case .open(let f_call, let f_sha256):
+      case .open(let f_call, let f_storageId):
       out.u32(26)
       out.u32(f_call)
-      out.str(f_sha256)
+      out.str(f_storageId)
       case .release(let f_op):
       out.u32(27)
       out.u32(f_op)
@@ -2467,8 +2471,8 @@ extension Wire {
       return .write(call: f_call, op: f_op, input: f_input)
       case 26:
       let f_call = try input.u32()
-      let f_sha256 = try input.str()
-      return .open(call: f_call, sha256: f_sha256)
+      let f_storageId = try input.str()
+      return .open(call: f_call, storageId: f_storageId)
       case 27:
       let f_op = try input.u32()
       return .release(op: f_op)

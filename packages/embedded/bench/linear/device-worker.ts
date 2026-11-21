@@ -1,3 +1,4 @@
+import { resolveObjectURL } from "node:buffer";
 import { serialize } from "node:v8";
 import { createRequire } from "node:module";
 import { MessagePort, parentPort, workerData } from "node:worker_threads";
@@ -327,6 +328,13 @@ class DeviceHost implements ThreadHost {
         return this.reply(
           asked.id,
           typeof stall === "function" ? Reflect.apply(stall, this.addon, []) : null,
+        );
+      }
+      case "resolve": {
+        const blob = resolveObjectURL(asked.url);
+        return this.reply(
+          asked.id,
+          blob === undefined ? null : { type: blob.type, bytes: await blob.arrayBuffer() },
         );
       }
       case "reads":

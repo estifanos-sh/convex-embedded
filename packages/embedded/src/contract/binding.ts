@@ -220,8 +220,9 @@ export const BINDING_DECLARATION = {
       },
     },
     // A transfer the host asked for: the operation its bytes move by (\`transfer.chunk\`,
-    // \`transfer.append\`), their size when it reads, and the bytes one append or chunk carries.
-    Transfer: { fields: { op: "u32", size: "i64", chunk: "u32" } },
+    // \`transfer.append\`), their size when it reads, and the bytes one append or chunk carries;
+    // a sealed file's opened bytes also name the content type its envelope holds.
+    Transfer: { fields: { op: "u32", size: "i64", chunk: "u32", contentType: "str?" } },
     UploadState: { values: ["pending", "claimed"] },
     PendingUpload: {
       fields: {
@@ -561,12 +562,12 @@ export const BINDING_DECLARATION = {
         // The application's files. \`stage\` opens a stage the host appends to by the transfer it
         // answers, first spending the token \`url\` it names, which a handler minted in the
         // partition the store stands in; \`write\` publishes the stage as the file \`input\` names
-        // and ends its transfer; \`open\` answers a transfer to read the bytes the digest
-        // \`sha256\` names, none when the store holds none; \`release\` lets go of a transfer (a
-        // stage not written is dropped).
+        // and ends its transfer; \`open\` answers a transfer to read the bytes of the file
+        // \`storageId\` names, a sealed file's opened, none when the store holds none; \`release\`
+        // lets go of a transfer (a stage not written is dropped).
         stage: { call: "u32", url: "str?" },
         write: { call: "u32", op: "u32", input: "FileStoreInput" },
-        open: { call: "u32", sha256: "str" },
+        open: { call: "u32", storageId: "str" },
         release: { op: "u32" },
         connected: { socket: "u32", failure: "HostFailure?" },
         frame: { socket: "u32", text: "text" },

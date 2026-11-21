@@ -52,6 +52,8 @@ export type Asked =
   | { readonly op: "meter"; readonly id: number }
   | { readonly op: "parts"; readonly id: number }
   | { readonly op: "stall"; readonly id: number }
+  /** The type and bytes of an object URL the device minted, which only its own thread resolves. */
+  | { readonly op: "resolve"; readonly id: number; readonly url: string }
   | { readonly op: "frames"; readonly id: number }
   | { readonly op: "reads"; readonly id: number }
   | { readonly op: "builtins"; readonly id: number }
@@ -184,6 +186,14 @@ export class Threaded {
 
   parts(): Promise<unknown> {
     return this.ask((id) => ({ id, op: "parts" }));
+  }
+
+  /** The type and bytes of the object URL `url` the device minted, or `undefined` for none. */
+  async resolve(url: string): Promise<{ type: string; bytes: ArrayBuffer } | undefined> {
+    const said = await this.ask((id) => ({ id, op: "resolve", url }));
+    const type: unknown = Reflect.get(Object(said), "type");
+    const bytes: unknown = Reflect.get(Object(said), "bytes");
+    return typeof type === "string" && bytes instanceof ArrayBuffer ? { type, bytes } : undefined;
   }
 
   stall(): Promise<string | undefined> {

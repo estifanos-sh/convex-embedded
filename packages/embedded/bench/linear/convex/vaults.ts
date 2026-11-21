@@ -2,7 +2,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { ConvexError, v } from "convex/values";
 
 import { replicated } from "./_embedded/vaults";
-import { pay } from "./schema";
+import { attachment, pay } from "./schema";
 
 /** A vault of `run`, its caller its first member. */
 export const create = replicated.mutation({
@@ -122,4 +122,39 @@ export const named = replicated.query({
         .withIndex("by_run", (q) => q.eq("run", run))
         .first()
     )?._id ?? null,
+});
+
+/** A local upload URL, whose file a call names next. */
+export const uploadUrl = replicated.mutation({
+  args: {},
+  handler: async (ctx) => await ctx.storage.generateUploadUrl(),
+});
+
+/** Row `n` of `vault`, naming `file`, whose bytes the call seals to the vault's members. */
+export const attach = replicated.mutation({
+  args: { vault: v.id("vaults"), n: v.number(), file: attachment },
+  handler: async (ctx, { vault, n, file }) =>
+    await ctx.db.insert("sealedFiles", { vault, n, file }),
+});
+
+/** Every file row of `vault`, with its URL and what `_storage` holds of it. */
+export const files = replicated.query({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) => {
+    const rows = await ctx.db
+      .query("sealedFiles")
+      .withIndex("by_vault", (q) => q.eq("vault", vault))
+      .collect();
+    return await Promise.all(
+      rows.map(async (row) => {
+        const stored = await ctx.db.system.get("_storage", row.file);
+        return {
+          ...row,
+          url: await ctx.storage.getUrl(row.file),
+          size: stored?.size ?? null,
+          contentType: stored?.contentType ?? null,
+        };
+      }),
+    );
+  },
 });

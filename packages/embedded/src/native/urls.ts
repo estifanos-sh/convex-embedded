@@ -13,13 +13,17 @@ export class MobileUrls implements BlobUrlSurface {
     private readonly files: Pick<FileSurface, "open" | "release">,
   ) {}
 
-  async write({ storageId, sha256, contentType }: FileMetadata): Promise<string | undefined> {
-    const body = await this.files.open(sha256);
+  async write({ storageId, contentType }: FileMetadata): Promise<string | undefined> {
+    const body = await this.files.open(storageId);
     if (body === undefined) return undefined;
     try {
       return (
-        (await this.native.exportFile(storageId, body.op, body.size, contentType ?? null)) ??
-        undefined
+        (await this.native.exportFile(
+          storageId,
+          body.op,
+          body.size,
+          body.contentType ?? contentType ?? null,
+        )) ?? undefined
       );
     } finally {
       this.files.release(body.op);

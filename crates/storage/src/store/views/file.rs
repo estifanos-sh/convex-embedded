@@ -96,6 +96,84 @@ impl File<'_> {
     /// metadata, id mapping, pending upload and hold. A digest other than the one `input`
     /// expects refuses the file and drops the stage.
     pub fn write(&self, stage: u64, input: FileStoreInput) -> Result<FileMetadata, StorageError> {
+        self.stored(stage, input, true)
+    }
+
+    /// [`Self::write`] with no upload, which the first call naming the file writes
+    /// (docs/spec/fields/sealed.yaml, Attached).
+    pub fn keep(&self, stage: u64, input: FileStoreInput) -> Result<FileMetadata, StorageError> {
+        self.stored(stage, input, false)
+    }
+
+    /// Whether the file this device stored as `storage_id` waits for a call to name it.
+    pub fn unnamed(&self, storage_id: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| txn.file_unnamed(storage_id))
+    }
+
+    /// Writes the upload of the unnamed file `storage_id`, which a call names plain; answers
+    /// whether it was unnamed.
+    pub fn name(&self, storage_id: &str) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                if !txn.file_unnamed(storage_id)? {
+                    return Ok(false);
+                }
+                let identity = txn.identity_key.read();
+                let metadata = txn
+                    .driver
+                    .keys(&mut |keys| keys.file_read(&identity, storage_id))?;
+                drop(identity);
+                match metadata {
+                    Some(metadata) => txn.file_upload(&metadata).map(|()| true),
+                    None => Ok(false),
+                }
+            })
+        })
+    }
+
+    /// Refiles the unnamed file `storage_id` under the envelope `stage` holds, sealed from its
+    /// bytes, and writes its upload, in one commit; a file named since is refused and the stage
+    /// dropped.
+    pub fn seal(&self, storage_id: &str, stage: u64) -> Result<FileMetadata, StorageError> {
+        self.store.read(|txn| {
+            let sealed = txn.atomic(|| {
+                if !txn.file_unnamed(storage_id)? {
+                    return Err(StorageError::InvalidArgument(format!(
+                        "file {storage_id} was named before it was sealed"
+                    )));
+                }
+                let identity = txn.identity_key.read();
+                let metadata = txn
+                    .driver
+                    .keys(&mut |keys| keys.file_read(&identity, storage_id))?;
+                drop(identity);
+                let metadata = metadata.ok_or(StorageError::Ended)?;
+                txn.file_reseal(stage, &metadata)
+            });
+            match sealed {
+                Ok(sealed) => {
+                    txn.stage_forget(stage);
+                    Ok(sealed)
+                }
+                Err(error) => {
+                    txn.stage_discard(stage);
+                    Err(error)
+                }
+            }
+        })
+    }
+
+    /// The first row a held page names the deployment's file `file` in.
+    pub fn holder(&self, file: &str) -> Result<Option<crate::RemoteMember>, StorageError> {
+        self.store.read(|txn| txn.file_holder(file))
+    }
+
+    fn stored(
+        &self,
+        stage: u64,
+        input: FileStoreInput,
+        named: bool,
+    ) -> Result<FileMetadata, StorageError> {
         self.store.read(|txn| {
             let (sha256, size) = txn.stage_digest(stage)?;
             let size = i64::try_from(size).map_err(|_| {
@@ -127,7 +205,13 @@ impl File<'_> {
                 created_time,
                 updated_time,
             };
-            txn.atomic(|| txn.file_store(stage, &metadata))?;
+            txn.atomic(|| {
+                if named {
+                    txn.file_store(stage, &metadata)
+                } else {
+                    txn.file_keep(stage, &metadata)
+                }
+            })?;
             txn.stage_forget(stage);
             Ok(metadata)
         })

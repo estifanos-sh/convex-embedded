@@ -24,8 +24,8 @@ export class CoreFiles {
     return answer.file;
   }
 
-  async open(sha256: string): Promise<Transfer | undefined> {
-    return CoreFiles.transfer(await this.loop.ask({ kind: "open", sha256 }));
+  async open(storageId: string): Promise<Transfer | undefined> {
+    return CoreFiles.transfer(await this.loop.ask({ kind: "open", storageId }));
   }
 
   release(op: number): void {

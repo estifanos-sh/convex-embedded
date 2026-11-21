@@ -1,7 +1,7 @@
 import type { GenericValidator } from "convex/values";
 
 import { EmbeddedDefinitionError } from "../lib/error";
-import type { Call } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Call, File } from "../../../../docs/spec/fields/sealed.yaml";
 
 /**
  * What `e.sealed` marks a validator with: its plaintext's validator, the field naming its
@@ -15,6 +15,14 @@ export class Sealing {
     readonly validator: GenericValidator,
     readonly audience: string,
   ) {}
+
+  /**
+   * Whether it seals a file: a `v.id("_storage")` held plain, the bytes it names sealed in its
+   * place ({@link File}).
+   */
+  get file(): boolean {
+    return this.validator.kind === "id" && this.validator.tableName === "_storage";
+  }
 
   /** The table field this validator sits at, once a schema placed it. */
   get placed(): { readonly table: string; readonly field: string } | undefined {

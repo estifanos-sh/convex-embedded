@@ -1589,7 +1589,7 @@ impl Watches {
             entry.view.cover = Cover::Covered;
         }
         entry.view.healing = untouched(reads);
-        if online && (!landed || pending(&answer)) {
+        if online && (!landed || (pending(&answer) && !reads.opened)) {
             return Shown::Loading;
         }
         Shown::Error(answer)
@@ -1598,8 +1598,9 @@ impl Watches {
     /// What a run that threw answers by (docs/spec/queries/watches.yaml, Throws): online, the
     /// deployment's copy of what `watch` reads, read back once it landed; else whether its error
     /// answers, or the deployment's refusal. A watch of the device alone, one whose subscription
-    /// is not formed, one whose pinned run read the device's own write, and one whose run read a
-    /// file whose bytes are pending have no copy to wait for.
+    /// is not formed, one whose pinned run read the device's own write, one whose run read a
+    /// file whose bytes are pending and one whose run read a sealed file's URL
+    /// (docs/spec/fields/sealed.yaml, Served) have no copy to wait for.
     fn landed(
         &mut self,
         watch: Watch,
@@ -1607,7 +1608,7 @@ impl Watches {
         scoped: bool,
         lens: &Lens<'_>,
     ) -> Result<Result<Landed, binding::CoreAnswer>, StorageError> {
-        if !scoped {
+        if !scoped || reads.opened {
             return Ok(Ok(Landed::Run(true)));
         }
         let Some(key) = self.scoping(watch, lens) else {
@@ -1703,6 +1704,16 @@ impl Watches {
             return Ok(Served {
                 pins: kept || spans.is_some(),
                 ..Served::run(false)
+            });
+        }
+        // docs/spec/fields/sealed.yaml, Served: the deployment's copy names its URL of the
+        // envelope, so once that copy landed the run's, naming the opened bytes, answers.
+        if reads.opened {
+            return Ok(Served {
+                cache: None,
+                complete: true,
+                local: true,
+                pins: true,
             });
         }
         let Some(mut kept) = entry.view.retained.take() else {

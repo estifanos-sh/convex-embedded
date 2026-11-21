@@ -250,8 +250,11 @@ export interface FileSurface {
   stage(url?: string): Promise<Transfer>;
   /** Publishes the stage the transfer `op` names as the file `input` names, answering its metadata. */
   write(op: number, input: FileStoreInput): Promise<FileMetadata>;
-  /** A transfer to read the bytes the hex digest `sha256` names, or `undefined` when the store holds none. */
-  open(sha256: string): Promise<Transfer | undefined>;
+  /**
+   * A transfer to read the bytes of the file `storageId` names, a sealed file's opened under the
+   * content type it answers, or `undefined` when the store holds none.
+   */
+  open(storageId: string): Promise<Transfer | undefined>;
   /** Lets go of the transfer `op`: a stage not written is dropped. */
   release(op: number): void;
   read(storageId: string): Promise<FileMetadata | undefined>;

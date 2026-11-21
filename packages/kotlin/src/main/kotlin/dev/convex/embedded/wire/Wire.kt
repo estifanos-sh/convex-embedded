@@ -133,7 +133,7 @@ data class FileMetadata(val storageId: String, val sha256: String, val size: Lon
 
 data class FileStoreInput(val storageId: String, val createdTime: Long, val updatedTime: Long, val contentType: String? = null, val source: String? = null, val sha256: String? = null)
 
-data class Transfer(val op: Long, val size: Long, val chunk: Long)
+data class Transfer(val op: Long, val size: Long, val chunk: Long, val contentType: String? = null)
 
 enum class UploadState(val text: String) {
   Pending("pending"),
@@ -317,7 +317,7 @@ sealed interface CoreInput {
   data class Jobs(val local: Boolean) : CoreInput
   data class Stage(val call: Long, val url: String? = null) : CoreInput
   data class Write(val call: Long, val op: Long, val input: dev.convex.embedded.wire.FileStoreInput) : CoreInput
-  data class Open(val call: Long, val sha256: String) : CoreInput
+  data class Open(val call: Long, val storageId: String) : CoreInput
   data class Release(val op: Long) : CoreInput
   data class Connected(val socket: Long, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
   data class Frame(val socket: Long, val text: String) : CoreInput
@@ -1069,13 +1069,15 @@ internal fun writeTransfer(out: Writer, value: Transfer) {
   out.u32(value.op)
   out.i64(value.size)
   out.u32(value.chunk)
+  out.option(value.contentType) { o0 -> out.str(o0) }
 }
 
 internal fun readTransfer(input: Reader): Transfer {
   val f_op = input.u32()
   val f_size = input.i64()
   val f_chunk = input.u32()
-  return Transfer(op = f_op, size = f_size, chunk = f_chunk)
+  val f_contentType = input.option { input.str() }
+  return Transfer(op = f_op, size = f_size, chunk = f_chunk, contentType = f_contentType)
 }
 
 internal fun writeUploadState(out: Writer, value: UploadState) {
@@ -1865,7 +1867,7 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
     is CoreInput.Open -> {
       out.u32(26L)
       out.u32(value.call)
-      out.str(value.sha256)
+      out.str(value.storageId)
     }
     is CoreInput.Release -> {
       out.u32(27L)
@@ -2076,8 +2078,8 @@ internal fun readCoreInput(input: Reader): CoreInput {
     }
     26 -> {
       val f_call = input.u32()
-      val f_sha256 = input.str()
-      CoreInput.Open(call = f_call, sha256 = f_sha256)
+      val f_storageId = input.str()
+      CoreInput.Open(call = f_call, storageId = f_storageId)
     }
     27 -> {
       val f_op = input.u32()

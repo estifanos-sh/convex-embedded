@@ -21,6 +21,7 @@ use super::meter::{Metric, Room};
 use super::registry::{EMBEDDED_PREFIX, Placement, Registry, Scope, canonical};
 use super::rows;
 use super::state::{Buffer, Finished, State};
+use crate::sealer::Unread;
 
 /// What a run reaches of the core beyond its own state.
 pub(crate) struct Env<'a> {
@@ -30,7 +31,9 @@ pub(crate) struct Env<'a> {
     pub(crate) urls: &'a mut Urls,
     pub(crate) entropy: &'a mut Entropy,
     pub(crate) now: Time,
-    pub(crate) sealer: &'a crate::sealer::Sealer,
+    /// The keyrings a membership insert is judged by, and the keys a sealed file's URL is opened
+    /// under (docs/spec/fields/sealed.yaml, Served).
+    pub(crate) sealer: &'a mut crate::sealer::Sealer,
 }
 
 /// An effect the handler awaits, which the core performs and completes.
@@ -1572,15 +1575,27 @@ impl<'a, 'e> Session<'a, 'e> {
 
     fn file_url(&mut self, argument: &Value) -> Result<Value, Fault> {
         let storage_id = text(argument, "storageId").unwrap_or("");
-        Ok(match self.file_metadata_of(storage_id)? {
-            None => Value::Null,
-            Some(metadata) => match self.env.urls.directory() {
-                Some(directory) => exported(self.env.store, directory, &metadata)?,
-                None => Value::String(format!(
-                    "http://convex-embedded.local/__convex_embedded/file/{}",
-                    metadata.storage_id
-                )),
-            },
+        let Some(metadata) = self.file_metadata_of(storage_id)? else {
+            return Ok(Value::Null);
+        };
+        let opening = match self.env.sealer.opening(self.env.store, &metadata) {
+            Ok(opening) => opening,
+            Err(Unread::Loading) => {
+                self.state.tracker.waiting = true;
+                return Err(pending_file(storage_id));
+            }
+            Err(Unread::Refused(failure)) => {
+                self.state.tracker.opened = true;
+                return Err(Box::new(failure));
+            }
+        };
+        self.state.tracker.opened |= opening.is_some();
+        Ok(match self.env.urls.directory() {
+            Some(directory) => exported(self.env.store, directory, &metadata, opening)?,
+            None => Value::String(format!(
+                "http://convex-embedded.local/__convex_embedded/file/{}",
+                metadata.storage_id
+            )),
         })
     }
 
@@ -1794,6 +1809,7 @@ fn exported(
     store: &EmbeddedStore,
     directory: &str,
     metadata: &storage::FileMetadata,
+    opening: Option<crate::sealer::Opening>,
 ) -> Result<Value, Fault> {
     let path = std::path::Path::new(directory).join(&metadata.sha256);
     if !path.exists() {
@@ -1802,7 +1818,20 @@ fn exported(
         };
         std::fs::create_dir_all(directory).map_err(|error| unwritten(&error))?;
         let partial = path.with_extension("partial");
-        let whole = write_chunks(store, &body, &partial);
+        let whole = if let Some(mut opening) = opening {
+            let chunks = opening.size().div_ceil(body.chunk.max(1) as u64);
+            write_chunks(&partial, chunks, 0, &mut |index, out| {
+                opening.read(store, index, out)
+            })
+        } else {
+            let chunks = body.size.div_ceil(body.chunk.max(1) as u64);
+            write_chunks(&partial, chunks, storage::CHUNK_ROOM, &mut |index, out| {
+                out.resize(storage::CHUNK_ROOM, 0);
+                store
+                    .file()
+                    .read_chunk(body.content, index, out, &mut |_, _| {})
+            })
+        };
         if !matches!(whole, Ok(true)) {
             #[expect(
                 clippy::unused_result_ok,
@@ -1826,30 +1855,27 @@ fn exported(
     Ok(Value::String(url))
 }
 
-/// Writes the chunks of `body` to `path`: whether the store held them all.
+/// Appends a file's chunk `index` to `out`: whether the store held it.
+type Chunks<'a> = dyn FnMut(u32, &mut Vec<u8>) -> Result<bool, StorageError> + 'a;
+
+/// Writes `chunks` chunks, each what `read` appends past its first `skip` bytes, to `path`:
+/// whether the store held them all.
 fn write_chunks(
-    store: &EmbeddedStore,
-    body: &storage::FileBody,
     path: &std::path::Path,
+    chunks: u64,
+    skip: usize,
+    read: &mut Chunks<'_>,
 ) -> Result<bool, Fault> {
     let mut file = std::fs::File::create(path).map_err(|error| unwritten(&error))?;
     let mut out = Vec::new();
-    let chunks = body
-        .size
-        .div_ceil(u64::try_from(body.chunk.max(1)).unwrap_or(1));
     for index in 0..chunks {
         let index = u32::try_from(index)
             .map_err(|_| fault("EMBEDDED_INVARIANT", "a file of too many chunks"))?;
         out.clear();
-        out.resize(storage::CHUNK_ROOM, 0);
-        if !store
-            .file()
-            .read_chunk(body.content, index, &mut out, &mut |_, _| {})
-            .map_err(typed)?
-        {
+        if !read(index, &mut out).map_err(typed)? {
             return Ok(false);
         }
-        std::io::Write::write_all(&mut file, &out[storage::CHUNK_ROOM..])
+        std::io::Write::write_all(&mut file, out.get(skip..).unwrap_or_default())
             .map_err(|error| unwritten(&error))?;
     }
     Ok(true)

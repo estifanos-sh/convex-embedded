@@ -4,8 +4,10 @@ import type {
   GenericValidator,
   ObjectType,
   PropertyValidators,
+  GenericId,
   VArray,
   VFloat64,
+  VId,
   VObject,
   VString,
   Value,
@@ -24,7 +26,7 @@ import {
 } from "./meta";
 import type { SealedValidator } from "./sealed";
 import { Sealing } from "./sealing";
-import type { Unindexed } from "../../../../docs/spec/fields/sealed.yaml";
+import type { File, Unindexed } from "../../../../docs/spec/fields/sealed.yaml";
 
 export type { Opened, Sealed, SealedValidator } from "./sealed";
 
@@ -230,6 +232,11 @@ function annotated(validator: GenericValidator): string | undefined {
  * The envelope binds its audience's keyring, its table and its field, never its row: a deployment
  * can move a sealed value between rows of one table and field.
  *
+ * `e.sealed(v.id("_storage"), audience)` seals a file ({@link File}): the field holds its id
+ * plain, and the bytes it names are sealed on the device at the first call naming the file in
+ * such an argument, so the deployment and its storage hold only ciphertext. `ctx.storage.getUrl`
+ * of it serves the opened bytes on a member's device.
+ *
  * @param validator The plaintext's validator.
  * @param audience The field of the row (and the argument of a mutation writing it) holding the id
  * of the audience row, a row of a table with an {@link e.readers} membership table.
@@ -247,10 +254,15 @@ function annotated(validator: GenericValidator): string | undefined {
  * });
  * ```
  */
+function sealed(
+  validator: VId<GenericId<"_storage">, "required">,
+  audience: string,
+): VId<GenericId<"_storage">, "required">;
 function sealed<T extends GenericValidator & { isOptional: "required" }>(
   validator: T,
   audience: string,
-): SealedValidator<T["type"]> {
+): SealedValidator<T["type"]>;
+function sealed(validator: GenericValidator, audience: string): GenericValidator {
   if (!convexValidator(validator))
     throw new EmbeddedDefinitionError("e.sealed takes a Convex validator");
   if (validator.isOptional === "optional")
@@ -261,7 +273,8 @@ function sealed<T extends GenericValidator & { isOptional: "required" }>(
       `e.sealed holds plain values only, not ${inside}: a collaborative or annotated field cannot be sealed`,
     );
   if (audience.length === 0) throw new EmbeddedDefinitionError("e.sealed names no audience field");
-  return marked(v.bytes(), sealedMeta, new Sealing(validator, audience));
+  const sealing = new Sealing(validator, audience);
+  return marked(sealing.file ? v.id("_storage") : v.bytes(), sealedMeta, sealing);
 }
 
 /**

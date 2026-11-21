@@ -112,7 +112,7 @@ fn first(case: &str, call: u32, options: &RemoteOptions) -> Vec<CoreInput<'stati
         "after a stage" => vec![CoreInput::Stage { call, url: None }],
         "after an open" => vec![CoreInput::Open {
             call,
-            sha256: "0".repeat(64),
+            storage_id: "0".repeat(64),
         }],
         "after a turn of each" => (ASKED..)
             .zip(CASES)
