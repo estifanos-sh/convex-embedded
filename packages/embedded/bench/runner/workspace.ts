@@ -138,10 +138,14 @@ export class Workspace {
   }
 
   /** A program's standard output and exit code, its standard error passed through. */
-  outcome(program: string, args: readonly string[]): { output: string; code: number } {
+  outcome(
+    program: string,
+    args: readonly string[],
+    extra: Record<string, string> = {},
+  ): { output: string; code: number } {
     const ran = spawnSync(program, args, {
       cwd: this.root,
-      env: this.environment(),
+      env: this.environment(extra),
       encoding: "utf8",
       maxBuffer: 1 << 30,
       stdio: ["ignore", "pipe", "inherit"],

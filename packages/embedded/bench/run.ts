@@ -1412,7 +1412,9 @@ const mergeRace = async (prefix: string): Promise<void> => {
  * device store's, the engine's in Rust (kinds, and the cost laws of the chunk core and the
  * fold) and TypeScript (walker), the LSM's, the replication driver's, the core's over the bench
  * application's pack, and the carried snapshots' block unpacked by `lz4_flex`. One table; any red
- * gate, or a harness that broke, fails the bench.
+ * gate, or a harness that broke, fails the bench. Each harness's temporary directory is the race's
+ * own: the harnesses name their stores by gate alone, so two runs sharing one (a lane's beside the
+ * race) write into each other's stores.
  */
 const scaleRace = async (prefix: string): Promise<void> => {
   const before = Monitor.others(ours);
@@ -1428,6 +1430,8 @@ const scaleRace = async (prefix: string): Promise<void> => {
   });
   const walker = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
   const stores = mkdtempSync(join(workspace.scratch, "scale-"));
+  const temporary = join(stores, "temporary");
+  mkdirSync(temporary);
   await workspace.must("node", ["--no-warnings", walker, "block", stores]);
   const bench = join(workspace.target, "release/bench");
   const runs = [
@@ -1498,7 +1502,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
   ] as const;
   const ran = runs.map(([harness, program, args]) => {
     console.log(`scale: ${harness}`);
-    return { harness, ...workspace.outcome(program, args) };
+    return { harness, ...workspace.outcome(program, args, { TMPDIR: temporary }) };
   });
   rmSync(stores, { recursive: true, force: true });
   const scale = new Scale(ran);
