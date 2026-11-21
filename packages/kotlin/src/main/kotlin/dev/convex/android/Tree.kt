@@ -1,7 +1,7 @@
 package dev.convex.android
 
-import dev.convex.embedded.host.Native
 import dev.convex.embedded.wire.WatchEdit
+import java.util.Collections
 import java.util.IdentityHashMap
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -397,70 +397,174 @@ private fun StringBuilder.quoted(text: String) {
 
 private const val HEX = "0123456789abcdef"
 
-/** Copies only the containers on each edit's path (docs/spec/queries/watches.yaml, Shared), telling [memo] what they replace. */
-internal fun JsonElement.landing(edits: List<WatchEdit>, encoded: ByteArray, memo: Memo): JsonElement {
-    val puts = tree(Native.jsonWrite(encoded)) as? JsonArray ?: throw unlanded()
-    var next = 0
-    fun take(count: Int): List<JsonElement> {
-        if (next + count > puts.size) throw unlanded()
-        next += count
-        return puts.subList(next - count, next)
+/**
+ * What one landing wrote (docs/spec/queries/watches.yaml, Shared): a container is copied the first
+ * time an edit touches it, keyed by identity, and written in place after; an array it splices is
+ * built once, left to right, across every splice the core addresses to it, each in the positions
+ * the ones before it leave. [replaced] and [removed] are what a [Memo] is told, once per subscriber.
+ */
+internal class Landing {
+    private class Cursor(val source: List<JsonElement>) {
+        var next = 0
     }
-    return edits.fold(this) { root, edit ->
-        when (edit) {
-            is WatchEdit.Set -> {
-                val put = take(1)[0]
-                root.edited(edit.path, 0, false, memo) { memo.removed(it); put }
-            }
-            is WatchEdit.Remove -> root.edited(edit.path, 0, false, memo) { memo.removed(it); null }
-            is WatchEdit.Splice -> {
-                val put = take(edit.put.toInt())
-                root.edited(edit.path, 0, true, memo) { node ->
-                    val held = node as? JsonArray ?: throw unlanded()
+
+    private val written: MutableSet<JsonElement> = Collections.newSetFromMap(IdentityHashMap())
+    private val lists = IdentityHashMap<JsonArray, ArrayList<JsonElement>>()
+    private val cursors = IdentityHashMap<JsonArray, Cursor>()
+    val replaced = ArrayList<Pair<JsonElement, JsonElement>>()
+    val removed = ArrayList<JsonElement>()
+
+    /** The work counted: containers made, and references placed in them. */
+    var containers = 0
+        private set
+    var references = 0
+        private set
+
+    fun apply(root: JsonElement, edits: List<WatchEdit>, puts: JsonArray): JsonElement {
+        var next = 0
+        fun take(count: Int): List<JsonElement> {
+            if (next + count > puts.size) throw unlanded()
+            next += count
+            return puts.subList(next - count, next)
+        }
+        var node = root
+        for (edit in edits) {
+            node = when (edit) {
+                is WatchEdit.Set -> {
+                    val put = take(1)[0]
+                    node.edited(edit.path, 0, false) { gone(it); put }
+                }
+                is WatchEdit.Remove -> node.edited(edit.path, 0, false) { gone(it); null }
+                is WatchEdit.Splice -> {
+                    val put = take(edit.put.toInt())
+                    node.edited(edit.path, 0, true) { splice(it, edit.at.toInt(), edit.cut.toInt(), put) }
+                }
+                is WatchEdit.Text -> node.edited(edit.path, 0, true) { held ->
+                    val text = (held as? JsonPrimitive)?.takeIf { it.isString }?.content ?: throw unlanded()
                     val (at, end) = edit.at.toInt() to (edit.at + edit.cut).toInt()
-                    if (end > held.size) throw unlanded()
-                    for (cut in at until end) memo.removed(held[cut])
-                    val items = Array(held.size - (end - at) + put.size) {
-                        if (it < at) held[it] else if (it < at + put.size) put[it - at] else held[it - at - put.size + end]
-                    }
-                    JsonArray(items.asList()).also { memo.replaced(held, it) }
+                    if (end > text.length) throw unlanded()
+                    JsonPrimitive(text.substring(0, at) + edit.put + text.substring(end))
                 }
             }
-            is WatchEdit.Text -> root.edited(edit.path, 0, true, memo) { node ->
-                val held = (node as? JsonPrimitive)?.takeIf { it.isString }?.content ?: throw unlanded()
-                val (at, end) = edit.at.toInt() to (edit.at + edit.cut).toInt()
-                if (end > held.length) throw unlanded()
-                JsonPrimitive(held.substring(0, at) + edit.put + held.substring(end))
-            }
         }
+        for ((built, cursor) in cursors) place(lists.getValue(built), cursor, Int.MAX_VALUE)
+        cursors.clear()
+        return node
     }
-}
 
-private fun JsonElement.edited(
-    path: List<String>,
-    depth: Int,
-    whole: Boolean,
-    memo: Memo,
-    change: (JsonElement?) -> JsonElement?,
-): JsonElement {
-    if (depth == path.size) return if (whole) change(this) ?: throw unlanded() else throw unlanded()
-    val key = path[depth]
-    val last = depth == path.size - 1 && !whole
-    val edited = when (this) {
-        is JsonObject -> {
-            val next = if (last) change(this[key]) else (this[key] ?: throw unlanded()).edited(path, depth + 1, whole, memo, change)
-            JsonObject(fields.with(key, next))
-        }
-        is JsonArray -> {
-            val index = key.toIntOrNull()?.takeIf { it in indices } ?: throw unlanded()
-            val items = toTypedArray()
-            items[index] = if (last) change(items[index]) ?: throw unlanded() else items[index].edited(path, depth + 1, whole, memo, change)
-            JsonArray(items.asList())
-        }
-        else -> throw unlanded()
+    private fun gone(node: JsonElement?) {
+        if (node != null) removed.add(node)
     }
-    memo.replaced(this, edited)
-    return edited
+
+    private fun JsonElement.edited(path: List<String>, depth: Int, whole: Boolean, change: (JsonElement?) -> JsonElement?): JsonElement {
+        if (depth == path.size) return if (whole) change(this) ?: throw unlanded() else throw unlanded()
+        val key = path[depth]
+        val last = depth == path.size - 1 && !whole
+        return when (this) {
+            is JsonObject -> {
+                val owner = writable(this)
+                val fields = owner.fields
+                val held = fields[key]
+                val next = if (last) change(held) else (held ?: throw unlanded()).edited(path, depth + 1, whole, change)
+                val at = fields.names.find(key)
+                when {
+                    at >= 0 && next != null -> {
+                        fields.nodes[at] = next
+                        owner
+                    }
+                    at < 0 && next == null -> owner
+                    else -> JsonObject(fields.with(key, next)).also {
+                        written.add(it)
+                        replaced.add(owner to it)
+                    }
+                }
+            }
+            is JsonArray -> {
+                val index = key.toIntOrNull() ?: throw unlanded()
+                val owner = writable(this, index)
+                val items = lists.getValue(owner)
+                if (index !in items.indices) throw unlanded()
+                items[index] = if (last) change(items[index]) ?: throw unlanded() else items[index].edited(path, depth + 1, whole, change)
+                owner
+            }
+            else -> throw unlanded()
+        }
+    }
+
+    private fun writable(node: JsonObject): JsonObject {
+        if (node in written) return node
+        val fields = node.fields
+        return JsonObject(Fields(fields.names, fields.nodes.copyOf())).also {
+            written.add(it)
+            replaced.add(node to it)
+            containers++
+            references += fields.size
+        }
+    }
+
+    private fun writable(node: JsonArray, reaching: Int): JsonArray {
+        cursors[node]?.let {
+            place(lists.getValue(node), it, reaching)
+            return node
+        }
+        if (lists.containsKey(node)) return node
+        val items = ArrayList(node)
+        return JsonArray(items).also {
+            lists[it] = items
+            replaced.add(node to it)
+            containers++
+            references += items.size
+        }
+    }
+
+    private fun splice(node: JsonElement?, at: Int, cut: Int, put: List<JsonElement>): JsonElement {
+        val array = node as? JsonArray ?: throw unlanded()
+        val held = cursors[array]
+        val built: JsonArray
+        val cursor: Cursor
+        val items: ArrayList<JsonElement>
+        if (held != null) {
+            built = array
+            cursor = held
+            items = lists.getValue(array)
+        } else {
+            items = ArrayList(array.size + put.size)
+            built = JsonArray(items)
+            cursor = Cursor(array)
+            lists[built] = items
+            cursors[built] = cursor
+            replaced.add(array to built)
+            containers++
+        }
+        var tail: List<JsonElement> = emptyList()
+        var gone = 0
+        if (at < items.size) {
+            val moved = ArrayList(items.subList(at, items.size))
+            items.subList(at, items.size).clear()
+            gone = minOf(cut, moved.size)
+            for (index in 0 until gone) removed.add(moved[index])
+            tail = moved.subList(gone, moved.size)
+            references += tail.size
+        } else {
+            place(items, cursor, at - 1)
+            if (items.size != at) throw unlanded()
+        }
+        val end = cursor.next + cut - gone
+        if (end > cursor.source.size) throw unlanded()
+        for (index in cursor.next until end) removed.add(cursor.source[index])
+        cursor.next = end
+        items.addAll(put)
+        items.addAll(tail)
+        references += put.size
+        return built
+    }
+
+    private fun place(items: ArrayList<JsonElement>, cursor: Cursor, index: Int) {
+        while (items.size <= index && cursor.next < cursor.source.size) {
+            items.add(cursor.source[cursor.next++])
+            references++
+        }
+    }
 }
 
 internal fun unlanded(): ClientException = ClientException.EmbeddedException(
@@ -480,6 +584,11 @@ internal class Memo {
         if (made.isEmpty()) return
         was[new] = old
         replaced.add(old)
+    }
+
+    fun replay(landing: Landing) {
+        for ((old, new) in landing.replaced) replaced(old, new)
+        for (node in landing.removed) removed(node)
     }
 
     fun removed(node: JsonElement?) {

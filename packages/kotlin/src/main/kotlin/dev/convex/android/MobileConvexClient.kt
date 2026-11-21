@@ -16,6 +16,7 @@ import dev.convex.embedded.wire.WatchEdit
 import dev.convex.embedded.wire.WireException
 import dev.convex.embedded.wire.WireFailure
 import dev.convex.embedded.wire.Writer
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.CancellationException
@@ -282,7 +283,11 @@ class MobileConvexClient(
             tree = null
             if (edits != null) {
                 val node = try {
-                    puts?.let { held?.landing(edits, it, memo) }
+                    puts?.let {
+                        val landing = Landing()
+                        held?.let { base -> landing.apply(base, edits, tree(Native.jsonWrite(it)) as? JsonArray ?: throw unlanded()) }
+                            ?.also { memo.replay(landing) }
+                    }
                 } catch (_: Exception) {
                     null
                 }
