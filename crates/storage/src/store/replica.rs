@@ -113,6 +113,7 @@ impl Txn<'_> {
             for kind in [
                 OriginKind::PushEnvelope,
                 OriginKind::QueuedBase,
+                OriginKind::QueuedHolds,
                 OriginKind::QueuedRuntimes,
                 OriginKind::PushAuthor,
             ] {

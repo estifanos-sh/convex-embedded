@@ -717,6 +717,73 @@ fn pending_row(dir: &Path, n: usize) -> Result<u64, StorageError> {
     Ok(held(&store)?.saturating_sub(before) / n)
 }
 
+/// The bytes the origin keyspace holds once `n` pushes, each inserting a row of its own, have
+/// settled with the next already queued: one push stays pending, so what the store keeps of the
+/// settled ones is what it fails to let go.
+fn settled_bases(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let store = open_notes(dir, &format!("scale-settled-bases-{n}"))?;
+    let mut previous: Option<(String, i64)> = None;
+    for at in 0..=n {
+        let mutation = format!("m{at}");
+        store.run().start(RunStart {
+            device: false,
+            args: Some(Value::Object(Object::new())),
+            call: None,
+            push: Some(RunPush {
+                mutation_id: mutation.clone(),
+                function: "notes:put".to_owned(),
+                id_paths: Vec::new(),
+                schema_hash: "0".repeat(64),
+                module_graph_hash: "0".repeat(64),
+                handed: None,
+                declared: Vec::new(),
+            }),
+        })?;
+        stage(
+            &store,
+            &RunWrite::Insert {
+                table: NOTES.to_owned(),
+                id: note(at),
+                root: true,
+            },
+            "text",
+            at,
+        )?;
+        let seq = store
+            .run()
+            .finish(RunFinish::Returned {
+                result: None,
+                commit_ts: false,
+                effects: RunEffects::default(),
+                changes: false,
+            })?
+            .commit_seq;
+        if let Some((held, held_seq)) = previous.take() {
+            settle(
+                &store,
+                &held,
+                held_seq,
+                RemoteSettlementOutcome::Applied {
+                    ids: Vec::new(),
+                    dropped: Vec::new(),
+                    schedules: Vec::new(),
+                    projections: Vec::new(),
+                    revisions: std::sync::Arc::from(Vec::new()),
+                    committed_at: None,
+                },
+            )?;
+        }
+        previous = Some((mutation, seq));
+    }
+    Ok(store
+        .maintenance()
+        .tally()?
+        .into_iter()
+        .filter(|(label, ..)| label.contains("rigin"))
+        .map(|(_, _, keys, values)| keys + values)
+        .sum())
+}
+
 /// The bytes the store holds for each of `n` rows one held page lands, its retained result
 /// splicing each row in as a paginated query's page does, `disclosed` its collaborative field.
 fn holding(dir: &Path, n: usize, disclosed: bool) -> Result<u64, StorageError> {
@@ -1073,6 +1140,14 @@ pub(crate) fn bytes(dir: &Path) -> Result<bool, StorageError> {
         1_000,
         pending_row(dir, 1_000)?,
         pending_row(dir, 10_000)?,
+    );
+    flat &= super::flat(
+        "B7",
+        "settled row's base",
+        "origin bytes held, one push pending",
+        100,
+        settled_bases(dir, 100)?,
+        settled_bases(dir, 1_000)?,
     );
     Ok(flat)
 }

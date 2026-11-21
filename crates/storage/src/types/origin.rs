@@ -56,6 +56,8 @@ pub(crate) enum Origin {
     QueuedBase(value::Value),
     /// A partition's queued runtimes, by the place a push names.
     QueuedRuntimes(Vec<crate::push::Runtime>),
+    /// The held pushes beyond the first that name a row, whose queued base stays while any does.
+    QueuedHolds(u64),
     /// The worker whose page made a queued push.
     PushAuthor(String),
 }
@@ -69,6 +71,7 @@ impl Origin {
             Self::QueuedBase(_) => OriginKind::QueuedBase,
             Self::QueuedRuntimes(_) => OriginKind::QueuedRuntimes,
             Self::PushAuthor(_) => OriginKind::PushAuthor,
+            Self::QueuedHolds(_) => OriginKind::QueuedHolds,
         }
     }
 
@@ -81,6 +84,7 @@ impl Origin {
             Self::Marker => record.flag(false),
             Self::QueuedBase(image) => record.value(image),
             Self::PushAuthor(worker) => record.text(worker),
+            Self::QueuedHolds(pushes) => record.int(pushes.cast_signed()),
             Self::QueuedRuntimes(runtimes) => {
                 runtimes
                     .iter()
@@ -142,6 +146,7 @@ impl Origin {
             }
             OriginKind::RemoteProjection => Self::projection(&mut values)?,
             OriginKind::QueuedBase => Self::QueuedBase(values.value()?),
+            OriginKind::QueuedHolds => Self::QueuedHolds(values.int()?.cast_unsigned()),
             OriginKind::QueuedRuntimes => {
                 let count = values.count()?;
                 let mut runtimes = Vec::with_capacity(count.min(values.remaining()));

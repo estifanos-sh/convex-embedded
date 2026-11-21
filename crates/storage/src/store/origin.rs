@@ -220,9 +220,10 @@ impl Txn<'_> {
 
     /// Holds `push` as the store keeps it: its runtime once among the partition's queued runtimes,
     /// and each image as what its write changed against its row's queued base, the row's image in
-    /// the first push the queue held for it since it was last empty, which a row the queue holds
-    /// no base for takes from this one. Both stay until the queue empties ([`Self::queued_drain`]),
-    /// so a push writes neither unless it brings a runtime or a row the queue has not held.
+    /// the first push the queue held for it since no held push named it, which a row the queue holds
+    /// no base for takes from this one, and counts each later push naming the row. The
+    /// runtime stays until the queue empties ([`Self::queued_drain`]), the base until the last push
+    /// naming its row settles ([`Self::queued_release`]).
     pub(super) fn queued_hold(&self, push: &mut Push) -> Result<(), StorageError> {
         let mut runtimes =
             self.queued_runtimes(self.driver.generation(), &self.identity_key.read())?;
@@ -262,6 +263,8 @@ impl Txn<'_> {
                 }
                 None => return Err(unheld()),
                 Some(base) => {
+                    let again = self.queued_holds_read(&key)? + 1;
+                    self.origin_record_put(&key, &Origin::QueuedHolds(again))?;
                     let (changed, absent) = changed(&base, whole)?;
                     *value = Value::Object(changed);
                     if !absent.is_empty() {
@@ -277,6 +280,28 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// The push `mutation_id` settles: each row it names loses one hold, and a row no other held
+    /// push names loses its base.
+    pub(super) fn queued_release(&self, mutation_id: &str) -> Result<(), StorageError> {
+        let Some(push) = self.queued_push_held(mutation_id)? else {
+            return Ok(());
+        };
+        for image in &push.after_images {
+            let Image::Value { table, row_id, .. } = image else {
+                continue;
+            };
+            let key = origin_key(&[table.as_bytes(), row_id.as_bytes()]);
+            match self.queued_holds_read(&key)? {
+                0 => {
+                    self.origin_delete_held(OriginKind::QueuedBase, &key)?;
+                }
+                1 => self.origin_delete_held(OriginKind::QueuedHolds, &key)?,
+                again => self.origin_record_put(&key, &Origin::QueuedHolds(again - 1))?,
+            }
+        }
+        Ok(())
+    }
+
     /// The queue of the active partition is empty: its runtimes and its rows' bases go with it.
     pub(super) fn queued_drain(&self) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
@@ -284,6 +309,7 @@ impl Txn<'_> {
             if keys.remote_pending(&identity)? == 0 {
                 let generation = keys.generation;
                 keys.origin_clear(generation, &identity, OriginKind::QueuedBase as i64)?;
+                keys.origin_clear(generation, &identity, OriginKind::QueuedHolds as i64)?;
                 keys.origin_clear(generation, &identity, OriginKind::QueuedRuntimes as i64)?;
             }
             Ok(())
@@ -386,6 +412,28 @@ impl Txn<'_> {
         {
             None => Ok(Vec::new()),
             Some(Origin::QueuedRuntimes(runtimes)) => Ok(runtimes),
+            Some(_) => Err(unheld()),
+        }
+    }
+
+    /// The held pushes beyond the first that name the row `key` names in the active partition.
+    fn queued_holds_read(&self, key: &[u8]) -> Result<u64, StorageError> {
+        let identity = self.identity_key.read();
+        let record = self.driver.keys(&mut |keys| {
+            keys.origin_read(
+                keys.generation,
+                &identity,
+                OriginKind::QueuedHolds as i64,
+                key,
+            )
+        })?;
+        drop(identity);
+        match record
+            .map(|record| Origin::decode(record.kind, &record.payload))
+            .transpose()?
+        {
+            None => Ok(0),
+            Some(Origin::QueuedHolds(holds)) => Ok(holds),
             Some(_) => Err(unheld()),
         }
     }

@@ -888,6 +888,7 @@ impl Txn<'_> {
             .outbox_stage(crate::outbox::Frame::Settled(vec![op_id.to_owned()]))?;
         let push_watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}");
         self.watermark_delete(&push_watermark)?;
+        self.queued_release(op_id)?;
         self.origin_delete(OriginKind::PushEnvelope, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushAuthor, op_id.as_bytes())?;
         self.queued_drain()
