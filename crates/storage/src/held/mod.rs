@@ -250,6 +250,7 @@ impl Chars {
     }
 
     /// The handle of a local cell, by its record and index.
+    #[must_use]
     pub fn local(&self, record: i64, index: u32) -> Option<Handle> {
         self.records.get(&record)?.handle(index)
     }
