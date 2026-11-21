@@ -9,6 +9,7 @@ import { type Frontier, type Op, Row } from "../../sequence/fold/row";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Log, type Logged } from "./log";
+import { Marks } from "./marks";
 import { type Listed as Carried, Tail } from "./tail";
 import { Routes } from "./route";
 import { View } from "./view";
@@ -45,7 +46,7 @@ interface Loaded extends Stored {
 
 export interface Read {
   readonly held: Map<string, Promise<Stored>>;
-  readonly marks: Map<string, Promise<Doc<"fieldSeeded"> | null>>;
+  readonly marks: Map<string, Marks>;
   readonly tail: Tail;
 }
 
@@ -173,13 +174,10 @@ export class Lists {
     read?: Read,
     after?: View,
   ): Promise<{ mark: Doc<"fieldSeeded"> | undefined; undercut: Doc<"fieldSeeded">[] }> {
-    const newest = read?.marks.get(slot) ?? Lists.#marks(db, field, slot).order("desc").first();
-    read?.marks.set(slot, newest);
-    const head = await newest;
-    if (head === null) return { mark: undefined, undercut: [] };
-    if (Lists.#stands(head, rows, after)) return { mark: head, undercut: [] };
+    const marks = read?.marks.get(slot) ?? new Marks(db, field, slot);
+    read?.marks.set(slot, marks);
     const undercut: Doc<"fieldSeeded">[] = [];
-    for await (const mark of Lists.#marks(db, field, slot).order("desc")) {
+    for await (const mark of marks.walk()) {
       if (Lists.#stands(mark, rows, after)) return { mark, undercut };
       undercut.push(mark);
     }

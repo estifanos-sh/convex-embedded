@@ -7,8 +7,8 @@ import { Absorbed, absorbedValidator } from "./absorbed";
 import { Bytes } from "./bytes";
 import { Log, type Logged } from "./log";
 import { View } from "./view";
-import type { Doc } from "../server";
 import type { Stored } from "./lists";
+import type { Marks } from "./marks";
 import type {
   Absorbed as AbsorbedLaw,
   Adopted,
@@ -65,7 +65,7 @@ export class Tail {
   readonly absorbed: Map<string, Absorbed>;
   readonly #absorbs = new Set<string>();
   readonly seeds = new Map<string, Promise<Stored>>();
-  readonly marks = new Map<string, Promise<Doc<"fieldSeeded"> | null>>();
+  readonly marks = new Map<string, Marks>();
   readonly #given = new Map<string, boolean>();
   readonly #listed: Set<string>;
   readonly #covered: View;

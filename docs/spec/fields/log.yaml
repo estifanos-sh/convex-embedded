@@ -1293,7 +1293,8 @@ Listed:
     row where none does, so it costs that seed and the rows past it. A moved seed therefore leaves the
     last in place, each under a mark naming its last row, the rows the slot's seeds have taken, its
     frontier and its stamp, and a read finds its seed by the marks, newest first, which a view at the newest
-    takes in one. A settle that moves a seed deletes the oldest mark, and its seed, whose neighbours
+    takes in one; a push writes no mark, so its folds read each mark of a slot once, by a seek past the
+    one after it, however many of them walk it. A settle that moves a seed deletes the oldest mark, and its seed, whose neighbours
     stand closer to each other than the later of them stands to the newest, one for the one it
     wrote, for deleting a seed reads it and a settle's cost does not follow the history behind it:
     seeds kept two apart stand at least twice as far from the newest, so a slot keeps about twice
