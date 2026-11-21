@@ -216,8 +216,8 @@ pub(super) struct Deployment {
 }
 
 impl Deployment {
-    fn new(seed: &str, bound: Bound, random: u32) -> Self {
-        let field = Container::new(seed, bound, Control::None);
+    fn new(seed: &str, bound: Bound, random: u32) -> Out<Self> {
+        let field = Container::new(seed, bound, Control::None)?;
         let mut ever = FxHashSet::default();
         for seg in &field.head().text.segs {
             for k in 0..seg.len {
@@ -231,7 +231,7 @@ impl Deployment {
             counter: 0,
             nonce: 1,
         };
-        Self {
+        Ok(Self {
             field,
             writers: Writers::default(),
             rows: Vec::new(),
@@ -267,7 +267,7 @@ impl Deployment {
             flip_next: FxHashSet::default(),
             history: vec![(control, seed.to_owned())],
             outside: 0,
-        }
+        })
     }
 
     pub(super) fn idle(&self) -> bool {
@@ -1010,7 +1010,7 @@ impl World {
             seed_ids.push(id);
             text.push(id_char(id));
         }
-        let deployment = Deployment::new(&text, BOUND, seed.wrapping_mul(7919).wrapping_add(13));
+        let deployment = Deployment::new(&text, BOUND, seed.wrapping_mul(7919).wrapping_add(13))?;
         let mut devices = Vec::new();
         let mut ledger = Ledger::default();
         for index in 0..config.devices {

@@ -30,12 +30,13 @@ use value::{Limits, Reader, Refusal, Value, Writer as Bytes};
 use super::flush::{Doc, Flush, Stored, Writing, mapped, shape, unmapped, unshape};
 use super::record::{Mutation, Pair, Phase, Version};
 
+use super::BOUND;
 use super::undo::undone;
 use super::view::{inc_of, lost};
 use crate::error::StorageError;
 
 /// A device's fold never re-keys or splits: its chunks are the deployment's, and only the
-/// deployment's fold writes new incarnations (docs/spec/fields/log.yaml, Paged).
+/// deployment's fold and a first state write new incarnations (docs/spec/fields/merge.yaml, Born).
 const UNBOUNDED: Bound = Bound {
     bytes: usize::MAX,
     chars: usize::MAX,
@@ -183,12 +184,15 @@ impl Docs {
             .unwrap_or_else(|| Chunk::new(inc, Text::default()))
     }
 
-    /// An empty container of `content` as the deployment starts it: one incarnation, a list's or
-    /// a tree's holding no item beside its one index chunk, and a keyed one's one chunk.
-    fn empty(content: Content) -> Result<Self, StorageError> {
+    /// An empty container of `content` as the deployment starts it (`Container.empty`), its
+    /// documents numbered past `next`, the field's one counter: one incarnation, a list's or a
+    /// tree's holding no item beside its one index chunk, and a keyed one's one chunk.
+    fn empty(content: Content, next: &mut Inc) -> Result<Self, StorageError> {
+        *next += 1;
+        let number = *next;
         let mut docs = Self {
             router: Router::new(vec![Entry {
-                inc: 1,
+                inc: number,
                 version: 0,
                 chars: 0,
             }]),
@@ -197,17 +201,18 @@ impl Docs {
         match content {
             Content::Keyed => {
                 docs.router = Router::default();
-                docs.directory = Directory::empty(1);
+                docs.directory = Directory::empty(number);
             }
             Content::List | Content::Tree => {
-                docs.chunks
-                    .insert(1, Chunk::list(1, Text::default(), Items::default()));
-                let mut next = 1;
+                docs.chunks.insert(
+                    number,
+                    Chunk::list(number, Text::default(), Items::default()),
+                );
                 let empty = ItemId {
                     author: Author::deployment(Who::Index(0)),
                     counter: 0,
                 };
-                let (index, ids) = list::index(Vec::new(), &UNBOUNDED, &mut next, 0, empty)
+                let (index, ids) = list::index(Vec::new(), &BOUND, next, 0, empty)
                     .map_err(crate::fields::engine)?;
                 docs.index = index;
                 for ids in ids {
@@ -384,6 +389,12 @@ impl Views for Shown<'_> {
 impl Containers {
     /// The field as no answer holds it yet: each container empty.
     pub fn empty(kind: Kind) -> Result<Self, StorageError> {
+        Self::first(kind, &mut 0)
+    }
+
+    /// The field's containers empty, numbered from the field's one counter `next` in address order
+    /// as the deployment's first state numbers them.
+    fn first(kind: Kind, next: &mut Inc) -> Result<Self, StorageError> {
         let addresses = fold::addresses(&kind);
         let mut kinds = Vec::with_capacity(addresses.len());
         let mut contents = Vec::with_capacity(addresses.len());
@@ -391,7 +402,7 @@ impl Containers {
         for address in &addresses {
             let inner = kind_at(&kind, address)?;
             let content = Content::of(&inner).map_err(crate::fields::engine)?;
-            head.push(Docs::empty(content)?);
+            head.push(Docs::empty(content, next)?);
             contents.push(content);
             kinds.push(inner);
         }
@@ -516,6 +527,21 @@ impl Containers {
         records: &[&Pending],
         traced: &mut Vec<(i64, usize, Read)>,
     ) -> Result<Option<StorageError>, StorageError> {
+        self.fold_cut(before, ground, over, records, traced, None)
+    }
+
+    /// [`Containers::fold_into`], each container finished under [`BOUND`] with its re-keys and
+    /// splits numbered from the field's counter `next` when one is given: a first state's cut
+    /// (docs/spec/fields/merge.yaml, Born). Without one it never re-keys.
+    fn fold_cut(
+        &self,
+        before: &[Option<Docs>],
+        ground: &[Docs],
+        over: &mut [Docs],
+        records: &[&Pending],
+        traced: &mut Vec<(i64, usize, Read)>,
+        mut next: Option<&mut Inc>,
+    ) -> Result<Option<StorageError>, StorageError> {
         let mut refusal = None;
         let own = self.own_index();
         for (at, head) in self.head.iter().enumerate() {
@@ -580,9 +606,13 @@ impl Containers {
                 }
                 traced.extend(fold.traced().into_iter().map(|doc| (*counter, at, doc)));
             }
-            let mut next = Inc::MAX;
+            let mut never = Inc::MAX;
+            let (bound, counter) = match next.as_deref_mut() {
+                Some(next) => (&BOUND, next),
+                None => (&UNBOUNDED, &mut never),
+            };
             let folded = fold
-                .finish(&UNBOUNDED, &mut next, 0)
+                .finish(bound, counter, 0)
                 .map_err(crate::fields::engine)?;
             for chunk in folded.chunks {
                 docs.chunks.insert(chunk.inc, chunk);
@@ -1550,19 +1580,23 @@ impl Containers {
     /// then adopted into them as an outside write, as the deployment's first state adopts it
     /// (build5.md §2.2), under the outside writer's author at the dictionary's first index.
     pub fn seed(kind: Kind, value: &Value) -> Result<Self, StorageError> {
-        let mut field = Self::empty(kind)?;
         let mut next = 0;
+        let mut field = Self::first(kind, &mut next)?;
+        let mut counter = 0;
         let edits = fold::diff(
             &field.kind,
             &field.shown(&[]),
             value,
             Author::device(Who::Index(0)),
-            &mut next,
+            &mut counter,
             levels(&[]),
         )
         .map_err(crate::fields::engine)?;
         if !edits.is_empty() {
-            field.headed(&Pending::new(0, Mutation::default(), 0, 0, edits))?;
+            field.headed(
+                &Pending::new(0, Mutation::default(), 0, 0, edits),
+                Some(&mut next),
+            )?;
         }
         field.unsaved_shapes = (0..field.head.len()).collect();
         Ok(field)
@@ -1571,10 +1605,17 @@ impl Containers {
     /// `record` folded into the head as a fold of the deployment's would: each document it moved
     /// replaced in the head, the view folding again over it. Answers each container it moved as
     /// it stood before, for a base before it.
-    fn headed(&mut self, record: &Pending) -> Result<Landing, StorageError> {
+    fn headed(
+        &mut self,
+        record: &Pending,
+        next: Option<&mut Inc>,
+    ) -> Result<Landing, StorageError> {
         let mut landing = Landing::default();
         let mut over = vec![Docs::default(); self.head.len()];
-        if let Some(refused) = self.fold_into(&[], &[], &mut over, &[record], &mut Vec::new())? {
+        let cut = next.is_some();
+        if let Some(refused) =
+            self.fold_cut(&[], &[], &mut over, &[record], &mut Vec::new(), next)?
+        {
             return Err(refused);
         }
         for (at, folded) in over.into_iter().enumerate() {
@@ -1614,6 +1655,10 @@ impl Containers {
             head.router = folded.router;
             head.index = folded.index;
             head.directory = folded.directory;
+            if cut {
+                let Docs { chunks, router, .. } = head;
+                chunks.retain(|inc, _| router.holds(*inc));
+            }
             self.unsaved_shapes.insert(at);
             let content = *self.contents.get(at).ok_or_else(|| lost("container"))?;
             landing.keep(at, content, was, head, &touched);
@@ -1633,7 +1678,7 @@ impl Containers {
             .ok_or_else(|| lost("record"))?;
         self.unsaved_records.insert(counter);
         self.unnote(counter);
-        let landing = self.headed(&record)?;
+        let landing = self.headed(&record, None)?;
         self.sequence += 1;
         self.retained.insert(self.sequence, landing);
         self.collect();

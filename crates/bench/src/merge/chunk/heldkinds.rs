@@ -50,13 +50,28 @@ pub(super) struct Hosted {
 }
 
 impl Hosted {
+    /// The deployment holding `field`'s head, its counter past every number the head's
+    /// documents hold, as the field's first state counts (docs/spec/fields/merge.yaml, Born).
     pub(super) fn new(field: &Containers) -> Self {
+        let next = field
+            .head
+            .iter()
+            .flat_map(|docs| {
+                docs.router
+                    .entries()
+                    .iter()
+                    .map(|entry| entry.inc)
+                    .chain(docs.index.shelves().iter().map(|shelf| shelf.number))
+                    .chain(docs.directory.shelves().iter().map(|shelf| shelf.number))
+            })
+            .max()
+            .unwrap_or(0);
         Self {
             addresses: field.addresses.clone(),
             contents: field.contents.clone(),
             kinds: field.kinds.clone(),
             docs: field.head.clone(),
-            next: 2,
+            next,
             version: 0,
             rekeys: 0,
         }

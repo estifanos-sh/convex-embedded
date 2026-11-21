@@ -48,7 +48,7 @@ fn held(error: storage::StorageError) -> String {
 /// A head of about `chars` chars: half a seed, half typed by ten writers in runs of five chars at
 /// random places, folded a hundred records at a time.
 fn typed(chars: usize, random: &mut Random) -> Out<Container> {
-    let mut field = Container::new(&".".repeat(chars / 2), BOUND, Control::None);
+    let mut field = Container::new(&".".repeat(chars / 2), BOUND, Control::None)?;
     let mut writers = Writers::default();
     let mut counters = [0i64; 10];
     let mut typed = 0;
@@ -357,7 +357,7 @@ fn reopen(records: usize) -> Out<Value> {
     let store = opened(&db)?;
     let mut written = Written::default();
     let mut field = Chars::seed(&seed).map_err(held)?;
-    let mut deployment = Deployment::new(&seed, BOUND);
+    let mut deployment = Deployment::new(&seed, BOUND)?;
     let me = writer(1);
     let mut folded_records = 0;
     let (mut jumps, mut jumped_wrong) = (0usize, 0usize);
@@ -468,7 +468,7 @@ fn feed(chars: usize) -> Out<Value> {
     let mut random = Random::new(19);
     let seed = ".".repeat(chars);
     let mut field = Chars::seed(&seed).map_err(held)?;
-    let mut deployment = Deployment::new(&seed, BOUND);
+    let mut deployment = Deployment::new(&seed, BOUND)?;
     let other = writer(2);
     let mut counter = 0i64;
     let landings = 200;
@@ -552,7 +552,7 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
         })
         .sum();
     let authored_steps = steps(&field) - steps0;
-    let mut deployment = Deployment::new("ab", BOUND);
+    let mut deployment = Deployment::new("ab", BOUND)?;
     let me = writer(1);
     let (mut sent, mut calls, mut deepest) = (0usize, 0usize, 0usize);
     loop {

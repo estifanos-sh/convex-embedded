@@ -1,7 +1,8 @@
 /**
  * The fold of a chunked field (build2.md §6, build3.md §1 and §3, build4.md §4, §8, §9, build5.md
- * §2 and §4): in one transaction it adopts an outside write first, then applies its slice's
- * records in cursor and counter order, each judged alone; a record that cannot apply on its own
+ * §2 and §4): in one transaction it adopts an outside write first, finished under the bound on its
+ * own so a device's seed of it is the state its records fold over ({@link Born}), then applies its
+ * slice's records in cursor and counter order, each judged alone; a record that cannot apply on its own
  * cause is flipped, its ops and its correction removed together, and the rest stand at their keys
  * ("a flip is a later write of the field"). It deletes each wholly folded row, a document its
  * slice's range read holds in the transaction's cache, and inserts one marker a row that flipped a
@@ -25,7 +26,7 @@ import { Records } from "./records";
 import { type Store, stored } from "./store";
 import { type Cursor, UNFOLDED, type Version, sameVersion, digest } from "./version";
 import type { Collected, Holding, Settled, Wedged } from "../../../../../docs/spec/fields/log.yaml";
-import type { Last, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Born, Last, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 
 /** Why a fold flips a record, and the code its marker carries (build4.md §4, build5.md §4.3). */
 export const FLIPS = {
@@ -189,10 +190,12 @@ export class Folding {
     if (asked.value === undefined) return await this.#orphans(asked, control);
     const given = { n: control.writers };
     const adopter = field.adopter(asked.value);
+    const counter = control.version.counter + 1;
     let changed = false;
     if (adopter !== undefined) {
       await this.#index(field, adopter.hex, given);
       await field.adopted(asked.value);
+      await this.#write(field, field.finish(counter));
       changed = true;
     }
     const narrowed = control.narrowed;
@@ -268,7 +271,6 @@ export class Folding {
     if (!changed && !outside) return { kind: "idle" };
     const doubled =
       narrowed === undefined || narrowed === 0 || applied < limit ? undefined : 2 * narrowed;
-    const counter = control.version.counter + 1;
     const value = await field.value(asked.value);
     const folded = field.finish(counter);
     const version: Version = { counter, nonce: this.store.nonce() };

@@ -196,7 +196,9 @@ pub(super) struct Container {
 }
 
 impl Container {
-    pub(super) fn new(seed: &str, bound: Bound, control: Control) -> Self {
+    /// The text `seed` as its first state, born under `bound` (docs/spec/fields/merge.yaml,
+    /// Born): one chunk of incarnation 1 cut by the fold's own re-key.
+    pub(super) fn new(seed: &str, bound: Bound, control: Control) -> Out<Self> {
         let run: Run = Rc::from([El::Inc(1)].as_slice());
         let segs = if seed.is_empty() {
             Vec::new()
@@ -207,15 +209,32 @@ impl Container {
         let chars = u32::try_from(chunk.text.chars()).unwrap_or(u32::MAX);
         let mut store = Store::default();
         store.chunks.insert(1, chunk);
-        Self {
-            router: Router::new(vec![Entry {
+        let maps = Maps::default();
+        let mut next = 1;
+        let mut fold = Fold::new(
+            Content::Text,
+            Router::new(vec![Entry {
                 inc: 1,
                 version: 0,
                 chars,
             }]),
+            &maps,
+            &mut store,
+        );
+        fold.chunk(1).map_err(fault)?;
+        let born = fold.finish(&bound, &mut next, 0).map_err(fault)?;
+        store.reads = 0;
+        for map in &born.maps {
+            store.chunks.remove(&map.inc);
+        }
+        for chunk in born.chunks {
+            store.chunks.insert(chunk.inc, chunk);
+        }
+        Ok(Self {
+            router: born.router,
             store,
-            maps: Maps::default(),
-            next: 1,
+            maps,
+            next,
             version: 1,
             bound,
             content: Content::Marks,
@@ -228,7 +247,7 @@ impl Container {
             renumbered: 0,
             kept: 0,
             met: 0,
-        }
+        })
     }
 
     /// One fold over records in commit order, a record's ops in order. A record is its name
@@ -581,7 +600,7 @@ impl World {
         random: Random,
         refuse: f64,
         control: Control,
-    ) -> Self {
+    ) -> Out<Self> {
         let mut seed = String::new();
         let mut seed_ids = Vec::new();
         let mut next_id = 0;
@@ -590,8 +609,8 @@ impl World {
             seed.push(id_char(next_id));
             next_id += 1;
         }
-        Self {
-            field: Container::new(&seed, bound, control),
+        Ok(Self {
+            field: Container::new(&seed, bound, control)?,
             writers: Writers::default(),
             rows: Vec::new(),
             folded: HashSet::new(),
@@ -606,7 +625,7 @@ impl World {
             quiet: false,
             letters: false,
             at_folds: Faults::default(),
-        }
+        })
     }
 
     pub(super) fn fold(&mut self) -> Out<()> {

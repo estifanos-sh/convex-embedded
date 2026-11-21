@@ -60,8 +60,8 @@ pub(super) struct Deployment {
 }
 
 impl Deployment {
-    pub(super) fn new(seed: &str, bound: Bound) -> Self {
-        let field = Container::new(seed, bound, Control::None);
+    pub(super) fn new(seed: &str, bound: Bound) -> Out<Self> {
+        let field = Container::new(seed, bound, Control::None)?;
         let mut ever = FxHashSet::default();
         for seg in &field.head().text.segs {
             for k in 0..seg.len {
@@ -71,7 +71,7 @@ impl Deployment {
                 ));
             }
         }
-        Self {
+        Ok(Self {
             field,
             writers: Writers::default(),
             queued: Vec::new(),
@@ -86,7 +86,7 @@ impl Deployment {
             claims: 0,
             resent: 0,
             translated: 0,
-        }
+        })
     }
 
     /// The check: a record whose insert names a key the head ever held, or a run not its
@@ -407,7 +407,7 @@ impl Contract {
             seed_ids.push(id);
             text.push(id_char(id));
         }
-        let mut deployment = Deployment::new(&text, bound);
+        let mut deployment = Deployment::new(&text, bound)?;
         deployment.lag = config.lag;
         let mut devices = Vec::new();
         for index in 0..config.devices {

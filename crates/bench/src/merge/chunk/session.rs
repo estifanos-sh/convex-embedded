@@ -226,7 +226,7 @@ fn session(config: &Config) -> Out<serde_json::Value> {
         chars: usize::MAX,
         runs: Bound::RUNS,
     };
-    let mut world = World::new(2000, bound, Random::new(config.seed), 0.0, Control::None);
+    let mut world = World::new(2000, bound, Random::new(config.seed), 0.0, Control::None)?;
     let mut random = Random::new(config.seed.wrapping_mul(7919).wrapping_add(13));
 
     // Before the session: the indexed members typed online, so the field's dictionary holds them.

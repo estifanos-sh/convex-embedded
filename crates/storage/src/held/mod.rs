@@ -21,7 +21,8 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::key::{El, Run, Who, author, resolve};
+use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
+use sequence::chunk::key::{El, Inc, Run, Who, author, resolve};
 use sequence::chunk::map::{Map, Maps};
 use sequence::chunk::op::Op;
 use sequence::chunk::router::{Entry, Router};
@@ -39,6 +40,27 @@ pub use view::{Cell, Count, Handle, Keyed, Piece, State, View};
 
 use crate::error::StorageError;
 use view::{inc_of, lost};
+
+/// The deployment's chunk bound (`BOUND` in `component/chunked/container.ts`), which a first state
+/// is born under (docs/spec/fields/merge.yaml, Born).
+// docs/spec/fields/log.yaml, Paged
+pub const BOUND: Bound = Bound {
+    bytes: 4096,
+    chars: 4096,
+    runs: Bound::RUNS,
+};
+
+/// The one chunk a seed's cut reads, moved out rather than copied.
+struct Seed(Option<Chunk>);
+
+impl Chunks for Seed {
+    fn read(&mut self, inc: Inc) -> Result<Chunk, sequence::Error> {
+        Ok(self
+            .0
+            .take()
+            .unwrap_or_else(|| Chunk::new(inc, Text::default())))
+    }
+}
 
 /// Work a call did, counted: what the gates read in place of time.
 #[derive(Clone, Copy, Debug, Default)]
@@ -92,9 +114,9 @@ pub struct Chars {
 }
 
 impl Chars {
-    /// The field as its seed: one incarnation holding the value at offsets `0..n` of run
-    /// `[Inc(1)]`, which every device and the deployment build alike when no chunk is stored
-    /// (build4.md §8).
+    /// The field as its seed, born under the bound (docs/spec/fields/merge.yaml, Born): the value
+    /// at offsets `0..n` of run `[Inc(1)]`, cut by the fold's own re-key, which every device and
+    /// the deployment build alike when no chunk is stored.
     pub fn seed(value: &str) -> Result<Self, StorageError> {
         let run: Run = Rc::from([El::Inc(1)].as_slice());
         let segs = if value.is_empty() {
@@ -109,7 +131,17 @@ impl Chars {
             version: 0,
             chars,
         }]);
-        Self::install(router, &[chunk], Maps::default())
+        let maps = Maps::default();
+        let mut seed = Seed(Some(chunk));
+        let mut fold = Fold::new(Content::Text, router, &maps, &mut seed);
+        fold.chunk(1).map_err(crate::fields::engine)?;
+        let mut next = 1;
+        let folded = fold
+            .finish(&BOUND, &mut next, 0)
+            .map_err(crate::fields::engine)?;
+        let mut chunks = folded.chunks;
+        chunks.sort_by_key(|chunk| folded.router.rank(chunk.inc).unwrap_or(usize::MAX));
+        Self::install(folded.router, &chunks, maps)
     }
 
     /// The field as an answer's chunks, in router order.

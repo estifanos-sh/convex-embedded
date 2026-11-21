@@ -396,7 +396,7 @@ fn inserted(deployment: &Deployment, at: usize, counter: &mut i64) -> Out<Vec<Op
 fn landed(long: usize, n: usize) -> Out<(u64, u64)> {
     let seed = ".".repeat(long);
     let mut field = Chars::seed(&seed).map_err(held)?;
-    let mut deployment = Deployment::new(&seed, BOUND);
+    let mut deployment = Deployment::new(&seed, BOUND)?;
     let other = writer(2);
     let mut counter = 0i64;
     let ops = inserted(&deployment, long / 2, &mut counter)?;
@@ -434,7 +434,7 @@ fn keystrokes(long: usize, seeded: bool) -> Out<(u64, u64)> {
     let seed = ".".repeat(long);
     let mut field = Chars::seed(&seed).map_err(held)?;
     if !seeded {
-        let mut deployment = Deployment::new(&seed, BOUND);
+        let mut deployment = Deployment::new(&seed, BOUND)?;
         let mut counter = 0i64;
         let ops = inserted(&deployment, long / 2, &mut counter)?;
         deployment.queue(writer(2), counter, ops);

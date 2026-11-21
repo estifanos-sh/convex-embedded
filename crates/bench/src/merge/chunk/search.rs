@@ -261,7 +261,7 @@ fn fuzz(seed: u32, o: &Config, control: Control, marks: bool) -> Out<Ran> {
         chars: NONE,
         runs: o.runs,
     };
-    let mut world = World::new(o.seed_len, bound, Random::new(seed), o.refuse, control);
+    let mut world = World::new(o.seed_len, bound, Random::new(seed), o.refuse, control)?;
     let mut devices: Vec<Dev> = (0..o.devices)
         .map(|index| Dev::new(index + 1, &world))
         .collect();

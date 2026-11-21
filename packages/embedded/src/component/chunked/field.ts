@@ -40,13 +40,14 @@ import { Values } from "../../sequence/values";
 import type { Writer } from "../../sequence/id";
 import type { Kept, Moved } from "./applied";
 import { Authors } from "./authors";
-import { Container, type Holding } from "./container";
+import { BOUND, Container, type Holding } from "./container";
 import type { Further } from "./further";
 import { Part } from "./part";
 import { type Fields, type Reads, stored } from "./store";
 import { Subtrees } from "./subtrees";
 import { FIRST, UNFOLDED, digest } from "./version";
 import type { Nesting, Plain } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Born } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 import type { Applied } from "../../../../../docs/spec/fields/log.yaml";
 
@@ -222,12 +223,27 @@ export class Field {
     return new Field(control, kind, store);
   }
 
-  /** The first state of an unstarted text: its value as one chunk of incarnation 1, the
-   * incarnation's own run, a pure function of the value (build4.md §8). */
-  static seed(this: void, value: string): { router: Router; chunk: Chunk } {
+  /** The first state of an unstarted text, born under {@link BOUND} ({@link Born}): its value as
+   * one chunk of incarnation 1, the incarnation's own run, cut by the fold's own re-key, a pure
+   * function of the value (build4.md §8) that a device seeding the field builds alike. */
+  static seed(
+    this: void,
+    value: string,
+  ): { router: Router; chunks: readonly Chunk[]; next: number } {
     const segs = value.length === 0 ? [] : [Seg.of([{ kind: "inc", inc: 1 }], 0, value)];
-    const chunk = new Chunk(1, new Text(segs));
-    return { router: new Router([{ inc: 1, version: 0, chars: chunk.text.chars }]), chunk };
+    let seed: Chunk | undefined = new Chunk(1, new Text(segs));
+    const router = new Router([{ inc: 1, version: 0, chars: seed.text.chars }]);
+    const fold = new Fold("text", router, new KeyMaps(), {
+      read: (inc) => {
+        const read = seed ?? new Chunk(inc, new Text());
+        seed = undefined;
+        return read;
+      },
+    });
+    fold.chunk(1);
+    const next = { inc: 1 };
+    const folded = fold.finish(BOUND, next, 0);
+    return { router: folded.router, chunks: folded.chunks, next: next.inc };
   }
 
   /** The first state of an unstarted field: a text's {@link seed}; any other kind's containers
@@ -247,17 +263,22 @@ export class Field {
     if (kind.kind === "text") {
       if (typeof value !== "string")
         throw new EmbeddedInvalidArgumentError("a text field's value is a string");
-      const { router, chunk } = Field.seed(value);
+      const { router, chunks, next } = Field.seed(value);
+      const head = chunks.find((chunk) => chunk.inc === router.first);
+      if (head === undefined)
+        throw new EmbeddedInvariantError("chunked: a seed with no head chunk");
       return {
         control: {
           ...common,
           digest: digest(value),
           router: stored(Field.router(router)),
-          head: stored(chunk.encode()),
-          next: 2,
+          head: stored(head.encode()),
+          next,
           bytes: utf8(value),
         },
-        bodies: [],
+        bodies: chunks
+          .filter((chunk) => chunk !== head)
+          .map((chunk) => ({ inc: chunk.inc, holding: "chunk", chunk: chunk.encode() })),
       };
     }
     const next = { inc: 0 };

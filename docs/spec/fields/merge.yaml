@@ -422,3 +422,16 @@ Holds:
     later records then fold over it, so a record keyed against an incarnation a landing after that
     version made finds it.
   from: [Unlogged, fields/base.Device, principles.OnePath]
+
+Born:
+  rule: >-
+    A held field's first state is born under the page bound (fields/log.yaml, Paged): a text's
+    value as one chunk of incarnation 1, every other kind's empty containers numbered in address
+    order from the field's one counter with the row's value adopted into them, then every chunk of
+    it past the bound re-keyed and split by the fold's own finish, its incarnations and index chunks
+    numbered on from that counter. It is a pure function of the value, so a device seeding a field
+    it holds no chunk of builds the deployment's first state document for document and keys against
+    incarnations the deployment holds, and no device fold mints one. A fold that adopts an outside
+    write finishes the adoption under the bound before its records apply, so the state a device
+    seeded from that write is the one they fold over.
+  from: [Holds, Unlogged, fields/log.Paged, principles.OnePath, principles.Cost]

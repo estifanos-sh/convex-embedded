@@ -78,7 +78,7 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
             i,
             Node {
                 parent,
-                content: Container::new(&".".repeat(chars), bound, Control::None),
+                content: Container::new(&".".repeat(chars), bound, Control::None)?,
             },
         );
         live.push(i);
@@ -185,7 +185,7 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
                         nid,
                         Node {
                             parent,
-                            content: Container::new(&".".repeat(chars), bound, Control::None),
+                            content: Container::new(&".".repeat(chars), bound, Control::None)?,
                         },
                     );
                     live.push(nid);

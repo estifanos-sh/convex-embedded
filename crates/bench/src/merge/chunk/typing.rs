@@ -67,8 +67,8 @@ fn keystroke(d: &mut Dev, world: &mut World, caret: &mut usize, deletes: f64) ->
 #[expect(clippy::too_many_lines, reason = "one run and its counts")]
 pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
     let seed: String = ".".repeat(run.seed);
-    let mut world = World::new(0, run.bound, Random::new(1), 0.0, Control::None);
-    world.field = super::world::Container::new(&seed, run.bound, Control::None);
+    let mut world = World::new(0, run.bound, Random::new(1), 0.0, Control::None)?;
+    world.field = super::world::Container::new(&seed, run.bound, Control::None)?;
     world.quiet = true;
     world.letters = true;
     let mut devices: Vec<Dev> = (0..run.writers)

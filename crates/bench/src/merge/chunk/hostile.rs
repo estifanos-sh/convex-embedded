@@ -22,7 +22,7 @@ fn ten() -> Out<World> {
         chars: usize::MAX,
         runs: usize::MAX,
     };
-    let mut world = World::new(5, bound, Random::new(1), 0.0, Control::None);
+    let mut world = World::new(5, bound, Random::new(1), 0.0, Control::None)?;
     let mut d = Dev::new(1, &world);
     for at in [1, 3, 5, 7, 9] {
         d.kind(&mut world, at, 1)?;

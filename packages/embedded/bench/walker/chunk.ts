@@ -145,7 +145,18 @@ class Container {
     const segs = seed.length === 0 ? [] : [Seg.of([Element.inc(1)], 0, seed)];
     const chunk = new Chunk(1, new Text(segs));
     this.store.chunks.set(1, chunk);
-    this.router = new Router([{ inc: 1, version: 0, chars: chunk.text.chars }]);
+    const fold = new Fold(
+      "text",
+      new Router([{ inc: 1, version: 0, chars: chunk.text.chars }]),
+      this.maps,
+      this.store,
+    );
+    fold.chunk(1);
+    const born = fold.finish(this.bound, this.next, 0);
+    for (const map of born.maps) this.store.chunks.delete(map.inc);
+    for (const each of born.chunks) this.store.chunks.set(each.inc, each);
+    this.store.reads = 0;
+    this.router = born.router;
   }
 
   /** One fold, giving each record's writer an index in the field's dictionary `writers` at its

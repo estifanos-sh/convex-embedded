@@ -146,7 +146,7 @@ impl World {
         }
         Ok(Self {
             config,
-            deployment: Deployment::new(&text, BOUND),
+            deployment: Deployment::new(&text, BOUND)?,
             devices,
             random: Random::new(seed),
             next_id: SEED,

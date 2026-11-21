@@ -692,17 +692,16 @@ each, and that text decoded and typed into inside every stretch, within n log n 
 n and 10n bytes (Q10); and a map appended to a list of 99 and 8,191 maps, flat (G19)
 (docs/spec/principles.yaml, Cost).
 
-Known red, each a bug its own lane fixes, never a bound to loosen: in `chunk laws` a tree's placement
-past its diff, one allocation and about 500 bytes a node (Q15); a tree move, one allocation and about
-21 bytes written a node of the moved subtree, its document rewritten whole (G20); a churned text's
-chunk bytes a surviving piece, 7.58 at 1k afresh against 12.47 and 21.24 after churn from a peak of
-10k and 100k, where c times log2 of the peak allows 10.11 and 12.64 (G21: the keys grow faster than
-the logarithm of the peak; cause not measured); and a keystroke into a text held as its seed, about
-0.14 bytes allocated a char it holds (20, seeded). In `fold laws`: overlapping stretches, 82x
-allocations and 93x work at 10n, as the fold keeps a map of keys for each scalar a mark covers
-(`Text::marks`, n stretches of n scalars; M1), and their reopened text, 80x allocations (M2); a mark
-allocating 13 copies of its value's encoding (Q10); and an append to a list of maps, its bytes
-allocated 16x for 82x the list (G19).
+Known red, each a bug its own lane fixes, never a bound to loosen: in `chunk laws` a tree move of a
+1,000-node subtree, 310 allocations and 5,205 bytes written in 3 documents against 63 and 108 for a
+1-node one, each document under the page bound (G20); and a churned text's chunk bytes a surviving
+piece, 7.58 at 1k afresh against 12.47 and 21.24 after churn from a peak of 10k and 100k, where c
+times log2 of the peak allows 10.11 and 12.64 (G21: the keys grow faster than the logarithm of the
+peak; cause not measured). In `fold laws`: overlapping stretches, 82x allocations and 93x work at
+10n, as the fold keeps a map of keys for each scalar a mark covers (`Text::marks`, n stretches of n
+scalars; M1), and their reopened text, 80x allocations (M2); a mark allocating 13 copies of its
+value's encoding (Q10); and an append to a list of maps, its bytes allocated 16x for 82x the list
+(G19).
 
 ### Shapes
 
