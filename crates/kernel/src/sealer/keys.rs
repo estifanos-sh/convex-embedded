@@ -883,48 +883,61 @@ impl Keys {
             });
         }
         let root = held.ring.root().ok_or(Unopened::Forged)?;
-        if !held.senders.contains_key(&(at, handle)) {
-            let generation = Self::generation(held, at).map(|(key, _)| key.clone());
-            let Some(generation_key) = generation else {
-                return Err(Unopened::Pending("generation"));
-            };
-            let generation_holder = generation_key.holder().map_err(|_| Unopened::Forged)?;
-            let mut lower = [0; KEY_ID];
-            lower[..HANDLE].copy_from_slice(&handle);
-            let found = held
-                .records
-                .get(&at)
-                .and_then(|records| records.range(lower..).next())
-                .filter(|(id, _)| id[..HANDLE] == handle)
-                .map(|(id, bytes)| (*id, bytes.clone()));
-            let Some((id, bytes)) = found else {
-                held.asked.insert(at);
-                return Err(wait("sender record"));
-            };
-            let record = sender_of(&bytes).ok_or(Unopened::Forged)?;
-            let log = held.ring.log.as_ref().ok_or(Unopened::Forged)?;
-            let key = log
-                .sender(
-                    &self.holdings,
-                    (&generation_key, &generation_holder),
-                    &id,
-                    &record,
-                )
-                .map_err(|_| Unopened::Forged)?;
-            self.counted.unwrapped += 1;
-            held.senders.insert((at, handle), key);
-        }
-        let key = held.senders.get(&(at, handle)).ok_or(Unopened::Forged)?;
+        let bound = Bound::new(&root, place.0, place.1).map_err(|_| Unopened::Forged)?;
         let mut out = Vec::new();
-        Bound::new(&root, place.0, place.1)
-            .and_then(|bound| {
-                bound
-                    .open(&Place::Value(None), key, envelope, &mut out)
-                    .map(<[u8]>::len)
-            })
-            .map_err(|_| Unopened::Forged)?;
-        self.counted.opened += 1;
-        Ok(out)
+        if let Some(key) = held.senders.get(&(at, handle)) {
+            bound
+                .open(&Place::Value(None), key, envelope, &mut out)
+                .map_err(|_| Unopened::Forged)?;
+            self.counted.opened += 1;
+            return Ok(out);
+        }
+        let generation = Self::generation(held, at).map(|(key, _)| key.clone());
+        let Some(generation_key) = generation else {
+            return Err(Unopened::Pending("generation"));
+        };
+        let generation_holder = generation_key.holder().map_err(|_| Unopened::Forged)?;
+        let mut lower = [0; KEY_ID];
+        lower[..HANDLE].copy_from_slice(&handle);
+        let log = held.ring.log.as_ref().ok_or(Unopened::Forged)?;
+        let mut named = false;
+        // docs/spec/sync/keys.yaml, Sender: every record whose id the handle prefixes, in id
+        // order, since any member may file one under a chosen id.
+        for (id, bytes) in held
+            .records
+            .get(&at)
+            .into_iter()
+            .flat_map(|records| records.range(lower..))
+            .take_while(|(id, _)| id[..HANDLE] == handle)
+        {
+            named = true;
+            let Some(record) = sender_of(bytes) else {
+                continue;
+            };
+            let Ok(key) = log.sender(
+                &self.holdings,
+                (&generation_key, &generation_holder),
+                id,
+                &record,
+            ) else {
+                continue;
+            };
+            self.counted.unwrapped += 1;
+            out.clear();
+            if bound
+                .open(&Place::Value(None), &key, envelope, &mut out)
+                .is_ok()
+            {
+                held.senders.insert((at, handle), key);
+                self.counted.opened += 1;
+                return Ok(out);
+            }
+        }
+        if named {
+            return Err(Unopened::Forged);
+        }
+        held.asked.insert(at);
+        Err(wait("sender record"))
     }
 
     /// docs/spec/sync/keys.yaml, Added: `user` joins the audience row `row` of `table`, by the id
