@@ -50,6 +50,8 @@
  *   does (S8);
  * - `finds` counts the elements `find` visits a placing of `u` and `10u` typed units and a cut of
  *   `m` and `10m` mark stretches, as `walker/finds.ts` does (G6, G7);
+ * - `collected` counts the tombstones each step of a collect pass clearing `d` and `10d`
+ *   documents a field walks, as `walker/collected.ts` does (G2);
  * - `written` counts what a shared run of `r` and `10r` records patching one row touches a
  *   record, as `walker/written.ts` does (S3);
  * - `split` opens a page whose rows exceed one transaction's reads or one return and reads its
@@ -83,6 +85,7 @@ import { SeatCost } from "./walker/seats";
 import { SliceCost } from "./walker/sliced";
 import { PreparedCost } from "./walker/prepared";
 import { FindCost } from "./walker/finds";
+import { CollectCost } from "./walker/collected";
 import { WrittenCost } from "./walker/written";
 import { WalkCost } from "./walker/walkcost";
 import { WalkParity } from "./walker/walkparity";
@@ -201,6 +204,10 @@ if (command === "scale") {
   if (!flat) process.exitCode = 1;
 } else if (command === "finds") {
   const { lines, flat } = await FindCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "collected") {
+  const { lines, flat } = await CollectCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "written") {
