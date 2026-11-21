@@ -161,7 +161,47 @@ impl Sealer {
             return false;
         };
         self.keys = Keys::load(partition, user, seed, held).ok();
+        self.queued(store);
         self.keys.is_some()
+    }
+
+    /// docs/spec/sync/keys.yaml, Added: the memberships each push this device queued and the
+    /// deployment has not answered inserted, owed again at open, so a debt lasts exactly while its
+    /// record does (docs/spec/storage/outbox.md).
+    fn queued(&mut self, store: &EmbeddedStore) {
+        let Some(keys) = self.keys.as_mut() else {
+            return;
+        };
+        let envelope = store.remote().envelope();
+        let mut previous: Option<(i64, String)> = None;
+        while let Ok(Some(queued)) =
+            envelope.after(previous.as_ref().map(|(seq, id)| (*seq, id.as_str())))
+        {
+            let push = queued.push;
+            for insert in &push.inserts {
+                let Some(readers) = self.readers.get(&insert.table) else {
+                    continue;
+                };
+                let written = push.after_images.iter().find_map(|image| match image {
+                    storage::push::Image::Value {
+                        table,
+                        row_id,
+                        value,
+                        ..
+                    } if *table == insert.table && *row_id == insert.local_id => Some(value),
+                    _ => None,
+                });
+                let Some(doc) = written else {
+                    continue;
+                };
+                let audience = doc.get(&readers.audience).and_then(Value::as_str);
+                let user = doc.get(&readers.field).and_then(Value::as_str);
+                if let (Some(audience), Some(user)) = (audience, user) {
+                    keys.owe(&readers.table, audience, user, readers.verified);
+                }
+            }
+            previous = Some((push.commit_seq, push.mutation_id));
+        }
     }
 
     /// docs/spec/fields/sealed.yaml, Call: seals each of `sealed`'s arguments in `args` in place,
