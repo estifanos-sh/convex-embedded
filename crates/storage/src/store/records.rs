@@ -1359,16 +1359,21 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             &sequence::chunk::keyed::Directory::empty(1),
         )?),
     ));
-    flush.docs.push((
+    let ids = sequence::chunk::items::Ids::new(
         1,
-        crate::held::Doc::Ids,
-        1,
-        Some(
-            sequence::chunk::items::Ids::new(1, Vec::new())
-                .encode()
-                .map_err(crate::fields::engine)?,
-        ),
-    ));
+        vec![sequence::chunk::items::Placed {
+            id: sequence::chunk::items::ItemId {
+                author: sequence::chunk::key::Author::device(sequence::chunk::key::Who::Index(0)),
+                counter: 1,
+            },
+            run: Rc::from([sequence::chunk::key::El::Inc(1)].as_slice()),
+            off: 0,
+            node: None,
+        }],
+    );
+    for (doc, number, bytes) in crate::held::paged::Paged::default().ids(1, 1, Some(&ids))? {
+        flush.docs.push((1, doc, number, bytes));
+    }
     flush.docs.push((
         1,
         crate::held::Doc::Slots,

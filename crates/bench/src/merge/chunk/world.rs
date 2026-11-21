@@ -17,6 +17,7 @@ use sequence::chunk::map::Maps;
 use sequence::chunk::marks::{Marks, Stretch};
 use sequence::chunk::mint::mint;
 use sequence::chunk::op::Op;
+use sequence::chunk::pages::Pages;
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Seg, Span, Text, count};
 use sequence::chunk::writers::Writers;
@@ -82,9 +83,10 @@ pub(super) fn ratio(n: usize, d: usize) -> f64 {
 }
 
 /// The bytes of a chunk's segments section: its keys, apart from its marks and its chars.
-pub(super) fn key_bytes(segs: &[Seg]) -> Out<usize> {
+pub(super) fn key_bytes(segs: &Pages<Seg>) -> Out<usize> {
     let mut out = value::Writer::new();
-    sequence::chunk::codec::segments(&mut out, segs).map_err(fault)?;
+    let segs: Vec<Seg> = segs.iter().cloned().collect();
+    sequence::chunk::codec::segments(&mut out, &segs).map_err(fault)?;
     Ok(out.finish().len())
 }
 

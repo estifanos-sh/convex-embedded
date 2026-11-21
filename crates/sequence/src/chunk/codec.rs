@@ -27,6 +27,7 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 use super::items::{Item, Items};
 use super::key::{Author, El, Inc, Minter, Run, Who};
 use super::marks::Marks;
+use super::pages::Weighed;
 use super::router::Router;
 use super::text::{Seg, Span, Text};
 
@@ -181,11 +182,17 @@ pub(super) fn read_run(
 
 /// A chunk's or a map's segments, its incarnation not spelled.
 pub fn segments(out: &mut Bytes, segs: &[Seg]) -> Result<(), crate::Error> {
-    segments_as(out, segs, Names::Indexed)
+    segments_as(out, segs.len(), segs.iter(), Names::Indexed)
 }
 
-fn segments_as(out: &mut Bytes, segs: &[Seg], names: Names) -> Result<(), crate::Error> {
-    out.count(segs.len());
+/// `count` segments in order.
+fn segments_as<'a>(
+    out: &mut Bytes,
+    count: usize,
+    segs: impl Iterator<Item = &'a Seg>,
+    names: Names,
+) -> Result<(), crate::Error> {
+    out.count(count);
     let mut prev: Option<&Seg> = None;
     for seg in segs {
         let same = run(out, &seg.run, prev.map(|prev| &*prev.run), 1, names)?;
@@ -340,7 +347,7 @@ impl Chunk {
                 let at = self.text.upper(router, &keys.key())?;
                 let lo = at.saturating_sub(1);
                 let hi = (at + 1).min(self.text.segs.len());
-                let segs = self.text.segs.get(lo..hi).unwrap_or_default().to_vec();
+                let segs: Vec<Seg> = self.text.segs.range(lo..hi).cloned().collect();
                 Some((lo, segs, self.text.segs.len()))
             }
             None => None,
@@ -384,19 +391,14 @@ impl Chunk {
         };
         let (lo, at) = (piece.index, piece.at);
         let window = journal.is_some().then(|| {
-            let segs = self
-                .text
-                .segs
-                .get(lo..=last.index)
-                .unwrap_or_default()
-                .to_vec();
+            let segs: Vec<Seg> = self.text.segs.range(lo..last.index + 1).cloned().collect();
             (segs, self.text.segs.len())
         });
         if at >= self.listed()?.list.len() {
             return Err(unlisted());
         }
         self.text.remove(&held);
-        let item = self.listed()?.list.remove(at);
+        let item = self.listed()?.list.remove(at).ok_or_else(unlisted)?;
         if let (Some(journal), Some((segs, before))) = (journal, window) {
             let len = segs.len() + self.text.segs.len() - before;
             journal.push(Patch {
@@ -450,7 +452,7 @@ impl Chunk {
                 if at + count > list.len() {
                     return Err(unlisted());
                 }
-                list.drain(at..at + count);
+                list.splice(at..at + count, []);
             }
             Was::Taken { at, item } => {
                 if at > list.len() {
@@ -608,11 +610,11 @@ impl Chunk {
     }
 
     fn write_spelled(&self, out: &mut Bytes, names: Names) -> Result<(), crate::Error> {
-        segments_as(out, &self.text.segs, names)?;
+        segments_as(out, self.text.segs.len(), self.text.segs.iter(), names)?;
         if let Some(items) = &self.items {
             return items.write(out);
         }
-        segments_as(out, &self.ahead.segs, names)?;
+        segments_as(out, self.ahead.segs.len(), self.ahead.segs.iter(), names)?;
         self.marks.write(out, self.text.chars())?;
         out.str(&self.text.render());
         Ok(())
@@ -717,4 +719,15 @@ impl Chunk {
 #[inline(never)]
 fn unlisted() -> crate::Error {
     crate::Error::mismatch("a list's op on a chunk that holds no items")
+}
+
+impl Weighed for Seg {
+    fn bytes(&self) -> usize {
+        let mut out = Bytes::measure();
+        run(&mut out, &self.run, None, 1, Names::Indexed).map_or_default(|_| {
+            out.i64(self.off);
+            out.count(self.len);
+            out.size() + self.text.len()
+        })
+    }
 }

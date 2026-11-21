@@ -175,7 +175,7 @@ impl List {
         for (at, group) in values.chunks(per.max(1)).enumerate() {
             let inc = u32::try_from(at + 1).unwrap_or(u32::MAX);
             let run: Run = Rc::from([El::Inc(inc)].as_slice());
-            let items = group
+            let items: Vec<Item> = group
                 .iter()
                 .map(|value| Item {
                     id: ItemId {
@@ -191,7 +191,7 @@ impl List {
                 len: group.len(),
                 text: String::new(),
             }]);
-            chunks.push(Chunk::list(inc, keys, Items { list: items }));
+            chunks.push(Chunk::list(inc, keys, Items { list: items.into() }));
         }
         if chunks.is_empty() {
             chunks.push(Chunk::list(1, Text::default(), Items::default()));
@@ -299,7 +299,7 @@ impl List {
                 items.extend(held.list.iter().cloned());
             }
         }
-        Chunk::list(0, Text::new(segs), Items { list: items })
+        Chunk::list(0, Text::new(segs), Items { list: items.into() })
     }
 
     /// docs/spec/sync/reset.md, Ids

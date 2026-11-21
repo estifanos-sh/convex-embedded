@@ -396,10 +396,11 @@ pub fn remint(
     let mut entries = Vec::new();
     for chunk in chunks.iter_mut() {
         let items = chunk.items.as_mut().ok_or_else(itemless)?;
-        let mut list = items.list.iter_mut();
+        let mut list = std::mem::take(&mut items.list).into_iter();
+        let mut minted = Vec::with_capacity(chunk.text.chars());
         for seg in &chunk.text.segs {
             for at in 0..seg.len {
-                let item = list.next().ok_or_else(unitemed)?;
+                let mut item = list.next().ok_or_else(unitemed)?;
                 item.id = ItemId {
                     author,
                     counter: *counter,
@@ -411,11 +412,13 @@ pub fn remint(
                     off: seg.off + count(at),
                     node: None,
                 });
+                minted.push(item);
             }
         }
         if list.next().is_some() {
             return Err(unitemed());
         }
+        items.list = minted.into();
     }
     let empty = ItemId {
         author,

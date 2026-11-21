@@ -10,9 +10,8 @@ use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::Content;
 use sequence::chunk::items::{Item, ItemId, Placed};
 use sequence::chunk::key::{Inc, Run};
-use sequence::chunk::list;
 use sequence::chunk::op::Op;
-use sequence::chunk::text::Span;
+use sequence::chunk::text::{Seg, Span, count};
 use value::Value;
 
 use super::containers::Docs;
@@ -22,10 +21,11 @@ use super::containers::Docs;
 pub(super) fn undone(content: Content, was: &Docs, now: &Docs, touched: &[Inc]) -> Vec<Op> {
     let mut olds: Vec<&Chunk> = was.chunks.values().collect();
     olds.sort_by_key(|chunk| chunk.inc);
-    let news: Vec<&Chunk> = touched
+    let mut news: Vec<&Chunk> = touched
         .iter()
         .filter_map(|inc| now.chunks.get(inc))
         .collect();
+    news.sort_by_key(|chunk| chunk.inc);
     match content {
         Content::Text | Content::Marks => chars(content, &olds, &news),
         Content::List | Content::Tree => items(content, was, now, &olds, &news),
@@ -48,21 +48,44 @@ fn spans(chunk: &Chunk) -> Vec<Span> {
 
 fn chars(content: Content, olds: &[&Chunk], news: &[&Chunk]) -> Vec<Op> {
     let mut ops = Vec::new();
-    let held: Vec<Span> = news.iter().flat_map(|chunk| spans(chunk)).collect();
+    let (lo, ln) = (segs_forward(olds).count(), segs_forward(news).count());
+    let (prefix, suffix) = if content == Content::Marks {
+        (0, 0)
+    } else {
+        let prefix = segs_forward(olds)
+            .zip(segs_forward(news))
+            .take_while(|(was, now)| was == now)
+            .count();
+        let suffix = segs_forward(olds)
+            .rev()
+            .zip(segs_forward(news).rev())
+            .take(lo.min(ln) - prefix)
+            .take_while(|(was, now)| was == now)
+            .count();
+        (prefix, suffix)
+    };
+    let held: Vec<Span> = segs_forward(news)
+        .skip(prefix)
+        .take(ln - prefix - suffix)
+        .map(|seg| Span {
+            run: Run::clone(&seg.run),
+            off: seg.off,
+            len: seg.len,
+        })
+        .collect();
     if !held.is_empty() {
         ops.push(Op::Delete { spans: held });
     }
-    for chunk in olds {
-        for seg in &chunk.text.segs {
-            ops.push(Op::Insert {
-                spans: vec![Span {
-                    run: Run::clone(&seg.run),
-                    off: seg.off,
-                    len: seg.len,
-                }],
-                text: seg.text.clone(),
-            });
-        }
+    let replaced = segs_forward(olds).skip(prefix).take(lo - prefix - suffix);
+    for seg in replaced {
+        ops.push(Op::Insert {
+            spans: vec![Span {
+                run: Run::clone(&seg.run),
+                off: seg.off,
+                len: seg.len,
+            }],
+            text: seg.text.clone(),
+        });
     }
     if content != Content::Marks {
         return ops;
@@ -113,20 +136,46 @@ fn placed<'a>(docs: &'a Docs, id: &ItemId) -> Option<&'a Placed> {
 /// A list's or a tree's items: each the landing moved or changed put back at its key with its
 /// value (a tree's under its parent), each it dropped put back, parents before their children,
 /// and each it added dropped.
-fn items(content: Content, was: &Docs, now: &Docs, olds: &[&Chunk], news: &[&Chunk]) -> Vec<Op> {
+fn items<'a>(
+    content: Content,
+    was: &Docs,
+    now: &Docs,
+    olds: &[&'a Chunk],
+    news: &[&'a Chunk],
+) -> Vec<Op> {
     let tree = content == Content::Tree;
-    let then: Vec<(Span, &Item)> = list::keyed(olds);
-    let standing: FxHashMap<ItemId, (Span, &Item)> = list::keyed(news)
-        .into_iter()
-        .map(|(key, item)| (item.id, (key, item)))
-        .collect();
-    let kept: FxHashSet<ItemId> = then.iter().map(|(_, item)| item.id).collect();
     let parent = |id: &ItemId| {
         placed(was, id)
             .or_else(|| placed(now, id))
             .and_then(|placed| placed.node.as_ref())
             .and_then(|node| node.parent)
     };
+    let hung = |id: &ItemId| {
+        placed(now, id)
+            .and_then(|placed| placed.node.as_ref())
+            .and_then(|node| node.parent)
+    };
+    let same = |(was, now): &(Keyed<'_>, Keyed<'_>)| {
+        was == now && (!tree || parent(&was.2.id) == hung(&was.2.id))
+    };
+    let (prefix, lo, ln) = middle(olds, news, &same);
+    let span = |(run, off, item): Keyed<'a>| {
+        (
+            Span {
+                run: Run::clone(run),
+                off,
+                len: 1,
+            },
+            item,
+        )
+    };
+    let then: Vec<(Span, &Item)> = forward(olds).skip(prefix).take(lo).map(span).collect();
+    let standing: FxHashMap<ItemId, (Span, &Item)> = forward(news)
+        .skip(prefix)
+        .take(ln)
+        .map(|keyed| (keyed.2.id, span(keyed)))
+        .collect();
+    let kept: FxHashSet<ItemId> = then.iter().map(|(_, item)| item.id).collect();
     let mut ops = Vec::new();
     let mut dropped: Vec<(usize, Span, &Item)> = Vec::new();
     for (key, item) in &then {
@@ -176,6 +225,67 @@ fn items(content: Content, was: &Docs, now: &Docs, olds: &[&Chunk], news: &[&Chu
     added.sort_by(ItemId::order);
     ops.extend(added.into_iter().map(|id| Op::Drop { id }));
     ops
+}
+
+/// The segments of `chunks` in their order.
+fn segs_forward<'a>(chunks: &[&'a Chunk]) -> impl DoubleEndedIterator<Item = &'a Seg> {
+    chunks.iter().flat_map(|chunk| chunk.text.segs.iter())
+}
+
+/// An item of a list's chunks with its key: the key's run and offset.
+type Keyed<'a> = (&'a Run, i64, &'a Item);
+
+/// Where the items `olds` and `news` hold apart from those they share at either end, as `same`
+/// answers, start, and how many of each there are.
+fn middle(
+    olds: &[&Chunk],
+    news: &[&Chunk],
+    same: &dyn Fn(&(Keyed<'_>, Keyed<'_>)) -> bool,
+) -> (usize, usize, usize) {
+    let total = |chunks: &[&Chunk]| -> usize {
+        chunks
+            .iter()
+            .filter_map(|chunk| chunk.items.as_ref())
+            .map(|items| items.list.len())
+            .sum()
+    };
+    let (lo, ln) = (total(olds), total(news));
+    let prefix = forward(olds)
+        .zip(forward(news))
+        .take_while(|pair| same(pair))
+        .count();
+    let suffix = backward(olds)
+        .zip(backward(news))
+        .take(lo.min(ln) - prefix)
+        .take_while(|pair| same(pair))
+        .count();
+    (prefix, lo - prefix - suffix, ln - prefix - suffix)
+}
+
+/// The items of `chunks` in their order, each with its key.
+fn forward<'a>(chunks: &[&'a Chunk]) -> impl Iterator<Item = Keyed<'a>> {
+    chunks.iter().flat_map(|chunk| {
+        let keys = chunk
+            .text
+            .segs
+            .iter()
+            .flat_map(|seg| (0..seg.len).map(move |at| (&seg.run, seg.off + count(at))));
+        keys.zip(chunk.items.iter().flat_map(|items| items.list.iter()))
+            .map(|((run, off), item)| (run, off, item))
+    })
+}
+
+/// [`forward`] from the last item back.
+fn backward<'a>(chunks: &[&'a Chunk]) -> impl Iterator<Item = Keyed<'a>> {
+    chunks.iter().rev().flat_map(|chunk| {
+        let keys = chunk.text.segs.iter().rev().flat_map(|seg| {
+            (0..seg.len)
+                .rev()
+                .map(move |at| (&seg.run, seg.off + count(at)))
+        });
+        keys.zip(chunk.items.iter().flat_map(|items| items.list.iter().rev()))
+            .map(|((run, off), item)| (run, off, item))
+    })
 }
 
 /// How many ancestors `id` stands under.

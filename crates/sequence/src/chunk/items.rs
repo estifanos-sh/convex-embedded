@@ -31,6 +31,7 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 use super::codec::{Names, read_run, read_slot, run, slot};
 use super::directory::{Directory, Edge, Shelf as Chunk};
 use super::key::{Author, Inc, Key, Minter, Run, Who};
+use super::pages::{Pages, Weighed};
 use crate::error::Error;
 
 /// An item's id: its author and the counter its insert took.
@@ -133,7 +134,7 @@ impl Item {
 /// A list chunk's items, one a position of its keys.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Items {
-    pub list: Vec<Item>,
+    pub list: Pages<Item>,
 }
 
 impl Items {
@@ -146,11 +147,9 @@ impl Items {
 
     /// The items of a chunk whose segments hold `n` keys.
     pub fn read(reader: &mut Reader<'_>, n: usize) -> Result<Self, Refusal> {
-        let mut list = Vec::with_capacity(n.min(reader.rest().len()));
-        for _ in 0..n {
-            list.push(Item::read(reader, Names::Indexed)?);
-        }
-        Ok(Self { list })
+        Ok(Self {
+            list: read_items(reader, n)?.into(),
+        })
     }
 }
 
@@ -278,16 +277,16 @@ pub struct Kept {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Ids {
     pub number: Inc,
-    pub entries: Vec<Placed>,
+    pub entries: Pages<Placed>,
     pub kept: Vec<Kept>,
 }
 
 impl Ids {
     #[must_use]
-    pub const fn new(number: Inc, entries: Vec<Placed>) -> Self {
+    pub fn new(number: Inc, entries: Vec<Placed>) -> Self {
         Self {
             number,
-            entries,
+            entries: Pages::from(entries),
             kept: Vec::new(),
         }
     }
@@ -355,17 +354,22 @@ impl Ids {
     }
 
     pub fn write(&self, out: &mut Bytes) -> Result<(), Error> {
-        out.bool(
-            self.entries
-                .first()
-                .is_some_and(|entry| entry.node.is_some()),
-        );
+        out.bool(self.tree());
         out.count(self.entries.len());
-        let mut prev: Option<&Placed> = None;
-        for entry in &self.entries {
-            entry.write(out, prev)?;
-            prev = Some(entry);
-        }
+        entries(out, self.entries.iter())?;
+        self.write_kept(out)
+    }
+
+    /// Whether its entries hold a tree's nodes.
+    #[must_use]
+    pub fn tree(&self) -> bool {
+        self.entries
+            .first()
+            .is_some_and(|entry| entry.node.is_some())
+    }
+
+    /// What it keeps for items not put yet.
+    pub fn write_kept(&self, out: &mut Bytes) -> Result<(), Error> {
         out.count(self.kept.len());
         for kept in &self.kept {
             kept.id.write(out, Names::Indexed)?;
@@ -402,23 +406,17 @@ impl Ids {
     pub fn read(reader: &mut Reader<'_>, number: Inc) -> Result<Self, Refusal> {
         let tree = reader.bool()?;
         let n = reader.count()?;
-        let mut entries: Vec<Placed> = Vec::with_capacity(n);
-        for _ in 0..n {
-            let id = ItemId::read(reader, Names::Indexed)?;
-            let (run, _) = read_run(
-                reader,
-                entries.last().map(|prev| &prev.run),
-                &[],
-                Names::Indexed,
-            )?;
-            let off = reader.i64()?;
-            let node = if tree {
-                Some(Node::read(reader)?)
-            } else {
-                None
-            };
-            entries.push(Placed { id, run, off, node });
-        }
+        let entries = read_entries(reader, n, tree)?;
+        let kept = Self::read_kept(reader)?;
+        Ok(Self {
+            number,
+            entries: entries.into(),
+            kept,
+        })
+    }
+
+    /// What [`Ids::write_kept`] wrote.
+    pub fn read_kept(reader: &mut Reader<'_>) -> Result<Vec<Kept>, Refusal> {
         let n = reader.count()?;
         let mut kept: Vec<Kept> = Vec::with_capacity(n.min(reader.rest().len()));
         for _ in 0..n {
@@ -440,11 +438,7 @@ impl Ids {
             };
             kept.push(Kept { id, then });
         }
-        Ok(Self {
-            number,
-            entries,
-            kept,
-        })
+        Ok(kept)
     }
 
     pub fn decode(bytes: &[u8], number: Inc) -> Result<Self, Refusal> {
@@ -484,4 +478,71 @@ fn decimal(text: &str) -> Option<u64> {
         && text.bytes().all(|byte| byte.is_ascii_digit())
         && (text == "0" || !text.starts_with('0'));
     canonical.then(|| text.parse().ok()).flatten()
+}
+
+impl Weighed for Item {
+    fn bytes(&self) -> usize {
+        let mut out = Bytes::measure();
+        self.write(&mut out, Names::Indexed)
+            .map_or_default(|()| out.size())
+    }
+}
+
+impl Weighed for Placed {
+    fn bytes(&self) -> usize {
+        let mut out = Bytes::measure();
+        self.write(&mut out, None).map_or_default(|()| out.size())
+    }
+}
+
+/// Index entries in id order, each spelled against the one before it.
+pub fn entries<'a>(
+    out: &mut Bytes,
+    entries: impl Iterator<Item = &'a Placed>,
+) -> Result<(), Error> {
+    let mut prev: Option<&Placed> = None;
+    for entry in entries {
+        entry.write(out, prev)?;
+        prev = Some(entry);
+    }
+    Ok(())
+}
+
+/// `n` entries [`entries`] wrote, a tree's with their nodes.
+pub fn read_entries(reader: &mut Reader<'_>, n: usize, tree: bool) -> Result<Vec<Placed>, Refusal> {
+    let mut entries: Vec<Placed> = Vec::with_capacity(n.min(reader.rest().len()));
+    for _ in 0..n {
+        let id = ItemId::read(reader, Names::Indexed)?;
+        let (run, _) = read_run(
+            reader,
+            entries.last().map(|prev| &prev.run),
+            &[],
+            Names::Indexed,
+        )?;
+        let off = reader.i64()?;
+        let node = if tree {
+            Some(Node::read(reader)?)
+        } else {
+            None
+        };
+        entries.push(Placed { id, run, off, node });
+    }
+    Ok(entries)
+}
+
+/// Items in order, as a list chunk spells them.
+pub fn items<'a>(out: &mut Bytes, items: impl Iterator<Item = &'a Item>) -> Result<(), Error> {
+    for item in items {
+        item.write(out, Names::Indexed)?;
+    }
+    Ok(())
+}
+
+/// `n` items [`items`] wrote.
+pub fn read_items(reader: &mut Reader<'_>, n: usize) -> Result<Vec<Item>, Refusal> {
+    let mut list = Vec::with_capacity(n.min(reader.rest().len()));
+    for _ in 0..n {
+        list.push(Item::read(reader, Names::Indexed)?);
+    }
+    Ok(list)
 }

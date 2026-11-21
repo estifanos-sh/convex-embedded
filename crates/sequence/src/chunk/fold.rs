@@ -27,6 +27,7 @@ use super::map::{Map, Maps, Moved};
 use super::marks::{self, Frame, Marks, Shown, Stretch};
 use super::mint::{Minted, mint};
 use super::op::Op;
+use super::pages::Pages;
 use super::router::{Entry, Router};
 use super::text::{Seg, Span, Text, count};
 use super::tree;
@@ -1355,7 +1356,10 @@ impl Fold<'_> {
             let Some(ids) = self.ids.get_mut(number) else {
                 continue;
             };
-            for entry in &mut ids.entries {
+            for at in 0..ids.entries.len() {
+                let Some(entry) = ids.entries.get(at) else {
+                    continue;
+                };
                 if !replaced.contains(&inc_of(&entry.run)?) {
                     continue;
                 }
@@ -1368,8 +1372,10 @@ impl Fold<'_> {
                 let (Some(key), true) = (pieces.pop(), pieces.is_empty()) else {
                     return Err(unkeyed());
                 };
-                entry.run = key.run;
-                entry.off = key.off;
+                ids.entries.update(at, |entry| {
+                    entry.run = key.run;
+                    entry.off = key.off;
+                });
                 self.changed.insert(*number);
             }
         }
@@ -1426,7 +1432,8 @@ pub(super) fn shelve(
             splits += 1;
             queue.push(number);
             queue.push(*next);
-            let mut made = Ids::new(*next, half);
+            let mut made = Ids::new(*next, Vec::new());
+            made.entries = half;
             made.kept = late;
             held.insert(*next, made);
             held.insert(number, ids);
@@ -1525,11 +1532,14 @@ fn rekey(
         let hi = if index == 0 { cut } else { total };
         let items = match chunk.items.as_ref() {
             Some(items) => Some(Items {
-                list: items
-                    .list
-                    .get(lo..hi)
-                    .ok_or_else(|| Error::mismatch("a re-keyed chunk's items as many as its keys"))?
-                    .to_vec(),
+                list: {
+                    if hi > items.list.len() || lo > hi {
+                        return Err(Error::mismatch(
+                            "a re-keyed chunk's items as many as its keys",
+                        ));
+                    }
+                    items.list.range(lo..hi).cloned().collect()
+                },
             }),
             None => None,
         };
@@ -1611,11 +1621,10 @@ pub fn cut(chunk: &Chunk, maps: &Maps, router: &Router) -> Result<Vec<Chunk>, Er
         let (from, until) = range.unwrap_or((lo, lo));
         to.marks = slice(&chunk.marks, from, until);
         if let (Some(items), Some(cut)) = (chunk.items.as_ref(), to.items.as_mut()) {
-            cut.list = items
-                .list
-                .get(from..until)
-                .ok_or_else(|| Error::mismatch("a chunk's items as many as its keys"))?
-                .to_vec();
+            if until > items.list.len() || from > until {
+                return Err(Error::mismatch("a chunk's items as many as its keys"));
+            }
+            cut.list = items.list.range(from..until).cloned().collect();
         }
         lo = until;
     }
@@ -1830,12 +1839,9 @@ fn value_of(kind: &Kind, view: &View<'_>) -> Result<Value, Error> {
 }
 
 fn joined(view: &View<'_>) -> Text {
-    Text::new(
-        view.chunks
-            .iter()
-            .flat_map(|chunk| chunk.text.segs.iter().cloned())
-            .collect(),
-    )
+    Text {
+        segs: Pages::joined(view.chunks.iter().map(|chunk| &chunk.text.segs)),
+    }
 }
 
 /// How a list's or tree's items of `item` are told apart: an object item by its `_id`, a plain

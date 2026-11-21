@@ -21,7 +21,7 @@ use super::view::{Handle, State, lost};
 use crate::error::StorageError;
 
 /// A document of a held field the store keeps by its number.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Ord, PartialOrd)]
 pub enum Doc {
     Chunk = 0,
     Map = 1,
@@ -29,6 +29,8 @@ pub enum Doc {
     Slots = 3,
     /// A container's router, id index and directory, at number 0.
     Container = 4,
+    /// A page of a list chunk or an index chunk, at the id its header names.
+    Page = 5,
 }
 
 impl Doc {
@@ -40,6 +42,7 @@ impl Doc {
             2 => Some(Self::Ids),
             3 => Some(Self::Slots),
             4 => Some(Self::Container),
+            5 => Some(Self::Page),
             _ => None,
         }
     }
@@ -342,7 +345,7 @@ impl Saved {
                     by_inc.insert(*number, chunk);
                 }
                 Doc::Map => maps.insert(unmapped(bytes)?),
-                Doc::Ids | Doc::Slots => return Err(lost("text field's index")),
+                Doc::Ids | Doc::Slots | Doc::Page => return Err(lost("text field's index")),
             }
         }
         let mut chunks = Vec::new();

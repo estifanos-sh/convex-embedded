@@ -28,6 +28,7 @@ use sequence::{Kind, Writer};
 use value::{Limits, Reader, Refusal, Value, Writer as Bytes};
 
 use super::flush::{Doc, Flush, Stored, Writing, mapped, shape, unmapped, unshape};
+use super::paged::Paged;
 use super::record::{Mutation, Pair, Phase, Version};
 
 use super::BOUND;
@@ -327,6 +328,8 @@ pub struct Containers {
     unsaved_shapes: BTreeSet<usize>,
     unsaved_records: BTreeSet<i64>,
     unsaved_maps: Vec<(usize, Map)>,
+    /// The pages the store holds of each list chunk and index chunk.
+    paged: Paged,
 }
 
 /// The container `address` names in a field of `kind`.
@@ -438,6 +441,7 @@ impl Containers {
             unsaved_shapes: (0..head_len).collect(),
             unsaved_records: BTreeSet::new(),
             unsaved_maps: Vec::new(),
+            paged: Paged::default(),
         })
     }
 
@@ -983,7 +987,12 @@ impl Containers {
         }
         let mut now: FxHashMap<ItemId, &Placed> = FxHashMap::default();
         for number in numbers {
-            for placed in head.ids.get(number).map_or(&[][..], |ids| &ids.entries) {
+            for placed in head
+                .ids
+                .get(number)
+                .into_iter()
+                .flat_map(|ids| ids.entries.iter())
+            {
                 now.insert(placed.id, placed);
             }
         }
@@ -1760,23 +1769,30 @@ impl Containers {
         }
         for (at, doc, number) in std::mem::take(&mut self.unsaved_docs) {
             let docs = self.head.get(at).ok_or_else(|| lost("container"))?;
-            let bytes = match doc {
-                Doc::Chunk => docs
-                    .chunks
-                    .get(&number)
-                    .map(Chunk::encode)
-                    .transpose()
-                    .map_err(crate::fields::engine)?,
-                Doc::Ids => docs
-                    .ids
-                    .get(&number)
-                    .map(Ids::encode)
-                    .transpose()
-                    .map_err(crate::fields::engine)?,
-                Doc::Slots => docs.slots.get(&number).map(Slots::encode),
-                Doc::Map | Doc::Container => None,
+            let content = *self.contents.get(at).ok_or_else(|| lost("container"))?;
+            let written = match doc {
+                Doc::Chunk if matches!(content, Content::List | Content::Tree) => {
+                    self.paged.chunk(at, number, docs.chunks.get(&number))?
+                }
+                Doc::Ids => self.paged.ids(at, number, docs.ids.get(&number))?,
+                Doc::Chunk => vec![(
+                    doc,
+                    number,
+                    docs.chunks
+                        .get(&number)
+                        .map(Chunk::encode)
+                        .transpose()
+                        .map_err(crate::fields::engine)?,
+                )],
+                Doc::Slots => vec![(doc, number, docs.slots.get(&number).map(Slots::encode))],
+                Doc::Map | Doc::Container | Doc::Page => vec![(doc, number, None)],
             };
-            flush.docs.push((ordinal(at)?, doc, number, bytes));
+            let at = ordinal(at)?;
+            flush.docs.extend(
+                written
+                    .into_iter()
+                    .map(|(doc, number, bytes)| (at, doc, number, bytes)),
+            );
         }
         for (at, map) in std::mem::take(&mut self.unsaved_maps) {
             flush
@@ -1803,27 +1819,46 @@ impl Containers {
         field.own = writing.own;
         field.counter = writing.counter;
         field.offs = writing.offs;
+        let mut pages: Vec<FxHashMap<u32, &[u8]>> = vec![FxHashMap::default(); field.head.len()];
+        for (at, doc, id, bytes) in &stored.docs {
+            if *doc == Doc::Page {
+                let at = usize::try_from(*at).map_err(|_| lost("container"))?;
+                pages
+                    .get_mut(at)
+                    .ok_or_else(|| lost("container"))?
+                    .insert(*id, bytes.as_slice());
+                field.paged.stored(*id);
+            }
+        }
         for (at, doc, number, bytes) in &stored.docs {
             let at = usize::try_from(*at).map_err(|_| lost("container"))?;
             let content = *field.contents.get(at).ok_or_else(|| lost("container"))?;
             let docs = field.head.get_mut(at).ok_or_else(|| lost("container"))?;
             let unread = |refusal: Refusal| super::flush::unread("a held doc", &refusal);
+            let held = pages.get(at).ok_or_else(|| lost("container"))?;
             match doc {
                 Doc::Container => {
                     (docs.router, docs.index, docs.directory) = unshape(bytes)?;
                 }
                 Doc::Chunk if matches!(content, Content::List | Content::Tree) => {
-                    docs.chunks
-                        .insert(*number, Chunk::decode_list(bytes, *number).map_err(unread)?);
+                    let chunk = field
+                        .paged
+                        .read_chunk(at, *number, bytes, held)
+                        .map_err(unread)?;
+                    docs.chunks.insert(*number, chunk);
                 }
                 Doc::Chunk => {
                     docs.chunks
                         .insert(*number, Chunk::decode(bytes, *number).map_err(unread)?);
                 }
                 Doc::Ids => {
-                    docs.ids
-                        .insert(*number, Ids::decode(bytes, *number).map_err(unread)?);
+                    let ids = field
+                        .paged
+                        .read_ids(at, *number, bytes, held)
+                        .map_err(unread)?;
+                    docs.ids.insert(*number, ids);
                 }
+                Doc::Page => {}
                 Doc::Slots => {
                     docs.slots
                         .insert(*number, Slots::decode(bytes, *number).map_err(unread)?);

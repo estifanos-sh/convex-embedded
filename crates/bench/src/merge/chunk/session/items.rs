@@ -92,7 +92,7 @@ impl Field {
                     node: tree.then(Node::default),
                 });
             }
-            let items = group
+            let items: Vec<Item> = group
                 .iter()
                 .map(|seed| Item {
                     id: id(*seed),
@@ -105,7 +105,7 @@ impl Field {
                 len: group.len(),
                 text: String::new(),
             }]);
-            chunks.push(Chunk::list(inc, keys, Items { list: items }));
+            chunks.push(Chunk::list(inc, keys, Items { list: items.into() }));
         }
         let mut next = u32::try_from(chunks.len()).unwrap_or(u32::MAX);
         let (index, ids) = list::index(entries, &bound, &mut next, 0, id(seeds)).map_err(fault)?;
@@ -197,7 +197,7 @@ impl Field {
                 items.extend(held.list.iter().cloned());
             }
         }
-        Chunk::list(0, Text::new(segs), Items { list: items })
+        Chunk::list(0, Text::new(segs), Items { list: items.into() })
     }
 
     fn current(&self, span: &Span) -> Out<Span> {

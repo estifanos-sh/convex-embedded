@@ -7,6 +7,7 @@ use std::cmp::Ordering;
 use crate::error::Error;
 
 use super::key::{El, Key, Run, within};
+use super::pages::Pages;
 use super::router::Router;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -110,13 +111,15 @@ pub fn byte(text: &str, at: usize) -> usize {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Text {
-    pub segs: Vec<Seg>,
+    pub segs: Pages<Seg>,
 }
 
 impl Text {
     #[must_use]
-    pub const fn new(segs: Vec<Seg>) -> Self {
-        Self { segs }
+    pub fn new(segs: Vec<Seg>) -> Self {
+        Self {
+            segs: Pages::from(segs),
+        }
     }
 
     #[must_use]
@@ -173,32 +176,36 @@ impl Text {
         let n = ins.len;
         let at = self.upper(router, &ins.key())?;
         let before = self.before(at);
-        if let Some(prev) = at.checked_sub(1).and_then(|index| self.segs.get_mut(index)) {
+        if let Some(prev) = at.checked_sub(1).and_then(|index| self.segs.get(index)) {
             let same = prev.run == ins.run;
             let start = before - prev.len;
             if same && ins.off >= prev.off && ins.off < prev.end() {
                 return Ok(None);
             }
             if same && prev.end() == ins.off {
-                prev.text.push_str(&ins.text);
-                prev.len += n;
+                self.segs.update(at - 1, |prev| {
+                    prev.text.push_str(&ins.text);
+                    prev.len += n;
+                });
                 return Ok(Some(before));
             }
             let cut = prev.below(router, &ins.key())?;
             if cut < prev.len {
                 let rest = prev.part(cut, prev.len);
-                *prev = prev.part(0, cut);
-                self.segs.splice(at..at, [ins, rest]);
+                let kept = prev.part(0, cut);
+                self.segs.splice(at - 1..at, [kept, ins, rest]);
                 return Ok(Some(start + cut));
             }
         }
-        if let Some(next) = self.segs.get_mut(at)
+        if let Some(next) = self.segs.get(at)
             && next.run == ins.run
             && ins.off + count(n) == next.off
         {
-            next.off = ins.off;
-            next.text.insert_str(0, &ins.text);
-            next.len += n;
+            self.segs.update(at, |next| {
+                next.off = ins.off;
+                next.text.insert_str(0, &ins.text);
+                next.len += n;
+            });
             return Ok(Some(before));
         }
         self.segs.insert(at, ins);
@@ -207,12 +214,7 @@ impl Text {
 
     /// The chars of the segments before segment `index`.
     fn before(&self, index: usize) -> usize {
-        self.segs
-            .get(..index)
-            .unwrap_or_default()
-            .iter()
-            .map(|seg| seg.len)
-            .sum()
+        self.segs.range(0..index).map(|seg| seg.len).sum()
     }
 
     /// Drops the chars of a span it holds; a key it does not hold is no work. Answers what it
@@ -231,13 +233,7 @@ impl Text {
         let (lo, hi) = (first.index, last.index);
         let mut kept = Vec::with_capacity(hi - lo + 2);
         let mut pieces = held.pieces.iter().peekable();
-        for (index, seg) in self
-            .segs
-            .get(lo..=hi)
-            .unwrap_or_default()
-            .iter()
-            .enumerate()
-        {
+        for (index, seg) in self.segs.range(lo..hi + 1).enumerate() {
             let Some(piece) = pieces.next_if(|piece| piece.index == lo + index) else {
                 kept.push(seg.clone());
                 continue;
@@ -249,7 +245,7 @@ impl Text {
                 kept.push(seg.part(piece.from + piece.len, seg.len));
             }
         }
-        self.segs.splice(lo..=hi, kept);
+        self.segs.splice(lo..hi + 1, kept);
     }
 
     /// The offsets of `span` that no piece of `held`, its chars this text holds, names.

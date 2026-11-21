@@ -11,6 +11,7 @@ mod call;
 mod containers;
 mod field;
 mod flush;
+pub(crate) mod paged;
 mod record;
 mod saved;
 mod undo;
