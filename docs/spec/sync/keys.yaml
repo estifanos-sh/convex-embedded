@@ -198,6 +198,18 @@ Added:
     member; `verified: true` refuses an account root whose key this device has not verified.
   from: [Keyring, Rooted, Generation, fields/sealed.Audience]
 
+Ordered:
+  rule: >-
+    A log's order is the deployment's: an entry this device signs joins its log, its store and every
+    check it verifies only once the deployment orders it, the append's answer naming it the head past
+    the tip it was signed on or a read of the log holding it there, and the device signs nothing more
+    on that log while its append is unanswered or the log it holds is shorter than the deployment
+    last answered. An append answered otherwise, an `Add` the log already holds from another device
+    or a `prev` the head has moved past, leaves its entries out: the device reads the deployment's
+    log in their place and owes again what that log does not hold (Added), so two member devices
+    adding one user at once hold one log, the deployment's.
+  from: [Appended, Added, Split, principles.Deterministic]
+
 Held:
   rule: >-
     A device keeps, in its store under the signed-in user's partition, every keyring log, wrap and

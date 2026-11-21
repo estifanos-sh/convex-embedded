@@ -60,6 +60,22 @@ struct Ring {
     named: BTreeSet<Digest>,
     /// Each `Key`'s recipients pushed since the holdings last took them.
     filed: Vec<([u8; KEY_ID], Vec<Recipient>)>,
+    /// This device's entries past the tip, out of the log until the deployment orders them
+    /// (docs/spec/sync/keys.yaml, Ordered).
+    proposed: Option<Proposed>,
+    /// The length the deployment last answered past this log's, read to before this device signs
+    /// on it.
+    behind: u64,
+}
+
+/// Entries this device appended to a log, by the append carrying them, and the memberships they
+/// settle, owed again when the deployment orders another device's entries in their place.
+struct Proposed {
+    id: u64,
+    prev: Digest,
+    tip: Digest,
+    entries: Vec<KeyringEntry>,
+    owed: Vec<Owed>,
 }
 
 impl Ring {
@@ -102,6 +118,16 @@ impl Ring {
 
     fn root(&self) -> Option<Digest> {
         self.entries.first().and_then(|entry| entry.digest().ok())
+    }
+
+    fn tip(&self) -> Option<Digest> {
+        self.entries.last().and_then(|entry| entry.digest().ok())
+    }
+
+    /// Whether this device may sign on the tip: no append of its own unanswered, and the log read
+    /// to the length the deployment last answered (docs/spec/sync/keys.yaml, Ordered).
+    fn settled(&self) -> bool {
+        self.proposed.is_none() && self.length() >= self.behind
     }
 
     fn name(&self) -> Option<&Name> {
@@ -218,6 +244,8 @@ pub(crate) struct Keys {
     touched: BTreeSet<Digest>,
     appends: Vec<remote::KeyringAppend>,
     appended: u64,
+    /// The log each unanswered append of entries extends, by the append.
+    proposals: BTreeMap<u64, Digest>,
     /// What this device signed or the deployment answered since the store last kept it.
     unkept: KeyringsHeld,
     /// Counted work at open (docs/spec/sync/keys.yaml, Held).
@@ -375,6 +403,7 @@ impl Keys {
             touched: BTreeSet::new(),
             appends: Vec::new(),
             appended: 0,
+            proposals: BTreeMap::new(),
             unkept: KeyringsHeld::default(),
             counted: Counted::default(),
         };
@@ -841,7 +870,7 @@ impl Keys {
         entries: Vec<Vec<u8>>,
         wraps: Vec<Value>,
         senders: Vec<Value>,
-    ) {
+    ) -> u64 {
         self.appended += 1;
         let mut call = Object::with_capacity(4);
         if let Some(root) = root {
@@ -857,6 +886,7 @@ impl Keys {
             id: self.appended,
             args: call,
         });
+        self.appended
     }
 
     fn wrap_row(
@@ -1032,6 +1062,9 @@ impl Keys {
                     self.owed.remove(&each);
                 }
                 (_, Some(log)) => {
+                    if !audience.ring.settled() {
+                        continue;
+                    }
                     let joined = audience.ring.named.contains(&member.0);
                     let waiting = audience.opened.is_empty()
                         && audience.ring.named.contains(&account)
@@ -1044,7 +1077,7 @@ impl Keys {
                     }
                     let (id, _) = log.key().ok_or(seal::SealError::Malformed("a key"))?;
                     let id = *id;
-                    self.join(entropy, &name, member, &id)?;
+                    self.join(entropy, &name, member, &id, Some(each))?;
                     moved = true;
                 }
                 _ => {}
@@ -1065,10 +1098,19 @@ impl Keys {
         name: &(String, String),
         member: (Digest, [u8; 32]),
         id: &[u8; KEY_ID],
+        owed: Option<Owed>,
     ) -> Result<(), seal::SealError> {
         let Some(audience) = self.audiences.get(name) else {
             return Ok(());
         };
+        if !audience.ring.settled() {
+            self.owed.extend(owed);
+            return Ok(());
+        }
+        let prev = audience
+            .ring
+            .tip()
+            .ok_or(seal::SealError::Malformed("a tip"))?;
         let root = audience
             .ring
             .root()
@@ -1108,14 +1150,21 @@ impl Keys {
             &member.1,
             &wrap,
         )];
+        let tip = entries
+            .last()
+            .ok_or(seal::SealError::Malformed("an add"))?
+            .digest()?;
+        let appended = self.append(Some(&root), bytes, wraps, Vec::new());
+        self.proposals.insert(appended, root);
         if let Some(audience) = self.audiences.get_mut(name) {
-            for entry in &stored {
-                audience.ring.push(entry.clone())?;
-            }
+            audience.ring.proposed = Some(Proposed {
+                id: appended,
+                prev,
+                tip,
+                entries: stored,
+                owed: owed.into_iter().collect(),
+            });
         }
-        self.unkept.logs.push((root, stored));
-        self.verify_audience(name);
-        self.append(Some(&root), bytes, wraps, Vec::new());
         Ok(())
     }
 
@@ -1399,16 +1448,25 @@ impl Keys {
         store: &EmbeddedStore,
         answers: Vec<remote::KeyringAnswer>,
     ) -> Result<bool, StorageError> {
+        let moved = self.took(answers);
+        self.keep(store)?;
+        Ok(moved)
+    }
+
+    /// Takes the deployment's answers, each verified before it moves a log.
+    fn took(&mut self, answers: Vec<remote::KeyringAnswer>) -> bool {
         let mut moved = false;
         for answer in answers {
-            let remote::KeyringAnswer::Read {
-                key,
-                result: Ok(value),
-            } = answer
-            else {
-                continue;
-            };
-            moved |= self.read_answered(&key, &value);
+            match answer {
+                remote::KeyringAnswer::Read {
+                    key,
+                    result: Ok(value),
+                } => moved |= self.read_answered(&key, &value),
+                remote::KeyringAnswer::Appended { id, result } => {
+                    moved |= self.append_answered(id, result.as_ref());
+                }
+                remote::KeyringAnswer::Read { result: Err(_), .. } => {}
+            }
         }
         if moved {
             let touched: Vec<Digest> = self.touched.iter().copied().collect();
@@ -1426,8 +1484,7 @@ impl Keys {
                 self.open_audience(&name);
             }
         }
-        self.keep(store)?;
-        Ok(moved)
+        moved
     }
 
     fn read_answered(&mut self, key: &str, value: &Value) -> bool {
@@ -1478,6 +1535,52 @@ impl Keys {
             }
             _ => false,
         }
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered: an append's answer, which joins this device's entries to
+    /// the log only when it names them the head past the tip they were signed on; otherwise they
+    /// are dropped, the log read to the length answered, and what they settled owed again.
+    fn append_answered(&mut self, id: u64, result: Result<&Value, &String>) -> bool {
+        let Some(root) = self.proposals.remove(&id) else {
+            return false;
+        };
+        let ring = match self.roots.get(&root) {
+            Some(name) => match self.audiences.get_mut(name) {
+                Some(audience) => &mut audience.ring,
+                None => return false,
+            },
+            None => match self.rings.get_mut(&root) {
+                Some(ring) => ring,
+                None => return false,
+            },
+        };
+        let Some(proposed) = ring.proposed.take_if(|proposed| proposed.id == id) else {
+            return false;
+        };
+        let tip = ring.tip();
+        if tip == Some(proposed.tip) {
+            return false;
+        }
+        let answered = result.ok().and_then(|value| {
+            Some((
+                fixed::<32>(value.get("head")?.as_str()?)?,
+                number(value.get("length"))?,
+            ))
+        });
+        if tip == Some(proposed.prev) && answered.is_some_and(|(head, _)| head == proposed.tip) {
+            for entry in &proposed.entries {
+                if ring.push(entry.clone()).is_err() {
+                    return false;
+                }
+            }
+            self.unkept.logs.push((root, proposed.entries));
+            self.touched.insert(root);
+            return true;
+        }
+        let length = answered.map_or_else(|| ring.length() + 1, |(_, length)| length);
+        ring.behind = ring.behind.max(length);
+        self.owed.extend(proposed.owed);
+        false
     }
 
     fn entries_answered(&mut self, root: Digest, value: &Value) -> bool {
@@ -1757,9 +1860,40 @@ impl Bench {
             .map(|(id, _)| *id)
             .ok_or("an audience held")?;
         self.keys
-            .join(&mut self.entropy, &name, member, &id)
+            .join(&mut self.entropy, &name, member, &id, None)
             .map_err(|error| error.to_string())?;
-        self.keys.appends.clear();
         Ok(())
+    }
+
+    /// The appends signed since this was last asked, as the driver carries them.
+    pub fn appends(&mut self) -> Vec<remote::KeyringAppend> {
+        self.keys.appends()
+    }
+
+    /// The reads the keys hold now, by the key each answer names.
+    #[must_use]
+    pub fn reads(&self) -> BTreeMap<String, remote::KeyringRead> {
+        self.keys.reads()
+    }
+
+    /// Takes the deployment's answers as a keyring turn does, with no store to keep them in.
+    pub fn answer(&mut self, answers: Vec<remote::KeyringAnswer>) -> bool {
+        self.keys.took(answers)
+    }
+
+    /// The audience row `row`'s log as the keys hold it: each entry's bytes, in order.
+    #[must_use]
+    pub fn log(&self, audience: (&str, &str)) -> Vec<Vec<u8>> {
+        let name = (audience.0.to_owned(), audience.1.to_owned());
+        self.keys
+            .audiences
+            .get(&name)
+            .map_or_else(Vec::new, |held| {
+                held.ring
+                    .stored
+                    .iter()
+                    .map(|entry| entry.bytes.clone())
+                    .collect()
+            })
     }
 }
