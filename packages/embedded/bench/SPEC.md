@@ -659,6 +659,14 @@ transaction, every record answered and the row holding the last, within 2x
 (docs/spec/mutations/replay.yaml, Runs, `bench/walker/written.ts`). Elements are counted by `bench/walker/touches.ts`, which patches the `Map`
 and `Set` prototypes around the operation measured.
 
+The core's unrelated-write gates (`--race scale`), each counted at 20 and 200 watches or in-flight mutations:
+`scale watched` Q2, a job scheduled beside 20, then 200, watches of other jobs reruns none; R3, a file
+stored beside watches of other files' URLs reruns none; R4, a write to a table beside watches of a
+minted id whose row has not landed reruns none (docs/spec/storage/ids.md, Unlanded); R5, an idle turn
+looks up in flight no more than it did with none (`crates/bench/src/scale/watched.rs`); and `scale masked`
+R7, the watches a release tick of kept rows examines beside 10, then 100, idle watches
+(docs/spec/queries/watches.yaml, OwnWrites).
+
 The core's wrong-answer gates (`--race scale`), each held to none at n and 10n rows, run a local
 table through the kernel's own plans: `scale found` C1, every range of `by_creation_time` on
 `_creationTime` (`gt`, `gte`, `lt`, `lte`, `eq`, each way and paged) read against the creation times

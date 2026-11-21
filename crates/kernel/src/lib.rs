@@ -982,6 +982,23 @@ impl Core {
         self.hosted.visits()
     }
 
+    /// The in-flight lookups the session's client has made, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn client_looks(&self) -> u64 {
+        match &self.client {
+            ClientState::Active(client) => client.looks(),
+            ClientState::Idle(_) => 0,
+        }
+    }
+
+    /// The watches the release tick's own-write pass has examined, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn watch_kept_visits(&self) -> u64 {
+        self.watches.kept_visits()
+    }
+
     /// The sessions the supervisor has started, which the scale gates count.
     #[cfg(feature = "bench")]
     #[must_use]

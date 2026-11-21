@@ -4,6 +4,9 @@
 //! - C1 `creation range`: `by_creation_time` bounded by `gt`, `gte`, `lt`, `lte` and `eq` on
 //!   `_creationTime`, each way and paged, against the creation times sorted
 //!   (docs/spec/principles.yaml, Convex);
+//! - C4 `by_id range`: `by_id` bounded by `gt`, `gte`, `lt`, `lte` and `eq` on `_id`, each way and
+//!   paged, against the ids sorted as Convex's index sorts them, by the text of the id
+//!   (convex-backend `crates/common/src/index.rs`, `IndexKey::to_bytes`);
 //! - C2 `staged search`: a mutation patching every second stored row in descending id order, then
 //!   searching, reads each row as the mutation left it
 //!   (docs/spec/search/consistency.yaml, Staged).
@@ -133,6 +136,113 @@ fn created(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     Ok(apart + wrong(&paged, &gt))
 }
 
+fn texts(held: Option<&Value>) -> Result<Vec<String>, String> {
+    held.and_then(Value::as_array)
+        .ok_or_else(|| "an answer is not an array".to_owned())?
+        .iter()
+        .map(|id| match id {
+            Value::String(id) => Ok(id.clone()),
+            _ => Err("an answer holds a value that is not an id".to_owned()),
+        })
+        .collect()
+}
+
+fn mismatch(got: &[String], expected: &[String]) -> u64 {
+    let apart = got
+        .iter()
+        .zip(expected)
+        .filter(|(got, expected)| got != expected)
+        .count();
+    (apart + got.len().abs_diff(expected.len())) as u64
+}
+
+fn by_id(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("found-by-id-{n}")))?;
+    for at in 0..n {
+        let title = arguments(&[("title", text(&format!("row {at}")))]);
+        answer(&mut driven, CallKind::Mutation, "local/finds:add", &title)?;
+    }
+    let none = Value::Object(Object::new());
+    let mut sorted = texts(Some(&answer(
+        &mut driven,
+        CallKind::Query,
+        "local/finds:ids",
+        &none,
+    )?))?;
+    sorted.sort();
+    let at = sorted
+        .get(sorted.len() / 2)
+        .cloned()
+        .ok_or_else(|| "no row was added".to_owned())?;
+    let held = |keep: &dyn Fn(&str) -> bool| -> Vec<String> {
+        sorted.iter().filter(|id| keep(id)).cloned().collect()
+    };
+    let reversed = |mut rows: Vec<String>| {
+        rows.reverse();
+        rows
+    };
+    let ranged = answer(
+        &mut driven,
+        CallKind::Query,
+        "local/finds:idRanged",
+        &arguments(&[("at", text(&at))]),
+    )?;
+    let Value::Object(ranged) = ranged else {
+        return Err("idRanged answered no object".to_owned());
+    };
+    let gt = held(&|id| id > at.as_str());
+    let lt = held(&|id| id < at.as_str());
+    let mut apart = 0;
+    for (name, expected) in [
+        ("all", sorted.clone()),
+        ("allDesc", reversed(sorted.clone())),
+        ("gt", gt.clone()),
+        ("gte", held(&|id| id >= at.as_str())),
+        ("lt", lt.clone()),
+        ("lte", held(&|id| id <= at.as_str())),
+        ("eq", held(&|id| id == at.as_str())),
+        ("gtDesc", reversed(gt.clone())),
+        ("ltDesc", reversed(lt.clone())),
+    ] {
+        apart += mismatch(&texts(ranged.get(name))?, &expected);
+    }
+    for (descending, expected) in [(false, gt), (true, reversed(lt))] {
+        let mut paged = Vec::new();
+        let mut cursor = Value::Null;
+        for _ in 0..=n {
+            let page = answer(
+                &mut driven,
+                CallKind::Query,
+                "local/finds:idPaged",
+                &arguments(&[
+                    ("at", text(&at)),
+                    ("descending", Value::Boolean(descending)),
+                    (
+                        "paginationOpts",
+                        arguments(&[
+                            ("numItems", Value::Float64(8.0)),
+                            ("cursor", cursor.clone()),
+                        ]),
+                    ),
+                ]),
+            )?;
+            let Value::Object(page) = page else {
+                return Err("idPaged answered no object".to_owned());
+            };
+            paged.extend(texts(page.get("page"))?);
+            if page.get("isDone") == Some(&Value::Boolean(true)) {
+                break;
+            }
+            cursor = page
+                .get("continueCursor")
+                .cloned()
+                .ok_or_else(|| "a page names no cursor".to_owned())?;
+        }
+        apart += mismatch(&paged, &expected);
+    }
+    Ok(apart)
+}
+
 fn staged(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     let mut driven = Driven::open(pack, &dir.join(format!("found-staged-{n}")))?;
     for at in 0..n {
@@ -189,6 +299,14 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             100,
             created(pack, &dir, 100)?,
             created(pack, &dir, 1_000)?,
+        );
+        pass &= super::none(
+            "C4",
+            "by_id range",
+            "rows a by_id range reads wrongly",
+            100,
+            by_id(pack, &dir, 100)?,
+            by_id(pack, &dir, 1_000)?,
         );
         pass &= super::none(
             "C2",

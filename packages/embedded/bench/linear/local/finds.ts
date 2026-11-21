@@ -54,6 +54,54 @@ export const paged = local.query({
   },
 });
 
+/** The id of every row. */
+export const ids = local.query({
+  args: {},
+  handler: async (ctx) => (await ctx.db.query("finds").collect()).map((row) => row._id),
+});
+
+/** The ids each range of `by_id` around `at` holds, in the order it reads them. */
+export const idRanged = local.query({
+  args: { at: v.id("finds") },
+  handler: async (ctx, { at }) => {
+    const rows = () => ctx.db.query("finds");
+    const read = async (query: { collect(): Promise<{ _id: string }[]> }): Promise<string[]> =>
+      (await query.collect()).map((row) => row._id);
+    return {
+      all: await read(rows().withIndex("by_id")),
+      allDesc: await read(rows().withIndex("by_id").order("desc")),
+      gt: await read(rows().withIndex("by_id", (q) => q.gt("_id", at))),
+      gte: await read(rows().withIndex("by_id", (q) => q.gte("_id", at))),
+      lt: await read(rows().withIndex("by_id", (q) => q.lt("_id", at))),
+      lte: await read(rows().withIndex("by_id", (q) => q.lte("_id", at))),
+      eq: await read(rows().withIndex("by_id", (q) => q.eq("_id", at))),
+      gtDesc: await read(
+        rows()
+          .withIndex("by_id", (q) => q.gt("_id", at))
+          .order("desc"),
+      ),
+      ltDesc: await read(
+        rows()
+          .withIndex("by_id", (q) => q.lt("_id", at))
+          .order("desc"),
+      ),
+    };
+  },
+});
+
+/** A page of the rows past `at` in `by_id`, each by its id, ascending or descending. */
+export const idPaged = local.query({
+  args: { at: v.id("finds"), descending: v.boolean(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { at, descending, paginationOpts }) => {
+    const page = await ctx.db
+      .query("finds")
+      .withIndex("by_id", (q) => (descending ? q.lt("_id", at) : q.gt("_id", at)))
+      .order(descending ? "desc" : "asc")
+      .paginate(paginationOpts);
+    return { ...page, page: page.page.map((row) => row._id) };
+  },
+});
+
 /**
  * Patches every second row, in descending id order, to `title`, and answers the titles a search of
  * `query` reads beside the titles the table holds.

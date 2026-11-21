@@ -8,6 +8,7 @@ import * as $app from "../../attachments.js";
 const $transports = Transport.of($app, "attachments", [
   "attach",
   "jot",
+  "link",
   "list",
   "read",
   "renumber",
@@ -22,6 +23,7 @@ const $transports = Transport.of($app, "attachments", [
 export const {
   attach,
   jot,
+  link,
   list,
   read,
   renumber,

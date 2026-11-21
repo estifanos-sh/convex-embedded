@@ -86,6 +86,12 @@ export const urls = replicated.query({
   },
 });
 
+/** The stored file's URL, read as a query watches it. */
+export const link = replicated.query({
+  args: { id: v.id("_storage") },
+  handler: (ctx, { id }) => ctx.storage.getUrl(id),
+});
+
 const stored = makeFunctionReference<
   "mutation",
   { run: string; n: number; bytes: ArrayBuffer; type: string },

@@ -25,6 +25,7 @@ const entries = {
   attachments: {
     attach: { kind: "mutation", placement: "replicated", visibility: "public" },
     jot: { kind: "mutation", placement: "replicated", visibility: "public" },
+    link: { kind: "query", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
     read: { kind: "mutation", placement: "replicated", visibility: "public" },
     renumber: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -551,7 +552,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);
 
-export const moduleGraphHash = "9663b8bb00d705b1e458be00dff79b7a8306e979aea941f1304c5d8238f93565";
+export const moduleGraphHash = "603772860c2b4012262802bd38e32b929b237e982d2bd9af3e14904783b4fdf1";
 
 export const schemaHash = "b42be2d36756553213c92aeb5816c404183d3a67abd2d9572603373cf9c2d396";
 

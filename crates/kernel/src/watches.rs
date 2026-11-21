@@ -63,6 +63,8 @@ pub(crate) struct Watches {
     /// The runs taken so far, which the scale gates count.
     runs: u64,
     #[cfg(feature = "bench")]
+    kept_visits: u64,
+    #[cfg(feature = "bench")]
     why: BTreeMap<Watch, Queued>,
     #[cfg(feature = "bench")]
     causes: Vec<(Watch, Queued)>,
@@ -98,6 +100,8 @@ impl Watches {
             queued: BTreeSet::new(),
             hosts: Hosts::default(),
             runs: 0,
+            #[cfg(feature = "bench")]
+            kept_visits: 0,
             #[cfg(feature = "bench")]
             why: BTreeMap::new(),
             #[cfg(feature = "bench")]
@@ -227,6 +231,11 @@ impl Watches {
     #[cfg(feature = "bench")]
     pub(crate) const fn runs(&self) -> u64 {
         self.runs
+    }
+
+    #[cfg(feature = "bench")]
+    pub(crate) const fn kept_visits(&self) -> u64 {
+        self.kept_visits
     }
 
     #[cfg(feature = "bench")]
@@ -496,10 +505,16 @@ impl Watches {
         );
         hit.retain(|watch| self.waits(*watch));
         let tables: BTreeSet<&str> = rows.iter().map(|row| row.table.as_str()).collect();
+        #[cfg(feature = "bench")]
+        let mut visited = 0;
         hit.extend(
             self.watched
                 .iter()
                 .filter(|(_, entry)| {
+                    #[cfg(feature = "bench")]
+                    {
+                        visited += 1;
+                    }
                     entry
                         .view
                         .ranging()
@@ -508,6 +523,10 @@ impl Watches {
                 })
                 .map(|(watch, _)| *watch),
         );
+        #[cfg(feature = "bench")]
+        {
+            self.kept_visits += visited;
+        }
         if !hit.is_empty() {
             self.owe(hit, outbox);
         }

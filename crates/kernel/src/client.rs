@@ -130,6 +130,11 @@ enum State {
 
 impl Client {
     #[cfg(feature = "bench")]
+    pub(crate) const fn looks(&self) -> u64 {
+        self.driver.looks()
+    }
+
+    #[cfg(feature = "bench")]
     pub(crate) fn stall(&self) -> String {
         self.driver.stall()
     }

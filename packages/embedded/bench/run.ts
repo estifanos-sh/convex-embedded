@@ -1603,6 +1603,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["core identity pause", bench, ["scale", "entered", pack, join(stores, "entered")]],
     ["core directory members", bench, ["scale", "members", pack, join(stores, "members")]],
     ["core wrong answers", bench, ["scale", "found", pack, join(stores, "found")]],
+    ["core unrelated writes", bench, ["scale", "watched", pack, join(stores, "watched")]],
     // After parity scale, whose traces its overrides gate reads.
     ["walker v2 scale", "node", ["--no-warnings", walker, "v2", "scale", stores]],
     ["walker v2 chains (g9)", "node", ["--no-warnings", walker, "v2", "chains"]],

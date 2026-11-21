@@ -511,6 +511,13 @@ impl RemoteDriver {
         self.session.ops.len()
     }
 
+    /// The in-flight lookups the session's client has made, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn looks(&self) -> u64 {
+        self.session.base.looks()
+    }
+
     #[cfg(feature = "bench")]
     #[must_use]
     pub fn stall(&self) -> String {

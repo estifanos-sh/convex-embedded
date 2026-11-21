@@ -23,6 +23,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
     attachments: {
       attach: "mutation",
       jot: "mutation",
+      link: "query",
       list: "query",
       read: "mutation",
       renumber: "mutation",

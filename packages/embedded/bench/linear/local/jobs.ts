@@ -22,6 +22,15 @@ export const jobsSchedule = local.mutation({
   },
 });
 
+/** Cancels the job `id`. */
+export const jobCancel = local.mutation({
+  args: { id: v.id("_scheduled_functions") },
+  handler: async (ctx, { id }) => {
+    await ctx.scheduler.cancel(id);
+    return null;
+  },
+});
+
 /** The name of the job `id`, read as a point. */
 export const jobGet = local.query({
   args: { id: v.id("_scheduled_functions") },
