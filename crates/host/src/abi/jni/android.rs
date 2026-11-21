@@ -869,6 +869,38 @@ pub unsafe extern "C" fn cem_android_slot_fill(
     )
 }
 
+/// Removes every slot beside the store at `store`, which a reset of that store clears; `settled`
+/// ends it.
+///
+/// # Safety
+///
+/// As `cem_android_slot_read`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_android_slot_clear(
+    store: CemSlice,
+    context: *mut c_void,
+    settled: CemAndroidSettled,
+    error: *mut CemBuffer,
+) -> bool {
+    decoded::<String>(
+        error,
+        // SAFETY: the caller's contract above.
+        || Ok(unsafe { text(store)? }),
+        &mut |env, attached, store| {
+            let store = string(env, store)?;
+            handed(context, settled, &mut |token| {
+                env.call_method(
+                    &attached.platform,
+                    jni_str!("slotClear"),
+                    jni_sig!("(Ljava/lang/String;J)V"),
+                    &[JValue::Object(&store), JValue::Long(token)],
+                )?;
+                Ok(())
+            })
+        },
+    )
+}
+
 /// Ends the slot read `token` names with `answer`: its seed, none for an empty slot, or its
 /// failure's text. The seed is lent to the settle for the call.
 pub(crate) fn slotted(token: jlong, answer: Result<Option<&[u8]>, &str>) {

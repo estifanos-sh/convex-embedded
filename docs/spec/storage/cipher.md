@@ -11,14 +11,19 @@ by a digest of its kind, `store`, and the store's file name, which no device's s
 `device`, shares, and which a store moved to another directory keeps: the host reads it before
 the open reads any byte of the store, and a slot that reads empty is filled, durably, with 32 bytes
 drawn from the platform's random source before the store opens, so no commit is written under a key
-no slot holds. A slot whose store is gone is reused; a store whose slot the platform reports absent,
-or shorter than whole, opens under a new key and is foreign (Foreign). A slot is never taken as
-absent for any other answer (sync/keys.yaml, Slot): a read the platform fails (a Keychain the
-device has not unlocked since it started, a Keystore not yet usable, an IndexedDB, OPFS or file
-error) refuses the open `EMBEDDED_STORAGE` before it reads a byte, so the store's files stay as they
-were and the next open, once the slot reads, reads every row; a slot sealed under a wrapping key the
-host no longer holds (its files copied to another device) refuses the open `EMBEDDED_STORE_ENDED`,
-neither refilled nor emptied.
+no slot holds. A slot whose store is gone is reused; a store whose slot the platform reports absent
+opens under a new key and is foreign (Foreign), and so does one whose slot is sealed under a
+wrapping key the host no longer holds (its files copied to another device, a browser's IndexedDB
+cleared with its OPFS kept), which no key the host holds opens: that key is lost as a wiped
+device's is, so its slot is filled again and the store is emptied once, as a store another key
+sealed is, never refused at every open. A slot is never taken as absent for any other answer
+(sync/keys.yaml, Slot): a read the platform fails (a Keychain the device has not unlocked since it
+started, a Keystore not yet usable, an IndexedDB, OPFS or file error), or one that finds a slot
+neither absent nor whole, refuses the open `EMBEDDED_STORAGE` before it reads a byte, refilling and
+emptying nothing, as a read the engine fails does (storage/end.md, Failed), so the store's files
+stay as they were and the next open, once the slot reads, reads every row. A reset deletes the
+store's files and then its slots (sync/keys.yaml, Slot), so the next open fills a fresh key, the
+exit from a slot no read will ever take whole; a delete the platform refuses leaves the slots.
 
 ## Units
 

@@ -127,7 +127,11 @@ export class Opfs {
     void navigator.storage.persist().catch(() => undefined);
   }
 
-  /** Removes a database's files without opening them, so a page can reset what a worker owns. */
+  /**
+   * Removes a database's files without opening them, so a page can reset what a worker owns, then
+   * every slot beside them, its key's and each principal's (sync/keys.yaml, Slot), so the next open
+   * fills fresh ones.
+   */
   async delete(path: string): Promise<void> {
     const directory = await this.root();
     if (directory.removeEntry === undefined) {
@@ -140,6 +144,18 @@ export class Opfs {
       STORE_SUFFIXES.map(async (suffix) => {
         try {
           await directory.removeEntry?.(`${path}${suffix}`);
+        } catch (error) {
+          if (errorName(error) !== "NotFoundError") throw error;
+        }
+      }),
+    );
+    const slots: string[] = [];
+    for await (const name of directory.keys())
+      if (name.startsWith(`${path}-slot-`)) slots.push(name);
+    await Promise.all(
+      slots.map(async (name) => {
+        try {
+          await directory.removeEntry?.(name);
         } catch (error) {
           if (errorName(error) !== "NotFoundError") throw error;
         }

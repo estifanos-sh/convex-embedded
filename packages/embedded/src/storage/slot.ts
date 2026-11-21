@@ -1,4 +1,7 @@
+import { Hasher, Hex } from "../lib/digest";
+import { Domain } from "../lib/domain";
 import type { Slot as Rule } from "../../../../docs/spec/sync/keys.yaml";
+import type { Key } from "../../../../docs/spec/storage/cipher.md";
 
 /**
  * The host's secret slot, one a principal, which holds the device's 32-byte Ed25519 seed for the
@@ -11,4 +14,17 @@ export interface Slot {
   read(name: string): Promise<Uint8Array | undefined>;
   /** Writes `secret` to the empty slot `name`, durably, before it resolves. */
   fill(name: string, secret: Uint8Array): Promise<void>;
+}
+
+/**
+ * The name of the slot the store at `path` keeps its key in, as the core names it: a digest of its
+ * kind and the store's file name, so no device's slot shares it ({@link Key}).
+ */
+export function storeSlot(path: string): string {
+  return Hex.encode(
+    new Hasher(Domain.SEAL_SLOT)
+      .text("store")
+      .text(path.split("/").pop() ?? path)
+      .finish(),
+  );
 }

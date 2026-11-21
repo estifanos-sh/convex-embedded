@@ -88,10 +88,13 @@ export class MobileRuntime {
     }
   }
 
-  /** Deletes the store at `path`, refused while a store holds it open. */
-  async delete(path: string): Promise<void> {
+  /**
+   * Deletes the store at `path`, refused while a store holds it open, and the slot of its key, in
+   * the Keychain access group `keychainAccessGroup` on iOS when one is given.
+   */
+  async delete(path: string, keychainAccessGroup?: string): Promise<void> {
     try {
-      await this.native.remove(path);
+      await this.native.remove(path, keychainAccessGroup ?? null);
     } catch (error) {
       throw storageError(error);
     }

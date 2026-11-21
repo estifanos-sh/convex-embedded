@@ -33,6 +33,15 @@ Once: damage met again in an instance whose open emptied the store refuses the n
 damage again empties once more, since a refusal kept across launches would need an event to end it
 and would leave a device with one bad write unusable.
 
+## Failed
+
+A read the platform fails (an I/O error reading a segment block, an arena record or a log frame,
+a file OPFS or the file system refuses) is no damage: that call fails `EMBEDDED_STORAGE`
+(errors/codes.yaml, Storage), nothing is emptied, cut or written in its place, the instance serves
+on, and the next call that needs those bytes reads them again, as the outbox leaves a range it
+cannot read where it lies and goes on (storage/outbox.md, Damaged). Only bytes read whole that a tag
+or a structure check refuses are Corrupt.
+
 ## Torn
 
 Each log frame records the first frame no completed sync had covered when it was written, never one

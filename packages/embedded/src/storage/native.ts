@@ -1,5 +1,3 @@
-import { Hasher, Hex } from "../lib/digest";
-import { Domain } from "../lib/domain";
 import { EmbeddedError, storageError } from "../lib/error";
 import { getTimerTime, getWallTime } from "../lib/time";
 import type { StoreBinding } from "./binding";
@@ -18,7 +16,7 @@ import { type RowDecoder, ScriptDecoder } from "./decoder";
 import { Shapes } from "./shapes";
 import { StoreReads } from "./reads";
 import { Host } from "./host";
-import type { Slot } from "./slot";
+import { storeSlot, type Slot } from "./slot";
 import type { Performer } from "./performer";
 import { decodeRows, decodeIdentity, decodeMapping, decodePage, encodeSpec } from "./shape";
 import { WebBlobs } from "./blobs";
@@ -236,25 +234,12 @@ export class NativeStore implements StoreBinding {
   }
 
   /**
-   * The name of the slot the store `name` keeps its key in, as the core names it: a digest of its
-   * kind and the store's file name, so no device's slot shares it ({@link Key}).
-   */
-  static slot(name: string): string {
-    return Hex.encode(
-      new Hasher(Domain.SEAL_SLOT)
-        .text("store")
-        .text(name.split("/").pop() ?? name)
-        .finish(),
-    );
-  }
-
-  /**
    * The key of the store `name`, read from its slot before the open reads any byte ({@link Key}):
    * a slot that reads empty is filled, durably, with a key drawn for it before the store opens. A
    * slot the host cannot read refuses the open with the slot's typed code, and nothing is written.
    */
   static async key(slot: Slot, name: string): Promise<Uint8Array> {
-    const named = NativeStore.slot(name);
+    const named = storeSlot(name);
     const held = await slot.read(named);
     if (held !== undefined) return held;
     const drawn = crypto.getRandomValues(new Uint8Array(32));

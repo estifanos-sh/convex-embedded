@@ -26,7 +26,11 @@ export interface Spec extends TurboModule {
     performer: UnsafeObject,
     keychainAccessGroup: string | null,
   ): Promise<number>;
-  remove(path: string): Promise<void>;
+  /**
+   * Deletes the store at `path`, refused while a store holds it open, then the slot of its key, in
+   * the access group `keychainAccessGroup` as `open` names it, so the next `open` fills a fresh one.
+   */
+  remove(path: string, keychainAccessGroup: string | null): Promise<void>;
   /** Posts the core's thread the encoded calls in `request`, a `Uint8Array`; settles an `ArrayBuffer`. */
   call(handle: number, request: UnsafeObject): Promise<UnsafeObject>;
   /** Queues the core inputs `inputs`, a `Uint8Array` of each encoded in turn; throws once the store ended. */

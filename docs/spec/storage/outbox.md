@@ -148,7 +148,8 @@ item. No reader opens 3, so a carried frame is damage at every later place and h
 A read that fails is never damage: it fails what reads (a restore, a rewrite (Renames), a move or
 the upgrade's move of a partition), which leaves those runs where they lie and named (Compact,
 Shelved), what called it going on, and the next one reads them again. Its bytes stay named, a compaction and a copy carrying them, and each restore of the
-partition reports them, `EMBEDDED_STORE_INCOMPATIBLE`, on the core's trace.
+partition reports them on the core's trace, as its `store.restore` span: a report, refusing
+nothing, so no code a call answers names it.
 
 ## Args
 

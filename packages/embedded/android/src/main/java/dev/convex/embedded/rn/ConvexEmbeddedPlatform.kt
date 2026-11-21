@@ -184,6 +184,12 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     Library.settle(token, true, null, 0.0)
   }
 
+  /** Removes every slot beside the store at [store], which a reset of that store clears. */
+  fun slotClear(store: String, token: Long) = perform(token) {
+    Slot(store).clear()
+    Library.settle(token, true, null, 0.0)
+  }
+
   /**
    * An action's fetch on React Native's client with redirects not followed: the action's `fetch`
    * follows them itself, as Convex's runtime does.

@@ -763,12 +763,14 @@ export class EmbeddedClient implements QuerySource {
   }
 
   /**
-   * Deletes this client's whole local store, its outbox of unsent writes with it, and opens it
-   * again empty with the same options: every write not yet synced, every local table, every
-   * revision only this device holds, and every file not yet uploaded is gone. Meant for a store
-   * whose outbox the client cannot read (`EMBEDDED_STORE_INCOMPATIBLE`); a store of another layout
-   * needs none, since open empties it and replays its outbox. It works whenever it is called; calls
-   * made while it runs wait for the fresh store.
+   * Deletes this client's whole local store, its outbox of unsent writes with it, then the key it
+   * was sealed under and, where its host keeps it beside the store, this device's key for it, and
+   * opens it again empty under fresh keys with the same options: every
+   * write not yet synced, every local table, every revision only this device holds, and every file
+   * not yet uploaded is gone. Meant for a store whose outbox the client cannot read
+   * (`EMBEDDED_STORE_INCOMPATIBLE`), or whose key or device key no read takes whole
+   * (`EMBEDDED_STORAGE` at every open); a store of another layout or key needs none, since open empties it and replays its
+   * outbox. It works whenever it is called; calls made while it runs wait for the fresh store.
    *
    * @returns Resolves once the empty store is open. Concurrent calls share one reset.
    * @throws {@link EmbeddedClosedError} after `close`.

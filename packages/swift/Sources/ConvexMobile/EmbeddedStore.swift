@@ -19,7 +19,7 @@ public struct EmbeddedStore {
   /// when absolute), running the application the bundle holds as `name`. Touches no file: the
   /// client creates the directories when it opens the store. `keychainAccessGroup` places both
   /// Keychain items in that group, which an app extension sharing the store needs to read the
-  /// app's key; a group the entitlements do not grant refuses the open `EMBEDDED_STORAGE`.
+  /// app's key; a group the entitlements do not grant refuses the open `EMBEDDED_INVALID_ARGUMENT`.
   public static func open(
     path: String = "embedded.store", name: String = "convex-embedded", keychainAccessGroup: String? = nil
   ) -> EmbeddedStore {

@@ -314,6 +314,16 @@ class ApplePlatform final : public Platform {
                 }];
   }
 
+  void slotClear(const std::string &store, const std::string &name,
+                 const std::optional<std::string> &group, Done done) override {
+    [swift_ slotClear:ns(store)
+                 name:ns(name)
+                group:group ? ns(*group) : nil
+                 done:^(NSString *error) {
+                   done(text(error));
+                 }];
+  }
+
   void fetch(const std::string &method, const std::string &url, const Headers &headers,
              std::optional<std::string> body, Answer<Fetched> done) override {
     NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:headers.size()];

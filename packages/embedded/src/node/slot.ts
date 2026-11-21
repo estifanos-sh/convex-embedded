@@ -1,5 +1,5 @@
-import { open, readFile, rename, stat } from "node:fs/promises";
-import { dirname } from "node:path";
+import { open, readFile, readdir, rename, rm, stat } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 
 import { EmbeddedError } from "../lib/error";
 import type { Slot } from "../storage/slot";
@@ -11,9 +11,9 @@ const WHOLE = 32;
 /**
  * The Node and Bun host's secret slot ({@link Rule}): each a file beside the store, readable and
  * writable by its owner alone (mode 0600), written whole apart from it, synced and renamed into
- * place, so a slot is absent or whole: one shorter than a whole slot was never filled, reads empty
- * and is filled again, and one that holds a seed is never written again. A read the file system
- * fails for any reason but the file's absence is refused `EMBEDDED_STORAGE`, never read empty. What
+ * place, so a slot is absent or whole, and one that holds a seed is never written again. A read the
+ * file system fails for any reason but the file's absence, or one that finds a file of another
+ * length, which no fill leaves, is refused `EMBEDDED_STORAGE`, never read empty. What
  * it protects against is the disk's own encryption and the owner's file permissions, nothing more.
  */
 export class FileSlot implements Slot {
@@ -28,7 +28,12 @@ export class FileSlot implements Slot {
       if (absent(error)) return undefined;
       throw unavailable(error);
     }
-    return bytes.length < WHOLE ? undefined : bytes;
+    if (bytes.length === WHOLE) return bytes;
+    bytes.fill(0);
+    throw new EmbeddedError(
+      "EMBEDDED_STORAGE",
+      `the slot holds ${bytes.length} bytes, which no fill leaves`,
+    );
   }
 
   async fill(name: string, secret: Uint8Array): Promise<void> {
@@ -49,6 +54,22 @@ export class FileSlot implements Slot {
       await directory.sync();
     } finally {
       await directory.close();
+    }
+  }
+
+  /**
+   * Removes every slot beside the store, its key's and each principal's, which a reset of the store
+   * clears; a store with none is cleared.
+   */
+  async clear(): Promise<void> {
+    const directory = dirname(this.store);
+    const prefix = `${basename(this.store)}-slot-`;
+    try {
+      for (const file of await readdir(directory))
+        if (file.startsWith(prefix)) await rm(join(directory, file), { force: true });
+    } catch (error) {
+      if (absent(error)) return;
+      throw unavailable(error);
     }
   }
 

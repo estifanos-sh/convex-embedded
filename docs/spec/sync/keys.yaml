@@ -135,7 +135,7 @@ Slot:
     digest of its kind `device`, the deployment (the origin of the URL the host's `start` names,
     as a URL's origin spells it: lowercase, its port in decimal and none where it is the scheme's
     default, so every spelling of one deployment names one slot) and the partition's key, and
-    never in the store, so a reset, a clear or
+    never in the store, so a clear or
     an emptied store keeps it, the same principal signing in again finds it, and a principal two
     deployments share in one sandbox or origin (an issuer whose subjects name no deployment, as
     Clerk's and Auth0's do not) holds a key in each, its devices unlinkable across them. The core
@@ -144,27 +144,38 @@ Slot:
     read, the turn that takes the host's `start` included, so no other call is needed, and a
     store never started holds no key; a slot that answers empty is filled once with a seed drawn
     from the sealing stream (Entropy), the store holding the key only once the fill is written; a
-    filled slot is never written again, and one that fails is not read again until the store
+    filled slot is never written again while a key its host holds opens it, and one that fails is not read again until the store
     stands in another deployment or partition, or opens again. An answer to a read the store has
     since moved away from is dropped, its seed wiped, and the slot of the deployment and partition
     it stands in is asked anew; a fill under way is let finish first, so no slot is filled twice. A
     slot named another way, an earlier layout's, is never read again. The core tells its host the
     key it holds for the deployment and partition it stands in each time that changes,
     none while it holds none there. A slot is absent or whole: a host writes it apart and moves it
-    into place, so a crash never leaves one torn, and one shorter than whole, which no fill leaves,
-    reads empty and is filled again; no device is left without a key. Where the host is given a
+    into place, so a crash never leaves one torn, and one of any other length, which no fill
+    leaves, is a read that fails, never absent: it refuses `EMBEDDED_STORAGE` and its bytes stay
+    where they lie, as a read the engine fails leaves the store's (storage/end.md, Failed), so the
+    open after the next good read finds the key it held. Where the host is given a
     Keychain access group, both slots, the store's and the device's, are read, added and filled in
     that group and no other, so a process sharing the group sees one key; a group the entitlements
-    do not grant is answered `errSecMissingEntitlement`, which is unavailable, never absent: the open
-    is refused `EMBEDDED_STORAGE` and no key is minted. React Native's module is given its group as
+    do not grant is answered `errSecMissingEntitlement`, never absent and cleared by no retry: the
+    client's `keychainAccessGroup` is refused, so the open is refused `EMBEDDED_INVALID_ARGUMENT`
+    (errors/codes.yaml, Argument) and no key is minted. React Native's module is given its group as
     its client's `keychainAccessGroup` on iOS, and its Android module ignores it. Absent means the
     platform says it holds no such item (`ENOENT`, `errSecItemNotFound`, OPFS's `NotFoundError`)
     and nothing else: a read the platform fails otherwise (a Keychain not yet unlocked since the device started,
     a Keystore not yet usable, an IndexedDB or OPFS error, a file the host may not read) refuses
     `EMBEDDED_STORAGE`, writing and emptying nothing, so the host's next open, on its unlock or
-    whatever event ends the failure, reads the slot whole; and a slot sealed under a wrapping key
-    the host no longer holds (an application's files restored to another device) refuses
-    `EMBEDDED_STORE_ENDED`, never refilled. Nothing hands
+    whatever event ends the failure, reads the slot whole. A slot sealed under a wrapping key the
+    host no longer holds (an application's files restored to another device without its Keystore
+    key, a browser's IndexedDB cleared with its OPFS kept), which no key the host holds opens, is
+    absent, as a restored device's Keychain item is: it is filled again, the store's slot under a
+    new key whose store is foreign (storage/cipher.md, Foreign) and the device's under a new seed,
+    the key of a device its audiences have not met, so no device is left unable to open. A reset of
+    the store makes a fresh device for it, as a lost wrapping key does: it clears every slot its
+    host files beside the store, its store slot and each device slot, so the next open fills each
+    anew and no slot a read never takes whole outlives it (storage/cipher.md, Key); a Keychain item
+    is written whole and lives apart from the store, one for every store of the principal in its
+    access group, so there a reset clears the store slot alone. Nothing hands
     an endpoint its seed: it opens under the key its store holds, lent for the open. The seed is
     wiped as it drops, and so is every copy of it the system makes: the reply that carries a
     `fill` and the input that carries a `slotted`, on each side of each edge they cross (the
@@ -184,7 +195,8 @@ Appended:
   rule: >-
     The deployment stores and orders keyrings, and verifies no signature: members' devices verify.
     It admits an entry only at its keyring's head, its `prev` naming the head's digest, and refuses
-    one whose `prev` names any other entry `EMBEDDED_INVALID_ARGUMENT`, writing nothing of its call.
+    one whose `prev` names any other entry `EMBEDDED_INVALID_ARGUMENT`, writing nothing of its call,
+    a refusal no application sees: the device reads the log in its place (Ordered).
     A root is appended only by its principal: an account's by the user it names, and an audience's
     by a user one of whose account roots it names as its member, and only one audience root names
     a row. Every other entry, wrap and sender record is appended only by a user one of whose
@@ -215,7 +227,8 @@ Added:
     makes a device sign or wrap anything, so a member added by a server-only path (a hosted
     mutation, an internal function, a dashboard edit) is wrapped nobody until a member's device
     writes that row. A call whose device run inserts into a membership table is never decided
-    online, the one way it differs from Convex (principles.Convex): where the run would let the
+    online, where it differs from Convex (principles.Convex), as a call with a sealed argument does
+    (fields/sealed.yaml, Pending): where the run would let the
     deployment decide it (mutations/online.yaml, Deployment; fields/disclosure.yaml, Forwarded)
     it refuses `EMBEDDED_PENDING` instead, committing nothing, until the device holds what the run
     reads; and a call a device forwarded, whose run on the deployment inserts into or deletes from

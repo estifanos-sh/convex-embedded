@@ -69,7 +69,7 @@ unless absolute) and the pack, which must be the name the build wrote (default `
 the app's bundle, nothing copied. `keychainAccessGroup` (default `nil`, the app's own items) is the
 Keychain access group the store's key and the device's key are kept in: an app extension sharing the
 store passes the group the app does, or it reads no key and cannot open the store. A group the app's
-entitlements do not grant refuses the open with `EMBEDDED_STORAGE`. One process holds a store at a
+entitlements do not grant refuses the open with `EMBEDDED_INVALID_ARGUMENT`. One process holds a store at a
 time: the extension's open waits until the app closes its client or enters the background (or, launched
 in the background, ends its background time), where the client lets the store go so iOS never suspends the app holding a file lock, and takes it back as the
 app returns to the foreground. Pass a store as `ConvexClient(deploymentUrl:store:)`.

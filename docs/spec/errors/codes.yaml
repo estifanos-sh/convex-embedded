@@ -84,6 +84,17 @@ Store:
     outbox kept, so the app issues the call again.
   from: [Typed, principles.NoLoss]
 
+Storage:
+  rule: >-
+    `EMBEDDED_STORAGE` is a device storage failure a retry may clear: a read or write the platform
+    fails (a file, OPFS or IndexedDB error, a Keychain not yet unlocked since the device started, a
+    Keystore not yet usable) or bytes a whole write would have left that read neither absent nor
+    whole (sync/keys.yaml, Slot). Nothing is emptied, refilled or written in their place, their
+    bytes stay where they lie, and the next open or call reads them again (storage/end.md,
+    Failed). A refusal no retry clears takes the code whose meaning it has: a Keychain access group
+    the entitlements do not grant is the client's option refused, `Argument`.
+  from: [Typed, principles.NoLoss]
+
 Runtime:
   rule: >-
     `EMBEDDED_RUNTIME` is every failure of the device's own runtime, a tab of another application
@@ -115,5 +126,7 @@ PeerRefused:
     signed-out caller, a retired replica or a key one listed, a replica of another principal, two
     frames at one counter) and
     `limit` (a frame past a bound); a link closes and a refused row writes nothing, and both keep the
-    records of the device.
+    records of the device. A frame past a bound is `limit` here, not `Inadmissible`'s
+    `limitExceeded`: it refuses a link, which no write rides, so no run is refused and nothing is
+    kept `rejected`.
   from: [Typed, principles.NoLoss]

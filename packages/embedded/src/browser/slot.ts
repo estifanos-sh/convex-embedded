@@ -58,10 +58,11 @@ const WHOLE = NONCE + 32 + 16;
  * sealed with AES-GCM under a non-extractable key the store keeps in IndexedDB, the slot's name
  * its additional data. The key is non-extractable to JavaScript alone: on a stolen laptop the
  * slot is as safe as the disk's encryption, no more. A slot is written whole apart from its file
- * and moved into place, so it is absent or whole: one shorter than a whole slot was never filled,
- * reads empty and is filled again. A slot that holds a seed this store can read is never written
- * again. A read OPFS or IndexedDB fails is refused `EMBEDDED_STORAGE`, and a slot sealed under a key
- * the store no longer holds `EMBEDDED_STORE_ENDED`: neither reads empty.
+ * and moved into place, so it is absent or whole: one of any other length is a read that fails,
+ * refused `EMBEDDED_STORAGE` as a read OPFS or IndexedDB fails is, its bytes left as they lie. A slot
+ * sealed under a key the store no longer holds (IndexedDB cleared, OPFS kept) holds nothing any key
+ * here opens, so it reads empty and is filled again. A slot that holds a seed this store can read
+ * is never written again.
  */
 export class BrowserSlot implements Slot {
   /** `store` is the store's path, which its wrapping key and its slots' files are named by. */
@@ -69,24 +70,14 @@ export class BrowserSlot implements Slot {
 
   async read(name: string): Promise<Uint8Array | undefined> {
     const sealed = await this.file(name);
-    if (sealed === undefined || sealed.length < WHOLE) return undefined;
-    const key = (await this.key(false))?.key;
-    if (key === undefined) throw ended();
-    try {
-      return new Uint8Array(
-        await crypto.subtle.decrypt(
-          {
-            name: "AES-GCM",
-            iv: sealed.subarray(0, NONCE),
-            additionalData: new TextEncoder().encode(name),
-          },
-          key,
-          sealed.subarray(NONCE),
-        ),
+    if (sealed === undefined) return undefined;
+    if (sealed.length !== WHOLE)
+      throw new EmbeddedError(
+        "EMBEDDED_STORAGE",
+        `the slot holds ${sealed.length} bytes, which no fill leaves`,
       );
-    } catch (error) {
-      throw ended(error);
-    }
+    const key = (await this.key(false))?.key;
+    return key === undefined ? undefined : await opened(sealed, name, key);
   }
 
   async fill(name: string, secret: Uint8Array): Promise<void> {
@@ -108,8 +99,13 @@ export class BrowserSlot implements Slot {
       plain.fill(0);
     }
     const standing = await this.file(name);
-    if (standing !== undefined && standing.length >= WHOLE && !fresh)
-      throw new EmbeddedError("EMBEDDED_STORAGE", "the slot already holds a key");
+    if (standing !== undefined && standing.length === WHOLE && !fresh) {
+      const held = await opened(standing, name, key);
+      if (held !== undefined) {
+        held.fill(0);
+        throw new EmbeddedError("EMBEDDED_STORAGE", "the slot already holds a key");
+      }
+    }
     const root = await navigator.storage.getDirectory();
     const apart = await root.getFileHandle(`${this.path(name)}.filling`, { create: true });
     const handle = await apart.createSyncAccessHandle();
@@ -198,12 +194,31 @@ function unavailable(error: unknown): EmbeddedError {
     : new EmbeddedError("EMBEDDED_STORAGE", "the slot could not be read", { cause: error });
 }
 
-function ended(error?: unknown): EmbeddedError {
-  return new EmbeddedError(
-    "EMBEDDED_STORE_ENDED",
-    "the slot is sealed under a key this browser no longer holds",
-    { cause: error },
-  );
+/**
+ * The seed `sealed` holds under `key`, none when its tag does not hold: a slot another key sealed,
+ * as a store another key sealed is foreign (storage/cipher.md, Foreign).
+ */
+async function opened(
+  sealed: Uint8Array<ArrayBuffer>,
+  name: string,
+  key: CryptoKey,
+): Promise<Uint8Array | undefined> {
+  try {
+    return new Uint8Array(
+      await crypto.subtle.decrypt(
+        {
+          name: "AES-GCM",
+          iv: sealed.subarray(0, NONCE),
+          additionalData: new TextEncoder().encode(name),
+        },
+        key,
+        sealed.subarray(NONCE),
+      ),
+    );
+  } catch (error) {
+    if (error instanceof Error && error.name === "OperationError") return undefined;
+    throw unavailable(error);
+  }
 }
 
 function decodeKey(value: unknown): CryptoKey | undefined {

@@ -3801,15 +3801,16 @@ pub struct Restored {
 }
 
 impl Restored {
+    /// What the core's trace reports of the damaged items, which refuse nothing.
     #[cold]
     #[optimize(size)]
     #[inline(never)]
     #[must_use]
-    pub fn refusal(&self) -> StorageError {
-        StorageError::Outbox(format!(
+    pub fn report(&self) -> String {
+        format!(
             "{} kept items cannot be read; they were preserved",
             self.damaged
-        ))
+        )
     }
 }
 

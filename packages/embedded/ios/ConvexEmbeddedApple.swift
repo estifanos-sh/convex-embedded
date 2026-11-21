@@ -254,10 +254,15 @@ public final class ConvexEmbeddedApple: NSObject {
   }
 
   /// A slot read's refusal as the typed failure record the store's open rejects with: the
-  /// Keychain's every answer but `errSecItemNotFound`, `errSecMissingEntitlement` for a group the
-  /// entitlements do not grant among them, is `EMBEDDED_STORAGE`.
+  /// Keychain's every answer but `errSecItemNotFound` is `EMBEDDED_STORAGE`, which a retry may
+  /// clear, but `errSecMissingEntitlement`, a group the entitlements do not grant, which is the
+  /// client's `keychainAccessGroup` refused, `EMBEDDED_INVALID_ARGUMENT`.
   private static func refused(_ error: Error) -> String {
-    let record = ["code": "EMBEDDED_STORAGE", "message": String(describing: error)]
+    let entitled = (error as? Slot.Refused)?.status != errSecMissingEntitlement
+    let record = [
+      "code": entitled ? "EMBEDDED_STORAGE" : "EMBEDDED_INVALID_ARGUMENT",
+      "message": String(describing: error),
+    ]
     guard let data = try? JSONSerialization.data(withJSONObject: record) else { return text(error) }
     return String(decoding: data, as: UTF8.self)
   }
@@ -274,6 +279,21 @@ public final class ConvexEmbeddedApple: NSObject {
       defer { Slot.wipe(bytes) }
       do {
         try Slot(group: group).fill(name, bytes)
+        done(nil)
+      } catch {
+        done(String(describing: error))
+      }
+    }
+  }
+
+  /// Removes the slot `name` in the access group `group` when one is given: a reset clears its
+  /// store's key, and an absent slot is cleared.
+  @objc public func slotClear(
+    _ store: String, name: String, group: String?, done: @escaping (String?) -> Void
+  ) {
+    Self.storeQueue.async {
+      do {
+        try Slot(group: group).clear(name)
         done(nil)
       } catch {
         done(String(describing: error))

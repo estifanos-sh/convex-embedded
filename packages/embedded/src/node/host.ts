@@ -120,6 +120,7 @@ export class NativeHost implements ThreadHost {
       throw new EmbeddedInvariantError("The native artifact cannot delete a store.");
     try {
       await addon.delete(path);
+      await new FileSlot(path).clear();
     } catch (error) {
       throw storageError(error);
     }

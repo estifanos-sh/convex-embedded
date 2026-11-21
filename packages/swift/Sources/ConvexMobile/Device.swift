@@ -604,7 +604,8 @@ final class Device: CorePerformer, @unchecked Sendable {
   /// The key of the store at `path`, read from its slot before the open reads any byte
   /// (docs/spec/storage/cipher.md, Key): a slot that reads empty is filled with a key drawn for it
   /// before the store opens, and one the Keychain does not answer (the device not yet unlocked
-  /// since it started) refuses the open `EMBEDDED_STORAGE`, writing nothing.
+  /// since it started) refuses the open `EMBEDDED_STORAGE`, writing nothing; an access group the
+  /// entitlements do not grant refuses it `EMBEDDED_INVALID_ARGUMENT`, which no retry clears.
   private static func key(_ path: String, group: String?) throws -> [UInt8] {
     let name = Core.storeSlot(path)
     do {
@@ -627,6 +628,8 @@ final class Device: CorePerformer, @unchecked Sendable {
         throw error
       }
       return drawn
+    } catch let refused as Slot.Refused where refused.status == errSecMissingEntitlement {
+      throw ClientError.EmbeddedError(msg: "\(refused)", code: .invalidArgument, refusal: nil)
     } catch {
       throw ClientError.EmbeddedError(msg: "\(error)", code: .storage, refusal: nil)
     }

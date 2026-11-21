@@ -49,19 +49,51 @@ async function run(browser: string): Promise<SlotReport> {
       },
       path,
       slot: (at) => new BrowserSlot(at),
+      reset: async (at) => {
+        opfs.close();
+        await opfs.delete(at);
+        await opfs.install(at, placements, wasm.instance);
+      },
       tear: async (at, name, size) => {
         const root = await navigator.storage.getDirectory();
         const file = await root.getFileHandle(`${at}-slot-${name}`);
-        const handle: unknown = await Reflect.apply(
-          Reflect.get(file, "createSyncAccessHandle"),
-          file,
-          [],
+        const bytes = new Uint8Array(await (await file.getFile()).arrayBuffer());
+        const sized = async (write: (handle: unknown) => void) => {
+          const handle: unknown = await Reflect.apply(
+            Reflect.get(file, "createSyncAccessHandle"),
+            file,
+            [],
+          );
+          try {
+            write(handle);
+            Reflect.apply(Reflect.get(Object(handle), "flush"), handle, []);
+          } finally {
+            Reflect.apply(Reflect.get(Object(handle), "close"), handle, []);
+          }
+        };
+        await sized((handle) =>
+          Reflect.apply(Reflect.get(Object(handle), "truncate"), handle, [size]),
         );
+        return async () =>
+          sized((handle) => {
+            Reflect.apply(Reflect.get(Object(handle), "truncate"), handle, [0]);
+            Reflect.apply(Reflect.get(Object(handle), "write"), handle, [bytes, { at: 0 }]);
+          });
+      },
+      lose: async (at) => {
+        const opening = indexedDB.open("convex-embedded-slots", 1);
+        const database = await new Promise<IDBDatabase>((resolve, reject) => {
+          opening.onsuccess = () => resolve(opening.result);
+          opening.onerror = () => reject(opening.error);
+        });
         try {
-          Reflect.apply(Reflect.get(Object(handle), "truncate"), handle, [size]);
-          Reflect.apply(Reflect.get(Object(handle), "flush"), handle, []);
+          const deleting = database.transaction("keys", "readwrite").objectStore("keys").delete(at);
+          await new Promise<void>((resolve, reject) => {
+            deleting.onsuccess = () => resolve();
+            deleting.onerror = () => reject(deleting.error);
+          });
         } finally {
-          Reflect.apply(Reflect.get(Object(handle), "close"), handle, []);
+          database.close();
         }
       },
       copy: async (at, to) => {

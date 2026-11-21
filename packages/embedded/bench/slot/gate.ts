@@ -10,7 +10,7 @@ import { Hex } from "../../src/lib/digest";
 import { getTimerTime } from "../../src/lib/time";
 import type { CoreAddon } from "../../src/storage/loop";
 import { type NativeArtifactStore, NativeStore } from "../../src/storage/native";
-import type { Slot } from "../../src/storage/slot";
+import { storeSlot, type Slot } from "../../src/storage/slot";
 import type { Placed } from "../../src/storage/types";
 import * as jobs from "../linear/local/jobs";
 import { Counted } from "./counted";
@@ -28,8 +28,13 @@ export interface SlotHost {
   endpoint(addon: CoreAddon): Uint8Array;
   /** The bench application's pack, placed where the core maps it. */
   place(): Promise<Placed>;
-  /** Cuts the file of the slot `name` beside the store at `path` to its first `size` bytes. */
-  tear(path: string, name: string, size: number): Promise<void>;
+  /**
+   * Cuts the file of the slot `name` beside the store at `path` to its first `size` bytes,
+   * answering what puts its bytes back.
+   */
+  tear(path: string, name: string, size: number): Promise<() => Promise<void>>;
+  /** Deletes the closed store at `path` as the host's reset does: its files, then its slots. */
+  reset(path: string): Promise<void>;
   /** Copies the closed store at `path` to `to`, its files alone and none of its slots. */
   copy(path: string, to: string): Promise<void>;
   /**
@@ -38,6 +43,11 @@ export interface SlotHost {
    * it.
    */
   readonly unavailable?: (path: string, name: string) => Promise<() => Promise<void>>;
+  /**
+   * Drops the wrapping key the slots beside the store at `path` are sealed under, as a restore to
+   * another device or a cleared IndexedDB does; a host whose slots have none omits it.
+   */
+  readonly lose?: (path: string) => Promise<void>;
   /** The digest of each of the store's files at `path`, none of its slots, by file name. */
   readonly files?: (path: string) => Promise<ReadonlyMap<string, string>>;
 }
@@ -133,7 +143,9 @@ export interface SlotReport {
  * slot once; a clear keeps the key and touches no slot; a reopen reads it once and writes nothing;
  * a second principal gets a slot and key of its own; the first's key is unchanged after it; the
  * first principal started against two other deployments gets a slot and key in each, each kept
- * across a reopen.
+ * across a reopen; a slot neither absent nor whole, or one the platform fails, is refused and
+ * empties no store; a lost wrapping key empties the store once, which then opens; a reset clears
+ * every slot beside the store, so it opens a fresh device.
  */
 export class SlotGate {
   private readonly rows: SlotRow[] = [];
@@ -176,7 +188,20 @@ export class SlotGate {
     await this.torn("empty", 0);
     await this.torn("short", 7);
     await this.copied(first);
-    await this.unavailable(first);
+    const { unavailable } = this.host;
+    if (unavailable !== undefined)
+      await this.refused("unavailable", first, () =>
+        unavailable(this.host.path, storeSlot(this.host.path)),
+      );
+    for (const [kind, size] of [
+      ["empty", 0],
+      ["short", 7],
+    ] as const)
+      await this.refused(`store slot ${kind}`, first, () =>
+        this.host.tear(this.host.path, storeSlot(this.host.path), size),
+      );
+    await this.lost(first);
+    await this.reset(first);
     this.expect("first open", { reads: 1, writes: 1 });
     this.stores("first open", { reads: 1, writes: 1 });
     for (const step of ["reopen", "second principal", "first again"])
@@ -248,32 +273,32 @@ export class SlotGate {
     const copy = await this.open("copied: open", identity, true, undefined, to);
     const read = Number(await copy.client?.query(jobs.jobsFirst));
     await copy.client?.close();
-    const rows = (step: string, count: number) => {
-      const at = this.rows.findIndex((row) => row.step === step);
-      const row = this.rows[at];
-      if (row !== undefined) this.rows[at] = { ...row, jobs: count };
-    };
-    rows("copied: write", held);
-    rows("copied: open", read);
+    this.held("copied: write", held);
+    this.held("copied: open", read);
     if (held !== 1) this.failures.push(`copied: the original held ${held} jobs, not 1`);
     if (read !== 0) this.failures.push(`copied: the copy read ${read} of the original's jobs`);
     this.stores("copied: open", { reads: 1, writes: 1 });
   }
 
   /**
-   * The store key's slot unreadable for a reason other than its absence ({@link Key}): the open is
-   * refused `EMBEDDED_STORAGE` and writes nothing, the store's files byte for byte as they were, and
-   * once the slot reads again the store opens under its key and reads every row it held.
+   * The store key's slot unreadable for a reason other than its absence ({@link Key}), as `broken`
+   * leaves it: the platform failing its read, or a slot neither absent nor whole. The open is
+   * refused `EMBEDDED_STORAGE` and writes nothing, the store's files byte for byte as they were
+   * where the host reads them, and once the slot reads again the store opens under its key and
+   * reads every row it held: no store is emptied.
    */
-  private async unavailable(identity: string): Promise<void> {
-    const { unavailable, files } = this.host;
-    if (unavailable === undefined || files === undefined) return;
-    const written = await this.open("unavailable: write", identity, true);
+  private async refused(
+    label: string,
+    identity: string,
+    broken: () => Promise<() => Promise<void>>,
+  ): Promise<void> {
+    const { files } = this.host;
+    const written = await this.open(`${label}: write`, identity, true);
     await written.client?.mutation(jobs.jobsSchedule, { n: 1 });
     const held = Number(await written.client?.query(jobs.jobsFirst));
     await written.client?.close();
-    const before = await files(this.host.path);
-    const restore = await unavailable(this.host.path, NativeStore.slot(this.host.path));
+    const before = await files?.(this.host.path);
+    const restore = await broken();
     let refusal: string;
     try {
       const store = await NativeStore.open(
@@ -291,28 +316,111 @@ export class SlotGate {
     } finally {
       await restore();
     }
-    const after = await files(this.host.path);
-    const changed = [...new Set([...before.keys(), ...after.keys()])].filter(
-      (file) => before.get(file) !== after.get(file),
-    );
-    const reopened = await this.open("unavailable: reopen", identity, true);
+    const after = await files?.(this.host.path);
+    const changed =
+      before === undefined || after === undefined
+        ? []
+        : [...new Set([...before.keys(), ...after.keys()])].filter(
+            (file) => before.get(file) !== after.get(file),
+          );
+    const reopened = await this.open(`${label}: reopen`, identity, true);
     const read = Number(await reopened.client?.query(jobs.jobsFirst));
     await reopened.client?.close();
-    const at = this.rows.findIndex((row) => row.step === "unavailable: reopen");
-    const row = this.rows[at];
-    if (row !== undefined) this.rows[at] = { ...row, jobs: read };
+    this.held(`${label}: write`, held);
+    this.held(`${label}: reopen`, read);
     if (refusal !== "EMBEDDED_STORAGE")
-      this.failures.push(`unavailable: the open answered ${refusal}, not EMBEDDED_STORAGE`);
+      this.failures.push(`${label}: the open answered ${refusal}, not EMBEDDED_STORAGE`);
     if (changed.length > 0)
-      this.failures.push(`unavailable: the refused open changed ${changed.join(", ")}`);
+      this.failures.push(`${label}: the refused open changed ${changed.join(", ")}`);
     if (read !== held)
-      this.failures.push(`unavailable: the reopen read ${read} of the ${held} jobs it held`);
-    this.stores("unavailable: reopen", { reads: 1, writes: 0 });
+      this.failures.push(`${label}: the reopen read ${read} of the ${held} jobs it held`);
+    this.stores(`${label}: reopen`, { reads: 1, writes: 0 });
   }
 
   /**
-   * A slot torn by a crash mid-fill: a principal's filled slot cut to `size` bytes. The next open
-   * reads it empty and fills it once; the open after keeps that key.
+   * The wrapping key the slots are sealed under lost ({@link Foreign}): the next open reads both
+   * slots empty and fills each once, the store emptied under its fresh key, the device under a new
+   * key; the open after keeps both and reads what was written since.
+   */
+  private async lost(identity: string): Promise<void> {
+    const { lose } = this.host;
+    if (lose === undefined) return;
+    const written = await this.open("lost: write", identity, true);
+    await written.client?.mutation(jobs.jobsSchedule, { n: 1 });
+    const held = Number(await written.client?.query(jobs.jobsFirst));
+    await written.client?.close();
+    await lose(this.host.path);
+    const opened = await this.open("lost: open", identity, true).catch((error: unknown) => {
+      this.failures.push(`lost: the store is stuck: ${String(error)}`);
+      return undefined;
+    });
+    if (opened === undefined) return;
+    const emptied = Number(await opened.client?.query(jobs.jobsFirst));
+    await opened.client?.mutation(jobs.jobsSchedule, { n: 1 });
+    await opened.client?.close();
+    const reopened = await this.open("lost: reopen", identity, true);
+    const read = Number(await reopened.client?.query(jobs.jobsFirst));
+    await reopened.client?.close();
+    this.held("lost: write", held);
+    this.held("lost: open", emptied);
+    this.held("lost: reopen", read);
+    if (held !== 1) this.failures.push(`lost: the store held ${held} jobs, not 1`);
+    if (emptied !== 0) this.failures.push(`lost: the open read ${emptied} jobs a lost key sealed`);
+    if (read !== 1)
+      this.failures.push(`lost: the reopen read ${read} jobs, not the 1 written since`);
+    this.stores("lost: open", { reads: 1, writes: 1 });
+    this.expect("lost: open", { reads: 1, writes: 1 });
+    this.stores("lost: reopen", { reads: 1, writes: 0 });
+    this.expect("lost: reopen", { reads: 1, writes: 0 });
+    const keys = new Map(this.rows.map((row) => [row.step, row.key]));
+    if (keys.get("lost: open") === keys.get("lost: write"))
+      this.failures.push("lost: the device kept a key its lost slot sealed");
+    if (keys.get("lost: reopen") !== keys.get("lost: open"))
+      this.failures.push("lost: the refilled device key was not kept");
+  }
+
+  /**
+   * A reset of the store ({@link Key}): its files go, then every slot beside them, so the open
+   * after fills a fresh store key and a fresh device key and reads none of the jobs it held; the
+   * open after that keeps both.
+   */
+  private async reset(identity: string): Promise<void> {
+    const written = await this.open("reset: write", identity, true);
+    await written.client?.mutation(jobs.jobsSchedule, { n: 1 });
+    const held = Number(await written.client?.query(jobs.jobsFirst));
+    await written.client?.close();
+    await this.host.reset(this.host.path);
+    const opened = await this.open("reset: open", identity, true);
+    const emptied = Number(await opened.client?.query(jobs.jobsFirst));
+    await opened.client?.close();
+    const kept = await this.open("reset: reopen", identity, true);
+    await kept.client?.close();
+    this.held("reset: write", held);
+    this.held("reset: open", emptied);
+    if (held < 1) this.failures.push(`reset: the store held ${held} jobs before its reset`);
+    if (emptied !== 0) this.failures.push(`reset: the reset store read ${emptied} jobs`);
+    this.stores("reset: open", { reads: 1, writes: 1 });
+    this.expect("reset: open", { reads: 1, writes: 1 });
+    this.stores("reset: reopen", { reads: 1, writes: 0 });
+    this.expect("reset: reopen", { reads: 1, writes: 0 });
+    const keys = new Map(this.rows.map((row) => [row.step, row.key]));
+    if (keys.get("reset: open") === keys.get("reset: write"))
+      this.failures.push("reset: the device kept the key its reset cleared");
+    if (keys.get("reset: reopen") !== keys.get("reset: open"))
+      this.failures.push("reset: the fresh device key was not kept");
+  }
+
+  /** Names the jobs the store held at `step`. */
+  private held(step: string, count: number): void {
+    const at = this.rows.findIndex((row) => row.step === step);
+    const row = this.rows[at];
+    if (row !== undefined) this.rows[at] = { ...row, jobs: count };
+  }
+
+  /**
+   * A principal's filled device slot cut to `size` bytes, which no fill leaves: the next open's
+   * read of it fails, and it is neither filled again nor read empty; once its bytes are back, the
+   * open after reads the key it held and writes nothing.
    */
   private async torn(kind: string, size: number): Promise<void> {
     const identity = `ik_${Hex.encode(crypto.getRandomValues(new Uint8Array(32)))}`;
@@ -320,20 +428,23 @@ export class SlotGate {
     await filled.store.close();
     const name = filled.counted.name;
     if (name === undefined) return void this.failures.push(`torn ${kind}: no slot was read`);
-    await this.host.tear(this.host.path, name, size);
-    const refilled = await this.open(`torn ${kind}: refill`, identity).catch((error: unknown) => {
-      this.failures.push(`torn ${kind}: the device is stuck: ${String(error)}`);
-      return undefined;
-    });
-    if (refilled === undefined) return;
-    await refilled.store.close();
+    const restore = await this.host.tear(this.host.path, name, size);
+    const refused = await this.open(`torn ${kind}: refused`, identity).then(
+      async (opened) => {
+        await opened.store.close();
+        return false;
+      },
+      (error: unknown) => String(error).includes("the slot failed"),
+    );
+    await restore();
+    if (!refused) this.failures.push(`torn ${kind}: the torn slot was read as a key`);
     const kept = await this.open(`torn ${kind}: reopen`, identity);
     await kept.store.close();
-    this.expect(`torn ${kind}: refill`, { reads: 1, writes: 1 });
+    this.expect(`torn ${kind}: fill`, { reads: 1, writes: 1 });
     this.expect(`torn ${kind}: reopen`, { reads: 1, writes: 0 });
     const keys = new Map(this.rows.map((row) => [row.step, row.key]));
-    if (keys.get(`torn ${kind}: reopen`) !== keys.get(`torn ${kind}: refill`))
-      this.failures.push(`torn ${kind}: the refilled key was not kept`);
+    if (keys.get(`torn ${kind}: reopen`) !== keys.get(`torn ${kind}: fill`))
+      this.failures.push(`torn ${kind}: the key it held was not kept`);
   }
 
   /**
@@ -348,7 +459,7 @@ export class SlotGate {
     deployment = DEPLOYMENTS[0] ?? "",
     path = this.host.path,
   ): Promise<{ store: NativeStore; counted: Counted; client?: Cleared }> {
-    const counted = new Counted(this.host.slot(path), NativeStore.slot(path));
+    const counted = new Counted(this.host.slot(path), storeSlot(path));
     let addon: CoreAddon | undefined;
     let turns = 0;
     const trace: string[] = [];

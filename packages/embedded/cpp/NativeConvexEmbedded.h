@@ -34,7 +34,8 @@ class NativeConvexEmbedded : public NativeConvexEmbeddedCxxSpec<NativeConvexEmbe
   jsi::Value open(jsi::Runtime &rt, std::string path, std::string selectorKey,
                   std::string defaultIdentityKey, jsi::Object performer,
                   std::optional<std::string> keychainAccessGroup);
-  jsi::Value remove(jsi::Runtime &rt, std::string path);
+  jsi::Value remove(jsi::Runtime &rt, std::string path,
+                    std::optional<std::string> keychainAccessGroup);
   jsi::Value call(jsi::Runtime &rt, double handle, jsi::Object request);
   void give(jsi::Runtime &rt, double handle, jsi::Object inputs);
   jsi::Object docs(jsi::Runtime &rt, std::string names, jsi::Object rows, jsi::Object commitTs);

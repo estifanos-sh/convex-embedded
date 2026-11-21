@@ -275,6 +275,15 @@ class AndroidPlatform final : public Platform {
           });
   }
 
+  void slotClear(const std::string &store, const std::string &,
+                 const std::optional<std::string> &, Done done) override {
+    start([done](bool ok, std::optional<std::string> error,
+                 double) { done(ok ? std::string() : error.value_or("")); },
+          [&](void *context, CemBuffer *error) {
+            return cem_android_slot_clear(slice(store), context, settled, error);
+          });
+  }
+
 #ifdef CONVEX_EMBEDDED_DIAGNOSTICS
   Memory memory() override {
     double values[2] = {0, 0};

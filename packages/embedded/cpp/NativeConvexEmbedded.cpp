@@ -570,10 +570,32 @@ void opened(void *context, uint64_t handle, CemBuffer error) noexcept {
   opening->settle.resolve([id](jsi::Runtime &) { return jsi::Value(static_cast<double>(id)); });
 }
 
-/// An operation the library ended: an empty buffer is success, else its text is the failure.
-void ended(void *context, CemBuffer buffer) noexcept {
-  std::unique_ptr<Settle> settle(static_cast<Settle *>(context));
-  settle->end(consume(buffer, ""));
+/// A store the library deleted, whose key's slot is cleared after it.
+struct Removing {
+  Settle settle;
+  std::shared_ptr<Platform> platform;
+  std::string store;
+  std::string name;
+  std::optional<std::string> group;
+};
+
+/// The slot goes only once the store it keyed is gone, so a refused delete leaves both
+/// (docs/spec/storage/cipher.md, Key).
+void removed(void *context, CemBuffer buffer) noexcept {
+  std::unique_ptr<Removing> removing(static_cast<Removing *>(context));
+  std::string error = consume(buffer, "");
+  if (!error.empty()) return removing->settle.reject(error);
+  try {
+    removing->platform->slotClear(
+        removing->store, removing->name, removing->group,
+        [settle = removing->settle](std::string error) {
+          settle.end(error.empty() ? error
+                                   : storageFailure("the store's slot could not be cleared: " + error));
+        });
+  } catch (const std::exception &failure) {
+    removing->settle.reject(
+        storageFailure(std::string("the store's slot could not be cleared: ") + failure.what()));
+  }
 }
 
 /// Where the package ships Convex's ICU data in the application's assets or bundle
@@ -740,11 +762,18 @@ jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::s
   });
 }
 
-jsi::Value NativeConvexEmbedded::remove(jsi::Runtime &rt, std::string path) {
+jsi::Value NativeConvexEmbedded::remove(jsi::Runtime &rt, std::string path,
+                                        std::optional<std::string> keychainAccessGroup) {
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
     try {
       std::string resolved = platform_->resolve(path);
-      cem_delete_path(resolved.c_str(), handOver(Settle(settle)), ended);
+      CemBuffer slot = cem_store_slot(resolved.c_str());
+      std::string name = consume(slot, "");
+      if (name.empty()) return settle.reject(storageFailure("the store's path names no slot"));
+      cem_delete_path(resolved.c_str(),
+                      handOver(Removing{settle, platform_, resolved, std::move(name),
+                                        std::move(keychainAccessGroup)}),
+                      removed);
     } catch (const std::exception &error) {
       settle.reject(error.what());
     }

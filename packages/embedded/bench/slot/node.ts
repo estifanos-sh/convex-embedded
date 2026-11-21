@@ -51,7 +51,16 @@ try {
     Store: artifact.module.Store,
     path: join(directory, "embedded.store"),
     slot: (path) => new FileSlot(path),
-    tear: async (path, name, size) => truncateSync(`${path}-slot-${name}`, size),
+    reset: async (path) => {
+      await artifact.module.Store.delete?.(path);
+      await new FileSlot(path).clear();
+    },
+    tear: async (path, name, size) => {
+      const slot = `${path}-slot-${name}`;
+      const bytes = readFileSync(slot);
+      truncateSync(slot, size);
+      return async () => writeFileSync(slot, bytes, { mode: 0o600 });
+    },
     copy: async (path, to) => {
       const name = basename(path);
       for (const file of readdirSync(dirname(path)))

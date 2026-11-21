@@ -62,6 +62,17 @@ struct Slot {
     guard status == errSecSuccess else { throw Refused(status: status) }
   }
 
+  /// Removes the slot `name`; an absent one is cleared.
+  func clear(_ name: String) throws {
+    let query: [CFString: Any] = [
+      kSecClass: kSecClassGenericPassword,
+      kSecAttrService: Self.service,
+      kSecAttrAccount: name,
+    ].merging(grouped) { $1 }
+    let status = SecItemDelete(query as CFDictionary)
+    guard status == errSecSuccess || status == errSecItemNotFound else { throw Refused(status: status) }
+  }
+
   /// Zeroes `secret` where its bytes lie, so every copy sharing its storage is wiped with it
   /// rather than a copy of its own that a write through the array would make.
   static func wipe(_ secret: [UInt8]) {

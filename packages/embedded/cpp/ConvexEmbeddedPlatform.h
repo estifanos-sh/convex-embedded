@@ -123,6 +123,11 @@ class Platform {
   virtual void slotFill(const std::string &store, const std::string &name,
                         const std::optional<std::string> &group,
                         const std::vector<uint8_t> &secret, Done done) = 0;
+  /// Removes the slots a reset of the store at `store` clears, before `done`: every slot a host
+  /// files beside the store, its key's and each principal's, and where slots live apart from it
+  /// (the Keychain, in `group` as `slotRead`) its key's, `name`; an absent slot is cleared.
+  virtual void slotClear(const std::string &store, const std::string &name,
+                         const std::optional<std::string> &group, Done done) = 0;
 
 #ifdef CONVEX_EMBEDDED_DIAGNOSTICS
   virtual Memory memory() = 0;

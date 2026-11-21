@@ -308,6 +308,13 @@ bool cem_android_slot_fill(struct CemSlice store,
 #endif
 
 #if defined(__ANDROID__)
+bool cem_android_slot_clear(struct CemSlice store,
+                            void *context,
+                            CemAndroidSettled settled,
+                            struct CemBuffer *error);
+#endif
+
+#if defined(__ANDROID__)
 bool cem_android_fetch(const struct CemFetchRequest *request,
                        void *context,
                        CemAndroidFetched fetched,
