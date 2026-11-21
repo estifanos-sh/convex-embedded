@@ -32,8 +32,8 @@ impl Keyrings<'_> {
                     for owed in &kept.owed {
                         keys.keyrings_owe(principal, owed);
                     }
-                    for owed in &kept.paid {
-                        keys.keyrings_pay(principal, owed);
+                    for owed in &kept.cleared {
+                        keys.keyrings_clear(principal, owed);
                     }
                     for unsent in &kept.unsent {
                         keys.keyrings_unsent(principal, unsent, true);

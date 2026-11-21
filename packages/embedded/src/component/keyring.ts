@@ -69,16 +69,19 @@ export class Keyrings {
       (await this.#added(head, first.entry.body.op.member.key))
     )
       return { root: head.root, head: head.head, length: head.length };
-    let { length, key, named } = head;
+    let { length, key } = head;
     let tip = head.head;
     const superseded = new Set<string>();
     for (const { entry, bytes, digest } of entries) {
       if (Hex.encode(entry.body.prev) !== tip)
         throw refused(`an entry whose prev is not the head of keyring ${head.root}`);
       const { op } = entry.body;
+      if (op.op === "named") throw refused("a `Named` entry, which no device writes");
       const member = op.op === "root" || op.op === "add" || op.op === "remove";
       const generation = op.op === "key" ? Hex.encode(op.id) : undefined;
       if (generation !== undefined && key !== undefined) superseded.add(key);
+      if (op.op === "remove" && key !== undefined)
+        await this.#unwrap(ctx, head._id, key, Hex.encode(op.member.key));
       await ctx.db.insert("entries", {
         keyring: head._id,
         at: length,
@@ -88,31 +91,63 @@ export class Keyrings {
           ? {}
           : {
               key: generation,
-              recipients: call.wraps
-                .filter((wrap) => wrap.key === generation)
-                .map(({ kind, member, recipient }) => ({ kind, member, recipient })),
+              recipients: (await this.#present(head, generation, call.wraps)).map(
+                ({ kind, member, recipient }) => ({ kind, member, recipient }),
+              ),
             }),
       });
-      if (op.op === "named") {
-        if (named !== undefined || head.table === undefined)
-          throw refused(`a second name for keyring ${head.root}`);
-        named = op.row;
-      }
       key = generation ?? key;
       tip = digest;
       length += 1;
     }
     for (const old of superseded) await this.#drop(ctx, head._id, old);
-    for (const wrap of call.wraps) await this.#wrap(ctx, head, key, wrap);
+    for (const wrap of await this.#present(head, key, call.wraps))
+      await this.#wrap(ctx, head, key, wrap);
     for (const sender of call.senders) await this.#sender(ctx, head._id, sender);
     if (entries.length > 0)
       await ctx.db.patch("keyrings", head._id, {
         head: tip,
         length,
         ...(key === undefined ? {} : { key }),
-        ...(named === undefined ? {} : { named }),
       });
     return { root: head.root, head: tip, length };
+  }
+
+  /**
+   * {@link Retained}: the wraps of `key` to members the log holds at this place, the entries
+   * before it in the call already written; a wrap to anyone else is filed nowhere.
+   */
+  async #present(
+    head: Head,
+    key: string | undefined,
+    wraps: Array<Infer<typeof wrapValidator>>,
+  ): Promise<Array<Infer<typeof wrapValidator>>> {
+    const present = [];
+    for (const wrap of wraps) {
+      if (wrap.key !== key) {
+        present.push(wrap);
+        continue;
+      }
+      const member = Hex.decode(wrap.member);
+      if (member !== undefined && (await this.#added(head, member))) present.push(wrap);
+    }
+    return present;
+  }
+
+  /** {@link Retained}: a removed member's wrap of the generation it was removed from goes. */
+  async #unwrap(
+    ctx: MutationCtx,
+    keyring: Id<"keyrings">,
+    key: string,
+    member: string,
+  ): Promise<void> {
+    const wrap = await ctx.db
+      .query("wraps")
+      .withIndex("by_keyring_and_key_and_member", (q) =>
+        q.eq("keyring", keyring).eq("key", key).eq("member", member),
+      )
+      .unique();
+    if (wrap !== null) await ctx.db.delete("wraps", wrap._id);
   }
 
   /**
@@ -196,15 +231,10 @@ export class Keyrings {
         roots.push(head.root);
       return roots;
     }
-    const head =
-      (await this.ctx.db
-        .query("keyrings")
-        .withIndex("by_table_and_row", (q) => q.eq("table", name.table).eq("row", name.row))
-        .unique()) ??
-      (await this.ctx.db
-        .query("keyrings")
-        .withIndex("by_table_and_named", (q) => q.eq("table", name.table).eq("named", name.row))
-        .unique());
+    const head = await this.ctx.db
+      .query("keyrings")
+      .withIndex("by_table_and_row", (q) => q.eq("table", name.table).eq("row", name.row))
+      .unique();
     return head !== null && (await this.#joined(principal, head)) ? [head.root] : [];
   }
 

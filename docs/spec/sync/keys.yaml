@@ -11,8 +11,11 @@ Keyring:
     first, the previous generation's secret sealed under it, so one wrap of the newest opens the
     whole history. An account's entries are signed by its devices, by its link member once, for the
     `Add` of a device, and by its recovery member only for `Reset`, which keeps a device other than
-    itself, and its own removal. A `Key` naming an id or a public half an earlier generation of its
-    log named is refused.
+    itself, and its own removal. An account's `Add` of a recovery member is admitted only while its
+    log holds none, so a device adds the one recovery member an account has and no device a second.
+    A `Key` naming an id or a public half an earlier generation of its log named is refused.
+    `Named` is in the layout and no device writes it: a verifier refuses it, and so does the
+    component's append.
   from: [sync/peers.Chain, principles.Authorization, principles.Deterministic]
   source:
     - name: Keybase, Per-user keys and Sigchain
@@ -29,10 +32,23 @@ Rooted:
   rule: >-
     A keyring's root names its principal: an account's the user id, an audience's its (table, row id),
     each bounded by Convex's longest identifier and id and refused `limitExceeded` past them. A device
-    seals to a row only under the keyring whose verified root names that row, or whose one `Named`
-    entry names the id it was adopted under, only once that log's first `Key` has admitted the
-    entries before it, and only while it admits its own account.
+    seals to a row only under the keyring whose verified root names that row, only once that log's
+    first `Key` has admitted the entries before it, only while it admits its own account, and only
+    when a member it trusts admitted it (Trusted).
   from: [Keyring, principles.Authorization]
+
+Trusted:
+  rule: >-
+    A device seals to an audience only when the member account whose device signed the root or
+    `Add` that last admitted its account is its own account, or, for an audience no commit of its
+    own owes its own membership of, an account it trusts: one its account log `Pin`s, or one its own
+    account admitted to an audience it verified. Its own new audience is so rooted by itself: a
+    root the deployment answers for a row whose first membership this device's own commit inserted
+    is sealed under only when this account signed it. Any other log, an invitation from an account
+    it never admitted or a root no trusted member admitted it under, opens the values sealed to it
+    and seals none, refused `EMBEDDED_PENDING`, and adds or removes no member; trust in another
+    account is first use of the directory's answer for a user this device adds (Appended).
+  from: [Rooted, Appended, principles.Authorization]
 
 Separated:
   rule: >-
@@ -179,8 +195,10 @@ Appended:
     signed-in user also finds a user's account root by that user and reads that account's log, a
     directory of public keys each device trusts on first use, so it can add
     that user to an audience: a device pins the first root it verifies naming a user, and at open
-    the first its store holds verified naming that user, in the store's order, however many it
-    holds, and adds that user only under it, at the newest generation of that account's log, which it keeps reading as
+    the one its own account admitted to an audience, else the first its store holds verified naming
+    that user, in the store's order, however many it holds, and adds that user only under it; it
+    keeps an account log only when it is its own, the directory's answer for a user it adds, or one
+    a verified audience log admits, at the newest generation of that account's log, which it keeps reading as
     long as it holds it, so a root the directory answers later is never taken; a signed-out caller reads nothing, and no membership, wrap or sender
     record of another account's keyrings is disclosed. Each append and each read is one call into
     the component.
@@ -212,7 +230,22 @@ Added:
     where the deployment would decide it, as an insert does. The first
     membership row of an audience row with no keyring roots one, with its creator as its first
     member. An account root is added only while its log's root names the row's user, and
-    `verified: true` refuses one this device's own account log does not `Pin`.
+    `verified: true` refuses one this device's own account log does not `Pin`. An owe names the
+    membership row it came from and the length of the audience's log when it was owed: an `Add`
+    whose row this device no longer holds, or whose account the log added or removed at or past
+    that length, settles appending nothing, so an owe never brings back a member removed after
+    it, and a removal owed for a row whose `Add` is still owed settles both unappended. Every
+    current account root naming the removed user leaves in the one append, and a member whose
+    account log is split is wrapped nothing until it agrees. While a removal this device owes an
+    audience, or a fresh generation of it this device signed, is unanswered or not yet verified,
+    and while its account's newest generation is one the audience's wrap does not name or a re-key
+    of its own account is unanswered, sealing to that audience refuses `EMBEDDED_PENDING`, so no
+    value of this device's is sealed under a generation a removed member holds. A deployment that
+    withholds or refuses the `Remove` limits liveness, never confidentiality: the remover's writes
+    to that audience wait. It can keep the `Remove` from other members' devices, which go on
+    sealing under the generation the removed member holds until a read gives it them, as MLS's
+    delivery service can; a device removed from its account opens the generations its account's
+    audiences are wrapped to until each is re-keyed to the account's next generation.
   from: [Keyring, Rooted, Generation, fields/sealed.Audience]
 
 Ordered:
@@ -225,11 +258,18 @@ Ordered:
     last answered. An append answered otherwise, an `Add` the log already holds from another device
     or a `prev` the head has moved past, leaves its entries out: the device reads the deployment's
     log in their place and owes again what that log does not hold (Added), so two member devices
-    adding one user at once hold one log, the deployment's. A root the deployment refuses is not
-    signed again until a `find` answer of its name moves. Each membership a device owes and each of
-    its own sender records stays in its store until the deployment answers its append, and is owed
-    or sent again at each open, so a restart loses neither (principles.NoLoss); the component files
-    a sender record sent again with the bytes it holds as the one it holds.
+    adding one user at once hold one log, the deployment's. A device signs only on its log's
+    verified tip, with every entry it holds verified; the memberships an ordered append carries are
+    paid, and the generation it opens is taken at the ordinal the verified log gives it, only once
+    the log verifies through it, and owed again if the log refuses it or splits. The length an
+    append's answer names bounds signing only until a read of the log answers a shorter one. A root
+    the deployment refuses is not signed again until a `find` answer of its name moves, and a
+    refused read of the device's own account roots nothing until an answer of it arrives. Each
+    membership a device owes and each of its own sender records stays in its store until the
+    deployment answers its append successfully, and is owed or sent again at each open, so a
+    restart loses neither (principles.NoLoss); a sender record an append's error answered is sent
+    again with the deployment's next answer; the component files a sender record sent again with
+    the bytes it holds as the one it holds.
   from: [Appended, Added, Split, principles.Deterministic, principles.NoLoss]
 
 Held:
@@ -249,6 +289,8 @@ Retained:
     a keyring holds one wrap a member however often it is re-keyed. A newest key opens every
     earlier one through `prev` (Keyring), so no member needs a superseded wrap. What a `Key`'s
     members commitment covers, each (member, recipient) its call wrapped, stays on its entry, for
-    a device verifying the log from its root, 65 bytes a member a generation; sender records are
-    kept for every generation, each opening the values sealed under its sender key.
+    a device verifying the log from its root, 65 bytes a member a generation, and only wraps to
+    members the log holds at the `Key`'s place are filed there or kept; a `Remove` deletes the
+    removed member's wrap. Sender records are kept for every generation, each opening the values
+    sealed under its sender key.
   from: [Keyring, Appended, principles.Cost]

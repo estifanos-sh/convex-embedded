@@ -419,24 +419,22 @@ export default defineSchema({
 
   /**
    * A keyring's head ({@link Appended}): its root entry's digest, the name the root gives it (an
-   * account's user, an audience's table and row) and the id its one `Named` entry adopts, its
-   * tip's digest and length, and its newest generation's id, the one its wraps are held for
-   * ({@link Retained}). Digests and ids are lowercase hex.
+   * account's user, an audience's table and row), its tip's digest and length, and its newest
+   * generation's id, the one its wraps are held for ({@link Retained}). Digests and ids are
+   * lowercase hex.
    */
   keyrings: defineTable({
     root: v.string(),
     user: v.optional(v.string()),
     table: v.optional(v.string()),
     row: v.optional(v.string()),
-    named: v.optional(v.string()),
     head: v.string(),
     length: v.number(),
     key: v.optional(v.string()),
   })
     .index("by_root", ["root"])
     .index("by_user", ["user"])
-    .index("by_table_and_row", ["table", "row"])
-    .index("by_table_and_named", ["table", "named"]),
+    .index("by_table_and_row", ["table", "row"]),
   /**
    * A keyring's entries in log order, each its frozen bytes beside what the deployment read of
    * them: the member a `Root`, `Add` or `Remove` names and whether it joined, and a `Key`'s

@@ -26,6 +26,8 @@ use storage::{
 };
 use value::{Digest, Hex, Value, Writer};
 
+mod attacks;
+
 const TABLE: &str = "vaults";
 const FIELD: (&str, &str) = ("secrets", "salary");
 
@@ -499,14 +501,38 @@ impl Deployment {
         {
             return self.answer();
         }
+        let wraps = match args.get("wraps") {
+            Some(Value::Array(wraps)) => wraps.as_slice(),
+            _ => &[],
+        };
         for (entry, bytes) in signed {
             if entry.body.prev != self.head()? {
                 return Err("an entry whose prev is not the head".to_owned());
             }
-            self.entries.push(KeyringEntry {
-                bytes,
-                recipients: Vec::new(),
-            });
+            // The component files a `Key`'s recipients from the wraps its call carries.
+            let recipients = match &entry.body.op {
+                Op::Key { id, .. } => wraps
+                    .iter()
+                    .filter(|wrap| {
+                        wrap.get("key").and_then(Value::as_str) == Some(Hex::encode(id).as_str())
+                    })
+                    .filter_map(|wrap| {
+                        Some(KeyringRecipient {
+                            kind: match wrap.get("kind").and_then(Value::as_str)? {
+                                "account" => 3,
+                                _ => 0,
+                            },
+                            member: unhex(wrap.get("member").and_then(Value::as_str)?)?,
+                            recipient: match wrap.get("recipient")? {
+                                Value::Bytes(bytes) => bytes.as_slice().try_into().ok()?,
+                                _ => return None,
+                            },
+                        })
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            self.entries.push(KeyringEntry { bytes, recipients });
         }
         self.answer()
     }
@@ -543,10 +569,7 @@ impl Deployment {
         let mut entries = Vec::new();
         for (at, held) in self.entries.iter().enumerate() {
             if ordinal(at) >= from {
-                let mut entry = value::Object::with_capacity(2);
-                entry.insert("at", number(at));
-                entry.insert("bytes", Value::Bytes(held.bytes.clone()));
-                entries.push(Value::Object(entry));
+                entries.push(entry_answer(at, held));
             }
         }
         let mut answer = value::Object::with_capacity(2);
@@ -567,6 +590,27 @@ impl Deployment {
             .count();
         u64::try_from(apart).unwrap_or(u64::MAX)
     }
+}
+
+/// One entry as a read of its log answers it: its place, its bytes and a `Key`'s recipients.
+fn entry_answer(at: usize, held: &KeyringEntry) -> Value {
+    let recipients = held
+        .recipients
+        .iter()
+        .map(|each| {
+            let mut recipient = value::Object::with_capacity(3);
+            let kind = if each.kind == 3 { "account" } else { "device" };
+            recipient.insert("kind", Value::String(kind.to_owned()));
+            recipient.insert("member", Value::String(Hex::encode(&each.member)));
+            recipient.insert("recipient", Value::Bytes(each.recipient.to_vec()));
+            Value::Object(recipient)
+        })
+        .collect();
+    let mut entry = value::Object::with_capacity(3);
+    entry.insert("at", number(at));
+    entry.insert("bytes", Value::Bytes(held.bytes.clone()));
+    entry.insert("recipients", Value::Array(recipients));
+    Value::Object(entry)
 }
 
 fn decoded(bytes: &[u8]) -> Result<Entry, String> {
@@ -952,7 +996,7 @@ fn lost(seed: Digest) -> Result<Lost, String> {
 
     let mut writer = Sealing::load(&owner.seed, "owner", copied(&held))?;
     writer.seal((TABLE, "forked"), FIELD, &Value::Null.encode())?;
-    writer.owe((TABLE, "forked"), "other");
+    writer.owe((TABLE, "forked"), "other", ("", "member"), false);
     let kept = writer.kept();
     let mut reopened = copied(&held);
     reopened.senders.extend(kept.senders);
@@ -2046,6 +2090,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     pass &= restarts(&mut lines)?;
     pass &= pins(&mut lines)?;
     pass &= rotations(&mut lines)?;
+    pass &= attacks::run(&mut lines)?;
     for (name, unit, n, m, flat) in rows {
         let held = if flat { n == m } else { m <= 11 * n.max(1) };
         pass &= held;

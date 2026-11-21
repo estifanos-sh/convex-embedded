@@ -248,8 +248,11 @@ impl Sealer {
             .keys
             .as_mut()
             .ok_or_else(|| pending("this device holds no key of the signed-in user's account"))?;
-        let (bound, generation, key) =
-            keys.sealing(entropy, audience, place).map_err(|unheld| {
+        let (bound, generation, key) = keys
+            .sealing(entropy, audience, place, &|table, row| {
+                super::hosted(store, table, row)
+            })
+            .map_err(|unheld| {
                 pending(&format!(
                     "this device holds no {unheld} of audience {}.{}",
                     audience.0, audience.1

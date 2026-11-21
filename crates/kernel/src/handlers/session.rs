@@ -1198,6 +1198,11 @@ impl<'a, 'e> Session<'a, 'e> {
                     "an insert into {table} while the deployment would decide the call"
                 ))));
             }
+            if self.env.sealer.keyless() {
+                return Err(typed(StorageError::Pending(format!(
+                    "an insert into {table} before this device holds its keys"
+                ))));
+            }
         }
         let id = self.env.ids.fresh(table);
         let write = RunWrite::Insert {
@@ -1413,6 +1418,11 @@ impl<'a, 'e> Session<'a, 'e> {
             if self.state.forwarded {
                 return Err(typed(StorageError::Pending(format!(
                     "a delete from {table} while the deployment would decide the call"
+                ))));
+            }
+            if self.env.sealer.keyless() {
+                return Err(typed(StorageError::Pending(format!(
+                    "a delete from {table} before this device holds its keys"
                 ))));
             }
             if let Some(before) = self.written(&def, &id)? {

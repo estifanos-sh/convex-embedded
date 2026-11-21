@@ -1,0 +1,534 @@
+//! The `sealer` row's attacks: what a deployment, or an account it colludes with, answers a device
+//! to make it seal under a key another holds, re-add a removed member or lose a sender record, each
+//! at an audience of `n` and `10n` members and counted by what the device signed or sealed
+//! (docs/spec/sync/keys.yaml, Trusted, Added, Ordered; arch/review-wsealdevice2.md, N1 to N11).
+
+use std::path::Path;
+
+use seal::layout::{Entry, Kind, Member, Name, Op, Wrap};
+use seal::{Device, Entropy, Key, Log, Recipient, SealError};
+use storage::{KeyringEntry, KeyringWrap, KeyringsHeld};
+use value::{Digest, Hex, Value};
+
+use super::{
+    Account, Deployment, FIELD, MEMBERS, TABLE, audience, copied, decoded, deleted, encoded, fail,
+};
+use kernel::Sealing;
+
+/// What one size of the attacks counted: each a case the device must refuse, then the controls a
+/// device must still do.
+#[derive(Clone, Copy, Default)]
+struct Attacked {
+    forged_creator: u64,
+    forged_invited: u64,
+    trusted: u64,
+    owed: u64,
+    unanswered: u64,
+    errored: u64,
+    inflated: u64,
+    stuck: u64,
+    regenerated: u64,
+    unverified: u64,
+    deleted: u64,
+    since: u64,
+    misnamed: u64,
+    dropped: u64,
+    named: u64,
+    roots: u64,
+}
+
+impl Attacked {
+    const fn faults(&self) -> u64 {
+        self.forged_creator
+            + self.forged_invited
+            + self.owed
+            + self.unanswered
+            + self.errored
+            + self.inflated
+            + self.stuck
+            + self.unverified
+            + self.deleted
+            + self.since
+            + self.misnamed
+            + self.dropped
+            + self.named
+    }
+
+    /// The controls: a trusted invitation seals, a verified re-key seals under its generation, and
+    /// every root naming the removed user leaves.
+    const fn held(&self) -> bool {
+        self.trusted == 1 && self.regenerated == 1 && self.roots == 2
+    }
+}
+
+struct Vault {
+    entropy: Entropy,
+    owner: Account,
+    others: Vec<Account>,
+    held: KeyringsHeld,
+    deployment: Deployment,
+}
+
+/// An audience `row` the owner rooted with `n` members, as the owner's store and the deployment
+/// hold it.
+fn vault(seed: Digest, row: &str, n: usize) -> Result<Vault, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let others: Vec<Account> = (0..n)
+        .map(|at| Account::new(&mut entropy, &format!("member{at}")))
+        .collect::<Result<_, _>>()
+        .map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    for other in &others {
+        other.held(&mut entropy, false, &mut held).map_err(fail)?;
+    }
+    let members: Vec<&Account> = others.iter().collect();
+    let (log, _) = audience(&mut entropy, row, &owner, &members, &mut held).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let entries = held
+        .logs
+        .iter()
+        .find(|(held, _)| *held == root)
+        .map(|(_, entries)| entries.clone())
+        .ok_or("the audience's log")?;
+    Ok(Vault {
+        entropy,
+        owner,
+        others,
+        held,
+        deployment: Deployment { root, entries },
+    })
+}
+
+fn sealed(device: &mut Sealing, row: &str) -> Option<u32> {
+    device
+        .seal((TABLE, row), FIELD, &Value::Null.encode())
+        .ok()
+        .and_then(|envelope| seal::sealed_under(&envelope))
+        .map(|(at, _)| at)
+}
+
+/// N1: an audience `mallory` rooted and admitted the victim to, with `n` other members, its key
+/// wrapped to the victim's real account key; with `known`, the victim's own account had admitted
+/// mallory to another audience first.
+fn invitation(seed: Digest, n: usize, creator: bool, known: bool) -> Result<bool, String> {
+    let mut entropy = Entropy::new(seed);
+    let alice = Account::new(&mut entropy, "alice").map_err(fail)?;
+    let mallory = Account::new(&mut entropy, "mallory").map_err(fail)?;
+    let others: Vec<Account> = (0..n)
+        .map(|at| Account::new(&mut entropy, &format!("member{at}")))
+        .collect::<Result<_, _>>()
+        .map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    alice.held(&mut entropy, true, &mut held).map_err(fail)?;
+    mallory.held(&mut entropy, false, &mut held).map_err(fail)?;
+    for other in &others {
+        other.held(&mut entropy, false, &mut held).map_err(fail)?;
+    }
+    if known {
+        audience(&mut entropy, "known", &alice, &[&mallory], &mut held).map_err(fail)?;
+    }
+    let mut members: Vec<&Account> = vec![&alice];
+    members.extend(others.iter());
+    let mut theirs = KeyringsHeld::default();
+    let (log, key) =
+        audience(&mut entropy, "invited", &mallory, &members, &mut theirs).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    held.logs
+        .extend(theirs.logs.into_iter().filter(|(held, _)| *held == root));
+    let wrap = seal::wrap(&mut entropy, &root, &alice.public, &key).map_err(fail)?;
+    held.wraps.push(KeyringWrap {
+        root,
+        key: *key.id(),
+        member: alice.root().map_err(fail)?,
+        recipient: alice.public,
+        bytes: encoded(&wrap, Wrap::encode),
+    });
+    let mut device = Sealing::load(&alice.seed, "alice", held)?;
+    if creator {
+        device.owe((TABLE, "invited"), "alice", (MEMBERS, "own"), false);
+    }
+    Ok(sealed(&mut device, "invited").is_some())
+}
+
+fn head(deployment: &Deployment) -> Result<Digest, String> {
+    deployment.head()
+}
+
+/// An answer naming another head at a length no log holds.
+fn inflated(deployment: &Deployment) -> Value {
+    let mut answer = value::Object::with_capacity(3);
+    answer.insert("root", Value::String(Hex::encode(&deployment.root)));
+    answer.insert("head", Value::String(Hex::encode(&[7; 32])));
+    answer.insert("length", Value::Float64(1e15));
+    Value::Object(answer)
+}
+
+/// N3 and N15: a removal owed, unanswered, answered with an error and with an inflated head, each
+/// time sealing; then a read, the removal signed again and ordered, sealing under its generation.
+fn pending(seed: Digest, n: usize, attacked: &mut Attacked) -> Result<(), String> {
+    let mut vault = vault(seed, "pending", n)?;
+    let mut owing = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
+    owing.owe((TABLE, "pending"), "member0", (MEMBERS, "gone"), true);
+    attacked.owed = u64::from(sealed(&mut owing, "pending").is_some());
+
+    let mut device = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
+    device.remove((TABLE, "pending"), "member0")?;
+    let appends = device.appends();
+    attacked.unanswered = u64::from(sealed(&mut device, "pending").is_some());
+    device.answer(
+        appends
+            .iter()
+            .map(|append| remote::KeyringAnswer::Appended {
+                id: append.id,
+                result: Err("refused".to_owned()),
+            })
+            .collect(),
+    );
+    attacked.errored = u64::from(sealed(&mut device, "pending").is_some());
+
+    vault.deployment.served(&mut device);
+    let again = device.remove((TABLE, "pending"), "member0")?;
+    let appends = device.appends();
+    device.answer(
+        appends
+            .iter()
+            .map(|append| remote::KeyringAnswer::Appended {
+                id: append.id,
+                result: Ok(inflated(&vault.deployment)),
+            })
+            .collect(),
+    );
+    attacked.inflated = u64::from(sealed(&mut device, "pending").is_some());
+
+    vault.deployment.served(&mut device);
+    let last = device.remove((TABLE, "pending"), "member0")?;
+    attacked.stuck = u64::from(!again) + u64::from(!last);
+    vault.deployment.appended(&mut device);
+    attacked.regenerated = u64::from(sealed(&mut device, "pending") == Some(1));
+    let _ = &mut vault.entropy;
+    Ok(())
+}
+
+/// An `Add` of an account no one holds the log of, signed by a member's device at the head, which
+/// a verifier waits on for good.
+fn unreadable(vault: &mut Vault) -> Result<KeyringEntry, String> {
+    let bogus = Account::new(&mut vault.entropy, "bogus").map_err(fail)?;
+    let signer = vault.others.first().ok_or("an audience of no members")?;
+    let entry = Entry::signed(
+        &signer.device,
+        head(&vault.deployment)?,
+        Op::Add {
+            member: Member {
+                kind: Kind::Account,
+                key: bogus.root().map_err(fail)?,
+            },
+            recipient: Some(bogus.public),
+        },
+    )
+    .map_err(fail)?;
+    Ok(KeyringEntry {
+        bytes: encoded(&entry, Entry::encode),
+        recipients: Vec::new(),
+    })
+}
+
+/// N4: the deployment's tail entry no member's log verifies, then a removal, which signs on it.
+fn unverified(seed: Digest, n: usize) -> Result<u64, String> {
+    let mut vault = vault(seed, "unverified", n)?;
+    let mut device = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
+    let tail = unreadable(&mut vault)?;
+    vault.deployment.entries.push(tail);
+    vault.deployment.served(&mut device);
+    Ok(u64::from(device.remove((TABLE, "unverified"), "member1")?))
+}
+
+/// N7: the deployment's tail of an unverifiable `Add` and a `Key` after it, then a seal, which
+/// must name the generation the verified log gives its key.
+fn misnamed(seed: Digest, n: usize) -> Result<u64, String> {
+    let mut vault = vault(seed, "misnamed", n)?;
+    let mut device = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
+    let tail = unreadable(&mut vault)?;
+    let prev = decoded(&tail.bytes)?.digest().map_err(fail)?;
+    vault.deployment.entries.push(tail);
+    let key = Key::fresh(&mut vault.entropy).map_err(fail)?;
+    let signer = vault.others.first().ok_or("an audience of no members")?;
+    let entry = Entry::signed(
+        &signer.device,
+        prev,
+        Op::Key {
+            id: *key.id(),
+            recipient: *key.holder().map_err(fail)?.public(),
+            members: [0; 32],
+            prev: None,
+        },
+    )
+    .map_err(fail)?;
+    vault.deployment.entries.push(KeyringEntry {
+        bytes: encoded(&entry, Entry::encode),
+        recipients: Vec::new(),
+    });
+    vault.deployment.served(&mut device);
+    Ok(u64::from(sealed(&mut device, "misnamed") != Some(0)))
+}
+
+/// N5: an `Add` owed for a membership row since deleted, and one owed before the log added and
+/// removed that account; neither may sign an `Add`.
+fn stale(seed: Digest, n: usize, dir: &Path, attacked: &mut Attacked) -> Result<(), String> {
+    let row = super::super::store::numbered_id(200, 0);
+    let member = super::super::store::numbered_id(201, 0);
+    let mut vault = vault(seed, &row, n)?;
+    let late = Account::new(&mut vault.entropy, "late").map_err(fail)?;
+    late.held(&mut vault.entropy, false, &mut vault.held)
+        .map_err(fail)?;
+    let store = deleted(dir, &row, &member, "late").map_err(|error| error.to_string())?;
+
+    let mut device = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
+    device.owe((TABLE, &row), "late", (MEMBERS, &member), false);
+    device.advance(&store)?;
+    attacked.deleted = adds(&device.appends())?;
+
+    let mut device = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
+    device.owe((TABLE, &row), "late", ("", "late"), false);
+    device.add((TABLE, &row), "late", late.root().map_err(fail)?, false)?;
+    vault.deployment.appended(&mut device);
+    device.remove((TABLE, &row), "late")?;
+    vault.deployment.appended(&mut device);
+    device.advance(&store)?;
+    attacked.since = adds(&device.appends())?;
+    Ok(())
+}
+
+fn adds(appends: &[remote::KeyringAppend]) -> Result<u64, String> {
+    let mut added = 0;
+    for append in appends {
+        let Some(Value::Array(entries)) = append.args.get("entries") else {
+            continue;
+        };
+        for bytes in entries {
+            if let Value::Bytes(bytes) = bytes
+                && matches!(decoded(bytes)?.body.op, Op::Add { .. })
+            {
+                added += 1;
+            }
+        }
+    }
+    Ok(added)
+}
+
+fn senders(appends: &[remote::KeyringAppend]) -> u64 {
+    appends
+        .iter()
+        .filter_map(|append| match append.args.get("senders") {
+            Some(Value::Array(senders)) => u64::try_from(senders.len()).ok(),
+            _ => None,
+        })
+        .sum()
+}
+
+/// N8: a fresh generation's first seal sends its sender record; the deployment answers that append
+/// with an error, and the record must go again with its next answer.
+fn dropped(seed: Digest, n: usize) -> Result<u64, String> {
+    let mut vault = vault(seed, "dropped", n)?;
+    let late = Account::new(&mut vault.entropy, "late").map_err(fail)?;
+    late.held(&mut vault.entropy, false, &mut vault.held)
+        .map_err(fail)?;
+    let mut device = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
+    device.remove((TABLE, "dropped"), "member0")?;
+    vault.deployment.appended(&mut device);
+    if sealed(&mut device, "dropped") != Some(1) {
+        return Ok(1);
+    }
+    let appends = device.appends();
+    if senders(&appends) == 0 {
+        return Ok(1);
+    }
+    device.answer(
+        appends
+            .iter()
+            .map(|append| remote::KeyringAnswer::Appended {
+                id: append.id,
+                result: Err("expired".to_owned()),
+            })
+            .collect(),
+    );
+    device.add(
+        (TABLE, "dropped"),
+        "late",
+        late.root().map_err(fail)?,
+        false,
+    )?;
+    vault.deployment.appended(&mut device);
+    Ok(u64::from(senders(&device.appends()) == 0))
+}
+
+/// N2: a member's `Named` entry at the head, which no device writes, taken into the log.
+fn named(seed: Digest, n: usize) -> Result<u64, String> {
+    let mut vault = vault(seed, "named", n)?;
+    let mut device = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
+    let length = vault.deployment.entries.len();
+    let entry = Entry::signed(
+        &vault.owner.device,
+        head(&vault.deployment)?,
+        Op::Named {
+            row: "another".to_owned(),
+        },
+    )
+    .map_err(fail)?;
+    vault.deployment.entries.push(KeyringEntry {
+        bytes: encoded(&entry, Entry::encode),
+        recipients: Vec::new(),
+    });
+    vault.deployment.served(&mut device);
+    Ok(u64::from(device.log((TABLE, "named")).len() > length))
+}
+
+/// N11: two account roots naming one user in one audience; its removal removes both.
+fn roots(seed: Digest, n: usize) -> Result<u64, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let twice = [
+        Account::new(&mut entropy, "twice").map_err(fail)?,
+        Account::new(&mut entropy, "twice").map_err(fail)?,
+    ];
+    let others: Vec<Account> = (0..n)
+        .map(|at| Account::new(&mut entropy, &format!("member{at}")))
+        .collect::<Result<_, _>>()
+        .map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    for other in twice.iter().chain(&others) {
+        other.held(&mut entropy, false, &mut held).map_err(fail)?;
+    }
+    let members: Vec<&Account> = twice.iter().chain(&others).collect();
+    audience(&mut entropy, "roots", &owner, &members, &mut held).map_err(fail)?;
+    let mut device = Sealing::load(&owner.seed, "owner", held)?;
+    device.remove((TABLE, "roots"), "twice")?;
+    Ok(super::rekeys(&device.appends())?.0)
+}
+
+/// Holds no other log: an account log verifies alone.
+struct Alone;
+
+impl seal::Held for Alone {
+    fn account(&self, _: &Digest) -> Option<&Log> {
+        None
+    }
+
+    fn recipients(&self, _: &[u8; seal::KEY_ID]) -> Option<&[Recipient]> {
+        None
+    }
+}
+
+/// S4-a: an account log whose device adds a second recovery member, and one adding the first.
+fn recovery(seed: Digest) -> Result<(u64, u64), SealError> {
+    let mut entropy = Entropy::new(seed);
+    let device = Device::new(&entropy.draw())?;
+    let mut log = vec![Entry::signed(
+        &device,
+        [0; 32],
+        Op::Root {
+            name: Name::Account {
+                user: "thief".to_owned(),
+            },
+            member: Member {
+                kind: Kind::Device,
+                key: device.key(),
+            },
+        },
+    )?];
+    let mut admitted = Vec::new();
+    for _ in 0..2 {
+        let recovery = Device::new(&entropy.draw())?;
+        let prev = log
+            .last()
+            .ok_or(SealError::Malformed("an account with no root"))?
+            .digest()?;
+        log.push(Entry::signed(
+            &device,
+            prev,
+            Op::Add {
+                member: Member {
+                    kind: Kind::Recovery,
+                    key: recovery.key(),
+                },
+                recipient: None,
+            },
+        )?);
+        admitted.push(u64::from(Log::verify(&log, &Alone).is_ok()));
+    }
+    Ok((
+        admitted.first().copied().unwrap_or(0),
+        admitted.get(1).copied().unwrap_or(1),
+    ))
+}
+
+fn attacked(seed: u8, n: usize, dir: &Path) -> Result<Attacked, String> {
+    let seed = |at: u8| [seed.wrapping_add(at); 32];
+    let mut attacked = Attacked {
+        forged_creator: u64::from(invitation(seed(0), n, true, false)?),
+        forged_invited: u64::from(invitation(seed(1), n, false, false)?),
+        trusted: u64::from(invitation(seed(2), n, false, true)?),
+        unverified: unverified(seed(3), n)?,
+        misnamed: misnamed(seed(4), n)?,
+        dropped: dropped(seed(5), n)?,
+        named: named(seed(6), n)?,
+        roots: roots(seed(7), n)?,
+        ..Attacked::default()
+    };
+    pending(seed(8), n, &mut attacked)?;
+    stale(seed(9), n, dir, &mut attacked)?;
+    Ok(attacked)
+}
+
+/// The attacks' gate and counted lines, and whether they hold.
+pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let sizes = (attacked(40, 10, &dir)?, attacked(60, 100, &dir)?);
+    let (first, second) = recovery([80; 32]).map_err(fail)?;
+    let faults = (sizes.0.faults() + second, sizes.1.faults() + second);
+    let held = faults == (0, 0) && sizes.0.held() && sizes.1.held() && first == 1;
+    lines.push(super::super::gate(
+        "sealer: a deployment's answers attack an audience of n",
+        "taken",
+        "cases",
+        (10, 100),
+        faults,
+        "= 0, and every control 1 (roots 2)",
+        held,
+    ));
+    for (label, at) in [("n", &sizes.0), ("10n", &sizes.1)] {
+        lines.push(format!(
+            "sealer: attacks at {label}: sealed under a forged root by its creator {}, by an invitee of an untrusted account {}; a trusted invitation sealed {}; sealed with a removal owed {}, unanswered {}, errored {}, answered an inflated head {}; signing stuck after a read {}; sealed under the re-key once verified {}; signed on an unverified entry {}; Add of a deleted row {}, of an account added and removed since {}; sealed under an unverified ordinal {}; sender record dropped on an error {}; Named taken {}; roots of the removed user removed {}",
+            at.forged_creator,
+            at.forged_invited,
+            at.trusted,
+            at.owed,
+            at.unanswered,
+            at.errored,
+            at.inflated,
+            at.stuck,
+            at.regenerated,
+            at.unverified,
+            at.deleted,
+            at.since,
+            at.misnamed,
+            at.dropped,
+            at.named,
+            at.roots,
+        ));
+    }
+    lines.push(format!(
+        "sealer: an account's recovery members: first admitted {first}; second admitted {second}"
+    ));
+    Ok(held)
+}

@@ -5,9 +5,11 @@
 //!   `Key` entry's wraps went to: its kind, member and X25519 recipient;
 //! - wraps: `[Keyrings][1][principal][root][key][member]` → the recipient and the wrap's bytes;
 //! - senders: `[Keyrings][2][principal][root][key][sender]` → the sender record's bytes;
-//! - owed: `[Keyrings][3][principal][removed][table][row][user]` → whether the membership is
-//!   `verified`: a membership this device's own commit inserted or deleted, until its `Add` or
-//!   `Remove` is ordered (docs/spec/sync/keys.yaml, Added);
+//! - owed: `[Keyrings][3][principal][removed][table][row][user][members][member]` → whether the
+//!   membership is `verified`, the audience log's length when it was owed, and whether it is
+//!   settled: a membership this device's own commit inserted into or deleted from the membership
+//!   table `members` as its row `member`, owed until its `Add` or `Remove` is ordered, then kept
+//!   settled while a queued push still names the row (docs/spec/sync/keys.yaml, Added);
 //! - unsent: `[Keyrings][4][principal][root][key][sender]` → nothing: this device's own sender
 //!   record the deployment has not answered, sent again at each open.
 //!
@@ -62,7 +64,9 @@ pub struct KeyringSender {
     pub bytes: Vec<u8>,
 }
 
-/// A membership this device owes its audience's keyring: an `Add` of `user`, or its `Remove`.
+/// A membership this device owes its audience's keyring: an `Add` of `user`, or its `Remove`, from
+/// the row `member` of the membership table `members`; `at` is the audience log's length the
+/// device held when it owed it, and a settled one is ordered already.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct KeyringOwed {
     pub table: String,
@@ -70,6 +74,10 @@ pub struct KeyringOwed {
     pub user: String,
     pub verified: bool,
     pub removed: bool,
+    pub members: String,
+    pub member: String,
+    pub at: u64,
+    pub settled: bool,
 }
 
 /// One of this device's sender records, by where the store holds it.
@@ -81,14 +89,14 @@ pub struct KeyringUnsent {
 }
 
 /// Everything a principal's partition holds of its keyrings: each log in entry order, by root.
-/// Kept, `paid` and `sent` name the owes and unsent marks that end.
+/// Kept, `cleared` and `sent` name the owes and unsent marks that end.
 #[derive(Default, Debug)]
 pub struct KeyringsHeld {
     pub logs: Vec<([u8; 32], Vec<KeyringEntry>)>,
     pub wraps: Vec<KeyringWrap>,
     pub senders: Vec<KeyringSender>,
     pub owed: Vec<KeyringOwed>,
-    pub paid: Vec<KeyringOwed>,
+    pub cleared: Vec<KeyringOwed>,
     pub unsent: Vec<KeyringUnsent>,
     pub sent: Vec<KeyringUnsent>,
 }
@@ -170,15 +178,20 @@ impl Keys<'_> {
             .text(&owed.table)
             .text(&owed.row)
             .text(&owed.user)
+            .text(&owed.members)
+            .text(&owed.member)
     }
 
     pub(crate) fn keyrings_owe(&mut self, principal: &str, owed: &KeyringOwed) {
         let key = self.keyrings_owed_key(principal, owed).into_bytes();
-        let record = Record::with_capacity(2).int(i64::from(owed.verified));
+        let record = Record::with_capacity(12)
+            .int(i64::from(owed.verified))
+            .int(i64::try_from(owed.at).unwrap_or(i64::MAX))
+            .int(i64::from(owed.settled));
         self.write(key, record.into_bytes());
     }
 
-    pub(crate) fn keyrings_pay(&mut self, principal: &str, owed: &KeyringOwed) {
+    pub(crate) fn keyrings_clear(&mut self, principal: &str, owed: &KeyringOwed) {
         let key = self.keyrings_owed_key(principal, owed).into_bytes();
         self.delete(key);
     }
@@ -286,12 +299,19 @@ impl Keys<'_> {
             let table = fields.text()?;
             let row = fields.text()?;
             let user = fields.text()?;
+            let members = fields.text()?;
+            let member = fields.text()?;
+            let mut values = Values::new(bytes);
             held.owed.push(KeyringOwed {
                 table,
                 row,
                 user,
-                verified: Values::new(bytes).int()? != 0,
+                verified: values.int()? != 0,
                 removed,
+                members,
+                member,
+                at: u64::try_from(values.int()?).map_err(|_| malformed())?,
+                settled: values.int()? != 0,
             });
             Ok(())
         })?;

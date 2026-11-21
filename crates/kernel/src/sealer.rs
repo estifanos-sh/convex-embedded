@@ -8,7 +8,7 @@
 mod files;
 mod keys;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use binding::{CoreAnswer, Failure};
@@ -271,6 +271,7 @@ impl Sealer {
                     (&declared.table, &row),
                     (table, field),
                     &plain.encode(),
+                    &|table, row| hosted(store, table, row),
                 )
                 .map_err(|unheld| {
                     pending(&format!(
@@ -501,6 +502,12 @@ impl Sealer {
         self.readers.contains_key(table)
     }
 
+    /// Whether this device holds no keys to owe a membership's `Add` or `Remove` to, so a write to
+    /// a membership table waits (docs/spec/sync/keys.yaml, Added).
+    pub(crate) fn keyless(&self) -> bool {
+        self.sealing() && self.keys.is_none()
+    }
+
     /// docs/spec/sync/keys.yaml, Added: the audience and user each membership row this device's
     /// own commit `rows` inserted names, which it adds once it holds both, and each row `removed`
     /// held before the commit deleted it, which it removes; a row the deployment delivered never
@@ -518,10 +525,8 @@ impl Sealer {
             let Some(readers) = self.readers.get(table) else {
                 continue;
             };
-            let audience = doc.get(&readers.audience).and_then(Value::as_str);
-            let user = doc.get(&readers.field).and_then(Value::as_str);
-            if let (Some(audience), Some(user)) = (audience, user) {
-                keys.owe(&readers.table, audience, user, readers.verified, true);
+            if let Some(member) = doc.get("_id").and_then(Value::as_str) {
+                owe(keys, store, readers, (table, member), doc, true);
             }
         }
         for row in rows {
@@ -531,13 +536,8 @@ impl Sealer {
             if hosted(store, &row.table, &row.id).is_some() {
                 continue;
             }
-            let Some(doc) = &row.doc else {
-                continue;
-            };
-            let audience = doc.get(&readers.audience).and_then(Value::as_str);
-            let user = doc.get(&readers.field).and_then(Value::as_str);
-            if let (Some(audience), Some(user)) = (audience, user) {
-                keys.owe(&readers.table, audience, user, readers.verified, false);
+            if let Some(doc) = &row.doc {
+                owe(keys, store, readers, (&row.table, &row.id), doc, false);
             }
         }
     }
@@ -597,12 +597,15 @@ impl Sealer {
 fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut Keys) {
     let envelope = store.remote().envelope();
     let mut images: BTreeMap<(String, String), Value> = BTreeMap::new();
+    let mut named: BTreeSet<(bool, String)> = BTreeSet::new();
     let mut previous: Option<(i64, String)> = None;
-    let owe = |keys: &mut Keys, readers: &Readers, doc: &Value, removed: bool| {
-        let audience = doc.get(&readers.audience).and_then(Value::as_str);
-        let user = doc.get(&readers.field).and_then(Value::as_str);
-        if let (Some(audience), Some(user)) = (audience, user) {
-            keys.owe(&readers.table, audience, user, readers.verified, removed);
+    let mut owing = |keys: &mut Keys, table: &str, member: &str, doc: &Value, removed: bool| {
+        let Some(readers) = readers.get(table) else {
+            return;
+        };
+        named.insert((removed, member.to_owned()));
+        if !keys.settles(removed, member) {
+            owe(keys, store, readers, (table, member), doc, removed);
         }
     };
     while let Ok(Some(queued)) =
@@ -610,9 +613,9 @@ fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut
     {
         let push = queued.push;
         for insert in &push.inserts {
-            let Some(readers) = readers.get(&insert.table) else {
+            if !readers.contains_key(&insert.table) {
                 continue;
-            };
+            }
             let written = push.after_images.iter().find_map(|image| match image {
                 storage::push::Image::Value {
                     table,
@@ -623,21 +626,21 @@ fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut
                 _ => None,
             });
             if let Some(doc) = written {
-                owe(keys, readers, doc, false);
+                owing(keys, &insert.table, &insert.local_id, doc, false);
             }
         }
         for image in push.after_images {
             match image {
                 storage::push::Image::Deleted { table, row_id } => {
-                    let Some(readers) = readers.get(&table) else {
+                    if !readers.contains_key(&table) {
                         continue;
-                    };
+                    }
                     let before = match images.remove(&(table.clone(), row_id.clone())) {
                         Some(doc) => Some(doc),
                         None => store.remote().doc().base(&table, &row_id).ok().flatten(),
                     };
                     if let Some(doc) = before {
-                        owe(keys, readers, &doc, true);
+                        owing(keys, &table, &row_id, &doc, true);
                     }
                 }
                 storage::push::Image::Value {
@@ -653,6 +656,37 @@ fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut
         }
         previous = Some((push.commit_seq, push.mutation_id));
     }
+    keys.sweep(&named);
+}
+
+/// docs/spec/sync/keys.yaml, Added: the membership `doc`, the row `member` of its membership table,
+/// owed to `keys` as an `Add` of the user it names, or with `removed` its `Remove`, from the
+/// length of the audience's log this device holds now.
+fn owe(
+    keys: &mut Keys,
+    store: &EmbeddedStore,
+    readers: &Readers,
+    member: (&str, &str),
+    doc: &Value,
+    removed: bool,
+) {
+    let audience = doc.get(&readers.audience).and_then(Value::as_str);
+    let user = doc.get(&readers.field).and_then(Value::as_str);
+    let (Some(audience), Some(user)) = (audience, user) else {
+        return;
+    };
+    let at = keys.length(&readers.table, hosted(store, &readers.table, audience));
+    keys.owe(storage::KeyringOwed {
+        table: readers.table.clone(),
+        row: audience.to_owned(),
+        user: user.to_owned(),
+        verified: readers.verified,
+        removed,
+        members: member.0.to_owned(),
+        member: member.1.to_owned(),
+        at,
+        settled: false,
+    });
 }
 
 /// The hosted id of `table`'s row `id`, once the deployment filed one.
