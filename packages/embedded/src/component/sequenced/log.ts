@@ -335,27 +335,6 @@ export class Log {
     );
   }
 
-  /** {@link Slice}, {@link Listed} */
-  static async more(
-    this: void,
-    db: QueryCtx["db"],
-    field: string,
-    past: Past,
-    snapshot: bigint,
-  ): Promise<boolean> {
-    const [same, later] = await Promise.all([
-      db
-        .query("fieldLog")
-        .withIndex("by_cursor", (q) => q.eq("field", field).eq("ts", past.ts).gt("seq", past.seq))
-        .first(),
-      db
-        .query("fieldLog")
-        .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", past.ts).lte("ts", snapshot))
-        .first(),
-    ]);
-    return same !== null || later !== null;
-  }
-
   /** {@link Feed}, {@link Unshown}, {@link Diverged} */
   static async feed(
     this: void,

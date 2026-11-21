@@ -1000,7 +1000,7 @@ export class Field {
   async fold(
     db: MutationCtx["db"],
     slice: readonly Logged[],
-    whole: boolean,
+    seeds: boolean,
   ): Promise<{ cuts: Cut[]; shows: boolean }> {
     const { root, rendered } = this;
     if (root === null || rendered === null)
@@ -1094,7 +1094,7 @@ export class Field {
             route.at,
             rows,
             slice,
-            whole,
+            seeds,
           );
           if (renders)
             cuts.push({ kind: "value", path, value: Lists.value(settled.fold, after.frontier) });

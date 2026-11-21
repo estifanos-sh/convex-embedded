@@ -1055,7 +1055,7 @@ export const fold = mutation({
     const opened = await Field.settle(ctx.db, field, kind, snapshot);
     if (opened.rendered === null) return { cuts: [], more: false, term: control.term, named: [] };
     if ((opened.digest ?? NOTHING) === seen)
-      return await folding(ctx, opened, control, { snapshot, upTo }, limit);
+      return await folding(ctx, opened, control, upTo, limit);
     await Secret.open(ctx.db);
     const owner = { table: control.table, rowId: control.rowId, name: control.name };
     const tail = new Tail();
@@ -1069,7 +1069,7 @@ export const fold = mutation({
     const folded =
       adopted.rendered === null
         ? { cuts: [], more: false, term: control.term, named: [] }
-        : await folding(ctx, adopted, control, { snapshot, upTo }, limit);
+        : await folding(ctx, adopted, control, upTo, limit);
     return { ...folded, more: true, adopted: true };
   },
 });
@@ -1078,7 +1078,7 @@ const folding = async (
   ctx: MutationCtx,
   opened: Field,
   held: Doc<"fieldControl">,
-  { snapshot, upTo }: { snapshot: bigint; upTo: bigint },
+  upTo: bigint,
   limit: number | undefined,
 ): Promise<Infer<typeof foldedValidator>> => {
   const { field } = held;
@@ -1112,10 +1112,7 @@ const folding = async (
     }
     return await answer([], false, held.term);
   }
-  const last = slice[slice.length - 1];
-  const past = last === undefined ? opened.past : { ts: last.ts, seq: last.seq };
-  const whole = !(await Log.more(ctx.db, field, past, snapshot));
-  const { cuts, shows } = await opened.fold(ctx.db, slice, whole);
+  const { cuts, shows } = await opened.fold(ctx.db, slice, true);
   const term = held.term + 1;
   await ctx.db.replace("fieldControl", held._id, cleared(held, term));
   return await answer(cuts, true, term, shows ? true : undefined);

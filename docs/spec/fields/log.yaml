@@ -1261,10 +1261,11 @@ Listed:
     A list's fold loads from a seed of its slot, the fold of a prefix of the slot's logged rows,
     chunked, and folds only the rows past it, so what a list read or write reads follows the list
     and the rows past that seed, never its history. A call's own fold stores its rows past the seed
-    and moves none (Born), so a seed takes a row only in a settle past that row's commit. A settle
-    whose slice ends what its snapshot holds of the log moves the seed to the longest prefix of the
-    stored rows past it stamped below every row after it, whose last counters every range after it
-    names, its own writer's entry excepted, and raises the root's `seeded` to them. No frontier
+    and moves none (Born), so a seed takes a row only in a settle past that row's commit. Every
+    settle moves the seed to the longest prefix of the stored rows past it stamped below every row
+    after it that the settle reads, whose last counters every range among those rows names, its own
+    writer's entry excepted, and raises the root's `seeded` to them, so a pass of a backlog reads
+    the rows the pass before it left past the seed, never the backlog behind it. No frontier
     holds it there: a seed is no floor, a device that has not seen a row never holds a list back,
     and one silent for any span costs the others nothing. A fold from a seed takes a row that does
     not name it as naming it (fields/merge.yaml, Seed), which only a range could tell from what its
@@ -1280,11 +1281,12 @@ Listed:
 
     A seed is a fold's cache of a prefix, and a settle's snapshot does not see a push still running,
     so a row can commit stamped at or below a seed that moved meanwhile, or holding a range that does
-    not name it. Neither write is one the other needs: every seed's rows stay logged, so a fold
-    starts from the newest seed stamped below every row it folds past that seed, whose frontier
-    every range among them names, and the settle that folds such a row deletes the seeds newer than
-    the one it started from, so a seed always stands under the stored rows past it, and moving one
-    conflicts no push.
+    not name it, and a settle that ends before the log does moves the seed past rows it did not
+    read, which a later pass reads alike. Neither write is one the other needs: every seed's rows
+    stay logged, so a fold starts from the newest seed stamped below every row it folds past that
+    seed, whose frontier every range among them names, and the settle that folds such a row deletes
+    the seeds newer than the one it started from, so a seed always stands under the stored rows past
+    it, and moving one conflicts no push.
 
     A view a seed passed, a device behind the rows it has not fed or back from any silence, is read
     at what it names, from the newest such seed that view covers, or from the slot's first stored

@@ -50,12 +50,15 @@ export class Counted {
   documents = 0;
   bytes = 0;
   readonly tables = new Map<string, number>();
+  /** The documents read by table. */
+  readonly read = new Map<string, number>();
 
   add(table: string, doc: Doc): void {
     const bytes = DocumentSize.value(doc);
     this.documents += 1;
     this.bytes += bytes;
     this.tables.set(table, (this.tables.get(table) ?? 0) + bytes);
+    this.read.set(table, (this.read.get(table) ?? 0) + 1);
   }
 }
 

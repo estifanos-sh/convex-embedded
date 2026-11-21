@@ -292,8 +292,8 @@ Seed:
     does not name the floor is refused, and a fold from a snapshot closes a row's frontier over the
     floor first, which only a range could tell from what its author saw (fields/log.yaml, Listed);
     a row at or below the floor is held. A settle seeds the longest prefix of its stored rows whose
-    stamps lie below those of every row after it and whose last counters every range after it
-    names, its own writer's entry excepted, so the reads are the stored rows and the rows after
+    stamps lie below those of every row after it that it reads and whose last counters every range
+    among them names, its own writer's entry excepted, so the reads are the stored rows and the rows after
     them, the meets what their ranges' frontiers hold. A row at
     the floor can name a refused counter above it, and only as a run directly above the floor, for
     any other row above it names the floor: a builder spends that run, and only that run: a row it
