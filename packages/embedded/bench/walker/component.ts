@@ -1852,6 +1852,40 @@ const registers = async (keys: number, writes: number): Promise<Line> => {
   };
 };
 
+/** chunked/check.ts, Check.read: the documents a push's check reads after `rows` pushes of one
+ * device the fold has not folded yet, each its own unfolded row. Reported, not gated: the check
+ * reads and applies every own unfolded row (arch/quadratics/shell.md, next to my area). */
+const unfolded = async (rows: number): Promise<Line> => {
+  const app = new App(22);
+  app.note("u", "");
+  const device = new Device(0, app);
+  for (let at = 0; at < rows; at++)
+    await app.push(
+      device,
+      "u",
+      [{ ops: await app.edit(device, "u", (t) => `${t}${device.char()}`) }],
+      { snapshot: app.db.clock },
+    );
+  const ops = await app.edit(device, "u", (t) => `${t}${device.char()}`);
+  const txn = app.db.open("query", app.db.clock);
+  const value = app.db.notes.read(txn, "u")?.body ?? "";
+  const before = txn.spent.docs;
+  await new Check(new ModelStore(app.db, txn)).read({
+    field: "u",
+    kind: TEXT,
+    writer: device.hex,
+    digest: digest(value),
+    ops: [Addressed.encode(rooted(ops)).slice().buffer],
+  });
+  return {
+    gate: "unfolded",
+    "own unfolded rows": rows,
+    "documents a check reads": txn.spent.docs - before,
+    bound: "reported, not gated",
+    pass: true,
+  };
+};
+
 /** mutations/replay.yaml, Runs; fields/merge.yaml, Turn: a push call's held field over `records`
  * records of one device typing a char each, formed into runs as the push forms them (every
  * record left prepared, the first `short` run, the rest unrun) over the call's `S` (`Heads`). Counts
@@ -2817,6 +2851,7 @@ export class ComponentGate {
       const ratio = Number(large["documents a key"]) / Number(small["documents a key"]);
       lines.push(small, { ...large, ratio, pass: large.pass && ratio <= 2 });
     }
+    if (want("unfolded")) lines.push(await unfolded(100), await unfolded(1_000));
     if (want("heads")) {
       const [small, large] = [await heads(40, 8), await heads(400, 8)];
       const ratio = Number(large["applies a record"]) / Number(small["applies a record"]);
