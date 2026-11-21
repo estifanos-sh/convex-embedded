@@ -6,7 +6,8 @@
 //!   (docs/spec/principles.yaml, Convex);
 //! - C4 `by_id range`: `by_id` bounded by `gt`, `gte`, `lt`, `lte` and `eq` on `_id`, each way and
 //!   paged, against the ids sorted as Convex's index sorts them, by the text of the id
-//!   (convex-backend `crates/common/src/index.rs`, `IndexKey::to_bytes`);
+//!   (convex-backend `crates/common/src/index.rs`, `IndexKey::to_bytes`), over minted ids and over
+//!   the hosted ids of rows a played deployment landed;
 //! - C2 `staged search`: a mutation patching every second stored row in descending id order, then
 //!   searching, reads each row as the mutation left it
 //!   (docs/spec/search/consistency.yaml, Staged).
@@ -156,6 +157,26 @@ fn mismatch(got: &[String], expected: &[String]) -> u64 {
     (apart + got.len().abs_diff(expected.len())) as u64
 }
 
+/// The functions a `by_id` check calls: the ranges around an id, and a page of the rows past it.
+struct Ids {
+    ranged: &'static str,
+    /// Whether one call answers every range: a replicated query reads at most 2,048 documents.
+    whole: bool,
+    paged: &'static str,
+}
+
+const LOCAL: Ids = Ids {
+    ranged: "local/finds:idRanged",
+    whole: true,
+    paged: "local/finds:idPaged",
+};
+
+const HOSTED: Ids = Ids {
+    ranged: "watch:idRange",
+    whole: false,
+    paged: "watch:idPaged",
+};
+
 fn by_id(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     let mut driven = Driven::open(pack, &dir.join(format!("found-by-id-{n}")))?;
     for at in 0..n {
@@ -163,12 +184,22 @@ fn by_id(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
         answer(&mut driven, CallKind::Mutation, "local/finds:add", &title)?;
     }
     let none = Value::Object(Object::new());
-    let mut sorted = texts(Some(&answer(
+    let sorted = texts(Some(&answer(
         &mut driven,
         CallKind::Query,
         "local/finds:ids",
         &none,
     )?))?;
+    ranged(&mut driven, &LOCAL, sorted, n)
+}
+
+/// `by_id` over the rows a played deployment hosted, read from the store offline.
+fn by_id_hosted(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
+    let (mut driven, ids) = super::stand::hosted(pack, &dir.join(format!("found-hosted-{n}")), n)?;
+    ranged(&mut driven, &HOSTED, ids, n)
+}
+
+fn ranged(driven: &mut Driven, ids: &Ids, mut sorted: Vec<String>, n: u32) -> Result<u64, String> {
     sorted.sort();
     let at = sorted
         .get(sorted.len() / 2)
@@ -181,14 +212,31 @@ fn by_id(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
         rows.reverse();
         rows
     };
-    let ranged = answer(
-        &mut driven,
-        CallKind::Query,
-        "local/finds:idRanged",
-        &arguments(&[("at", text(&at))]),
-    )?;
-    let Value::Object(ranged) = ranged else {
-        return Err("idRanged answered no object".to_owned());
+    let ranged = if ids.whole {
+        let whole = answer(
+            driven,
+            CallKind::Query,
+            ids.ranged,
+            &arguments(&[("at", text(&at))]),
+        )?;
+        let Value::Object(whole) = whole else {
+            return Err("idRanged answered no object".to_owned());
+        };
+        whole
+    } else {
+        let mut each = Object::new();
+        for name in [
+            "all", "allDesc", "gt", "gte", "lt", "lte", "eq", "gtDesc", "ltDesc",
+        ] {
+            let held = answer(
+                driven,
+                CallKind::Query,
+                ids.ranged,
+                &arguments(&[("at", text(&at)), ("range", text(name))]),
+            )?;
+            each.insert(name, held);
+        }
+        each
     };
     let gt = held(&|id| id > at.as_str());
     let lt = held(&|id| id < at.as_str());
@@ -211,9 +259,9 @@ fn by_id(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
         let mut cursor = Value::Null;
         for _ in 0..=n {
             let page = answer(
-                &mut driven,
+                driven,
                 CallKind::Query,
-                "local/finds:idPaged",
+                ids.paged,
                 &arguments(&[
                     ("at", text(&at)),
                     ("descending", Value::Boolean(descending)),
@@ -307,6 +355,14 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             100,
             by_id(pack, &dir, 100)?,
             by_id(pack, &dir, 1_000)?,
+        );
+        pass &= super::none(
+            "C4",
+            "by_id range, hosted ids",
+            "rows a by_id range over hosted ids reads wrongly",
+            100,
+            by_id_hosted(pack, &dir, 100)?,
+            by_id_hosted(pack, &dir, 1_000)?,
         );
         pass &= super::none(
             "C2",

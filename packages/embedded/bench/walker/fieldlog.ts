@@ -28,6 +28,7 @@ import { FieldGates } from "./fieldgates";
 import { FieldHeads } from "./fieldheads";
 import { FieldSeed } from "./fieldseed";
 import { FieldLoad } from "./fieldload";
+import { Spelled } from "./spelled";
 import { FieldReview } from "./fieldreview";
 import type {
   Bounded,
@@ -181,6 +182,7 @@ export class Author {
   run = "";
   acked = -1;
   #cursor: unknown = null;
+  readonly #spelled = new Spelled();
   #mutationTime = 1_000_000;
 
   constructor(
@@ -232,10 +234,11 @@ export class Author {
     for (;;) {
       const tail = await this.tail(this.#cursor);
       if (tail === undefined) return;
-      const decoded = tail.rows.map((held) => ({
-        row: Row.decode(new Uint8Array(held.row)),
-        refused: held.refused === true,
-      }));
+      const decoded = tail.rows.map((held) => {
+        const row = this.#spelled.read(new Uint8Array(held.row));
+        if (row === undefined) throw new Error("the log fed a row whose base the author lacks");
+        return { row, refused: held.refused === true };
+      });
       for (const { row, refused } of [...decoded].reverse()) {
         if (!refused) continue;
         this.flipped.add(`${row.writer.hex}:${row.counter}`);

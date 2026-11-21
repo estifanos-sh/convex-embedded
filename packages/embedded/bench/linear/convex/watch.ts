@@ -257,3 +257,52 @@ export const mixed = replicated.query({
     return { ...result, page: result.page.map((row) => ({ ...row, author })) };
   },
 });
+
+/** The row `id`, or null while no row holds it. */
+export const get = replicated.query({
+  args: { id: v.id("watch") },
+  handler: async (ctx, { id }) => await ctx.db.get(id),
+});
+
+/** The ids one range of `by_id` around `at` holds, in the order it reads them. */
+export const idRange = replicated.query({
+  args: { at: v.id("watch"), range: v.string() },
+  handler: async (ctx, { at, range }) => {
+    const rows = ctx.db.query("watch");
+    const read = async (query: { collect(): Promise<{ _id: string }[]> }): Promise<string[]> =>
+      (await query.collect()).map((row) => row._id);
+    switch (range) {
+      case "all":
+        return await read(rows.withIndex("by_id"));
+      case "allDesc":
+        return await read(rows.withIndex("by_id").order("desc"));
+      case "gt":
+        return await read(rows.withIndex("by_id", (q) => q.gt("_id", at)));
+      case "gte":
+        return await read(rows.withIndex("by_id", (q) => q.gte("_id", at)));
+      case "lt":
+        return await read(rows.withIndex("by_id", (q) => q.lt("_id", at)));
+      case "lte":
+        return await read(rows.withIndex("by_id", (q) => q.lte("_id", at)));
+      case "eq":
+        return await read(rows.withIndex("by_id", (q) => q.eq("_id", at)));
+      case "gtDesc":
+        return await read(rows.withIndex("by_id", (q) => q.gt("_id", at)).order("desc"));
+      default:
+        return await read(rows.withIndex("by_id", (q) => q.lt("_id", at)).order("desc"));
+    }
+  },
+});
+
+/** A page of the rows past `at` in `by_id`, each by its id, ascending or descending. */
+export const idPaged = replicated.query({
+  args: { at: v.id("watch"), descending: v.boolean(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { at, descending, paginationOpts }) => {
+    const page = await ctx.db
+      .query("watch")
+      .withIndex("by_id", (q) => (descending ? q.lt("_id", at) : q.gt("_id", at)))
+      .order(descending ? "desc" : "asc")
+      .paginate(paginationOpts);
+    return { ...page, page: page.page.map((row) => row._id) };
+  },
+});

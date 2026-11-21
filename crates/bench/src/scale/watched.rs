@@ -7,6 +7,8 @@
 //!   none;
 //! - R4 `unlanded read`: `n` watches of a row another replica minted whose row has not landed,
 //!   and a write to the table, reruns none;
+//! - R4 `landed read`: `n` watches of a hosted id no mapping names, and the settlement of the
+//!   device's insert filing one of them, reruns that watch once and none of the others;
 //! - R5 `in flight`: an idle turn looks up no more of the `n` hosted mutations with the session
 //!   than the oldest;
 //! - R7 `release`: the watches a release tick of kept rows examines are the ones it wakes, not
@@ -173,6 +175,26 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             20,
             unlanded(pack, &dir, 20)?,
             unlanded(pack, &dir, 200)?,
+        );
+        let (landed, landed_large) = (
+            super::stand::landing(pack, &dir.join("watched-landing-20"), 20)?,
+            super::stand::landing(pack, &dir.join("watched-landing-200"), 200)?,
+        );
+        pass &= super::one(
+            "R4",
+            "landed read",
+            "runs of the watches by an insert settling the id of one",
+            20,
+            landed.0,
+            landed_large.0,
+        );
+        pass &= super::one(
+            "R4",
+            "landed read shown",
+            "publications of the watch of the id landed",
+            20,
+            landed.1,
+            landed_large.1,
         );
         pass &= super::flat(
             "R5",
