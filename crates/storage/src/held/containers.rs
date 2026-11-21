@@ -895,15 +895,33 @@ impl Containers {
         Ok(())
     }
 
-    /// Each record that read retired chunk `inc` of container `at` reads, of its parts `incs`,
-    /// those its ops' spans translate into. A record that names an item by id reads every part:
-    /// the item's entry now may stand apart from where it stood when the record folded (a pending
-    /// move out of `inc`), so only the whole chunk's parts keep the record's read of it.
+    /// docs/spec/fields/log.yaml, Repointed: each record that read retired chunk `inc` of
+    /// container `at`, cut into `incs`, reads the one part of a chunk cut whole, in place of the
+    /// chunk it read; else those its ops' spans translate into, and every part for a record that
+    /// names an item by id ([`names`]).
     fn reread(&mut self, at: usize, inc: Inc, incs: &[Inc]) -> Result<(), StorageError> {
         let doc = (at, Read::Chunk(inc));
         let Some(readers) = self.readers.remove(&doc) else {
             return Ok(());
         };
+        if let [part] = incs {
+            let read = (at, Read::Chunk(*part));
+            for counter in &readers {
+                let reads = self.reads.entry(*counter).or_default();
+                let present = reads.contains(&read);
+                if let Some(i) = reads.iter().position(|each| *each == doc) {
+                    if present {
+                        reads.swap_remove(i);
+                    } else if let Some(each) = reads.get_mut(i) {
+                        *each = read;
+                    }
+                } else if !present {
+                    reads.push(read);
+                }
+            }
+            self.readers.entry(read).or_default().extend(readers);
+            return Ok(());
+        }
         let own = self.own_index();
         let (Some(address), Some(head)) = (self.addresses.get(at), self.head.get(at)) else {
             return Err(lost("container"));
@@ -1894,9 +1912,6 @@ fn unresolved(op: &mut Op) {
     }
 }
 
-#[cold]
-#[optimize(size)]
-#[inline(never)]
 /// Whether entry `was`, through `maps`, stands at `now`'s key, the two alike otherwise: a re-key
 /// of the deployment's fold writes each entry it moved again at its new key.
 fn rekeyed(maps: &Maps, was: &Placed, now: Option<&Placed>) -> Result<bool, StorageError> {

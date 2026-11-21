@@ -319,6 +319,16 @@ Paged:
     keeps for life (Split), so the pages of a text read in order from its index without the tree.
   from: [principles.Cost]
 
+Repointed:
+  rule: >-
+    A device's chunk that a re-key of the deployment's fold cut into parts leaves each pending
+    record that read it reading what a fold of the record again would read: the one part of a
+    chunk cut whole, in place of the chunk, else the parts its keys translate into, and every
+    part for a record that names an item by id, whose fold may read the chunk the item's entry
+    stands in. A record whose fold of the chunk as the deployment cut it differs from the head's
+    parts folds again.
+  from: [Paged]
+
 Filed:
   rule: >-
     A placed run's ids are filed at the key of the page it lands in, and a run continuing the clocks
