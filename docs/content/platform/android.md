@@ -95,6 +95,18 @@ contract, so the app can ask its user to [update](/guide/updates#asking-users-to
 
 The core runs on its own thread; the socket and file transfers are OkHttp's.
 
+## Sessions
+
+`Session.open(client)` opens a session of the client's store, which shares each write with the
+signed-in user's other devices as it lands, before the deployment answers; `stateFlow` is a
+`StateFlow` of where it stands, `SessionState.Open(links, refused)` with the links whose handshake
+completed and the `PeerRefusal` of the latest refused link, or `SessionState.Closed` after
+`close()`. A session advertises on the local network through `NsdManager` and finds the user's
+devices there from API 34 (below it the device is found by them, and dials them through a relay),
+and reaches the rest through the relays `peers.relays` names: the extension's `relays`, which
+`generateConvexEmbedded` writes. The library's manifest asks for nothing more than `INTERNET` and
+`ACCESS_NETWORK_STATE`.
+
 The notes demo's Android app, `demos/notes/android`, is a Jetpack Compose app built this way:
 `gradle assembleDebug -PdeploymentUrl=<url>` (else the repository's `.env.local`'s
 `VITE_CONVEX_URL`), and `-PsigningKeyFile=<pem>` to sign its pack.

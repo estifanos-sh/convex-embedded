@@ -6,6 +6,7 @@ import { EmbeddedDefinitionError } from "../lib/error";
 import { Application } from "./application";
 import { Bundle } from "./bundle";
 import { Inputs } from "./inputs";
+import { Relays } from "./relays";
 
 /**
  * The program the Swift and Gradle plugins run with `node` (22.12 or later) from the application's
@@ -21,11 +22,17 @@ import { Inputs } from "./inputs";
  *   tool may write its environment to disk; the adapters' `pack.signingKey` is the PEM), it signs the pack's
  *   manifest and writes the public half to `<out>/<name>.key`, the key the host installs under.
  *
- * `--convex <dir>` and `--local <dir>` (repeated) override what is found, as an adapter's options.
+ * `--convex <dir>` and `--local <dir>` (repeated) override what is found, as an adapter's options;
+ * `--relay <url>` (repeated) is a relay of an adapter's `peers.relays`, which `generate` writes into
+ * the application's generated code.
  */
 const { positionals, values } = parseArgs({
   allowPositionals: true,
-  options: { convex: { type: "string" }, local: { multiple: true, type: "string" } },
+  options: {
+    convex: { type: "string" },
+    local: { multiple: true, type: "string" },
+    relay: { multiple: true, type: "string" },
+  },
 });
 const [command, root, out, name] = positionals;
 if (root === undefined)
@@ -43,9 +50,10 @@ switch (command) {
   case "generate": {
     const bundle = await Bundle.open(await application.project());
     // The device bundle the compile builds imports the contract, which a fresh project lacks.
-    await bundle.generated.write();
+    const relays = new Relays(values.relay ?? []).urls;
+    await bundle.generated.write(relays);
     await bundle.compile();
-    await bundle.generated.write();
+    await bundle.generated.write(relays);
     break;
   }
   case "pack": {

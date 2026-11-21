@@ -888,6 +888,7 @@ extension Wire {
     case transmit(link: UInt32, bytes: [UInt8])
     case unlink(link: UInt32, refusal: String? = nil)
     case shared(open: Bool, links: UInt32, refused: String? = nil)
+    case advertise(key: [UInt8], port: UInt32)
   }
 
   static func writeScalar(_ out: Writer, _ value: Scalar) throws {
@@ -2803,11 +2804,15 @@ extension Wire {
       out.bool(f_open)
       out.u32(f_links)
       try out.option(f_refused) { o0 in out.str(o0) }
+      case .advertise(let f_key, let f_port):
+      out.u32(34)
+      out.bytes(f_key)
+      out.u32(f_port)
     }
   }
 
   static func readCoreEffect(_ input: Reader) throws -> CoreEffect {
-    switch try input.tag(34) {
+    switch try input.tag(35) {
       case 0:
       let f_call = try input.u32()
       let f_answer = try Wire.readCoreAnswer(input)
@@ -2935,11 +2940,15 @@ extension Wire {
       let f_link = try input.u32()
       let f_refusal = try input.option { try input.str() }
       return .unlink(link: f_link, refusal: f_refusal)
-      default:
+      case 33:
       let f_open = try input.bool()
       let f_links = try input.u32()
       let f_refused = try input.option { try input.str() }
       return .shared(open: f_open, links: f_links, refused: f_refused)
+      default:
+      let f_key = try input.bytes()
+      let f_port = try input.u32()
+      return .advertise(key: f_key, port: f_port)
     }
   }
 

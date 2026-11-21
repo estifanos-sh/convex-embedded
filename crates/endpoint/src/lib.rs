@@ -27,6 +27,7 @@ mod backoff;
 mod relay;
 mod socket;
 mod tls;
+mod unsent;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
@@ -44,6 +45,7 @@ use noq_proto::{
 pub use backoff::Backoff;
 pub use relay::{MESSAGE, Outbound};
 pub use socket::{Held, PROTOCOL, Socket, Told};
+pub use unsent::Unsent;
 
 use relay::{Received, Relay};
 use tls::Tls;

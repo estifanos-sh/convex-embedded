@@ -216,6 +216,20 @@ class MobileConvexClient(
         }
     }
 
+    /**
+     * Opens one handle of the store's session, or closes one, answered once the core took it, with
+     * the device the store runs on (docs/spec/sync/peers.yaml, Members).
+     */
+    internal suspend fun share(open: Boolean): Device =
+        try {
+            hosted { device ->
+                device.ask { CoreInput.Session(it, open) }
+                device
+            }
+        } catch (error: StoreFailure) {
+            throw internal(error.failure)
+        }
+
     /** Returns once every write committed before it is durable on the device, surviving a power cut. */
     override suspend fun flush() {
         try {

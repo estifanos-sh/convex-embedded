@@ -93,7 +93,7 @@ function decodeHeard(value: unknown): CoreInput | undefined {
  * The host's endpoint as the core's session asks for it: opened on `listen` under the device key
  * the store's slot holds, closed on `unlisten`, and each of its reports handed back to the core as
  * an input, at the relay the deployment's directory names first when it names one. A host whose
- * artifact has no endpoint (the browser module) opens none, and its session links to nobody.
+ * loop performs the endpoint itself (React Native's module) is handed none.
  */
 export class Peer {
   private state: PeerState = { kind: "closed" };

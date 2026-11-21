@@ -389,6 +389,7 @@ sealed interface CoreEffect {
   data class Transmit(val link: Long, val bytes: ByteArray) : CoreEffect
   data class Unlink(val link: Long, val refusal: String? = null) : CoreEffect
   data class Shared(val open: Boolean, val links: Long, val refused: String? = null) : CoreEffect
+  data class Advertise(val key: ByteArray, val port: Long) : CoreEffect
 }
 
 internal fun writeScalar(out: Writer, value: Scalar) {
@@ -2494,11 +2495,16 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
       out.u32(value.links)
       out.option(value.refused) { o0 -> out.str(o0) }
     }
+    is CoreEffect.Advertise -> {
+      out.u32(34L)
+      out.bytes(value.key)
+      out.u32(value.port)
+    }
   }
 }
 
 internal fun readCoreEffect(input: Reader): CoreEffect {
-  return when (input.tag(34)) {
+  return when (input.tag(35)) {
     0 -> {
       val f_call = input.u32()
       val f_answer = readCoreAnswer(input)
@@ -2659,11 +2665,16 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       val f_refusal = input.option { input.str() }
       CoreEffect.Unlink(link = f_link, refusal = f_refusal)
     }
-    else -> {
+    33 -> {
       val f_open = input.bool()
       val f_links = input.u32()
       val f_refused = input.option { input.str() }
       CoreEffect.Shared(open = f_open, links = f_links, refused = f_refused)
+    }
+    else -> {
+      val f_key = input.bytes()
+      val f_port = input.u32()
+      CoreEffect.Advertise(key = f_key, port = f_port)
     }
   }
 }

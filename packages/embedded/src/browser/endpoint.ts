@@ -5,6 +5,7 @@ import type { Reader } from "../lib/reader";
 import { reply } from "../storage/call";
 import type { WasmAddon } from "./addon";
 import type { WasmInstance } from "./instance";
+import type { NativeEndpoint } from "../storage/peer";
 import type { Dialed, Gated } from "../../../../docs/spec/sync/peers.yaml";
 import type { Slot } from "../../../../docs/spec/sync/keys.yaml";
 
@@ -14,7 +15,7 @@ export type Heard =
   | { kind: "opened"; link: number; key: Uint8Array; dialed: boolean }
   /** Bytes of a link's stream, in order, a view of the exchange's answer. */
   | { kind: "received"; link: number; bytes: Uint8Array }
-  /** A link's stream takes bytes again after refusing some. */
+  /** A link's stream took every byte it was handed: the link takes its next bytes. */
   | { kind: "writable"; link: number }
   /**
    * A link ended; `ended` is the endpoint's name for why (`endpoint::Ended`), a refusal's being
@@ -29,18 +30,29 @@ export type Heard =
   | { kind: "down"; down: string };
 
 type EndpointState =
-  | { kind: "open"; socket: WebSocket | undefined; wake: ReturnType<typeof setTimeout> | undefined }
+  | {
+      kind: "open";
+      socket: WebSocket | undefined;
+      wake: ReturnType<typeof setTimeout> | undefined;
+      unlisten: () => void;
+    }
   | { kind: "closed" };
 
 /**
  * The browser module's endpoint on this worker, relayed only: its relay's frames ride a WebSocket
  * of the worker's, one binary message a frame, and links are dialed by key through it
- * ({@link Dialed}). Every wait ends on an event: the socket's open, message and close, the network
- * coming up or going down, the page becoming visible, a dial. The module names the one instant it
- * wakes at: QUIC's deadline, or the end of Convex's reconnect wait for the relay's socket.
+ * ({@link Dialed}), so a dial's addresses are never read and there is no local network to browse.
+ * Every wait ends on an event: the socket's open, message and close, the network coming up or
+ * going down, the page becoming visible, a dial. The module names the one instant it wakes at:
+ * QUIC's deadline, or the end of Convex's reconnect wait for the relay's socket.
  */
-export class Endpoint {
-  state: EndpointState = { kind: "open", socket: undefined, wake: undefined };
+export class Endpoint implements NativeEndpoint {
+  state: EndpointState = {
+    kind: "open",
+    socket: undefined,
+    wake: undefined,
+    unlisten: () => undefined,
+  };
   private readonly orders = new Writer(64);
   private exchanging = false;
 
@@ -55,13 +67,12 @@ export class Endpoint {
    * Opens an endpoint under the device key `store`'s secret slot holds ({@link Slot}), once its
    * host's `device` names it, speaking the runtime of wire contract `contract` and schema `schema`
    * ({@link Gated}), reachable through `relay` and admitted there by its `token`, and dials the
-   * relay while `online`.
+   * relay while the worker's network is up, told each time it comes up or goes down.
    */
   static open(
     store: WasmAddon,
     runtime: { contract: string; schema: string },
     relay: { url: string; token?: string } | undefined,
-    online: boolean,
     heard: (heard: Heard) => void,
   ): Endpoint {
     const { instance } = store;
@@ -84,7 +95,15 @@ export class Endpoint {
       (input) => [input.u32(), input.take(32).slice()] as const,
     );
     const endpoint = new Endpoint(instance, handle, key, heard);
-    endpoint.network(online);
+    const moved = () => endpoint.network(navigator.onLine);
+    addEventListener("online", moved);
+    addEventListener("offline", moved);
+    if (endpoint.state.kind === "open")
+      endpoint.state.unlisten = () => {
+        removeEventListener("online", moved);
+        removeEventListener("offline", moved);
+      };
+    endpoint.network(navigator.onLine);
     return endpoint;
   }
 
@@ -95,7 +114,10 @@ export class Endpoint {
     this.exchange();
   }
 
-  /** Writes `bytes` to `link`'s stream, as much as its flow control takes. */
+  /**
+   * Writes `bytes` to `link`'s stream behind any still waiting for it; what its flow control does
+   * not take waits in the module, and `writable` follows once the stream took all of it.
+   */
   send(link: number, bytes: Uint8Array): void {
     this.orders.byte(1);
     this.orders.u32(link);
@@ -104,11 +126,25 @@ export class Endpoint {
   }
 
   /** Ends `link`, whose `ended` follows. */
-  end(link: number): void {
+  closeLink(link: number): void {
     this.orders.byte(2);
     this.orders.u32(link);
     this.exchange();
   }
+
+  /**
+   * Ends `link` with the `EMBEDDED_PEER_REFUSED` reason `reason` as its close code
+   * ({@link Gated}); a reason the module does not name ends it plainly.
+   */
+  refuse(link: number, reason: string): void {
+    this.orders.byte(8);
+    this.orders.u32(link);
+    this.orders.str(reason);
+    this.exchange();
+  }
+
+  /** A browser has no local network to browse: its book holds no address ({@link Dialed}). */
+  browse(): void {}
 
   /** The device's network hint: up dials a relay socket that is down, down lets it go. */
   network(online: boolean): void {
@@ -128,6 +164,7 @@ export class Endpoint {
     const { state } = this;
     if (state.kind === "closed") return;
     this.state = { kind: "closed" };
+    state.unlisten();
     if (state.wake !== undefined) clearTimeout(state.wake);
     if (state.socket !== undefined) Endpoint.release(state.socket);
     this.instance.reply(this.instance.exports.endpoint_close(this.handle));

@@ -28,7 +28,9 @@ import android.content.Context
 import android.content.res.Configuration
 import android.util.Log
 import dev.convex.android.EmbeddedStore
+import dev.convex.android.PeerRefusal
 import dev.convex.android.Publication
+import dev.convex.android.SessionState
 import java.io.FileNotFoundException
 import java.nio.ByteBuffer
 import java.security.SecureRandom
@@ -43,6 +45,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -141,6 +144,11 @@ internal class Device private constructor(
   val identity = Identity(this)
   /** Where replication stands, as the core last reported it. */
   private var status: Status? = null
+  /** Where the store's session stands, as the core's `shared` effect last named it. */
+  val shared = MutableStateFlow<SessionState>(SessionState.Closed)
+  /** The local network's DNS-SD while the loop's endpoint is open (docs/spec/sync/peers.yaml, Advertised). */
+  private var nearby: Nearby? = null
+  private lateinit var context: Context
 
   /**
    * Where replication stands, each time the core reports it moved; one set on the core's thread
@@ -380,16 +388,25 @@ internal class Device private constructor(
       is CoreEffect.Ended -> Log.e("ConvexEmbedded", effect.failure.message)
       is CoreEffect.Landed -> stamp = effect.at
       is CoreEffect.Took -> turn.took += effect.writes.toInt()
-      is CoreEffect.Browse -> Unit
+      is CoreEffect.Browse -> nearby?.browse(effect.add, effect.drop)
       is CoreEffect.Slot -> slotted(effect.op, effect.name)
       is CoreEffect.Fill -> filled(effect.op, effect.name, effect.secret)
       is CoreEffect.Keyed -> Unit
       is CoreEffect.Listen -> Unit
-      is CoreEffect.Unlisten -> Unit
+      is CoreEffect.Unlisten -> {
+        nearby?.close()
+        nearby = null
+      }
+      is CoreEffect.Advertise -> {
+        nearby?.close()
+        nearby = Nearby(this, context, effect.key, effect.port.toInt())
+      }
       is CoreEffect.Dial -> Unit
       is CoreEffect.Transmit -> Unit
       is CoreEffect.Unlink -> Unit
-      is CoreEffect.Shared -> Unit
+      is CoreEffect.Shared ->
+        shared.value =
+          if (effect.open) SessionState.Open(effect.links.toInt(), PeerRefusal.decode(effect.refused)) else SessionState.Closed
     }
   }
 
@@ -488,6 +505,8 @@ internal class Device private constructor(
         if (state is State.Closing) state = State.Closed(null)
         transfers.abort()
         sockets.closeAll()
+        nearby?.close()
+        nearby = null
         for (answered in answers.values) answered.completeExceptionally(StoreFailure(ENDED))
         answers.clear()
         writes.clear()
@@ -581,6 +600,7 @@ internal class Device private constructor(
       val device = Device(deployment, handed)
       if (dialed != null) device.scope.launch { device.sockets.prime(dialed[0], dialed[1]) }
       device.cache = store.cache
+      device.context = store.application
       val slot = Slot(store.path)
       device.slot = slot
       try {

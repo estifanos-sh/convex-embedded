@@ -113,16 +113,22 @@ impl Turn {
     /// Tells the application, after every effect the turn released, that it took `writes` of the
     /// mutation calls given (docs/spec/queries/watches.yaml, Taken).
     pub(crate) fn took(&mut self, writes: u32) {
+        self.pass(&CoreEffect::Took { writes });
+    }
+
+    /// Hands the platform `effect` after every effect the turn released, one the loop tells
+    /// rather than the core.
+    pub(crate) fn pass(&mut self, effect: &CoreEffect) {
         let mut out = binding::Writer::new();
-        CoreEffect::Took { writes }.encode(&mut out);
-        let took = out.finish();
-        if self.sealed && self.reply.capacity() - self.reply.len() < took.len() {
-            let mut grown = Vec::with_capacity(self.reply.len() + took.len());
+        effect.encode(&mut out);
+        let passed = out.finish();
+        if self.sealed && self.reply.capacity() - self.reply.len() < passed.len() {
+            let mut grown = Vec::with_capacity(self.reply.len() + passed.len());
             grown.extend_from_slice(&self.reply);
             self.reply.zeroize();
             self.reply = grown;
         }
-        self.reply.extend_from_slice(&took);
+        self.reply.extend_from_slice(&passed);
         self.passed = true;
     }
 

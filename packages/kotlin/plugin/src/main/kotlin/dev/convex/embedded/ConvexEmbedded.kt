@@ -30,6 +30,7 @@ abstract class ConvexEmbeddedExtension {
   abstract val name: Property<String>
   abstract val signingKeyFile: RegularFileProperty
   abstract val local: ListProperty<String>
+  abstract val relays: ListProperty<String>
 }
 
 abstract class ConvexEmbeddedTask : DefaultTask() {
@@ -68,8 +69,10 @@ abstract class PackConvexEmbedded : ConvexEmbeddedTask() {
 }
 
 abstract class GenerateConvexEmbedded : ConvexEmbeddedTask() {
+  @get:Input abstract val relays: ListProperty<String>
+
   @TaskAction
-  fun generate() = run("generate")
+  fun generate() = run("generate", *relays.get().flatMap { listOf("--relay", it) }.toTypedArray())
 }
 
 fun overrides(convex: String?, local: List<String>): List<String> =

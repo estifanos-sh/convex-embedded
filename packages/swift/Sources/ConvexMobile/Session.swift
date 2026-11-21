@@ -1,0 +1,96 @@
+import Combine
+import Foundation
+
+/// Why the latest link of a session was refused: an `EMBEDDED_PEER_REFUSED` reason
+/// (docs/spec/sync/peers.yaml, Gated).
+public enum PeerRefusal: String, Equatable, Hashable, Sendable {
+  case contract
+  case schema
+  case identity
+  case limit
+}
+
+/// Where a ``Session`` stands: open, with the member links whose handshake completed and the
+/// reason the latest link was refused until a link opens, nil for none; or closed.
+public enum SessionState: Equatable, Hashable, Sendable {
+  case open(links: Int, refused: PeerRefusal?)
+  case closed
+}
+
+/// A session this device shares with its principal's other signed-in devices, the members the
+/// deployment's directory names (docs/spec/sync/peers.yaml, Members): while any session of the
+/// store is open, each write of this device reaches the members it links to as it lands, and
+/// theirs reach it, before the deployment answers; every link is found and dialed by the device
+/// itself, and nothing a member does changes what the deployment decides.
+///
+/// Not in convex-swift; the TypeScript client's `Session` from `@estifanos-sh/convex-embedded/peer`.
+/// Its links reach members on the local network through Bonjour, which needs the app's
+/// `NSLocalNetworkUsageDescription` and `_convex-embedded._udp` in `NSBonjourServices`.
+public final class Session: @unchecked Sendable {
+  private let client: MobileConvexClient
+  private let current: CurrentValueSubject<SessionState, Never>
+  private let lock = NSLock()
+  private var closed = false
+  private var followed: AnyCancellable?
+
+  private init(client: MobileConvexClient, device: Device) {
+    self.client = client
+    current = CurrentValueSubject(Session.opened(device.shared.value))
+    followed = device.shared.sink { [weak self] state in self?.follow(Session.opened(state)) }
+  }
+
+  /// The state of this open handle as the store's `shared` names it: open while it is, whatever
+  /// the core last told, since only the last handle's close closes the store's session.
+  private static func opened(_ shared: SessionState) -> SessionState {
+    guard case .open = shared else { return .open(links: 0, refused: nil) }
+    return shared
+  }
+
+  /// Opens a session of `client`'s store, returned once its core holds the handle; it never waits
+  /// on a peer, the network or sign-in. From then on, once the deployment's directory lists this
+  /// device under the signed-in principal, each write it makes is shared.
+  ///
+  /// - Throws: ``ClientError/EmbeddedError(msg:code:refusal:)`` `EMBEDDED_CLOSED` for a client
+  ///   already closed, `EMBEDDED_UNSUPPORTED` for one whose calls reach no store of this device.
+  public static func open(_ client: ConvexClient) async throws -> Session {
+    guard let embedded = client.ffiClient as? MobileConvexClient else {
+      throw ClientError.EmbeddedError(
+        msg: "a session needs a client over this device's store", code: .unsupported,
+        refusal: nil)
+    }
+    return Session(client: embedded, device: try await embedded.share(true))
+  }
+
+  /// Where the session stands now.
+  public func state() -> SessionState {
+    current.value
+  }
+
+  /// Publishes the session's state: the current one first, then each move.
+  public func watchState() -> AnyPublisher<SessionState, Never> {
+    current.eraseToAnyPublisher()
+  }
+
+  /// Closes this handle of the session, returned once its core let it go; the last one's close
+  /// drops every write of another member the deployment has not answered
+  /// (docs/spec/sync/peers.yaml, Closed). A second close returns at once.
+  public func close() async {
+    let closing = lock.withLock { () -> Bool in
+      defer { closed = true }
+      return !closed
+    }
+    guard closing else { return }
+    followed?.cancel()
+    current.send(.closed)
+    _ = try? await client.share(false)
+  }
+
+  private func follow(_ state: SessionState) {
+    let open = lock.withLock { !closed }
+    if open && current.value != state { current.send(state) }
+  }
+
+  deinit {
+    followed?.cancel()
+  }
+}

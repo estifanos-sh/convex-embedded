@@ -106,11 +106,8 @@ class Device {
           this.store,
           order.runtime,
           { url: order.relay, token: order.token },
-          navigator.onLine,
           (heard) => this.heard(heard),
         );
-        addEventListener("online", () => this.endpoint?.network(true));
-        addEventListener("offline", () => this.endpoint?.network(false));
         postMessage({
           kind: "key",
           key: Hex.encode(this.endpoint.key),
@@ -152,7 +149,7 @@ class Device {
     const dialed: number[] = [];
     let closed = false;
     let afterClose = 0;
-    const queued: Endpoint = Endpoint.open(this.store, NEARBY, undefined, false, (heard) => {
+    const queued: Endpoint = Endpoint.open(this.store, NEARBY, undefined, (heard) => {
       if (closed) afterClose += 1;
       if (heard.kind !== "dialed") return;
       dialed.push(heard.key[0] ?? 0);
@@ -178,7 +175,7 @@ class Device {
     let threw = false;
     let refused: Endpoint | undefined;
     try {
-      refused = Endpoint.open(this.store, NEARBY, { url: relay }, true, (heard) => {
+      refused = Endpoint.open(this.store, NEARBY, { url: relay }, (heard) => {
         if (heard.kind === "relayed") {
           postMessage({ kind: "reentry", relayed: true });
           refused?.close();

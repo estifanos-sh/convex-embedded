@@ -78,6 +78,13 @@ of the `convex-embedded.storageId` key in `localStorage` when it is made of lett
 `EmbeddedDevtools.open(client)` from `/devtools` mounts a panel of the client's spans, connection
 and store.
 
+`Session.open(client)` from `/peer` opens a session of the store, which shares each write with
+the signed-in user's other devices as it lands, before the deployment answers. A page has no UDP
+and no local discovery, so the worker links every member through a relay of the adapter's
+`peers.relays` (`convexEmbedded({ peers: { relays: ["https://relay.example"] } })`), which the
+deployment's directory hands every device; with none listed, a browser's session links to
+nobody.
+
 ## Further reading
 
 - [Quickstart](/start/quickstart), a Vite app step by step.

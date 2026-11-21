@@ -290,6 +290,7 @@ export class Performer {
     switch (effect.kind) {
       case "landed":
       case "took":
+      case "advertise":
         return;
       case "browse":
         this.peer.browse(effect.add, effect.drop);

@@ -6,6 +6,7 @@ import { jsonToConvex, type Value } from "convex/values";
 import { SignIn } from "../../../../demos/notes/lib/signin";
 import type { EmbeddedConnectionState } from "../../src/client/connection";
 import { handle } from "../../src/client/handle";
+import { Session, type SessionState } from "../../src/peer/session";
 import type { Closing } from "../../../../docs/spec/sync/pages.yaml";
 import type { Leader } from "../../../../docs/spec/runtime/tabs.yaml";
 
@@ -22,6 +23,16 @@ declare global {
   function tabConvex(state: ConnectionState): Promise<void>;
   /** The open `?open=` started as the page loaded: its refusal, or `undefined` once open. */
   var opening: Promise<string | undefined> | undefined;
+  /** The bench page's session of its store, which the `shared` check drives. */
+  var sharing: Sharing;
+  /** Each state the tab's session moved to. */
+  function tabShared(state: SessionState): Promise<void>;
+}
+
+/** What the `shared` check calls on a bench page's tab: one session of its store. */
+export interface Sharing {
+  share(): Promise<void>;
+  unshare(): Promise<void>;
 }
 
 /** What a device process calls on a tab, whichever application the tab loads. */
@@ -42,8 +53,9 @@ export interface Driver {
  * an application's page holds it. Every tab of a device shares its origin's one store, led by one
  * tab's worker and followed by the others' ({@link Leader}).
  */
-export class Tab implements Driver {
+export class Tab implements Driver, Sharing {
   private client: ConvexEmbeddedClient | undefined;
+  private session: Session | undefined;
   private readonly watches = new Map<number, () => void>();
 
   /** Opens the client, replicating with the deployment at `url` when one is given. */
@@ -110,8 +122,24 @@ export class Tab implements Driver {
     this.watches.delete(id);
   }
 
+  /** Opens a session of the tab's store, each state it moves to handed to the device process. */
+  async share(): Promise<void> {
+    const session = await Session.open(this.opened());
+    this.session = session;
+    session.subscribeToState((state) => void tabShared(state));
+    void tabShared(session.state());
+  }
+
+  /** Closes the tab's session. */
+  async unshare(): Promise<void> {
+    await this.session?.close();
+    this.session = undefined;
+  }
+
   /** Closes the client as a page's unload does, its watches held ({@link Closing}). */
   async close(): Promise<void> {
+    await this.session?.close();
+    this.session = undefined;
     await this.client?.close();
     this.client = undefined;
     this.watches.clear();
@@ -161,7 +189,9 @@ function described(error: unknown): string {
 const search = new URLSearchParams(location.search);
 const rows = Number(search.get("render") ?? 0);
 
-globalThis.tab = new Tab();
+const driven = new Tab();
+globalThis.tab = driven;
+globalThis.sharing = driven;
 // An application's page opens its client as it loads, so its worker starts while the page that
 // unloaded may still be ending its own.
 const opens = search.get("open");

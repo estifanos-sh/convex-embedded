@@ -10,13 +10,17 @@ use std::time::{Duration, Instant};
 
 use binding::{Failure, Reader, Refusal, Reply, Writer};
 use bytes::{Bytes, BytesMut};
-use endpoint::{Addr, Config, Endpoint, Event, Key, Link, PROTOCOL, Protocol, Socket, Told, Url};
+use endpoint::{
+    Addr, Config, Endpoint, Event, Key, Link, PROTOCOL, Protocol, Refusal as Refused, Socket, Told,
+    Unsent, Url,
+};
 
 use super::memory;
 
 struct Peer {
     endpoint: Endpoint,
     socket: Socket,
+    unsent: Unsent,
     /// The worker's monotonic clock, in milliseconds, at `base`: every instant is an offset of it.
     base: Instant,
     base_ms: f64,
@@ -35,6 +39,9 @@ thread_local! {
 struct Exchanged {
     told: Told,
     dialed: Vec<(Key, Option<Link>)>,
+    /// The links whose stream took all the bytes it was handed, which the worker reports
+    /// writable.
+    writable: Vec<Link>,
 }
 
 impl Peer {
@@ -56,8 +63,9 @@ impl Peer {
         exchanged: &mut Exchanged,
     ) -> Result<(), Refusal> {
         let (endpoint, socket, told) = (&mut self.endpoint, &mut self.socket, &mut exchanged.told);
+        let unsent = &mut self.unsent;
         let mut input = Reader::new(request);
-        let tag = input.tag(8)?;
+        let tag = input.tag(9)?;
         let mut message = None;
         match tag {
             0 => {
@@ -72,8 +80,10 @@ impl Peer {
             }
             1 => {
                 let link = Link(input.u32()?);
-                let bytes = input.slice()?;
-                endpoint.send(link, bytes);
+                let bytes = input.slice()?.to_vec();
+                if unsent.send(endpoint, link, bytes) {
+                    exchanged.writable.push(link);
+                }
             }
             2 => endpoint.close(now, Link(input.u32()?)),
             3 => {
@@ -86,7 +96,14 @@ impl Peer {
                 let online = input.bool()?;
                 socket.network(endpoint, online, told);
             }
-            _ => socket.visible(endpoint, told),
+            7 => socket.visible(endpoint, told),
+            _ => {
+                let link = Link(input.u32()?);
+                match Refused::decode(input.text()?) {
+                    Some(refusal) => endpoint.refuse(now, link, refusal),
+                    None => endpoint.close(now, link),
+                }
+            }
         }
         let read = input.at();
         let len = message.unwrap_or_default();
@@ -98,22 +115,56 @@ impl Peer {
         Ok(())
     }
 
+    /// Drives the endpoint into `events`, the links whose stream took what waited for them into
+    /// `exchanged`; answers whether the relay's handshake newly completed. Bytes a stream took on
+    /// its `Writable` are written after the drive that heard it, so the endpoint is driven again
+    /// until no event wrote any.
+    fn drive(&mut self, now: Instant, exchanged: &mut Exchanged, events: &mut Vec<Event>) -> bool {
+        let mut newly = false;
+        loop {
+            newly |= self
+                .socket
+                .turn(&mut self.endpoint, now, &mut |_, _| {}, &mut exchanged.told);
+            events.extend(self.endpoint.events());
+            let mut wrote = false;
+            let (endpoint, unsent, writable) = (
+                &mut self.endpoint,
+                &mut self.unsent,
+                &mut exchanged.writable,
+            );
+            events.retain(|event| match event {
+                Event::Writable { link } => {
+                    wrote = true;
+                    if unsent.writable(endpoint, *link) {
+                        writable.push(*link);
+                    }
+                    false
+                }
+                Event::Ended { link, .. } => {
+                    unsent.ended(*link);
+                    true
+                }
+                _ => true,
+            });
+            if !wrote {
+                return newly;
+            }
+        }
+    }
+
     /// Drives the endpoint and writes what the worker performs: whether to let go of the relay's
     /// socket and where and under which subprotocol to open the next, the events in order, the messages the socket owes, and
     /// the instant to wake the module at.
     fn answer(&mut self, now: Instant, mut exchanged: Exchanged) -> Writer<'static> {
-        let told = &mut exchanged.told;
-        let newly = self
-            .socket
-            .turn(&mut self.endpoint, now, &mut |_, _| {}, told);
         let mut events = std::mem::take(&mut self.events);
-        events.extend(self.endpoint.events());
+        let newly = self.drive(now, &mut exchanged, &mut events);
+        let told = &exchanged.told;
         let mut size = 32
             + told
                 .dial
                 .as_ref()
                 .map_or_default(|url| url.len() + PROTOCOL.len())
-            + 40 * (events.len() + exchanged.dialed.len())
+            + 40 * (events.len() + exchanged.dialed.len() + exchanged.writable.len())
             + 12 * told.downs.len();
         for event in &events {
             if let Event::Received { bytes, .. } = event {
@@ -129,7 +180,13 @@ impl Peer {
             out.str(url);
             out.str(PROTOCOL);
         });
-        out.count(events.len() + exchanged.dialed.len() + told.downs.len() + usize::from(newly));
+        out.count(
+            events.len()
+                + exchanged.dialed.len()
+                + exchanged.writable.len()
+                + told.downs.len()
+                + usize::from(newly),
+        );
         for (key, link) in &exchanged.dialed {
             out.byte(4);
             out.raw(&key.0);
@@ -155,16 +212,17 @@ impl Peer {
                     out.u32(link.0);
                     out.bytes(bytes);
                 }
-                Event::Writable { link } => {
-                    out.byte(2);
-                    out.u32(link.0);
-                }
+                Event::Writable { .. } => {}
                 Event::Ended { link, ended } => {
                     out.byte(3);
                     out.u32(link.0);
                     out.str(ended.name());
                 }
             }
+        }
+        for link in &exchanged.writable {
+            out.byte(2);
+            out.u32(link.0);
         }
         events.clear();
         self.events = events;
@@ -262,6 +320,7 @@ fn open(request: &[u8], mono_ms: f64) -> Result<(u32, Key), Failure> {
     let peer = Peer {
         endpoint,
         socket: Socket::new(),
+        unsent: Unsent::default(),
         base: Instant::now(),
         base_ms: mono_ms,
         events: Vec::new(),

@@ -726,6 +726,12 @@ export const BINDING_DECLARATION = {
         transmit: { link: "u32", bytes: "bytes" },
         unlink: { link: "u32", refusal: "str?" },
         shared: { open: "bool", links: "u32", refused: "str?" },
+        // Told by the native host loop, never the core, where the endpoint it opened holds no
+        // DNS-SD of its own (Android): the platform advertises \`key\` at the endpoint's UDP
+        // \`port\` and browses, reporting \`found\` and \`browsed\` (docs/spec/sync/peers.yaml,
+        // Advertised); the loop then hands it each \`browse\` it performed and the \`unlisten\`
+        // that ends both.
+        advertise: { key: "bytes", port: "u32" },
       },
     },
   },

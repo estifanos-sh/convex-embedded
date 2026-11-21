@@ -8,6 +8,7 @@ import { convexToJson, type Value } from "convex/values";
 import { chromium, webkit, type BrowserContext, type Page } from "playwright";
 
 import type { EmbeddedConnectionState } from "../../src/client/connection";
+import type { SessionState } from "../../src/peer/session";
 import type { ReplicaPort } from "../linear/replica";
 import { adapt } from "./app";
 import type { Stranded as StrandedRule } from "../../../../docs/spec/runtime/tabs.yaml";
@@ -77,6 +78,8 @@ export class BrowserReplica implements ReplicaPort {
   private readonly states = new Map<Page, EmbeddedConnectionState>();
   /** Every `ConnectionState` the calling tab's client handed its subscriber, in order. */
   readonly convex: Observed[] = [];
+  /** Where the calling tab's session stands, as it last moved. */
+  shared: SessionState = { kind: "closed" };
   /** What the calling tab's `navigator.onLine` reads, which a reload loads with. */
   private onLine = true;
   private readonly answers = new Map<number, (answer: unknown) => void>();
@@ -114,6 +117,29 @@ export class BrowserReplica implements ReplicaPort {
   /** Opens one more tab replicating, which follows the leader, and calls go to it. */
   follow(): Promise<void> {
     return this.add(true);
+  }
+
+  /** Opens a session of the calling tab's store (`bench/tabs/page.ts`, `Sharing`). */
+  async share(): Promise<void> {
+    await this.calling().evaluate(() => sharing.share());
+  }
+
+  /** Closes the calling tab's session. */
+  async unshare(): Promise<void> {
+    await this.calling().evaluate(() => sharing.unshare());
+  }
+
+  /** Resolves with the calling tab's session state once it satisfies `reached`. */
+  sharing(reached: (state: SessionState) => boolean): Promise<SessionState> {
+    return new Promise((resolve) => {
+      const check = () => {
+        if (!reached(this.shared)) return;
+        this.listeners.delete(check);
+        resolve(this.shared);
+      };
+      this.listeners.add(check);
+      check();
+    });
   }
 
   /**
@@ -630,6 +656,11 @@ export class BrowserReplica implements ReplicaPort {
     await context.exposeBinding("tabState", ({ page }, state: EmbeddedConnectionState) =>
       this.observe(page, state),
     );
+    await context.exposeBinding("tabShared", ({ page }, state: SessionState) => {
+      if (page !== this.tabs.at(-1)) return;
+      this.shared = state;
+      for (const listener of this.listeners) listener();
+    });
     await context.exposeBinding("tabConvex", ({ page }, state: ConnectionState) => {
       if (page !== this.tabs.at(-1)) return;
       this.convex.push({ at: performance.now(), state });

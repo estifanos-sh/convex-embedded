@@ -3,14 +3,13 @@
 //! they report in order as [`Heard`]. The Node addon's endpoint thread and the native host loop
 //! each hold one (docs/spec/sync/peers.yaml, Book, Dialed, Link).
 
-use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
 use std::time::Instant;
 
 use mio::{Registry, Token};
 
-use super::{Addr, Endpoint, Event, Key, Link, Net, Refusal, Resolve};
+use super::{Addr, Endpoint, Event, Key, Link, Net, Refusal, Resolve, Unsent};
 
 /// One report of the endpoint, in order: `Browsed` and `Found` (DNS-SD), `Dialed` (a dial of `key`
 /// began `link`, or none), `Opened`, `Received`, `Writable` and `Ended` (a link), `Relayed` (the
@@ -49,10 +48,7 @@ pub struct Station {
     net: Net,
     #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     discovery: Option<super::Discovery>,
-    /// The bytes of each link its stream has not taken yet, written on its `Writable`; a send
-    /// while some wait joins them, so the stream takes every send whole and in order (an
-    /// acceptor's link has no stream until the dialer's first bytes open it).
-    unsent: BTreeMap<u32, Vec<u8>>,
+    unsent: Unsent,
     heard: Vec<Heard>,
 }
 
@@ -76,7 +72,7 @@ impl Station {
             net,
             #[cfg(any(target_vendor = "apple", target_os = "linux"))]
             discovery,
-            unsent: BTreeMap::new(),
+            unsent: Unsent::default(),
             heard: Vec::new(),
         })
     }
@@ -87,6 +83,20 @@ impl Station {
 
     pub const fn port(&self) -> u16 {
         self.net.bound().port()
+    }
+
+    /// Whether the station runs the local network's DNS-SD itself; where it does not (Android),
+    /// the platform does (docs/spec/sync/peers.yaml, Advertised).
+    pub const fn discovers(&self) -> bool {
+        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        {
+            self.discovery.is_some()
+        }
+        #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+        {
+            let _ = self;
+            false
+        }
     }
 
     /// Whether `token` is one of the station's sockets; marks it ready.
@@ -119,18 +129,10 @@ impl Station {
     }
 
     /// Writes `bytes` to `link`, reporting `Writable` once its stream took all of them.
-    pub fn send(&mut self, link: u32, mut bytes: Vec<u8>) {
-        if let Some(waiting) = self.unsent.get_mut(&link) {
-            waiting.append(&mut bytes);
-            return;
+    pub fn send(&mut self, link: u32, bytes: Vec<u8>) {
+        if self.unsent.send(self.net.endpoint(), Link(link), bytes) {
+            self.heard.push(Heard::Writable { link });
         }
-        let written = self.net.endpoint().send(Link(link), &bytes);
-        if written < bytes.len() {
-            bytes.drain(..written);
-            self.unsent.insert(link, bytes);
-            return;
-        }
-        self.heard.push(Heard::Writable { link });
     }
 
     pub fn close(&mut self, now: Instant, link: u32) {
@@ -205,12 +207,12 @@ impl Station {
                     bytes,
                 }),
                 Event::Writable { link } => {
-                    if let Some(bytes) = self.unsent.remove(&link.0) {
-                        self.send(link.0, bytes);
+                    if self.unsent.writable(self.net.endpoint(), link) {
+                        self.heard.push(Heard::Writable { link: link.0 });
                     }
                 }
                 Event::Ended { link, ended } => {
-                    self.unsent.remove(&link.0);
+                    self.unsent.ended(link);
                     self.heard.push(Heard::Ended {
                         link: link.0,
                         ended: ended.name(),

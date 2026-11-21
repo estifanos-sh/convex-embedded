@@ -91,6 +91,28 @@ Beside `convex-swift`'s API the client has:
 
 The core runs on its own thread; the socket and file transfers are URLSession's.
 
+## Sessions
+
+`Session.open(_:)` opens a session of the client's store, which shares each write with the
+signed-in user's other devices as it lands, before the deployment answers; `state()` and
+`watchState()` (the current value first) read where it stands, `.open(links:refused:)` with the
+links whose handshake completed and the `PeerRefusal` of the latest refused link, or `.closed`
+after `close()`. A session finds the user's devices on the local network through Bonjour and
+reaches the rest through the relays the adapters' `peers.relays` names (`GenerateConvexEmbedded`
+takes them as `--relay <url>`). iOS asks the user before an app uses the local network, so the
+app's `Info.plist` names why and the service the session advertises:
+
+```xml
+<key>NSLocalNetworkUsageDescription</key>
+<string>Syncs your edits straight to your other devices on this network.</string>
+<key>NSBonjourServices</key>
+<array>
+  <string>_convex-embedded._udp</string>
+</array>
+```
+
+Without them the session links only through a relay.
+
 ## Further reading
 
 - [Client](/guide/client#authentication), how a device keeps each user's rows and writes apart.

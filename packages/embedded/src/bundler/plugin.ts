@@ -1,9 +1,9 @@
 import path from "node:path";
 
-import { EmbeddedDefinitionError } from "../lib/error";
 import { Application, type ApplicationInput } from "./application";
 import { Bundle } from "./bundle";
 import type { Project } from "./project";
+import { Relays } from "./relays";
 import { ShellWorker } from "./shell";
 import {
   MODULE_ENTRY,
@@ -48,19 +48,16 @@ export class Plugin implements Bundler {
   readonly shell = new ShellWorker();
   private state: State = { kind: "idle" };
   private settled: Promise<void> = Promise.resolve();
+  private readonly relays: readonly string[];
 
   /** @throws `EMBEDDED_DEFINITION` when a relay is no http or https URL. */
   constructor(
     private readonly input: ApplicationInput,
     root: string,
     private readonly signingKey?: string,
-    private readonly relays: readonly string[] = [],
+    relays: readonly string[] = [],
   ) {
-    for (const relay of relays)
-      if (!/^https?:$/.test(URL.parse(relay)?.protocol ?? ""))
-        throw new EmbeddedDefinitionError(
-          `The relay ${JSON.stringify(relay)} in \`peers.relays\` is no http or https URL.`,
-        );
+    this.relays = new Relays(relays).urls;
     this.application = new Application(input, root);
   }
 

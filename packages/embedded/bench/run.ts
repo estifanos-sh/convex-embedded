@@ -4,7 +4,7 @@
  * local backend, and the merge trace race with the fold and chunk parity. SPEC.md specifies
  * the Linear race; each report lands under `target/bench`.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes, randomInt } from "node:crypto";
 import {
   copyFileSync,
@@ -18,6 +18,7 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 
 import { Backend } from "../../../tools/backend.ts";
@@ -31,6 +32,7 @@ import { Monitor, type Verdict } from "./runner/monitor.ts";
 import { NearbyCheck } from "./runner/nearby.ts";
 import { gaps, profile, provenance, revisions, schedule, type Span } from "./runner/machine.ts";
 import { Scale } from "./runner/scale.ts";
+import { Tap } from "./runner/tap.ts";
 import { Workspace } from "./runner/workspace.ts";
 import { Table } from "./ab/table.ts";
 
@@ -63,7 +65,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             those that dial a local hop or restart the backend
   --cloud URL[,URL]         with --venue cloud and --host node: the preview our application runs
                             on, then the one plain Convex's controls run on (for a workload that
-                            runs them), each deployed first
+                            runs them), each deployed first; with --host browser our preview alone
   --scales N,...            issue counts (default 10000,100000)
   --operations N            reads and writes per workload (default 200)
   --batch N                 rows per load transaction (default 500)
@@ -76,7 +78,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             page, files; with --venue backend the replication workloads and
                             product checks (converge, kinds, drain-text, ..., typists-N[-fields-F]),
                             in the browsers converge, offline, failover, carried, reload, unlanded, logs,
-                            restart, settled, handshake, session, editor, drafts
+                            restart, settled, handshake, session, editor, drafts, shared
   --traces T,...            the merge race's traces (default the four sequential ones)
   --trace DIR               one Chromium trace per workload, with its hottest functions shown
   --cases C,...             the A/B cases to run, by name prefix (default every case)
@@ -243,6 +245,7 @@ const BROWSER_CHECKS = [
   "session",
   "drafts",
   "editor",
+  "shared",
 ];
 // The workloads of the backend venue, in the order it runs them (bench/replication.ts).
 const REPLICATION = [
@@ -384,7 +387,7 @@ const nodeRunners = (): string => join(workspace.package, "node_modules/.cache/l
  * the checks' Node build, which drives each device's browser, and the page each device serves
  * (`bench/tabs.config.ts`), whose directory it answers.
  */
-const pageBuild = async (): Promise<string> => {
+const pageBuild = async (relays: readonly string[] = []): Promise<string> => {
   await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
   await workspace.build("wasm");
   await deviceArtifacts();
@@ -393,6 +396,7 @@ const pageBuild = async (): Promise<string> => {
   });
   await workspace.must(workspace.vp, ["build", "--config", "bench/tabs.config.ts"], {
     cwd: workspace.package,
+    env: workspace.environment({ EMBEDDED_BENCH_RELAYS: relays.join(",") }),
   });
   return join(workspace.package, "node_modules/.cache/tabs-build");
 };
@@ -855,6 +859,38 @@ const deploy = async (
  * their own, since the race's backend holds the bench's application, and the demo's production
  * build made against a hop's port, which the check listens on.
  */
+/**
+ * The relay the browser `shared` check's devices link through: a stock relay
+ * (`bench endpoint relay`) behind a counting hop ({@link Tap}), whose URL the page is built with
+ * as `peers.relays` before the deploy writes it into the deployment's directory.
+ */
+const relayVenue = async (): Promise<{ tap: Tap; close: () => void }> => {
+  await workspace.cargo("-p", "bench", "--release", "--features", "endpoint");
+  const relay = spawn(join(workspace.target, "release/bench"), ["endpoint", "relay"], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const ended = () => relay.stdin?.end("\n");
+  try {
+    const line = await new Promise<string>((resolve, reject) => {
+      relay.once("exit", (code) => reject(new Error(`the relay exited ${String(code)}`)));
+      createInterface({ input: relay.stdout ?? process.stdin }).once("line", resolve);
+    });
+    const [ready, url] = line.split(" ");
+    if (ready !== "ready" || url === undefined) throw new Error(`the relay said ${line}`);
+    const tap = await Tap.open(url);
+    return {
+      tap,
+      close: () => {
+        tap.close();
+        ended();
+      },
+    };
+  } catch (error) {
+    ended();
+    throw error;
+  }
+};
+
 const demoVenue = async (): Promise<{
   env: Record<string, string>;
   close: () => Promise<void>;
@@ -984,10 +1020,13 @@ const backendRace = async (
   const strange = browsers?.filter((browser) => browser !== "chromium" && browser !== "webkit");
   if (strange !== undefined && strange.length > 0)
     throw new Error(`browser devices run in chromium or webkit, not ${strange.join(", ")}`);
+  const relay = browsers !== undefined && names.includes("shared") ? await relayVenue() : undefined;
   const built: Record<string, string> =
     browsers === undefined
       ? { CONVEX_EMBEDDED_NATIVE: await nodeBuild(heap) }
-      : { EMBEDDED_CHECKS_PAGE: await pageBuild() };
+      : {
+          EMBEDDED_CHECKS_PAGE: await pageBuild(relay === undefined ? [] : [relay.tap.url]),
+        };
   // The devices' stores are this race's alone: another race of the checkout beside it never
   // removes a store a device still reopens.
   const stores = mkdtempSync(join(tmpdir(), "bench-replication-"));
@@ -1064,6 +1103,10 @@ const backendRace = async (
       // The checks `restart` and `resumed` ask for the backend's restart over its channel, answered
       // once the backend answers again.
       const message = (sent: unknown, answer: (reply: Json) => void): void => {
+        if (record(sent) && sent.relayed === true) {
+          answer({ relayed: relay === undefined ? null : { ...relay.tap.tapped } });
+          return;
+        }
         if (!record(sent) || sent.restart !== true) return;
         if (!(backend instanceof Backend)) {
           console.error(`a cloud deployment does not restart: ${backend.url}`);
@@ -1138,6 +1181,7 @@ const backendRace = async (
     if (plainProject !== undefined) rmSync(plainProject, { recursive: true, force: true });
     await demo?.close();
     await foreign?.close();
+    relay?.close();
     if (backend instanceof Backend) {
       await backend.stop();
       try {
@@ -1659,8 +1703,22 @@ const main = async (): Promise<void> => {
     );
     return;
   }
+  if (values.venue === "cloud") {
+    const [ours, ...rest] = (list(values.cloud) ?? []).map(Cloud.decode);
+    if (ours === undefined || rest.length > 0)
+      throw new Error("--host browser --cloud names our preview, https://<name>.convex.cloud");
+    await backendRace(
+      "node",
+      out("linear"),
+      numbers(values.scales) ?? [200],
+      false,
+      list(values.browsers) ?? ["chromium", "webkit"],
+      [ours, undefined],
+    );
+    return;
+  }
   if (values.venue !== "device")
-    throw new Error(`--venue is device or backend, not ${values.venue}`);
+    throw new Error(`--venue is device, backend or cloud, not ${values.venue}`);
   await browserRace(out("linear"));
 };
 

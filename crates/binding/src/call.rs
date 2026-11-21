@@ -3388,6 +3388,10 @@ pub enum CoreEffect {
         links: u32,
         refused: Option<String>,
     },
+    Advertise {
+        key: Vec<u8>,
+        port: u32,
+    },
 }
 
 impl CoreEffect {
@@ -3611,11 +3615,16 @@ impl CoreEffect {
                     out.str(v0);
                 });
             }
+            Self::Advertise { key, port } => {
+                out.u64(34);
+                out.bytes(key);
+                out.u32(*port);
+            }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(34)? {
+        Ok(match input.tag(35)? {
             0 => Self::Settle {
                 call: input.u32()?,
                 answer: CoreAnswer::decode(input)?,
@@ -3737,10 +3746,14 @@ impl CoreEffect {
                 link: input.u32()?,
                 refusal: input.option(&mut |input| input.str())?,
             },
-            _ => Self::Shared {
+            33 => Self::Shared {
                 open: input.bool()?,
                 links: input.u32()?,
                 refused: input.option(&mut |input| input.str())?,
+            },
+            _ => Self::Advertise {
+                key: input.bytes()?,
+                port: input.u32()?,
             },
         })
     }
@@ -3761,7 +3774,7 @@ impl CoreEffect {
     /// Reads one effect, deciding from its tag how much of it to decode: an effect the loop
     /// answers is decoded, any other left unread.
     pub fn peek(input: &mut Reader<'_>) -> Result<Result<CoreEffect, Unread>, Refusal> {
-        Ok(match input.tag(34)? {
+        Ok(match input.tag(35)? {
             0 => Err(Unread::Settle { call: input.u32()? }),
             1 | 26 => {
                 input.u32()?;
@@ -3865,11 +3878,6 @@ impl CoreEffect {
                 Status::skip(input)?;
                 Err(Unread::Passed)
             }
-            21 => {
-                input.slice()?;
-                input.u32()?;
-                Err(Unread::Passed)
-            }
             23 => {
                 input.u32()?;
                 Err(Unread::Passed)
@@ -3903,12 +3911,17 @@ impl CoreEffect {
                 link: input.u32()?,
                 refusal: input.option(&mut |input| input.str())?,
             }),
-            _ => {
+            33 => {
                 input.bool()?;
                 input.u32()?;
                 if input.bool()? {
                     input.slice()?;
                 }
+                Err(Unread::Passed)
+            }
+            _ => {
+                input.slice()?;
+                input.u32()?;
                 Err(Unread::Passed)
             }
         })

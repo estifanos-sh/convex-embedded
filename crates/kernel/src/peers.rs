@@ -57,8 +57,8 @@ pub(crate) struct Peers {
     session: Option<Session>,
     /// The lane to the deployment is up.
     lane: bool,
-    /// A wanted member may now be dialed: it joined the set, the book found it, a link ended, or
-    /// this end queued a frame.
+    /// A wanted member may now be dialed: it joined the set or its directory row moved its home
+    /// relay, the book found it, a link ended, or this end queued a frame.
     redial: bool,
     /// The store's session closed, so every watch reads its rows again.
     pub(crate) closed: bool,
@@ -357,6 +357,10 @@ impl Peers {
         let opened = std::mem::take(&mut self.opened);
         let before: BTreeSet<[u8; 32]> = self.wanted.keys().copied().collect();
         let after: BTreeSet<[u8; 32]> = wanted.keys().copied().collect();
+        self.redial |= opened
+            || wanted
+                .iter()
+                .any(|(key, member)| self.wanted.get(key) != Some(member));
         self.wanted = wanted;
         if before == after && !opened {
             return Ok(());
@@ -372,7 +376,6 @@ impl Peers {
                 before.difference(&after).flatten().copied().collect(),
             )
         };
-        self.redial |= opened || after.difference(&before).next().is_some();
         outbox.effect(&CoreEffect::Browse { add, drop });
         Ok(())
     }

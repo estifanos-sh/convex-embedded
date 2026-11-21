@@ -28,8 +28,9 @@ import dev.convex.embedded.path
  *
  * `root` is the nearest directory from the project's upward whose `node_modules` holds the
  * package, as Node resolves it; `convex` and `local` override the functions directory and the
- * device-only directories the package finds there, and `name` names the pack (default
- * `convex-embedded`). `signingKeyFile` is the developer's Ed25519 private key, a PKCS #8 PEM file
+ * device-only directories the package finds there, `relays` lists the relays the application's
+ * devices link through in a session (the adapters' `peers.relays`, which `generateConvexEmbedded`
+ * writes), and `name` names the pack (default `convex-embedded`). `signingKeyFile` is the developer's Ed25519 private key, a PKCS #8 PEM file
  * (`signingKeyFile = file("signing.pem")`), an input of the pack task: the pack's manifest is signed with it and its public half is bundled beside the pack as
  * `<name>.key`, the key the device verifies every pack it installs under.
  */
@@ -50,7 +51,10 @@ fun ConvexEmbeddedTask.application() {
   node.set(located)
 }
 
-tasks.register<GenerateConvexEmbedded>("generateConvexEmbedded") { application() }
+tasks.register<GenerateConvexEmbedded>("generateConvexEmbedded") {
+  application()
+  relays.set(embedded.relays)
+}
 
 val listing = providers.exec {
   isIgnoreExitValue = true

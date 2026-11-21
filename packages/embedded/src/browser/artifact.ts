@@ -2,6 +2,7 @@ import { Opfs, type OpfsDebug } from "./opfs";
 import { Artifact } from "../storage/artifact";
 import { EmbeddedError } from "../lib/error";
 import { WasmAddon } from "./addon";
+import { Endpoints } from "./endpoints";
 import { WasmInstance } from "./instance";
 import { Icu } from "./icu";
 import { Program } from "./program";
@@ -81,6 +82,7 @@ export class WasmArtifact {
             (input) => (input.bool() ? [input.str(), input.str()] : null),
           );
         },
+        Endpoint: new Endpoints(),
         Store: {
           open: (
             name: string,

@@ -495,7 +495,8 @@ export type CoreEffect =
   | { kind: "dial"; key: Uint8Array; addresses: Uint8Array; relay: boolean }
   | { kind: "transmit"; link: number; bytes: Uint8Array }
   | { kind: "unlink"; link: number; refusal?: string }
-  | { kind: "shared"; open: boolean; links: number; refused?: string };
+  | { kind: "shared"; open: boolean; links: number; refused?: string }
+  | { kind: "advertise"; key: Uint8Array; port: number };
 
 function writeScalar(out: Writer, value: Scalar): void {
   switch (value.kind) {
@@ -1996,7 +1997,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(34)) {
+  switch (input.tag(35)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -2271,7 +2272,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       if ($refusal !== undefined) result.refusal = $refusal;
       return result;
     }
-    default: {
+    case 33: {
       const $open = input.bool();
       const $links = input.u32();
       const $refused = input.bool() ? input.str() : undefined;
@@ -2281,6 +2282,16 @@ function readCoreEffect(input: Reader): CoreEffect {
         links: $links,
       };
       if ($refused !== undefined) result.refused = $refused;
+      return result;
+    }
+    default: {
+      const $key = input.bytes();
+      const $port = input.u32();
+      const result: Extract<CoreEffect, { kind: "advertise" }> = {
+        kind: "advertise",
+        key: $key,
+        port: $port,
+      };
       return result;
     }
   }

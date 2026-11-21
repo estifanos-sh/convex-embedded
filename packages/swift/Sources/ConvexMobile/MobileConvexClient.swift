@@ -110,6 +110,18 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     }
   }
 
+  /// Opens one handle of the store's session, or closes one, returned once the core took it with
+  /// the device the store runs on (docs/spec/sync/peers.yaml, Members).
+  func share(_ open: Bool) async throws -> Device {
+    let device = try await opening.device()
+    do {
+      _ = try await device.ask { .session(call: $0, open: open) }
+    } catch {
+      throw Self.failure(error)
+    }
+    return device
+  }
+
   private func install(_ source: TokenSource?) async throws {
     let device = try await opening.device()
     do {

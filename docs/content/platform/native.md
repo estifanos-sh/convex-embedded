@@ -61,6 +61,12 @@ Android API 24.
 
 A native app ships its code in the binary and starts offline with no service worker.
 
+`Session.open(client)` from `/peer` opens a session of the store, as on every client. The core's
+own thread runs its endpoint: on iOS it finds the user's devices through Bonjour, which needs the
+`Info.plist` keys [iOS](/platform/ios#sessions) names (Expo's `ios.infoPlist`); on Android it
+links through the relays `withConvexEmbedded`'s `peers.relays` names, with no local discovery
+yet.
+
 ## Further reading
 
 - [React Native's pure C++ modules](https://reactnative.dev/docs/the-new-architecture/pure-cxx-modules)

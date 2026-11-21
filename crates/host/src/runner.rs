@@ -378,6 +378,8 @@ impl Runner {
             busy: turn.busy,
             at: turn.at,
         };
+        #[cfg(feature = "endpoint")]
+        let mut platform = Vec::new();
         for effect in turn.answered() {
             match effect {
                 CoreEffect::Taken { socket } => self.taken(socket),
@@ -386,11 +388,16 @@ impl Runner {
                 effect => {
                     let seed = self.core.seed().map(seal::Seed::bytes);
                     let registry = self.wait.poll.registry();
-                    self.peer.perform(registry, effect, seed, &mut self.inputs);
+                    self.peer
+                        .perform(registry, effect, seed, &mut self.inputs, &mut platform);
                 }
                 #[cfg(not(feature = "endpoint"))]
                 _ => {}
             }
+        }
+        #[cfg(feature = "endpoint")]
+        for effect in &platform {
+            turn.pass(effect);
         }
         #[cfg(feature = "endpoint")]
         self.peer.turn(self.wait.poll.registry(), &mut self.inputs);

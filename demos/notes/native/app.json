@@ -10,7 +10,11 @@
     "newArchEnabled": true,
     "ios": {
       "bundleIdentifier": "dev.convex.embedded.demo",
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSLocalNetworkUsageDescription": "Notes syncs your edits straight to your other devices on this network.",
+        "NSBonjourServices": ["_convex-embedded._udp"]
+      }
     },
     "android": {
       "package": "dev.convex.embedded.demo",

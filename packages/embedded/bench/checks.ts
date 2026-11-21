@@ -110,6 +110,7 @@ import { CarriedCheck } from "./carried";
 import { ReloadCheck } from "./reload";
 import { SessionCheck } from "./session";
 import { SharedCheck } from "./shared";
+import { SharingCheck } from "./sharing";
 import { EditorCheck } from "./editor";
 import { Device } from "./device";
 import { BrowserReplica, type Ending, type Promotion, Stranded } from "./tabs/replica";
@@ -875,7 +876,14 @@ if (workload === "search") {
     browser === undefined || built === undefined ? undefined : { name: browser, built },
   ).run();
 } else if (workload === "shared") {
-  await new SharedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+  await (
+    browser === undefined || built === undefined
+      ? new SharedCheck({ url, scale, operations, out, stores, settleMs, guardMs })
+      : new SharingCheck(
+          { url, scale, operations, out, stores, settleMs, guardMs },
+          { name: browser, built },
+        )
+  ).run();
 } else if (workload === "principal") {
   await new PrincipalCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "keyrings") {

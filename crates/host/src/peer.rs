@@ -1,8 +1,9 @@
 //! The core's endpoint on the native loop (docs/spec/sync/peers.yaml, Members, Book, Dialed): the
 //! loop performs the session's `listen`, `unlisten`, `dial`, `transmit`, `unlink` and `browse`
 //! itself on the [`Station`] its poll serves, and hands the core back what the station reports as
-//! inputs; no platform sees them. A relay host is resolved on a thread of its own, since resolving
-//! blocks, and its answer reaches the loop as an event.
+//! inputs; no platform sees them, but where the station runs no DNS-SD (Android) the platform
+//! performs that part, handed what it must advertise and browse. A relay host is resolved on a
+//! thread of its own, since resolving blocks, and its answer reaches the loop as an event.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -70,13 +71,16 @@ impl Peer {
     }
 
     /// Performs one of the session's effects; `seed` is the device key the store's slot holds,
-    /// which `listen` opens the station under.
+    /// which `listen` opens the station under. Where the station runs no DNS-SD of its own, what
+    /// DNS-SD must do goes to `platform` for the platform to perform: `advertise` once the
+    /// station opens, then each `browse` and the `unlisten` that closes it.
     pub(crate) fn perform(
         &mut self,
         registry: &Registry,
         effect: CoreEffect,
         seed: Option<&[u8; 32]>,
         inputs: &mut Vec<CoreInput<'static>>,
+        platform: &mut Vec<CoreEffect>,
     ) {
         let now = Instant::now();
         match effect {
@@ -98,12 +102,21 @@ impl Peer {
                 self.station = seed
                     .and_then(|seed| Endpoint::new(seed, config))
                     .and_then(|endpoint| Station::open(registry, STATION, endpoint).ok());
-                if self.station.is_some() {
+                if let Some(station) = &self.station {
+                    if !station.discovers() {
+                        platform.push(CoreEffect::Advertise {
+                            key: station.key().0.to_vec(),
+                            port: u32::from(station.port()),
+                        });
+                    }
                     inputs.push(CoreInput::Endpoint { open: true, relay });
                 }
             }
             CoreEffect::Unlisten => {
-                if self.station.take().is_some() {
+                if let Some(station) = self.station.take() {
+                    if !station.discovers() {
+                        platform.push(CoreEffect::Unlisten);
+                    }
                     inputs.push(CoreInput::Endpoint {
                         open: false,
                         relay: None,
@@ -143,6 +156,9 @@ impl Peer {
             CoreEffect::Browse { add, drop } => {
                 if let Some(station) = &mut self.station {
                     station.browse(registry, &keys(&add), &keys(&drop));
+                    if !station.discovers() {
+                        platform.push(CoreEffect::Browse { add, drop });
+                    }
                 }
             }
             _ => {}

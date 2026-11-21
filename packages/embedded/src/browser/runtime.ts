@@ -200,6 +200,7 @@ export class BrowserWorker {
         new BrowserSlot(storagePath),
         storagePath,
         EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+        wasm.artifact.module.Endpoint,
       );
       store = opened;
       wasm.instance.watch((error) => opened.fail(error));

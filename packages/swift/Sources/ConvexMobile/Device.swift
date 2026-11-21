@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Network
 import Security
@@ -76,6 +77,9 @@ final class Device: CorePerformer, @unchecked Sendable {
   var onStatus: ((Wire.Status) -> Void)? {
     didSet { if let status { onStatus?(status) } }
   }
+  /// Where the store's session stands, as the core's `shared` effect last named it, each move
+  /// sent on the core's queue.
+  let shared = CurrentValueSubject<SessionState, Never>(.closed)
 
   private init(deployment: Deployment?, handed: Handed) {
     self.deployment = deployment
@@ -541,8 +545,11 @@ final class Device: CorePerformer, @unchecked Sendable {
       platform(effect)
     case .trace(let span, let error):
       Self.log.error("\(span, privacy: .public): \(error, privacy: .public)")
+    case .shared(let open, let links, let refused):
+      shared.send(
+        open ? .open(links: Int(links), refused: refused.flatMap(PeerRefusal.init(rawValue:))) : .closed)
     case .taken, .identity, .holder, .attend, .deposed, .moved, .tick, .migrated, .log, .browse, .keyed,
-      .listen, .unlisten, .dial, .transmit, .unlink, .shared:
+      .listen, .unlisten, .dial, .transmit, .unlink, .advertise:
       return
     }
   }

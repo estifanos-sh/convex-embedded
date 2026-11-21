@@ -120,7 +120,6 @@ async function run(browser: string): Promise<SlotReport> {
           store,
           { contract: "slot", schema: "0" },
           undefined,
-          false,
           () => undefined,
         );
         const { key } = opened;

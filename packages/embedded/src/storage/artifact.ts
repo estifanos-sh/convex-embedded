@@ -11,7 +11,7 @@ export interface ArtifactModule {
   contractId(): string;
   dial(deployment: string, header?: string): readonly string[] | null;
   Store: NativeArtifactStore;
-  /** The native addon's endpoint; the browser module has none. */
+  /** What opens an endpoint over one of the artifact's stores: the addon's, or the browser module's, relayed only. */
   Endpoint?: NativeEndpoints;
 }
 
