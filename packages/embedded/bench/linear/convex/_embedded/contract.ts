@@ -532,6 +532,7 @@ const entries = {
   vaults: {
     add: { kind: "mutation", placement: "replicated", visibility: "public" },
     create: { kind: "mutation", placement: "replicated", visibility: "public" },
+    forge: { kind: "mutation", placement: "replicated", visibility: "public" },
     ledger: { kind: "mutation", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
     members: { kind: "query", placement: "replicated", visibility: "public" },
@@ -562,9 +563,12 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);
 
-export const moduleGraphHash = "ce7f4acf8e4c809aa89ed867a543b78fdbd413491df3fc014507583362b60a6a";
+export const moduleGraphHash = "d832ee5dacd48e13cb8167f91d758291060405bb44bee9e2cf95022eb89d172b";
 
 export const schemaHash = "779f5127fbcd258b06ee1524d9767af50ecb0148f0905fb113ac6c6c123e35c5";
+
+// The public key the device pack is signed with, which a Node or Bun worker installs it under.
+export const packKey = "3625e39135eeec4c838d0f4f28ab0511254a2861c11173d3312ce83cd87ea9a5";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the
@@ -578,4 +582,5 @@ export const localModules = {
   "local/nests": "../../local/nests.js",
   "local/shapes": "../../local/shapes.js",
   "local/spreads": "../../local/spreads.js",
+  "local/vaults": "../../local/vaults.js",
 };

@@ -8,6 +8,7 @@ import * as $app from "../../vaults.js";
 const $transports = Transport.of($app, "vaults", [
   "add",
   "create",
+  "forge",
   "ledger",
   "list",
   "members",
@@ -15,6 +16,6 @@ const $transports = Transport.of($app, "vaults", [
   "write",
 ]);
 
-export const { add, create, ledger, list, members, named, write } = $transports;
+export const { add, create, forge, ledger, list, members, named, write } = $transports;
 
 export const embeddedRun = Runs.of($app, "vaults");

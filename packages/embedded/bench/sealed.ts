@@ -11,12 +11,14 @@ import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Call, Delivered } from "../../../docs/spec/fields/sealed.yaml";
-import type { Held } from "../../../docs/spec/sync/keys.yaml";
+import type { Call, Delivered, Pending } from "../../../docs/spec/fields/sealed.yaml";
+import type { Added, Held } from "../../../docs/spec/sync/keys.yaml";
 
 const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
 const create = makeFunctionReference<"mutation">("vaults:create");
 const add = makeFunctionReference<"mutation">("vaults:add");
+const forge = makeFunctionReference<"mutation">("vaults:forge");
+const relay = makeFunctionReference<"action">("local/vaults:relay");
 const write = makeFunctionReference<"mutation">("vaults:write");
 const ledger = makeFunctionReference<"mutation">("vaults:ledger");
 const roster = makeFunctionReference<"query">("vaults:members");
@@ -57,8 +59,15 @@ class Member {
  * 4. `reopened`: B's store, closed and reopened offline, answers every row's plaintext from the
  *    keys it kept wrapped.
  *
- * 5. `outbox`: an offline sealed write left unsent holds no plaintext in its store, where a plain
- *    control write's bytes are found by the same scan.
+ * 5. `outbox`: an offline sealed write left unsent, and a device action's `runMutation` of one,
+ *    hold no plaintext in its store, where a plain control write's bytes are found by the same
+ *    scan;
+ * 6. `unsealed`: a vault's first sealed write before its keyring is rooted refuses
+ *    `EMBEDDED_PENDING`, and the deployment never runs it ({@link Pending});
+ * 7. `unheld`: the inviter's `add` before it holds its own membership row, which the deployment
+ *    would decide, refuses `EMBEDDED_PENDING` and writes no row ({@link Added});
+ * 8. `forged`: a membership row the deployment inserts itself and delivers to the inviter wraps
+ *    nobody, so C, whom it names, stays refused ({@link Added}).
  *
  * Counted, from the function log: the calls, documents and bytes the sealed writes and the plain
  * ones read and wrote, and the keyring calls each step cost. Waits end on their answers;
@@ -151,6 +160,11 @@ export class SealedCheck {
       return used(since, until);
     };
 
+    const code = (error: unknown): string =>
+      text(record(error)?.code) ??
+      text(record(record(error)?.data)?.code) ??
+      String(error).slice(0, 300);
+
     stage = "accounts";
     for (const member of members) await rooted({ user: member.user });
 
@@ -165,22 +179,78 @@ export class SealedCheck {
       verdict.fail("the deployment holds no vault of the run");
     await rooted({ name: { table: "vaults", row: vault } });
 
+    stage = "unsealed";
+    // A vault's first sealed write, made before the deployment filed it or rooted its keyring,
+    // refuses EMBEDDED_PENDING on the device and never reaches the deployment with its plaintext.
+    let early = "";
+    const unsealed = await measure(async () => {
+      const fresh = text(await a.device.mutation(create, { run: `${run}-early` })) ?? "";
+      try {
+        await a.device.mutation(write, { vault: fresh, n: 0, pay: { owner: a.user, salary: 1 } });
+        early = "written";
+      } catch (error) {
+        early = code(error);
+      }
+      await bounded(a.device.idle());
+    });
+    if (early !== "EMBEDDED_PENDING")
+      failures.push(`unsealed: the unrooted vault's sealed write answered ${early}`);
+    if ((unsealed["vaults:write"]?.calls ?? 0) > 0)
+      failures.push(
+        `unsealed: the deployment ran vaults:write ${unsealed["vaults:write"]?.calls} times`,
+      );
+
+    stage = "unheld";
+    // Before the inviter holds its own membership row, its device's `add` throws and the call is
+    // the deployment's to decide; the deployment refuses it EMBEDDED_PENDING, writing no row, so
+    // no deployment run chooses whom a device wraps (docs/spec/sync/keys.yaml, Added).
+    const rosters = new ConvexHttpClient(url);
+    rosters.setAuth(a.token);
+    let unheld = "";
+    try {
+      await a.device.mutation(add, { vault: text(own) ?? vault, user: b.user });
+      unheld = "added";
+    } catch (error) {
+      unheld = code(error);
+    }
+    await bounded(a.device.idle());
+    const listed = (await rosters.query(roster, { vault })) as Array<{ user: string }>;
+    if (unheld !== "EMBEDDED_PENDING")
+      failures.push(`unheld: the inviter's unheld add answered ${unheld}`);
+    if (listed.some((row) => row.user === b.user))
+      failures.push("unheld: the refused add wrote B's membership row");
+
     stage = "add";
+    // The inviter holds the vault's membership rows through a held query, so its own device runs
+    // `add`, and its own commit owes the `Add` and B's wrap (docs/spec/sync/keys.yaml, Added).
+    let stopRoster = (): void => undefined;
+    const holding = bounded(
+      new Promise<void>((resolve) => {
+        stopRoster = a.device.watch<Array<{ user: string }>>(
+          roster,
+          { vault },
+          (rows) => {
+            if (rows.some((row) => row.user === a.user)) resolve();
+          },
+          () => undefined,
+        );
+      }),
+    );
+    await holding;
     const added = await measure(async () => {
-      // The writer's device holds no membership row, so the deployment runs `add`; the row is
-      // delivered once the device watches the members.
       await a.device.mutation(add, { vault: text(own) ?? vault, user: b.user });
       await bounded(a.device.idle());
     });
-
-    stage = "delivered";
-    await bounded(
+    stage = "forged";
+    // The deployment inserts C's membership itself and delivers it to the inviter, whose device
+    // signs nothing for it: C stays refused below.
+    const forgedSeen = bounded(
       new Promise<void>((resolve) => {
         const stop = a.device.watch<Array<{ user: string }>>(
           roster,
           { vault },
           (rows) => {
-            if (!rows.some((row) => row.user === b.user)) return;
+            if (!rows.some((row) => row.user === c.user)) return;
             stop();
             resolve();
           },
@@ -188,6 +258,10 @@ export class SealedCheck {
         );
       }),
     );
+    await hosted.mutation(forge, { vault, user: c.user });
+    await forgedSeen;
+    await bounded(a.device.idle());
+    stopRoster();
 
     stage = "write";
     const pays: Pay[] = Array.from({ length: scale }, (_, n) => ({
@@ -211,10 +285,6 @@ export class SealedCheck {
           expected !== undefined && pay?.owner === expected.owner && pay.salary === expected.salary
         );
       }).length;
-    const code = (error: unknown): string =>
-      text(record(error)?.code) ??
-      text(record(record(error)?.data)?.code) ??
-      String(error).slice(0, 300);
     const pending = { member: 0 };
     /**
      * The device's watch of the vault's rows, held until the device closes so its store keeps them: its first answer of every row, or its first refusal;
@@ -325,6 +395,12 @@ export class SealedCheck {
     await bounded(
       offlineWriter.mutation(ledger, { vault, n: scale, pay: { owner: control, salary: 1 } }),
     );
+    const relayed = `outbox-${run}-relayed`;
+    try {
+      await bounded(offlineWriter.action(relay, { vault, n: scale + 1, owner: relayed }));
+    } catch (error) {
+      failures.push(`outbox: the device action's sealed write failed: ${code(error)}`);
+    }
     const ahead = await offlineWriter.ahead();
     await offlineWriter.close();
     const holds = (needle: string): boolean => {
@@ -337,6 +413,8 @@ export class SealedCheck {
     if (!ahead) failures.push("outbox: the offline writes left nothing unsent");
     if (!holds(control)) failures.push("outbox: the scan found no plain control in the outbox");
     if (holds(marker)) failures.push("outbox: the unsent sealed write holds its plaintext");
+    if (holds(relayed))
+      failures.push("outbox: the device action's unsent sealed write holds its plaintext");
     await offlineWriter.destroy();
     for (const member of [c]) await member.device.destroy();
     await watcher.close();

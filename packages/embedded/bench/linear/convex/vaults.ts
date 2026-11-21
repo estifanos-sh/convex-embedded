@@ -30,6 +30,17 @@ export const add = replicated.mutation({
   },
 });
 
+/**
+ * The deployment's own insert of a membership row, which no member's device wrote: the forgery
+ * the `sealed` check makes, which wraps nobody (docs/spec/sync/keys.yaml, Added).
+ */
+export const forge = replicated.mutation({
+  args: { vault: v.id("vaults"), user: v.string() },
+  handler: async (ctx, { vault, user }) => {
+    await ctx.db.insert("vaultMembers", { vault, user });
+  },
+});
+
 /** The membership rows of `vault`, which a device that lists them is delivered. */
 export const members = replicated.query({
   args: { vault: v.id("vaults") },
