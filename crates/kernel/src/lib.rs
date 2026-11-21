@@ -704,7 +704,9 @@ impl Core {
         self.run_watches(now);
         self.wake_actions(now);
         self.stand_keys();
-        self.outbox.sealer.online = matches!(self.client, ClientState::Active(_));
+        if let Err(error) = self.outbox.sealer.keep() {
+            self.failure.get_or_insert_with(|| error.into());
+        }
         let step = if self.store.gate().held() || self.phase == Phase::Closed {
             self.keep(frames);
             IDLE
@@ -780,8 +782,15 @@ impl Core {
     fn stand_keys(&mut self) {
         let seed = self.slot.seed(&self.store);
         let loaded = self.outbox.sealer.stand(&self.store, seed);
-        self.outbox.sealer.keying = self.slot.answering(&self.store);
-        if loaded {
+        let keying = self.slot.answering(&self.store);
+        let online = matches!(self.client, ClientState::Active(_));
+        // A slot that answered, a load that failed or a session that ended is the event that
+        // refuses what waited on a key instead of loading it.
+        let ended =
+            (self.outbox.sealer.keying && !keying) || (self.outbox.sealer.online && !online);
+        self.outbox.sealer.keying = keying;
+        self.outbox.sealer.online = online;
+        if loaded || ended {
             self.outbox.unsealed();
         }
     }
@@ -1094,11 +1103,10 @@ impl Core {
         }
     }
 
-    /// Fences the store, then lets its lease go at its process's suspension, the core handed
-    /// nothing until [`Self::resume`] (docs/spec/storage/owner.yaml, Suspended).
+    /// Lets the store's lease go at its process's suspension, the core handed nothing until
+    /// [`Self::resume`] (docs/spec/storage/owner.yaml, Suspended).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn suspend(&self) -> Result<(), StorageError> {
-        self.fence()?;
         self.store.suspend()
     }
 
@@ -1918,22 +1926,16 @@ impl Core {
             let answer = match self.phase {
                 Phase::Closing => Ok(()),
                 Phase::Closed => Err(self.refused()),
-                Phase::Open | Phase::Stopping => self.fence(),
+                Phase::Open | Phase::Stopping => self.stored(&mut |store| {
+                    store.mutation().receipt().flush()?;
+                    store.wal().fence_write()
+                }),
             }
             .map_err(Failure::from);
             for call in std::mem::take(&mut self.asked.flushes) {
                 self.outbox.settle(call, done(answer.clone()));
             }
         }
-    }
-
-    /// Makes every write the store took durable: its receipts drained and its log's tail synced
-    /// (docs/spec/storage/durability.md, Edges).
-    fn fence(&self) -> Result<(), StorageError> {
-        self.stored(&mut |store| {
-            store.mutation().receipt().flush()?;
-            store.wal().fence_write()
-        })
     }
 
     /// Runs `work` as one store job on the owning thread.

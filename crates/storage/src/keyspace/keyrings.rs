@@ -4,7 +4,12 @@
 //! - entries: `[Keyrings][0][principal][root][at]` → the entry's bytes, then each recipient a
 //!   `Key` entry's wraps went to: its kind, member and X25519 recipient;
 //! - wraps: `[Keyrings][1][principal][root][key][member]` → the recipient and the wrap's bytes;
-//! - senders: `[Keyrings][2][principal][root][key][sender]` → the sender record's bytes.
+//! - senders: `[Keyrings][2][principal][root][key][sender]` → the sender record's bytes;
+//! - owed: `[Keyrings][3][principal][removed][table][row][user]` → whether the membership is
+//!   `verified`: a membership this device's own commit inserted or deleted, until its `Add` or
+//!   `Remove` is ordered (docs/spec/sync/keys.yaml, Added);
+//! - unsent: `[Keyrings][4][principal][root][key][sender]` → nothing: this device's own sender
+//!   record the deployment has not answered, sent again at each open.
 //!
 //! No key a wrap or a sender record holds is kept opened: the device unwraps them under its own
 //! key at each open, so a store copied without its slot opens nothing.
@@ -20,6 +25,8 @@ use crate::error::StorageError;
 const ENTRIES: u8 = 0;
 const WRAPS: u8 = 1;
 const SENDERS: u8 = 2;
+const OWED: u8 = 3;
+const UNSENT: u8 = 4;
 
 /// One member a generation was wrapped to, as a `Key` entry's members commitment covers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,12 +62,35 @@ pub struct KeyringSender {
     pub bytes: Vec<u8>,
 }
 
+/// A membership this device owes its audience's keyring: an `Add` of `user`, or its `Remove`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct KeyringOwed {
+    pub table: String,
+    pub row: String,
+    pub user: String,
+    pub verified: bool,
+    pub removed: bool,
+}
+
+/// One of this device's sender records, by where the store holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringUnsent {
+    pub root: [u8; 32],
+    pub key: [u8; 16],
+    pub sender: String,
+}
+
 /// Everything a principal's partition holds of its keyrings: each log in entry order, by root.
+/// Kept, `paid` and `sent` name the owes and unsent marks that end.
 #[derive(Default, Debug)]
 pub struct KeyringsHeld {
     pub logs: Vec<([u8; 32], Vec<KeyringEntry>)>,
     pub wraps: Vec<KeyringWrap>,
     pub senders: Vec<KeyringSender>,
+    pub owed: Vec<KeyringOwed>,
+    pub paid: Vec<KeyringOwed>,
+    pub unsent: Vec<KeyringUnsent>,
+    pub sent: Vec<KeyringUnsent>,
 }
 
 #[cold]
@@ -132,6 +162,41 @@ impl Keys<'_> {
             .into_bytes();
         let record = Record::with_capacity(sender.bytes.len() + 4).bytes(&sender.bytes);
         self.write(key, record.into_bytes());
+    }
+
+    fn keyrings_owed_key(&self, principal: &str, owed: &KeyringOwed) -> Key {
+        self.keyrings(OWED, principal)
+            .ordinal(u64::from(owed.removed))
+            .text(&owed.table)
+            .text(&owed.row)
+            .text(&owed.user)
+    }
+
+    pub(crate) fn keyrings_owe(&mut self, principal: &str, owed: &KeyringOwed) {
+        let key = self.keyrings_owed_key(principal, owed).into_bytes();
+        let record = Record::with_capacity(2).int(i64::from(owed.verified));
+        self.write(key, record.into_bytes());
+    }
+
+    pub(crate) fn keyrings_pay(&mut self, principal: &str, owed: &KeyringOwed) {
+        let key = self.keyrings_owed_key(principal, owed).into_bytes();
+        self.delete(key);
+    }
+
+    fn keyrings_unsent_key(&self, principal: &str, unsent: &KeyringUnsent) -> Key {
+        self.keyrings(UNSENT, principal)
+            .fixed(&unsent.root)
+            .fixed(&unsent.key)
+            .text(&unsent.sender)
+    }
+
+    pub(crate) fn keyrings_unsent(&mut self, principal: &str, unsent: &KeyringUnsent, held: bool) {
+        let key = self.keyrings_unsent_key(principal, unsent).into_bytes();
+        if held {
+            self.write(key, Vec::new());
+        } else {
+            self.delete(key);
+        }
     }
 
     /// Each entry under `tag` in `principal`'s partition, its key's fields past the partition.
@@ -213,6 +278,30 @@ impl Keys<'_> {
                 key,
                 sender,
                 bytes: Values::new(bytes).bytes()?.to_vec(),
+            });
+            Ok(())
+        })?;
+        self.keyrings_visit(OWED, principal, &mut |mut fields, bytes| {
+            let removed = fields.ordinal()? != 0;
+            let table = fields.text()?;
+            let row = fields.text()?;
+            let user = fields.text()?;
+            held.owed.push(KeyringOwed {
+                table,
+                row,
+                user,
+                verified: Values::new(bytes).int()? != 0,
+                removed,
+            });
+            Ok(())
+        })?;
+        self.keyrings_visit(UNSENT, principal, &mut |mut fields, _| {
+            let root = root_of(fields.fixed(32)?)?;
+            let key = <[u8; 16]>::try_from(fields.fixed(16)?).map_err(|_| malformed())?;
+            held.unsent.push(KeyringUnsent {
+                root,
+                key,
+                sender: fields.text()?,
             });
             Ok(())
         })?;

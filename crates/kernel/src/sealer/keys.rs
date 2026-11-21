@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use seal::layout::{Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
 use seal::{Bound, Device, Entropy, HANDLE, Held, Holder, KEY_ID, Key, Log, Place, Recipient};
 use storage::{
-    EmbeddedStore, KeyringEntry, KeyringRecipient, KeyringSender, KeyringWrap, KeyringsHeld,
-    StorageError,
+    EmbeddedStore, KeyringEntry, KeyringOwed, KeyringRecipient, KeyringSender, KeyringUnsent,
+    KeyringWrap, KeyringsHeld, StorageError,
 };
 use value::{Digest, Hex, Object, Reader, Value, Writer};
 
@@ -69,6 +69,9 @@ struct Ring {
     /// The stored entries the store holds or is handed: a verified prefix (docs/spec/sync/keys.yaml,
     /// Held).
     kept: usize,
+    /// docs/spec/sync/keys.yaml, Split: an answer held another entry at the kept tip's place, so
+    /// the log stays as kept and nothing more is signed on it or sealed under it.
+    split: bool,
 }
 
 /// Entries this device appended to a log, by the append carrying them, and the memberships they
@@ -78,6 +81,21 @@ struct Proposed {
     prev: Digest,
     tip: Digest,
     entries: Vec<KeyringEntry>,
+    owed: Vec<Owed>,
+    /// The generation a removal's `Key` opens and this account's wrap of it.
+    rekeyed: Option<(Key, Holder, KeyringWrap)>,
+}
+
+/// A root this device appended, out of every log until the deployment answers it the head
+/// (docs/spec/sync/keys.yaml, Ordered): an account's, or an audience's with its first members, the
+/// generation it opened and this device's own wrap of it.
+struct Rooting {
+    name: Option<(String, String)>,
+    root: Digest,
+    tip: Digest,
+    entries: Vec<KeyringEntry>,
+    opened: (Key, Holder),
+    wrap: KeyringWrap,
     owed: Vec<Owed>,
 }
 
@@ -130,7 +148,13 @@ impl Ring {
     /// Whether this device may sign on the tip: no append of its own unanswered, and the log read
     /// to the length the deployment last answered (docs/spec/sync/keys.yaml, Ordered).
     fn settled(&self) -> bool {
-        self.proposed.is_none() && self.length() >= self.behind
+        self.proposed.is_none() && !self.split && self.length() >= self.behind
+    }
+
+    /// The first entry a read of this log asks for: the kept tip's, so an answer that holds
+    /// another entry in its place is seen (docs/spec/sync/keys.yaml, Split).
+    fn from(&self) -> u64 {
+        self.length().saturating_sub(1)
     }
 
     fn name(&self) -> Option<&Name> {
@@ -176,6 +200,7 @@ impl Ring {
             proposed: self.proposed.take(),
             behind: self.behind,
             kept: self.kept.min(length),
+            split: self.split,
             ..Self::default()
         };
         for entry in stored {
@@ -235,7 +260,13 @@ struct Audience {
     senders: BTreeMap<(u32, [u8; HANDLE]), Key>,
     /// This device's sender key of the newest generation.
     own: Option<(u32, Key)>,
-    split: bool,
+    /// The deployment refused this device's root of the row: it roots it no more until a `find`
+    /// answer moves.
+    refused: bool,
+    /// The generations whose sender records were read to the end with none a value names.
+    exhausted: BTreeSet<u32>,
+    /// A read of this keyring the deployment refused: what it waited on is not coming.
+    failed: bool,
 }
 
 impl Audience {
@@ -250,8 +281,24 @@ impl Audience {
             asked: BTreeSet::new(),
             senders: BTreeMap::new(),
             own: None,
-            split: false,
+            refused: false,
+            exhausted: BTreeSet::new(),
+            failed: false,
         }
+    }
+
+    /// Takes the held wrap of the newest generation its verified log names, the one it seals
+    /// under, whichever order the wraps were kept in.
+    fn newest(&mut self, wraps: &BTreeMap<Digest, Vec<KeyringWrap>>) {
+        let newest = self.ring.log.as_ref().and_then(Log::key).map(|(id, _)| *id);
+        self.wrap = self.ring.root().and_then(|root| {
+            wraps
+                .get(&root)?
+                .iter()
+                .find(|wrap| Some(wrap.key) == newest)
+                .cloned()
+        });
+        self.wrapped = self.wrap.is_some();
     }
 
     fn root(&self) -> Option<Digest> {
@@ -262,15 +309,9 @@ impl Audience {
     }
 }
 
-/// A member this device adds to an audience once both are held (docs/spec/sync/keys.yaml, Added).
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Owed {
-    table: String,
-    row: String,
-    user: String,
-    /// The membership's `verified: true`: only an account root this device's own log pins.
-    verified: bool,
-}
+/// A member this device adds to an audience, or removes from it, once both are held
+/// (docs/spec/sync/keys.yaml, Added), kept in the store until its entry is ordered.
+type Owed = KeyringOwed;
 
 pub(crate) struct Keys {
     partition: String,
@@ -285,6 +326,10 @@ pub(crate) struct Keys {
     audiences: BTreeMap<(String, String), Audience>,
     /// The account roots each other user's directory row answered.
     users: BTreeMap<String, Option<Vec<Digest>>>,
+    /// The account root first seen for each other user, verified naming it: the one this device
+    /// adds that user under, whatever root the directory answers later
+    /// (docs/spec/sync/keys.yaml, Appended).
+    pins: BTreeMap<String, Digest>,
     owed: BTreeSet<Owed>,
     /// Each audience by its root, once one is held or answered.
     roots: BTreeMap<Digest, (String, String)>,
@@ -296,6 +341,16 @@ pub(crate) struct Keys {
     appended: u64,
     /// The log each unanswered append of entries extends, by the append.
     proposals: BTreeMap<u64, Digest>,
+    /// Each unanswered root, by the append carrying it.
+    rootings: BTreeMap<u64, Rooting>,
+    /// This device's sender record each unanswered append carries, by the append.
+    unsent: BTreeMap<u64, KeyringUnsent>,
+    /// The deployment refused this device's account root: it roots none until `find` moves.
+    unrooted: bool,
+    /// The wraps to this device of its account's newest generation the deployment answered, by
+    /// account root, and whether it answered one for the account held.
+    account_wraps: BTreeMap<Digest, Vec<KeyringWrap>>,
+    account_wrapped: bool,
     /// What this device signed or the deployment answered since the store last kept it.
     unkept: KeyringsHeld,
     /// Counted work at open (docs/spec/sync/keys.yaml, Held).
@@ -447,6 +502,7 @@ impl Keys {
             found: None,
             audiences: BTreeMap::new(),
             users: BTreeMap::new(),
+            pins: BTreeMap::new(),
             owed: BTreeSet::new(),
             roots: BTreeMap::new(),
             waiting: BTreeMap::new(),
@@ -454,6 +510,11 @@ impl Keys {
             appends: Vec::new(),
             appended: 0,
             proposals: BTreeMap::new(),
+            rootings: BTreeMap::new(),
+            unsent: BTreeMap::new(),
+            unrooted: false,
+            account_wraps: BTreeMap::new(),
+            account_wrapped: false,
             unkept: KeyringsHeld::default(),
             counted: Counted::default(),
         };
@@ -483,19 +544,21 @@ impl Keys {
         }
         keys.touched = keys.rings.keys().copied().collect();
         keys.verify_accounts();
+        keys.pin_held();
         keys.adopt(&wraps);
         for ((table, row), root, ring) in audiences {
             let mut audience = Audience::new();
             audience.ring = ring;
             audience.found = Found::Rooted(root);
-            audience.wrap = wraps.get(&root).and_then(|held| held.last().cloned());
-            audience.wrapped = audience.wrap.is_some();
             keys.roots.insert(root, (table.clone(), row.clone()));
             keys.audiences.insert((table, row), audience);
         }
         let named: Vec<(String, String)> = keys.audiences.keys().cloned().collect();
         for name in &named {
             keys.verify_audience(name);
+            if let Some(audience) = keys.audiences.get_mut(name) {
+                audience.newest(&wraps);
+            }
         }
         for sender in held.senders {
             let Some(audience) = keys.audience(&sender.root) else {
@@ -517,7 +580,57 @@ impl Keys {
         for name in named {
             keys.open_audience(&name);
         }
+        for owed in held.owed {
+            keys.owe(
+                &owed.table,
+                &owed.row,
+                &owed.user,
+                owed.verified,
+                owed.removed,
+            );
+        }
+        keys.unkept.owed.clear();
+        keys.resend(held.unsent);
         Ok(keys)
+    }
+
+    /// Pins each other user exactly one held, verified account log names: the root this device
+    /// took for that user before it closed.
+    fn pin_held(&mut self) {
+        let mut named: BTreeMap<String, Vec<Digest>> = BTreeMap::new();
+        for (root, ring) in &self.rings {
+            if let Some(Name::Account { user }) = ring.name()
+                && *user != self.user
+                && self.holdings.accounts.contains_key(root)
+            {
+                named.entry(user.clone()).or_default().push(*root);
+            }
+        }
+        for (user, roots) in named {
+            if let [root] = roots.as_slice() {
+                self.pins.insert(user, *root);
+            }
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered: each sender record of this device the deployment had
+    /// not answered when it closed, sent again.
+    fn resend(&mut self, unsent: Vec<KeyringUnsent>) {
+        for unsent in unsent {
+            let bytes = self.audience(&unsent.root).and_then(|audience| {
+                let log = audience.ring.log.as_ref()?;
+                let at = ordinal(log, &unsent.key)?;
+                audience
+                    .records
+                    .get(&at)?
+                    .get(&fixed::<KEY_ID>(&unsent.sender)?)
+                    .cloned()
+            });
+            match bytes {
+                Some(bytes) => self.send(&unsent, bytes),
+                None => self.unkept.sent.push(unsent),
+            }
+        }
     }
 
     pub(crate) fn partition(&self) -> &str {
@@ -528,7 +641,7 @@ impl Keys {
     fn verify_accounts(&mut self) {
         let empty = Holdings::default();
         for root in std::mem::take(&mut self.touched) {
-            let Some(ring) = self.rings.get(&root) else {
+            let Some(ring) = self.rings.get(&root).filter(|ring| !ring.split) else {
                 continue;
             };
             let root = &root;
@@ -554,6 +667,26 @@ impl Keys {
                     ring.refused(length);
                 }
                 ring.keep(*root, length, &mut self.unkept);
+            }
+        }
+    }
+
+    /// Pins, for each user the directory answered and no root is pinned for, the first answered
+    /// root whose verified log names that user; a later answer never moves a pin.
+    fn pin(&mut self) {
+        for (user, roots) in &self.users {
+            if self.pins.contains_key(user) {
+                continue;
+            }
+            let named = Name::Account { user: user.clone() };
+            let first = roots.iter().flatten().find(|root| {
+                self.holdings
+                    .accounts
+                    .get(*root)
+                    .is_some_and(|log| log.names(&named))
+            });
+            if let Some(root) = first {
+                self.pins.insert(user.clone(), *root);
             }
         }
     }
@@ -602,7 +735,7 @@ impl Keys {
         let Some(audience) = self.audiences.get_mut(name) else {
             return;
         };
-        if audience.ring.entries.is_empty() || audience.split {
+        if audience.ring.entries.is_empty() || audience.ring.split {
             return;
         }
         for (id, recipients) in audience.ring.filed.drain(..) {
@@ -624,7 +757,7 @@ impl Keys {
         let before = audience.ring.log.as_ref().map_or_default(Log::length);
         match audience.ring.verify(&self.holdings) {
             Ok(()) => self.counted.verified += audience.ring.length() - before,
-            Err(seal::SealError::Split) => audience.split = true,
+            Err(seal::SealError::Split) => audience.ring.split = true,
             Err(_) => {
                 let length = audience.ring.log.as_ref().map_or_default(Log::length);
                 audience.ring.refused(length);
@@ -720,6 +853,9 @@ impl Keys {
             .is_some_and(|(log, account)| log.rooted(&named, &account).is_ok());
         if !rooted {
             return Err("verified keyring");
+        }
+        if held.ring.split {
+            return Err("keyring the deployment's log agrees with");
         }
         let newest = held
             .opened
@@ -830,22 +966,19 @@ impl Keys {
             .or_default()
             .insert(*key.id(), bytes.clone());
         audience.own = Some((at, key.clone()));
+        let unsent = KeyringUnsent {
+            root,
+            key: generation_id,
+            sender,
+        };
         self.unkept.senders.push(KeyringSender {
             root,
             key: generation_id,
-            sender: sender.clone(),
+            sender: unsent.sender.clone(),
             bytes: bytes.clone(),
         });
-        let mut entry = Object::with_capacity(3);
-        entry.insert("key", text(&Hex::encode(&generation_id)));
-        entry.insert("sender", Value::String(sender));
-        entry.insert("bytes", Value::Bytes(bytes));
-        self.append(
-            Some(&root),
-            Vec::new(),
-            Vec::new(),
-            vec![Value::Object(entry)],
-        );
+        self.send(&unsent, bytes);
+        self.unkept.unsent.push(unsent);
         Ok(key)
     }
 
@@ -866,8 +999,18 @@ impl Keys {
                 Unopened::Pending(what)
             }
         };
+        if let Some(missing) = self.unkeyed() {
+            return Err(if missing {
+                Unopened::Pending("account key of this device")
+            } else {
+                wait("account key of this device")
+            });
+        }
         let held = self.audiences.entry(name).or_insert_with(Audience::new);
         let (at, handle) = seal::sealed_under(envelope).ok_or(Unopened::Forged)?;
+        if held.failed && held.opened.is_empty() {
+            return Err(Unopened::Pending("keyring"));
+        }
         if held.ring.log.is_none() {
             return Err(if held.found == Found::Unrooted {
                 Unopened::Pending("keyring")
@@ -933,25 +1076,62 @@ impl Keys {
                 return Ok(out);
             }
         }
-        if named {
+        // docs/spec/fields/sealed.yaml, Delivered: a handle no record names once the generation's
+        // records are read to the end is a forgery, never a wait.
+        if named || held.exhausted.contains(&at) {
             return Err(Unopened::Forged);
         }
         held.asked.insert(at);
         Err(wait("sender record"))
     }
 
+    /// Whether this device holds no opened key of its account: `None` when it holds one, else
+    /// whether none is coming (docs/spec/sync/keys.yaml, Held): no root of the account admits this
+    /// device, its root was refused, or the deployment answered no wrap of its newest generation.
+    fn unkeyed(&self) -> Option<bool> {
+        match &self.account {
+            Some(Account {
+                opened: Some(_), ..
+            }) => None,
+            Some(_) => Some(self.account_wrapped),
+            None => Some(match &self.found {
+                None => false,
+                Some(roots) if roots.is_empty() => self.unrooted,
+                Some(roots) => roots
+                    .iter()
+                    .all(|root| self.holdings.accounts.contains_key(root)),
+            }),
+        }
+    }
+
     /// docs/spec/sync/keys.yaml, Added: `user` joins the audience row `row` of `table`, by the id
     /// this device holds it under, once the deployment filed the row and this device holds both.
-    pub(crate) fn owe(&mut self, table: &str, row: &str, user: &str, verified: bool) {
-        self.owed.insert(Owed {
+    pub(crate) fn owe(
+        &mut self,
+        table: &str,
+        row: &str,
+        user: &str,
+        verified: bool,
+        removed: bool,
+    ) {
+        let owed = Owed {
             table: table.to_owned(),
             row: row.to_owned(),
             user: user.to_owned(),
             verified,
-        });
+            removed,
+        };
         if user != self.user {
             self.users.entry(user.to_owned()).or_insert(None);
         }
+        if self.owed.insert(owed.clone()) {
+            self.unkept.owed.push(owed);
+        }
+    }
+
+    /// A membership whose entry the deployment ordered, or which owes nothing more, kept no longer.
+    fn pay(&mut self, owed: Owed) {
+        self.unkept.paid.push(owed);
     }
 
     fn append(
@@ -977,6 +1157,21 @@ impl Keys {
             args: call,
         });
         self.appended
+    }
+
+    /// Appends this device's sender record `unsent`, `bytes`, again until the deployment answers.
+    fn send(&mut self, unsent: &KeyringUnsent, bytes: Vec<u8>) {
+        let mut entry = Object::with_capacity(3);
+        entry.insert("key", text(&Hex::encode(&unsent.key)));
+        entry.insert("sender", text(&unsent.sender));
+        entry.insert("bytes", Value::Bytes(bytes));
+        let appended = self.append(
+            Some(&unsent.root),
+            Vec::new(),
+            Vec::new(),
+            vec![Value::Object(entry)],
+        );
+        self.unsent.insert(appended, unsent.clone());
     }
 
     fn wrap_row(
@@ -1060,38 +1255,25 @@ impl Keys {
             member: device,
             recipient,
         }];
-        let mut ring = Ring::default();
-        let mut stored = Vec::new();
-        for (at, entry) in bytes.iter().enumerate() {
-            let held = KeyringEntry {
+        let stored = bytes
+            .iter()
+            .enumerate()
+            .map(|(at, entry)| KeyringEntry {
                 bytes: entry.clone(),
                 recipients: if at == 1 {
                     recipients.clone()
                 } else {
                     Vec::new()
                 },
-            };
-            stored.push(held.clone());
-            ring.push(held)?;
-        }
-        self.holdings
-            .accounts
-            .insert(root, Log::verify(&ring.entries, &Holdings::default())?);
-        ring.kept = ring.stored.len();
-        self.rings.insert(root, ring);
-        self.unkept.logs.push((root, stored));
-        self.unkept.wraps.push(KeyringWrap {
+            })
+            .collect();
+        let own = KeyringWrap {
             root,
             key: *key.id(),
             member: device,
             recipient,
             bytes: encoded(&wrap, Wrap::encode),
-        });
-        self.account = Some(Account {
-            root,
-            opened: Some((key.clone(), holder)),
-        });
-        self.found = Some(vec![root]);
+        };
         let wraps = vec![Self::wrap_row(
             key.id(),
             Kind::Device,
@@ -1099,7 +1281,85 @@ impl Keys {
             &recipient,
             &wrap,
         )];
-        self.append(None, bytes, wraps, Vec::new());
+        let tip = entries
+            .last()
+            .ok_or(seal::SealError::Malformed("an account with no key"))?
+            .digest()?;
+        let appended = self.append(None, bytes, wraps, Vec::new());
+        self.rootings.insert(
+            appended,
+            Rooting {
+                name: None,
+                root,
+                tip,
+                entries: stored,
+                opened: (key, holder),
+                wrap: own,
+                owed: Vec::new(),
+            },
+        );
+        Ok(())
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered: a root the deployment answered the head of, taken as
+    /// the log it roots.
+    fn rooted(&mut self, rooting: Rooting) -> Result<(), seal::SealError> {
+        let Rooting {
+            name,
+            root,
+            entries,
+            tip: _,
+            opened,
+            wrap,
+            owed,
+        } = rooting;
+        let Some(name) = name else {
+            if self
+                .rings
+                .get(&root)
+                .is_none_or(|ring| ring.entries.is_empty())
+            {
+                let mut ring = Ring::default();
+                for entry in &entries {
+                    ring.push(entry.clone())?;
+                }
+                self.holdings
+                    .accounts
+                    .insert(root, Log::verify(&ring.entries, &Holdings::default())?);
+                ring.kept = ring.stored.len();
+                self.rings.insert(root, ring);
+                self.unkept.logs.push((root, entries));
+            }
+            self.unkept.wraps.push(wrap);
+            self.account = Some(Account {
+                root,
+                opened: Some(opened),
+            });
+            return Ok(());
+        };
+        let audience = self
+            .audiences
+            .entry(name.clone())
+            .or_insert_with(Audience::new);
+        // A read of the log may have answered it before the append did: its entries are these.
+        if audience.ring.entries.is_empty() {
+            for entry in &entries {
+                audience.ring.push(entry.clone())?;
+            }
+            audience.ring.kept = audience.ring.stored.len();
+            self.unkept.logs.push((root, entries));
+        }
+        audience.found = Found::Rooted(root);
+        audience.wrap = Some(wrap.clone());
+        audience.wrapped = true;
+        audience.opened.insert(0, opened);
+        self.roots.insert(root, name.clone());
+        self.unkept.wraps.push(wrap);
+        self.verify_audience(&name);
+        for each in owed {
+            self.owed.remove(&each);
+            self.pay(each);
+        }
         Ok(())
     }
 
@@ -1116,15 +1376,13 @@ impl Keys {
         let named = Name::Account {
             user: user.to_owned(),
         };
-        let roots = self.users.get(user)?.as_ref()?;
-        roots.iter().find_map(|root| {
-            let log = self.holdings.accounts.get(root)?;
-            if !log.names(&named) || (verified && !pins.pinned(root)) {
-                return None;
-            }
-            let (_, public) = log.key()?;
-            Some((*root, *public))
-        })
+        let root = self.pins.get(user)?;
+        let log = self.holdings.accounts.get(root)?;
+        if !log.names(&named) || (verified && !pins.pinned(root)) {
+            return None;
+        }
+        let (_, public) = log.key()?;
+        Some((*root, *public))
     }
 
     /// Settles what each owed membership can now append: an audience with no keyring rooted with
@@ -1139,7 +1397,7 @@ impl Keys {
         };
         let owed: Vec<Owed> = self.owed.iter().cloned().collect();
         let mut moved = false;
-        let mut rooting: BTreeMap<(String, String), Vec<Joining>> = BTreeMap::new();
+        let mut rooting: BTreeMap<(String, String), Vec<(Joining, Owed)>> = BTreeMap::new();
         for each in owed {
             let Some(row) = super::hosted(store, &each.table, &each.row) else {
                 continue;
@@ -1148,29 +1406,46 @@ impl Keys {
             self.audiences
                 .entry(name.clone())
                 .or_insert_with(Audience::new);
+            if each.removed {
+                moved |= self.remove(entropy, &name, each)?;
+                continue;
+            }
             let Some(member) = self.member(&each.user, each.verified) else {
                 continue;
             };
             let Some(audience) = self.audiences.get(&name) else {
                 continue;
             };
+            let in_flight = self
+                .rootings
+                .values()
+                .any(|rooting| rooting.name.as_ref() == Some(&name));
             match (&audience.found, &audience.ring.log) {
-                (Found::Unrooted, _) if audience.ring.entries.is_empty() => {
-                    rooting.entry(name).or_default().push(member);
+                (Found::Unrooted, _)
+                    if audience.ring.entries.is_empty() && !audience.refused && !in_flight =>
+                {
                     self.owed.remove(&each);
+                    rooting.entry(name).or_default().push((member, each));
                 }
                 (_, Some(log)) => {
                     if !audience.ring.settled() {
                         continue;
                     }
-                    let joined = audience.ring.named.contains(&member.0);
-                    let waiting = audience.opened.is_empty()
-                        && audience.ring.named.contains(&account)
-                        && !joined;
+                    let named = audience.ring.name().cloned();
+                    let current = |root: &Digest| {
+                        named
+                            .as_ref()
+                            .is_some_and(|named| log.rooted(named, root).is_ok())
+                    };
+                    let joined = current(&member.0);
+                    let waiting = audience.opened.is_empty() && current(&account) && !joined;
                     if !waiting {
                         self.owed.remove(&each);
                     }
                     if joined || audience.opened.is_empty() {
+                        if !waiting {
+                            self.pay(each);
+                        }
                         continue;
                     }
                     let (id, _) = log.key().ok_or(seal::SealError::Malformed("a key"))?;
@@ -1182,7 +1457,8 @@ impl Keys {
             }
         }
         for (name, members) in rooting {
-            self.root_audience(entropy, &name, account, &members)?;
+            let (members, owed): (Vec<Joining>, Vec<Owed>) = members.into_iter().unzip();
+            self.root_audience(entropy, &name, account, &members, owed)?;
             moved = true;
         }
         Ok(moved)
@@ -1261,9 +1537,167 @@ impl Keys {
                 tip,
                 entries: stored,
                 owed: owed.into_iter().collect(),
+                rekeyed: None,
             });
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/keys.yaml, Added: the `Remove` of `owed`'s user from the audience `name` and
+    /// a fresh generation, linked to the one it replaces and wrapped to every remaining account
+    /// member at its newest generation; owed until the audience's log is held and settled.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one removal, its fresh generation and every remaining member's wrap, as one append carries them"
+    )]
+    fn remove(
+        &mut self,
+        entropy: &mut Entropy,
+        name: &(String, String),
+        owed: Owed,
+    ) -> Result<bool, seal::SealError> {
+        let Some(own) = self.account.as_ref().map(|account| account.root) else {
+            return Ok(false);
+        };
+        let Some(audience) = self.audiences.get(name) else {
+            return Ok(false);
+        };
+        let (Some(log), Some(named)) = (&audience.ring.log, audience.ring.name()) else {
+            return Ok(false);
+        };
+        if !audience.ring.settled() {
+            return Ok(false);
+        }
+        let user = Name::Account {
+            user: owed.user.clone(),
+        };
+        let members: Vec<Digest> = audience
+            .ring
+            .named
+            .iter()
+            .filter(|root| log.rooted(named, root).is_ok())
+            .copied()
+            .collect();
+        let removed = members.iter().copied().find(|root| {
+            self.holdings
+                .accounts
+                .get(root)
+                .is_some_and(|account| account.names(&user))
+        });
+        let newest = audience.opened.keys().next_back().copied();
+        let (Some(removed), Some(newest)) = (removed, newest) else {
+            if newest.is_some() || !members.contains(&own) {
+                self.owed.remove(&owed);
+                self.pay(owed);
+            }
+            return Ok(false);
+        };
+        let Some((older, _)) = audience.opened.get(&newest) else {
+            return Ok(false);
+        };
+        let root = audience
+            .ring
+            .root()
+            .ok_or(seal::SealError::Malformed("a root"))?;
+        let prev = audience
+            .ring
+            .tip()
+            .ok_or(seal::SealError::Malformed("a tip"))?;
+        let mut recipients = Vec::with_capacity(members.len());
+        for member in members.iter().filter(|member| **member != removed) {
+            let (_, public) = self
+                .holdings
+                .accounts
+                .get(member)
+                .and_then(Log::key)
+                .ok_or(seal::SealError::Malformed("a member account's key"))?;
+            recipients.push(Recipient {
+                member: Member {
+                    kind: Kind::Account,
+                    key: *member,
+                },
+                recipient: *public,
+            });
+        }
+        let key = Key::fresh(entropy)?;
+        let holder = key.holder()?;
+        let link = seal::link(entropy, &root, &key, older)?;
+        let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
+        let bytes = self.signed(
+            &mut entries,
+            vec![
+                Op::Remove {
+                    member: Member {
+                        kind: Kind::Account,
+                        key: removed,
+                    },
+                },
+                Op::Key {
+                    id: *key.id(),
+                    recipient: *holder.public(),
+                    members: seal::committed(&recipients)?,
+                    prev: Some(link),
+                },
+            ],
+        )?;
+        let tip = entries
+            .last()
+            .ok_or(seal::SealError::Malformed("a removal"))?
+            .digest()?;
+        let mut wraps = Vec::with_capacity(recipients.len());
+        let mut own_wrap = None;
+        for recipient in &recipients {
+            let wrap = seal::wrap(entropy, &root, &recipient.recipient, &key)?;
+            self.counted.wrapped += 1;
+            if recipient.member.key == own {
+                own_wrap = Some(KeyringWrap {
+                    root,
+                    key: *key.id(),
+                    member: own,
+                    recipient: recipient.recipient,
+                    bytes: encoded(&wrap, Wrap::encode),
+                });
+            }
+            wraps.push(Self::wrap_row(
+                key.id(),
+                Kind::Account,
+                &recipient.member.key,
+                &recipient.recipient,
+                &wrap,
+            ));
+        }
+        let filed: Vec<KeyringRecipient> = recipients
+            .iter()
+            .map(|each| KeyringRecipient {
+                kind: kind_byte(Kind::Account),
+                member: each.member.key,
+                recipient: each.recipient,
+            })
+            .collect();
+        let stored = vec![
+            KeyringEntry {
+                bytes: bytes.first().cloned().unwrap_or_default(),
+                recipients: Vec::new(),
+            },
+            KeyringEntry {
+                bytes: bytes.last().cloned().unwrap_or_default(),
+                recipients: filed,
+            },
+        ];
+        let appended = self.append(Some(&root), bytes, wraps, Vec::new());
+        self.proposals.insert(appended, root);
+        self.owed.remove(&owed);
+        if let Some(audience) = self.audiences.get_mut(name) {
+            audience.ring.proposed = Some(Proposed {
+                id: appended,
+                prev,
+                tip,
+                entries: stored,
+                owed: vec![owed],
+                rekeyed: own_wrap.map(|wrap| (key, holder, wrap)),
+            });
+        }
+        Ok(true)
     }
 
     /// Roots the audience `name` with this account and `members`, its first key wrapped to each.
@@ -1277,6 +1711,7 @@ impl Keys {
         name: &(String, String),
         account: Digest,
         members: &[(Digest, [u8; 32])],
+        owed: Vec<Owed>,
     ) -> Result<(), seal::SealError> {
         let Some((own_public, own)) = self
             .holdings
@@ -1380,23 +1815,24 @@ impl Keys {
                 },
             })
             .collect();
-        let audience = self
-            .audiences
-            .entry(name.clone())
-            .or_insert_with(Audience::new);
-        for entry in &stored {
-            audience.ring.push(entry.clone())?;
-        }
-        audience.found = Found::Rooted(root);
-        audience.wrap.clone_from(&own_wrap);
-        self.roots.insert(root, name.clone());
-        audience.wrapped = true;
-        audience.opened.insert(0, (key.clone(), holder));
-        audience.ring.kept = audience.ring.stored.len();
-        self.unkept.logs.push((root, stored));
-        self.unkept.wraps.extend(own_wrap);
-        self.verify_audience(name);
-        self.append(None, bytes, wraps, Vec::new());
+        let wrap = own_wrap.ok_or(seal::SealError::Malformed("a root's own wrap"))?;
+        let tip = entries
+            .last()
+            .ok_or(seal::SealError::Malformed("an audience with no key"))?
+            .digest()?;
+        let appended = self.append(None, bytes, wraps, Vec::new());
+        self.rootings.insert(
+            appended,
+            Rooting {
+                name: Some(name.clone()),
+                root,
+                tip,
+                entries: stored,
+                opened: (key, holder),
+                wrap,
+                owed,
+            },
+        );
         Ok(())
     }
 
@@ -1410,9 +1846,38 @@ impl Keys {
     pub(crate) fn reads(&self) -> BTreeMap<String, remote::KeyringRead> {
         let mut reads = BTreeMap::new();
         reads.insert("find".to_owned(), read(FIND, Object::new()));
+        if self.unkeyed().is_some() {
+            let device = Hex::encode(&self.device.key());
+            let roots = match &self.account {
+                Some(account) => vec![account.root],
+                None => self.found.clone().unwrap_or_default(),
+            };
+            for root in roots {
+                let hex = Hex::encode(&root);
+                let held = self.rings.get(&root).map_or_default(Ring::from);
+                reads.insert(
+                    format!("entries:{hex}"),
+                    read(
+                        ENTRIES,
+                        args(&[
+                            ("root", text(&hex)),
+                            ("from", float(held)),
+                            ("count", float(PAGE.unsigned_abs())),
+                        ]),
+                    ),
+                );
+                reads.insert(
+                    format!("wrap:{hex}"),
+                    read(
+                        WRAP,
+                        args(&[("root", text(&hex)), ("member", text(&device))]),
+                    ),
+                );
+            }
+        }
         if let Some(account) = &self.account {
             let root = Hex::encode(&account.root);
-            let held = self.rings.get(&account.root).map_or_default(Ring::length);
+            let held = self.rings.get(&account.root).map_or_default(Ring::from);
             reads.insert(
                 format!("entries:{root}"),
                 read(
@@ -1443,7 +1908,7 @@ impl Keys {
                     ENTRIES,
                     args(&[
                         ("root", text(&hex)),
-                        ("from", float(audience.ring.length())),
+                        ("from", float(audience.ring.from())),
                         ("count", float(PAGE.unsigned_abs())),
                     ]),
                 ),
@@ -1461,10 +1926,7 @@ impl Keys {
                 );
             }
             for member in &audience.ring.named {
-                if self.holdings.accounts.contains_key(member) {
-                    continue;
-                }
-                let held = self.rings.get(member).map_or_default(Ring::length);
+                let held = self.rings.get(member).map_or_default(Ring::from);
                 let account = Hex::encode(member);
                 reads.insert(
                     format!("entries:{account}"),
@@ -1516,11 +1978,11 @@ impl Keys {
                 read(FIND, args(&[("user", text(user))])),
             );
             for root in roots.iter().flatten() {
-                if self.holdings.accounts.contains_key(root) {
+                if self.pins.get(user).is_some_and(|pin| pin != root) {
                     continue;
                 }
                 let account = Hex::encode(root);
-                let held = self.rings.get(root).map_or_default(Ring::length);
+                let held = self.rings.get(root).map_or_default(Ring::from);
                 reads.insert(
                     format!("entries:{account}"),
                     read(
@@ -1564,7 +2026,10 @@ impl Keys {
                 remote::KeyringAnswer::Appended { id, result } => {
                     moved |= self.append_answered(id, result.as_ref());
                 }
-                remote::KeyringAnswer::Read { result: Err(_), .. } => {}
+                remote::KeyringAnswer::Read {
+                    key,
+                    result: Err(_),
+                } => moved |= self.read_refused(&key),
             }
         }
         if moved {
@@ -1575,8 +2040,18 @@ impl Keys {
                 audiences.extend(self.waiting.remove(&root).into_iter().flatten());
                 audiences.extend(self.roots.get(&root).cloned());
             }
-            if self.account.is_none() {
-                self.adopt(&BTreeMap::new());
+            self.pin();
+            if self
+                .account
+                .as_ref()
+                .is_none_or(|account| account.opened.is_none())
+            {
+                let wraps = std::mem::take(&mut self.account_wraps);
+                self.adopt(&wraps);
+                self.account_wraps = wraps;
+                if self.unkeyed().is_none() {
+                    audiences.extend(self.audiences.keys().cloned());
+                }
             }
             for name in audiences {
                 self.verify_audience(&name);
@@ -1586,12 +2061,87 @@ impl Keys {
         moved
     }
 
+    /// docs/spec/sync/keys.yaml, Held: a read the deployment refused ends the wait on it, so what
+    /// it held back refuses `EMBEDDED_PENDING` rather than loading.
+    fn read_refused(&mut self, key: &str) -> bool {
+        let (kind, rest) = key.split_once(':').unwrap_or((key, ""));
+        match kind {
+            "find" if rest.is_empty() => {
+                self.unrooted = true;
+                self.found.get_or_insert_with(Vec::new);
+                true
+            }
+            "find" => {
+                let Some((table, row)) = rest.split_once(':') else {
+                    return false;
+                };
+                let Some(audience) = self.audiences.get_mut(&(table.to_owned(), row.to_owned()))
+                else {
+                    return false;
+                };
+                audience.refused = true;
+                audience.failed = true;
+                true
+            }
+            "entries" | "wrap" | "senders" => {
+                let Some(root) = fixed::<32>(rest.split(':').next().unwrap_or("")) else {
+                    return false;
+                };
+                if self
+                    .account
+                    .as_ref()
+                    .is_some_and(|account| account.root == root)
+                    || self
+                        .found
+                        .as_ref()
+                        .is_some_and(|found| found.contains(&root))
+                {
+                    self.account_wrapped = true;
+                    self.unrooted = true;
+                    return true;
+                }
+                let Some(audience) = self.audience(&root) else {
+                    return false;
+                };
+                audience.failed = true;
+                audience.wrapped = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn read_answered(&mut self, key: &str, value: &Value) -> bool {
+        let recovered = self.recovered(key);
+        self.read_taken(key, value) || recovered
+    }
+
+    /// Whether `key` read a keyring a refused read had failed: its answer is the event that ends
+    /// the refusal, so what waited on it is delivered again.
+    fn recovered(&mut self, key: &str) -> bool {
+        let (kind, rest) = key.split_once(':').unwrap_or((key, ""));
+        let audience = match kind {
+            "find" => rest.split_once(':').and_then(|(table, row)| {
+                self.audiences.get_mut(&(table.to_owned(), row.to_owned()))
+            }),
+            "entries" | "wrap" | "senders" => {
+                let Some(root) = fixed::<32>(rest.split(':').next().unwrap_or("")) else {
+                    return false;
+                };
+                self.audience(&root)
+            }
+            _ => None,
+        };
+        audience.is_some_and(|audience| std::mem::take(&mut audience.failed))
+    }
+
+    fn read_taken(&mut self, key: &str, value: &Value) -> bool {
         let (kind, rest) = key.split_once(':').unwrap_or((key, ""));
         match kind {
             "find" if rest.is_empty() => {
                 let roots = roots_of(value);
                 let moved = self.found.as_ref() != Some(&roots);
+                self.unrooted &= !moved;
                 self.found = Some(roots);
                 moved
             }
@@ -1608,6 +2158,7 @@ impl Keys {
                     .copied()
                     .map_or(Found::Unrooted, Found::Rooted);
                 let moved = audience.found != found;
+                audience.refused &= !moved;
                 audience.found = found;
                 if let Found::Rooted(root) = found {
                     self.roots.insert(root, (table.to_owned(), row.to_owned()));
@@ -1640,6 +2191,31 @@ impl Keys {
     /// the log only when it names them the head past the tip they were signed on; otherwise they
     /// are dropped, the log read to the length answered, and what they settled owed again.
     fn append_answered(&mut self, id: u64, result: Result<&Value, &String>) -> bool {
+        let answered = result.ok().and_then(|value| {
+            Some((
+                fixed::<32>(value.get("head")?.as_str()?)?,
+                number(value.get("length"))?,
+            ))
+        });
+        if let Some(sent) = self.unsent.remove(&id) {
+            self.unkept.sent.push(sent);
+        }
+        if let Some(rooting) = self.rootings.remove(&id) {
+            let length = u64::try_from(rooting.entries.len()).unwrap_or(u64::MAX);
+            if answered == Some((rooting.tip, length)) {
+                return self.rooted(rooting).is_ok();
+            }
+            match &rooting.name {
+                None => self.unrooted = true,
+                Some(name) => {
+                    if let Some(audience) = self.audiences.get_mut(name) {
+                        audience.refused = true;
+                    }
+                    self.owed.extend(rooting.owed);
+                }
+            }
+            return true;
+        }
         let Some(root) = self.proposals.remove(&id) else {
             return false;
         };
@@ -1660,12 +2236,6 @@ impl Keys {
         if tip == Some(proposed.tip) {
             return false;
         }
-        let answered = result.ok().and_then(|value| {
-            Some((
-                fixed::<32>(value.get("head")?.as_str()?)?,
-                number(value.get("length"))?,
-            ))
-        });
         if tip == Some(proposed.prev) && answered.is_some_and(|(head, _)| head == proposed.tip) {
             for entry in &proposed.entries {
                 if ring.push(entry.clone()).is_err() {
@@ -1673,6 +2243,17 @@ impl Keys {
                 }
             }
             self.touched.insert(root);
+            let at = u32::try_from(ring.links.len().saturating_sub(1)).unwrap_or(u32::MAX);
+            for each in proposed.owed {
+                self.pay(each);
+            }
+            if let Some((key, holder, wrap)) = proposed.rekeyed
+                && let Some(audience) = self.audience(&root)
+            {
+                audience.opened.insert(at, (key, holder));
+                audience.wrap = Some(wrap.clone());
+                self.unkept.wraps.push(wrap);
+            }
             return true;
         }
         let length = answered.map_or_else(|| ring.length() + 1, |(_, length)| length);
@@ -1696,12 +2277,23 @@ impl Keys {
         let rooted = !ring.entries.is_empty();
         let mut kept = 0_usize;
         for entry in entries {
-            if number(entry.get("at")) != Some(ring.length()) {
+            let Some(at) = number(entry.get("at")) else {
                 continue;
-            }
+            };
             let Some(bytes) = entry.get("bytes").and_then(bytes_of) else {
                 break;
             };
+            if at < ring.length() {
+                let held = usize::try_from(at).ok().and_then(|at| ring.stored.get(at));
+                if held.is_some_and(|held| held.bytes != bytes) && !ring.split {
+                    ring.split = true;
+                    kept += 1;
+                }
+                continue;
+            }
+            if at != ring.length() || ring.split {
+                continue;
+            }
             let recipients = match entry.get("recipients") {
                 Some(Value::Array(recipients)) => recipients
                     .iter()
@@ -1735,6 +2327,31 @@ impl Keys {
     }
 
     fn wrap_answered(&mut self, root: Digest, value: &Value) -> bool {
+        let device = self.device.key();
+        let own = match &self.account {
+            Some(account) => account.root == root,
+            None => self
+                .found
+                .as_ref()
+                .is_some_and(|found| found.contains(&root)),
+        };
+        if own {
+            self.account_wrapped = true;
+            let wrap = (|| {
+                Some(KeyringWrap {
+                    root,
+                    key: fixed::<KEY_ID>(value.get("key")?.as_str()?)?,
+                    member: device,
+                    recipient: value.get("recipient").and_then(bytes_of)?.try_into().ok()?,
+                    bytes: value.get("bytes").and_then(bytes_of)?.to_vec(),
+                })
+            })();
+            if let Some(wrap) = wrap {
+                self.unkept.wraps.push(wrap.clone());
+                self.account_wraps.entry(root).or_default().push(wrap);
+            }
+            return true;
+        }
         let Some(account) = self.account.as_ref().map(|account| account.root) else {
             return false;
         };
@@ -1799,15 +2416,21 @@ impl Keys {
         }
         if moved {
             audience.asked.remove(&at);
+            audience.exhausted.remove(&at);
+            return true;
         }
-        moved
+        audience.asked.contains(&at) && audience.exhausted.insert(at)
     }
 
     /// Keeps what was verified or signed since the last keep, in one commit.
-    fn keep(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
+    pub(crate) fn keep(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
         if self.unkept.logs.is_empty()
             && self.unkept.wraps.is_empty()
             && self.unkept.senders.is_empty()
+            && self.unkept.owed.is_empty()
+            && self.unkept.paid.is_empty()
+            && self.unkept.unsent.is_empty()
+            && self.unkept.sent.is_empty()
         {
             return Ok(());
         }
@@ -1823,7 +2446,12 @@ impl Keys {
         entropy: &mut Entropy,
     ) -> Result<bool, StorageError> {
         let mut moved = false;
-        if self.account.is_none() && self.found.as_ref().is_some_and(Vec::is_empty) {
+        let rooting = self.rootings.values().any(|rooting| rooting.name.is_none());
+        if self.account.is_none()
+            && !self.unrooted
+            && !rooting
+            && self.found.as_ref().is_some_and(Vec::is_empty)
+        {
             moved |= self.root_account(entropy).is_ok();
         }
         moved |= self.add(store, entropy).unwrap_or(false);
@@ -1922,6 +2550,25 @@ impl Bench {
             })
     }
 
+    /// Opens `envelope` as a delivery while a session runs: a key still to be answered loads.
+    ///
+    /// # Errors
+    /// An envelope this device does not open now.
+    pub fn open_online(
+        &mut self,
+        audience: (&str, &str),
+        place: (&str, &str),
+        envelope: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        self.keys
+            .open(audience, place, envelope, true)
+            .map_err(|unopened| match unopened {
+                Unopened::Loading => "loading".to_owned(),
+                Unopened::Pending(what) => format!("pending {what}"),
+                Unopened::Forged => "forged".to_owned(),
+            })
+    }
+
     /// The answer of the audience row `row`'s log past what the keys hold: `entries`, verified
     /// past the tip alone.
     pub fn extend(&mut self, audience: (&str, &str), entries: Vec<KeyringEntry>) {
@@ -1961,6 +2608,7 @@ impl Bench {
     ) -> Result<(), String> {
         let name = (audience.0.to_owned(), audience.1.to_owned());
         self.keys.users.insert(user.to_owned(), Some(vec![root]));
+        self.keys.pin();
         let member = self
             .keys
             .member(user, verified)
@@ -1977,6 +2625,58 @@ impl Bench {
             .join(&mut self.entropy, &name, member, &id, None)
             .map_err(|error| error.to_string())?;
         Ok(())
+    }
+
+    /// Roots this user's account, as a turn does once `find` answered it has none.
+    ///
+    /// # Errors
+    /// A root the keys could not sign.
+    pub fn root(&mut self) -> Result<(), String> {
+        self.keys.found = Some(Vec::new());
+        self.keys
+            .root_account(&mut self.entropy)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Whether the keys hold this user's account.
+    #[must_use]
+    pub const fn account(&self) -> bool {
+        self.keys.account.is_some()
+    }
+
+    /// `user` owed to the audience row `row` of `table`, as a commit inserting its membership owes.
+    pub fn owe(&mut self, audience: (&str, &str), user: &str) {
+        self.keys.owe(audience.0, audience.1, user, false, false);
+    }
+
+    /// Removes `user`, whose account log the keys hold, from the audience row `row` of `table`:
+    /// its `Remove`, a fresh generation, and a wrap to each remaining member.
+    ///
+    /// # Errors
+    /// A removal the keys could not sign.
+    pub fn remove(&mut self, audience: (&str, &str), user: &str) -> Result<bool, String> {
+        let name = (audience.0.to_owned(), audience.1.to_owned());
+        let owed = Owed {
+            table: name.0.clone(),
+            row: name.1.clone(),
+            user: user.to_owned(),
+            verified: false,
+            removed: true,
+        };
+        self.keys
+            .remove(&mut self.entropy, &name, owed)
+            .map_err(|error| error.to_string())
+    }
+
+    /// The memberships the keys owe.
+    #[must_use]
+    pub fn owed(&self) -> usize {
+        self.keys.owed.len()
+    }
+
+    /// What the keys would write to the store at the end of this turn, taken.
+    pub fn kept(&mut self) -> KeyringsHeld {
+        std::mem::take(&mut self.keys.unkept)
     }
 
     /// The appends signed since this was last asked, as the driver carries them.

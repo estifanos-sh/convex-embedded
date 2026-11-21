@@ -394,9 +394,11 @@ pub(crate) struct State {
     pub(crate) mutation: bool,
     /// docs/spec/fields/disclosure.yaml, Withheld
     pub(crate) forwarded: bool,
-    /// The run inserted into a membership table, so the deployment never decides its call
-    /// (docs/spec/sync/keys.yaml, Added).
+    /// The run inserted into or deleted from a membership table, so the deployment never decides
+    /// its call (docs/spec/sync/keys.yaml, Added).
     pub(crate) members: bool,
+    /// Each membership row the run deleted, by table, as it was before.
+    pub(crate) removed: Vec<(String, Value)>,
     /// The run is a device-only function's.
     pub(crate) device: bool,
     pub(crate) meter: Meter,
@@ -448,6 +450,7 @@ impl State {
             mutation: false,
             forwarded: false,
             members: false,
+            removed: Vec::new(),
             device: placement == Placement::Local,
             meter: Meter::new(placement == Placement::Replicated),
             tracker: Tracker::default(),

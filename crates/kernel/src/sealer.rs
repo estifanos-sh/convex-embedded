@@ -64,6 +64,9 @@ pub(crate) struct Sealer {
     /// A keyring answer moved: what it lets this device append leaves in the turn this one owes.
     keyed: bool,
     waiting: Vec<Waiting>,
+    /// docs/spec/fields/sealed.yaml, Pending: each watch's newest publication refused for a key,
+    /// delivered again once a key moves.
+    refused: BTreeMap<u32, Waiting>,
 }
 
 #[cold]
@@ -197,7 +200,7 @@ impl Sealer {
                 let audience = doc.get(&readers.audience).and_then(Value::as_str);
                 let user = doc.get(&readers.field).and_then(Value::as_str);
                 if let (Some(audience), Some(user)) = (audience, user) {
-                    keys.owe(&readers.table, audience, user, readers.verified);
+                    keys.owe(&readers.table, audience, user, readers.verified, false);
                 }
             }
             previous = Some((push.commit_seq, push.mutation_id));
@@ -310,10 +313,15 @@ impl Sealer {
         }
     }
 
-    /// What delivering `waiting` hands on now: `None` while it waits on a key, held here.
+    /// What delivering `waiting` hands on now: `None` while it waits on a key, held here. A
+    /// watch's publication supersedes every earlier one of it held or refused, so none lands
+    /// after it (principles.Deterministic).
     pub(crate) fn deliver(&mut self, waiting: Waiting) -> Option<Waiting> {
         if !self.sealing() {
             return Some(waiting);
+        }
+        if let Waiting::Publish { watch, .. } = &waiting {
+            self.supersede(*watch);
         }
         let answer = match &waiting {
             Waiting::Publish { answer, .. } | Waiting::Settle { answer, .. } => self.opened(answer),
@@ -323,15 +331,42 @@ impl Sealer {
             return None;
         };
         Some(match waiting {
-            Waiting::Publish { watch, at, .. } => Waiting::Publish { watch, at, answer },
+            Waiting::Publish {
+                watch,
+                at,
+                answer: sealed,
+            } => {
+                if matches!(&answer, CoreAnswer::Failed { failure } if failure.code.as_deref() == Some("EMBEDDED_PENDING"))
+                {
+                    self.refused.insert(
+                        watch,
+                        Waiting::Publish {
+                            watch,
+                            at,
+                            answer: sealed,
+                        },
+                    );
+                }
+                Waiting::Publish { watch, at, answer }
+            }
             Waiting::Settle { call, .. } => Waiting::Settle { call, answer },
         })
     }
 
-    /// The deliveries held for a key, handed back once a keyring answer moved: each delivers or
-    /// waits again.
+    /// Drops what `watch` published before, held for a key or refused for one: its newer
+    /// publication stands in their place.
+    pub(crate) fn supersede(&mut self, watch: u32) {
+        self.refused.remove(&watch);
+        self.waiting
+            .retain(|held| !matches!(held, Waiting::Publish { watch: each, .. } if *each == watch));
+    }
+
+    /// The deliveries held for a key, and each watch's publication refused for one, handed back
+    /// once a key moved: each delivers, or waits or refuses again.
     pub(crate) fn unheld(&mut self) -> Vec<Waiting> {
-        std::mem::take(&mut self.waiting)
+        let mut unheld = std::mem::take(&mut self.waiting);
+        unheld.extend(std::mem::take(&mut self.refused).into_values());
+        unheld
     }
 
     /// Whether `value` holds a document of a table with sealed fields, each opened in place.
@@ -474,12 +509,28 @@ impl Sealer {
     }
 
     /// docs/spec/sync/keys.yaml, Added: the audience and user each membership row this device's
-    /// own commit `rows` inserted names, which it adds once it holds both; a row the deployment
-    /// delivered never reaches this, and a write to a row the deployment filed is no insert.
-    pub(crate) fn committed(&mut self, store: &EmbeddedStore, rows: &[binding::WatchedDoc]) {
+    /// own commit `rows` inserted names, which it adds once it holds both, and each row `removed`
+    /// held before the commit deleted it, which it removes; a row the deployment delivered never
+    /// reaches this, and a write to a row the deployment filed is no insert.
+    pub(crate) fn committed(
+        &mut self,
+        store: &EmbeddedStore,
+        rows: &[binding::WatchedDoc],
+        removed: &[(String, Value)],
+    ) {
         let Some(keys) = self.keys.as_mut() else {
             return;
         };
+        for (table, doc) in removed {
+            let Some(readers) = self.readers.get(table) else {
+                continue;
+            };
+            let audience = doc.get(&readers.audience).and_then(Value::as_str);
+            let user = doc.get(&readers.field).and_then(Value::as_str);
+            if let (Some(audience), Some(user)) = (audience, user) {
+                keys.owe(&readers.table, audience, user, readers.verified, true);
+            }
+        }
         for row in rows {
             let Some(readers) = self.readers.get(&row.table) else {
                 continue;
@@ -493,8 +544,17 @@ impl Sealer {
             let audience = doc.get(&readers.audience).and_then(Value::as_str);
             let user = doc.get(&readers.field).and_then(Value::as_str);
             if let (Some(audience), Some(user)) = (audience, user) {
-                keys.owe(&readers.table, audience, user, readers.verified);
+                keys.owe(&readers.table, audience, user, readers.verified, false);
             }
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Ordered: keeps what this turn's commits owe, online or not, so a
+    /// close before the session answers loses no membership.
+    pub(crate) fn keep(&mut self) -> Result<(), storage::StorageError> {
+        match (self.keys.as_mut(), self.store.as_ref()) {
+            (Some(keys), Some(store)) => keys.keep(store),
+            _ => Ok(()),
         }
     }
 

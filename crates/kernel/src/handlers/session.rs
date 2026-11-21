@@ -1401,6 +1401,18 @@ impl<'a, 'e> Session<'a, 'e> {
             ));
         }
         self.state.meter.point(&def.name, &id).map_err(typed)?;
+        if self.state.mutation && self.env.sealer.membership(&def.name) {
+            self.state.members = true;
+            if self.state.forwarded {
+                return Err(typed(StorageError::Pending(format!(
+                    "a delete from {table} while the deployment would decide the call"
+                ))));
+            }
+            if let Some(before) = self.written(&def, &id)? {
+                let before = Value::decode(&before).map_err(|refusal| page_fault(&refusal))?;
+                self.state.removed.push((def.name.clone(), before));
+            }
+        }
         let write = RunWrite::Delete {
             table: def.name.clone(),
             id,

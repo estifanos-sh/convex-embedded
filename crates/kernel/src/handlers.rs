@@ -201,6 +201,8 @@ pub(crate) struct Commit {
     pub(crate) change: WatchChange,
     pub(crate) scheduled: bool,
     pub(crate) pushed: Option<String>,
+    /// [`crate::handlers::state::State::removed`].
+    pub(crate) removed: Vec<(String, Value)>,
 }
 
 impl Ran {
@@ -1143,6 +1145,10 @@ impl Handlers {
         clippy::unused_result_ok,
         reason = "the run failed with its own error, which the call is answered with"
     )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one commit: its rows, effects, push, timestamp and the memberships it removed"
+    )]
     fn finish_mutation(
         &mut self,
         cx: &mut Context<'_>,
@@ -1245,6 +1251,7 @@ impl Handlers {
                 change,
                 scheduled,
                 pushed,
+                removed: std::mem::take(&mut state.removed),
             }),
             value: (!resolved).then_some(value),
             loading: false,
@@ -1844,6 +1851,7 @@ impl Handlers {
             },
             scheduled: true,
             pushed: None,
+            removed: Vec::new(),
         });
         Ok(Value::String(job.job_id))
     }
@@ -1869,6 +1877,7 @@ impl Handlers {
             },
             scheduled: true,
             pushed: None,
+            removed: Vec::new(),
         });
         Ok(Value::Null)
     }
@@ -1931,6 +1940,7 @@ impl Handlers {
             },
             scheduled: false,
             pushed: None,
+            removed: Vec::new(),
         });
         Ok(Value::String(written.storage_id))
     }

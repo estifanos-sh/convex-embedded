@@ -360,8 +360,14 @@ export class Keyrings {
         q.eq("keyring", keyring).eq("key", sender.key).eq("sender", sender.sender),
       )
       .unique();
-    if (held !== null) throw refused(`a second sender record ${sender.sender}`);
-    await ctx.db.insert("senders", { keyring, ...sender });
+    if (held === null) {
+      await ctx.db.insert("senders", { keyring, ...sender });
+      return;
+    }
+    // A device sends its own record again after a restart lost the answer: the same bytes are
+    // the record it already filed (docs/spec/sync/keys.yaml, Appended).
+    if (Hex.encode(held.bytes) !== Hex.encode(sender.bytes))
+      throw refused(`a second sender record ${sender.sender}`);
   }
 
   static #entry(

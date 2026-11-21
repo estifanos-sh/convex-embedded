@@ -636,6 +636,7 @@ fn copied(held: &KeyringsHeld) -> KeyringsHeld {
         logs: held.logs.clone(),
         wraps: held.wraps.clone(),
         senders: held.senders.clone(),
+        ..KeyringsHeld::default()
     }
 }
 
@@ -795,6 +796,501 @@ fn forged(seed: Digest) -> Result<Forged, String> {
     Ok(forged)
 }
 
+/// What a device did with its own appends that it must not, each 0 or 1 (docs/spec/sync/keys.yaml,
+/// Ordered, Split): an account root adopted before its append is answered, or after it is
+/// refused, or not adopted once answered the head; a value sealed under a log the deployment
+/// answered another entry at the kept tip of; and a sender record or a membership owed lost
+/// across a reopen before the deployment answered it, or kept without its member looked up.
+#[derive(Clone, Copy, Default)]
+struct Lost {
+    unanswered: u64,
+    refused: u64,
+    answered: u64,
+    forked: u64,
+    unsent: u64,
+    owed: u64,
+}
+
+fn head(append: &remote::KeyringAppend) -> Result<Value, String> {
+    let Some(Value::Array(entries)) = append.args.get("entries") else {
+        return Err("an append with no entries".to_owned());
+    };
+    let Some(Value::Bytes(last)) = entries.last() else {
+        return Err("an append with no last entry".to_owned());
+    };
+    let Some(Value::Bytes(first)) = entries.first() else {
+        return Err("an append with no root".to_owned());
+    };
+    let mut answer = value::Object::with_capacity(3);
+    let root = decoded(first)?.digest().map_err(fail)?;
+    answer.insert("root", Value::String(Hex::encode(&root)));
+    let tip = decoded(last)?.digest().map_err(fail)?;
+    answer.insert("head", Value::String(Hex::encode(&tip)));
+    answer.insert("length", number(entries.len()));
+    Ok(Value::Object(answer))
+}
+
+fn lost(seed: Digest) -> Result<Lost, String> {
+    let mut entropy = Entropy::new(seed);
+    let mut lost = Lost::default();
+
+    let solo: Digest = entropy.draw();
+    let mut device = Sealing::load(&solo, "solo", KeyringsHeld::default())?;
+    device.root()?;
+    lost.unanswered = u64::from(device.account());
+    let appends = device.appends();
+    let id = appends.first().ok_or("no account root appended")?.id;
+    device.answer(vec![remote::KeyringAnswer::Appended {
+        id,
+        result: Err("keyring exists".to_owned()),
+    }]);
+    lost.refused = u64::from(device.account());
+    let mut device = Sealing::load(&solo, "solo", KeyringsHeld::default())?;
+    device.root()?;
+    let appends = device.appends();
+    let append = appends.first().ok_or("no account root appended")?;
+    device.answer(vec![remote::KeyringAnswer::Appended {
+        id: append.id,
+        result: head(append),
+    }]);
+    lost.answered = u64::from(!device.account());
+
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let other = Account::new(&mut entropy, "other").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    other.held(&mut entropy, false, &mut held).map_err(fail)?;
+    let (log, _) = audience(&mut entropy, "forked", &owner, &[&other], &mut held).map_err(fail)?;
+    held.senders.clear();
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let mut keys = Sealing::load(&owner.seed, "owner", copied(&held))?;
+    let before = log
+        .get(log.len() - 2)
+        .ok_or("an audience of one entry")?
+        .digest()
+        .map_err(fail)?;
+    let fork = Entry::signed(
+        &owner.device,
+        before,
+        Op::Named {
+            row: "elsewhere".to_owned(),
+        },
+    )
+    .map_err(fail)?;
+    let mut entry = value::Object::with_capacity(2);
+    entry.insert("at", number(log.len() - 1));
+    entry.insert("bytes", Value::Bytes(encoded(&fork, Entry::encode)));
+    let mut answer = value::Object::with_capacity(2);
+    answer.insert("length", number(log.len()));
+    answer.insert("entries", Value::Array(vec![Value::Object(entry)]));
+    keys.answer(vec![remote::KeyringAnswer::Read {
+        key: format!("entries:{}", Hex::encode(&root)),
+        result: Ok(Value::Object(answer)),
+    }]);
+    lost.forked = u64::from(
+        keys.seal((TABLE, "forked"), FIELD, &Value::Null.encode())
+            .is_ok(),
+    );
+
+    let mut writer = Sealing::load(&owner.seed, "owner", copied(&held))?;
+    writer.seal((TABLE, "forked"), FIELD, &Value::Null.encode())?;
+    writer.owe((TABLE, "forked"), "other");
+    let kept = writer.kept();
+    let mut reopened = copied(&held);
+    reopened.senders.extend(kept.senders);
+    reopened.unsent.extend(kept.unsent);
+    reopened.owed.extend(kept.owed);
+    let mut writer = Sealing::load(&owner.seed, "owner", reopened)?;
+    let resent = writer
+        .appends()
+        .iter()
+        .any(|append| matches!(append.args.get("senders"), Some(Value::Array(senders)) if !senders.is_empty()));
+    lost.unsent = u64::from(!resent);
+    lost.owed = u64::from(writer.owed() != 1 || !writer.reads().contains_key("user:other"));
+    Ok(lost)
+}
+
+/// What one removal from an audience of `n` members cost and left (docs/spec/sync/keys.yaml,
+/// Added): the entries and wraps its append carried, whether the remover's next value sealed under
+/// the fresh generation, and whether the removed member's device opened it.
+#[derive(Clone, Copy, Default)]
+struct Removal {
+    entries: u64,
+    wraps: u64,
+    stale: u64,
+    opened: u64,
+}
+
+fn removal(seed: Digest, n: usize) -> Result<Removal, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let others: Vec<Account> = (0..n)
+        .map(|at| Account::new(&mut entropy, &format!("member{at}")))
+        .collect::<Result<_, _>>()
+        .map_err(fail)?;
+    let gone = others.first().ok_or("an audience of no members")?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    let mut held_gone = KeyringsHeld::default();
+    gone.held(&mut entropy, true, &mut held_gone)
+        .map_err(fail)?;
+    owner
+        .held(&mut entropy, false, &mut held_gone)
+        .map_err(fail)?;
+    for other in &others {
+        other.held(&mut entropy, false, &mut held).map_err(fail)?;
+        if other.root().map_err(fail)? != gone.root().map_err(fail)? {
+            other
+                .held(&mut entropy, false, &mut held_gone)
+                .map_err(fail)?;
+        }
+    }
+    let members: Vec<&Account> = others.iter().collect();
+    let (log, key) =
+        audience(&mut entropy, "removal", &owner, &members, &mut held).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let entries = held
+        .logs
+        .iter()
+        .find(|(held, _)| *held == root)
+        .map(|(_, entries)| entries.clone())
+        .ok_or("the audience's log")?;
+    held_gone.logs.push((root, entries.clone()));
+    let wrap = seal::wrap(&mut entropy, &root, &gone.public, &key).map_err(fail)?;
+    held_gone.wraps.push(KeyringWrap {
+        root,
+        key: *key.id(),
+        member: gone.root().map_err(fail)?,
+        recipient: gone.public,
+        bytes: encoded(&wrap, Wrap::encode),
+    });
+    let mut device = Sealing::load(&owner.seed, "owner", held)?;
+    let mut device_gone = Sealing::load(&gone.seed, "member0", held_gone)?;
+    let mut deployment = Deployment { root, entries };
+    let mut removal = Removal::default();
+    if !device.remove((TABLE, "removal"), "member0")? {
+        return Err("the removal signed nothing".to_owned());
+    }
+    for append in device.appends() {
+        if let Some(Value::Array(entries)) = append.args.get("entries") {
+            removal.entries += u64::try_from(entries.len()).unwrap_or(u64::MAX);
+        }
+        if let Some(Value::Array(wraps)) = append.args.get("wraps") {
+            removal.wraps += u64::try_from(wraps.len()).unwrap_or(u64::MAX);
+        }
+        let result = deployment.append(&append.args);
+        device.answer(vec![remote::KeyringAnswer::Appended {
+            id: append.id,
+            result,
+        }]);
+    }
+    let envelope = device.seal((TABLE, "removal"), FIELD, &Value::Null.encode())?;
+    removal.stale = u64::from(seal::sealed_under(&envelope).is_none_or(|(at, _)| at != 1));
+    deployment.served(&mut device_gone);
+    removal.opened = u64::from(
+        device_gone
+            .open((TABLE, "removal"), FIELD, &envelope)
+            .is_ok(),
+    );
+    Ok(removal)
+}
+
+/// The removal row's gate and counted lines, and whether it holds.
+fn removed(lines: &mut Vec<String>) -> Result<bool, String> {
+    let removed = (removal([8; 32], 10)?, removal([9; 32], 100)?);
+    let faults = removed.0.stale + removed.0.opened + removed.1.stale + removed.1.opened;
+    let held = faults == 0 && removed.0.entries == 2 && removed.1.entries == 2;
+    lines.push(super::gate(
+        "sealer: remove a member of n",
+        "opened",
+        "cases",
+        (10, 100),
+        (
+            removed.0.stale + removed.0.opened,
+            removed.1.stale + removed.1.opened,
+        ),
+        "= 0",
+        held,
+    ));
+    lines.push(format!(
+        "sealer: remove a member of n: entries n {}; 10n {}; wraps n {}; 10n {}; sealed under the old generation n {}; 10n {}; opened by the removed member n {}; 10n {}",
+        removed.0.entries,
+        removed.1.entries,
+        removed.0.wraps,
+        removed.1.wraps,
+        removed.0.stale,
+        removed.1.stale,
+        removed.0.opened,
+        removed.1.opened
+    ));
+    Ok(held)
+}
+
+/// What a device did with a member account it verified once that it must not, each 0 or 1
+/// (docs/spec/sync/keys.yaml, Appended, Generation): stop reading that account's log, wrap a new
+/// audience member to a generation its account replaced, or add a user under a root the directory
+/// answered after the one it pinned.
+#[derive(Clone, Copy, Default)]
+struct Followed {
+    unread: u64,
+    stale: u64,
+    swapped: u64,
+}
+
+fn wrapped_to(appends: &[remote::KeyringAppend]) -> Vec<Vec<u8>> {
+    appends
+        .iter()
+        .filter_map(|append| match append.args.get("wraps") {
+            Some(Value::Array(wraps)) => Some(wraps),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|wrap| match wrap.get("recipient") {
+            Some(Value::Bytes(recipient)) => Some(recipient.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn followed(seed: Digest) -> Result<Followed, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let member = Account::new(&mut entropy, "member").map_err(fail)?;
+    let swapped = Account::new(&mut entropy, "member").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    member.held(&mut entropy, false, &mut held).map_err(fail)?;
+    swapped.held(&mut entropy, false, &mut held).map_err(fail)?;
+    for row in ["first", "second", "third"] {
+        audience(&mut entropy, row, &owner, &[], &mut held).map_err(fail)?;
+    }
+    let mut keys = Sealing::load(&owner.seed, "owner", held)?;
+    let root = member.root().map_err(fail)?;
+    keys.add((TABLE, "first"), "member", root, false)?;
+    keys.appends();
+    let account = Hex::encode(&root);
+    let mut followed = Followed {
+        unread: u64::from(!keys.reads().contains_key(&format!("entries:{account}"))),
+        ..Followed::default()
+    };
+
+    let fresh = Key::fresh(&mut entropy).map_err(fail)?;
+    let public = *fresh.holder().map_err(fail)?.public();
+    let link = seal::link(&mut entropy, &root, &fresh, &member.key).map_err(fail)?;
+    let tip = member
+        .log
+        .last()
+        .ok_or("an account with no entries")?
+        .digest()
+        .map_err(fail)?;
+    let rekey = Entry::signed(
+        &member.device,
+        tip,
+        Op::Key {
+            id: *fresh.id(),
+            recipient: public,
+            members: seal::committed(&[Account::recipient(&member.device)]).map_err(fail)?,
+            prev: Some(link),
+        },
+    )
+    .map_err(fail)?;
+    let mut recipient = value::Object::with_capacity(3);
+    recipient.insert("kind", Value::String("device".to_owned()));
+    recipient.insert("member", Value::String(Hex::encode(&member.device.key())));
+    recipient.insert(
+        "recipient",
+        Value::Bytes(member.device.holder().public().to_vec()),
+    );
+    let mut entry = value::Object::with_capacity(3);
+    entry.insert("at", number(member.log.len()));
+    entry.insert("bytes", Value::Bytes(encoded(&rekey, Entry::encode)));
+    entry.insert("recipients", Value::Array(vec![Value::Object(recipient)]));
+    let mut answer = value::Object::with_capacity(2);
+    answer.insert("length", number(member.log.len() + 1));
+    answer.insert("entries", Value::Array(vec![Value::Object(entry)]));
+    keys.answer(vec![remote::KeyringAnswer::Read {
+        key: format!("entries:{account}"),
+        result: Ok(Value::Object(answer)),
+    }]);
+    keys.add((TABLE, "second"), "member", root, false)?;
+    let second = wrapped_to(&keys.appends());
+    followed.stale = u64::from(!second.iter().any(|each| each.as_slice() == public));
+    keys.add(
+        (TABLE, "third"),
+        "member",
+        swapped.root().map_err(fail)?,
+        false,
+    )?;
+    followed.swapped = u64::from(
+        wrapped_to(&keys.appends())
+            .iter()
+            .any(|each| each.as_slice() == swapped.public),
+    );
+    Ok(followed)
+}
+
+/// The followed member logs row's gate and counted lines, and whether it holds.
+fn follows(lines: &mut Vec<String>) -> Result<bool, String> {
+    let followed = followed([10; 32])?;
+    let sum = followed.unread + followed.stale + followed.swapped;
+    let held = sum == 0;
+    lines.push(super::gate(
+        "sealer: member logs followed",
+        "taken",
+        "cases",
+        (1, 1),
+        (sum, sum),
+        "= 0",
+        held,
+    ));
+    lines.push(format!(
+        "sealer: member logs followed: log unread once verified {}; wrapped to a replaced generation {}; added under a swapped root {}",
+        followed.unread, followed.stale, followed.swapped
+    ));
+    Ok(held)
+}
+
+/// The waits a delivery loaded through that its event must end, each 0 or 1 when it loaded on
+/// (principles.Events; docs/spec/fields/sealed.yaml, Pending, Delivered): a device whose account
+/// roots admit another device, a sender record the generation's records never name, and a keyring
+/// read the deployment refused.
+#[derive(Clone, Copy, Default)]
+struct Ended {
+    unadmitted: u64,
+    unnamed: u64,
+    refused: u64,
+}
+
+fn answered(key: String, value: Value) -> remote::KeyringAnswer {
+    remote::KeyringAnswer::Read {
+        key,
+        result: Ok(value),
+    }
+}
+
+fn log_answer(log: &[Entry]) -> Value {
+    let entries = log
+        .iter()
+        .enumerate()
+        .map(|(at, entry)| {
+            let mut held = value::Object::with_capacity(2);
+            held.insert("at", number(at));
+            held.insert("bytes", Value::Bytes(encoded(entry, Entry::encode)));
+            Value::Object(held)
+        })
+        .collect();
+    let mut answer = value::Object::with_capacity(2);
+    answer.insert("length", number(log.len()));
+    answer.insert("entries", Value::Array(entries));
+    Value::Object(answer)
+}
+
+fn ended(seed: Digest) -> Result<Ended, String> {
+    let mut entropy = Entropy::new(seed);
+    let mut ended = Ended::default();
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    audience(&mut entropy, "ended", &owner, &[], &mut held).map_err(fail)?;
+    let mut writer = Sealing::load(&owner.seed, "owner", copied(&held))?;
+    let envelope = writer.seal((TABLE, "ended"), FIELD, &Value::Null.encode())?;
+
+    let elsewhere: Digest = entropy.draw();
+    let mut stranger = Sealing::load(&elsewhere, "owner", KeyringsHeld::default())?;
+    let root = Hex::encode(&owner.root().map_err(fail)?);
+    stranger.answer(vec![answered(
+        "find".to_owned(),
+        Value::Array(vec![Value::String(root.clone())]),
+    )]);
+    stranger.answer(vec![answered(
+        format!("entries:{root}"),
+        log_answer(&owner.log),
+    )]);
+    ended.unadmitted = u64::from(
+        stranger.open_online((TABLE, "ended"), FIELD, &envelope) == Err("loading".to_owned()),
+    );
+
+    held.senders.clear();
+    let mut reader = Sealing::load(&owner.seed, "owner", copied(&held))?;
+    let first = reader.open_online((TABLE, "ended"), FIELD, &envelope);
+    let read = reader
+        .reads()
+        .into_keys()
+        .find(|key| key.starts_with("senders:"))
+        .ok_or_else(|| format!("no sender read after {first:?}"))?;
+    reader.answer(vec![answered(read, Value::Array(Vec::new()))]);
+    ended.unnamed = u64::from(
+        reader.open_online((TABLE, "ended"), FIELD, &envelope) == Err("loading".to_owned()),
+    );
+
+    let mut account = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut account).map_err(fail)?;
+    let mut unheld_owner = Sealing::load(&owner.seed, "owner", account)?;
+    unheld_owner
+        .open_online((TABLE, "elsewhere"), FIELD, &envelope)
+        .ok();
+    unheld_owner.answer(vec![remote::KeyringAnswer::Read {
+        key: format!("find:{TABLE}:elsewhere"),
+        result: Err("refused".to_owned()),
+    }]);
+    ended.refused = u64::from(
+        unheld_owner.open_online((TABLE, "elsewhere"), FIELD, &envelope)
+            == Err("loading".to_owned()),
+    );
+    Ok(ended)
+}
+
+/// The ended waits row's gate and counted lines, and whether it holds.
+fn ends(lines: &mut Vec<String>) -> Result<bool, String> {
+    let ended = ended([11; 32])?;
+    let sum = ended.unadmitted + ended.unnamed + ended.refused;
+    let held = sum == 0;
+    lines.push(super::gate(
+        "sealer: waits end on their event",
+        "loading",
+        "cases",
+        (1, 1),
+        (sum, sum),
+        "= 0",
+        held,
+    ));
+    lines.push(format!(
+        "sealer: waits end on their event: account of another device {}; sender record no record names {}; refused keyring read {}",
+        ended.unadmitted, ended.unnamed, ended.refused
+    ));
+    Ok(held)
+}
+
+/// The lost appends row's gate and counted lines, and whether it holds.
+fn kept(lines: &mut Vec<String>) -> Result<bool, String> {
+    let lost = lost([7; 32])?;
+    let sum =
+        lost.unanswered + lost.refused + lost.answered + lost.forked + lost.unsent + lost.owed;
+    let held = sum == 0;
+    lines.push(super::gate(
+        "sealer: own appends lost or forked",
+        "taken",
+        "cases",
+        (1, 1),
+        (sum, sum),
+        "= 0",
+        held,
+    ));
+    lines.push(format!(
+        "sealer: own appends lost or forked: adopted unanswered {}; adopted refused {}; unadopted answered {}; sealed on a fork {}; sender record lost {}; owe lost {}",
+        lost.unanswered, lost.refused, lost.answered, lost.forked, lost.unsent, lost.owed
+    ));
+    Ok(held)
+}
+
 /// The race row's gate and counted lines, and whether it holds.
 fn raced(lines: &mut Vec<String>) -> Result<bool, String> {
     let raced = (race([3; 32], 10)?, race([4; 32], 100)?);
@@ -903,6 +1399,10 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     ];
     pass &= raced(&mut lines)?;
     pass &= taken(&mut lines)?;
+    pass &= kept(&mut lines)?;
+    pass &= removed(&mut lines)?;
+    pass &= follows(&mut lines)?;
+    pass &= ends(&mut lines)?;
     for (name, unit, n, m, flat) in rows {
         let held = if flat { n == m } else { m <= 11 * n.max(1) };
         pass &= held;

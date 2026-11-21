@@ -347,12 +347,16 @@ impl Outbox {
     /// its query. A watch of the core's own settles its call with its first answer instead
     /// (docs/spec/queries/watches.yaml, Shared).
     pub(crate) fn publish(&mut self, watch: u32, at: i64, answer: Option<CoreAnswer>) {
-        let answer = match answer {
-            Some(answer) => match self.sealer.deliver(Waiting::Publish { watch, at, answer }) {
-                Some(Waiting::Publish { answer, .. }) => Some(answer),
-                _ => return,
-            },
-            None => None,
+        let answer = if let Some(answer) = answer {
+            let Some(Waiting::Publish { answer, .. }) =
+                self.sealer.deliver(Waiting::Publish { watch, at, answer })
+            else {
+                return;
+            };
+            Some(answer)
+        } else {
+            self.sealer.supersede(watch);
+            None
         };
         if let Some(call) = self.firsts.get(&watch).copied() {
             match answer {
