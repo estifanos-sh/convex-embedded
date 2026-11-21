@@ -118,15 +118,24 @@ impl Unit for Piece {
             .then(|| key - self.first)
     }
 
+    /// Copies the shorter side: a run changed a cell at a time from its front moves its rest in
+    /// place rather than allocating it again for each cell.
     fn split(&mut self, at: u32) -> Self {
         let cut = byte(&self.text, at as usize);
+        let text = if cut * 2 <= self.text.len() {
+            let head = self.text.get(..cut).unwrap_or_default().to_owned();
+            self.text.drain(..cut);
+            std::mem::replace(&mut self.text, head)
+        } else {
+            self.text.split_off(cut)
+        };
         let tail = Self {
             first: self.first + at,
             len: self.len - at,
             hidden: self.hidden,
             state: self.state,
             cell: self.cell.at(at),
-            text: self.text.split_off(cut),
+            text,
         };
         self.len = at;
         tail
@@ -353,41 +362,40 @@ impl View {
         while done < seg.len {
             let rest = seg.part(done, seg.len);
             let (index, equal) = self.lower(&rest.key())?;
-            let next = self
-                .keyed(index)
-                .map(|(piece, item, items)| (piece.clone(), item, items));
-            let items = next
-                .as_ref()
-                .map_or_else(|| self.tree.total().items, |(_, _, items)| *items);
-            if equal {
-                let (piece, item, _) = next.ok_or_else(|| lost("keyed cell"))?;
+            let next = self.keyed(index).map(|(piece, item, items)| {
                 let n = usize::try_from(piece.len - item)
                     .unwrap_or(usize::MAX)
                     .min(rest.len);
-                let chars = scalars(&rest.text, 0, n);
-                let held = scalars(&piece.text, item as usize, n);
-                if state == State::Head && (piece.state != State::Head || held != chars) {
-                    let start = piece.first + item;
+                let raise = state == State::Head
+                    && equal
+                    && (piece.state != State::Head
+                        || scalars(&piece.text, item as usize, n) != scalars(&rest.text, 0, n));
+                (piece.first + item, n, raise, piece.cell.at(item), items)
+            });
+            let items = next
+                .as_ref()
+                .map_or_else(|| self.tree.total().items, |(_, _, _, _, items)| *items);
+            if equal {
+                let (start, n, raise, _, _) = next.ok_or_else(|| lost("keyed cell"))?;
+                if raise {
+                    let chars = scalars(&rest.text, 0, n);
                     self.change(start, n, &mut |piece| {
                         piece.state = State::Head;
                         let from = (piece.first - start) as usize;
                         scalars(chars, from, piece.len as usize).clone_into(&mut piece.text);
                     })?;
                 }
-                cells.push((
-                    piece.first + item,
-                    u32::try_from(n).map_err(|_| lost("length"))?,
-                ));
+                cells.push((start, u32::try_from(n).map_err(|_| lost("length"))?));
                 done += n;
                 continue;
             }
             let n = match &next {
-                Some((piece, item, _)) => {
-                    let Cell::Keyed { run, off } = &piece.cell else {
+                Some((_, _, _, cell, _)) => {
+                    let Cell::Keyed { run, off } = cell else {
                         return Err(lost("keyed cell"));
                     };
                     self.compared += 1;
-                    rest.below(&self.router, &Key::char(run, off + i64::from(*item)))
+                    rest.below(&self.router, &Key::char(run, *off))
                         .map_err(crate::fields::engine)?
                         .max(1)
                 }

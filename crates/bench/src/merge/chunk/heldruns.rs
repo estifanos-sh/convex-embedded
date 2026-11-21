@@ -4,10 +4,15 @@
 //! at 10L pass 3x its bytes a char at L (`docs/spec/fields/cost.yaml`, Grown).
 //!
 //! - `delete`: a seeded text of L chars written empty, then minted, folded, landed and forgotten;
-//! - `paste`: L chars written into a seed of two, then minted, folded, landed and forgotten.
+//! - `paste`: L chars written into a seed of two, then minted, folded, landed and forgotten;
+//! - `own`: that paste's row landed back one insert a char, as a landing hands an own run back
+//!   cell by cell (item 3), under chunks of 4,096 and 40,960 bytes: a landed cell costs what it
+//!   holds, never the rest of the piece its chunk bounds.
 
 use sequence::chunk::fold::Bound;
+use sequence::chunk::key::Run;
 use sequence::chunk::op::Op;
+use sequence::chunk::text::Span;
 use serde_json::{Value as Json, json};
 use storage::held::{Chars, Mutation, ROW_BOUND};
 use value::Value;
@@ -16,11 +21,15 @@ use super::replica::Deployment;
 use super::world::{Out, ratio, writer};
 use crate::HEAP;
 
-const BOUND: Bound = Bound {
-    bytes: 4096,
-    chars: usize::MAX,
-    runs: Bound::RUNS,
-};
+const BOUND: Bound = bound(4096);
+
+const fn bound(bytes: usize) -> Bound {
+    Bound {
+        bytes,
+        chars: usize::MAX,
+        runs: Bound::RUNS,
+    }
+}
 
 #[expect(
     clippy::needless_pass_by_value,
@@ -80,6 +89,70 @@ fn cycle(name: &str, seed: &str, written: &str, chars: usize) -> Out<Json> {
     }))
 }
 
+/// A paste of `chars` chars minted and sent, the deployment's fold of it adopted, then its row
+/// landed back one insert a char: the bytes that landing allocates a char.
+fn own(chars: usize, bound: Bound) -> Out<Json> {
+    let mut field = Chars::seed("ab").map_err(held)?;
+    let pasted = format!("a{}b", "x".repeat(chars));
+    field
+        .write(&Value::String(pasted.clone()), 0, 0, Mutation::default())
+        .map_err(held)?;
+    field.mint(1).map_err(held)?;
+    let count = field.size(ROW_BOUND).map_err(held)?;
+    let mut deployment = Deployment::new("ab", bound);
+    let me = writer(1);
+    let mut sent = Vec::new();
+    for (counter, ops) in field.send(count) {
+        sent.extend(ops.iter().cloned());
+        deployment.check(me, &ops)?;
+        deployment.queue(me, counter, ops);
+    }
+    let folded = deployment.fold()?;
+    let index = folded.records.first().map(|(own, _, _, _)| *own);
+    field
+        .apply(&[], folded.made.clone(), folded.router.clone(), index)
+        .map_err(held)?;
+    let mut ops = Vec::new();
+    for op in sent {
+        let Op::Insert { spans, text } = op else {
+            ops.push(op);
+            continue;
+        };
+        let mut each = text.chars();
+        for span in spans {
+            for k in 0..span.len {
+                let char = each.next().ok_or("a span past its text")?;
+                ops.push(Op::Insert {
+                    spans: vec![Span {
+                        run: Run::clone(&span.run),
+                        off: span.off + i64::try_from(k).map_err(|_| "an offset")?,
+                        len: 1,
+                    }],
+                    text: char.to_string(),
+                });
+            }
+        }
+    }
+    let router = folded.router;
+    let (apply, done) = HEAP.measure(|| {
+        field.apply(
+            &[(index.unwrap_or(0), None, ops.as_slice())],
+            Vec::new(),
+            router,
+            index,
+        )
+    });
+    done.map_err(held)?;
+    Ok(json!({
+        "held": "runs",
+        "case": "own",
+        "chars": chars,
+        "chunkBytes": bound.bytes,
+        "same": field.render() == pasted,
+        "applyBytes/char": ratio(usize::try_from(apply.allocated).unwrap_or(usize::MAX), chars),
+    }))
+}
+
 pub(super) fn run(red: &mut Vec<String>) -> Out<()> {
     let mut rows = Vec::new();
     for chars in [10_000, 100_000] {
@@ -88,6 +161,15 @@ pub(super) fn run(red: &mut Vec<String>) -> Out<()> {
         println!("{deleted}\n{pasted}");
         rows.push((deleted, pasted));
     }
+    let small = own(10_000, BOUND)?;
+    let large = own(10_000, bound(BOUND.bytes * 10))?;
+    println!("{small}\n{large}");
+    super::held::grown(red, "runs own", &small, &large, &["applyBytes/char"]);
+    for line in [&small, &large] {
+        if line.get("same") != Some(&Json::Bool(true)) {
+            red.push("runs own: the landed paste renders other than written".to_owned());
+        }
+    }
     if let [(d1, p1), (d2, p2)] = rows.as_slice() {
         for (name, small, large) in [("delete", d1, d2), ("paste", p1, p2)] {
             super::held::grown(
@@ -95,7 +177,12 @@ pub(super) fn run(red: &mut Vec<String>) -> Out<()> {
                 &format!("runs {name}"),
                 small,
                 large,
-                &["writeBytes/char", "mintBytes/char", "forgetBytes/char"],
+                &[
+                    "writeBytes/char",
+                    "mintBytes/char",
+                    "applyBytes/char",
+                    "forgetBytes/char",
+                ],
             );
             for line in [small, large] {
                 if line.get("same") != Some(&Json::Bool(true)) {
