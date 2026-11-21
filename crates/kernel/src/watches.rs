@@ -427,7 +427,6 @@ impl Watches {
         }));
         self.turned(tick);
         self.kept(tick, outbox);
-        self.delivered(tick, outbox);
         self.named(&tick.named, outbox);
         if self.watched.is_empty() {
             return;
@@ -602,32 +601,6 @@ impl Watches {
             }
         }
         reached
-    }
-
-    /// docs/spec/sync/keys.yaml, Added: each membership row a remote turn delivered whole, read
-    /// back for the sealer, which owes its user's `Add` when this device is a member.
-    fn delivered(&self, tick: &RemoteTick, outbox: &mut Outbox) {
-        let mut rows = Vec::new();
-        for event in &tick.events {
-            let TickEvent::Row(ChangedRow {
-                table, id, fields, ..
-            }) = event
-            else {
-                continue;
-            };
-            if !fields.is_empty() || !outbox.sealer.readers(table) {
-                continue;
-            }
-            if let Ok(doc @ Some(_)) = self.image(table, id) {
-                rows.push(WatchedDoc {
-                    table: table.clone(),
-                    id: id.clone(),
-                    doc,
-                    fields: None,
-                });
-            }
-        }
-        outbox.sealer.committed(&rows, true);
     }
 
     /// Adds the row to `change`, its image read back for the readers whose windows it may move.

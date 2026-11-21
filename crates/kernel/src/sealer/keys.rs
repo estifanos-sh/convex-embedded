@@ -218,8 +218,6 @@ struct Owed {
     table: String,
     row: String,
     user: String,
-    /// A row the deployment delivered, which never roots an audience: its creator's device does.
-    delivered: bool,
 }
 
 pub(crate) struct Keys {
@@ -852,12 +850,11 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Added: `user` joins the audience row `row` of `table`, by the id
     /// this device holds it under, once the deployment filed the row and this device holds both.
-    pub(crate) fn owe(&mut self, table: &str, row: &str, user: &str, delivered: bool) {
+    pub(crate) fn owe(&mut self, table: &str, row: &str, user: &str) {
         self.owed.insert(Owed {
             table: table.to_owned(),
             row: row.to_owned(),
             user: user.to_owned(),
-            delivered,
         });
         if user != self.user {
             self.users.entry(user.to_owned()).or_insert(None);
@@ -1056,7 +1053,6 @@ impl Keys {
                 continue;
             };
             match (&audience.found, &audience.ring.log) {
-                (Found::Unrooted, _) if audience.ring.entries.is_empty() && each.delivered => {}
                 (Found::Unrooted, _) if audience.ring.entries.is_empty() => {
                     rooting.entry(name).or_default().push(member);
                     self.owed.remove(&each);

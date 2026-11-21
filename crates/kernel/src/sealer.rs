@@ -426,14 +426,10 @@ impl Sealer {
         Ok(moved)
     }
 
-    /// Whether `table` holds memberships, whose rows this device may owe an `Add` for.
-    pub(crate) fn readers(&self, table: &str) -> bool {
-        self.keys.is_some() && self.readers.contains_key(table)
-    }
-
-    /// docs/spec/sync/keys.yaml, Added: the audience and user each membership row the commit
-    /// `rows` inserted names, which this device adds once it holds both.
-    pub(crate) fn committed(&mut self, rows: &[binding::WatchedDoc], delivered: bool) {
+    /// docs/spec/sync/keys.yaml, Added: the audience and user each membership row this device's
+    /// own commit `rows` wrote names, which it adds once it holds both; a row the deployment
+    /// delivered never reaches this.
+    pub(crate) fn committed(&mut self, rows: &[binding::WatchedDoc]) {
         let Some(keys) = self.keys.as_mut() else {
             return;
         };
@@ -447,7 +443,7 @@ impl Sealer {
             let audience = doc.get(&readers.audience).and_then(Value::as_str);
             let user = doc.get(&readers.field).and_then(Value::as_str);
             if let (Some(audience), Some(user)) = (audience, user) {
-                keys.owe(&readers.table, audience, user, delivered);
+                keys.owe(&readers.table, audience, user);
             }
         }
     }
