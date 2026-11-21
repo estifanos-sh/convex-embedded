@@ -2,6 +2,7 @@ import { ConvexError, v, type Infer, type Value } from "convex/values";
 import {
   mutationGeneric,
   type GenericDataModel,
+  type GenericDocument,
   type GenericMutationCtx,
   type RegisteredMutation,
 } from "convex/server";
@@ -323,7 +324,14 @@ export class Push {
           );
     const prepared = new Map<
       number,
-      { seen: Prepared["seen"]; names: readonly string[]; prior: ReadonlyMap<string, number> }
+      {
+        seen: Prepared["seen"];
+        names: readonly string[];
+        prior: ReadonlyMap<string, number>;
+        fields: RecordField[];
+        inserting: string[];
+        head: boolean;
+      }
     >();
     const gathered = new Map<string, RunRequest["rows"][number]>();
     const leaves = new Map<string, { value: Value | undefined; at: number }>();
@@ -383,6 +391,94 @@ export class Push {
       opened.count += replayed.contexts;
       costliest = Math.max(costliest, opened.count - began);
       learned(replayed);
+    };
+    const viewed = async (
+      walked: readonly { at: number; fields: RecordField[]; inserting: string[] }[],
+      stored: (row: { table: string; rowId: string }) => GenericDocument | null,
+    ): Promise<{ views: { at: number; seen: Prepared["seen"] }[]; ended?: string }> => {
+      const slots = new Map<string, number>();
+      const asked: { field: string; kind: unknown; digest: string; tail?: Tailed }[] = [];
+      for (const entry of walked)
+        for (const { table, rowId, field, ref } of entry.fields) {
+          if (slots.has(ref)) continue;
+          slots.set(ref, asked.length);
+          const tail = tails.get(ref)?.wire;
+          const value = fieldValue(stored({ table, rowId }) ?? {}, field);
+          asked.push({
+            field: ref,
+            kind: kinds.get(table)?.get(field),
+            digest: hashValue(Domain.PLAIN, value ?? null),
+            ...(tail === undefined ? {} : { tail }),
+          });
+        }
+      const walking = marks.now();
+      const walk = await guarded.runQuery(
+        component.fields.walk,
+        {
+          writer,
+          at: ctx.meta.getSnapshotTs(),
+          inserting: walked.flatMap(({ inserting }) => inserting),
+          fields: asked,
+          records: walked.map(({ at, fields }) => {
+            const pushed = request.records[at];
+            return {
+              counter: pushed?.counter ?? 0,
+              clock: pushed?.clock ?? 0,
+              minted: pushed?.minted ?? 0,
+              seq: at + 1,
+              rows: fields.map(({ ref, row }) => ({
+                field: slots.get(ref) ?? 0,
+                row: row ?? new ArrayBuffer(0),
+              })),
+            };
+          }),
+        },
+        { useStaleSnapshot: true },
+      );
+      marks.add("walk", walking);
+      const views: { at: number; seen: Prepared["seen"] }[] = [];
+      for (const [k, cuts] of walk.records.entries()) {
+        const entry = walked[k];
+        if (entry === undefined) break;
+        views.push({
+          at: entry.at,
+          seen: entry.fields.map(({ ref }, j) => {
+            const cut = cuts[j];
+            return {
+              field: ref,
+              view: {
+                tail: cut?.tail ?? new Handed().wire,
+                started: true,
+                cuts: cut?.step ?? [],
+                through: cut?.own ?? [],
+                ...(cut?.chained === true ? { chained: true } : {}),
+                ...(cut?.rendered === undefined ? {} : { rendered: cut.rendered }),
+                full: false,
+                unstated: false,
+                lagged: false,
+                below: false,
+                ...(cut?.named === undefined ? {} : { named: cut.named }),
+                ...(k === 0 && j === 0 ? { read: walk.read } : {}),
+              },
+            };
+          }),
+        });
+      }
+      return { views, ...(walk.ended === undefined ? {} : { ended: walk.ended }) };
+    };
+    /** {@link Walk}: a kept view's record that begins a run is walked again alone, for the
+     * render and the tail only a walk's first record is answered. */
+    const headed = async (at: number, room: number): Promise<void> => {
+      const entry = prepared.get(at);
+      if (entry === undefined || entry.head || room - Push.#RUN < 2) return;
+      const { views, ended } = await viewed(
+        [{ at, fields: entry.fields, inserting: entry.inserting }],
+        (row) => gathered.get(`${row.table}\u0000${row.rowId}`)?.row ?? null,
+      );
+      const view = views[0];
+      Transport.why("prepare", at, 1, "headed", views.length, ended ?? "end");
+      if (view === undefined) prepared.delete(at);
+      else prepared.set(at, { ...entry, seen: view.seen, prior: new Map(), head: true });
     };
     const prepare = async (from: number, room: number): Promise<void> => {
       const module = Transport.module(request.records[from]?.functionName ?? "");
@@ -455,23 +551,9 @@ export class Push {
         Transport.why("prepare", from, run.length, "null");
         return;
       }
-      const slots = new Map<string, number>();
-      const asked: { field: string; kind: unknown; digest: string; tail?: Tailed }[] = [];
       const walked: typeof run = [];
       for (const entry of run) {
         if (entry.fields.some(({ row }) => row === undefined)) break;
-        for (const { table, rowId, field, ref } of entry.fields) {
-          if (slots.has(ref)) continue;
-          slots.set(ref, asked.length);
-          const tail = tails.get(ref)?.wire;
-          const value = fieldValue(rows.get(`${table}\u0000${rowId}`) ?? {}, field);
-          asked.push({
-            field: ref,
-            kind: kinds.get(table)?.get(field),
-            digest: hashValue(Domain.PLAIN, value ?? null),
-            ...(tail === undefined ? {} : { tail }),
-          });
-        }
         walked.push(entry);
       }
       if (walked.length < 2) {
@@ -479,60 +561,7 @@ export class Push {
         Transport.why("prepare", from, run.length, "unwritten");
         return;
       }
-      const walking = marks.now();
-      const walk = await guarded.runQuery(
-        component.fields.walk,
-        {
-          writer,
-          at: snapshot,
-          inserting: walked.flatMap(({ inserting }) => inserting),
-          fields: asked,
-          records: walked.map(({ at, fields }) => {
-            const pushed = request.records[at];
-            return {
-              counter: pushed?.counter ?? 0,
-              clock: pushed?.clock ?? 0,
-              minted: pushed?.minted ?? 0,
-              seq: at + 1,
-              rows: fields.map(({ ref, row }) => ({
-                field: slots.get(ref) ?? 0,
-                row: row ?? new ArrayBuffer(0),
-              })),
-            };
-          }),
-        },
-        { useStaleSnapshot: true },
-      );
-      marks.add("walk", walking);
-      const { ended } = walk;
-      const views: { at: number; seen: Prepared["seen"] }[] = [];
-      for (const [k, cuts] of walk.records.entries()) {
-        const entry = walked[k];
-        if (entry === undefined) break;
-        views.push({
-          at: entry.at,
-          seen: entry.fields.map(({ ref }, j) => {
-            const cut = cuts[j];
-            return {
-              field: ref,
-              view: {
-                tail: cut?.tail ?? new Handed().wire,
-                started: true,
-                cuts: cut?.step ?? [],
-                through: cut?.own ?? [],
-                ...(cut?.chained === true ? { chained: true } : {}),
-                ...(cut?.rendered === undefined ? {} : { rendered: cut.rendered }),
-                full: false,
-                unstated: false,
-                lagged: false,
-                below: false,
-                ...(cut?.named === undefined ? {} : { named: cut.named }),
-                ...(k === 0 && j === 0 ? { read: walk.read } : {}),
-              },
-            };
-          }),
-        });
-      }
+      const { views, ended } = await viewed(walked, (row) => rows.get(key(row)) ?? null);
       Transport.why("prepare", from, run.length, "viewed", views.length, ended ?? stop);
       if (views.length < 2) {
         scan.barren(from + views.length + 1);
@@ -553,7 +582,14 @@ export class Push {
           if (before !== undefined) prior.set(ref, before);
           last.set(ref, at);
         }
-        prepared.set(at, { seen: views[k]?.seen ?? [], names: fields.map(key), prior });
+        prepared.set(at, {
+          seen: views[k]?.seen ?? [],
+          names: fields.map(key),
+          prior,
+          fields,
+          inserting: walked[k]?.inserting ?? [],
+          head: k === 0,
+        });
       }
     };
     let most: Partial<Usage> = {};
@@ -636,6 +672,8 @@ export class Push {
         shared = true;
         if (stale(at, at)) prepared.delete(at);
         if (!prepared.has(at)) await prepare(at, room);
+        else if (prepared.has(at + 1) && at + 1 < bound && !stale(at + 1, at))
+          await headed(at, room);
         if (prepared.has(at) && prepared.has(at + 1) && at + 1 < bound) {
           const records: RunRequest["records"] = [];
           const held: {

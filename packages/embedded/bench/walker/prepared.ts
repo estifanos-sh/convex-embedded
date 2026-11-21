@@ -10,6 +10,8 @@
  * the model's run bases each chained field as the run transport does ({@link Chain}). A record's
  * value is the one a fresh prepare at it would answer when it is every char its field's records
  * up to it typed, so a view kept past a run's end that bases a record on anything else differs.
+ * The walk answers its first record a render, as `fields/walk` does, so a run whose first record
+ * is handed none would view it again to render it.
  */
 import { componentsGeneric, getFunctionName } from "convex/server";
 import { v } from "convex/values";
@@ -46,6 +48,7 @@ interface Counts {
   runs: number;
   settled: number;
   differ: number;
+  unrendered: number;
 }
 
 const nameOf = (reference: object): string => {
@@ -66,7 +69,14 @@ const insert = (offset: number, after: string): Cut => ({
 });
 
 class Model {
-  readonly counts: Counts = { rows: 0, walked: 0, runs: 0, settled: 0, differ: 0 };
+  readonly counts: Counts = {
+    rows: 0,
+    walked: 0,
+    runs: 0,
+    settled: 0,
+    differ: 0,
+    unrendered: 0,
+  };
 
   constructor(
     private readonly short: number,
@@ -121,7 +131,7 @@ class Model {
       this.counts.walked += records.length;
       const walked = new Set<number>();
       return {
-        records: records.map(({ seq, rows }) => {
+        records: records.map(({ seq, rows }, k) => {
           const at = seq - 1;
           const first = !walked.has(this.row(at));
           walked.add(this.row(at));
@@ -130,6 +140,7 @@ class Model {
             step: first && typed.length > 0 ? [insert(0, typed)] : [],
             own: [insert(typed.length, char(at))],
             chained: true,
+            ...(k === 0 ? { rendered: [] } : {}),
           }));
         }),
         read: {},
@@ -150,6 +161,8 @@ class Model {
     const taken = Math.min(this.short, run.records.length);
     this.counts.runs += 1;
     this.counts.settled += taken;
+    if (run.records[0]?.seen.some(({ view }) => !("rendered" in view)) === true)
+      this.counts.unrendered += 1;
     const read = new Map(run.rows.map((held) => [`${held.table}\u0000${held.rowId}`, held]));
     const chain = new Chain(run.chain);
     const answers: Replayed[] = [];
@@ -310,6 +323,11 @@ export class PreparedCost {
       flat &&= pass;
       lines.push(
         `gate ${JSON.stringify({ item: "S8", gate: "push prepare kept views (TS)", unit: `records whose value differs from a fresh prepare's, ${layout}, runs of ${k} ending ${why}`, records: 10 * n, at: kept.differ, whole: whole.differ, runs: [kept.runs, whole.runs], walked: kept.walked, bound: "0", pass })}`,
+      );
+      const headed = kept.unrendered === 0 && whole.unrendered === 0;
+      flat &&= headed;
+      lines.push(
+        `gate ${JSON.stringify({ item: "S8", gate: "push prepare kept views (TS)", unit: `runs whose first record is handed no render, ${layout}, runs of ${k} ending ${why}`, records: 10 * n, at: kept.unrendered, whole: whole.unrendered, runs: [kept.runs, whole.runs], walked: kept.walked, bound: "0", pass: headed })}`,
       );
     }
     return { lines, flat };

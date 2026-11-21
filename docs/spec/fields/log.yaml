@@ -1520,7 +1520,10 @@ Walk:
     the run's rows, is answered too the render and the tail its own view would answer it (Rendered,
     Shown), from what is shown raised by its row, before its row is admitted, so a run whose first
     record renders views that record no more than a record alone, and its push opens no field its
-    view opened; a later record renders once the rows before it are logged. The record takes that
+    view opened; a later record renders once the rows before it are logged. A run its call forms
+    of records an earlier walk viewed, past a run that ended short of them (mutations/replay.yaml,
+    Runs), walks its first record again alone, over the tails the call holds then, so it too is
+    answered the render and tail of a first record and based on its row's stored value. The record takes that
     render and tail only when it renders: the tail was read off the transaction, and a record that
     does not render hands its push no bound its call's other tails were not read to.
   from: [Tail, Delta, Faithful, Unplaced, mutations/replay.Runs, principles.Cost]
