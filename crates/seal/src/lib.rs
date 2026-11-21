@@ -18,6 +18,7 @@ pub mod layout;
 mod log;
 mod message;
 mod seed;
+mod text;
 mod wrap;
 
 pub use code::{CODE, Code, label, unlabel};
@@ -31,6 +32,7 @@ pub use key::{Device, Holder, KEY_ID, Key, agreement};
 pub use log::{Coded, Held, Labeled, Log, Recipient, committed};
 use message::Message;
 pub use seed::Seed;
+pub use text::Fingerprint;
 pub use wrap::{unwrap, wrap};
 
 type Kem = hpke::kem::X25519HkdfSha256;

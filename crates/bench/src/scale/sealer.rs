@@ -33,6 +33,7 @@ mod moved;
 mod readded;
 mod resent;
 mod succession;
+mod texts;
 
 const TABLE: &str = "vaults";
 const FIELD: (&str, &str) = ("secrets", "salary");
@@ -2721,6 +2722,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     pass &= moved::run(&mut lines)?;
     pass &= resent::run(&mut lines)?;
     pass &= readded::run(&mut lines)?;
+    pass &= texts::run(&mut lines);
     for (name, unit, n, m, flat) in rows {
         let held = if flat { n == m } else { m <= 11 * n.max(1) };
         pass &= held;
