@@ -306,6 +306,8 @@ struct Tally {
     holds: u64,
     refused: u64,
     heal_bytes: u64,
+    /// Frames written to a link that closed before they crossed it.
+    lost: u64,
 }
 
 struct Peer {
@@ -434,8 +436,16 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         }
         for (a, b) in closing {
             open.remove(&(a, b));
-            pipes.remove(&(a, b));
-            pipes.remove(&(b, a));
+            for pipe in [(a, b), (b, a)] {
+                for bytes in pipes.remove(&pipe).into_iter().flatten() {
+                    tally.lost += messages(&bytes)
+                        .iter()
+                        .filter(|message| {
+                            matches!(message, remote::link::wire::Message::Frame { .. })
+                        })
+                        .count() as u64;
+                }
+            }
             for (me, far) in [(a, b), (b, a)] {
                 let peer = peers.get_mut(me).ok_or("a peer")?;
                 peer.links
@@ -570,6 +580,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
                 let bytes = remote::link::wire::Message::Frame {
                     prior: None,
                     frame: forged,
+                    past: Vec::new(),
                 }
                 .encode();
                 for to in 2..config.members {
@@ -850,6 +861,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         "causalViolations": tally.violations,
         "carriedViolations": tally.carried_violations,
         "framesPerRecord": frames as f64 / records,
+        "lostFrames": tally.lost,
         "framesFloor": config.members - 1,
         "duplicatesPerRecord": duplicates as f64 / records,
         "offTree": off_tree,

@@ -48,10 +48,13 @@ pub enum Message {
         vector: Vec<Entry>,
     },
     /// An effect frame, with what its author's chain stood at before it where the far end may not
-    /// hold the frame before it.
+    /// hold the frame before it, and its barrier: each author's counter, below the frame's stamp,
+    /// the sender holds and does not know the far end holds or will hold before it, which the far
+    /// end holds before it places the frame (docs/spec/sync/peers.yaml, Link).
     Frame {
         prior: Option<Prior>,
         frame: Frame,
+        past: Vec<(u32, u64)>,
     },
     Verdict(Verdict),
     /// The end's distance to the deployment, re-sent on its lane's events.
@@ -67,34 +70,26 @@ pub enum Message {
     },
     /// The deployment admitted each author's records through a counter, as the sender heard it.
     Admitted(Vec<(u32, u64)>),
-    /// The end's vector again, as `hello` carries it, and whether the link is in its tree: the
-    /// far end streams its lack from it where the link is in both ends' trees, then answers
-    /// `Lacked`. An end asks over one link at a time, so each lack it takes starts from what the
-    /// ones before it brought.
-    Have {
-        vector: Vec<Entry>,
-        tree: bool,
-    },
-    /// The lack a `have` asked for is streamed, before this on the stream, or none was, the link
-    /// not being in this end's tree.
-    Lacked {
-        streamed: bool,
-    },
-    /// The link joined or left this end's tree, or, as an `answer`, the far end's place for it
-    /// when a leave reached it: a leave is answered, and an answer never is, so frames the far
-    /// end sent before it heard the leave are known to have crossed by the answer.
-    Tree {
-        tree: bool,
-        answer: bool,
-    },
+    /// docs/spec/sync/peers.yaml, Link: the end takes each author's frames from the far end,
+    /// those past the counter first, in stamp order, then each as the far end places it.
+    Take(Vec<(u32, u64)>),
+    /// The end stops taking each author's frames from the far end, answered `Left`.
+    Leave(Vec<u32>),
+    /// The far end wrote each author's frames through the counter before this, and no more.
+    Left(Vec<(u32, u64)>),
+    /// The end holds each author's frames through the counter: an author who left, whose frames
+    /// the end that lacks them takes from the one that holds them.
+    Holds(Vec<(u32, u64)>),
 }
 
-fn prior(out: &mut Writer, prior: Option<Prior>) {
+/// A frame's prior, its tag past 3 where a barrier follows the frame, which most frames lack.
+fn prior(out: &mut Writer, prior: Option<Prior>, barrier: bool) {
+    let past = if barrier { 3 } else { 0 };
     match prior {
-        None => out.byte(0),
-        Some(Prior::First) => out.byte(1),
+        None => out.byte(past),
+        Some(Prior::First) => out.byte(past + 1),
         Some(Prior::After(chain)) => {
-            out.byte(2);
+            out.byte(past + 2);
             out.raw(&chain);
         }
     }
@@ -155,10 +150,14 @@ impl Message {
             Self::Frame {
                 prior: given,
                 frame,
+                past,
             } => {
                 out.u64(1);
-                prior(out, *given);
+                prior(out, *given, !past.is_empty());
                 frame.encode(out);
+                if !past.is_empty() {
+                    pairs(out, past);
+                }
             }
             Self::Verdict(verdict) => {
                 out.u64(2);
@@ -189,19 +188,21 @@ impl Message {
                 out.u64(6);
                 pairs(out, admitted);
             }
-            Self::Have { vector, tree } => {
+            Self::Take(take) => {
                 out.u64(7);
-                entries(out, vector);
-                out.bool(*tree);
+                pairs(out, take);
             }
-            Self::Lacked { streamed } => {
+            Self::Leave(authors) => {
                 out.u64(8);
-                out.bool(*streamed);
+                out.list(authors, &mut |out, author| out.u32(*author));
             }
-            Self::Tree { tree, answer } => {
+            Self::Left(left) => {
                 out.u64(9);
-                out.bool(*tree);
-                out.bool(*answer);
+                pairs(out, left);
+            }
+            Self::Holds(holds) => {
+                out.u64(10);
+                pairs(out, holds);
             }
         }
     }
@@ -209,20 +210,24 @@ impl Message {
     /// Decodes one message's body.
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut input = Reader::new(bytes);
-        let message = match input.tag(10)? {
+        let message = match input.tag(11)? {
             0 => Self::Hello {
                 vector: decode_entries(&mut input)?,
             },
             1 => {
-                let prior = match input.tag(3)? {
+                let tag = input.tag(6)?;
+                let prior = match tag % 3 {
                     0 => None,
                     1 => Some(Prior::First),
                     _ => Some(Prior::After(input.array::<8>()?)),
                 };
-                Self::Frame {
-                    prior,
-                    frame: Frame::decode(&mut input)?,
-                }
+                let frame = Frame::decode(&mut input)?;
+                let past = if tag >= 3 {
+                    decode_pairs(&mut input)?
+                } else {
+                    Vec::new()
+                };
+                Self::Frame { prior, frame, past }
             }
             2 => Self::Verdict(Verdict {
                 author: input.u32()?,
@@ -259,22 +264,19 @@ impl Message {
                     push: Box::new(push),
                 }
             }
-            6 => Self::Admitted(input.list(&mut |input| Ok((input.u32()?, input.u64()?)))?),
-            7 => Self::Have {
-                vector: decode_entries(&mut input)?,
-                tree: input.bool()?,
-            },
-            8 => Self::Lacked {
-                streamed: input.bool()?,
-            },
-            _ => Self::Tree {
-                tree: input.bool()?,
-                answer: input.bool()?,
-            },
+            6 => Self::Admitted(decode_pairs(&mut input)?),
+            7 => Self::Take(decode_pairs(&mut input)?),
+            8 => Self::Leave(input.list(&mut |input| input.u32())?),
+            9 => Self::Left(decode_pairs(&mut input)?),
+            _ => Self::Holds(decode_pairs(&mut input)?),
         };
         input.finish()?;
         Ok(message)
     }
+}
+
+fn decode_pairs(input: &mut Reader<'_>) -> Result<Vec<(u32, u64)>, Refusal> {
+    input.list(&mut |input| Ok((input.u32()?, input.u64()?)))
 }
 
 fn decode_entries(input: &mut Reader<'_>) -> Result<Vec<Entry>, Refusal> {

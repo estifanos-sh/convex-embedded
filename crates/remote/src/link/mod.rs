@@ -7,9 +7,13 @@
 //!
 //! - `hello` carries the end's vector with each author's chain; its distance, the deployment's
 //!   admissions as it heard them and the link notes it holds follow it;
-//! - a link that joins the tree asks the far end for its vector and streams what it lacks in
-//!   stamp order, which is causal; frames queued for a link that does not take bytes coalesce,
-//!   each only under its own author's later frame;
+//! - an end takes each author's frames over one link, its upstream for the author, which it
+//!   chooses alone: the tree's way toward the author, or for an author who left the tree
+//!   neighbour that holds the most of it; a switch is answered, so the old link's frames land
+//!   before the new one streams;
+//! - each frame carries a barrier, what precedes it that the far end is not known to hold, and
+//!   the far end places it once it holds them; frames queued for a link that does not
+//!   take bytes coalesce, each only under the end's own later frame with the same barrier;
 //! - a record to push crosses a link only by custody or need, in format (a);
 //! - a record waits to be pushed for its insert dependencies, until each is admitted, or its
 //!   record arrives and is admitted, or a note names its author and its author leaves the link
@@ -88,18 +92,24 @@ pub struct Counts {
 /// may (docs/spec/runtime/limits/), so a longer one is refused `limit`.
 const BOUND: usize = value::Limits::BYTES_WRITTEN + value::Limits::FUNCTION_ARGUMENT_BYTES;
 
+/// What precedes a frame that the far end is not known to hold, each other author's counter
+/// (docs/spec/sync/peers.yaml, Link).
+type Barrier = Vec<(u32, u64)>;
+
 /// An author's cell: `(author, table, row, field)`.
 type Cell = (u32, String, String, String);
 
-/// Frames queued for a link that does not take bytes yet, coalesced: a frame every cell of which
-/// a later queued frame of its author writes, and that inserts, deletes, needs and holds nothing,
-/// is dropped. Only its author's later frame supersedes it, and only with no other author's frame
-/// queued between them: the far end places a read's frames in one commit but a stream's reads
-/// split anywhere, so a frame of another author placed after the dropped one never stands
-/// without the frame its author held.
+/// Frames queued for a link that does not take bytes yet, coalesced: a frame this end authored,
+/// every cell of which a later queued frame it authored writes, and that inserts, deletes, needs
+/// and holds nothing, is dropped. Only the end's own later frame supersedes it, with no other
+/// author's frame queued between them and the same barrier: a frame the end authored follows
+/// every frame it held, so nothing queued before the run is ordered after it, and an equal
+/// barrier means no frame the far end lacks lies between the two, so the later one waits on
+/// nothing the dropped one did not and a frame that follows the dropped one waits on all the
+/// later one waits on (docs/spec/sync/peers.yaml, Link).
 #[derive(Default)]
 struct Queue {
-    frames: Vec<Option<Frame>>,
+    frames: Vec<Option<(Frame, Barrier)>>,
     live: Vec<usize>,
     cells: FxHashMap<Cell, usize>,
     /// The author of the last frame queued and where its run of frames begins.
@@ -150,8 +160,9 @@ const fn rank(frame: &Frame) -> (u64, u32, u64) {
 }
 
 impl Queue {
-    fn push(&mut self, frame: Frame) -> u64 {
+    fn push(&mut self, me: u32, frame: Frame, past: Barrier) -> u64 {
         let (written, _) = cells(&frame);
+        let own = frame.author == me;
         let at = self.frames.len();
         let start = match self.run {
             Some((author, start)) if author == frame.author => start,
@@ -176,20 +187,21 @@ impl Queue {
             let Some(slot) = self.frames.get_mut(before) else {
                 continue;
             };
-            if slot
-                .as_ref()
-                .is_some_and(|earlier| cells(earlier).1 && rank(earlier) < rank(&frame))
+            if own
+                && slot.as_ref().is_some_and(|(earlier, before)| {
+                    cells(earlier).1 && rank(earlier) < rank(&frame) && *before == past
+                })
             {
                 *slot = None;
                 dropped += 1;
             }
         }
         self.live.push(written.len());
-        self.frames.push(Some(frame));
+        self.frames.push(Some((frame, past)));
         dropped
     }
 
-    fn take(&mut self) -> Vec<Frame> {
+    fn take(&mut self) -> Vec<(Frame, Barrier)> {
         self.cells.clear();
         self.live.clear();
         self.run = None;
@@ -207,16 +219,13 @@ struct Link {
     peer: Key,
     /// The far end's `hello` arrived.
     hello: bool,
-    /// Whether the far end last said the link is in its tree: frames cross a link only while it is
-    /// in both ends' trees (docs/spec/sync/peers.yaml, Tree).
-    theirs: Theirs,
-    /// This end's ask for the lack over the link.
-    ask: Ask,
-    /// This end said the link left its tree and the far end has not answered: frames arriving
-    /// meanwhile crossed before the leave was heard.
-    leaving: bool,
-    /// A `lacked` owed the far end, written after the frames queued before it.
-    owed: Option<bool>,
+    /// The authors the far end takes from this end (docs/spec/sync/peers.yaml, Link).
+    takes: BTreeSet<u32>,
+    /// The authors the far end left, each `left` owed it after the frames queued before it.
+    owed: Vec<u32>,
+    /// Frames that arrived and wait for their barrier, or for a frame before them on the link
+    /// that precedes them, in arrival order.
+    waiting: Vec<Waiting>,
     /// What the far end holds or dropped as superseded, an author's last counter.
     far: BTreeMap<u32, u64>,
     /// The last counter of each author this end wrote to the stream.
@@ -232,26 +241,28 @@ struct Link {
     carried: BTreeSet<(u32, u64)>,
 }
 
-/// The far end's word on the link's place in its tree.
+/// Where this end takes an author's frames from (docs/spec/sync/peers.yaml, Link).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Theirs {
-    Out,
-    /// In its tree; `synced` once this end streamed it its lack from the vector its `have`
-    /// brought, the link in both trees: only then is what it holds known, so only then is a frame
-    /// forwarded to it, which could otherwise pass one it lacks.
-    In {
-        synced: bool,
-    },
+enum Up {
+    /// `take` went over the link: the author's frames come over it alone.
+    Taking(u32),
+    /// `leave` went over the link, its `left` not yet in: frames still in flight come over it.
+    Leaving(u32),
 }
 
-/// This end's ask for the far end's lack since the link joined its tree.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Ask {
-    Idle,
-    /// The `have` is out, its `lacked` not yet in.
-    Out,
-    /// A `lacked` that streamed answered it.
-    Took,
+impl Up {
+    const fn link(self) -> u32 {
+        match self {
+            Self::Taking(link) | Self::Leaving(link) => link,
+        }
+    }
+}
+
+/// A frame that arrived over a link and is not yet placed.
+struct Waiting {
+    frame: Frame,
+    given: Option<Given>,
+    past: Barrier,
 }
 
 /// A record this member may push: its own, queued and not yet admitted, or another member's
@@ -275,9 +286,15 @@ pub struct Links {
     /// since this end began, so one no link reaches has left (docs/spec/sync/peers.yaml, Return).
     framed: BTreeSet<u32>,
     tree: BTreeSet<u32>,
+    /// The spanning tree this end holds, each link as its two keys in order.
+    spanning: BTreeSet<(Key, Key)>,
     reached: BTreeSet<Key>,
-    /// The link whose `have` is out, its `lacked` not yet in: one at a time.
-    asking: Option<u32>,
+    /// The link each author's frames come over, and the counter a `left` brought each author's
+    /// frames through, which the next `take` starts past.
+    upstreams: BTreeMap<u32, Up>,
+    floors: BTreeMap<u32, u64>,
+    /// Each author's last counter the session holds, with that frame's stamp.
+    held: BTreeMap<u32, (u64, u64)>,
     /// The deployment's admission vector as this end heard it.
     admitted: BTreeMap<u32, u64>,
     records: BTreeMap<(u32, u64), Record>,
@@ -298,6 +315,15 @@ impl Links {
         key: Key,
         lane: bool,
     ) -> Result<Self, StorageError> {
+        let vector = store.session().vector()?;
+        let mut held = BTreeMap::new();
+        for (author, counter) in &vector {
+            let stamp = store
+                .session()
+                .frame(*author, *counter)?
+                .map_or_default(|frame| frame.stamp);
+            held.insert(*author, (*counter, stamp));
+        }
         Ok(Self {
             me,
             key,
@@ -306,15 +332,13 @@ impl Links {
             notes: BTreeMap::new(),
             generation: 0,
             authors: BTreeMap::from([(me, key)]),
-            framed: store
-                .session()
-                .vector()?
-                .into_iter()
-                .map(|(author, _)| author)
-                .collect(),
+            framed: vector.iter().map(|(author, _)| *author).collect(),
             tree: BTreeSet::new(),
+            spanning: BTreeSet::new(),
             reached: BTreeSet::from([key]),
-            asking: None,
+            upstreams: BTreeMap::new(),
+            floors: BTreeMap::new(),
+            held,
             admitted: BTreeMap::new(),
             records: BTreeMap::new(),
             pushing: BTreeSet::new(),
@@ -364,10 +388,9 @@ impl Links {
             Link {
                 peer,
                 hello: false,
-                theirs: Theirs::Out,
-                ask: Ask::Idle,
-                leaving: false,
-                owed: None,
+                takes: BTreeSet::new(),
+                owed: Vec::new(),
+                waiting: Vec::new(),
                 far: BTreeMap::new(),
                 sent: BTreeMap::new(),
                 distance: UNREACHED,
@@ -408,9 +431,7 @@ impl Links {
         let Some(gone) = self.ends.remove(&link) else {
             return Ok(());
         };
-        if self.asking == Some(link) {
-            self.asking = None;
-        }
+        self.upstreams.retain(|_, up| up.link() != link);
         self.note(gone.peer, false);
         self.retree(store)
     }
@@ -442,6 +463,10 @@ impl Links {
         let Some(frame) = store.session().send(counter)? else {
             return Ok(());
         };
+        let held = self.held.entry(self.me).or_default();
+        if frame.counter > held.0 {
+            *held = (frame.counter, frame.stamp);
+        }
         self.forward(store, &frame, None)?;
         self.records
             .insert((self.me, counter), Record { frame, push });
@@ -519,27 +544,38 @@ impl Links {
         if let Some(open) = self.ends.get_mut(&link) {
             open.buffer = buffer.get(at..).unwrap_or_default().to_vec();
         }
-        let mut frames = Vec::new();
-        let mut given = Vec::new();
+        let mut arrived = false;
         for message in messages {
             match message {
-                Message::Frame { prior, frame } => {
-                    if let Some(prior) = prior {
-                        given.push(Given {
-                            author: frame.author,
-                            counter: frame.counter,
-                            prior,
-                        });
+                Message::Frame { prior, frame, past } => {
+                    let given = prior.map(|prior| Given {
+                        author: frame.author,
+                        counter: frame.counter,
+                        prior,
+                    });
+                    if self
+                        .upstreams
+                        .get(&frame.author)
+                        .is_none_or(|up| up.link() != link)
+                    {
+                        self.counts.off_tree += 1;
                     }
-                    frames.push(frame);
+                    if let Some(open) = self.ends.get_mut(&link) {
+                        open.waiting.push(Waiting { frame, given, past });
+                        arrived = true;
+                    }
                 }
                 other => {
-                    self.place(store, link, &mut frames, &mut given)?;
+                    if std::mem::take(&mut arrived) {
+                        self.release(store)?;
+                    }
                     self.message(store, link, other)?;
                 }
             }
         }
-        self.place(store, link, &mut frames, &mut given)?;
+        if arrived {
+            self.release(store)?;
+        }
         match ended {
             Some(Some(refusal)) => self.refuse(link, refusal),
             Some(None) => {
@@ -559,42 +595,36 @@ impl Links {
     ) -> Result<(), StorageError> {
         match message {
             Message::Hello { vector } => self.hello(store, link, &vector),
-            Message::Have { vector, tree } => self.have(store, link, &vector, tree),
-            Message::Lacked { streamed } => {
-                if self.asking == Some(link) {
-                    self.asking = None;
-                }
+            Message::Take(take) => self.take(store, link, &take),
+            Message::Leave(authors) => {
                 if let Some(open) = self.ends.get_mut(&link) {
-                    open.ask = if streamed { Ask::Took } else { Ask::Idle };
+                    for author in authors {
+                        open.takes.remove(&author);
+                        open.owed.push(author);
+                    }
                 }
-                self.ask(store)
+                self.flush(store, link)
             }
-            Message::Tree { tree, answer } => {
-                let ours = self.tree.contains(&link);
-                let Some(open) = self.ends.get_mut(&link) else {
-                    return Ok(());
-                };
-                open.theirs = match (tree, open.theirs) {
-                    (false, _) => Theirs::Out,
-                    (true, Theirs::In { synced }) => Theirs::In { synced },
-                    (true, Theirs::Out) => Theirs::In { synced: false },
-                };
-                if !tree && open.ask == Ask::Took {
-                    open.ask = Ask::Idle;
+            Message::Left(left) => {
+                for (author, through) in left {
+                    if self.upstreams.get(&author) == Some(&Up::Leaving(link)) {
+                        self.upstreams.remove(&author);
+                        let floor = self.floors.entry(author).or_default();
+                        *floor = (*floor).max(through);
+                    }
                 }
-                if answer {
-                    open.leaving = false;
-                } else if !tree {
-                    self.send(
-                        link,
-                        Message::Tree {
-                            tree: ours,
-                            answer: true,
-                        }
-                        .encode(),
-                    );
+                self.rechoose();
+                Ok(())
+            }
+            Message::Holds(holds) => {
+                if let Some(open) = self.ends.get_mut(&link) {
+                    for (author, counter) in holds {
+                        let far = open.far.entry(author).or_default();
+                        *far = (*far).max(counter);
+                    }
                 }
-                self.ask(store)
+                self.rechoose();
+                Ok(())
             }
             Message::Frame { .. } => Ok(()),
             Message::Verdict(verdict) => self.verdict(store, verdict, Some(link)),
@@ -669,37 +699,8 @@ impl Links {
         self.distances();
         self.custody();
         self.push();
+        self.rechoose();
         Ok(())
-    }
-
-    /// The far end's vector as it stands now, and whether the link is in its tree: its lack
-    /// streams from it while the link is in both trees, then `lacked` says whether it did.
-    fn have(
-        &mut self,
-        store: &EmbeddedStore,
-        link: u32,
-        vector: &[Entry],
-        tree: bool,
-    ) -> Result<(), StorageError> {
-        if !self.holds(store, link, vector)? {
-            return Ok(());
-        }
-        let streamed = tree && self.tree.contains(&link);
-        if let Some(open) = self.ends.get_mut(&link) {
-            open.theirs = if tree {
-                Theirs::In { synced: streamed }
-            } else {
-                Theirs::Out
-            };
-        }
-        if streamed {
-            self.lack(store, link)?;
-        }
-        if let Some(open) = self.ends.get_mut(&link) {
-            open.owed = Some(streamed);
-        }
-        self.flush(store, link)?;
-        self.ask(store)
     }
 
     /// docs/spec/sync/peers.yaml, Chain: compares the far end's chains with this end's, refusing
@@ -734,54 +735,59 @@ impl Links {
         Ok(true)
     }
 
-    /// Asks for the lack over the first link in both trees that has not brought it since it
-    /// joined, while no other ask is out and every leave is answered: each ask carries the vector
-    /// the lacks and the frames crossing a left link before it brought this end to, so no lack
-    /// streams it a frame already on its way.
-    fn ask(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
-        if self.asking.is_some() || self.ends.values().any(|open| open.leaving) {
-            return Ok(());
+    /// Places every waiting frame that may be placed, each link's in one commit, until none
+    /// may: a frame waits until this end holds its barrier and every frame before it on its link
+    /// with a lesser stamp, so each wait is on a frame of a lesser stamp and none is circular.
+    fn release(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
+        loop {
+            let mut moved = false;
+            for link in self.opened_links() {
+                let Some(open) = self.ends.get_mut(&link) else {
+                    continue;
+                };
+                if open.waiting.is_empty() {
+                    continue;
+                }
+                let mut lowest = u64::MAX;
+                let mut ready = Vec::new();
+                let mut kept = Vec::new();
+                for waiting in std::mem::take(&mut open.waiting) {
+                    let stamp = waiting.frame.stamp;
+                    let holds = waiting.past.iter().all(|(author, counter)| {
+                        self.held
+                            .get(author)
+                            .is_some_and(|(through, _)| through >= counter)
+                    });
+                    if holds && stamp < lowest {
+                        ready.push(waiting);
+                    } else {
+                        lowest = lowest.min(stamp);
+                        kept.push(waiting);
+                    }
+                }
+                open.waiting = kept;
+                if !ready.is_empty() {
+                    moved = true;
+                    self.place(store, link, ready)?;
+                }
+            }
+            if !moved {
+                return Ok(());
+            }
         }
-        let Some(link) = self.tree.iter().copied().find(|link| {
-            self.ends
-                .get(link)
-                .is_some_and(|open| open.theirs != Theirs::Out && open.ask == Ask::Idle)
-        }) else {
-            return Ok(());
-        };
-        let bytes = Message::Have {
-            vector: Self::vector(store)?,
-            tree: true,
-        }
-        .encode();
-        self.counts.hellos += 1;
-        self.counts.hello_bytes += bytes.len() as u64;
-        if let Some(open) = self.ends.get_mut(&link) {
-            open.ask = Ask::Out;
-        }
-        self.asking = Some(link);
-        self.send(link, bytes);
-        Ok(())
     }
 
-    /// Places the frames a read gathered in one commit, refusing the link on a fork, and sends
-    /// each on along the tree.
+    /// Places the frames `ready` in one commit, refusing the link on a fork, and sends each on
+    /// to the links whose far ends take its author from this end.
     fn place(
         &mut self,
         store: &EmbeddedStore,
         link: u32,
-        frames: &mut Vec<Frame>,
-        given: &mut Vec<Given>,
+        ready: Vec<Waiting>,
     ) -> Result<(), StorageError> {
-        if frames.is_empty() {
-            return Ok(());
-        }
-        let taken = std::mem::take(frames);
-        if !self.tree.contains(&link) && self.ends.get(&link).is_none_or(|open| !open.leaving) {
-            self.counts.off_tree += taken.len() as u64;
-        }
-        let placed = store.session().place(&taken, given)?;
-        given.clear();
+        let given: Vec<Given> = ready.iter().filter_map(|waiting| waiting.given).collect();
+        let taken: Vec<Frame> = ready.into_iter().map(|waiting| waiting.frame).collect();
+        let placed = store.session().place(&taken, &given)?;
         self.counts.duplicates += placed.skipped as u64;
         if !placed.forked.is_empty() {
             self.refuse(link, Refusal::Identity);
@@ -789,6 +795,7 @@ impl Links {
         }
         let mut rows = Vec::new();
         let mut known = false;
+        let mut rose = BTreeMap::new();
         for frame in &taken {
             if let Some(open) = self.ends.get_mut(&link) {
                 let far = open.far.entry(frame.author).or_default();
@@ -798,6 +805,17 @@ impl Links {
             }
             self.via.insert(frame.author, link);
             known |= self.framed.insert(frame.author);
+            let held = self.held.entry(frame.author).or_default();
+            if frame.counter > held.0 {
+                *held = (frame.counter, frame.stamp);
+                if self
+                    .authors
+                    .get(&frame.author)
+                    .is_none_or(|key| !self.reached.contains(key))
+                {
+                    rose.insert(frame.author, frame.counter);
+                }
+            }
             for image in &frame.images {
                 let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
                 rows.push((table.clone(), row_id.clone()));
@@ -818,6 +836,14 @@ impl Links {
             .collect();
         for verdict in &decided {
             self.decide(store, verdict)?;
+        }
+        if !rose.is_empty() {
+            let bytes = Message::Holds(rose.into_iter().collect()).encode();
+            for other in self.tree.clone() {
+                if other != link {
+                    self.send(other, bytes.clone());
+                }
+            }
         }
         if known {
             self.push();
@@ -1062,86 +1088,157 @@ impl Links {
         self.flush_all(store)
     }
 
-    /// Queues `frame` for every link in both trees but `from` whose far end lacks it; a far end
-    /// that lacks a frame of its author before it is streamed its whole lack instead, which
-    /// carries the frame in its causal place.
+    /// Queues `frame` for every link but `from` whose far end takes its author from this end and
+    /// lacks it, with its barrier.
     fn forward(
         &mut self,
         store: &EmbeddedStore,
         frame: &Frame,
         from: Option<u32>,
     ) -> Result<(), StorageError> {
-        for link in self.tree.clone() {
+        for link in self.opened_links() {
             if Some(link) == from {
                 continue;
             }
-            let Some(open) = self.ends.get_mut(&link) else {
+            let Some(open) = self.ends.get(&link) else {
                 continue;
             };
             let far = open.far.get(&frame.author).copied().unwrap_or_default();
-            if open.theirs != (Theirs::In { synced: true })
-                || open.peer == self.authors.get(&frame.author).copied().unwrap_or_default()
-                || far >= frame.counter
-            {
+            if !open.takes.contains(&frame.author) || far >= frame.counter {
                 continue;
             }
-            if far + 1 < frame.counter {
-                self.lack(store, link)?;
+            let past = self.barrier(store, link, frame)?;
+            let Some(open) = self.ends.get_mut(&link) else {
                 continue;
-            }
+            };
             open.far.insert(frame.author, frame.counter);
-            self.counts.coalesced += open.queue.push(frame.clone());
+            self.counts.coalesced += open.queue.push(self.me, frame.clone(), past);
             self.flush(store, link)?;
         }
         Ok(())
     }
 
-    /// Streams what the far end of `link` lacks, in stamp order.
-    fn lack(&mut self, store: &EmbeddedStore, link: u32) -> Result<(), StorageError> {
+    /// `frame`'s barrier on `link`: of each other author, the last frame this end holds whose
+    /// stamp is below the frame's and the far end is not known to hold, nor will before it; the
+    /// author's frames are in stamp order, so the walk down from its last ends at the first below.
+    fn barrier(
+        &self,
+        store: &EmbeddedStore,
+        link: u32,
+        frame: &Frame,
+    ) -> Result<Barrier, StorageError> {
         let Some(open) = self.ends.get(&link) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
-        let far = open.far.clone();
-        let mut lacked = Vec::new();
-        for (author, counter) in store.session().vector()? {
-            let held = far.get(&author).copied().unwrap_or_default();
-            if counter <= held {
+        let mut past = Vec::new();
+        for (author, (last, stamp)) in &self.held {
+            let far = open.far.get(author).copied().unwrap_or_default();
+            if *author == frame.author || *last <= far {
                 continue;
             }
-            for (mut frame, _) in store.session().frames(author, held)? {
-                if author == self.me && frame.stamp == 0 {
+            if *stamp < frame.stamp {
+                past.push((*author, *last));
+                continue;
+            }
+            let mut counter = *last;
+            while counter > far + 1 {
+                counter -= 1;
+                if let Some(earlier) = store.session().frame(*author, counter)?
+                    && earlier.stamp < frame.stamp
+                {
+                    past.push((*author, counter));
+                    break;
+                }
+            }
+        }
+        Ok(past)
+    }
+
+    /// docs/spec/sync/peers.yaml, Link: the far end takes each author's frames from this end past
+    /// a counter: what this end holds past it streams in stamp order, each frame with its
+    /// barrier, the walk over each other author's frames the far end lacks advancing with the
+    /// stamps, then each frame as this end places it.
+    fn take(
+        &mut self,
+        store: &EmbeddedStore,
+        link: u32,
+        take: &[(u32, u64)],
+    ) -> Result<(), StorageError> {
+        let Some(open) = self.ends.get_mut(&link) else {
+            return Ok(());
+        };
+        for (author, after) in take {
+            open.takes.insert(*author);
+            let far = open.far.entry(*author).or_default();
+            *far = (*far).max(*after);
+            let sent = open.sent.entry(*author).or_default();
+            *sent = (*sent).max(*after);
+        }
+        let far = open.far.clone();
+        let takes = open.takes.clone();
+        let mut lacked = Vec::new();
+        let mut others: BTreeMap<u32, Vec<(u64, u64)>> = BTreeMap::new();
+        for (author, (last, _)) in &self.held {
+            let held = far.get(author).copied().unwrap_or_default();
+            if *last <= held {
+                continue;
+            }
+            let asked = take.iter().any(|(of, _)| of == author);
+            for (mut frame, _) in store.session().frames(*author, held)? {
+                if *author == self.me && frame.stamp == 0 {
                     match store.session().send(frame.counter)? {
                         Some(sent) => frame = sent,
                         None => continue,
                     }
                 }
-                lacked.push(frame);
+                if asked {
+                    lacked.push(frame);
+                } else if !takes.contains(author) {
+                    others
+                        .entry(*author)
+                        .or_default()
+                        .push((frame.stamp, frame.counter));
+                }
             }
         }
         lacked.sort_unstable_by_key(rank);
+        let mut at: BTreeMap<u32, usize> = BTreeMap::new();
         let Some(open) = self.ends.get_mut(&link) else {
             return Ok(());
         };
         for frame in lacked {
+            let mut past = Vec::new();
+            for (author, frames) in &others {
+                let next = at.entry(*author).or_default();
+                while frames
+                    .get(*next)
+                    .is_some_and(|(stamp, _)| *stamp < frame.stamp)
+                {
+                    *next += 1;
+                }
+                if let Some((_, counter)) = next.checked_sub(1).and_then(|last| frames.get(last)) {
+                    past.push((*author, *counter));
+                }
+            }
             let far = open.far.entry(frame.author).or_default();
             *far = (*far).max(frame.counter);
-            self.counts.coalesced += open.queue.push(frame);
+            self.counts.coalesced += open.queue.push(self.me, frame, past);
         }
         self.flush(store, link)
     }
 
     /// Writes what `link`'s queue holds, while it takes bytes: each frame with the chain before
-    /// it where the stream did not carry the frame before it.
+    /// it where the stream did not carry the frame before it, then each `left` owed.
     fn flush(&mut self, store: &EmbeddedStore, link: u32) -> Result<(), StorageError> {
         let Some(open) = self.ends.get_mut(&link) else {
             return Ok(());
         };
-        if !open.writable || (open.queue.frames.is_empty() && open.owed.is_none()) {
+        if !open.writable || (open.queue.frames.is_empty() && open.owed.is_empty()) {
             return Ok(());
         }
         let frames = open.queue.take();
         let mut out = Vec::new();
-        for frame in frames {
+        for (frame, past) in frames {
             let before = frame.counter.saturating_sub(1);
             let continues = open.sent.get(&frame.author).copied() == Some(before);
             let prior = if continues {
@@ -1156,13 +1253,17 @@ impl Links {
                 }
             };
             open.sent.insert(frame.author, frame.counter);
-            let bytes = Message::Frame { prior, frame }.encode();
+            let bytes = Message::Frame { prior, frame, past }.encode();
             self.counts.frames += 1;
             self.counts.frame_bytes += bytes.len() as u64;
             out.extend_from_slice(&bytes);
         }
-        if let Some(streamed) = open.owed.take() {
-            out.extend_from_slice(&Message::Lacked { streamed }.encode());
+        if !open.owed.is_empty() {
+            let left = std::mem::take(&mut open.owed)
+                .into_iter()
+                .map(|author| (author, open.sent.get(&author).copied().unwrap_or_default()))
+                .collect();
+            out.extend_from_slice(&Message::Left(left).encode());
         }
         open.writable = false;
         self.send(link, out);
@@ -1232,57 +1333,144 @@ impl Links {
     /// open; a link of this end that joins the tree streams the far end's lack.
     fn retree(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
         let set = self.set();
-        let spanning = tree::span(&set);
-        self.reached = tree::reached(&set, &self.key);
-        let before = std::mem::take(&mut self.tree);
+        self.spanning = tree::span(&set);
+        let before = std::mem::replace(&mut self.reached, tree::reached(&set, &self.key));
+        let was = std::mem::take(&mut self.tree);
         for (link, open) in &self.ends {
             let pair = if self.key < open.peer {
                 (self.key, open.peer)
             } else {
                 (open.peer, self.key)
             };
-            if spanning.contains(&pair) {
+            if self.spanning.contains(&pair) {
                 self.tree.insert(*link);
             }
         }
-        let joined: Vec<u32> = self.tree.difference(&before).copied().collect();
-        let left: Vec<u32> = before.difference(&self.tree).copied().collect();
-        for link in left {
-            if let Some(open) = self.ends.get_mut(&link) {
-                if let Theirs::In { synced } = &mut open.theirs {
-                    *synced = false;
-                }
-                if open.ask == Ask::Took {
-                    open.ask = Ask::Idle;
-                }
-                open.leaving = true;
-                self.send(
-                    link,
-                    Message::Tree {
-                        tree: false,
-                        answer: false,
-                    }
-                    .encode(),
-                );
-            }
-        }
-        for link in joined {
-            if self.ends.contains_key(&link) {
-                self.send(
-                    link,
-                    Message::Tree {
-                        tree: true,
-                        answer: false,
-                    }
-                    .encode(),
-                );
-            }
-        }
-        self.ask(store)?;
+        self.tell(&before, &was);
         self.distances();
         self.custody();
         self.push();
-        Ok(())
+        self.rechoose();
+        self.flush_all(store)
+    }
+
+    /// Tells each tree neighbour what this end holds of each author who left the link set: of
+    /// those who left since `reached`, every neighbour, and of all of them, each link that joined
+    /// the tree since `tree`, so an end choosing where to take a left author's frames knows what
+    /// each neighbour holds of it.
+    fn tell(&mut self, reached: &BTreeSet<Key>, tree: &BTreeSet<u32>) {
+        let left = |key: Option<&Key>| key.is_none_or(|key| !self.reached.contains(key));
+        let mut all = Vec::new();
+        let mut since = Vec::new();
+        for (author, (counter, _)) in &self.held {
+            let key = self.authors.get(author);
+            if *author == self.me || *counter == 0 || !left(key) {
+                continue;
+            }
+            all.push((*author, *counter));
+            if key.is_some_and(|key| reached.contains(key)) {
+                since.push((*author, *counter));
+            }
+        }
+        for link in self.tree.clone() {
+            let told = if tree.contains(&link) { &since } else { &all };
+            if !told.is_empty() {
+                self.send(link, Message::Holds(told.clone()).encode());
+            }
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Link: moves each author's upstream to the one `choose` names, a
+    /// link still open first left and answered, a closed one at once; each `take` starts past
+    /// what this end holds of the author and what the old link's `left` brought.
+    fn rechoose(&mut self) {
+        let mut authors: BTreeSet<u32> = self.authors.keys().copied().collect();
+        authors.extend(self.framed.iter().copied());
+        authors.extend(self.upstreams.keys().copied());
+        for open in self.ends.values() {
+            authors.extend(open.far.keys().copied());
+        }
+        authors.remove(&self.me);
+        let mut takes: BTreeMap<u32, Vec<(u32, u64)>> = BTreeMap::new();
+        let mut leaves: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for author in authors {
+            let want = self.choose(author);
+            match self.upstreams.get(&author).copied() {
+                Some(Up::Leaving(_)) => {}
+                Some(Up::Taking(link)) if Some(link) == want => {}
+                Some(Up::Taking(link)) if self.ends.contains_key(&link) => {
+                    leaves.entry(link).or_default().push(author);
+                    self.upstreams.insert(author, Up::Leaving(link));
+                }
+                _ => {
+                    self.upstreams.remove(&author);
+                    if let Some(link) = want {
+                        let held = self
+                            .held
+                            .get(&author)
+                            .map_or_default(|(counter, _)| *counter);
+                        let floor = self.floors.get(&author).copied().unwrap_or_default();
+                        takes
+                            .entry(link)
+                            .or_default()
+                            .push((author, held.max(floor)));
+                        self.upstreams.insert(author, Up::Taking(link));
+                    }
+                }
+            }
+        }
+        for (link, authors) in leaves {
+            self.send(link, Message::Leave(authors).encode());
+        }
+        for (link, take) in takes {
+            self.send(link, Message::Take(take).encode());
+        }
+    }
+
+    /// The link this end takes `author`'s frames over: the tree's way toward a reached author;
+    /// for one who left, the tree link it takes them over now, unless a tree neighbour holds
+    /// more of it than that link and this end, then the one that holds the most (the least key
+    /// of those).
+    fn choose(&self, author: u32) -> Option<u32> {
+        let toward = |key: Key| {
+            self.tree
+                .iter()
+                .copied()
+                .find(|link| self.ends.get(link).is_some_and(|open| open.peer == key))
+        };
+        if let Some(key) = self.authors.get(&author)
+            && self.reached.contains(key)
+        {
+            return tree::toward(&self.spanning, &self.key, key).and_then(toward);
+        }
+        let mine = self
+            .held
+            .get(&author)
+            .map_or_default(|(counter, _)| *counter);
+        let far = |link: u32| {
+            self.ends
+                .get(&link)
+                .and_then(|open| open.far.get(&author).copied())
+                .unwrap_or_default()
+        };
+        let current = self
+            .upstreams
+            .get(&author)
+            .map(|up| up.link())
+            .filter(|link| self.tree.contains(link));
+        let floor = current.map_or(mine, |link| far(link).max(mine));
+        let best = self
+            .tree
+            .iter()
+            .copied()
+            .filter(|link| far(*link) > floor)
+            .max_by_key(|link| {
+                (
+                    far(*link),
+                    std::cmp::Reverse(self.ends.get(link).map(|open| open.peer)),
+                )
+            });
+        best.or(current)
     }
 
     /// The open links both ends' notes name, each as its two keys in order.
@@ -1302,7 +1490,7 @@ impl Links {
     #[cfg(feature = "bench")]
     #[must_use]
     pub fn spanning(&self) -> BTreeSet<(Key, Key)> {
-        tree::span(&self.set())
+        self.spanning.clone()
     }
 
     /// The distance this end tells `link`, or its own with none: 1 with the lane up, else one

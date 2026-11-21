@@ -46,17 +46,32 @@ Placed:
 
 Link:
   rule: >-
-    Each end sends its version vector at `hello`, a counter an author, and then streams in its own
-    admission order the frames the far end lacks, a heal's lack in stamp order, which is causal,
-    from the vector the far end answers once the link is in both ends' trees (Tree; its vector from
-    before may lag what reached it by other links), and a frame forwarded to a far end that lacks
-    one of its author's before it is that lack streamed instead; frames still queued for a link that takes no
-    bytes yet coalesce, one that inserts, deletes, needs and holds nothing and whose every cell a
-    later queued frame of its author supersedes being dropped, so the batch ends at the vector it
-    brings the far end to. An end's vector names each author's last counter it holds, and each
-    stream carries an author's frames in counter order from the far end's vector, so every frame
-    below it is held or was dropped as superseded; one that reaches the end late, over a second
-    path or a reconnect, is still placed (Placed), and none below the vector is asked for again.
+    Each end sends its version vector at `hello`, a counter an author, and takes each author's
+    frames over one link, its upstream for the author, which it chooses alone (Tree): `take` asks
+    the far end for the author's frames past what this end holds, and the far end streams what it
+    holds of them past that counter, a take's lack in stamp order, which is causal, then each frame
+    of the author as it places it. An end that moves an author's upstream off a link still open
+    sends it `leave` and takes from the new link only past the counter the far end's `left` names,
+    the last of the author's frames it wrote, so the frames in flight land first and each author's
+    frames reach an end over one link at a time: once, in counter order. One author's frames come
+    over one link and another's over another, so each frame carries a barrier, of each other
+    author the last frame the sender holds whose stamp is below the frame's and that it does not
+    know the far end holds or will hold before it (empty on one tree, whose links bring the far end
+    every author on the sender's side), and an end places a frame once it holds the barrier and
+    every frame before it on its link whose stamp is below its own: each wait is on a frame of a
+    lesser stamp, so none is circular, and the frames that end it come over the links the end
+    chose. Frames still queued for a link that takes no bytes yet coalesce: a frame of the end's
+    own that inserts, deletes, needs and holds nothing and whose every cell a later queued frame
+    of its own supersedes, with no other author's frame queued between them and the same barrier,
+    is dropped. A frame the end authored follows every frame it held, so nothing queued before it
+    is ordered after it, and an equal barrier means no frame the far end lacks lies between the
+    two, so a barrier that names the dropped frame is met by the later one, which waits on nothing
+    the dropped one did not; a forwarded frame is never dropped, as another end's barrier may name
+    it while the later one follows a frame placed after it. An end's vector names each author's
+    last counter it holds, and each stream carries an author's frames in counter order past the
+    counter its take named, so every frame below it is held or was dropped as superseded; one that
+    reaches the end late, over a reconnect, is still placed (Placed), and none below the vector is
+    asked for again.
   from: [Effects, Stamp, principles.Events, principles.Cost]
   source:
     - name: Parker et al., Detection of Mutual Inconsistency in Distributed Systems (1983)
@@ -206,18 +221,19 @@ Dialed:
 
 Tree:
   rule: >-
-    A member forwards only along the minimum spanning tree of the session's open links under the weight
-    `fnv(min(a, b), max(a, b))`, recomputed on each link's open or close note, so every end of one link
-    set computes one tree and a forwarded frame reaches each member once. Each end notes its own links'
-    opens and closes, a later generation of its note replacing an earlier, and sends each note it had
-    not held to every link, `hello` carrying all it holds; a link is in the set while both its ends'
-    notes say it is open. Ends whose notes still differ compute different trees, so a frame crosses a
-    link only while it is in both ends' trees: each end says so (`tree`) as the link joins or leaves
-    its tree, a leave answered so frames that crossed before it was heard are known to have, and a
-    frame is forwarded over a link only after its end streamed the lack from the vector the far end
-    sent with the link in both trees (`have`, answered `lacked`). An end asks over one link at a
-    time, each ask carrying the vector the lacks before it brought it to, so two links that join its
-    tree at once never both stream it one lack.
+    An end's upstream for an author in the link set is the next member on its path to the author in
+    the minimum spanning tree of the session's open links under the weight `fnv(min(a, b), max(a,
+    b))`, recomputed on each link's open or close note, so every end of one link set computes one
+    tree and each author's frames flow out from it along the tree. Each end notes its own links'
+    opens and closes, a later generation of its note replacing an earlier, and sends each note it
+    had not held to every link, `hello` carrying all it holds; a link is in the set while both its
+    ends' notes say it is open. Ends whose notes still differ compute different trees and each
+    chooses by its own, which costs an answered switch (Link) and never a second copy of a frame.
+    For an author who left the link set (Return) the upstream stays on its tree link, and moves to
+    the tree neighbour that holds more of the author than that link and this end (the most, then
+    the least key), which each end tells its tree neighbours with `holds` as its count of such an
+    author rises: the frames in flight when the author left reach every member, each asking one
+    neighbour along the tree, with no flood.
   from: [Link, principles.Cost, principles.Events]
   source:
     - name: Kruskal, On the Shortest Spanning Subtree of a Graph (1956)

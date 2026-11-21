@@ -85,3 +85,26 @@ pub(super) fn reached(links: &BTreeSet<(Key, Key)>, from: &Key) -> BTreeSet<Key>
     }
     seen
 }
+
+/// The member next to `from` on the tree `tree`'s path from `from` to `to`.
+#[must_use]
+pub(super) fn toward(tree: &BTreeSet<(Key, Key)>, from: &Key, to: &Key) -> Option<Key> {
+    let mut adjacent: BTreeMap<&Key, Vec<&Key>> = BTreeMap::new();
+    for (a, b) in tree {
+        adjacent.entry(a).or_default().push(b);
+        adjacent.entry(b).or_default().push(a);
+    }
+    let mut first: BTreeMap<Key, Key> = BTreeMap::new();
+    let mut next = vec![from];
+    while let Some(at) = next.pop() {
+        for far in adjacent.get(at).into_iter().flatten() {
+            if **far == *from || first.contains_key(*far) {
+                continue;
+            }
+            let hop = if at == from { **far } else { *first.get(at)? };
+            first.insert(**far, hop);
+            next.push(far);
+        }
+    }
+    first.get(to).copied()
+}
