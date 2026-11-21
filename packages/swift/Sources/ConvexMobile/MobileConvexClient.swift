@@ -143,7 +143,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
   private static func encode(_ args: [String: String]) throws -> [UInt8] {
     var text = "{"
     for (name, json) in args {
-      if text.count > 1 { text += "," }
+      if text.utf8.count > 1 { text += "," }
       text += try String(decoding: JSONEncoder().encode(name), as: UTF8.self) + ":" + json
     }
     do {
