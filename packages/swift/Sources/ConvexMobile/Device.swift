@@ -46,6 +46,9 @@ final class Device: CorePerformer, @unchecked Sendable {
   private var answers: [UInt32: (Result<Wire.CoreAnswer, Error>) -> Void] = [:]
   private var writes: Set<UInt32> = []
   private var edges: [NSObjectProtocol] = []
+  /// Whether the process stands in the background, and whether its store let its lease go there.
+  private var background = false
+  private var suspended = false
   private var watches: [UInt32: Watching] = [:]
   /// Whether `close` began, which a turn's block on the main thread reads before it hands anything.
   private let shut = Shut()
@@ -130,26 +133,35 @@ final class Device: CorePerformer, @unchecked Sendable {
     return device
   }
 
-  /// Fences the store as the application enters the background, for as long as the system lets
-  /// it run, and as it terminates, before `applicationWillTerminate` returns.
+  /// Fences the store as the application, or an extension's host, enters the background, then
+  /// lets its lease go for as long as it stays there, so the process holds no file lock while
+  /// suspended; it is taken again as it returns (docs/spec/storage/owner.yaml, Suspended). As it
+  /// terminates, the store is fenced before `applicationWillTerminate` returns.
   private func observe() {
     let center = NotificationCenter.default
-    edges = [
-      center.addObserver(
-        forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
-      ) { [weak self] _ in
-        guard let self else { return }
-        let fenced = DispatchSemaphore(value: 0)
-        ProcessInfo.processInfo.performExpiringActivity(withReason: "Convex Embedded fences its store") {
-          expired in
-          if expired {
-            fenced.signal()
-            return
-          }
-          self.fence { fenced.signal() }
-          fenced.wait()
+    let background: (Notification) -> Void = { [weak self] _ in
+      guard let self else { return }
+      self.run { self.background = true }
+      let released = DispatchSemaphore(value: 0)
+      ProcessInfo.processInfo.performExpiringActivity(withReason: "Convex Embedded fences its store") {
+        expired in
+        if expired {
+          released.signal()
+          return
         }
-      },
+        self.fence { self.suspend { released.signal() } }
+        released.wait()
+      }
+    }
+    let foreground: (Notification) -> Void = { [weak self] _ in
+      guard let self else { return }
+      self.run { self.resume() }
+    }
+    edges = [
+      center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil, using: background),
+      center.addObserver(forName: .NSExtensionHostDidEnterBackground, object: nil, queue: nil, using: background),
+      center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil, using: foreground),
+      center.addObserver(forName: .NSExtensionHostWillEnterForeground, object: nil, queue: nil, using: foreground),
       center.addObserver(
         forName: UIApplication.willTerminateNotification, object: nil, queue: nil
       ) { [weak self] _ in
@@ -161,8 +173,33 @@ final class Device: CorePerformer, @unchecked Sendable {
     ]
   }
 
+  /// Fences the store; a suspended one wrote nothing since the fence before its suspension.
   private func fence(_ fenced: @escaping () -> Void) {
-    run { self.open({ .flush(call: $0) }, answered: { _ in fenced() }) }
+    run {
+      if self.suspended { return fenced() }
+      self.open({ .flush(call: $0) }, answered: { _ in fenced() })
+    }
+  }
+
+  /// Lets the store's lease go, unless the process returned to the foreground first.
+  private func suspend(_ released: @escaping () -> Void) {
+    run {
+      guard self.background, !self.suspended, let core = self.core else { return released() }
+      self.suspended = true
+      core.suspend { error in
+        if let error { Self.log.error("suspend: \(error.localizedDescription, privacy: .public)") }
+        released()
+      }
+    }
+  }
+
+  private func resume() {
+    background = false
+    guard suspended, let core else { return }
+    suspended = false
+    core.resume { error in
+      if let error { Self.log.error("resume: \(error.localizedDescription, privacy: .public)") }
+    }
   }
 
   static func mark(_ name: String) {

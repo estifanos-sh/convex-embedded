@@ -37,6 +37,7 @@ mod fields;
 mod file;
 mod held;
 mod id;
+#[cfg(not(target_arch = "wasm32"))]
 mod lease;
 mod ledger;
 mod mutation;
@@ -67,7 +68,7 @@ pub(crate) use txn::Txn;
 pub use views::{FieldAt, doc::Builds, doc::Built, doc::Documents, maintenance::MaintenanceStep};
 
 #[cfg(not(target_arch = "wasm32"))]
-use lease::owner_lease;
+use lease::OwnerLease;
 
 static PATH_LOCKS: LazyLock<Guarded<FxHashMap<String, Weak<Guarded<core::Found>>>>> =
     LazyLock::new(|| Guarded::new(FxHashMap::default()));
@@ -131,7 +132,7 @@ pub struct EmbeddedStore {
     operation_lock: Arc<Guarded<core::Found>>,
     emptied: bool,
     #[cfg(not(target_arch = "wasm32"))]
-    owner_lease: Guarded<Option<Arc<lease::OwnerLease>>>,
+    owner_lease: Guarded<Option<Arc<OwnerLease>>>,
     tables: Guarded<FxHashMap<String, Arc<documents::TableRuntime>>>,
     clock: Guarded<Clock>,
     replica_id: Guarded<Option<[u8; 16]>>,

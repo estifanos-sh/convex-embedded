@@ -1,0 +1,38 @@
+# Owner: one open of a store's path at a time, across every process of the device (an app and its
+# extensions through an App Group, two Node processes), and none while its process is suspended.
+
+Lease:
+  rule: >-
+    A native store's open takes its path's lease, an exclusive `flock` on the `.owner` file beside
+    it, before it reads a byte, and holds it until its close finishes. An open of a path another open
+    holds, in this process or another, waits for the lease: the host thread that opens the store
+    blocks in `flock` and opens once the kernel grants it, which it does on the holder's close or
+    on its process's exit, the events the wait ends on; nothing polls or retries. A store in memory
+    takes none, and a browser's store is held by its tabs' leader (runtime/tabs.yaml, Leader). A
+    delete takes the lease without waiting and is refused `EMBEDDED_STORAGE` while any open holds
+    it.
+  from: [principles.Events, principles.OnePath, storage/durability.Atomicity]
+  source:
+    - name: flock(2)
+      what: an advisory lock on an open file description, which a blocked request is granted on the holder's close or exit
+      url: https://man7.org/linux/man-pages/man2/flock.2.html
+
+Suspended:
+  rule: >-
+    On iOS a process is killed (`0xdead10cc`) when it holds a file lock as it is suspended, and the
+    lease is the one lock a store holds. So once the fence of its background edge settles
+    (storage/durability.md, Edges), still inside the background time it holds, the host lets the lease go with
+    the store left open, and takes it again at the foreground edge (`willEnterForeground`, an
+    extension's `NSExtensionHostWillEnterForeground`, React Native's next active notification).
+    Between the two the host's thread hands the core nothing and wakes it at no clock: every call
+    and event waits, and a close takes the lease again first. Taking it again waits as an open
+    does (Lease). The lease file holds the generation of its last take, so the store learns whether
+    another open took the lease meanwhile: if none did, it serves on as it stood; if one did, what
+    the instance holds in memory may no longer be what the path holds, so the instance ends with no
+    write and the core reopens the path, carrying what it was asked (storage/end.md, Reopen). Android kills
+    no process for a lock and lets none go.
+  from: [Lease, storage/durability.Edges, principles.Events, principles.NoLoss]
+  source:
+    - name: Apple, Investigating crashes for SIGKILL, 0xdead10cc
+      what: the system terminates an app that holds a file lock or SQLite database lock during suspension
+      url: https://developer.apple.com/documentation/xcode/sigkill

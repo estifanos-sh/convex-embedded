@@ -32,6 +32,9 @@ pub(crate) enum Event {
         answer: Once<Result<(bool, Vec<u8>), Failure>>,
     },
     Close(Settled<()>),
+    /// docs/spec/storage/owner.yaml, Suspended
+    Suspend(Settled<()>),
+    Resume(Settled<()>),
 }
 
 /// What the core's last turn left owed: more work now (`busy`), or, once idle, the monotonic
@@ -168,14 +171,65 @@ impl Runner {
                 Err(failure) => return Flow::Lost(failure),
             }
         };
-        if let Some(event) = first {
-            self.receive(event);
+        let mut suspend = first.and_then(|event| self.receive(event));
+        while suspend.is_none()
+            && let Ok(event) = self.events.try_recv()
+        {
+            suspend = self.receive(event);
         }
-        while let Ok(event) = self.events.try_recv() {
-            self.receive(event);
+        let mut wake = self.turn();
+        if let Some(answer) = suspend {
+            match self.suspended(answer) {
+                Ok(resumed) => wake = resumed.unwrap_or(wake),
+                Err(failure) => return Flow::Lost(failure),
+            }
         }
-        let wake = self.turn();
         self.finish().map_or(Flow::Continue(wake), Flow::Closed)
+    }
+
+    /// Lets the store's lease go once the turn of every input before the suspension ran, then
+    /// holds every event until a resume or a close, which take the lease again first, waiting for
+    /// any other holder; the core runs no turn and no clock wakes it meanwhile
+    /// (docs/spec/storage/owner.yaml, Suspended). Answers the wake the held events owe, none when
+    /// the lease could not be let go.
+    fn suspended(&mut self, answer: Settled<()>) -> Result<Option<Wake>, Failure> {
+        if let Err(error) = self.core.suspend() {
+            answer.send(Err(error.into()));
+            return Ok(None);
+        }
+        answer.send(Ok(()));
+        let mut held = Vec::new();
+        let resumed = loop {
+            match self.wait(None)? {
+                Some(Event::Resume(answer)) => break Some(answer),
+                Some(Event::Suspend(answer)) => answer.send(Ok(())),
+                Some(close @ Event::Close(_)) => {
+                    held.push(close);
+                    break None;
+                }
+                Some(event) => held.push(event),
+                None => {}
+            }
+        };
+        if let Err(failure) = self.clock.read() {
+            self.fail(failure);
+        }
+        let taken = self.core.resume().map_err(Failure::from);
+        if let Err(failure) = &taken {
+            self.fail(failure.clone());
+        }
+        if let Some(answer) = resumed {
+            answer.send(taken);
+        }
+        for event in held {
+            if let Some(answer) = self.receive(event) {
+                answer.send(Ok(()));
+            }
+        }
+        Ok(Some(Wake {
+            busy: true,
+            at: None,
+        }))
     }
 
     /// Waits in the poll for the next event, or until the instant the core named, the one timer
@@ -212,7 +266,8 @@ impl Runner {
         }
     }
 
-    fn receive(&mut self, event: Event) {
+    /// Takes `event`, answering a suspension's settle back for the pass to serve once its turn ran.
+    fn receive(&mut self, event: Event) -> Option<Settled<()>> {
         if let Err(failure) = self.clock.read() {
             self.fail(failure);
         }
@@ -234,7 +289,7 @@ impl Runner {
             } => {
                 if !matches!(self.state, State::Open | State::Stopping(_)) || !self.core.reading() {
                     taken.send(false);
-                    return;
+                    return None;
                 }
                 self.frames.push_back((socket, taken));
                 self.inputs.push(CoreInput::Frame {
@@ -271,7 +326,14 @@ impl Runner {
                 }
                 State::Stopping(_) | State::Stopped { .. } => answer.send(Err(closed())),
             },
+            Event::Suspend(answer) => match &self.state {
+                State::Open => return Some(answer),
+                State::Failed(failure) => answer.send(Err(failure.clone())),
+                State::Stopping(_) | State::Stopped { .. } => answer.send(Err(closed())),
+            },
+            Event::Resume(answer) => answer.send(Ok(())),
         }
+        None
     }
 
     fn turn(&mut self) -> Wake {

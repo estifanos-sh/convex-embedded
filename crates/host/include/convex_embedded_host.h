@@ -125,6 +125,10 @@ void cem_map(const char *root, void *context, CemPlaced settle);
 
 void cem_close(uint64_t handle, void *context, CemSettle settle);
 
+void cem_suspend(uint64_t handle, void *context, CemSettle settle);
+
+void cem_resume(uint64_t handle, void *context, CemSettle settle);
+
 void cem_call(uint64_t handle,
               const uint8_t *bytes,
               uintptr_t len,

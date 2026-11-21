@@ -364,6 +364,29 @@ impl Host {
         )]
         self.send(Event::Close(stopped)).ok();
     }
+
+    /// Asks the core's thread to let the store's lease go once the inputs given before this have
+    /// run, holding every later event until [`Self::resume`] or a close; `suspended` settles once
+    /// the lease is let go (docs/spec/storage/owner.yaml, Suspended).
+    pub fn suspend(self, suspended: Settled<()>) {
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "a closed store's inbox drops the event, whose settle, dropped unsent, \
+                answers it closed"
+        )]
+        self.send(Event::Suspend(suspended)).ok();
+    }
+
+    /// Asks the core's thread to take the store's lease again, waiting for any other holder, and
+    /// serve the events it held; `resumed` settles once the lease is taken.
+    pub fn resume(self, resumed: Settled<()>) {
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "a closed store's inbox drops the event, whose settle, dropped unsent, \
+                answers it closed"
+        )]
+        self.send(Event::Resume(resumed)).ok();
+    }
 }
 
 /// Deletes the store at `path` on a thread of its own, since removing a store's files blocks;

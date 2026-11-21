@@ -30,7 +30,8 @@ export default defineConfig({
     target: "node24",
     rollupOptions: {
       // The Linear race, the replication workloads and checks `run.ts --venue backend` runs, the
-      // A/B harness, the S1 slot gate, and the store thread each of them runs its device on.
+      // A/B harness, the S1 slot gate, the lease gate, and the store thread each of them runs its
+      // device on.
       input: {
         "device-worker": fileURLToPath(new URL("./linear/device-worker.ts", import.meta.url)),
         node: fileURLToPath(new URL("./node.ts", import.meta.url)),
@@ -40,6 +41,7 @@ export default defineConfig({
         ab: fileURLToPath(new URL("./ab/node.ts", import.meta.url)),
         floor: fileURLToPath(new URL("./floor.ts", import.meta.url)),
         slot: fileURLToPath(new URL("./slot/node.ts", import.meta.url)),
+        lease: fileURLToPath(new URL("./lease/node.ts", import.meta.url)),
       },
       // The browser devices' driver, which launches its browsers from its own install.
       external: ["playwright"],

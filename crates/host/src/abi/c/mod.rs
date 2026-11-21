@@ -451,6 +451,46 @@ pub unsafe extern "C" fn cem_close(handle: u64, context: *mut c_void, settle: Ce
     catch_unwind(AssertUnwindSafe(move || Host::find(handle).close(stopped))).ok();
 }
 
+/// Lets the store's lease go at the process's suspension without waiting, once the inputs given
+/// before it have run; the core's thread holds every later event until `cem_resume` or
+/// `cem_close` and answers through `settle(context, error)` exactly once, `error` empty on success
+/// (docs/spec/storage/owner.yaml, Suspended).
+///
+/// # Safety
+///
+/// `settle` must accept `context` on any thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_suspend(handle: u64, context: *mut c_void, settle: CemSettle) {
+    let settled = Settled { context, settle }.once();
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a panic drops the settle unsent, which answers the caller closed; nothing else \
+            crosses the C ABI"
+    )]
+    catch_unwind(AssertUnwindSafe(move || {
+        Host::find(handle).suspend(settled);
+    }))
+    .ok();
+}
+
+/// Takes the store's lease again without waiting on it here: the core's thread waits for any
+/// other holder, serves the events it held, and answers through `settle(context, error)` exactly
+/// once, `error` empty on success.
+///
+/// # Safety
+///
+/// `settle` must accept `context` on any thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_resume(handle: u64, context: *mut c_void, settle: CemSettle) {
+    let resumed = Settled { context, settle }.once();
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a panic drops the settle unsent, which answers the caller closed; nothing else \
+            crosses the C ABI"
+    )]
+    catch_unwind(AssertUnwindSafe(move || Host::find(handle).resume(resumed))).ok();
+}
+
 /// Dispatches one encoded call without waiting on its reply. The core owns its run and answers
 /// through `settle(context, reply)` exactly once; a call that cannot be queued answers here.
 ///

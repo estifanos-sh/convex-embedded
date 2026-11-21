@@ -1063,6 +1063,23 @@ impl Core {
         }
     }
 
+    /// Lets the store's lease go at its process's suspension, the core handed nothing until
+    /// [`Self::resume`] (docs/spec/storage/owner.yaml, Suspended).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn suspend(&self) -> Result<(), StorageError> {
+        self.store.suspend()
+    }
+
+    /// Takes the store's lease again, waiting for any holder. When another open took it
+    /// meanwhile, the instance ends here and the core reopens the path, carrying what it was asked
+    /// (docs/spec/storage/end.md, Reopen).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn resume(&mut self) -> Result<(), StorageError> {
+        self.store.resume()?;
+        self.notice();
+        Ok(())
+    }
+
     /// Ends the store instance under the core as a panicking store job does, which the reopen
     /// gates drive the core's reopen with.
     #[cfg(feature = "bench")]

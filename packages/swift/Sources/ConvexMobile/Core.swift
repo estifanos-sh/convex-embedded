@@ -183,6 +183,27 @@ final class Core: Wire.Transport, Sendable {
       })
   }
 
+  /// Lets the store's lease go at the process's suspension, once what was given before ran: the
+  /// core holds everything after it until `resume` (docs/spec/storage/owner.yaml, Suspended).
+  func suspend(_ suspended: @escaping (Error?) -> Void) {
+    cem_suspend(
+      handle, retained(suspended),
+      { context, error in
+        let suspended: (Error?) -> Void = taken(context)
+        suspended(error.len > 0 ? failure(error) : nil)
+      })
+  }
+
+  /// Takes the store's lease again, the core's thread waiting for any other process holding it.
+  func resume(_ resumed: @escaping (Error?) -> Void) {
+    cem_resume(
+      handle, retained(resumed),
+      { context, error in
+        let resumed: (Error?) -> Void = taken(context)
+        resumed(error.len > 0 ? failure(error) : nil)
+      })
+  }
+
   /// The value encoding of the Convex value the Convex JSON `json` spells.
   static func value(json: String) throws -> [UInt8] {
     var error = CemBuffer(ptr: nil, len: 0, capacity: 0)

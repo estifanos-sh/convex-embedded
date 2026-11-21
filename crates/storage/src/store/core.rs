@@ -1,6 +1,6 @@
-use super::documents::TableRuntime;
 #[cfg(not(target_arch = "wasm32"))]
-use super::owner_lease;
+use super::OwnerLease;
+use super::documents::TableRuntime;
 use super::{
     Arc, COMMIT_SEQ_CACHE, Clock, CommitResult, Driver, EmbeddedStore, FxHashMap, Guarded,
     IDENTITY_STATE_META, Ordering, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
@@ -90,7 +90,7 @@ impl EmbeddedStore {
     /// path open, in this process or another.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn delete(path: &str) -> Result<(), StorageError> {
-        let _lease = owner_lease(path, &lock_key(path))?;
+        let _lease = OwnerLease::try_take(path, &lock_key(path))?;
         let operation_lock = path_lock(path);
         let _guard = operation_lock.lock();
         Driver::delete(path)
@@ -160,7 +160,7 @@ impl EmbeddedStore {
         let path_key = lock_key(path);
         let operation_lock = path_lock(path);
         #[cfg(not(target_arch = "wasm32"))]
-        let owner_lease = owner_lease(path, &path_key)?;
+        let owner_lease = OwnerLease::take(path, &path_key)?.map(Arc::new);
         let found = std::mem::take(&mut *operation_lock.lock());
         if found == Found::Refused {
             return Err(StorageError::IncompatibleStore(
@@ -299,6 +299,35 @@ impl EmbeddedStore {
             drop(self.owner_lease.lock().take());
         }
         step
+    }
+
+    /// Lets the path's lease go with the instance left open, so its process holds no lock while
+    /// suspended (docs/spec/storage/owner.yaml, Suspended). Its host runs nothing on the store
+    /// until [`Self::resume`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn suspend(&self) -> Result<(), StorageError> {
+        let _txn = self.lock();
+        self.owner_lease
+            .lock()
+            .as_ref()
+            .map_or(Ok(()), |lease| lease.suspend())
+    }
+
+    /// Takes the path's lease again, waiting for whoever holds it. An instance whose lease another
+    /// open took meanwhile ends, since what it holds in memory may no longer be what the path
+    /// holds, and the core's reopen reads the path again (docs/spec/storage/end.md, Reopen).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn resume(&self) -> Result<(), StorageError> {
+        let _txn = self.lock();
+        let kept = self
+            .owner_lease
+            .lock()
+            .as_ref()
+            .map_or(Ok(true), |lease| lease.resume())?;
+        if !kept {
+            self.driver.end();
+        }
+        Ok(())
     }
 
     /// Lets go of everything a closed store keeps in memory: no call after close reads it, and a

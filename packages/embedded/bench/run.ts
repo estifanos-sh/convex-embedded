@@ -36,7 +36,7 @@ import { Table } from "./ab/table.ts";
 
 const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-separated)
 
-  --race linear|merge|scale|memory|ab|fields|nearby|slot
+  --race linear|merge|scale|memory|ab|fields|nearby|slot|lease
                             stores on Linear data (default), merge engines on editing traces,
                             every scale gate (the quadratics audit's and the G-series cost
                             laws), one table, failing on any red, a device's resident and peak
@@ -52,7 +52,8 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             module's allocations a relayed frame (bench/runner/nearby.ts),
                             or the device key's secret slot on --host node, bun or browser
                             (bench/slot: an open, a clear, a reopen, a second principal
-                            and two deployments)
+                            and two deployments), or the store's owner lease on --host node:
+                            a second process's open waits for the first's close (bench/lease)
   --host browser|node|bun   browsers (default), or Node or Bun processes on the addon
   --venue device|backend|cloud
                             with --host node, bun or browser: the store alone (default), or
@@ -1688,6 +1689,17 @@ const main = async (): Promise<void> => {
   }
   if (values.race === "ab") {
     await abRace(out("ab"));
+    return;
+  }
+  if (values.race === "lease") {
+    const addon = await nodeBuild(false);
+    await workspace.must("node", [join(nodeRunners(), "lease.mjs")], {
+      cwd: workspace.package,
+      env: workspace.environment({
+        CONVEX_EMBEDDED_NATIVE: addon,
+        EMBEDDED_LEASE_OUT: out("lease.json"),
+      }),
+    });
     return;
   }
   if (values.race === "slot") {

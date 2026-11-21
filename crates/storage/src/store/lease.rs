@@ -1,55 +1,125 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::{Arc, LazyLock, Weak};
+//! docs/spec/storage/owner.yaml, Lease
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::guarded::Guarded;
-#[cfg(not(target_arch = "wasm32"))]
-use std::{fs::OpenOptions, path::Path};
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::ErrorKind;
+use std::os::unix::fs::FileExt;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-#[cfg(not(target_arch = "wasm32"))]
-use rustc_hash::FxHashMap;
-
-#[cfg(not(target_arch = "wasm32"))]
 use super::StorageError;
 
-#[cfg(not(target_arch = "wasm32"))]
-static PATH_OWNERS: LazyLock<Guarded<FxHashMap<String, Weak<OwnerLease>>>> =
-    LazyLock::new(|| Guarded::new(FxHashMap::default()));
-
-#[cfg(not(target_arch = "wasm32"))]
+/// The store's owner lease: an exclusive `flock` on the path's `.owner` file, which the kernel
+/// releases when the file closes or its process exits. The file holds the generation its last
+/// holder took the lease at, so a holder that lets the lease go and takes it again learns whether
+/// another took it between.
 pub(super) struct OwnerLease {
-    _file: std::fs::File,
+    file: File,
+    taken: AtomicU64,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn owner_lease(
-    path: &str,
-    path_key: &str,
-) -> Result<Option<Arc<OwnerLease>>, StorageError> {
-    if path == ":memory:" || path.starts_with("file::memory:") {
-        return Ok(None);
+impl OwnerLease {
+    /// Takes the lease of the store at `path_key`, waiting until its holder lets it go; none for a
+    /// store in memory.
+    pub(super) fn take(path: &str, path_key: &str) -> Result<Option<Self>, StorageError> {
+        if memory(path) {
+            return Ok(None);
+        }
+        let file = owner_file(path_key)?;
+        locked(&file)?;
+        let lease = Self {
+            file,
+            taken: AtomicU64::new(0),
+        };
+        lease.advance()?;
+        Ok(Some(lease))
     }
-    let mut owners = PATH_OWNERS.lock();
-    if owners.get(path_key).and_then(Weak::upgrade).is_some() {
-        return Err(StorageError::Owner(std::io::Error::new(
-            std::io::ErrorKind::WouldBlock,
-            "this process already owns the physical store",
-        )));
+
+    /// The lease of the store at `path_key` if no one holds it, else refused `WouldBlock`: what a
+    /// delete takes, which never waits.
+    pub(super) fn try_take(path: &str, path_key: &str) -> Result<Option<Self>, StorageError> {
+        if memory(path) {
+            return Ok(None);
+        }
+        let file = owner_file(path_key)?;
+        file.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => held(),
+            TryLockError::Error(error) => StorageError::Owner(error),
+        })?;
+        Ok(Some(Self {
+            file,
+            taken: AtomicU64::new(0),
+        }))
     }
+
+    /// Lets the lease go while the store stays open, keeping the file it is taken again on
+    /// (docs/spec/storage/owner.yaml, Suspended).
+    pub(super) fn suspend(&self) -> Result<(), StorageError> {
+        self.file.unlock().map_err(StorageError::Owner)
+    }
+
+    /// Takes the lease again, waiting for any holder: whether no one took it since this holder let
+    /// it go.
+    pub(super) fn resume(&self) -> Result<bool, StorageError> {
+        locked(&self.file)?;
+        let taken = self.taken.load(Ordering::Acquire);
+        Ok(self.advance()? == taken)
+    }
+
+    /// Writes the generation after the one the file holds, this holder's, answering the one read.
+    fn advance(&self) -> Result<u64, StorageError> {
+        let mut bytes = [0; 8];
+        let read = self
+            .file
+            .read_at(&mut bytes, 0)
+            .map_err(StorageError::Owner)?;
+        let found = if read == bytes.len() {
+            u64::from_le_bytes(bytes)
+        } else {
+            0
+        };
+        let next = found.wrapping_add(1);
+        self.file
+            .write_all_at(&next.to_le_bytes(), 0)
+            .map_err(StorageError::Owner)?;
+        self.taken.store(next, Ordering::Release);
+        Ok(found)
+    }
+}
+
+fn memory(path: &str) -> bool {
+    path == ":memory:" || path.starts_with("file::memory:")
+}
+
+fn owner_file(path_key: &str) -> Result<File, StorageError> {
     let owner_extension = Path::new(path_key).extension().map_or_else(
         || "owner".to_owned(),
         |extension| format!("{}.owner", extension.to_string_lossy()),
     );
-    let owner_path = Path::new(path_key).with_extension(owner_extension);
-    let file = OpenOptions::new()
+    Ok(OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(owner_path)?;
-    file.try_lock()
-        .map_err(|error| StorageError::Owner(error.into()))?;
-    let lease = Arc::new(OwnerLease { _file: file });
-    owners.insert(path_key.to_owned(), Arc::downgrade(&lease));
-    Ok(Some(lease))
+        .open(Path::new(path_key).with_extension(owner_extension))?)
+}
+
+/// Blocks in `flock` until the kernel grants the lease, on its holder's close or exit; a signal
+/// that interrupts the wait waits again.
+fn locked(file: &File) -> Result<(), StorageError> {
+    loop {
+        match file.lock() {
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            locked => return locked.map_err(StorageError::Owner),
+        }
+    }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn held() -> StorageError {
+    StorageError::Owner(std::io::Error::new(
+        ErrorKind::WouldBlock,
+        "another open store holds the path",
+    ))
 }

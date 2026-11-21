@@ -10,6 +10,7 @@
 #include <string>
 
 #include "ConvexEmbeddedPlatform.h"
+#include "convex_embedded_host.h"
 
 #if __has_include("ConvexEmbeddedNative/ConvexEmbeddedNative-Swift.h")
 #import "ConvexEmbeddedNative/ConvexEmbeddedNative-Swift.h"
@@ -32,13 +33,19 @@ std::string text(NSString *value) {
   return utf8 == nullptr ? std::string() : std::string(utf8);
 }
 
-/// docs/spec/storage/durability.md, Edges. The lock is recursive: the system may call the
-/// expiration handler inside `begin`. A cycle runs from a background notification to the next
-/// active one: AppState emits no second `background` between them, so none would report its fence.
+void discarded(void *, CemBuffer buffer) noexcept { cem_buffer_free(buffer); }
+
+/// docs/spec/storage/durability.md, Edges, and docs/spec/storage/owner.yaml, Suspended: a store
+/// whose fence of the cycle settled lets its lease go before the background time ends, and takes it
+/// again at the next active notification. The lock is recursive: the system may call the
+/// expiration handler inside `begin`, and a closed store's `cem_suspend` settles inside the call. A
+/// cycle runs from a background notification to the next active one: AppState emits no second
+/// `background` between them, so none would report its fence.
 struct Leases : std::enable_shared_from_this<Leases> {
   std::recursive_mutex mutex;
   std::set<uint64_t> open;
   std::set<uint64_t> waiting;
+  std::set<uint64_t> suspended;
   uint64_t cycle = 0;
   bool background = false;
   UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
@@ -65,11 +72,36 @@ struct Leases : std::enable_shared_from_this<Leases> {
   void foreground() {
     std::lock_guard<std::recursive_mutex> guard(mutex);
     background = false;
+    for (uint64_t handle : suspended) cem_resume(handle, nullptr, discarded);
+    suspended.clear();
   }
 
   void settle(uint64_t handle, uint64_t reported) {
     std::lock_guard<std::recursive_mutex> guard(mutex);
-    if (reported == cycle) release(handle);
+    if (reported != cycle) return;
+    if (!background || open.count(handle) == 0) return release(handle);
+    suspended.insert(handle);
+    cem_suspend(handle, std::make_unique<Suspension>(Suspension{shared_from_this(), handle}).release(),
+                suspendedStore);
+  }
+
+  void forget(uint64_t handle) {
+    std::lock_guard<std::recursive_mutex> guard(mutex);
+    open.erase(handle);
+    suspended.erase(handle);
+    release(handle);
+  }
+
+  struct Suspension {
+    std::shared_ptr<Leases> leases;
+    uint64_t handle;
+  };
+
+  static void suspendedStore(void *context, CemBuffer error) noexcept {
+    std::unique_ptr<Suspension> suspension(static_cast<Suspension *>(context));
+    cem_buffer_free(error);
+    std::lock_guard<std::recursive_mutex> guard(suspension->leases->mutex);
+    suspension->leases->release(suspension->handle);
   }
 
   void release(uint64_t handle) {
@@ -133,11 +165,7 @@ class ApplePlatform final : public Platform {
   }
 
   void closing(uint64_t handle) override {
-    {
-      std::lock_guard<std::recursive_mutex> guard(leases_->mutex);
-      leases_->open.erase(handle);
-      leases_->release(handle);
-    }
+    leases_->forget(handle);
     [swift_ closing:handle];
   }
 
