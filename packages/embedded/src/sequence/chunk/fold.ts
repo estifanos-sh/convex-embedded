@@ -806,13 +806,14 @@ export class Fold {
   }
 
   /** A list's move: the item to the one key `span` names, when the list holds it and no item
-   * stands there; its entry keeps its node. Answers whether it moved. */
+   * stands there; its entry keeps its node. Answers whether it moved. The key is translated only
+   * for an item the list holds, so a move of one another writer dropped reads no map. */
   #moved(id: ItemId, span: Span, names: readonly number[], docs: Set<Doc>): boolean {
+    const key = this.#locate(id, docs);
+    if (key === undefined) return false;
     const pieces = this.#translate(span, names, docs);
     const to = pieces[0];
     if (to === undefined || pieces.length !== 1) return unkeyed();
-    const key = this.#locate(id, docs);
-    if (key === undefined) return false;
     const into = incOf(to.run);
     docs.add(`c${into}`);
     const target = this.chunk(into);
@@ -1605,8 +1606,7 @@ export class Fold {
       case "set":
       case "count":
       case "cell": {
-        const keyeds = new Keyeds(kind);
-        return keyeds.diff(keyeds.render(view.slots), written);
+        return new Keyeds(kind).diff(view.slots, written);
       }
       case "value":
         throw new EmbeddedInvariantError("sequence: a plain value is no container");

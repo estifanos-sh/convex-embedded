@@ -60,6 +60,15 @@ export interface Plan {
     | { readonly kind: "none" };
 }
 
+/** The entries under one name, `slots[from..to]` in name order: every entry its first `prefix`
+ * bytes open. */
+interface Held {
+  readonly slots: readonly Slot[];
+  readonly from: number;
+  readonly to: number;
+  readonly prefix: number;
+}
+
 /** The kinds a map holds as containers of their own, its entry only their key's presence
  * ({@link Nesting}). */
 const contained = new Set(["text", "rich", "list", "tree"]);
@@ -145,11 +154,24 @@ export class Keyeds {
    * none here. */
   entries(value: Value): Slot[] {
     const out: Slot[] = [];
-    Keyeds.#entries(this.kind, [], value, out);
+    Keyeds.#entries(this.kind, [], value, out, false);
     return out.sort((a, b) => Slots.order(a.name, b.name));
   }
 
-  static #entries(kind: Kind, path: string[], value: Value, out: Slot[]): void {
+  /** The {@link entries} a write's base `value` stands for, each nested container's key its null
+   * head where `value` holds the key, so a {@link diff} against them reads that key as present. */
+  held(value: Value): Slots[] {
+    const out: Slot[] = [];
+    Keyeds.#entries(this.kind, [], value, out, true);
+    return [
+      new Slots(
+        0,
+        out.sort((a, b) => Slots.order(a.name, b.name)),
+      ),
+    ];
+  }
+
+  static #entries(kind: Kind, path: string[], value: Value, out: Slot[], heads: boolean): void {
     const name = Keyeds.name(path);
     switch (kind.kind) {
       case "map": {
@@ -160,7 +182,8 @@ export class Keyeds {
           const inner = Schema.field(kind, key);
           path.push(key);
           if (inner === undefined) out.push({ name: Keyeds.name(path), value: held });
-          else if (!contained.has(inner.kind)) Keyeds.#entries(inner, path, held, out);
+          else if (!contained.has(inner.kind)) Keyeds.#entries(inner, path, held, out, heads);
+          else if (heads) out.push({ name: Keyeds.name(path), value: null });
           path.pop();
         }
         return;
@@ -232,26 +255,59 @@ export class Keyeds {
     return unkeyed("entry its kind does not hold");
   }
 
-  /** The ops that take `view` to `written`, a container of `kind`, in key order ({@link Diff}). */
-  diff(view: Value, written: Value): Op[] {
+  /** The ops that take the container, its entries as `slots` holds them in directory order, to
+   * `written`, in key order ({@link Diff}). The entries are read where they stand: no value is
+   * rendered or spelled to compare, so a write costs the keys it walks and the edits it authors. */
+  diff(slots: readonly Slots[], written: Value): Op[] {
+    const held = slots.flatMap((chunk) => chunk.entries);
     const out: [string[], Edit][] = [];
-    Keyeds.#changes(this.kind, [], view, written, out);
+    Keyeds.#at(this.kind, [], { slots: held, from: 0, to: held.length, prefix: 0 }, written, out);
     return out.map(([path, edit]) => ({ kind: "keyed", path, edit, spans: [] }));
+  }
+
+  /** The entry named the prefix itself: a declared map's or set's head, a count's sum, a cell's
+   * or a plain key's value. */
+  static #own(held: Held): Slot | undefined {
+    const first = held.from < held.to ? held.slots[held.from] : undefined;
+    return first?.name.length === held.prefix ? first : undefined;
+  }
+
+  /** A plain key's, a cell's or a count's entry, none where the root holds none. */
+  static #value(held: Held): Value | undefined {
+    if (held.from === held.to) return undefined;
+    const own = Keyeds.#own(held);
+    if (own === undefined || held.to - held.from !== 1) return unkeyed("name past a plain key");
+    return own.value;
+  }
+
+  /** A map's keys in UTF-8 order, each with the entries under it, which stand
+   * together since no key's name is a prefix of another's. */
+  static #keys(held: Held): [string, Held][] {
+    const out: [string, Held][] = [];
+    let at = held.from + (Keyeds.#own(held) === undefined ? 0 : 1);
+    while (at < held.to) {
+      const first = held.slots[at] ?? unkeyed("entry");
+      const reader = new Reader(first.name.subarray(held.prefix));
+      const key = reader.str();
+      const prefix = first.name.length - reader.rest.length;
+      const named = first.name.subarray(0, prefix);
+      let to = at + 1;
+      while (to < held.to && Slots.opens(held.slots[to]?.name ?? new Uint8Array(), named)) to += 1;
+      out.push([key, { slots: held.slots, from: at, to, prefix }]);
+      at = to;
+    }
+    return out.sort((a, b) => Values.compare(a[0], b[0]));
   }
 
   /** The edits that take `base` to `written` at `path`, a value of `kind`: a count its difference,
    * a cell its value, a set its removes then its adds by index key, a map each key in key order, a
    * plain one assigned when its bytes changed and unset when dropped, a declared one diffed by its
    * kind and unset when dropped; a declared key the base lacks that its write changes nothing in
-   * is reached ({@link Unwritten}). A list item's sets are a map's (`list.ts`). */
-  changes(path: string[], base: Value | undefined, written: Value, out: [string[], Edit][]): void {
-    Keyeds.#changes(this.kind, path, base, written, out);
-  }
-
-  static #changes(
+   * is reached ({@link Unwritten}). */
+  static #at(
     kind: Kind,
     path: string[],
-    base: Value | undefined,
+    base: Held | undefined,
     written: Value,
     out: [string[], Edit][],
   ): void {
@@ -260,8 +316,10 @@ export class Keyeds {
       case "count": {
         if (typeof written !== "number")
           throw new EmbeddedInvalidArgumentError("a count's value is a number");
-        if (base !== undefined && typeof base !== "number") unkeyed("count that is not a number");
-        const difference = written - (typeof base === "number" ? base : 0);
+        const sum = base === undefined ? undefined : Keyeds.#value(base);
+        if (sum !== undefined && typeof sum !== "bigint")
+          unkeyed("count entry that is not an integer sum");
+        const difference = written - (typeof sum === "bigint" ? Number(sum) : 0);
         if (!Number.isInteger(difference) || Math.abs(difference) >= 2 ** 53)
           throw new EmbeddedInvalidArgumentError(
             "a count changes by an integer: the written value less the base",
@@ -269,55 +327,19 @@ export class Keyeds {
         if (difference !== 0) out.push([[...path], { kind: "count", difference }]);
         break;
       }
-      case "cell":
-        if (base === undefined || !Slots.same(base, written))
+      case "cell": {
+        const held = base === undefined ? undefined : Keyeds.#value(base);
+        const was = held === undefined && path.length === 0 ? null : held;
+        if (was === undefined || !Values.equal(was, written))
           out.push([[...path], { kind: "assign", value: written }]);
         break;
-      case "set": {
-        if (!Array.isArray(written))
-          throw new EmbeddedInvalidArgumentError("a set's value is an array");
-        if (base !== undefined && !Array.isArray(base)) unkeyed("set that is not an array");
-        const wanted = Keyeds.#keyed(written);
-        const had = Keyeds.#keyed(Array.isArray(base) ? base : []);
-        const holds = (members: readonly [Uint8Array, Value][], key: Uint8Array): boolean => {
-          let [lo, hi] = [0, members.length];
-          while (lo < hi) {
-            const mid = (lo + hi) >>> 1;
-            const at = Slots.order((members[mid] ?? unkeyed("member"))[0], key);
-            if (at === 0) return true;
-            if (at < 0) lo = mid + 1;
-            else hi = mid;
-          }
-          return false;
-        };
-        for (const [key, value] of had)
-          if (!holds(wanted, key)) out.push([[...path], { kind: "remove", value }]);
-        for (const [key, value] of wanted)
-          if (!holds(had, key)) out.push([[...path], { kind: "add", value }]);
-        break;
       }
-      case "map": {
-        const now = Values.object(written);
-        if (now === undefined) throw new EmbeddedInvalidArgumentError("a map's value is an object");
-        const was = base === undefined ? undefined : Values.object(base);
-        if (base !== undefined && was === undefined) unkeyed("map that is not an object");
-        const keys = [...new Set([...Object.keys(was ?? {}), ...Object.keys(now)])].sort(
-          Values.compare,
-        );
-        for (const key of keys) {
-          const [old, value] = [was?.[key], now[key]];
-          const inner = Schema.field(kind, key);
-          path.push(key);
-          if (inner !== undefined && value !== undefined)
-            Keyeds.#changes(inner, path, old, value, out);
-          else if (value !== undefined) {
-            if (old === undefined || !Slots.same(old, value))
-              out.push([[...path], { kind: "assign", value }]);
-          } else if (old !== undefined) out.push([[...path], { kind: "unset" }]);
-          path.pop();
-        }
+      case "set":
+        Keyeds.#set(path, base, written, out);
         break;
-      }
+      case "map":
+        Keyeds.#map(kind, path, base, written, out);
+        break;
       case "text":
       case "rich":
       case "list":
@@ -330,12 +352,87 @@ export class Keyeds {
       out.push([[...path], { kind: "reach" }]);
   }
 
-  /** A set's members by index key, in key order, each once. */
-  static #keyed(members: readonly Value[]): [Uint8Array, Value][] {
-    const keyed = members.map((member): [Uint8Array, Value] => [Key.of(member), member]);
-    keyed.sort((a, b) => Slots.order(a[0], b[0]));
-    return keyed.filter(
-      (each, at) => at === 0 || Slots.order((keyed[at - 1] ?? each)[0], each[0]) !== 0,
-    );
+  /** A set's members against the entries under its name, each written member's index key spelled
+   * once and found among them. */
+  static #set(
+    path: string[],
+    base: Held | undefined,
+    written: Value,
+    out: [string[], Edit][],
+  ): void {
+    if (!Array.isArray(written))
+      throw new EmbeddedInvalidArgumentError("a set's value is an array");
+    const held = base ?? { slots: [], from: 0, to: 0, prefix: 0 };
+    const from = held.from + (Keyeds.#own(held) === undefined ? 0 : 1);
+    const kept = Array.from({ length: held.to - from }, () => false);
+    const added: [Uint8Array, Value][] = [];
+    for (const member of written) {
+      const key = Key.of(member);
+      let [lo, hi] = [from, held.to];
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        const at = Slots.order(
+          (held.slots[mid] ?? unkeyed("member")).name.subarray(held.prefix),
+          key,
+        );
+        if (at === 0) {
+          kept[mid - from] = true;
+          break;
+        }
+        if (at < 0) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo >= hi) added.push([key, member]);
+    }
+    kept.forEach((stands, at) => {
+      if (!stands)
+        out.push([
+          [...path],
+          { kind: "remove", value: (held.slots[from + at] ?? unkeyed("member")).value },
+        ]);
+    });
+    added.sort((a, b) => Slots.order(a[0], b[0]));
+    let last: Uint8Array | undefined;
+    for (const [key, value] of added) {
+      if (last === undefined || Slots.order(last, key) !== 0)
+        out.push([[...path], { kind: "add", value }]);
+      last = key;
+    }
+  }
+
+  /** A map's held keys and written keys, joined in key order. */
+  static #map(
+    kind: Kind,
+    path: string[],
+    base: Held | undefined,
+    written: Value,
+    out: [string[], Edit][],
+  ): void {
+    const now = Values.object(written);
+    if (now === undefined) throw new EmbeddedInvalidArgumentError("a map's value is an object");
+    const was = base === undefined ? [] : Keyeds.#keys(base);
+    const keys = Object.keys(now)
+      .filter((key) => now[key] !== undefined)
+      .sort(Values.compare);
+    let [at, next] = [0, 0];
+    while (at < was.length || next < keys.length) {
+      const held = was[at];
+      const key = keys[next];
+      const order = held === undefined ? 1 : key === undefined ? -1 : Values.compare(held[0], key);
+      const name = order <= 0 ? (held ?? unkeyed("key"))[0] : (key ?? unkeyed("key"));
+      const old = order <= 0 ? held?.[1] : undefined;
+      const value = order >= 0 ? now[name] : undefined;
+      if (order <= 0) at += 1;
+      if (order >= 0) next += 1;
+      const inner = Schema.field(kind, name);
+      path.push(name);
+      if (inner !== undefined && value !== undefined) Keyeds.#at(inner, path, old, value, out);
+      else if (value !== undefined) {
+        const held = old === undefined ? undefined : Keyeds.#value(old);
+        if (held === undefined || !Values.equal(held, value))
+          out.push([[...path], { kind: "assign", value }]);
+      } else if (old !== undefined) out.push([[...path], { kind: "unset" }]);
+      path.pop();
+    }
   }
 }

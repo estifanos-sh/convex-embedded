@@ -31,6 +31,32 @@ use value::{Object, Value};
 
 use super::world::{Out, Random, fault, ratio, writer};
 
+/// One item of a whole-array write as the harness edits it, owned.
+#[derive(Clone)]
+struct Wrote {
+    id: Option<ItemId>,
+    value: Value,
+}
+
+/// [`list::diff`] of `written`, each item lent as it was edited.
+fn diffed(
+    chunks: &[&Chunk],
+    written: &[Wrote],
+    identity: Identity,
+    author: Author,
+    counter: &mut i64,
+    router: &Router,
+) -> Result<Vec<Op>, sequence::Error> {
+    let lent: Vec<Written<'_>> = written
+        .iter()
+        .map(|each| Written {
+            id: each.id,
+            value: &each.value,
+        })
+        .collect();
+    list::diff(chunks, &lent, identity, author, counter, router)
+}
+
 /// How the fold finds the item a drop, a move or a set names.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Routing {
@@ -444,7 +470,7 @@ pub(super) struct Rec {
     /// Each op's item's key as its author saw it, for the control.
     seen: Vec<Option<Span>>,
     /// The whole array it was diffed from, replayed after a reset.
-    written: Vec<Written>,
+    written: Vec<Wrote>,
     /// The keys it set on items it read.
     intent: Vec<Intent>,
     sent: bool,
@@ -768,7 +794,7 @@ impl World {
             for rec in pending {
                 let view = d.view(self)?;
                 let author = d.author();
-                match list::diff(
+                match diffed(
                     &[&view],
                     &rec.written,
                     self.identity,
@@ -805,7 +831,7 @@ impl World {
 }
 
 /// The keys a write changed on the items it read, by their bytes against the view.
-fn intended(view: &Chunk, written: &[Written]) -> Vec<Intent> {
+fn intended(view: &Chunk, written: &[Wrote]) -> Vec<Intent> {
     let held: HashMap<ItemId, &Value> = list::render(&[view])
         .into_iter()
         .map(|item| (item.id, &item.value))
@@ -1018,9 +1044,9 @@ impl Dev {
         sets: f64,
     ) -> Out<()> {
         let view = self.view(world)?;
-        let mut written: Vec<Written> = list::render(&[&view])
+        let mut written: Vec<Wrote> = list::render(&[&view])
             .into_iter()
-            .map(|item| Written {
+            .map(|item| Wrote {
                 id: Some(item.id),
                 value: item.value.clone(),
             })
@@ -1072,12 +1098,12 @@ impl Dev {
                             .unwrap_or(0.0),
                     ),
                 };
-                written.insert(at, Written { id: None, value });
+                written.insert(at, Wrote { id: None, value });
             }
         }
         let intent = intended(&view, &written);
         let author = self.author();
-        let ops = list::diff(
+        let ops = diffed(
             &[&view],
             &written,
             world.identity,
@@ -1529,9 +1555,9 @@ pub(super) fn cost(items0: usize, writers: usize) -> Out<serde_json::Value> {
             } else {
                 world.random.below(n.max(1))
             };
-            let base: Vec<Written> = list::render(&[&view])
+            let base: Vec<Wrote> = list::render(&[&view])
                 .into_iter()
-                .map(|item| Written {
+                .map(|item| Wrote {
                     id: Some(item.id),
                     value: item.value.clone(),
                 })
@@ -1557,7 +1583,7 @@ pub(super) fn cost(items0: usize, writers: usize) -> Out<serde_json::Value> {
                 world.next_identity += 1;
                 put.insert(
                     at.min(put.len()),
-                    Written {
+                    Wrote {
                         id: None,
                         value: valued(identity, PAD),
                     },
@@ -1567,7 +1593,7 @@ pub(super) fn cost(items0: usize, writers: usize) -> Out<serde_json::Value> {
             }
             for (written, moving) in batch {
                 let author = d.author();
-                let ops = list::diff(
+                let ops = diffed(
                     &[&view],
                     &written,
                     Identity::Id,
@@ -1682,10 +1708,10 @@ pub(super) fn churn(big: bool) -> Out<serde_json::Value> {
     let mut devices: Vec<Dev> = (0..WRITERS)
         .map(|index| Dev::new(index + 1, &world))
         .collect();
-    let push = |world: &mut World, d: &mut Dev, written: &[Written]| -> Out<()> {
+    let push = |world: &mut World, d: &mut Dev, written: &[Wrote]| -> Out<()> {
         let view = world.list.head();
         let author = d.author();
-        let ops = list::diff(
+        let ops = diffed(
             &[&view],
             written,
             Identity::Id,
@@ -1715,11 +1741,11 @@ pub(super) fn churn(big: bool) -> Out<serde_json::Value> {
             return Err("no writer".to_owned());
         };
         d.sync(&world);
-        let written: Vec<Written> = (0..2000)
+        let written: Vec<Wrote> = (0..2000)
             .map(|_| {
                 let identity = world.next_identity;
                 world.next_identity += 1;
-                Written {
+                Wrote {
                     id: None,
                     value: valued(identity, PAD),
                 }
@@ -1743,9 +1769,9 @@ pub(super) fn churn(big: bool) -> Out<serde_json::Value> {
     for round in 0..ROUNDS {
         let (docs, ops, maps) = (world.list.documents, world.list.ops, world.list.parts[2]);
         let view = world.list.head();
-        let base: Vec<Written> = list::render(&[&view])
+        let base: Vec<Wrote> = list::render(&[&view])
             .into_iter()
-            .map(|item| Written {
+            .map(|item| Wrote {
                 id: Some(item.id),
                 value: item.value.clone(),
             })
@@ -1760,7 +1786,7 @@ pub(super) fn churn(big: bool) -> Out<serde_json::Value> {
                     world.next_identity += 1;
                     written.insert(
                         at,
-                        Written {
+                        Wrote {
                             id: None,
                             value: valued(identity, PAD),
                         },

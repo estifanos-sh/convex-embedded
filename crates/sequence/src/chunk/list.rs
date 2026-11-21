@@ -9,19 +9,16 @@
 //! key, by the object law a keyed map holds (`keyed.rs`; docs/spec/fields/kinds.yaml, Diff: other
 //! keys as a map).
 
-use std::collections::VecDeque;
-
 use rustc_hash::FxHashMap;
 use value::{Value, Writer as Bytes};
 
+use crate::Values;
 use crate::error::Error;
-use crate::schema::Kind;
 
 use super::codec::Chunk;
 use super::fold::Bound;
 use super::items::{Ids, Index, Item, ItemId, Placed, Shelf};
 use super::key::{Author, Inc, Key, Run};
-use super::keyed::{self, Edit};
 use super::mint::mint;
 use super::op::Op;
 use super::router::Router;
@@ -37,17 +34,24 @@ pub enum Identity {
     Value,
 }
 
-/// One item of a whole-array write: the id it was read with, none for a new item.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Written {
+/// One item of a whole-array write: the id it was read with, none for a new item, and the value
+/// as written, an object item's `_id` beside its keys.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Written<'a> {
     pub id: Option<ItemId>,
-    pub value: Value,
+    pub value: &'a Value,
 }
 
 /// A list's items in key order, each with its key, from its chunks in router order.
 #[must_use]
 pub fn keyed<'a>(chunks: &[&'a Chunk]) -> Vec<(Span, &'a Item)> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(
+        chunks
+            .iter()
+            .filter_map(|chunk| chunk.items.as_ref())
+            .map(|items| items.list.len())
+            .sum(),
+    );
     for chunk in chunks {
         let Some(items) = &chunk.items else {
             continue;
@@ -117,16 +121,18 @@ pub(super) fn unheld(id: &ItemId) -> Error {
 
 /// The view position each written item matches, none for a new one: a plain value by value and
 /// occurrence, past the prefix and suffix the view and the write hold alike, which match in place
-/// (docs/spec/fields/kinds.yaml, Values).
+/// (docs/spec/fields/kinds.yaml, Values). Values compare where they stand, and only those between
+/// the prefix and the suffix are digested, to be found by their digest.
 fn matched(
     view: &[(Span, &Item)],
-    written: &[Written],
+    written: &[Written<'_>],
     identity: Identity,
 ) -> Result<Vec<Option<usize>>, Error> {
     let mut out = Vec::with_capacity(written.len());
     match identity {
         Identity::Id => {
             let mut at: FxHashMap<ItemId, usize> = FxHashMap::default();
+            at.reserve(view.len());
             for (index, (_, item)) in view.iter().enumerate() {
                 at.insert(item.id, index);
             }
@@ -139,36 +145,44 @@ fn matched(
             }
         }
         Identity::Value => {
-            let held: Vec<Vec<u8>> = view.iter().map(|(_, item)| item.value.encode()).collect();
-            let wrote: Vec<Vec<u8>> = written.iter().map(|each| each.value.encode()).collect();
-            let prefix = held
+            let alike = |(held, wrote): (&(Span, &Item), &Written<'_>)| {
+                Values::same(&held.1.value, wrote.value)
+            };
+            let prefix = view
                 .iter()
-                .zip(&wrote)
-                .take_while(|(held, wrote)| held == wrote)
+                .zip(written)
+                .take_while(|pair| alike(*pair))
                 .count();
-            let suffix = held
+            let suffix = view
                 .iter()
                 .skip(prefix)
                 .rev()
-                .zip(wrote.iter().skip(prefix).rev())
-                .take_while(|(held, wrote)| held == wrote)
+                .zip(written.iter().skip(prefix).rev())
+                .take_while(|pair| alike(*pair))
                 .count();
-            let mut at: FxHashMap<&[u8], VecDeque<usize>> = FxHashMap::default();
-            for (index, name) in held
+            let middle = view.get(prefix..view.len() - suffix).unwrap_or_default();
+            let mut digests: Vec<([u8; 32], usize)> = middle
                 .iter()
                 .enumerate()
-                .take(held.len() - suffix)
-                .skip(prefix)
-            {
-                at.entry(name.as_slice()).or_default().push_back(index);
-            }
-            for (index, name) in wrote.iter().enumerate() {
+                .map(|(at, (_, item))| (Values::digest(&item.value), prefix + at))
+                .collect();
+            digests.sort_unstable();
+            let mut taken = vec![0usize; digests.len()];
+            for (index, each) in written.iter().enumerate() {
                 out.push(if index < prefix {
                     Some(index)
-                } else if index >= wrote.len() - suffix {
-                    Some(index + held.len() - wrote.len())
+                } else if index >= written.len() - suffix {
+                    Some(index + view.len() - written.len())
                 } else {
-                    at.get_mut(name.as_slice()).and_then(VecDeque::pop_front)
+                    let digest = Values::digest(each.value);
+                    let from = digests.partition_point(|(held, _)| *held < digest);
+                    taken.get_mut(from).and_then(|taken| {
+                        let (held, at) = digests.get(from + *taken)?;
+                        (*held == digest).then(|| {
+                            *taken += 1;
+                            *at
+                        })
+                    })
                 });
             }
         }
@@ -196,7 +210,7 @@ fn drops(view: &[(Span, &Item)], matched: &[Option<usize>]) -> Vec<Op> {
 /// one put, then sets.
 pub fn diff(
     chunks: &[&Chunk],
-    written: &[Written],
+    written: &[Written<'_>],
     identity: Identity,
     author: Author,
     counter: &mut i64,
@@ -265,7 +279,7 @@ pub fn diff(
                 _ => spans.push(key),
             }
             if let Some(each) = written.get(index) {
-                values.push(each.value.clone());
+                values.push(stored(each.value, identity)?);
             }
         }
         if !values.is_empty() {
@@ -287,7 +301,7 @@ pub fn diff(
     if identity == Identity::Id {
         for (index, each) in written.iter().enumerate() {
             if let Some((_, item)) = item_at(index) {
-                assigned(item, &each.value, &mut ops)?;
+                assigned(item, each.value, &mut ops)?;
             }
         }
     }
@@ -301,36 +315,59 @@ fn unobject() -> Error {
     Error::invalid("a list item matched by _id that is not an object")
 }
 
+/// A written item as the list holds it: a plain value whole, an object without its `_id`.
+fn stored(value: &Value, identity: Identity) -> Result<Value, Error> {
+    match (identity, value) {
+        (Identity::Value, _) => Ok(value.clone()),
+        (Identity::Id, Value::Object(fields)) => {
+            let mut fields = fields.clone();
+            fields.remove("_id");
+            Ok(Value::Object(fields))
+        }
+        (Identity::Id, _) => Err(unobject()),
+    }
+}
+
 /// A set of each key `now` changed on `item`, by the object law of a map that declares no key
-/// (`keyed.rs`): assigned when its bytes changed, unset when `now` lacks it, in key order.
+/// (`keyed.rs`): assigned when its bytes changed, unset when `now` lacks it, in key order. `now`'s
+/// `_id` is the item's identity, not a key of it.
 pub(super) fn assigned(item: &Item, now: &Value, ops: &mut Vec<Op>) -> Result<(), Error> {
-    if !matches!((&item.value, now), (Value::Object(_), Value::Object(_))) {
-        return if item.value.encode() == now.encode() {
+    let (Value::Object(was), Value::Object(now)) = (&item.value, now) else {
+        return if Values::same(&item.value, now) {
             Ok(())
         } else {
             Err(unobject())
         };
-    }
-    let mut changes = Vec::new();
-    keyed::changes(
-        &Kind::Map(Vec::new()),
-        &mut Vec::new(),
-        Some(&item.value),
-        now,
-        &mut changes,
-    )?;
-    for (mut path, edit) in changes {
-        let (Some(key), true) = (path.pop(), path.is_empty()) else {
-            return Err(Error::mismatch("an object's change past its own keys"));
-        };
-        let value = match edit {
-            Edit::Assign(value) => Some(value),
-            Edit::Unset => None,
-            _ => return Err(Error::mismatch("an object's change past assign and unset")),
+    };
+    let mut was = was.iter().peekable();
+    let mut now = now.iter().filter(|(key, _)| *key != "_id").peekable();
+    loop {
+        let (key, value) = match (was.peek().copied(), now.peek().copied()) {
+            (None, None) => break,
+            (Some((held, old)), Some((key, new))) if held == key => {
+                was.next();
+                now.next();
+                if Values::same(old, new) {
+                    continue;
+                }
+                (key, Some(new.clone()))
+            }
+            (Some((held, _)), Some((key, _))) if held < key => {
+                was.next();
+                (held, None)
+            }
+            (Some((held, _)), None) => {
+                was.next();
+                (held, None)
+            }
+            (_, Some((key, new))) => {
+                now.next();
+                (key, Some(new.clone()))
+            }
         };
         ops.push(Op::Set {
             id: item.id,
-            key,
+            key: key.to_owned(),
             value,
         });
     }

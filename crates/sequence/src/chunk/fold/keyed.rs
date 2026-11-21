@@ -33,27 +33,30 @@ impl Fold<'_> {
         let plan = plan(&self.kind, path, edit)?;
         let mut docs = FxHashSet::default();
         for (name, head) in plan.heads {
-            let slots = self.file(&name, &mut docs)?;
-            if slots.get(&name).is_none() && slots.put(&name, head) {
-                self.restock_at(&name)?;
+            let number = self.directory.find(&name)?;
+            let slots = self.load_slots(number, &mut docs)?;
+            if slots.get(&name).is_none() && slots.put(name, head) {
+                self.restocked.insert(number);
             }
         }
         match plan.act {
             Act::Put(name, value) => {
-                if self.file(&name, &mut docs)?.put(&name, value) {
-                    self.restock_at(&name)?;
+                let number = self.directory.find(&name)?;
+                if self.load_slots(number, &mut docs)?.put(name, value) {
+                    self.restocked.insert(number);
                 }
             }
             Act::Sum(name, difference) => {
-                let slots = self.file(&name, &mut docs)?;
+                let number = self.directory.find(&name)?;
+                let slots = self.load_slots(number, &mut docs)?;
                 let held = match slots.get(&name) {
                     None => 0,
                     Some(Value::Int64(held)) => *held,
                     Some(_) => return Err(unsummed()),
                 };
                 let sum = held.checked_add(difference).ok_or_else(unsummed)?;
-                if slots.put(&name, Value::Int64(sum)) {
-                    self.restock_at(&name)?;
+                if slots.put(name, Value::Int64(sum)) {
+                    self.restocked.insert(number);
                 }
             }
             Act::Take(name) => {

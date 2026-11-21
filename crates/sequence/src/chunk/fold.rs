@@ -899,7 +899,8 @@ impl<'a> Fold<'a> {
     }
 
     /// A list's move: the item to the one key `span` names, when the list holds it and no item
-    /// stands there; its entry keeps its node. Answers whether it moved.
+    /// stands there; its entry keeps its node. Answers whether it moved. The key is translated
+    /// only for an item the list holds, so a move of one another writer dropped reads no map.
     fn moved(
         &mut self,
         id: &ItemId,
@@ -907,11 +908,11 @@ impl<'a> Fold<'a> {
         names: &[u32],
         docs: &mut FxHashSet<Doc>,
     ) -> Result<bool, Error> {
-        let mut to = self.translate(span, names, docs)?;
-        let (Some(to), true) = (to.pop(), to.is_empty()) else {
-            return Err(unkeyed());
-        };
         if let Some(key) = self.locate(id, docs)? {
+            let mut to = self.translate(span, names, docs)?;
+            let (Some(to), true) = (to.pop(), to.is_empty()) else {
+                return Err(unkeyed());
+            };
             let into = inc_of(&to.run)?;
             docs.insert(Doc::Chunk(into));
             self.load(into)?;
@@ -1970,22 +1971,19 @@ fn ops_of(
         }
         Kind::List(item) => {
             let identity = identity(item)?;
-            let held = list::render(view.chunks);
             let items = items(written, "a list's value is an array")?;
             let ids = match identity {
-                Identity::Id => named(held.iter().copied()),
-                Identity::Value => FxHashMap::default(),
+                Identity::Id => named(list::render(view.chunks).into_iter()),
+                Identity::Value => FxHashSet::default(),
             };
             let out = items
                 .iter()
-                .map(|each| match identity {
-                    Identity::Value => Ok(list::Written {
-                        id: None,
-                        value: each.clone(),
-                    }),
-                    Identity::Id => {
-                        listed(each, &ids, false).map(|(id, value)| list::Written { id, value })
-                    }
+                .map(|each| {
+                    let id = match identity {
+                        Identity::Value => None,
+                        Identity::Id => listed(each, &ids)?,
+                    };
+                    Ok(list::Written { id, value: each })
                 })
                 .collect::<Result<Vec<_>, Error>>()?;
             list::diff(view.chunks, &out, identity, author, counter, view.router)
@@ -2004,7 +2002,7 @@ fn ops_of(
             tree::diff(&standing, &out, author, counter, view.router, levels)
         }
         Kind::Map(_) | Kind::Set | Kind::Count | Kind::Cell => {
-            super::keyed::diff(kind, &super::keyed::render(kind, view.slots)?, written)
+            super::keyed::diff(kind, view.slots, written)
         }
         Kind::Value => Err(uncontained()),
     }
@@ -2017,46 +2015,41 @@ fn items<'a>(written: &'a Value, refusal: &str) -> Result<&'a [Value], Error> {
     }
 }
 
-/// The ids of `items` by their `_id`.
-fn named<'a>(items: impl Iterator<Item = &'a Item>) -> FxHashMap<String, ItemId> {
-    items.map(|item| (item.id.text(), item.id)).collect()
+/// The ids of `items`.
+fn named<'a>(items: impl Iterator<Item = &'a Item>) -> FxHashSet<ItemId> {
+    items.map(|item| item.id).collect()
 }
 
-/// An object item of a write: the id its `_id` names among `ids`, none for a new one, and its
-/// value without its `_id` (and a node's `children`).
-fn listed(
-    written: &Value,
-    ids: &FxHashMap<String, ItemId>,
-    node: bool,
-) -> Result<(Option<ItemId>, Value), Error> {
+/// The id an object item of a write names by its `_id` among `ids`, none for a new one.
+fn listed(written: &Value, ids: &FxHashSet<ItemId>) -> Result<Option<ItemId>, Error> {
     let Value::Object(fields) = written else {
         return Err(Error::invalid("an object list's item is an object"));
     };
-    let id =
-        match fields.get("_id") {
-            None => None,
-            Some(Value::String(named)) => Some(*ids.get(named).ok_or_else(|| {
-                Error::invalid(format!("an _id the field does not hold: {named}"))
-            })?),
-            Some(_) => return Err(Error::invalid("an _id is the string a read gave")),
-        };
-    let mut value = fields.clone();
-    value.remove("_id");
-    if node {
-        value.remove("children");
+    match fields.get("_id") {
+        None => Ok(None),
+        Some(Value::String(named)) => ItemId::decode(named)
+            .filter(|id| ids.contains(id))
+            .map(Some)
+            .ok_or_else(|| Error::invalid(format!("an _id the field does not hold: {named}"))),
+        Some(_) => Err(Error::invalid("an _id is the string a read gave")),
     }
-    Ok((id, Value::Object(value)))
 }
 
-/// A tree's written nodes in pre-order, each under the place of its parent in `out`.
+/// A tree's written nodes in pre-order, each under the place of its parent in `out`, its value
+/// without its `_id` and `children`.
 fn nodes(
     written: &[Value],
     parent: Option<usize>,
-    ids: &FxHashMap<String, ItemId>,
+    ids: &FxHashSet<ItemId>,
     out: &mut Vec<tree::Written>,
 ) -> Result<(), Error> {
     for node in written {
-        let (id, value) = listed(node, ids, true)?;
+        let id = listed(node, ids)?;
+        let mut value = node.clone();
+        if let Value::Object(fields) = &mut value {
+            fields.remove("_id");
+            fields.remove("children");
+        }
         out.push(tree::Written { id, value, parent });
         let at = out.len() - 1;
         match node.get("children") {

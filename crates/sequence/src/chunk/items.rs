@@ -55,6 +55,31 @@ impl ItemId {
         }
     }
 
+    /// The id [`Self::text`] spells as `text`, none for any other spelling.
+    #[must_use]
+    pub fn decode(text: &str) -> Option<Self> {
+        let (minter, rest) = match text.split_at_checked(1)? {
+            ("d", rest) => (Minter::Device, rest),
+            ("p", rest) => (Minter::Deployment, rest),
+            _ => return None,
+        };
+        let (who, counter) = rest.split_once('.')?;
+        let who = match who.strip_prefix('n') {
+            Some(place) => Who::Named(u32::try_from(decimal(place)?).ok()?),
+            None => Who::Index(u32::try_from(decimal(who)?).ok()?),
+        };
+        let counter = match counter.strip_prefix('-') {
+            Some(magnitude) => {
+                0i64.checked_sub_unsigned(decimal(magnitude).filter(|magnitude| *magnitude > 0)?)?
+            }
+            None => i64::try_from(decimal(counter)?).ok()?,
+        };
+        Some(Self {
+            author: Author { who, minter },
+            counter,
+        })
+    }
+
     #[must_use]
     pub fn order(&self, other: &Self) -> Ordering {
         self.author
@@ -451,3 +476,12 @@ pub type Shelf = Chunk<ItemId>;
 /// The id index's directory: its chunks in id order, the first holding every id below the
 /// second's first.
 pub type Index = Directory<ItemId>;
+
+/// The number `text` spells in decimal as `format!` does: digits, none leading with a zero but
+/// zero itself.
+fn decimal(text: &str) -> Option<u64> {
+    let canonical = !text.is_empty()
+        && text.bytes().all(|byte| byte.is_ascii_digit())
+        && (text == "0" || !text.starts_with('0'));
+    canonical.then(|| text.parse().ok()).flatten()
+}

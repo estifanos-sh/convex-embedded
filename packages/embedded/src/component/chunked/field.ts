@@ -745,7 +745,10 @@ export class Field {
     if (loaded === undefined) return undefined;
     const old = loaded.value;
     if (old === undefined) throw new EmbeddedInvariantError("chunked: a container unspliced");
-    if (container.content === "keyed") return new Keyeds(kind).diff(old, now);
+    if (container.content === "keyed") {
+      const keyeds = new Keyeds(kind);
+      return keyeds.diff(keyeds.held(old), now);
+    }
     if (container.content === "tree") {
       const subtrees = new Subtrees(old, now);
       const standing = await this.#loading(() => subtrees.standing(part.fold), further);

@@ -21,8 +21,6 @@ import type { Bound, Next } from "./fold";
 import { Ids, Index, type Item, ItemId, type Placed, type Shelf } from "./items";
 import { Values as Plain } from "../values";
 import { type Author, Key } from "./key";
-import type { Edit } from "./edits";
-import { Keyeds } from "./keyed";
 import { type Counter, Mint } from "./mint";
 import type { Op } from "./op";
 import type { Router } from "./router";
@@ -96,7 +94,8 @@ export class List {
 
   /** The view position each written item matches, none for a new one: a plain value by value and
    * occurrence, past the prefix and suffix the view and the write hold alike, which match in place
-   * ({@link Values}). */
+   * ({@link Values}). Values compare where they stand, and only those between the prefix and the
+   * suffix are spelled, to be found by their bytes. */
   static #matched(
     view: readonly [Span, Item][],
     written: readonly Written[],
@@ -118,29 +117,32 @@ export class List {
       }
       return out;
     }
-    const held = view.map(([, item]) => spelled(item.value));
-    const wrote = written.map((each) => spelled(each.value));
+    const alike = (held: number, wrote: number): boolean => {
+      const item = view[held]?.[1];
+      const each = written[wrote];
+      return item !== undefined && each !== undefined && Plain.equal(item.value, each.value);
+    };
     let prefix = 0;
-    while (prefix < held.length && prefix < wrote.length && held[prefix] === wrote[prefix])
-      prefix += 1;
+    while (prefix < view.length && prefix < written.length && alike(prefix, prefix)) prefix += 1;
     let suffix = 0;
     while (
-      suffix < Math.min(held.length, wrote.length) - prefix &&
-      held[held.length - 1 - suffix] === wrote[wrote.length - 1 - suffix]
+      suffix < Math.min(view.length, written.length) - prefix &&
+      alike(view.length - 1 - suffix, written.length - 1 - suffix)
     )
       suffix += 1;
     const at = new Map<string, number[]>();
-    for (let index = prefix; index < held.length - suffix; index++) {
-      const name = held[index] ?? "";
+    for (let index = prefix; index < view.length - suffix; index++) {
+      const name = spelled(view[index]?.[1].value ?? null);
       const named = at.get(name);
       if (named === undefined) at.set(name, [index]);
       else named.push(index);
     }
     const taken = new Map<string, number>();
-    wrote.forEach((name, index) => {
+    written.forEach((each, index) => {
       if (index < prefix) out.push(index);
-      else if (index >= wrote.length - suffix) out.push(index + held.length - wrote.length);
+      else if (index >= written.length - suffix) out.push(index + view.length - written.length);
       else {
+        const name = spelled(each.value);
         const next = taken.get(name) ?? 0;
         const found = at.get(name)?.[next];
         if (found !== undefined) taken.set(name, next + 1);
@@ -238,21 +240,20 @@ export class List {
   /** A set of each key `now` changed on `item`, by the object law of a map that declares no key
    * (`keyed.ts`): assigned when its bytes changed, unset when `now` lacks it, in key order. */
   static assigned(this: void, item: Item, now: Value, ops: Op[]): void {
-    if (Plain.object(item.value) === undefined || Plain.object(now) === undefined) {
-      if (spelled(item.value) === spelled(now)) return;
+    const was = Plain.object(item.value);
+    const next = Plain.object(now);
+    if (was === undefined || next === undefined) {
+      if (Plain.equal(item.value, now)) return;
       throw new EmbeddedInvalidArgumentError("a list item matched by _id that is not an object");
     }
-    const changes: [string[], Edit][] = [];
-    new Keyeds({ kind: "map", fields: [] }).changes([], item.value, now, changes);
-    for (const [path, edit] of changes) {
-      const [key, ...past] = path;
-      if (key === undefined || past.length > 0)
-        throw new EmbeddedInvariantError("sequence: an object's change past its own keys");
-      if (edit.kind === "assign")
-        ops.push({ kind: "set", id: item.id, key, value: edit.value, spans: [] });
-      else if (edit.kind === "unset")
+    const keys = [...new Set([...Object.keys(was), ...Object.keys(next)])].sort(Plain.compare);
+    for (const key of keys) {
+      const [old, value] = [was[key], next[key]];
+      if (value !== undefined) {
+        if (old === undefined || !Plain.equal(old, value))
+          ops.push({ kind: "set", id: item.id, key, value, spans: [] });
+      } else if (old !== undefined)
         ops.push({ kind: "set", id: item.id, key, value: undefined, spans: [] });
-      else throw new EmbeddedInvariantError("sequence: an object's change past assign and unset");
     }
   }
 

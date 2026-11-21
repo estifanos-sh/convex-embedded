@@ -175,6 +175,19 @@ class Container {
     return new Keyeds(this.kind).render(this.chunks);
   }
 
+  /** The head a writer reads: its value and a copy of the entry chunks it was rendered from,
+   * which a write against it diffs. */
+  head(): [Value, Slots[]] {
+    const chunks = this.chunks.map(
+      (chunk) =>
+        new Slots(
+          chunk.number,
+          chunk.entries.map((slot) => ({ name: slot.name, value: slot.value })),
+        ),
+    );
+    return [this.render(), chunks];
+  }
+
   digest(hash: { value: number }): [number, number] {
     const out = new Bytes();
     this.directory.write(out);
@@ -425,16 +438,16 @@ const run = (config: Config, seed: number, unordered: boolean): Run => {
   const random = new Random((Math.imul(seed, 2654435761) ^ 0x6b657973) >>> 0);
   const fresh = { value: 0 };
   const container = new Container(kindOf(config.root), SEARCHED);
-  const heads: Value[] = [container.render()];
+  const heads: [Value, Slots[]][] = [container.head()];
   const expected = new Expected();
   let records = 0;
   for (let round = 0; round < config.rounds; round++) {
     const written: [Row, Intent][] = [];
     for (let w = 0; w < config.writers; w++) {
       const lag = Math.min(random.below(config.stale + 1), heads.length - 1);
-      const view = heads[heads.length - 1 - lag] ?? null;
+      const [view, slots] = heads[heads.length - 1 - lag] ?? [null, []];
       const [value, meant] = new Author(random, fresh).write(config.root, view);
-      const row = new Row(new Keyeds(container.kind).diff(view, value));
+      const row = new Row(new Keyeds(container.kind).diff(slots, value));
       if (!same(Row.decode(row.encode(Row.OWN), Row.OWN).encode(Row.OWN), row.encode(Row.OWN)))
         return {
           records,
@@ -466,7 +479,7 @@ const run = (config: Config, seed: number, unordered: boolean): Run => {
         container,
         fault: `round ${round}: the head is not the oracle's`,
       };
-    heads.push(head);
+    heads.push(container.head());
   }
   return { records, increments: expected.increments, container, fault: undefined };
 };

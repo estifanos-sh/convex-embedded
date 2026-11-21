@@ -234,6 +234,18 @@ impl Container {
         keyed::render(&self.kind, &self.chunks()).map_err(fault)
     }
 
+    /// The head a writer reads: its value and the entry chunks it was rendered from, which a
+    /// write against it diffs.
+    fn head(&self) -> Out<(Value, Vec<Slots>)> {
+        Ok((self.render()?, self.chunks().into_iter().cloned().collect()))
+    }
+
+    /// The ops that take `slots`, a head of this container, to `written`.
+    fn diff(&self, slots: &[Slots], written: &Value) -> Out<Vec<Op>> {
+        let slots: Vec<&Slots> = slots.iter().collect();
+        keyed::diff(&self.kind, &slots, written).map_err(fault)
+    }
+
     /// The directory's and every chunk's bytes, FNV-1a, for the ports to compare: the chunk bytes
     /// and the directory's.
     fn digest(&self, hash: &mut u32) -> Out<(usize, usize)> {
@@ -585,23 +597,20 @@ fn run(config: &Config, seed: u32, unordered: bool) -> Out<(Run, Option<String>)
     let mut random = Random::new(seed.wrapping_mul(2_654_435_761) ^ 0x6b65_7973);
     let mut fresh = 0;
     let mut container = Container::new(config.root.kind(), SEARCHED);
-    let mut heads = vec![container.render()?];
+    let mut heads = vec![container.head()?];
     let mut expected = Expected::default();
     let mut records = 0;
     for round in 0..config.rounds {
         let mut written = Vec::with_capacity(config.writers);
         for _ in 0..config.writers {
             let lag = random.below(config.stale + 1).min(heads.len() - 1);
-            let view = heads
-                .get(heads.len() - 1 - lag)
-                .cloned()
-                .unwrap_or(Value::Null);
+            let (view, slots) = heads.get(heads.len() - 1 - lag).cloned().ok_or("no head")?;
             let mut author = Author {
                 random: &mut random,
                 fresh: &mut fresh,
             };
             let (value, intent) = author.write(config.root, &view);
-            let ops = keyed::diff(&container.kind, &view, &value).map_err(fault)?;
+            let ops = container.diff(&slots, &value)?;
             let row = Row { ops };
             let again = Row::decode(&row.encode(Row::OWN).map_err(fault)?, Row::OWN)
                 .map_err(|error| error.to_string())?;
@@ -648,7 +657,7 @@ fn run(config: &Config, seed: u32, unordered: bool) -> Out<(Run, Option<String>)
                 Some(format!("round {round}: the head is not the oracle's")),
             ));
         }
-        heads.push(head);
+        heads.push((head, container.chunks().into_iter().cloned().collect()));
     }
     Ok((
         Run {
@@ -738,23 +747,19 @@ pub(super) fn cost(members: usize, writers: usize) -> Out<serde_json::Value> {
     }
     seed.insert("n", Value::Float64(0.0));
     seed.insert("tags", Value::Array(tags));
-    let empty = container.render()?;
     let row = Row {
-        ops: keyed::diff(&container.kind, &empty, &Value::Object(seed)).map_err(fault)?,
+        ops: container.diff(&[], &Value::Object(seed))?,
     };
     container.fold(&[&row])?;
     let (seeded_ops, seeded_documents) = (container.ops, container.documents);
-    let mut heads = vec![container.render()?];
+    let mut heads = vec![container.head()?];
     let (mut records, mut row_bytes) = (0, 0);
     for _ in 0..rounds {
         let mut written = Vec::with_capacity(writers);
         for _ in 0..writers {
             let lag = random.below(2).min(heads.len() - 1);
-            let view = heads
-                .get(heads.len() - 1 - lag)
-                .cloned()
-                .unwrap_or(Value::Null);
-            let Value::Object(mut object) = view.clone() else {
+            let (view, slots) = heads.get(heads.len() - 1 - lag).cloned().ok_or("no head")?;
+            let Value::Object(mut object) = view else {
                 return Err("an object's head that is not an object".to_owned());
             };
             let mut intent = Intent::default();
@@ -782,7 +787,7 @@ pub(super) fn cost(members: usize, writers: usize) -> Out<serde_json::Value> {
             let a = Value::Float64(*author.fresh as f64);
             intent.a = Some(a.clone());
             object.insert("a", a);
-            let ops = keyed::diff(&container.kind, &view, &Value::Object(object)).map_err(fault)?;
+            let ops = container.diff(&slots, &Value::Object(object))?;
             let row = Row { ops };
             row_bytes += row.encode(Row::OWN).map_err(fault)?.len();
             written.push((row, intent));
@@ -802,9 +807,9 @@ pub(super) fn cost(members: usize, writers: usize) -> Out<serde_json::Value> {
             .collect();
         records += rows.len();
         container.fold(&rows)?;
-        heads.push(container.render()?);
+        heads.push(container.head()?);
     }
-    let head = heads.last().cloned().unwrap_or(Value::Null);
+    let head = heads.last().map_or(Value::Null, |(head, _)| head.clone());
     let want = expected.value(Root::Object);
     let (n, wanted) = match (&head, &want) {
         (Value::Object(head), Value::Object(want)) => {
