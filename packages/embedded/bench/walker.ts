@@ -45,6 +45,9 @@
  *   `walker/seats.ts` does (S9);
  * - `sliced` counts the tombstones each slice of a reset clearing `d` and `10d` rows walks, as
  *   `walker/sliced.ts` does (S12);
+ * - `prepared` counts the rows `_settle:rows` reads and the records `fields/walk` walks a record a
+ *   push call settles, over `n` and `10n` records forced into runs of two, as `walker/prepared.ts`
+ *   does (S8);
  * - `written` counts what a shared run of `r` and `10r` records patching one row touches a
  *   record, as `walker/written.ts` does (S3);
  * - `split` opens a page whose rows exceed one transaction's reads or one return and reads its
@@ -76,6 +79,7 @@ import { PushingCost } from "./walker/pushing";
 import { BoundCost } from "./walker/bound";
 import { SeatCost } from "./walker/seats";
 import { SliceCost } from "./walker/sliced";
+import { PreparedCost } from "./walker/prepared";
 import { WrittenCost } from "./walker/written";
 import { WalkCost } from "./walker/walkcost";
 import { WalkParity } from "./walker/walkparity";
@@ -186,6 +190,10 @@ if (command === "scale") {
   if (!flat) process.exitCode = 1;
 } else if (command === "sliced") {
   const { lines, flat } = await SliceCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "prepared") {
+  const { lines, flat } = await PreparedCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "written") {
