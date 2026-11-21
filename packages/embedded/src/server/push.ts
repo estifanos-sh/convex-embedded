@@ -321,7 +321,10 @@ export class Push {
               )?.written,
           );
     const prepared = new Map<number, Prepared["seen"]>();
-    let gathered: RunRequest["rows"] = [];
+    const gathered = new Map<string, RunRequest["rows"][number]>();
+    const naming = new Map<number, string[]>();
+    const stale = (index: number): boolean =>
+      naming.get(index)?.some((name) => written.has(name)) === true;
     const carried = new Map<number, NonNullable<Ran["refused"]>>();
     let bound = Number.POSITIVE_INFINITY;
     let formed = 0;
@@ -520,17 +523,15 @@ export class Push {
         return;
       }
       for (const { at, seen } of views) prepared.set(at, seen);
-      gathered = [
-        ...new Map(
-          walked
-            .slice(0, views.length)
-            .flatMap(({ at, fields }) => [...fields, ...(request.records[at]?.held ?? [])])
-            .map(({ table, rowId }) => [
-              key({ table, rowId }),
-              { table, rowId, row: rows.get(key({ table, rowId })) ?? null },
-            ]),
-        ).values(),
-      ];
+      for (const { at, fields } of walked.slice(0, views.length)) {
+        for (const { table, rowId } of [...fields, ...(request.records[at]?.held ?? [])])
+          gathered.set(key({ table, rowId }), {
+            table,
+            rowId,
+            row: rows.get(key({ table, rowId })) ?? null,
+          });
+        naming.set(at, fields.map(key));
+      }
     };
     let most: Partial<Usage> = {};
     let ran: Usage | undefined;
@@ -610,6 +611,7 @@ export class Push {
           );
         if (failed !== undefined) throw new ConvexError({ [Transport.RUN]: failed });
         shared = true;
+        if (prepared.has(at) && stale(at)) prepared.delete(at);
         if (!prepared.has(at)) await prepare(at, room);
         if (prepared.has(at) && prepared.has(at + 1) && at + 1 < bound) {
           const records: RunRequest["records"] = [];
@@ -626,7 +628,7 @@ export class Push {
           for (let next = at; next < bound; next += 1) {
             const record = request.records[next];
             const seen = prepared.get(next);
-            if (record === undefined || seen === undefined) break;
+            if (record === undefined || seen === undefined || (next > at && stale(next))) break;
             const { record: holdingRecord, preparing } = await holding(record);
             if (preparing?.kind === "refused") {
               if (next === at) unheld = preparing;
@@ -683,7 +685,7 @@ export class Push {
           for (const { names } of held)
             for (const name of names) uses.set(name, (uses.get(name) ?? 0) + 1);
           const named = (): RunRequest["rows"] =>
-            gathered.filter(({ table, rowId }) => uses.has(`${table}\u0000${rowId}`));
+            [...uses.keys()].flatMap((name) => gathered.get(name) ?? []);
           const run: RunRequest = {
             ...marked,
             deployment,
@@ -770,7 +772,8 @@ export class Push {
             );
           }
           heads?.unrun();
-          prepared.clear();
+          for (let index = at; index < at + done.answers.length; index += 1) prepared.delete(index);
+          if (done.refused !== undefined) prepared.clear();
           if (done.refused !== undefined) carried.set(at + done.refused.at, done.refused);
           at += done.answers.length - 1;
           continue;
