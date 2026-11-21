@@ -19,11 +19,11 @@
 use std::path::Path;
 
 use storage::{
-    AuthoritativeRow, ColumnDef, EmbeddedStore, FileStoreInput, IndexDef, Membership,
-    MergeFieldDef, MergeFieldKind, RemoteIdMapping, RemoteMember, RemotePageWrite,
-    RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects, RunFinish, RunPush, RunRoom,
-    RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement, UploadLeaseWrite,
-    Value,
+    AuthoritativeRow, Bound, Budget, ColValue, ColumnDef, EmbeddedStore, FileStoreInput, IndexDef,
+    Membership, MergeFieldDef, MergeFieldKind, Order, Plan, RemoteIdMapping, RemoteMember,
+    RemotePageWrite, RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects, RunFinish,
+    RunPush, RunRoom, RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement,
+    UploadLeaseWrite, Value,
 };
 use value::Object;
 
@@ -312,6 +312,84 @@ fn insert(store: &EmbeddedStore, at: usize, parent: Option<&str>) -> Result<(), 
     Ok(())
 }
 
+/// The settlement outcome answering `hosted` for the row `target` inserted offline, with the row
+/// the deployment holds under it.
+fn refiled(target: &str, hosted: &str) -> RemoteSettlementOutcome {
+    let mut row = Object::new();
+    row.insert("_id", Value::String(hosted.to_owned()));
+    row.insert("_creationTime", Value::Float64(2.0));
+    row.insert("n", Value::Float64(0.0));
+    RemoteSettlementOutcome::Applied {
+        ids: vec![RemoteIdMapping {
+            table: REFS.to_owned(),
+            server_document_id: hosted.to_owned(),
+            local_document_id: target.to_owned(),
+        }],
+        dropped: Vec::new(),
+        schedules: Vec::new(),
+        projections: vec![AuthoritativeRow {
+            table: REFS.to_owned(),
+            local_document_id: None,
+            server_document_id: hosted.to_owned(),
+            plain_hash: "h".to_owned(),
+            row: Some(Value::Object(row)),
+            logical_clock: Some(2),
+            received_time: 2,
+        }],
+        revisions: std::sync::Arc::from(Vec::new()),
+        committed_at: Some(2),
+    }
+}
+
+/// The rows of `by_parent` naming `parent`.
+fn children(store: &EmbeddedStore, parent: &str) -> Result<usize, StorageError> {
+    let plan = Plan {
+        table: REFS.to_owned(),
+        index: Some("by_parent".to_owned()),
+        bounds: Some(vec![Bound::Eq {
+            value: ColValue::Text(parent.to_owned()),
+        }]),
+        order: Order::Asc,
+        after: None,
+        filters: Vec::new(),
+        declared: Vec::new(),
+        run: None,
+        take: usize::MAX,
+        page: None,
+        end: None,
+        budget: Budget::default(),
+        hosted: 0,
+    };
+    Ok(store.doc().plan().read(&plan)?.rows.len())
+}
+
+/// The rows of `k` an offline mutation inserted naming a row inserted offline that an index read
+/// by that row's hosted id misses, once the settlement answered it (docs/spec/storage/ids.md,
+/// Settled). A read by the minted id is the kernel's to file: it swaps every minted id a call is
+/// handed for the hosted one (`ids::filed`), so the store is read by the id its rows name.
+fn reached(dir: &Path, k: usize) -> Result<u64, StorageError> {
+    let (store, _) = open(dir, &format!("scale-refs-reached-{k}"))?;
+    let target = minted(0);
+    start(&store, "insert")?;
+    insert(&store, 0, None)?;
+    let seq = finish(&store)?;
+    start(&store, "children")?;
+    for at in 1..=k {
+        insert(&store, at, Some(&target))?;
+    }
+    finish(&store)?;
+    let hosted = convex_id(1 << 40);
+    store.remote().settlement().write(&RemoteSettlementWrite {
+        rows: None,
+        mutation_id: "insert".to_owned(),
+        expected_commit_seq: seq,
+        now_ms: 2,
+        outcome: refiled(&target, &hosted),
+        observed: None,
+    })?;
+    Ok(k.saturating_sub(children(&store, &hosted)?) as u64)
+}
+
 /// The allocations and engine operations of the settlement that answers the hosted id of a row
 /// inserted offline while `k` rows a later offline mutation inserted name it, and `held` unrelated
 /// rows a page landed are held.
@@ -333,30 +411,7 @@ fn rekeyed(dir: &Path, k: usize, held: usize) -> Result<(u64, u64), StorageError
     }
     finish(&store)?;
     let hosted = convex_id(1 << 40);
-    let mut row = Object::new();
-    row.insert("_id", Value::String(hosted.clone()));
-    row.insert("_creationTime", Value::Float64(2.0));
-    row.insert("n", Value::Float64(0.0));
-    let outcome = RemoteSettlementOutcome::Applied {
-        ids: vec![RemoteIdMapping {
-            table: REFS.to_owned(),
-            server_document_id: hosted.clone(),
-            local_document_id: target,
-        }],
-        dropped: Vec::new(),
-        schedules: Vec::new(),
-        projections: vec![AuthoritativeRow {
-            table: REFS.to_owned(),
-            local_document_id: None,
-            server_document_id: hosted,
-            plain_hash: "h".to_owned(),
-            row: Some(Value::Object(row)),
-            logical_clock: Some(2),
-            received_time: 2,
-        }],
-        revisions: std::sync::Arc::from(Vec::new()),
-        committed_at: Some(2),
-    };
+    let outcome = refiled(&target, &hosted);
     let operations = store.maintenance().counters().operations;
     let (usage, settled) = HEAP.measure(|| {
         store.remote().settlement().write(&RemoteSettlementWrite {
@@ -722,5 +777,13 @@ pub(crate) fn run(dir: &Path) -> Result<bool, StorageError> {
         held &= super::linear("ids", "rekey a file", unit, 16, at, at_m);
     }
     held &= reclaims(dir)?;
+    held &= super::none(
+        "ids",
+        "reach by hosted id",
+        "rows an index read by it misses",
+        16,
+        reached(dir, 16)?,
+        reached(dir, 160)?,
+    );
     Ok(held)
 }

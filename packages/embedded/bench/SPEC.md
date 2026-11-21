@@ -665,9 +665,11 @@ table through the kernel's own plans: `scale found` C1, every range of `by_creat
 sorted, 100, then 1,000, rows (docs/spec/principles.yaml, Convex, `crates/bench/src/scale/found.rs`);
 `scale found` C2, a mutation patching every second stored row in descending id order and searching reads each row as it left it,
 16, then 160, rows (docs/spec/search/consistency.yaml,
-Staged); and `scale search` C3, a mutation inserting rows into a table with no committed row ranks
+Staged); `scale search` C3, a mutation inserting rows into a table with no committed row ranks
 each of them in a search of their term, 16, then 160, rows (docs/spec/search/consistency.yaml,
-Staged, `crates/bench/src/scale/search.rs`).
+Staged, `crates/bench/src/scale/search.rs`); and `scale refs` "reach by hosted id", the rows of an
+index on an id field a read by the hosted id of a row adopted from its minted id misses, 16, then
+160, referencing rows (docs/spec/storage/ids.md, Settled, `crates/bench/src/scale/refs.rs`).
 
 ### Shapes
 
