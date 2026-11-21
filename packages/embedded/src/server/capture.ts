@@ -429,10 +429,10 @@ export class Capture implements HostedWriter {
     }
   }
 
-  /** Whether the run inserted a row of any of `tables`. */
-  inserts(tables: ReadonlySet<string>): boolean {
-    for (const { table, inserted } of this.ledger.rows())
-      if (inserted && tables.has(table)) return true;
+  /** Whether the run inserted or deleted a row of any of `tables`. */
+  touches(tables: ReadonlySet<string>): boolean {
+    for (const { table, inserted, deleted } of this.ledger.rows())
+      if ((inserted || deleted) && tables.has(table)) return true;
     return false;
   }
 

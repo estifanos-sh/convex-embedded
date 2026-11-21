@@ -21,6 +21,7 @@ const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePas
 const create = makeFunctionReference<"mutation">("vaults:create");
 const add = makeFunctionReference<"mutation">("vaults:add");
 const addAfterRead = makeFunctionReference<"mutation">("vaults:addAfterRead");
+const remove = makeFunctionReference<"mutation">("vaults:remove");
 const touch = makeFunctionReference<"mutation">("vaults:touch");
 const forge = makeFunctionReference<"mutation">("vaults:forge");
 const relay = makeFunctionReference<"action">("local/vaults:relay");
@@ -82,6 +83,11 @@ class Member {
  *     refuses `EMBEDDED_PENDING` and writes no row;
  * 12. `restarted`: the inviter adds D offline and closes before anything is sent; reopened
  *     online, the keyring holds exactly one `Add` of D and D's wrap.
+ * 13. `forwarded`: the inviter's `remove` of D before it holds the vault's membership rows, which
+ *     the deployment would decide, refuses `EMBEDDED_PENDING`, deletes no row and appends nothing
+ *     ({@link Added});
+ * 14. `removed`: the `remove` its own device then runs appends once: one `Remove` of D and one
+ *     fresh generation, which every later write seals under.
  *
  * Counted, from the function log: the calls, documents and bytes the sealed writes and the plain
  * ones read and wrote, and the keyring calls each step cost. Waits end on their answers;
@@ -201,6 +207,25 @@ export class SealedCheck {
       }
       return adds;
     };
+    /** How many `Remove` entries of `user`'s account, and how many `Key` entries, the vault's keyring holds. */
+    const removalsOf = async (user: string): Promise<{ removes: number; keys: number }> => {
+      const roots = (await roster_.query(find, {
+        name: { table: "vaults", row: vault },
+      })) as unknown[];
+      const root = text(roots[0]);
+      const counted = { removes: 0, keys: 0 };
+      if (root === undefined) return counted;
+      const member = await rootOf(user);
+      const log = record(await roster_.query(entriesOf, { root, from: 0, count: 256 }));
+      for (const entry of Array.isArray(log?.entries) ? log.entries : []) {
+        const bytes = record(entry)?.bytes;
+        if (!(bytes instanceof ArrayBuffer)) continue;
+        const { op } = readEntry(new Reader(new Uint8Array(bytes))).body;
+        if (op.op === "remove" && Hex.encode(op.member.key) === member) counted.removes += 1;
+        if (op.op === "key") counted.keys += 1;
+      }
+      return counted;
+    };
     /** Whether the deployment holds `member`'s wrap of the vault's newest generation. */
     const wrapped = async (vault: string, member: Member): Promise<boolean> => {
       const own = new ConvexHttpClient(url);
@@ -217,7 +242,11 @@ export class SealedCheck {
       }
     };
     /** Ends when the deployment holds `member`'s wrap of the vault's newest generation. */
-    const landed = async (vault: string, member: Member): Promise<void> => {
+    const landed = async (
+      vault: string,
+      member: Member,
+      from: string | null = null,
+    ): Promise<void> => {
       const roots = (await roster_.query(find, {
         name: { table: "vaults", row: vault },
       })) as unknown[];
@@ -231,7 +260,7 @@ export class SealedCheck {
             wrapOf,
             args,
             (wrap: unknown) => {
-              if (wrap === null) return;
+              if (wrap === null || text(record(wrap)?.key) === from) return;
               stop();
               resolve();
             },
@@ -240,6 +269,17 @@ export class SealedCheck {
         }),
       );
       await own.close();
+    };
+    /** The key of `member`'s wrap of the vault's newest generation the deployment holds. */
+    const keyOf = async (vault: string, member: Member): Promise<string | null> => {
+      const own = new ConvexHttpClient(url);
+      own.setAuth(member.token);
+      const roots = (await roster_.query(find, {
+        name: { table: "vaults", row: vault },
+      })) as unknown[];
+      const root = text(roots[0]) ?? verdict.fail("the vault has no keyring");
+      const wrap = await own.query(wrapOf, { root, member: await rootOf(member.user) });
+      return text(record(wrap)?.key) ?? null;
     };
     const code = (error: unknown): string =>
       text(record(error)?.code) ??
@@ -440,6 +480,64 @@ export class SealedCheck {
     if (restarted.adds !== 1)
       failures.push(`restarted: the keyring holds ${restarted.adds} Adds of D after a restart`);
 
+    stage = "forwarded";
+    // The reopened inviter holds no membership row, so its device's `remove` throws and the call
+    // is the deployment's to decide; the deployment refuses it EMBEDDED_PENDING, deleting no row,
+    // so no deployment run chooses whom a device re-keys away (docs/spec/sync/keys.yaml, Added).
+    const before = await removalsOf(d.user);
+    let unheldRemove = "";
+    const forwardedUsage = await measure(async () => {
+      try {
+        await a.device.mutation(remove, { vault, user: d.user });
+        unheldRemove = "removed";
+      } catch (error) {
+        unheldRemove = code(error);
+      }
+      await bounded(a.device.idle());
+    });
+    const kept = (await rosters.query(roster, { vault })) as Array<{ user: string }>;
+    const forwarded = {
+      answered: unheldRemove,
+      appends: appends(forwardedUsage),
+      ...(await removalsOf(d.user)),
+      kept: kept.some((row) => row.user === d.user),
+    };
+    if (unheldRemove !== "EMBEDDED_PENDING")
+      failures.push(`forwarded: the inviter's unheld remove answered ${unheldRemove}`);
+    if (!forwarded.kept || forwarded.appends !== 0 || forwarded.keys !== before.keys)
+      failures.push(
+        `forwarded: the refused remove ${forwarded.kept ? "kept" : "deleted"} D's row, appended ${forwarded.appends} times and left ${forwarded.keys - before.keys} new generations`,
+      );
+
+    stage = "removed";
+    // Holding the membership rows, the inviter's own device runs `remove`, and its own commit owes
+    // one `Remove` of D and one fresh generation (docs/spec/sync/keys.yaml, Added).
+    let stopMembers = (): void => undefined;
+    await bounded(
+      new Promise<void>((resolve) => {
+        stopMembers = a.device.watch<Array<{ user: string }>>(
+          roster,
+          { vault },
+          (rows) => {
+            if (rows.some((row) => row.user === a.user)) resolve();
+          },
+          () => undefined,
+        );
+      }),
+    );
+    const keyed = await keyOf(vault, a);
+    const removedUsage = await measure(async () => {
+      await a.device.mutation(remove, { vault, user: d.user });
+      await bounded(a.device.idle());
+      await landed(vault, a, keyed);
+    });
+    stopMembers();
+    const removed = { appends: appends(removedUsage), ...(await removalsOf(d.user)) };
+    if (removed.appends !== 1 || removed.removes !== 1 || removed.keys !== before.keys + 1)
+      failures.push(
+        `removed: the device's remove appended ${removed.appends} times and the keyring holds ${removed.removes} Removes of D and ${removed.keys - before.keys} new generations`,
+      );
+
     stage = "write";
     const pays: Pay[] = Array.from({ length: scale }, (_, n) => ({
       owner: a.user,
@@ -619,6 +717,8 @@ export class SealedCheck {
       exact,
       touched,
       restarted,
+      forwarded,
+      removed,
       perWrite: {
         sealed: push(sealed),
         plain: push(plain),

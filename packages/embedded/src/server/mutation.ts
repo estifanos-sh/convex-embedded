@@ -219,10 +219,10 @@ export class Mutation {
   /** {@link ForwardLaw} */
   async forwarded(ctx: Ctx, authored: Record<string, unknown>): Promise<Forwarded> {
     const { result, capture } = await this.#hosted(ctx, authored);
-    if (capture.inserts(this.installation.memberships))
+    if (capture.touches(this.installation.memberships))
       throw hostedError(
         "EMBEDDED_PENDING",
-        "a device's call that inserts a membership runs on the device once it holds what it reads",
+        "a device's call that inserts or deletes a membership runs on the device once it holds what it reads",
       );
     const value = result === undefined ? null : result;
     const refused = this.#refusal(value, capture);

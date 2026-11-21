@@ -8,6 +8,7 @@ interface Touched {
   readonly table: string;
   readonly id: string;
   inserted: boolean;
+  deleted: boolean;
   plain: boolean;
   order: number;
   insert?: number;
@@ -72,6 +73,7 @@ export class Ledger {
       table,
       id,
       inserted: true,
+      deleted: false,
       plain: true,
       order: this.#order++,
       insert: this.#inserts++,
@@ -86,7 +88,14 @@ export class Ledger {
   track(table: string, id: string, plain: boolean): void {
     const held = this.#rows.get(key(table, id));
     if (held === undefined)
-      this.#rows.set(key(table, id), { table, id, inserted: false, plain, order: this.#order++ });
+      this.#rows.set(key(table, id), {
+        table,
+        id,
+        inserted: false,
+        deleted: false,
+        plain,
+        order: this.#order++,
+      });
     else if (plain) held.plain = true;
   }
 
@@ -108,6 +117,8 @@ export class Ledger {
 
   /** Row `id` was deleted: the values the run wrote to it are gone with it, as Convex's are. */
   drop(table: string, id: string): void {
+    const held = this.#rows.get(key(table, id));
+    if (held !== undefined) held.deleted = true;
     this.#values.delete(key(table, id));
     this.#unseated.delete(key(table, id));
   }
@@ -221,10 +232,11 @@ export class Ledger {
     fields: Array<{ table: string; rowId: string; field: string; order: number }>;
   } {
     return {
-      rows: [...this.rows()].map(({ table, id, inserted, plain, order, insert }) => ({
+      rows: [...this.rows()].map(({ table, id, inserted, deleted, plain, order, insert }) => ({
         table,
         rowId: id,
         inserted,
+        ...(deleted ? { deleted } : {}),
         plain,
         order,
         ...(insert === undefined ? {} : { insert }),
@@ -251,12 +263,14 @@ export class Ledger {
           table: row.table,
           id: row.rowId,
           inserted: row.inserted,
+          deleted: row.deleted === true,
           plain: row.plain,
           order: row.order,
           ...(row.insert === undefined ? {} : { insert: row.insert }),
         });
       else {
         held.inserted ||= row.inserted;
+        held.deleted ||= row.deleted === true;
         held.plain ||= row.plain;
         held.order = Math.min(held.order, row.order);
         held.insert ??= row.insert;

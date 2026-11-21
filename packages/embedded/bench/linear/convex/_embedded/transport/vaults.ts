@@ -14,11 +14,23 @@ const $transports = Transport.of($app, "vaults", [
   "list",
   "members",
   "named",
+  "remove",
   "touch",
   "write",
 ]);
 
-export const { add, addAfterRead, create, forge, ledger, list, members, named, touch, write } =
-  $transports;
+export const {
+  add,
+  addAfterRead,
+  create,
+  forge,
+  ledger,
+  list,
+  members,
+  named,
+  remove,
+  touch,
+  write,
+} = $transports;
 
 export const embeddedRun = Runs.of($app, "vaults");

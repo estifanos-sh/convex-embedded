@@ -380,11 +380,15 @@ export const joinValidator = v.object({
 });
 export type Join = Infer<typeof joinValidator>;
 
-/** A row a run wrote: whether it inserted it (and its insert's ordinal), and wrote it plainly. */
+/**
+ * A row a run wrote: whether it inserted it (and its insert's ordinal), deleted it, and wrote it
+ * plainly.
+ */
 export const touchedValidator = v.object({
   table: v.string(),
   rowId: v.string(),
   inserted: v.boolean(),
+  deleted: v.optional(v.literal(true)),
   plain: v.boolean(),
   order: v.number(),
   insert: v.optional(v.number()),
