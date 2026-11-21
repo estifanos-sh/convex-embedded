@@ -266,6 +266,7 @@ const entries = {
     poisoned: { kind: "mutation", placement: "replicated", visibility: "public" },
     refuse: { kind: "mutation", placement: "replicated", visibility: "internal" },
     retext: { kind: "mutation", placement: "replicated", visibility: "public" },
+    rolls: { kind: "mutation", placement: "replicated", visibility: "public" },
     saves: { kind: "mutation", placement: "replicated", visibility: "public" },
     scoped: { kind: "mutation", placement: "replicated", visibility: "public" },
     seed: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -550,7 +551,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);
 
-export const moduleGraphHash = "7dd92e01b5995f54f30959eb0f9f6409a2dba81f3ec8b76e538e33999145c46b";
+export const moduleGraphHash = "9663b8bb00d705b1e458be00dff79b7a8306e979aea941f1304c5d8238f93565";
 
 export const schemaHash = "b42be2d36756553213c92aeb5816c404183d3a67abd2d9572603373cf9c2d396";
 

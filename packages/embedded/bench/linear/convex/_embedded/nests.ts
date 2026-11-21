@@ -47,6 +47,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       poisoned: "mutation",
       refuse: "internal mutation",
       retext: "mutation",
+      rolls: "mutation",
       saves: "mutation",
       scoped: "mutation",
       seed: "mutation",

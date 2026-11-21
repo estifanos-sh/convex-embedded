@@ -582,3 +582,20 @@ export const scoped = replicated.mutation({
     return normalized === id;
   },
 });
+
+/** A nested call that throws and is caught, then a write of the caller's, `cycles` times. */
+export const rolls = replicated.mutation({
+  args: { run: v.string(), cycles: v.number() },
+  handler: async (ctx, { run, cycles }) => {
+    const [first] = await ctx.db
+      .query("nests")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .collect();
+    if (first === undefined) return null;
+    for (let n = 0; n < cycles; n++) {
+      await ctx.runMutation(refusing, { id: first._id }).catch(() => undefined);
+      await ctx.db.patch(first._id, { body: `${n}`.padEnd(512, "x") });
+    }
+    return null;
+  },
+});

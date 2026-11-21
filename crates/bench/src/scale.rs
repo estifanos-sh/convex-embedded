@@ -164,6 +164,8 @@ mod rewatch;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod rewritten;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod rolled;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod rows;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod runs;
@@ -513,6 +515,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("revised") => revised::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("reopen") => reopen::run_alone(&args[1..]),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        Some("rolled") => rolled::run_alone(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("fan") => device::fan(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
