@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { env } from "node:process";
 
 import { ConvexHttpClient } from "convex/browser";
-import { makeFunctionReference } from "convex/server";
+import { type FunctionReference, makeFunctionReference } from "convex/server";
 
 import { Hasher, Hex } from "../src/lib/digest";
 import { Domain } from "../src/lib/domain";
@@ -19,6 +19,7 @@ import { Verdict } from "./verdict";
 import type { Added, Appended, Retained } from "../../../docs/spec/sync/keys.yaml";
 
 const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
+const refreshSession = makeFunctionReference<"mutation">("accounts:refreshSession");
 const append = makeFunctionReference<"mutation">("_embedded/keyrings:append");
 const entries = makeFunctionReference<"query">("_embedded/keyrings:entries");
 const wrap = makeFunctionReference<"query">("_embedded/keyrings:wrap");
@@ -103,13 +104,56 @@ class Ring {
   }
 }
 
+/**
+ * A Convex Auth session's calls: each carries the token its fetcher answers, fetched again with
+ * `forceRefreshToken` when the deployment answers the token expired, as Convex's client refetches
+ * on an authentication error (`AuthenticationManager`), so a phase longer than a token's life
+ * reaches its result.
+ */
+class Session {
+  readonly #client: ConvexHttpClient;
+
+  constructor(
+    url: string,
+    private readonly fetch: (args: { forceRefreshToken: boolean }) => Promise<string>,
+  ) {
+    this.#client = new ConvexHttpClient(url);
+  }
+
+  async open(): Promise<void> {
+    this.#client.setAuth(await this.fetch({ forceRefreshToken: false }));
+  }
+
+  query(reference: FunctionReference<"query">, args: Record<string, unknown>): Promise<unknown> {
+    return this.#call(() => this.#client.query(reference, args));
+  }
+
+  mutation(
+    reference: FunctionReference<"mutation">,
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
+    return this.#call(() => this.#client.mutation(reference, args));
+  }
+
+  async #call(call: () => Promise<unknown>): Promise<unknown> {
+    try {
+      return await call();
+    } catch (error) {
+      if (!(error instanceof Error) || !/Token expired|Unauthenticated/.test(error.message))
+        throw error;
+      this.#client.setAuth(await this.fetch({ forceRefreshToken: true }));
+      return await call();
+    }
+  }
+}
+
 /** A member: its Convex Auth user and session, and its account keyring's root and newest public half. */
 class Account {
   readonly ring = new Ring();
   readonly public = random(32);
 
   constructor(
-    readonly client: ConvexHttpClient,
+    readonly client: Session,
     readonly user: string,
   ) {}
 
@@ -149,16 +193,25 @@ export class KeyringsCheck {
     for (const members of [scale, 10 * scale]) {
       const accounts: Account[] = [];
       for (let index = 0; index <= members; index += 1) {
-        const client = new ConvexHttpClient(url);
         const answer: unknown = await hosted.mutation(signUp, {
           username: `keyrings-${run}-${members}-${index}`,
           password: `keyrings-${run}-password`,
         });
         const tokens = record(record(answer)?.tokens);
         const failed = () => verdict.fail(`a sign-up answered ${JSON.stringify(answer)}`);
-        const access = text(tokens?.accessToken) ?? failed();
+        let access = text(tokens?.accessToken) ?? failed();
+        let refresh = text(tokens?.refreshToken) ?? failed();
         const user = text(tokens?.userId) ?? failed();
-        client.setAuth(access);
+        const client = new Session(url, async ({ forceRefreshToken }) => {
+          if (!forceRefreshToken) return access;
+          const rotated = record(
+            record(await hosted.mutation(refreshSession, { refreshToken: refresh }))?.tokens,
+          );
+          access = text(rotated?.accessToken) ?? verdict.fail("refreshSession rotated no token");
+          refresh = text(rotated?.refreshToken) ?? verdict.fail("refreshSession rotated no token");
+          return access;
+        });
+        await client.open();
         accounts.push(new Account(client, user));
       }
       const few = () => verdict.fail("too few members");
