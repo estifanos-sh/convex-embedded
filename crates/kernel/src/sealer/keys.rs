@@ -146,6 +146,15 @@ impl Ring {
         Ok(())
     }
 
+    /// Drops every entry of a log no answer has rooted yet, its pending append kept.
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.stored.clear();
+        self.links.clear();
+        self.named.clear();
+        self.filed.clear();
+    }
+
     fn length(&self) -> u64 {
         u64::try_from(self.entries.len()).unwrap_or(u64::MAX)
     }
@@ -637,11 +646,22 @@ impl Keys {
         plaintext: &[u8],
     ) -> Result<Vec<u8>, &'static str> {
         let name = (audience.0.to_owned(), audience.1.to_owned());
+        let account = self.account.as_ref().map(|account| account.root);
         let held = self
             .audiences
             .entry(name.clone())
             .or_insert_with(Audience::new);
-        if held.ring.log.is_none() {
+        let named = Name::Audience {
+            table: name.0.clone(),
+            row: name.1.clone(),
+        };
+        let rooted = held
+            .ring
+            .log
+            .as_ref()
+            .zip(account)
+            .is_some_and(|(log, account)| log.rooted(&named, &account).is_ok());
+        if !rooted {
             return Err("verified keyring");
         }
         let newest = held
@@ -1602,6 +1622,7 @@ impl Keys {
             },
             None => self.rings.entry(root).or_default(),
         };
+        let rooted = !ring.entries.is_empty();
         let mut kept = Vec::new();
         for entry in entries {
             if number(entry.get("at")) != Some(ring.length()) {
@@ -1633,6 +1654,10 @@ impl Keys {
             kept.push(held);
         }
         if ring.root() != Some(root) {
+            // docs/spec/sync/keys.yaml, Rooted: an answer of another log under this root's read.
+            if !rooted {
+                ring.clear();
+            }
             return false;
         }
         let moved = !kept.is_empty();
