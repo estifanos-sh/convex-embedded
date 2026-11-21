@@ -512,17 +512,22 @@ export class Positions {
   }
 
   /** {@link Replaced} */
-  range(from: number, to: number, work: Work, each: (node: number) => void): void {
+  /** The nodes from `from` through `to` in order, as runs of handles. */
+  range(from: number, to: number, work: Work, each: (run: Run) => void): void {
     if ((this.before(from, work)[0] ?? 0) > (this.before(to, work)[0] ?? 0)) return;
     let place = this.#at(from, work);
     while (place !== undefined) {
       const at = this.#order.item(place);
       if (at === undefined) return;
-      const node = this.#handle(at);
+      const run = this.#order.span(at);
+      const [start, end] = [run.first + at.item, run.first + run.len];
       work.walked += 1;
-      each(node);
-      if (node === to) return;
-      place = this.#order.after(at);
+      if (to >= start && to < end) {
+        each({ first: start, len: to + 1 - start, shown: run.shown });
+        return;
+      }
+      each({ first: start, len: end - start, shown: run.shown });
+      place = this.#order.past(at);
     }
   }
 

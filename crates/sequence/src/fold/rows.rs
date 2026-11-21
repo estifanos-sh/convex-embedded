@@ -471,6 +471,23 @@ impl Rows {
         }
     }
 
+    /// The rows held that `seen` does not name, its own row excepted.
+    pub(super) fn unknown(&self, seen: &Seen) -> Vec<u32> {
+        let Some(through) = &seen.through else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (held, known) in self.counters.iter().zip(through) {
+            out.extend(
+                held.range(*known, u64::MAX)
+                    .iter()
+                    .map(|(_, row)| *row)
+                    .filter(|row| *row != NONE && self.dot(*row) != seen.own),
+            );
+        }
+        out
+    }
+
     pub(super) fn owned(&self, own: u32) -> Dot {
         if own == NONE { NOBODY } else { self.dot(own) }
     }
@@ -527,6 +544,11 @@ impl Seen {
 
     pub(super) const fn whole(&self) -> bool {
         self.through.is_none()
+    }
+
+    /// The counter `seen` names through for each writer slot, or `None` for every row.
+    pub(super) fn through(&self) -> Option<&[u64]> {
+        self.through.as_deref()
     }
 
     pub(super) fn knows(&self, dot: Dot) -> bool {

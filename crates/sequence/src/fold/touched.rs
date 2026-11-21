@@ -43,13 +43,37 @@ impl Touched {
         Some((*first, self.more.get(&row).cloned().unwrap_or_default()))
     }
 
+    /// A row's runs, without copying them.
+    pub(super) fn runs(&self, row: u32) -> impl Iterator<Item = Span> + '_ {
+        self.first
+            .get(&row)
+            .copied()
+            .into_iter()
+            .chain(self.more.get(&row).into_iter().flatten().copied())
+    }
+
     pub(super) fn remove(&mut self, row: u32) {
         self.first.remove(&row);
         self.more.remove(&row);
     }
 
-    pub(super) fn retain(&mut self, keep: &dyn Fn(u32) -> bool) {
-        self.first.retain(|row, _| keep(*row));
-        self.more.retain(|row, _| keep(*row));
+    /// The runs of every row `taken` names, those rows dropped.
+    pub(super) fn take(&mut self, taken: &dyn Fn(u32) -> bool) -> Vec<Span> {
+        let mut out = Vec::new();
+        self.first.retain(|row, span| {
+            let keep = !taken(*row);
+            if !keep {
+                out.push(*span);
+            }
+            keep
+        });
+        self.more.retain(|row, spans| {
+            let keep = !taken(*row);
+            if !keep {
+                out.append(spans);
+            }
+            keep
+        });
+        out
     }
 }

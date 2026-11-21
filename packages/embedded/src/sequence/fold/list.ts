@@ -1113,11 +1113,19 @@ export class List {
     return [id(at), id(next), side];
   }
 
-  /** {@link Purged} */
-  purge(rows: Rows, covered: Covered): void {
-    for (const row of this.#touched.keys()) if (covered(row)) this.#touched.delete(row);
+  /** Only the items a row covered since the last purge touched can change. {@link Purged} */
+  purge(rows: Rows, covered: Covered, work: Work): void {
+    const touched = new Set<string>();
+    for (const [row, items] of this.#touched)
+      if (covered(row)) {
+        for (const item of items) touched.add(item.key);
+        this.#touched.delete(row);
+      }
     if (this.tree) return;
-    for (const [, held] of this.items.values()) {
+    for (const item of touched) {
+      work.walked += 1;
+      const held = this.items.get(item)?.[1];
+      if (held === undefined) continue;
       let newest: Placement | undefined;
       for (const placement of held.placements) {
         if (!covered(placement.row)) continue;

@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::hash::Hasher;
 use std::sync::Arc;
 
-use rustc_hash::{FxHashMap, FxHasher};
+use rustc_hash::FxHashMap;
 use value::{Limits, Object, Reader, Value, Writer as Bytes};
 
 use crate::codec::Writers;
@@ -21,10 +20,9 @@ use super::list::{List, Move, Overlay};
 use super::reach::Reach;
 use super::row::{Form, Frontier, Op, Row, Side};
 use super::rows::{Dot, Lens, NOBODY, NONE, PENDING, Rows, Scope, Seen};
-use super::text::Lifted as Marks;
 #[cfg(feature = "bench")]
 use super::text::Sown;
-use super::text::Text;
+use super::text::{Holds, Text};
 use super::view::View;
 
 pub(super) enum Container {
@@ -90,7 +88,6 @@ enum Slot {
 enum Lifted {
     Entries(Path, Slot, Vec<Entry>),
     Counts(Path, Vec<(u32, u32, i64)>),
-    Marks(Path, Marks),
     Moves(Path, Vec<Move>, Vec<Id>),
 }
 
@@ -104,6 +101,8 @@ enum Admit<'a> {
 type Standing = (u64, u32, u64);
 
 type Seat = (u64, u32, u64, u32);
+
+type Spelled = fn(&Text, (&Rows, &Holds<'_>), &mut Bytes, &mut Writers) -> Result<(), Error>;
 
 struct Carry<'a> {
     path: &'a Path,
@@ -144,10 +143,23 @@ pub struct Fold {
 
 struct Render<'a> {
     rows: &'a Rows,
+    holds: &'a Holds<'a>,
     containers: &'a BTreeMap<Path, Container>,
     seen: &'a Seen,
     work: &'a mut Work,
     bound: usize,
+}
+
+/// What a held row's op at an index holds, beside the frontier the row was written against.
+fn holding<'a: 'r, 'r>(
+    rows: &'a Rows,
+    held: &'a BTreeMap<Dot, Held>,
+) -> impl Fn(u32, u32) -> Option<(&'r Frontier, &'r Form)> + 'a {
+    move |row, index| {
+        let meta = rows.metas.get(row as usize)?;
+        let by = held.get(&(meta.writer, meta.counter))?;
+        Some((&by.frontier, &by.ops.get(index as usize)?.form))
+    }
 }
 
 fn ordinal(at: usize) -> u32 {
@@ -180,14 +192,14 @@ impl Fold {
 
     /// docs/spec/fields/merge.yaml, Seed
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
-        self.spell(Text::encode)
+        self.spell(|text, (rows, holds), out, ids| text.encode(rows, holds, out, ids))
     }
 
     /// Round 3's seed (live text and value marks alone), the merge race's control arm.
     #[cfg(feature = "bench")]
     pub fn encode_plain(&self) -> Result<Vec<u8>, Error> {
-        self.spell(|text, _, out, ids| {
-            text.encode_plain(out, ids);
+        self.spell(|text, (rows, holds), out, ids| {
+            text.encode_plain(rows, holds, out, ids);
             Ok(())
         })
     }
@@ -197,15 +209,13 @@ impl Fold {
         Self::load(kind, level, bytes, Text::decode_plain)
     }
 
-    fn spell(
-        &self,
-        spelled: fn(&Text, &Rows, &mut Bytes, &mut Writers) -> Result<(), Error>,
-    ) -> Result<Vec<u8>, Error> {
+    fn spell(&self, spelled: Spelled) -> Result<Vec<u8>, Error> {
         if !self.held.is_empty() {
             return Err(Error::mismatch("a snapshot of a pending row"));
         }
         let mut out = Bytes::new();
         let mut ids = Writers::default();
+        let holds = holding(&self.rows, &self.held);
         self.rows.encode(&mut out, &mut ids, !self.viewed());
         let kept: Vec<_> = self
             .containers
@@ -216,7 +226,7 @@ impl Fold {
         for (path, container) in kept {
             Step::write(path, &mut out, &mut ids);
             match container {
-                Container::Text(text) => spelled(text, &self.rows, &mut out, &mut ids)?,
+                Container::Text(text) => spelled(text, (&self.rows, &holds), &mut out, &mut ids)?,
                 Container::List(list) => list.encode(&mut out, &mut ids),
                 Container::Map(map) => {
                     let kind = Kind::at(&self.kind, path);
@@ -348,12 +358,6 @@ impl Fold {
         failed.map_or(Ok(()), Err)
     }
 
-    fn sum(ops: &[Op]) -> u64 {
-        let mut hasher = FxHasher::default();
-        hasher.write(&Op::bytes(ops));
-        hasher.finish()
-    }
-
     fn admit(&mut self, row: &Row, admit: Admit<'_>) -> Result<(), Error> {
         if self.rows.floored(&row.writer, row.counter) {
             return Ok(());
@@ -364,7 +368,7 @@ impl Fold {
             return Err(Self::beneath_floor());
         }
         if let Some(at) = self.rows.find(&row.writer, row.counter) {
-            return if self.rows.metas[at as usize].sum == Self::sum(&row.ops) {
+            return if self.rows.metas[at as usize].sum == Op::sum(&row.ops) {
                 Ok(())
             } else {
                 Err(Error::mismatch("a row held under other ops"))
@@ -438,7 +442,7 @@ impl Fold {
         pending: bool,
     ) -> Result<Result<u32, Error>, Error> {
         let at = self.rows.add(&writer, counter, stamp);
-        self.rows.metas[at as usize].sum = Self::sum(ops);
+        self.rows.metas[at as usize].sum = Op::sum(ops);
         self.rows.metas[at as usize].pending = pending;
         let seen = self.rows.knows(frontier, at);
         for (op_at, op) in ops.iter().enumerate() {
@@ -459,6 +463,21 @@ impl Fold {
             self.settled(at, ops);
         }
         Ok(Ok(at))
+    }
+
+    /// A settling row's marks take their values out of its ops as the ops leave the held rows,
+    /// the row's alone by then: a mark a record authors never copies its value.
+    fn keep(&mut self, at: u32, ops: &mut Arc<[Op]>) -> Result<(), Error> {
+        let ops =
+            Arc::get_mut(ops).ok_or_else(|| Error::mismatch("a settled row's ops held twice"))?;
+        for (index, op) in (0u32..).zip(ops.iter_mut()) {
+            if let (Form::Mark { value, .. }, Some(Container::Text(text))) =
+                (&mut op.form, self.containers.get_mut(&op.path))
+            {
+                text.keep((at, index), value.take());
+            }
+        }
+        Ok(())
     }
 
     fn settled(&mut self, at: u32, ops: &[Op]) {
@@ -829,7 +848,7 @@ impl Fold {
             return Err(error);
         }
         self.unposition(lens, at);
-        self.rows.metas[at as usize].sum = Self::sum(&ops);
+        self.rows.metas[at as usize].sum = Op::sum(&ops);
         let dot = (self.rows.metas[at as usize].writer, counter);
         self.order += 1;
         self.enter(
@@ -953,7 +972,7 @@ impl Fold {
         let mut edits = Diff::named(
             &View::new(
                 &self.kind,
-                &self.rows,
+                (&self.rows, &holding(&self.rows, &self.held)),
                 &self.containers,
                 &seen,
                 &mut self.work,
@@ -986,9 +1005,10 @@ impl Fold {
             return Err(Error::mismatch("a row settled that is not held"));
         };
         let dot = (self.rows.metas[at as usize].writer, counter);
-        let Some(held) = self.leave(dot) else {
+        let Some(mut held) = self.leave(dot) else {
             return Err(Error::mismatch("a row settled that is not pending"));
         };
+        self.keep(at, &mut held.ops)?;
         let mut jobs = BTreeSet::new();
         self.answer(&held.frontier, &mut jobs);
         self.settled(at, &held.ops);
@@ -1479,7 +1499,7 @@ impl Fold {
         let at = held.at;
         self.enter(replaced, held);
         if let Some(at) = at {
-            self.rows.metas[at as usize].sum = Self::sum(&row.ops);
+            self.rows.metas[at as usize].sum = Op::sum(&row.ops);
         }
         for seat in seats {
             if carried.contains(seat) {
@@ -1553,14 +1573,10 @@ impl Fold {
             containers,
             work,
             lenses,
-            held: holding,
+            held: holder,
             ..
         } = self;
-        let holds = |row: u32, index: u32| {
-            let meta = &rows.metas[row as usize];
-            let by = holding.get(&(meta.writer, meta.counter))?;
-            Some((&by.frontier, &by.ops.get(index as usize)?.form))
-        };
+        let holds = holding(rows, holder);
         let mut scope = Scope { rows, lenses, work };
         match (&op.form, containers.get_mut(&op.path)) {
             (
@@ -1769,10 +1785,6 @@ impl Fold {
             (Form::Count { .. }, Container::Count(count)) => {
                 lifted.push(Lifted::Counts(path.clone(), count.take(rows, row)));
             }
-            (Form::Mark { first, last, .. }, Container::Text(text)) => {
-                let taken = text.lift(rows, row, (first, last), work);
-                lifted.push(Lifted::Marks(path.clone(), taken));
-            }
             (Form::Place { .. } | Form::Move { .. }, Container::List(list)) => {
                 let spanned = lifted
                     .iter()
@@ -1810,11 +1822,6 @@ impl Fold {
                 Lifted::Counts(path, entries) => {
                     if let Some(Container::Count(count)) = containers.get_mut(&path) {
                         count.put(rows, entries);
-                    }
-                }
-                Lifted::Marks(path, marks) => {
-                    if let Some(Container::Text(text)) = containers.get_mut(&path) {
-                        text.land(rows, marks);
                     }
                 }
                 Lifted::Moves(path, block, dirty) => {
@@ -1860,18 +1867,25 @@ impl Fold {
     /// docs/spec/fields/merge.yaml, Purged
     pub fn purge(&mut self, floor: &Frontier) {
         self.lenses.clear();
-        let rows = &self.rows;
+        let Self {
+            rows,
+            containers,
+            work,
+            reach,
+            ..
+        } = self;
+        let rows = &*rows;
         let covered = |row: u32| rows.covered(row, floor);
-        self.reach.retain(&|row| !covered(row));
-        for container in self.containers.values_mut() {
+        reach.retain(&|row| !covered(row));
+        for container in containers.values_mut() {
             match container {
                 Container::Text(text) => {
                     text.blur();
-                    text.purge(&covered);
+                    text.purge(rows, &covered, work);
                 }
                 Container::List(list) => {
                     list.blur();
-                    list.purge(rows, &covered);
+                    list.purge(rows, &covered, work);
                 }
                 Container::Map(map) => {
                     for register in map.0.values_mut() {
@@ -1935,8 +1949,10 @@ impl Fold {
             Some(frontier) => self.rows.seen(Some(frontier), NONE),
             None => Seen::all(),
         };
+        let holds = holding(&self.rows, &self.held);
         let mut render = Render {
             rows: &self.rows,
+            holds: &holds,
             containers: &self.containers,
             seen: &seen,
             work: &mut self.work,
@@ -1969,8 +1985,10 @@ impl Fold {
                 rows,
                 containers,
                 work,
+                held,
                 ..
             } = self;
+            let holds = holding(rows, held);
             let Some(Kind::Tree(each)) = Kind::at(kind, &op.path) else {
                 continue;
             };
@@ -1979,6 +1997,7 @@ impl Fold {
             };
             let mut render = Render {
                 rows,
+                holds: &holds,
                 containers,
                 seen: &Seen::all(),
                 work,
@@ -2268,11 +2287,7 @@ impl Fold {
         let Some(container) = containers.get_mut(&op.path) else {
             return Ok(());
         };
-        let holds = |row: u32, index: u32| {
-            let meta = &rows.metas[row as usize];
-            let by = held.get(&(meta.writer, meta.counter))?;
-            Some((&by.frontier, &by.ops.get(index as usize)?.form))
-        };
+        let holds = holding(rows, held);
         if matches!(container, Container::Text(_) | Container::List(_)) {
             reach.add(row, &op.path);
         }
@@ -2400,14 +2415,10 @@ impl Fold {
             containers,
             work,
             lenses,
-            held: holding,
+            held: holder,
             ..
         } = self;
-        let holds = |row: u32, index: u32| {
-            let meta = &rows.metas[row as usize];
-            let by = holding.get(&(meta.writer, meta.counter))?;
-            Some((&by.frontier, &by.ops.get(index as usize)?.form))
-        };
+        let holds = holding(rows, holder);
         let mut scope = Scope { rows, lenses, work };
         if let Form::Place { first, values, .. } = &op.form {
             for offset in 0..ordinal(values.len()) {
@@ -2433,7 +2444,7 @@ impl Fold {
                 true
             }
             (Form::Mark { .. }, Container::Text(held)) => {
-                held.unmark(rows, (row, index), scope.work);
+                held.unmark((row, index), scope.work);
                 true
             }
             (Form::Place { first, values, .. }, Container::List(held)) => {
@@ -2644,8 +2655,12 @@ impl Fold {
     pub fn shape(&mut self) -> Vec<u8> {
         let mut out = value::Writer::new();
         let Self {
-            rows, containers, ..
+            rows,
+            containers,
+            held,
+            ..
         } = self;
+        let holds = holding(rows, held);
         let dot = |out: &mut value::Writer, row: u32| {
             let (writer, counter) = rows.name(rows.dot(row));
             out.raw(&writer.0);
@@ -2653,7 +2668,7 @@ impl Fold {
         };
         for (path, container) in containers.iter() {
             Step::write(path, &mut out, &mut crate::codec::Writers::default());
-            let piece = Self::piece(rows, container, &dot);
+            let piece = Self::piece((rows, &holds), container, &dot);
             out.bytes(&piece);
         }
         out.finish()
@@ -2674,7 +2689,7 @@ impl Fold {
         let mut out = Sown::default();
         for container in self.containers.values() {
             if let Container::Text(text) = container {
-                let tally = text.tally(&self.rows);
+                let tally = text.tally(&self.rows, &holding(&self.rows, &self.held));
                 out.runs += tally.runs;
                 out.stretches += tally.stretches;
                 out.marks += tally.marks;
@@ -2711,10 +2726,14 @@ impl Fold {
     }
 
     #[cfg(feature = "bench")]
-    fn piece(rows: &Rows, container: &Container, dot: &dyn Fn(&mut value::Writer, u32)) -> Vec<u8> {
+    fn piece(
+        (rows, holds): (&Rows, &Holds<'_>),
+        container: &Container,
+        dot: &dyn Fn(&mut value::Writer, u32),
+    ) -> Vec<u8> {
         let mut out = value::Writer::new();
         match container {
-            Container::Text(text) => text.shape(rows, &mut out),
+            Container::Text(text) => text.shape(rows, holds, &mut out),
             Container::List(list) => list.shape(rows, &mut out, dot),
             Container::Map(map) => {
                 for (key, register) in &map.0 {
@@ -2794,9 +2813,9 @@ impl Render<'_> {
                 let rich = matches!(kind, Kind::Rich);
                 match held {
                     Some(Container::Text(text)) => {
-                        text.value(self.rows, self.seen, rich, self.work)
+                        text.value((self.rows, self.holds), self.seen, rich, self.work)
                     }
-                    _ => Text::new().value(self.rows, self.seen, rich, self.work),
+                    _ => Text::new().value((self.rows, self.holds), self.seen, rich, self.work),
                 }
             }
             Kind::Count => Value::Float64(match held {

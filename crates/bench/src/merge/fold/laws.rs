@@ -22,6 +22,9 @@
 //!   at more for the larger value is at most twice the encoding's growth, in as many allocations.
 //! - `appends` (G19): one map placed at the end of a list of 99 and of 8,191 maps each holding a
 //!   count: flat.
+//! - `purged` (Q6): a rich text whose `n` records each deleted a char and marked a stretch under a
+//!   key of their own, and a list of `n` maps each placed by a record, all purged, then one more
+//!   such record purged: flat in `n`, as a purge touches what its newly covered rows wrote.
 #![expect(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
@@ -340,6 +343,51 @@ fn appends(n: u64) -> Result<Cost, Fail> {
     }))
 }
 
+/// A floor at every settled row, the purge it runs.
+fn purge(typist: &mut Typist) -> Cost {
+    let floor = typist.fold.frontier();
+    let start = typist.fold.work;
+    let (usage, ()) = HEAP.measure(|| typist.fold.purge(&floor));
+    let mut cost = Cost::default();
+    cost.add(&usage, &start, &typist.fold.work);
+    cost
+}
+
+/// A rich text `2n` long, `n` records each deleting its first char and marking its first two
+/// under a key of their own, purged: then one more such record under the first key, purged.
+fn purged_text(n: u64) -> Result<Cost, Fail> {
+    let mut typist = rich_text(2 * n)?;
+    let struck = |key: u64| {
+        [
+            root(Change::Delete { rank: 0, len: 1 }),
+            mark(0, 2, &format!("k{key}"), Value::Boolean(true)),
+        ]
+        .concat()
+    };
+    for key in 0..n {
+        typist.put(&struck(key))?;
+    }
+    purge(&mut typist);
+    typist.put(&struck(0))?;
+    Ok(purge(&mut typist))
+}
+
+/// A list of `n` maps each placed by a record of its own, purged: then one more, purged.
+fn purged_list(n: u64) -> Result<Cost, Fail> {
+    let mut typist = Typist::new(counts());
+    for at in 0..=n {
+        typist.put(&root(Change::Place {
+            parent: None,
+            rank: at as u32,
+            values: vec![counted(at)],
+        }))?;
+        if at + 1 == n {
+            purge(&mut typist);
+        }
+    }
+    Ok(purge(&mut typist))
+}
+
 /// A gate's lines: one for each of `units` counted, each within `times` its count at `n` at `m`.
 fn lines(
     item: &str,
@@ -408,6 +456,7 @@ fn mark_lines(n: u64) -> Result<Vec<String>, Fail> {
 const COUNTED: &[&str] = &["allocations", "fold work"];
 const ALL: &[&str] = &["allocations", "bytes allocated", "fold work"];
 
+#[expect(clippy::too_many_lines, reason = "one line per gate")]
 pub(super) fn run() -> Result<bool, Fail> {
     let ((placed, settled, whole), (placed_m, settled_m, whole_m)) = (scans(600)?, scans(6_000)?);
     println!(
@@ -479,6 +528,22 @@ pub(super) fn run() -> Result<bool, Fail> {
             20,
         ),
         mark_lines(1_000)?,
+        lines(
+            "Q6",
+            "fold purge text",
+            ALL,
+            (500, 5_000),
+            (purged_text(500)?, purged_text(5_000)?),
+            2,
+        ),
+        lines(
+            "Q6",
+            "fold purge list",
+            ALL,
+            (500, 5_000),
+            (purged_list(500)?, purged_list(5_000)?),
+            2,
+        ),
         lines(
             "G19",
             "fold appends",

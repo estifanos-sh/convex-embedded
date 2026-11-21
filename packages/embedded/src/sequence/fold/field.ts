@@ -22,7 +22,8 @@ import { Reach } from "./reach";
 import { type Form, type Frontier, type Op, Ops, type Row, type Side } from "./row";
 import { type Dot, type Lens, NOBODY, NONE, PENDING, Rows, type Scope, Seen } from "./rows";
 import type { Overlay } from "./stance";
-import { type Cover, type Holds, Text } from "./text";
+import type { Cover } from "./covers";
+import { type Holds, Text } from "./text";
 import { View } from "./view";
 import { Work } from "./work";
 import type {
@@ -1321,13 +1322,6 @@ export class Fold {
           landing.push(() => count.put(rows, taken));
         }
         return;
-      case "mark":
-        if (container.kind === "text") {
-          const { text } = container;
-          const taken = text.lift(rows, row, form.first, form.last, work);
-          landing.push(() => text.land(rows, taken));
-        }
-        return;
       case "place":
       case "move":
         if (container.kind === "list" && !listed.has(key)) {
@@ -1356,11 +1350,11 @@ export class Fold {
       switch (container.kind) {
         case "text":
           container.text.blur();
-          container.text.purge(covered);
+          container.text.purge(rows, covered, this.work);
           break;
         case "list":
           container.list.blur();
-          container.list.purge(rows, covered);
+          container.list.purge(rows, covered, this.work);
           break;
         case "map":
           for (const register of container.map.keys.values()) register.purge(covered);
@@ -1724,7 +1718,7 @@ export class Fold {
         if (container.kind === "text") container.text.undelete([row, index], this.#holding, scope);
         break;
       case "mark":
-        if (container.kind === "text") container.text.unmark(rows, [row, index], work);
+        if (container.kind === "text") container.text.unmark([row, index], work);
         break;
       case "place":
         if (container.kind === "list")

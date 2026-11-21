@@ -17,11 +17,12 @@ use super::Work;
 use super::field::Container;
 use super::list::Overlay;
 use super::rows::{Rows, Seen};
-use super::text::Text;
+use super::text::{Holds, Text};
 
 struct Shown<'a> {
     text: &'a Text,
     rows: &'a Rows,
+    holds: &'a Holds<'a>,
     seen: &'a Seen,
     rich: bool,
     scalars: OnceCell<usize>,
@@ -48,9 +49,13 @@ impl Prose for Shown<'_> {
             return Ok(Vec::new());
         }
         let mut work = Work::default();
-        let marks = self
-            .text
-            .rendered(self.rows, self.seen, true, &mut work, &mut |_| {});
+        let marks = self.text.rendered(
+            (self.rows, self.holds),
+            self.seen,
+            true,
+            &mut work,
+            &mut |_| {},
+        );
         self.read.set(self.read.get() + work.rendered);
         Ok(marks)
     }
@@ -63,6 +68,7 @@ impl Prose for Shown<'_> {
 pub(super) struct View<'a> {
     kind: &'a Kind,
     rows: &'a Rows,
+    holds: &'a Holds<'a>,
     containers: &'a BTreeMap<Path, Container>,
     seen: &'a Seen,
     work: RefCell<&'a mut Work>,
@@ -73,7 +79,7 @@ pub(super) struct View<'a> {
 impl<'a> View<'a> {
     pub(super) fn new(
         kind: &'a Kind,
-        rows: &'a Rows,
+        (rows, holds): (&'a Rows, &'a Holds<'a>),
         containers: &'a BTreeMap<Path, Container>,
         seen: &'a Seen,
         work: &'a mut Work,
@@ -93,6 +99,7 @@ impl<'a> View<'a> {
         Self {
             kind,
             rows,
+            holds,
             containers,
             seen,
             work: RefCell::new(work),
@@ -132,6 +139,7 @@ impl Base for View<'_> {
         Some(cell.get_or_init(|| Shown {
             text,
             rows: self.rows,
+            holds: self.holds,
             seen: self.seen,
             rich: matches!(Kind::at(self.kind, path), Some(Kind::Rich)),
             scalars: OnceCell::new(),

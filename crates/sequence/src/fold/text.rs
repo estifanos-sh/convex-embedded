@@ -12,24 +12,23 @@ use crate::marks::Rendered;
 use crate::values::Values;
 
 use super::Work;
-use super::keyed::{Entry, Register};
-use super::keys::Keys;
+use super::covers::{Cover, Covers};
+use super::mark::{Kept, Mark, Over};
 use super::positions::{Positions, ROOT, Shifts};
 use super::row::{Form, Frontier, Side};
-use super::rows::{Dot, FLOOR, NONE, Rows, Scope, Seen};
+use super::rows::{Dot, FLOOR, NONE, Order, Rows, Scope, Seen};
+use super::runs::Runs;
 use super::touched::Touched;
-
-pub(super) type Lifted = Vec<(u32, Arc<str>, Vec<Entry>)>;
 
 pub(super) type Holds<'a> = dyn Fn(u32, u32) -> Option<(&'a Frontier, &'a Form)> + 'a;
 
-type Cover = (u32, u32);
+type Span = (u32, u32, bool);
 
 /// docs/spec/fields/merge.yaml, Replaced
 #[derive(Default)]
 struct Range {
     nodes: BTreeSet<u32>,
-    covered: Vec<u32>,
+    covered: Runs,
 }
 
 const SAME: u64 = 0;
@@ -88,30 +87,24 @@ impl Sowing {
 /// docs/spec/fields/merge.yaml, Seed
 #[derive(Default)]
 struct Marked<'a> {
-    entries: Vec<&'a Entry>,
-    found: FxHashMap<(u32, u32), u32>,
+    entries: Vec<(Cover, Option<&'a Value>)>,
+    found: FxHashMap<Cover, u32>,
     stretches: Vec<(u64, u64, u32)>,
 }
 
 impl<'a> Marked<'a> {
-    fn mark(&mut self, entry: &'a Entry, ordinal: u64) {
+    fn stretch(&mut self, (dot, value): (Cover, Option<&'a Value>), start: u64, len: u64) {
         let next = u32::try_from(self.entries.len()).unwrap_or(NONE);
-        let held = *self.found.entry((entry.row, entry.index)).or_insert(next);
+        let held = *self.found.entry(dot).or_insert(next);
         if held == next {
-            self.entries.push(entry);
+            self.entries.push((dot, value));
         }
-        match self.stretches.last_mut() {
-            Some((start, len, last)) if *start + *len == ordinal && *last == held => *len += 1,
-            _ => self.stretches.push((ordinal, 1, held)),
-        }
+        self.stretches.push((start, len, held));
     }
 
     fn encode(self, rows: &Rows, out: &mut Bytes, ids: &mut Writers) -> Result<(), Error> {
         let mut order: Vec<u32> = (0..u32::try_from(self.entries.len()).unwrap_or(NONE)).collect();
-        let dot = |at: &u32| {
-            let entry = self.entries[*at as usize];
-            (entry.row, entry.index)
-        };
+        let dot = |at: &u32| self.entries[*at as usize].0;
         order.sort_unstable_by(|a, b| rows.order(dot(a), dot(b)));
         let mut rank = vec![0; order.len()];
         for (at, held) in (0u32..).zip(&order) {
@@ -120,8 +113,8 @@ impl<'a> Marked<'a> {
         out.count(order.len());
         let mut stamp = 0;
         for held in order {
-            let entry = self.entries[held as usize];
-            let (at, writer, counter, index) = rows.key(entry.row, entry.index);
+            let ((row, index), value) = self.entries[held as usize];
+            let (at, writer, counter, index) = rows.key(row, index);
             if at > SAFE || counter > SAFE {
                 return Err(Error::limit("a seed's mark past a safe integer"));
             }
@@ -130,7 +123,7 @@ impl<'a> Marked<'a> {
             ids.writer(out, &writer);
             out.u64(counter);
             out.u32(index);
-            out.option(entry.value.as_ref(), &mut |out, value| value.write(out));
+            out.option(value, &mut |out, value| value.write(out));
         }
         out.count(self.stretches.len());
         let mut end = 0;
@@ -149,9 +142,12 @@ pub(super) struct Text {
     pub(super) pos: Positions,
     scalars: Vec<char>,
     deleters: FxHashMap<u32, Vec<u32>>,
-    marks: FxHashMap<u32, Keys>,
+    marks: FxHashMap<Cover, Mark>,
+    fresh: Vec<Cover>,
+    sown: Vec<(Dot, u32, u32, u32)>,
+    trimmed: FxHashMap<Arc<str>, Vec<Cover>>,
     touched: Touched,
-    covers: FxHashMap<u32, Vec<Cover>>,
+    covers: Covers,
     ranges: FxHashMap<Cover, Range>,
     shifts: Vec<Shifts>,
 }
@@ -170,23 +166,33 @@ impl Text {
             scalars: vec!['\0'],
             deleters: FxHashMap::default(),
             marks: FxHashMap::default(),
+            fresh: Vec::new(),
+            sown: Vec::new(),
+            trimmed: FxHashMap::default(),
             touched: Touched::default(),
-            covers: FxHashMap::default(),
+            covers: Covers::default(),
             ranges: FxHashMap::default(),
             shifts: Vec::new(),
         }
     }
 
     /// docs/spec/fields/merge.yaml, Seed
-    fn spelled(&self, rows: &Rows) -> (String, Vec<Sowing>, BTreeMap<&str, Marked<'_>>) {
+    fn spelled<'s, 'h: 's>(
+        &'s self,
+        rows: &'s Rows,
+        holds: &Holds<'h>,
+    ) -> (String, Vec<Sowing>, BTreeMap<&'s str, Marked<'s>>) {
         let mut live = String::new();
         let mut sown: Vec<Sowing> = Vec::new();
         let mut marks: BTreeMap<&str, Marked<'_>> = BTreeMap::new();
+        let mut open: BTreeMap<&str, (u64, Cover, Option<&Value>)> = BTreeMap::new();
+        let mut changed = Vec::new();
         let (mut ordinal, mut gap) = (0, 0);
-        for (node, shown) in self.pos.ahead() {
+        let spans: Vec<Span> = self.pos.spans().collect();
+        Over::walk(rows, &self.marks, &spans, &mut |over, node, shown| {
             if !shown {
                 gap += 1;
-                continue;
+                return true;
             }
             live.push(self.scalars[node as usize]);
             let minted = self.minted(rows, node);
@@ -194,12 +200,33 @@ impl Text {
                 sown.push(Sowing::new(minted));
             }
             gap = 0;
-            for (key, register) in self.marks.get(&node).into_iter().flat_map(Keys::iter) {
-                if let Some(entry) = register.top() {
-                    marks.entry(key).or_default().mark(entry, ordinal);
+            changed.clear();
+            over.changed(&mut changed);
+            for key in changed.iter().copied() {
+                let top = over.top(key);
+                if let (Some((_, held, _)), Some((dot, _))) = (open.get(key), top)
+                    && *held == dot
+                {
+                    continue;
+                }
+                if let Some((start, dot, value)) = open.remove(key) {
+                    marks
+                        .entry(key)
+                        .or_default()
+                        .stretch((dot, value), start, ordinal - start);
+                }
+                if let Some((dot, mark)) = top {
+                    open.insert(key, (ordinal, dot, mark.value(dot, holds)));
                 }
             }
             ordinal += 1;
+            true
+        });
+        for (key, (start, dot, value)) in open {
+            marks
+                .entry(key)
+                .or_default()
+                .stretch((dot, value), start, ordinal - start);
         }
         (live, sown, marks)
     }
@@ -208,11 +235,12 @@ impl Text {
     pub(super) fn encode(
         &self,
         rows: &Rows,
+        holds: &Holds<'_>,
         out: &mut Bytes,
         ids: &mut Writers,
     ) -> Result<(), Error> {
         self.pos.encode(out, ids);
-        let (live, sown, marks) = self.spelled(rows);
+        let (live, sown, marks) = self.spelled(rows, holds);
         out.str(&live);
         out.count(sown.len());
         for run in sown {
@@ -232,8 +260,8 @@ impl Text {
     }
 
     #[cfg(feature = "bench")]
-    pub(super) fn tally(&self, rows: &Rows) -> Sown {
-        let (_, sown, marks) = self.spelled(rows);
+    pub(super) fn tally(&self, rows: &Rows, holds: &Holds<'_>) -> Sown {
+        let (_, sown, marks) = self.spelled(rows, holds);
         Sown {
             runs: sown.len(),
             stretches: marks.values().map(|marked| marked.stretches.len()).sum(),
@@ -242,31 +270,52 @@ impl Text {
     }
 
     #[cfg(feature = "bench")]
-    pub(super) fn encode_plain(&self, out: &mut Bytes, ids: &mut Writers) {
+    pub(super) fn encode_plain(
+        &self,
+        rows: &Rows,
+        holds: &Holds<'_>,
+        out: &mut Bytes,
+        ids: &mut Writers,
+    ) {
         self.pos.encode(out, ids);
         let mut live = String::new();
         let mut marks: BTreeMap<&str, Vec<(u64, u64, &Value)>> = BTreeMap::new();
+        let mut open: BTreeMap<&str, (u64, &Value)> = BTreeMap::new();
+        let mut changed = Vec::new();
         let mut ordinal = 0;
-        for (node, shown) in self.pos.ahead() {
+        let spans: Vec<Span> = self.pos.spans().collect();
+        Over::walk(rows, &self.marks, &spans, &mut |over, node, shown| {
             if !shown {
-                continue;
+                return true;
             }
             live.push(self.scalars[node as usize]);
-            for (key, register) in self.marks.get(&node).into_iter().flat_map(Keys::iter) {
-                let Some(value) = register.winner() else {
+            changed.clear();
+            over.changed(&mut changed);
+            for key in changed.iter().copied() {
+                let won = over.top(key).and_then(|(dot, mark)| mark.value(dot, holds));
+                if let (Some((_, held)), Some(value)) = (open.get(key), won)
+                    && Values::same(held, value)
+                {
                     continue;
-                };
-                let held = marks.entry(key).or_default();
-                match held.last_mut() {
-                    Some((start, len, last))
-                        if *start + *len == ordinal && Values::same(last, value) =>
-                    {
-                        *len += 1;
-                    }
-                    _ => held.push((ordinal, 1, value)),
+                }
+                if let Some((start, held)) = open.remove(key) {
+                    marks
+                        .entry(key)
+                        .or_default()
+                        .push((start, ordinal - start, held));
+                }
+                if let Some(value) = won {
+                    open.insert(key, (ordinal, value));
                 }
             }
             ordinal += 1;
+            true
+        });
+        for (key, (start, held)) in open {
+            marks
+                .entry(key)
+                .or_default()
+                .push((start, ordinal - start, held));
         }
         out.str(&live);
         out.count(marks.len());
@@ -300,14 +349,49 @@ impl Text {
         Ok((out, shown))
     }
 
-    fn live(&self, shown: usize) -> Vec<u32> {
-        let mut live = Vec::with_capacity(shown);
-        live.extend(
-            self.pos
-                .ahead()
-                .filter_map(|(node, shown)| shown.then_some(node)),
-        );
-        live
+    /// The live nodes as runs of handles, each with its first's ordinal among them.
+    fn lives(&self) -> Vec<(u64, u32, u32)> {
+        let mut out: Vec<(u64, u32, u32)> = Vec::new();
+        let mut ordinal = 0;
+        for (first, len, shown) in self.pos.spans() {
+            if !shown {
+                continue;
+            }
+            match out.last_mut() {
+                Some((_, at, held)) if *at + *held == first => *held += len,
+                _ => out.push((ordinal, first, len)),
+            }
+            ordinal += u64::from(len);
+        }
+        out
+    }
+
+    /// The live nodes at ordinals `start..stop` added to `nodes`, or false past the last.
+    fn ordinals(
+        lives: &[(u64, u32, u32)],
+        (mut start, stop): (u64, u64),
+        nodes: &mut Runs,
+    ) -> bool {
+        let mut at = lives
+            .partition_point(|(ordinal, ..)| *ordinal <= start)
+            .saturating_sub(1);
+        while start < stop {
+            let Some((ordinal, first, len)) = lives.get(at).copied() else {
+                return false;
+            };
+            let offset = start.checked_sub(ordinal).unwrap_or(u64::MAX);
+            if offset >= u64::from(len) {
+                return false;
+            }
+            let take = (u64::from(len) - offset).min(stop - start);
+            nodes.add(
+                first + u32::try_from(offset).unwrap_or(NONE),
+                u32::try_from(take).unwrap_or(NONE),
+            );
+            start += take;
+            at += 1;
+        }
+        true
     }
 
     #[cfg(feature = "bench")]
@@ -316,9 +400,9 @@ impl Text {
         reader: &mut Reader<'_>,
         ids: &mut Writers,
     ) -> Result<Self, Error> {
-        let (mut out, shown) = Self::read(reader, ids)?;
-        let live = out.live(shown);
-        out.marks_plain(reader, &live)?;
+        let (mut out, _) = Self::read(reader, ids)?;
+        let lives = out.lives();
+        out.marks_plain(reader, &lives)?;
         Ok(out)
     }
 
@@ -327,11 +411,11 @@ impl Text {
         reader: &mut Reader<'_>,
         ids: &mut Writers,
     ) -> Result<Self, Error> {
-        let (mut out, shown) = Self::read(reader, ids)?;
+        let (mut out, _) = Self::read(reader, ids)?;
         out.sow(rows, reader, ids)?;
         let mut index = None;
         for _ in 0..reader.count()? {
-            let live: &Vec<u32> = index.get_or_insert_with(|| out.live(shown));
+            let lives: &Vec<(u64, u32, u32)> = index.get_or_insert_with(|| out.lives());
             let key: Arc<str> = Arc::from(reader.text()?);
             let count = reader.count()?;
             rows.reserve(count);
@@ -354,7 +438,15 @@ impl Text {
                     _ => rows.seed(&writer, counter, stamp),
                 };
                 last = Some((stamp, writer, counter, row));
-                entries.push((row, index, value));
+                let mark = Mark {
+                    key: Arc::clone(&key),
+                    value: Kept::Own(value),
+                    nodes: Runs::default(),
+                };
+                if out.marks.insert((row, index), mark).is_some() {
+                    return Err(reader.refusal_at(reader.at(), "a mark's stamp").into());
+                }
+                entries.push((row, index));
             }
             let mut end = 0u64;
             for _ in 0..reader.count()? {
@@ -363,24 +455,25 @@ impl Text {
                     .zip(reader.u64().ok())
                     .and_then(|(start, len)| Some((start, start.checked_add(len)?)));
                 let held = reader.u32()?;
-                let (Some((start, stop)), Some((row, index, value))) =
-                    (stretch, entries.get(held as usize))
-                else {
+                let marked = stretch
+                    .zip(entries.get(held as usize))
+                    .and_then(|(stretch, dot)| Some((stretch, out.marks.get_mut(dot)?)));
+                let Some(((start, stop), mark)) = marked else {
                     return Err(reader
                         .refusal_at(reader.at(), "a mark over live text")
                         .into());
                 };
-                for ordinal in start..stop {
-                    let node = usize::try_from(ordinal)
-                        .ok()
-                        .and_then(|ordinal| live.get(ordinal))
-                        .ok_or_else(|| reader.refusal_at(reader.at(), "a mark over live text"))?;
-                    out.marks
-                        .entry(*node)
-                        .or_default()
-                        .insert(Arc::clone(&key), Register::at(*row, *index, value.clone()));
+                if !Self::ordinals(lives, (start, stop), &mut mark.nodes) {
+                    return Err(reader
+                        .refusal_at(reader.at(), "a mark over live text")
+                        .into());
                 }
                 end = stop;
+            }
+            for dot in &entries {
+                if out.marks.get(dot).is_some_and(|mark| mark.nodes.is_empty()) {
+                    out.marks.remove(dot);
+                }
             }
         }
         Ok(out)
@@ -396,6 +489,7 @@ impl Text {
         let mut runs = reader.count()?;
         rows.reserve_sown(runs);
         let mut run: Option<(u32, u64, u64, u64, u32)> = None;
+        let mut sown: Vec<(u32, u32, u32)> = Vec::new();
         self.pos.sow(&mut |node| {
             if run.is_none_or(|(_, past, ..)| u64::from(node) >= past) {
                 if runs == 0 {
@@ -425,6 +519,10 @@ impl Text {
                 Some((start, _, first, step, row))
                     if step != FALL || first >= u64::from(node - start) =>
                 {
+                    match sown.last_mut() {
+                        Some((held, at, len)) if *held == row && *at + *len == node => *len += 1,
+                        _ => sown.push((row, node, 1)),
+                    }
                     Ok(row)
                 }
                 _ => Err(reader
@@ -437,26 +535,42 @@ impl Text {
                 .refusal_at(reader.at(), "a counter per live scalar")
                 .into());
         }
+        self.sown = sown
+            .into_iter()
+            .map(|(row, first, len)| {
+                let (low, high) = (rows.minted(row, first), rows.minted(row, first + len - 1));
+                (low.max(high), row, first, len)
+            })
+            .collect();
+        self.sown.sort_unstable();
         Ok(())
     }
 
     #[cfg(feature = "bench")]
-    fn marks_plain(&mut self, reader: &mut Reader<'_>, live: &[u32]) -> Result<(), Refusal> {
+    fn marks_plain(
+        &mut self,
+        reader: &mut Reader<'_>,
+        lives: &[(u64, u32, u32)],
+    ) -> Result<(), Refusal> {
+        let mut index = 0;
         for _ in 0..reader.count()? {
             let key: Arc<str> = Arc::from(reader.text()?);
             for _ in 0..reader.count()? {
                 let (start, len) = (reader.u64()?, reader.u64()?);
                 let value = Value::read(reader)?;
-                for ordinal in start..start + len {
-                    let node = usize::try_from(ordinal)
-                        .ok()
-                        .and_then(|ordinal| live.get(ordinal))
-                        .ok_or_else(|| reader.refusal_at(reader.at(), "a mark over live text"))?;
-                    self.marks
-                        .entry(*node)
-                        .or_default()
-                        .insert(Arc::clone(&key), Register::seeded(Some(value.clone())));
+                let mut nodes = Runs::default();
+                let stop = start.checked_add(len);
+                if !stop.is_some_and(|stop| Self::ordinals(lives, (start, stop), &mut nodes)) {
+                    return Err(reader.refusal_at(reader.at(), "a mark over live text"));
                 }
+                let mark = Mark {
+                    key: Arc::clone(&key),
+                    value: Kept::Own(Some(value)),
+                    nodes,
+                };
+                self.marks.insert((FLOOR, index), mark);
+                self.fresh.push((FLOOR, index));
+                index += 1;
             }
         }
         Ok(())
@@ -504,25 +618,18 @@ impl Text {
     }
 
     fn uncover(&mut self, dot: Cover, range: &Range) {
-        for node in &range.covered {
-            if let Some(covers) = self.covers.get_mut(node)
-                && let Ok(at) = covers.binary_search(&dot)
-            {
-                covers.remove(at);
-                if covers.is_empty() {
-                    self.covers.remove(node);
-                }
-            }
+        for run in range.covered.iter() {
+            self.covers.remove(run, dot);
         }
     }
 
-    fn enlist(&mut self, node: u32, covers: &[Cover]) -> Result<(), Error> {
+    fn enlist(&mut self, (first, len): (u32, u32), covers: &[Cover]) -> Result<(), Error> {
         for cover in covers {
             self.ranges
                 .get_mut(cover)
                 .ok_or_else(|| Error::mismatch("a cover over a dot with no range"))?
                 .covered
-                .push(node);
+                .add(first, len);
         }
         Ok(())
     }
@@ -539,24 +646,23 @@ impl Text {
         }
     }
 
-    fn cover(&mut self, node: u32, cover: Cover) -> Result<(), Error> {
-        let covers = self.covers.entry(node).or_default();
-        if let Err(at) = covers.binary_search(&cover) {
-            covers.insert(at, cover);
-            self.enlist(node, &[cover])?;
+    fn cover(&mut self, spans: &[Span], cover: Cover) -> Result<(), Error> {
+        for (first, len, _) in spans {
+            self.covers.add((*first, *len), cover);
+            self.enlist((*first, *len), &[cover])?;
         }
         Ok(())
     }
 
     fn covering(&self, node: u32) -> Vec<Cover> {
-        self.covers.get(&node).cloned().unwrap_or_default()
+        self.covers.get(node).to_vec()
     }
 
     fn shared(&self, before: u32, after: u32) -> Vec<Cover> {
-        let (Some(left), Some(right)) = (self.covers.get(&before), self.covers.get(&after)) else {
-            return Vec::new();
-        };
-        left.iter()
+        let right = self.covers.get(after);
+        self.covers
+            .get(before)
+            .iter()
             .filter(|cover| right.binary_search(cover).is_ok())
             .copied()
             .collect()
@@ -571,10 +677,8 @@ impl Text {
         if shared.is_empty() {
             return Ok(());
         }
-        for node in start..start + len {
-            self.covers.insert(node, shared.clone());
-            self.enlist(node, &shared)?;
-        }
+        self.enlist((start, len), &shared)?;
+        self.covers.set((start, len), shared);
         Ok(())
     }
 
@@ -733,7 +837,7 @@ impl Text {
         let (before, after) = self.pos.neighbours((start, len), scope.work);
         let shared = self.shared(before, after);
         for node in start..start + len {
-            let was = self.covers.remove(&node).unwrap_or_default();
+            let was = self.covers.take(node);
             let mut covers = shared.clone();
             for cover in &was {
                 if carried.binary_search(cover).is_ok() {
@@ -741,7 +845,7 @@ impl Text {
                         covers.insert(at, *cover);
                     }
                 } else if shared.binary_search(cover).is_err() {
-                    self.left(node, *cover, holds, scope.rows);
+                    self.left(node, *cover, holds);
                 }
             }
             let fresh: Vec<Cover> = shared
@@ -749,10 +853,8 @@ impl Text {
                 .filter(|cover| was.binary_search(cover).is_err())
                 .copied()
                 .collect();
-            self.enlist(node, &fresh)?;
-            if !covers.is_empty() {
-                self.covers.insert(node, covers);
-            }
+            self.enlist((node, 1), &fresh)?;
+            self.covers.set((node, 1), covers);
             self.spanned(node, &shared, minter, holds, scope);
             if self.deleters.contains_key(&node) {
                 self.pos.show(node, false, scope.work);
@@ -762,7 +864,7 @@ impl Text {
         Ok(())
     }
 
-    fn left(&mut self, node: u32, (by, index): (u32, u32), holds: &Holds<'_>, rows: &Rows) {
+    fn left(&mut self, node: u32, (by, index): (u32, u32), holds: &Holds<'_>) {
         self.disown(node, (by, index));
         match holds(by, index) {
             Some((_, Form::Delete { .. })) => {
@@ -773,21 +875,16 @@ impl Text {
                     }
                 }
             }
-            Some((_, Form::Mark { key, .. })) => self.unmarked(node, key, (by, index), rows),
+            Some((_, Form::Mark { .. })) => self.unmarked(node, (by, index)),
             _ => {}
         }
     }
 
-    fn unmarked(&mut self, node: u32, key: &str, (by, index): (u32, u32), rows: &Rows) {
-        if let Some(marks) = self.marks.get_mut(&node) {
-            if let Some(register) = marks.get_mut(key) {
-                register.drop(rows, by, index);
-                if register.is_empty() {
-                    marks.remove(key);
-                }
-            }
-            if marks.is_empty() {
-                self.marks.remove(&node);
+    fn unmarked(&mut self, node: u32, dot: Cover) {
+        if let Some(mark) = self.marks.get_mut(&dot) {
+            mark.nodes.remove(node);
+            if mark.nodes.is_empty() {
+                self.marks.remove(&dot);
             }
         }
     }
@@ -811,7 +908,7 @@ impl Text {
         holds: &Holds<'_>,
         rows: &Rows,
     ) {
-        let Some((frontier, Form::Mark { key, value, .. })) = holds(by, index) else {
+        let Some((frontier, Form::Mark { key, .. })) = holds(by, index) else {
             return;
         };
         if !Self::stands(frontier, (by, index), changer, rows) {
@@ -823,28 +920,31 @@ impl Text {
                 held.iter()
                     .any(|row| *row != by && rows.names(frontier, own, rows.dot(*row)))
             })
-            && !self.covers.get(&node).is_some_and(|covers| {
-                covers.iter().any(|(own, earlier)| {
-                    *own == by
-                        && *earlier < index
-                        && matches!(holds(*own, *earlier), Some((_, Form::Delete { .. })))
-                })
+            && !self.covers.get(node).iter().any(|(own, earlier)| {
+                *own == by
+                    && *earlier < index
+                    && matches!(holds(*own, *earlier), Some((_, Form::Delete { .. })))
             });
         let marked = self
             .marks
-            .get(&node)
-            .and_then(|marks| marks.get(key.as_str()))
-            .is_some_and(|register| register.holds(rows, by, index));
+            .get(&(by, index))
+            .is_some_and(|mark| mark.nodes.contains(node));
         if visible && !marked {
-            self.own(node, (by, index));
+            let fresh = &mut self.fresh;
             self.marks
-                .entry(node)
-                .or_default()
-                .slot(Arc::from(key.as_str()))
-                .push(rows, by, index, value.clone());
+                .entry((by, index))
+                .or_insert_with(|| {
+                    fresh.push((by, index));
+                    Mark {
+                        key: Arc::from(key.as_str()),
+                        value: Kept::Row,
+                        nodes: Runs::default(),
+                    }
+                })
+                .nodes
+                .add(node, 1);
         } else if !visible && marked {
-            self.disown(node, (by, index));
-            self.unmarked(node, key, (by, index), rows);
+            self.unmarked(node, (by, index));
         }
     }
 
@@ -880,21 +980,83 @@ impl Text {
             }
             self.pos.unlink(node, work);
             self.deleters.remove(&node);
-            self.marks.remove(&node);
-            for cover in self.covers.remove(&node).unwrap_or_default() {
+            for cover in self.covers.take(node) {
+                self.unmarked(node, cover);
                 self.disown(node, cover);
             }
         }
         true
     }
 
-    pub(super) fn range(&self, first: &Id, last: &Id, work: &mut Work) -> Vec<u32> {
+    fn range(&self, first: &Id, last: &Id, work: &mut Work) -> Vec<Span> {
         let (Some(from), Some(to)) = (self.pos.find(first), self.pos.find(last)) else {
             return Vec::new();
         };
-        let mut nodes = Vec::new();
-        self.pos.range(from, to, work, &mut |node| nodes.push(node));
-        nodes
+        let mut spans = Vec::new();
+        self.pos.range(from, to, work, &mut |first, len, shown| {
+            spans.push((first, len, shown));
+        });
+        spans
+    }
+
+    /// The nodes of `spans` visible at `seen`: a shown node unless a row `seen` does not name
+    /// minted it, a hidden one read node by node.
+    ///
+    /// docs/spec/fields/conflicts.yaml, Marks
+    fn seen_by(&self, rows: &Rows, seen: &Seen, spans: &[Span]) -> Runs {
+        let mut hidden: Vec<u32> = Vec::new();
+        if let Some(through) = seen.through() {
+            let mut at = 0;
+            while let Some(((writer, _), ..)) = self.sown.get(at).copied() {
+                let known = through.get(writer as usize).copied();
+                let end = self.sown.partition_point(|((held, _), ..)| *held <= writer);
+                if let Some(known) = known {
+                    at +=
+                        self.sown[at..end].partition_point(|((_, counter), ..)| *counter <= known);
+                }
+                for (_, row, first, len) in self.sown[at..end].iter().copied() {
+                    hidden.extend((first..first + len).filter(|node| {
+                        self.pos.live(*node)
+                            && self.pos.row(*node) == row
+                            && !seen.knows(rows.minted(row, *node))
+                    }));
+                }
+                at = end;
+            }
+        }
+        for row in rows.unknown(seen) {
+            for (first, len) in self.touched.runs(row) {
+                hidden.extend(
+                    (first..first + len)
+                        .filter(|node| self.pos.live(*node) && self.pos.row(*node) == row),
+                );
+            }
+        }
+        hidden.sort_unstable();
+        let mut out = Runs::default();
+        for (first, len, shown) in spans.iter().copied() {
+            let end = first + len;
+            if !shown {
+                for node in first..end {
+                    if self.visible(rows, seen, node) {
+                        out.add(node, 1);
+                    }
+                }
+                continue;
+            }
+            let mut at = first;
+            let from = hidden.partition_point(|node| *node < first);
+            for node in hidden[from..].iter().take_while(|node| **node < end) {
+                if *node > at {
+                    out.add(at, node - at);
+                }
+                at = node + 1;
+            }
+            if end > at {
+                out.add(at, end - at);
+            }
+        }
+        out
     }
 
     pub(super) fn delete(
@@ -906,10 +1068,11 @@ impl Text {
         scope: &mut Scope<'_>,
     ) -> Result<(), Error> {
         self.open((row, index));
-        for node in self.range(first, last, scope.work) {
-            if pending {
-                self.cover(node, (row, index))?;
-            }
+        let spans = self.range(first, last, scope.work);
+        if pending {
+            self.cover(&spans, (row, index))?;
+        }
+        for node in spans.iter().flat_map(|(first, len, _)| *first..first + len) {
             if seen.knows(self.minted(scope.rows, node)) {
                 self.strike(node, (row, index), scope);
                 self.remarks(node, (row, index), holds, scope.rows);
@@ -953,79 +1116,53 @@ impl Text {
         (row, index, pending): (u32, u32, bool),
         scope: &mut Scope<'_>,
     ) -> Result<(), Error> {
-        let key: Arc<str> = Arc::from(key);
         self.open((row, index));
-        for node in self.range(first, last, scope.work) {
-            if pending {
-                self.cover(node, (row, index))?;
+        let spans = self.range(first, last, scope.work);
+        if pending {
+            self.cover(&spans, (row, index))?;
+        }
+        let nodes = self.seen_by(scope.rows, seen, &spans);
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        if let Some(mark) = self.marks.get_mut(&(row, index)) {
+            for (first, len) in nodes.iter() {
+                mark.nodes.add(first, len);
             }
-            if self.visible(scope.rows, seen, node) {
-                self.own(node, (row, index));
-                self.marks
-                    .entry(node)
-                    .or_default()
-                    .slot(Arc::clone(&key))
-                    .push(scope.rows, row, index, value.cloned());
-            }
+        } else {
+            let mark = Mark {
+                key: Arc::from(key),
+                value: if pending {
+                    Kept::Row
+                } else {
+                    Kept::Own(value.cloned())
+                },
+                nodes,
+            };
+            self.marks.insert((row, index), mark);
+            self.fresh.push((row, index));
         }
         Ok(())
     }
 
-    pub(super) fn unmark(&mut self, rows: &Rows, (row, index): (u32, u32), work: &mut Work) {
-        let Some(range) = self.close((row, index)) else {
+    pub(super) fn unmark(&mut self, (row, index): (u32, u32), work: &mut Work) {
+        if self.close((row, index)).is_none() {
             return;
-        };
-        for node in range.nodes {
-            work.walked += 1;
-            if let Some(held) = self.marks.get_mut(&node) {
-                held.retain(&mut |register| {
-                    register.drop(rows, row, index);
-                    !register.is_empty()
-                });
-                if held.is_empty() {
-                    self.marks.remove(&node);
-                }
-            }
+        }
+        if let Some(mark) = self.marks.remove(&(row, index)) {
+            work.walked += u64::try_from(mark.nodes.iter().count()).unwrap_or(u64::MAX);
+        }
+    }
+
+    pub(super) fn keep(&mut self, dot: Cover, value: Option<Value>) {
+        if let Some(mark) = self.marks.get_mut(&dot) {
+            mark.value = Kept::Own(value);
         }
     }
 
     /// docs/spec/fields/merge.yaml, Pending
     pub(super) fn settled(&mut self, dot: Cover) {
         self.close(dot);
-    }
-
-    pub(super) fn lift(
-        &mut self,
-        rows: &Rows,
-        row: u32,
-        (first, last): (&Id, &Id),
-        work: &mut Work,
-    ) -> Lifted {
-        let mut lifted = Vec::new();
-        for node in self.range(first, last, work) {
-            for (key, register) in self
-                .marks
-                .get_mut(&node)
-                .into_iter()
-                .flat_map(Keys::iter_mut)
-            {
-                let taken = register.take(rows, row);
-                if !taken.is_empty() {
-                    lifted.push((node, Arc::clone(key), taken));
-                }
-            }
-        }
-        lifted
-    }
-
-    pub(super) fn land(&mut self, rows: &Rows, lifted: Lifted) {
-        for (node, key, entries) in lifted {
-            self.marks
-                .entry(node)
-                .or_default()
-                .slot(key)
-                .put(rows, entries);
-        }
     }
 
     /// docs/spec/fields/merge.yaml, Filter
@@ -1107,18 +1244,22 @@ impl Text {
 
     pub(super) fn rendered(
         &self,
-        rows: &Rows,
+        (rows, holds): (&Rows, &Holds<'_>),
         seen: &Seen,
         rich: bool,
         work: &mut Work,
         each: &mut dyn FnMut(char),
     ) -> Vec<Rendered> {
         let mut stretches: Vec<Rendered> = Vec::new();
-        let mut open: BTreeMap<Arc<str>, (u64, Value)> = BTreeMap::new();
-        let mut winners: Vec<(&Arc<str>, &Value)> = Vec::new();
+        let mut open: BTreeMap<&str, (u64, &Value)> = BTreeMap::new();
+        let mut changed = Vec::new();
         let mut rank = 0u64;
         let whole = seen.whole();
-        self.pos.each(work, &mut |at, shown, work| {
+        let plain = FxHashMap::default();
+        let marks = if rich { &self.marks } else { &plain };
+        let spans: Vec<Span> = self.pos.spans().collect();
+        Over::walk(rows, marks, &spans, &mut |over, at, shown| {
+            work.rendered += 1;
             let visible = if whole {
                 shown
             } else {
@@ -1128,42 +1269,45 @@ impl Text {
                 return true;
             }
             each(self.scalars[at as usize]);
-            let marked = rich.then(|| self.marks.get(&at)).flatten();
-            if marked.is_some() || !open.is_empty() {
-                winners.clear();
-                for (key, register) in marked.into_iter().flat_map(Keys::iter) {
-                    if let Some(value) = register.value(rows, seen, work) {
-                        winners.push((key, value));
-                    }
+            changed.clear();
+            over.changed(&mut changed);
+            for key in changed.iter().copied() {
+                let won = over
+                    .best(key, seen, work)
+                    .and_then(|(dot, mark)| mark.value(dot, holds));
+                if let (Some((_, held)), Some(value)) = (open.get(key), won)
+                    && Values::same(held, value)
+                {
+                    continue;
                 }
-                open.retain(|key, (from, held)| {
-                    let same = winners
-                        .iter()
-                        .any(|(won, value)| *won == key && Values::same(value, held));
-                    if !same {
-                        stretches.push((*from, rank, key.to_string(), held.clone()));
-                    }
-                    same
-                });
-                for (key, value) in &winners {
-                    if !open.contains_key(*key) {
-                        open.insert(Arc::clone(key), (rank, (*value).clone()));
-                    }
+                if let Some((from, held)) = open.remove(key) {
+                    stretches.push((from, rank, key.to_owned(), held.clone()));
+                }
+                if let Some(value) = won {
+                    open.insert(key, (rank, value));
                 }
             }
             rank += 1;
             true
         });
         for (key, (from, held)) in open {
-            stretches.push((from, rank, key.to_string(), held));
+            stretches.push((from, rank, key.to_owned(), held.clone()));
         }
         stretches.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
         stretches
     }
 
-    pub(super) fn value(&self, rows: &Rows, seen: &Seen, rich: bool, work: &mut Work) -> Value {
+    pub(super) fn value(
+        &self,
+        (rows, holds): (&Rows, &Holds<'_>),
+        seen: &Seen,
+        rich: bool,
+        work: &mut Work,
+    ) -> Value {
         let mut text = String::with_capacity(self.pos.len());
-        let stretches = self.rendered(rows, seen, rich, work, &mut |scalar| text.push(scalar));
+        let stretches = self.rendered((rows, holds), seen, rich, work, &mut |scalar| {
+            text.push(scalar);
+        });
         if !rich {
             return Value::String(text);
         }
@@ -1189,16 +1333,104 @@ impl Text {
     }
 
     /// docs/spec/fields/merge.yaml, Purged
-    pub(super) fn purge(&mut self, covered: &dyn Fn(u32) -> bool) {
-        self.touched.retain(&|row| !covered(row));
-        for deleters in self.deleters.values_mut() {
-            if let Some(kept) = deleters.iter().copied().find(|row| covered(*row)) {
-                deleters.retain(|row| *row == kept || !covered(*row));
+    ///
+    /// Only what a row covered since the last purge wrote can change: the nodes its touched set
+    /// holds, and the keys of the marks made since.
+    pub(super) fn purge(&mut self, rows: &Rows, covered: &dyn Fn(u32) -> bool, work: &mut Work) {
+        for (first, len) in self.touched.take(covered) {
+            for node in first..first + len {
+                work.walked += 1;
+                if let Some(deleters) = self.deleters.get_mut(&node)
+                    && let Some(kept) = deleters.iter().copied().find(|row| covered(*row))
+                {
+                    deleters.retain(|row| *row == kept || !covered(*row));
+                }
             }
         }
-        for marks in self.marks.values_mut() {
-            for register in marks.values_mut() {
-                register.purge(covered);
+        self.trim(rows, covered, work);
+    }
+
+    /// Each covered mark keeps only the nodes where no later covered mark of its key lies over
+    /// it: the envelope of a key's covered marks, one sweep of their runs in handle order. Only a
+    /// key a newly covered mark holds can change, its earlier covered marks found in `trimmed`.
+    ///
+    /// docs/spec/fields/merge.yaml, Purged
+    fn trim(&mut self, rows: &Rows, covered: &dyn Fn(u32) -> bool, work: &mut Work) {
+        let mut keys: BTreeMap<Arc<str>, Vec<Cover>> = BTreeMap::new();
+        for dot in std::mem::take(&mut self.fresh) {
+            match self.marks.get(&dot) {
+                Some(mark) if covered(dot.0) => {
+                    keys.entry(Arc::clone(&mark.key)).or_default().push(dot);
+                }
+                Some(_) => self.fresh.push(dot),
+                None => {}
+            }
+        }
+        for (key, dots) in &mut keys {
+            let held = self.trimmed.remove(key).unwrap_or_default();
+            work.walked += u64::try_from(held.len()).unwrap_or(u64::MAX);
+            dots.extend(held.into_iter().filter(|dot| self.marks.contains_key(dot)));
+            dots.sort_unstable();
+            dots.dedup();
+        }
+        for (key, dots) in keys {
+            self.envelope(rows, &dots);
+            let kept: Vec<Cover> = dots
+                .into_iter()
+                .filter(|dot| self.marks.contains_key(dot))
+                .collect();
+            if !kept.is_empty() {
+                self.trimmed.insert(key, kept);
+            }
+        }
+    }
+
+    /// Each of one key's covered marks keeps only the nodes where no later one lies over it.
+    fn envelope(&mut self, rows: &Rows, dots: &[Cover]) {
+        if dots.len() > 1 {
+            let mut edges: Vec<(u32, bool, u32)> = Vec::new();
+            for (slot, dot) in (0u32..).zip(dots) {
+                for (first, len) in self
+                    .marks
+                    .get(dot)
+                    .into_iter()
+                    .flat_map(|mark| mark.nodes.iter())
+                {
+                    edges.push((first, true, slot));
+                    edges.push((first + len, false, slot));
+                }
+            }
+            edges.sort_unstable();
+            let order = |slot: u32| -> Order {
+                let (row, index) = dots[slot as usize];
+                rows.key(row, index)
+            };
+            let mut open: BTreeSet<(Order, u32)> = BTreeSet::new();
+            let mut kept: Vec<Runs> = std::iter::repeat_with(Runs::default)
+                .take(dots.len())
+                .collect();
+            let mut at = 0;
+            while let Some((here, ..)) = edges.get(at).copied() {
+                while let Some((_, enters, slot)) =
+                    edges.get(at).copied().filter(|edge| edge.0 == here)
+                {
+                    if enters {
+                        open.insert((order(slot), slot));
+                    } else {
+                        open.remove(&(order(slot), slot));
+                    }
+                    at += 1;
+                }
+                if let (Some((_, top)), Some((next, ..))) = (open.last(), edges.get(at)) {
+                    kept[*top as usize].add(here, next - here);
+                }
+            }
+            for (dot, nodes) in dots.iter().zip(kept) {
+                if nodes.is_empty() {
+                    self.marks.remove(dot);
+                } else if let Some(mark) = self.marks.get_mut(dot) {
+                    mark.nodes = nodes;
+                }
             }
         }
     }
@@ -1212,6 +1444,9 @@ impl Text {
         drop(std::mem::take(&mut self.deleters));
         each("deleters");
         drop(std::mem::take(&mut self.marks));
+        drop(std::mem::take(&mut self.fresh));
+        drop(std::mem::take(&mut self.sown));
+        drop(std::mem::take(&mut self.trimmed));
         each("marks");
         drop(std::mem::take(&mut self.touched));
         each("touched");
@@ -1222,7 +1457,16 @@ impl Text {
         self.pos.shed(each);
     }
 
-    pub(super) fn shape(&self, rows: &Rows, out: &mut value::Writer) {
+    pub(super) fn shape(&self, rows: &Rows, holds: &Holds<'_>, out: &mut value::Writer) {
+        let mut over: FxHashMap<u32, Vec<(Cover, &Mark)>> = FxHashMap::default();
+        let spans: Vec<Span> = self.pos.spans().collect();
+        Over::walk(rows, &self.marks, &spans, &mut |marks, node, _| {
+            let held: Vec<_> = marks.all().collect();
+            if !held.is_empty() {
+                over.insert(node, held);
+            }
+            true
+        });
         for at in self.pos.ordered() {
             let (parent, side) = self.pos.parent(at);
             out.raw(&self.pos.id(at).bytes());
@@ -1240,20 +1484,17 @@ impl Text {
                 out.raw(&writer.0);
                 out.u64(counter);
             }
-            let mut marks: Vec<_> = self
-                .marks
+            let mut marks: Vec<_> = over
                 .get(&at)
                 .into_iter()
-                .flat_map(Keys::iter)
-                .flat_map(|(key, register)| {
-                    register.entries().iter().map(move |entry| {
-                        (
-                            rows.name(rows.dot(entry.row)),
-                            entry.index,
-                            key,
-                            entry.value.as_ref(),
-                        )
-                    })
+                .flatten()
+                .map(|((row, index), mark)| {
+                    (
+                        rows.name(rows.dot(*row)),
+                        *index,
+                        &*mark.key,
+                        mark.value((*row, *index), holds),
+                    )
                 })
                 .collect();
             marks.sort_by_key(|mark| (mark.0, mark.1));

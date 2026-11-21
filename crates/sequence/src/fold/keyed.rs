@@ -19,7 +19,7 @@ pub(super) struct Entry {
 pub(super) struct Register(Vec<Entry>);
 
 /// Room for one more, doubling from one: a `Vec`'s own first growth opens four slots, and most
-/// registers and marked scalars never hold a second.
+/// registers never hold a second.
 pub(super) fn grow<T>(held: &mut Vec<T>) {
     if held.len() == held.capacity() {
         held.reserve_exact(held.len().max(1));
@@ -40,14 +40,6 @@ impl Register {
             index: 0,
             value,
         }])
-    }
-
-    pub(super) fn at(row: u32, index: u32, value: Option<Value>) -> Self {
-        Self(vec![Entry { row, index, value }])
-    }
-
-    pub(super) fn top(&self) -> Option<&Entry> {
-        self.0.last()
     }
 
     pub(super) fn winner(&self) -> Option<&Value> {
@@ -82,11 +74,6 @@ impl Register {
         });
         grow(&mut self.0);
         self.0.insert(at, Entry { row, index, value });
-    }
-
-    pub(super) fn holds(&self, rows: &Rows, row: u32, index: u32) -> bool {
-        let (low, high) = span(&self.0, rows, row, &|entry| (entry.row, entry.index));
-        self.0[low..high].iter().any(|entry| entry.index == index)
     }
 
     pub(super) fn drop(&mut self, rows: &Rows, row: u32, index: u32) {

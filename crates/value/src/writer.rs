@@ -5,13 +5,16 @@ use crate::{Fault, Message, Parts, Refusal};
 /// The encoder of the call protocol: one buffer every value appends to, or, made by
 /// [`Writer::measure`], only the count of the bytes it would hold, so an encoding can be sized
 /// exactly before it is written, or, made by `Writer::hashing`, a hash fed the bytes as they are
-/// written, so a digest never builds the encoding first, or, made by [`Writer::filling`], a buffer
-/// the caller sized, so an encoding lands in its one home without a buffer of its own first.
+/// written, so a digest never builds the encoding first, or, made by [`Writer::summing`], a 64-bit
+/// FNV-1a sum of them, for an identity that never builds the encoding either, or, made by
+/// [`Writer::filling`], a buffer the caller sized, so an encoding lands in its one home without a
+/// buffer of its own first.
 #[derive(Debug, Default)]
 pub struct Writer<'a> {
     bytes: Vec<u8>,
     measured: Option<usize>,
     hashed: Option<Sha256>,
+    summed: Option<u64>,
     filled: Option<(&'a mut [u8], usize)>,
     /// How many bytes a [`Self::filling`] writer was given past the end of its buffer.
     spilled: usize,
@@ -83,6 +86,21 @@ impl<'a> Writer<'a> {
             hashed: Some(hash),
             ..Self::default()
         }
+    }
+
+    /// A writer that holds nothing and folds what it is given into a 64-bit FNV-1a sum.
+    #[must_use]
+    pub fn summing() -> Self {
+        Self {
+            summed: Some(0xcbf2_9ce4_8422_2325),
+            ..Self::default()
+        }
+    }
+
+    /// The sum a [`Self::summing`] writer folded.
+    #[must_use]
+    pub fn summed(&self) -> u64 {
+        self.summed.unwrap_or_default()
     }
 
     /// How many bytes a [`Self::filling`] writer wrote, or `Overflow` when it was given more than
@@ -182,6 +200,10 @@ impl<'a> Writer<'a> {
     fn extend(&mut self, bytes: &[u8]) {
         if let Some(hash) = &mut self.hashed {
             hash.update(bytes);
+        } else if let Some(sum) = &mut self.summed {
+            for byte in bytes {
+                *sum = (*sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+            }
         } else if let Some(measured) = &mut self.measured {
             *measured += bytes.len();
         } else if let Some((out, at)) = &mut self.filled {
@@ -208,7 +230,7 @@ impl<'a> Writer<'a> {
     pub fn u64(&mut self, value: u64) {
         if let Some(measured) = &mut self.measured {
             *measured += Self::width(value);
-        } else if self.hashed.is_none() && self.filled.is_none() {
+        } else if self.hashed.is_none() && self.summed.is_none() && self.filled.is_none() {
             Self::varint(&mut self.bytes, value);
         } else {
             let mut spelled = [0u8; 10];

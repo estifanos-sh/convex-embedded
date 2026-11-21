@@ -1510,12 +1510,27 @@ impl List {
     }
 
     /// docs/spec/fields/merge.yaml, Purged
-    pub(super) fn purge(&mut self, rows: &Rows, covered: &dyn Fn(u32) -> bool) {
-        self.touched.retain(|row, _| !covered(*row));
+    ///
+    /// Only the items a row covered since the last purge touched can change.
+    pub(super) fn purge(&mut self, rows: &Rows, covered: &dyn Fn(u32) -> bool, work: &mut Work) {
+        let mut touched = Vec::new();
+        self.touched.retain(|row, items| {
+            let keep = !covered(*row);
+            if !keep {
+                touched.append(items);
+            }
+            keep
+        });
         if self.tree {
             return;
         }
-        for held in self.items.values_mut() {
+        touched.sort_unstable();
+        touched.dedup();
+        for item in touched {
+            work.walked += 1;
+            let Some(held) = self.items.get_mut(&item) else {
+                continue;
+            };
             let newest = held
                 .placements
                 .iter()

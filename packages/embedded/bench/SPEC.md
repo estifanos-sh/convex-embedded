@@ -689,19 +689,20 @@ keystroke beside n mark keys (12) and the write law's compile of a keystroke int
 (13), flat; one item's change in a list of n maps, placed and settled, flat (19); a keystroke after
 a chain of n deleted runs, flat (G9); n overlapping stretches under n keys assigned one record
 each, and that text decoded and typed into inside every stretch, within n log n (M1, M2); a mark of
-n and 10n bytes (Q10); and a map appended to a list of 99 and 8,191 maps, flat (G19)
-(docs/spec/principles.yaml, Cost).
+n and 10n bytes (Q10); a map appended to a list of 99 and 8,191 maps, flat (G19); and a purge
+after n records each deleting a scalar and marking two under a key of their own, in a text and a
+list, flat (Q6) (docs/spec/principles.yaml, Cost). `merge reach <n>` (`crates/bench/src/merge/reach.rs`)
+adds the `replace` phase: a pending record of n items reseated with one more op, a delete in another
+writer's text, its bytes and blocks an op within 3x from n to 10n.
 
 Known red, each a bug its own lane fixes, never a bound to loosen: in `chunk laws` a tree move of a
 1,000-node subtree, 310 allocations and 5,205 bytes written in 3 documents against 63 and 108 for a
 1-node one, each document under the page bound (G20); and a churned text's chunk bytes a surviving
 piece, 7.58 at 1k afresh against 12.47 and 21.24 after churn from a peak of 10k and 100k, where c
 times log2 of the peak allows 10.11 and 12.64 (G21: the keys grow faster than the logarithm of the
-peak; cause not measured). In `fold laws`: overlapping stretches, 82x allocations and 93x work at
-10n, as the fold keeps a map of keys for each scalar a mark covers (`Text::marks`, n stretches of n
-scalars; M1), and their reopened text, 80x allocations (M2); a mark allocating 13 copies of its
-value's encoding (Q10); and an append to a list of maps, its bytes allocated 16x for 82x the list
-(G19).
+peak; cause not measured). In `fold laws`: an append to a list of maps, its bytes allocated 16x for
+82x the list (G19), the list's handle-to-row index (`Positions::rows`, 4 bytes a handle) doubling as
+it grows past 8,192, which is amortized growth and not waste.
 
 ### Shapes
 

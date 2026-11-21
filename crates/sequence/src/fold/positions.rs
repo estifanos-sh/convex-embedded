@@ -960,21 +960,37 @@ impl Positions {
         (left, right, side)
     }
 
+    /// The nodes from `from` through `to` in order, as runs of handles `(first, len, shown)`.
+    ///
     /// docs/spec/fields/merge.yaml, Replaced
-    pub(super) fn range(&self, from: u32, to: u32, work: &mut Work, each: &mut dyn FnMut(u32)) {
+    pub(super) fn range(
+        &self,
+        from: u32,
+        to: u32,
+        work: &mut Work,
+        each: &mut dyn FnMut(u32, u32, bool),
+    ) {
         if self.before(from, work).0 > self.before(to, work).0 {
             return;
         }
         let mut place = self.at(from, work);
         while let Some(at) = place.and_then(|place| self.order.item(place)) {
-            let node = self.handle(at);
+            let run = self.order.span(at);
+            let (start, end) = (run.first + at.item, run.first + run.len);
             work.walked += 1;
-            each(node);
-            if node == to {
+            if (start..end).contains(&to) {
+                each(start, to + 1 - start, run.shown);
                 return;
             }
-            place = Some(self.order.after(at));
+            each(start, end - start, run.shown);
+            place = Some(self.order.past(at));
         }
+    }
+
+    pub(super) fn spans(&self) -> impl Iterator<Item = (u32, u32, bool)> + '_ {
+        self.order
+            .spans()
+            .map(|run| (run.first, run.len, run.shown))
     }
 
     #[cfg(feature = "bench")]

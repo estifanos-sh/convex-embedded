@@ -374,6 +374,23 @@ export class Rows {
     return at === bt ? 0 : at < bt ? -1 : 1;
   }
 
+  /** The rows held that `seen` does not name, its own row excepted. */
+  unknown(seen: Seen): number[] {
+    const { through, own } = seen;
+    if (through === undefined) return [];
+    const out: number[] = [];
+    for (const [slot, held] of this.#counters.entries()) {
+      const rows = this.#held[slot] ?? [];
+      for (let at = past(held, through[slot] ?? 0); at < held.length; at++) {
+        const row = rows[at];
+        if (row === undefined || row === NONE) continue;
+        const meta = this.meta(row);
+        if (meta.writer !== own.writer || meta.counter !== own.counter) out.push(row);
+      }
+    }
+    return out;
+  }
+
   knows(frontier: Frontier, own: number): Seen {
     return new Seen(
       this.#writers.map((writer) => frontier.get(writer)),

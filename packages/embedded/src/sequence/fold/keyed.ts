@@ -38,16 +38,6 @@ export class Register {
     return out;
   }
 
-  static at(row: number, index: number, value: Value | undefined): Register {
-    const out = new Register();
-    out.entries.push({ row, index, value });
-    return out;
-  }
-
-  get top(): Entry | undefined {
-    return this.entries.at(-1);
-  }
-
   get winner(): Value | undefined {
     return this.entries.at(-1)?.value;
   }
@@ -80,12 +70,6 @@ export class Register {
       point(this.entries, (entry) => rows.order(entry.row, entry.index, row, 0) < 0),
       point(this.entries, (entry) => rows.order(entry.row, entry.index, row, NONE) <= 0),
     ];
-  }
-
-  holds(rows: Rows, row: number, index: number): boolean {
-    const [low, high] = this.#span(rows, row);
-    for (let at = low; at < high; at++) if (this.entries[at]?.index === index) return true;
-    return false;
   }
 
   drop(rows: Rows, row: number, index: number): void {

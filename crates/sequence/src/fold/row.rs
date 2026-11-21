@@ -518,6 +518,17 @@ impl Op {
         Ok(Self { path, form })
     }
 
+    /// The ops' encoding summed as it is written, never held.
+    pub(super) fn sum(ops: &[Self]) -> u64 {
+        let mut out = Bytes::summing();
+        let mut ids = Writers::default();
+        out.count(ops.len());
+        for op in ops {
+            op.write(&mut out, &mut ids);
+        }
+        out.summed()
+    }
+
     /// docs/spec/fields/merge.yaml, Merged
     #[must_use]
     pub fn bytes(ops: &[Self]) -> Vec<u8> {
