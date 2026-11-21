@@ -347,6 +347,15 @@ impl Field {
         }
     }
 
+    /// The landings and gaps kept for a client behind the floor.
+    #[must_use]
+    pub fn trailing(&self) -> usize {
+        match self {
+            Self::Text(chars) => chars.trailing(),
+            Self::Kinds(containers) => containers.trailing(),
+        }
+    }
+
     /// `client` applied the transition at `sequence` (build5.md §9.2).
     pub fn ack(&mut self, client: u32, sequence: u64) -> Result<(), StorageError> {
         match self {

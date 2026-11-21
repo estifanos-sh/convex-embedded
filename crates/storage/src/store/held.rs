@@ -6,7 +6,7 @@
 //! tokens to its own sequence, so a declared write diffs against the field as its client was
 //! handed it (docs/spec/fields/base.yaml, Device).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::MutexGuard;
 
 use sequence::Kind;
@@ -69,6 +69,9 @@ pub struct Holds {
     /// The least landing token a live client of the core acknowledged (build5.md §9.2), none with
     /// no client: a field keeps no landing below it, and takes it up as it is next touched.
     pub floor: Option<u64>,
+    /// The fields that keep a landing or a gap past the floor: a floor that moves frees them
+    /// without a touch of their own.
+    trailing: BTreeSet<String>,
     /// Whether the fields the store keeps were read in: once, at the first touch after open.
     loaded: bool,
     /// The refusals the transaction under way keeps, which it takes before it commits.
@@ -121,6 +124,11 @@ impl Holds {
             match version {
                 Some(version) => field.ack(0, version)?,
                 None => field.leave(0)?,
+            }
+            if field.trailing() == 0 {
+                self.trailing.remove(*name);
+            } else {
+                self.trailing.insert((*name).clone());
             }
         }
         Ok(())
@@ -582,7 +590,15 @@ impl Txn<'_> {
             .transpose()
     }
 
-    pub(crate) fn held_floor(&self, floor: Option<u64>) {
-        self.store().held.lock().floor = floor;
+    pub(crate) fn held_floor(&self, floor: Option<u64>) -> Result<(), StorageError> {
+        let names: Vec<String> = {
+            let mut holds = self.store().held.lock();
+            holds.floor = floor;
+            holds.trailing.iter().cloned().collect()
+        };
+        if names.is_empty() {
+            return Ok(());
+        }
+        self.held_with(&names, &mut |_| Ok(())).map(drop)
     }
 }

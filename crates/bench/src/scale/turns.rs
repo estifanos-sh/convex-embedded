@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use remote::{Effect, Input};
+use storage::held::Field;
 use storage::{EmbeddedStore, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite, Value};
 use value::Object;
 
@@ -209,6 +210,63 @@ fn burst(dir: &Path, n: usize) -> Result<u64, String> {
     Ok(driver.walked())
 }
 
+/// A landing on `name`: a record of another writer with no op, so the landing keeps its place.
+fn landed(store: &EmbeddedStore, name: &str) -> Result<(), String> {
+    let name = name.to_owned();
+    store
+        .fields()
+        .held(std::slice::from_ref(&name), |holds| {
+            if let Some(Field::Text(chars)) = holds.fields.get_mut(&name) {
+                let router = chars.view.router.clone();
+                chars.apply(&[(1, None, &[])], Vec::new(), router, None)?;
+            }
+            Ok(())
+        })
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
+/// What one of two held fields keeps for a client behind the floor once the floor passed its
+/// landings, while `turns` turns each land the other field and move the floor.
+fn trailing(dir: &Path, turns: usize) -> Result<usize, String> {
+    let (store, _) = store(dir, &format!("trailing-{turns}"))?;
+    written(&store, 2, 1)?;
+    let fail = |error: storage::StorageError| error.to_string();
+    let (names, _) = store
+        .fields()
+        .held(&[], |holds| {
+            Ok(holds.fields.keys().cloned().collect::<Vec<_>>())
+        })
+        .map_err(fail)?;
+    let [quiet, busy] = names.as_slice() else {
+        return Err(format!("{} held fields, not 2", names.len()));
+    };
+    let kept = |store: &EmbeddedStore| -> Result<usize, String> {
+        let (kept, _) = store
+            .fields()
+            .held(&[], |holds| {
+                Ok(holds.fields.get(quiet).map_or_default(Field::trailing))
+            })
+            .map_err(fail)?;
+        Ok(kept)
+    };
+    let start = store.fields().landed().map_err(fail)?;
+    store.fields().floor(Some(start)).map_err(fail)?;
+    for _ in 0..5 {
+        landed(&store, quiet)?;
+    }
+    let behind = kept(&store)?;
+    if behind == 0 {
+        return Err("a client behind the floor kept no landing of 5".to_owned());
+    }
+    for _ in 0..turns {
+        landed(&store, busy)?;
+        let at = store.fields().landed().map_err(fail)?;
+        store.fields().floor(Some(at)).map_err(fail)?;
+    }
+    kept(&store)
+}
+
 /// The spans a landing hands `Chars::apply` to delete `n` consecutive cells of one run.
 fn cuts(n: usize) -> u64 {
     let run: sequence::chunk::key::Run = std::rc::Rc::from(Vec::new());
@@ -262,6 +320,16 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         count(large),
         "<= 20x",
         large <= 20 * small.max(1),
+    );
+    let (small, large) = (trailing(dir, 1_000)?, trailing(dir, 10_000)?);
+    held &= report(
+        "held: a field the floor passed, untouched",
+        "landings kept",
+        1_000,
+        count(small as u64),
+        count(large as u64),
+        "0",
+        small == 0 && large == 0,
     );
     let (small, large) = (cuts(1_000), cuts(10_000));
     held &= report(

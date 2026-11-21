@@ -515,6 +515,12 @@ impl Chars {
         self.acks.values().copied().min().unwrap_or(self.sequence)
     }
 
+    /// The landings and gaps kept for a client behind the floor.
+    #[must_use]
+    pub fn trailing(&self) -> usize {
+        self.retained.len() + self.dead.len()
+    }
+
     /// `client` applied the transition at `sequence` (build5.md §9.2).
     pub fn ack(&mut self, client: u32, sequence: u64) -> Result<(), StorageError> {
         let held = self.acks.entry(client).or_insert(sequence);

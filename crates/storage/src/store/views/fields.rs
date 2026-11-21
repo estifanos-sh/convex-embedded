@@ -340,10 +340,7 @@ impl Fields<'_> {
     /// build5.md §9.2: the least landing token a live client of the core acknowledged, none with
     /// no client, below which the held fields keep no landing.
     pub fn floor(&self, floor: Option<u64>) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            txn.held_floor(floor);
-            Ok(())
-        })
+        self.store.read(|txn| txn.atomic(|| txn.held_floor(floor)))
     }
 
     /// docs/spec/fields/log.yaml, Unlanded

@@ -1196,9 +1196,9 @@ impl Containers {
 
     /// The landings past `version` and the other clients' calls committed past it: when there are
     /// any, the kernel runs the handler again on [`Containers::rebase`] (build5.md §9.3).
-    #[must_use]
     /// Records commit in counter order at rising sequences, so those past `version` are a
     /// suffix of them, the only ones it steps over.
+    #[must_use]
     pub fn window(&self, version: u64, client: u32) -> usize {
         let mut stepped = 0;
         let committed = self
@@ -1706,6 +1706,12 @@ impl Containers {
     #[must_use]
     pub fn floor(&self) -> u64 {
         self.acks.values().copied().min().unwrap_or(self.sequence)
+    }
+
+    /// The landings kept for a client behind the floor.
+    #[must_use]
+    pub fn trailing(&self) -> usize {
+        self.retained.len()
     }
 
     /// `client` applied the transition at `sequence` (build5.md §9.2).
