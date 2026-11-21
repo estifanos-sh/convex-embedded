@@ -6,9 +6,7 @@
 import { AutomergeSubject } from "./automerge";
 import { DiamondSubject } from "./diamond";
 import { LoroSubject } from "./loro";
-import { OursSubject } from "./ours";
 import type { Subject } from "./subject";
-import { TypeScriptSubject } from "./v2";
 import type { Trace } from "./trace";
 import { YjsSubject } from "./yjs";
 
@@ -34,10 +32,6 @@ export type Answer =
 
 async function opened(engine: string): Promise<Subject> {
   switch (engine) {
-    case "v2":
-      return OursSubject.open();
-    case "v2-ts":
-      return TypeScriptSubject.open();
     case "diamond-types":
       return DiamondSubject.open();
     case "loro":

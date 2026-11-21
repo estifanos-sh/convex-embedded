@@ -2,9 +2,9 @@
 
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
+use crate::codec::Writers;
 use crate::id::{Id, SAFE, WRITER, Writer};
 use crate::op::{Path, Step};
-use crate::v2::codec::Writers;
 
 /// docs/spec/fields/conflicts.yaml, Origins
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

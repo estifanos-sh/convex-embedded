@@ -34,9 +34,9 @@ use crate::error::Error;
 use crate::fits::Fits;
 use crate::id::{Id, Writer};
 use crate::key::Key;
+use crate::leaf::{Leaf, Set};
 use crate::op::{Change, Edit, Step};
 use crate::schema::Kind;
-use crate::v2::{Leaf, Set};
 use crate::values::Values;
 
 /// A text's base against its written value: their lengths in scalars, the scalars they share at
@@ -184,30 +184,8 @@ pub trait Prose {
     fn scalars(&self) -> usize;
     fn ahead(&self) -> Box<dyn Iterator<Item = char> + '_>;
     fn behind(&self) -> Box<dyn Iterator<Item = char> + '_>;
-    fn marks(&self) -> Result<Vec<crate::v2::Rendered>, Error>;
+    fn marks(&self) -> Result<Vec<crate::marks::Rendered>, Error>;
     fn pieces(&self, from: u64, to: u64, each: &mut dyn FnMut(Id, u32));
-}
-
-impl Prose for crate::v2::Text {
-    fn scalars(&self) -> usize {
-        Self::scalars(self)
-    }
-
-    fn ahead(&self) -> Box<dyn Iterator<Item = char> + '_> {
-        Box::new(self.chunks().flat_map(str::chars))
-    }
-
-    fn behind(&self) -> Box<dyn Iterator<Item = char> + '_> {
-        Box::new(self.chunks_rev().flat_map(|chunk| chunk.chars().rev()))
-    }
-
-    fn marks(&self) -> Result<Vec<crate::v2::Rendered>, Error> {
-        Self::marks(self)
-    }
-
-    fn pieces(&self, from: u64, to: u64, each: &mut dyn FnMut(Id, u32)) {
-        self.order.pieces(from, to, each);
-    }
 }
 
 /// What the write law reads of the base a write stands on, a container at a time by its path:
@@ -641,7 +619,7 @@ impl<'a> Diff<'a> {
                 impl Iterator<Item = &'t str>,
                 impl Iterator<Item = &'t str>,
             ),
-            &[crate::v2::Rendered],
+            &[crate::marks::Rendered],
         ),
         written: &Value,
     ) -> Result<Vec<Change>, Error> {
@@ -670,7 +648,7 @@ impl<'a> Diff<'a> {
     /// costs the marks a logarithm each, never the text.
     fn marked<'v>(
         trim: &Trim,
-        held: &'v [crate::v2::Rendered],
+        held: &'v [crate::marks::Rendered],
         written: &'v Value,
     ) -> Result<Vec<Marked<'v>>, Error> {
         let (old, new, prefix, suffix) = (trim.old, trim.new, trim.prefix, trim.suffix);

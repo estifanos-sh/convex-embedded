@@ -1,14 +1,13 @@
 /**
  * The pieces every kind's record and op forms are written with, in the one strict codec
  * (`lib/writer.ts` and `lib/reader.ts`, `crates/value`'s `Writer` and `Reader`).
- * `crates/sequence/src/v2/codec.rs` is the same.
+ * `crates/sequence/src/codec.rs` is the same.
  */
 import type { Value } from "convex/values";
 
-import type { Reader } from "../../lib/reader";
-import type { Writer as Bytes } from "../../lib/writer";
-import { ID, Id, WRITER, Writer } from "../id";
-import type { Interval, Range } from "./resolve";
+import type { Reader } from "../lib/reader";
+import type { Writer as Bytes } from "../lib/writer";
+import { ID, Id, WRITER, Writer } from "./id";
 
 /**
  * The writers one message names (a record's field, an entry, a step, a text's lists), which its ids
@@ -16,7 +15,7 @@ import type { Interval, Range } from "./resolve";
  * message named before it, one past them naming a new writer spelled whole there, and its clock
  * less the last the message spelled of that writer (0 for a new one). A writer alone is its slot.
  * Every message starts its own, so each reads alone and keeps every id its author assigned.
- * `crates/sequence/src/v2/codec.rs` `Writers` writes the same bytes.
+ * `crates/sequence/src/codec.rs` `Writers` writes the same bytes.
  */
 export class Writers {
   /** Writing: each writer's slot by its hex. */
@@ -86,28 +85,6 @@ export class Writers {
 
   readOptId(reader: Reader): Id | undefined {
     return Codec.readOption(reader, () => this.readId(reader));
-  }
-
-  range(out: Bytes, range: Range): void {
-    this.id(out, range.first);
-    this.id(out, range.last);
-    out.count(range.frame);
-  }
-
-  readRange(reader: Reader): Range {
-    const first = this.readId(reader);
-    const last = this.readId(reader);
-    return { first, last, frame: Codec.u32(reader, "a frame") };
-  }
-
-  interval(out: Bytes, interval: Interval): void {
-    this.id(out, interval.first);
-    this.id(out, interval.last);
-  }
-
-  readInterval(reader: Reader): Interval {
-    const first = this.readId(reader);
-    return { first, last: this.readId(reader) };
   }
 }
 

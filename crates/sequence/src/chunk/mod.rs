@@ -1,7 +1,9 @@
 //! The chunk core of the writers design (hybrid H with K2 keys, K4 re-keys and the chunk codec;
 //! arch/writers build2.md, build3.md): a collaborative container is a router of chunks, each an
 //! incarnation's live chars in key order with their marks, kept by a fold that applies records'
-//! ops in commit order and re-keys a chunk past its bound. Nothing in the product reaches it yet.
+//! ops in commit order and re-keys a chunk past its bound. Text, set, count, and plain-value lists
+//! and trees run on it: the device through `storage::held`, the deployment through
+//! `component/chunked`.
 //!
 //! - `key`: keys, runs, authors and their order.
 //! - `router`: a container's incarnations in order.

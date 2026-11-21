@@ -49,6 +49,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       typeAll: "mutation",
       whole: "query",
       write: "mutation",
+      writeRun: "mutation",
     },
   },
 });

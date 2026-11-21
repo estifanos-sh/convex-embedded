@@ -28,8 +28,6 @@ ignores:
   - packages/embedded/src/sequence/fold/keyed.ts # 1 hit
   - packages/embedded/src/sequence/fold/row.ts # 1 hit
   - packages/embedded/src/sequence/fold/rows.ts # 1 hit
-  - packages/embedded/src/sequence/v2/aliases.ts # 1 hit
-  - packages/embedded/src/sequence/v2/roots.ts # 1 hit
   - packages/embedded/src/server/terms.ts # 1 hit
 rule:
   any:

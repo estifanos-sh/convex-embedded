@@ -7,7 +7,7 @@ import type { Writer as Bytes } from "../../lib/writer";
 import type { Rendered } from "../diff";
 import type { Id } from "../id";
 import { refuse } from "../fits";
-import { Codec, type Writers } from "../v2/codec";
+import { Codec, type Writers } from "../codec";
 import { Values } from "../values";
 import { type Covered, type Entry, Register } from "./keyed";
 import { Keys } from "./keys";

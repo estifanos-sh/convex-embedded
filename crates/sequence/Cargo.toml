@@ -1,6 +1,6 @@
 [package]
 name = "sequence"
-description = "The sequenced protocol's engine: Eg-walker's replay, model A's write law, compile and merge for every collaborative kind, canonical entries by visible rank, and the visible digest, held line for line to `packages/embedded/src/sequence`"
+description = "The collaborative fields' engine: the chunk core, the order-free fold, and model A's write law for every collaborative kind, held line for line to `packages/embedded/src/sequence`"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

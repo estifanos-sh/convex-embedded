@@ -38,6 +38,8 @@
 //!   within 1.5x of the first's;
 //! - `chunk held` counts lane 7's held field (`storage::held`): install, view and read at N and
 //!   10N, pending records held as anchors, and the offline nest (`chunk/held.rs`);
+//! - `chunk laws` counts the engine's cost laws on the chunk core
+//!   (`chunk/laws.rs`): each a `gate` line at N and 10N, red past its bound;
 //! - `chunk trees <seeds> [cycles]` runs the trees search (`trees.rs`) over every config with the
 //!   identity oracle (each standing node once, its parent, key and value as the commit-order rule
 //!   says, the fold's flips the oracle's, every device's mirror the head) and prints one line
@@ -95,6 +97,8 @@ mod hostile;
 mod kernel;
 mod keyed;
 mod kinds;
+#[cfg(not(target_arch = "wasm32"))]
+mod laws;
 mod lists;
 #[cfg(not(target_arch = "wasm32"))]
 mod replica;
@@ -628,6 +632,8 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command] if command == "listcost" => listcost(),
         #[cfg(not(target_arch = "wasm32"))]
         [command, rest @ ..] if command == "held" => held::run(rest),
+        #[cfg(not(target_arch = "wasm32"))]
+        [command] if command == "laws" => laws::run(),
         [command, seeds, rest @ ..] if command == "trees" => treed(seeds, rest.first()),
         [command] if command == "treecost" => treecost(),
         [command, seeds, rest @ ..] if command == "keyed" => keyed(seeds, rest.first()),
@@ -647,7 +653,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         [command, rest @ ..] if command == "effects" => effects::run(rest),
         _ => Err(
-            "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk ahead | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost | chunk trees <seeds> [cycles] | chunk treecost | chunk keyed <seeds> [unordered] | chunk keyedcost | chunk keyedhostile | chunk kinds <seeds>"
+            "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk ahead | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost | chunk laws | chunk trees <seeds> [cycles] | chunk treecost | chunk keyed <seeds> [unordered] | chunk keyedcost | chunk keyedhostile | chunk kinds <seeds>"
                 .to_owned(),
         ),
     }

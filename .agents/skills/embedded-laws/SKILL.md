@@ -103,10 +103,9 @@ Rules:
 
 - `diff.rs` / `diff.ts`, `fits.rs` / `fits.ts`, `logged.rs` / `logged.ts`: `docs/spec/fields/kinds.yaml`;
   `docs/spec/runtime/limits/fields.yaml`.
-- `v2/` (`integrate`, `order`, `view`, `marks`, `run`, `frame`, `field`, `keyed`, `list`, `text`):
-  `docs/spec/fields/conflicts.yaml`, `docs/spec/fields/merge.yaml`.
-- `v2/collect`: `docs/spec/fields/drops.yaml`.
-- `id.rs` / `id.ts`, `v2/mint`, `key.rs` / `key.ts`: `docs/spec/fields/ids.yaml`,
+- `chunk/` (plain kinds) and `fold/` (rich text, lists and trees of objects): `docs/spec/fields/conflicts.yaml`,
+  `docs/spec/fields/merge.yaml`.
+- `id.rs` / `id.ts`, `mint.rs` / `mint.ts`, `key.rs` / `key.ts`: `docs/spec/fields/ids.yaml`,
   `docs/spec/fields/kinds.yaml` (Diff: set member order).
 
 ### Device store and replication: `crates/storage/`, `crates/remote/`, `crates/lsm/`

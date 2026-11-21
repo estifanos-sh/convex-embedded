@@ -11,12 +11,9 @@
 //! - `search`: the search index's re-index and term choice (`search.rs`), with `<dir>` as `store`;
 //! - `order`: the device's index order against Convex's over drawn values of every type
 //!   (`order.rs`), with `<dir>` as `store`;
-//! - `engine`, `g9`, `g19`, `g20`, `g21`: the v2 engine's paths and cost laws (`engine.rs`,
-//!   `chains.rs`, `costs.rs`);
+//! - `engine`: the engine's paths and cost laws (`engine.rs`);
 //! - `seal`: sealing's acts, each counted in bytes, scalar multiplications, signatures, verifies
 //!   and AEAD calls (`seal.rs`);
-//! - `ids`: the bytes per record, step, entry and op of a fixed history as its writers grow,
-//!   and the codec's allocations per op (`merge/kinds.rs`);
 //! - `walk [mixed]`: what a page behind deleted rows, a write behind them and a queue's head cost
 //!   at each size, and what plain workloads write, or a queue beside 100 MB nobody deletes
 //!   (`walk.rs`); a table, not a gate;
@@ -89,7 +86,6 @@ mod block;
 mod carried;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod carry;
-mod chains;
 #[cfg(not(target_arch = "wasm32"))]
 mod cipher;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
@@ -98,7 +94,6 @@ mod cleared;
 mod commits;
 #[cfg(not(target_arch = "wasm32"))]
 mod corrupt;
-mod costs;
 #[cfg(not(target_arch = "wasm32"))]
 mod counter;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
@@ -445,11 +440,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             PathBuf::from,
         ))),
         Some("engine") => lines(engine::run()),
-        Some("g9") => lines(chains::chains()),
-        Some("g19") => lines(costs::lists()),
-        Some("g20") => lines(costs::trees()),
-        Some("g21") => lines(costs::churn()),
-        Some("ids") => lines(crate::merge::kinds::bytes()),
         #[cfg(not(target_arch = "wasm32"))]
         Some("seal") => lines(seal::run()),
         #[cfg(not(target_arch = "wasm32"))]
@@ -568,7 +558,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("meter") => meter(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | fielded [dir] | stays [dir] | fold <dir> | search [dir] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | g9 | g19 | g20 | g21 | ids | lsm | driver | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | dormant <pack> [dir] | revised <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | typing <pack> [dir] | stand <pack> [dir] | watched <pack> [dir] | cleared [dir] | counter [dir] | masked <pack> [dir] | entered <pack> [dir] | meter"
+                "usage: bench scale store [dir] [--reverse] | fielded [dir] | stays [dir] | fold <dir> | search [dir] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | lsm | driver | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | dormant <pack> [dir] | revised <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | typing <pack> [dir] | stand <pack> [dir] | watched <pack> [dir] | cleared [dir] | counter [dir] | masked <pack> [dir] | entered <pack> [dir] | meter"
             );
             ExitCode::FAILURE
         }

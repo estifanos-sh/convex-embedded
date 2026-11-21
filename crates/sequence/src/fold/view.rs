@@ -8,9 +8,10 @@ use value::{Object, Value};
 use crate::diff::{Base, Prose};
 use crate::error::Error;
 use crate::id::Id;
+use crate::leaf::{Leaf, Set};
+use crate::marks::Rendered;
 use crate::op::{Path, Step};
 use crate::schema::Kind;
-use crate::v2::{Leaf, Rendered, Set};
 
 use super::Work;
 use super::field::Container;

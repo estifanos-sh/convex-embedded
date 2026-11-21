@@ -1,7 +1,7 @@
 /**
  * The bench's one command (`node packages/embedded/bench/run.ts --help`): the Linear store race in
  * browsers or on the Node addon, the replication workloads and product checks against a private
- * local backend, and the merge trace race with the engine and kinds parity. SPEC.md specifies
+ * local backend, and the merge trace race with the fold and chunk parity. SPEC.md specifies
  * the Linear race; each report lands under `target/bench`.
  */
 import { spawnSync } from "node:child_process";
@@ -26,7 +26,7 @@ import { LogTail } from "./logtail.ts";
 import { Functions, Verdicts, type Window } from "./runner/functions.ts";
 import { type Json, load, record, records } from "./runner/json.ts";
 import { Linear } from "./runner/linear.ts";
-import { Engine, Folds, Kinds, Origin, TRACES, mergeTable, traces } from "./runner/merge.ts";
+import { Folds, TRACES, mergeTable, traces } from "./runner/merge.ts";
 import { Monitor, type Verdict } from "./runner/monitor.ts";
 import { NearbyCheck } from "./runner/nearby.ts";
 import { gaps, profile, provenance, revisions, schedule, type Span } from "./runner/machine.ts";
@@ -269,22 +269,6 @@ const LOCAL_HOP: Record<string, string> = {
 const SUBJECTS = ["embedded", "indexeddb", "lsm-engine", "turso", "hand-oracle"];
 const ALL_SUBJECTS = new Set([...SUBJECTS, "embedded-dev", "embedded-heap"]);
 const SEQUENTIAL = ["automerge-paper", "seph-blog1", "rustcode", "sveltecomponent"];
-// Histories the parity harness generates: (seed, events, writers), writers editing apart and
-// catching up with the head or each other at random, inserting into shared gaps.
-const HISTORIES = Array.from({ length: 40 }, (_, index) => {
-  const seed = index + 10;
-  return [seed, 1000 + ((seed * 397) % 5000), (seed % 7) + 2] as const;
-});
-// The v2 engine's parity configurations: (writers, in flight, whether the named traces run too).
-const ENGINES = [
-  [10, 8, true],
-  [10, 1, false],
-  [10, 64, false],
-] as const;
-// The same-origin generator's sibling counts (spike S2), and the fragment bound its void
-// configuration places under.
-const ORIGINS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1000];
-const VOID = 1;
 const TRACE_TOP = 25;
 
 const workspace = new Workspace();
@@ -1190,120 +1174,6 @@ const backendRace = async (
 };
 
 /**
- * Hold the v2 engine's ports to one output, failing on any part: each port types every trace and
- * generated history as records of `writers` devices with `k` in flight, then each configuration
- * types the generated histories into a rich text, marking spans as it goes.
- */
-const engineParity = async (
-  runner: string,
-  named: readonly string[],
-  prefix: string,
-): Promise<void> => {
-  const harness = join(workspace.target, "release/bench");
-  const wasm = join(workspace.target, "wasm32-wasip1/release/bench.wasm");
-  const histories = join(workspace.scratch, "histories");
-  mkdirSync(histories, { recursive: true });
-  const generated = HISTORIES.map(([seed, events, writers]) => {
-    const history = join(histories, `seed-${seed}.json`);
-    if (!existsSync(history)) {
-      workspace.read(harness, [
-        "merge",
-        "parity",
-        "generate",
-        String(seed),
-        String(events),
-        String(writers),
-        history,
-      ]);
-    }
-    return history;
-  });
-  const configurations = [
-    ...ENGINES.map(([writers, k, traced]) => ({
-      name: `${writers} writers, ${k} in flight`,
-      flags: ["v2", String(writers), String(k)],
-      traced,
-    })),
-    ...ENGINES.map(([writers, k]) => ({
-      name: `rich, ${writers} writers, ${k} in flight`,
-      flags: ["v2", "rich", String(writers), String(k)],
-      traced: false,
-    })),
-    {
-      name: `void past ${VOID} fragments, 10 writers, 8 in flight`,
-      flags: ["v2", "void", String(VOID), "10", "8"],
-      traced: false,
-    },
-  ];
-  const failures: string[] = [];
-  const ran = await Promise.all(
-    configurations.map(async ({ name, flags: given, traced }) => {
-      const paths = [...(traced ? named : []), ...generated];
-      const outputs = await Promise.all([
-        workspace.capture(harness, ["merge", "parity", ...given, ...paths]),
-        workspace.capture("node", ["--no-warnings", runner, "wasi", wasm, ...given, ...paths]),
-        workspace.capture("node", [runner, ...given, ...paths]),
-      ]);
-      writeFileSync(at(prefix, `engine.${given.slice(1).join(".")}.jsonl`), outputs.join(""));
-      return { name, engine: new Engine(name, outputs) };
-    }),
-  );
-  for (const { name, engine } of ran) {
-    console.log(engine.table(histories).text);
-    failures.push(...engine.failures.map((trace) => `${name}: ${trace}`));
-  }
-  for (const kind of ["append", "own", "mixed"]) {
-    const given = ["v2", "origin", kind, ORIGINS.join(",")];
-    const outputs = await Promise.all([
-      workspace.capture(harness, ["merge", "parity", ...given]),
-      workspace.capture("node", ["--no-warnings", runner, "wasi", wasm, ...given]),
-      workspace.capture("node", [runner, ...given]),
-    ]);
-    writeFileSync(at(prefix, `engine.origin.${kind}.jsonl`), outputs.join(""));
-    const origin = new Origin(outputs);
-    console.log(origin.table().text);
-    failures.push(...origin.failures);
-  }
-  fail("the v2 engine's ports part", failures);
-};
-
-/**
- * Hold model A's kinds ports to one trace over concurrent histories: every line both ports print
- * must match, every device must converge on the deployment's root and no check may fail.
- */
-const kindsParity = async (runner: string, prefix: string): Promise<void> => {
-  const harness = join(workspace.target, "release/bench");
-  const histories = join(workspace.scratch, "kinds");
-  mkdirSync(histories, { recursive: true });
-  const paths = Kinds.SCHEMAS.flatMap((schema) =>
-    Kinds.HISTORIES.map(([seed, steps, writers]) => {
-      const history = join(histories, `${schema}-${seed}.json`);
-      if (!existsSync(history)) {
-        workspace.read(harness, [
-          "merge",
-          "kinds",
-          "script",
-          schema,
-          String(seed),
-          String(steps),
-          String(writers),
-          history,
-        ]);
-      }
-      return history;
-    }),
-  );
-  const [rust, typescript] = await Promise.all([
-    workspace.capture(harness, ["merge", "kinds", "run", ...paths], {}, false),
-    workspace.capture("node", [runner, "kinds", "run", ...paths], {}, false),
-  ]);
-  writeFileSync(at(prefix, "kinds.txt"), rust);
-  const kinds = new Kinds(rust, typescript);
-  console.log(kinds.table().text);
-  fail("model A's kinds ports part or do not converge", kinds.failures);
-};
-
-/**
  * Hold the order-independent fold to its laws and its two ports to one output: the Rust gate
  * folds every causal order alike, filters to exactly a frontier's fold and refuses exactly the
  * closure of its roots at `n` and `10n` with 2, 3 and 10 writers, typing at a text's and a list's
@@ -1478,9 +1348,8 @@ const chunkParity = async (runner: string, prefix: string): Promise<string[]> =>
 };
 
 /**
- * Editing traces through each merge engine natively (`crates/bench/src/merge/race.rs`), the engine,
- * kinds, fold and chunk parity between the Rust and TypeScript ports, the composite cases, then each browser
- * (`bench/merge.ts`).
+ * Editing traces through each merge engine natively (`crates/bench/src/merge/race.rs`), the fold
+ * and chunk parity between the Rust and TypeScript ports, then each browser (`bench/merge.ts`).
  */
 const mergeRace = async (prefix: string): Promise<void> => {
   const browsers = values.host !== "browser" ? [] : (list(values.browsers) ?? ["chromium"]);
@@ -1497,9 +1366,6 @@ const mergeRace = async (prefix: string): Promise<void> => {
     cwd: workspace.package,
   });
   const runner = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
-  await workspace.cargo("-p", "bench", "--release", "--bin", "bench", "--target", "wasm32-wasip1");
-  await engineParity(runner, named, prefix);
-  await kindsParity(runner, prefix);
   const gated = await foldParity(runner, prefix);
   const chunked = await chunkParity(runner, prefix);
   if (browsers.length > 0) {
@@ -1542,10 +1408,10 @@ const mergeRace = async (prefix: string): Promise<void> => {
 
 /**
  * Every scale gate, each a measure of the one bench binary (`crates/bench`) run in turn: the
- * device store's, the engine's in Rust (kinds, parity) and TypeScript (walker), the LSM's, the
- * replication driver's, the core's over the bench application's pack, the carried snapshots'
- * block unpacked by `lz4_flex`, and the G9, G19, G20 and G21 cost laws. One table; any red gate,
- * or a harness that broke, fails the bench.
+ * device store's, the engine's in Rust (kinds, and the cost laws of the chunk core and the
+ * fold) and TypeScript (walker), the LSM's, the replication driver's, the core's over the bench
+ * application's pack, and the carried snapshots' block unpacked by `lz4_flex`. One table; any red
+ * gate, or a harness that broke, fails the bench.
  */
 const scaleRace = async (prefix: string): Promise<void> => {
   const before = Monitor.others(ours);
@@ -1572,13 +1438,9 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["search scale", bench, ["scale", "search", stores]],
     ["index order", bench, ["scale", "order", stores]],
     ["kinds scale", bench, ["scale", "engine"]],
-    ["kinds g21", bench, ["scale", "g21"]],
-    ["kinds record bytes", bench, ["scale", "ids"]],
+    ["chunk laws", bench, ["merge", "chunk", "laws"]],
+    ["fold laws", bench, ["merge", "fold", "laws"]],
     ["seal scale", bench, ["scale", "seal"]],
-    ["kinds chains (g9)", bench, ["scale", "g9"]],
-    ["kinds g19", bench, ["scale", "g19"]],
-    ["kinds g20", bench, ["scale", "g20"]],
-    ["parity scale", bench, ["merge", "parity", "scale", stores]],
     ["lsm scale", bench, ["scale", "lsm"]],
     ["outbox scale", bench, ["scale", "outbox"]],
     ["driver scale", bench, ["scale", "driver"]],
@@ -1605,9 +1467,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["core directory members", bench, ["scale", "members", pack, join(stores, "members")]],
     ["core wrong answers", bench, ["scale", "found", pack, join(stores, "found")]],
     ["core unrelated writes", bench, ["scale", "watched", pack, join(stores, "watched")]],
-    // After parity scale, whose traces its overrides gate reads.
-    ["walker v2 scale", "node", ["--no-warnings", walker, "v2", "scale", stores]],
-    ["walker v2 chains (g9)", "node", ["--no-warnings", walker, "v2", "chains"]],
+    ["walker scale", "node", ["--no-warnings", walker, "scale"]],
     ["walker publish", "node", ["--no-warnings", walker, "publish"]],
     ["walker shells", "node", ["--no-warnings", walker, "shells"]],
     ["walker known", "node", ["--no-warnings", walker, "known"]],

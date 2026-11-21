@@ -3,7 +3,7 @@ import type { Value } from "convex/values";
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import { Id } from "../id";
-import type { Writers } from "../v2/codec";
+import type { Writers } from "../codec";
 import type { Covered } from "./keyed";
 import { type Placed, Positions, ROOT } from "./positions";
 import type { Side } from "./row";

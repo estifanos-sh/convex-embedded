@@ -30,7 +30,7 @@ import type { Value } from "convex/values";
 
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
-import { Codec } from "../v2/codec";
+import { Codec } from "../codec";
 import { type Names, Spelling } from "./codec";
 import { type Item, ItemId, Items } from "./items";
 import type { OWN } from "./key";

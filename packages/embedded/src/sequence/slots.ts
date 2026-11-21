@@ -3,8 +3,8 @@
  * it, the chunks in a `Dir`, so a clone costs a count and a write copies one chunk and the path to
  * it. `crates/sequence/src/shared.rs` `Slots` is the same.
  */
-import { EmbeddedInvariantError } from "../../lib/error";
-import { Dir } from "../dir";
+import { EmbeddedInvariantError } from "../lib/error";
+import { Dir } from "./dir";
 
 const CHUNK = 64;
 

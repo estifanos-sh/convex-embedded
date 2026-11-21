@@ -1,21 +1,16 @@
-//! A counted B+tree of runs: the v2 order tree, the rope and the marks are
-//! this tree, each over its own run (`Unit`). Every item is in
+//! A counted B+tree of runs: the old fold's positions (`fold::positions`) and the device's held
+//! view (`storage::held`) are this tree, each over its own run (`Unit`). Every item is in
 //! document order, as runs of items in leaves; nodes keep each child's summary, so each position
 //! asked for is one descent, and runs are indexed by their first key, so an item named by its key
 //! is one ordered lookup, a scan of one leaf and a walk up the parents.
 //!
 //! A run is items `key..` placed together, each continuing the one before, sharing one state. A
-//! node also keeps a tag pending over each child (the v2 order's lazy delete, retract and `named`
-//! tags), so a range write tags the O(log n) nodes covering it and pushes a
+//! node also keeps a tag pending over each child, so a range write tags the O(log n) nodes covering it and pushes a
 //! tag down only along the paths it walks. Leaves and nodes are slots linked by handle, a leaf to
 //! its parent and its neighbours; each records whether it changed since its owner last wrote it
 //! out.
-//!
-//! A slot may be a stub: a child its owner has not read yet, known only by the sum and tags its
-//! parent keeps. A walk that would step into one stops and leaves the stub as its fault
-//! (`Tree::faulted`); the owner reads it (`fill_node`, `fill_leaf`) and walks again. A tree with
-//! stubs keeps no neighbour links its owner may read: its first leaf is found by descent.
 
+#[cfg(feature = "bench")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::shared::{Layout, Map, Slab};
@@ -95,7 +90,6 @@ struct Leaf<U> {
     prev: u32,
     next: u32,
     dirty: bool,
-    stub: bool,
 }
 
 #[derive(Clone)]
@@ -107,7 +101,6 @@ struct Node<U: Unit> {
     parent: u32,
     leaves: bool,
     dirty: bool,
-    stub: bool,
 }
 
 /// Item `item` of run `span` of leaf `leaf`, or, as an insertion point, the place before it;
@@ -184,42 +177,8 @@ pub struct Tree<U: Unit> {
     left: Left,
     #[cfg(feature = "bench")]
     steps: Steps,
-    fault: Fault,
     /// The runs the leaves hold.
     units: usize,
-}
-
-/// The first stub a walk stepped into since its owner last asked: none, or a leaf's or a node's
-/// handle, kept as `Steps` is, so a walk that only reads can leave it.
-#[derive(Debug, Default)]
-struct Fault(AtomicU64);
-
-impl Clone for Fault {
-    fn clone(&self) -> Self {
-        Self(AtomicU64::new(self.0.load(Ordering::Relaxed)))
-    }
-}
-
-impl Fault {
-    fn set(&self, slot: Slot) {
-        let code = match slot {
-            Slot::Leaf(leaf) => (u64::from(leaf) + 1) << 1,
-            Slot::Node(node) => ((u64::from(node) + 1) << 1) | 1,
-        };
-        if self.0.load(Ordering::Relaxed) == 0 {
-            self.0.store(code, Ordering::Relaxed);
-        }
-    }
-
-    fn take(&self) -> Option<Slot> {
-        let code = self.0.swap(0, Ordering::Relaxed);
-        let handle = u32::try_from((code >> 1).checked_sub(1)?).ok()?;
-        Some(if code & 1 == 0 {
-            Slot::Leaf(handle)
-        } else {
-            Slot::Node(handle)
-        })
-    }
 }
 
 /// The nodes and leaves descents step onto: a relaxed load and store, never a lock, so a tree is
@@ -274,7 +233,6 @@ impl<U: Unit> Tree<U> {
                 prev: NIL,
                 next: NIL,
                 dirty: true,
-                stub: false,
             }),
             nodes: Slots::<U, Node<U>>::one(Node {
                 children: vec![0],
@@ -283,7 +241,6 @@ impl<U: Unit> Tree<U> {
                 parent: NIL,
                 leaves: true,
                 dirty: true,
-                stub: false,
             }),
             root: 0,
             first: 0,
@@ -296,45 +253,8 @@ impl<U: Unit> Tree<U> {
             left: Left::default(),
             #[cfg(feature = "bench")]
             steps: Steps::default(),
-            fault: Fault::default(),
             units: 0,
         }
-    }
-
-    /// A tree `levels` tall whose root is a stub, `tag` pending over it: its owner fills the root
-    /// before it walks it.
-    #[must_use]
-    pub fn lazy(levels: u8, tag: U::Tag) -> Self {
-        Self {
-            leaves: Slots::<U, Leaf<U>>::default(),
-            nodes: Slots::<U, Node<U>>::one(Node {
-                children: Vec::new(),
-                sums: Vec::new(),
-                tags: Vec::new(),
-                parent: NIL,
-                leaves: levels <= 2,
-                dirty: false,
-                stub: true,
-            }),
-            root: 0,
-            first: NIL,
-            levels,
-            tag,
-            index: Default::default(),
-            free_leaves: Vec::new(),
-            free_nodes: Vec::new(),
-            freed: Vec::new(),
-            left: Left::default(),
-            #[cfg(feature = "bench")]
-            steps: Steps::default(),
-            fault: Fault::default(),
-            units: 0,
-        }
-    }
-
-    /// The stub a walk stepped into since the last call, if any.
-    pub fn faulted(&self) -> Option<Slot> {
-        self.fault.take()
     }
 
     /// The node a slot hangs from.
@@ -344,97 +264,6 @@ impl<U: Unit> Tree<U> {
             Slot::Leaf(leaf) => self.leaves[wide(leaf)].parent,
             Slot::Node(node) => self.nodes[wide(node)].parent,
         }
-    }
-
-    /// Whether a slot is a stub.
-    #[must_use]
-    pub fn stub(&self, slot: Slot) -> bool {
-        match slot {
-            Slot::Leaf(leaf) => self.leaves[wide(leaf)].stub,
-            Slot::Node(node) => self.nodes[wide(node)].stub,
-        }
-    }
-
-    /// Whether `node` is a stub, which is then the walk's fault.
-    fn hollow(&self, node: u32) -> bool {
-        let stub = self.nodes[wide(node)].stub;
-        if stub {
-            self.fault.set(Slot::Node(node));
-        }
-        stub
-    }
-
-    /// Whether `leaf` is a stub, which is then the walk's fault.
-    fn hollow_leaf(&self, leaf: u32) -> bool {
-        let stub = self.leaves[wide(leaf)].stub;
-        if stub {
-            self.fault.set(Slot::Leaf(leaf));
-        }
-        stub
-    }
-
-    /// Whether a child of a node `leaves` says the kind of is a stub, which is then the walk's
-    /// fault.
-    fn hollow_child(&self, child: u32, leaves: bool) -> bool {
-        if leaves {
-            self.hollow_leaf(child)
-        } else {
-            self.hollow(child)
-        }
-    }
-
-    /// Read stub `node` in: its children, each a stub of its own with the sum and the tags it
-    /// keeps for it, leaves when `leaves`. Answers their handles.
-    pub fn fill_node(
-        &mut self,
-        node: u32,
-        children: &[(U::Sum, U::Tag)],
-        leaves: bool,
-    ) -> Vec<u32> {
-        let mut handles = Vec::with_capacity(children.len());
-        for _ in children {
-            let handle = if leaves {
-                self.alloc_leaf(Leaf {
-                    units: Vec::new(),
-                    parent: node,
-                    prev: NIL,
-                    next: NIL,
-                    dirty: false,
-                    stub: true,
-                })
-            } else {
-                self.alloc_node(Node {
-                    children: Vec::new(),
-                    sums: Vec::new(),
-                    tags: Vec::new(),
-                    parent: node,
-                    leaves: false,
-                    dirty: false,
-                    stub: true,
-                })
-            };
-            handles.push(handle);
-        }
-        let held = &mut self.nodes[wide(node)];
-        held.children.clone_from(&handles);
-        held.sums = children.iter().map(|child| child.0).collect();
-        held.tags = children.iter().map(|child| child.1).collect();
-        held.leaves = leaves;
-        held.stub = false;
-        handles
-    }
-
-    /// Read stub `leaf` in: the runs it holds, as its parent's sum for it counts them.
-    pub fn fill_leaf(&mut self, leaf: u32, units: Vec<U>) {
-        self.units += units.len();
-        for unit in &units {
-            if U::INDEXED {
-                self.index.insert(unit.key(), leaf);
-            }
-        }
-        let held = &mut self.leaves[wide(leaf)];
-        held.units = units;
-        held.stub = false;
     }
 
     /// The runs the leaves hold.
@@ -559,20 +388,17 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// The tree's first leaf, by descent: none when a stub stands on the way.
+    /// The tree's first leaf, by descent.
     #[must_use]
     pub fn leftmost(&self) -> Option<u32> {
         let mut node = self.root;
         loop {
             #[cfg(feature = "bench")]
             self.step();
-            if self.hollow(node) {
-                return None;
-            }
             let held = &self.nodes[wide(node)];
             let child = *held.children.first()?;
             if held.leaves {
-                return (!self.hollow_leaf(child)).then_some(child);
+                return Some(child);
             }
             node = child;
         }
@@ -637,9 +463,6 @@ impl<U: Unit> Tree<U> {
         loop {
             #[cfg(feature = "bench")]
             self.step();
-            if self.hollow(node) {
-                return None;
-            }
             let held = &self.nodes[wide(node)];
             let mut found = None;
             for ((sum, child), own) in held.sums.iter().zip(&held.children).zip(&held.tags) {
@@ -662,9 +485,6 @@ impl<U: Unit> Tree<U> {
             }
             #[cfg(feature = "bench")]
             self.step();
-            if self.hollow_leaf(child) {
-                return None;
-            }
             for (span, unit) in self.leaves[wide(child)].units.iter().enumerate() {
                 let seen = tag.under(unit.sum());
                 let here = measure(&seen);
@@ -963,7 +783,6 @@ impl<U: Unit> Tree<U> {
             prev: leaf,
             next,
             dirty: true,
-            stub: false,
         });
         self.leaves[wide(leaf)].next = fresh;
         if next != NIL {
@@ -1014,7 +833,6 @@ impl<U: Unit> Tree<U> {
             parent,
             leaves,
             dirty: true,
-            stub: false,
         });
         for at in 0..self.nodes[wide(split)].children.len() {
             let moved = self.nodes[wide(split)].children[at];
@@ -1037,7 +855,6 @@ impl<U: Unit> Tree<U> {
                 parent: NIL,
                 leaves: false,
                 dirty: true,
-                stub: false,
             });
             self.nodes[wide(node)].parent = root;
             self.nodes[wide(split)].parent = root;
@@ -1104,10 +921,6 @@ impl<U: Unit> Tree<U> {
     }
 
     fn gather(&self, slot: Slot, tag: &U::Tag, out: &mut Vec<U>) {
-        if self.stub(slot) {
-            self.fault.set(slot);
-            return;
-        }
         match slot {
             Slot::Leaf(leaf) => {
                 for unit in &self.leaves[wide(leaf)].units {
@@ -1191,10 +1004,6 @@ impl<U: Unit> Tree<U> {
     ) -> Option<u64> {
         #[cfg(feature = "bench")]
         self.step();
-        if self.stub(slot) {
-            self.fault.set(slot);
-            return None;
-        }
         let last = matches!(toward, Toward::Last);
         match slot {
             Slot::Node(node) => {
@@ -1301,11 +1110,6 @@ impl<U: Unit> Tree<U> {
         left: &mut u64,
         visit: &mut Visit<'_, U>,
     ) {
-        if self.stub(slot) {
-            self.fault.set(slot);
-            *left = 0;
-            return;
-        }
         match slot {
             Slot::Node(node) => {
                 let held = &self.nodes[wide(node)];
@@ -1411,12 +1215,6 @@ impl<U: Unit> Tree<U> {
         let node = held.parent;
         let children = &self.nodes[wide(node)].children;
         let at = index_of(children, leaf);
-        let near = [at.checked_sub(1), Some(at + 1)];
-        for sibling in near.into_iter().flatten().filter_map(|at| children.get(at)) {
-            if self.hollow_leaf(*sibling) {
-                return None;
-            }
-        }
         let fits = |a: u32, b: u32| {
             self.leaves[wide(a)].units.len() + self.leaves[wide(b)].units.len() <= U::CAP / 2
         };
@@ -1446,12 +1244,6 @@ impl<U: Unit> Tree<U> {
             let parent = held.parent;
             let siblings = &self.nodes[wide(parent)].children;
             let at = index_of(siblings, node);
-            let near = [at.checked_sub(1), Some(at + 1)];
-            for sibling in near.into_iter().flatten().filter_map(|at| siblings.get(at)) {
-                if self.hollow(*sibling) {
-                    return;
-                }
-            }
             let fits = |a: u32, b: u32| {
                 self.nodes[wide(a)].children.len() + self.nodes[wide(b)].children.len()
                     <= NODE_CHILDREN / 2
@@ -1560,9 +1352,6 @@ impl<U: Unit> Tree<U> {
     ) {
         #[cfg(feature = "bench")]
         self.step();
-        if self.hollow(node) {
-            return;
-        }
         let leaves = self.nodes[wide(node)].leaves;
         let mut at = 0u64;
         let count = self.nodes[wide(node)].children.len();
@@ -1578,9 +1367,6 @@ impl<U: Unit> Tree<U> {
                     held.sums[index] = tag.under(held.sums[index]);
                     held.dirty = true;
                 } else {
-                    if self.hollow_child(child, leaves) {
-                        return;
-                    }
                     let own = std::mem::take(&mut self.nodes[wide(node)].tags[index]);
                     let range = (from.max(at) - at, to.min(end) - at);
                     let fresh = if leaves {
@@ -1755,9 +1541,6 @@ impl<U: Unit> Tree<U> {
                 return;
             }
             let (child, own) = (held.children[0], held.tags[0]);
-            if self.hollow(child) {
-                return;
-            }
             let mut tag = own;
             tag.absorb(&self.tag);
             self.tag = tag;

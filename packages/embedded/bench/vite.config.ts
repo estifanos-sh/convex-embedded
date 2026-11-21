@@ -227,8 +227,8 @@ const projects = (["chromium", "webkit", "firefox"] as const).map(
 );
 
 /**
- * The merge trace race (`run.ts --race merge`) in each browser: editing traces through our
- * engine's module and the published text CRDTs, each in a worker of its own.
+ * The merge trace race (`run.ts --race merge`) in each browser: editing traces through the
+ * published text CRDTs, each in a worker of its own.
  */
 const merges = (["chromium", "webkit", "firefox"] as const).map(
   (browser) =>
@@ -237,9 +237,9 @@ const merges = (["chromium", "webkit", "firefox"] as const).map(
         __MERGE_BENCH__: JSON.stringify({
           browser,
           traces: process.env.EMBEDDED_MERGE_TRACES?.split(",") ?? [],
-          engines: (
-            process.env.EMBEDDED_MERGE_ENGINES ?? "diamond-types,loro,yjs,automerge,v2,v2-ts"
-          ).split(","),
+          engines: (process.env.EMBEDDED_MERGE_ENGINES ?? "diamond-types,loro,yjs,automerge").split(
+            ",",
+          ),
           out: process.env.EMBEDDED_MERGE_OUT ?? null,
         }),
       },

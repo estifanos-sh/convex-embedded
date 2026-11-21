@@ -5,7 +5,8 @@
  */
 import { readFileSync } from "node:fs";
 
-import { Hex } from "../../src/lib/digest";
+import { Domain } from "../../src/lib/domain";
+import { Hasher, Hex } from "../../src/lib/digest";
 import { EmbeddedError, EmbeddedInvariantError } from "../../src/lib/error";
 import { Writer } from "../../src/sequence/id";
 import { decodeEdits } from "../../src/sequence/op";
@@ -16,8 +17,55 @@ import { type Op, Frontier, Ops, Row } from "../../src/sequence/fold/row";
 import type { Id, Writer as WriterId } from "../../src/sequence/id";
 import type { Path } from "../../src/sequence/op";
 import { Seat } from "../../src/component/sequenced/seat";
-import { named } from "./kinds";
-import { short } from "./sim";
+
+/** The schemas the harness drives, by name, as `crates/bench/src/merge/fold.rs` names them. */
+function named(name: string): Kind | undefined {
+  const rich: Kind = { kind: "rich" };
+  switch (name) {
+    case "text":
+      return { kind: "text" };
+    case "rich":
+      return rich;
+    case "list":
+      return { kind: "list", item: { kind: "map", fields: [["n", { kind: "count" }]] } };
+    case "tree":
+    case "cycle":
+      return { kind: "tree", item: { kind: "map", fields: [] } };
+    case "map":
+      return {
+        kind: "map",
+        fields: [
+          ["tags", { kind: "set" }],
+          ["score", { kind: "count" }],
+        ],
+      };
+    case "set":
+      return { kind: "set" };
+    case "count":
+      return { kind: "count" };
+    case "cell":
+      return { kind: "cell" };
+    case "doc":
+      return {
+        kind: "map",
+        fields: [
+          ["title", rich],
+          ["blocks", { kind: "tree", item: { kind: "map", fields: [["content", rich]] } }],
+        ],
+      };
+    case "ids":
+      return { kind: "list", item: { kind: "value" } };
+    case "optional":
+      return { kind: "map", fields: [["cell", { kind: "cell" }]] };
+    default:
+      return undefined;
+  }
+}
+
+/** The first eight bytes of `bytes`' digest, in hex: what a line names a value by. */
+function short(bytes: Uint8Array): string {
+  return Hex.encode(new Hasher(Domain.FILE).fixed(bytes).finish().subarray(0, 8));
+}
 
 type Event = readonly [string, number, ...unknown[]];
 

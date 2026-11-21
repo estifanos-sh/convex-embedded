@@ -4,7 +4,7 @@ import type { Writer as Bytes } from "../../lib/writer";
 import { Id, WRITER, Writer } from "../id";
 import { Starts } from "../starts";
 import { type At, type Kind, Tree } from "../tree";
-import type { Writers } from "../v2/codec";
+import type { Writers } from "../codec";
 import type { Side } from "./row";
 import { FLOOR, NONE } from "./rows";
 import type { Work } from "./work";

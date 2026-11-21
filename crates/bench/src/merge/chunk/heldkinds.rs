@@ -39,7 +39,7 @@ fn held(error: storage::StorageError) -> String {
 }
 
 /// The deployment's copy of the field: each container's docs, folded under the bound.
-struct Hosted {
+pub(super) struct Hosted {
     addresses: Vec<Vec<String>>,
     contents: Vec<Content>,
     kinds: Vec<Kind>,
@@ -50,7 +50,7 @@ struct Hosted {
 }
 
 impl Hosted {
-    fn new(field: &Containers) -> Self {
+    pub(super) fn new(field: &Containers) -> Self {
         Self {
             addresses: field.addresses.clone(),
             contents: field.contents.clone(),
@@ -64,7 +64,10 @@ impl Hosted {
 
     /// Folds `records`, each by its writer's index in commit order, and answers what each
     /// container replaced.
-    fn fold(&mut self, records: &[(u32, i64, Vec<Edited>)]) -> Out<Vec<(Vec<String>, Head)>> {
+    pub(super) fn fold(
+        &mut self,
+        records: &[(u32, i64, Vec<Edited>)],
+    ) -> Out<Vec<(Vec<String>, Head)>> {
         self.version += 1;
         let mut heads = Vec::new();
         for (at, address) in self.addresses.iter().enumerate() {

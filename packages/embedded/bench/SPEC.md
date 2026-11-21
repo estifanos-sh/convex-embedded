@@ -199,7 +199,7 @@ and from `bench/walker/fieldfinish.ts` a frontier joined with its writer's last 
 carried rows, empty and omitted declared keys, a deleted row's documents (Collected), concurrent
 growth past a document (Settled), a feed read through a takeover, kicked settles and a narrowing
 settle (Unshown), replaces past 2 MiB of history and a silent writer holding the floor (Dead), and
-each cost at n and 10n, from `bench/walker/fieldheads.ts` a fold on a snapshot under a record that left its row as it found it (Shown), three Heads in one push whose first reads its writer's rows a quiet fold passed, at the `seq` the next two log at, beside another writer's shown row: each answers `head` and the row and its log agree (Tail), a Head re-reading the row its push deferred and a nested call after it, the row, a fresh feed and the writer agreeing with no two rows under one dot (Tail), the documents and queries a Head's push and a rendering record's push read over their writer's rows a quiet fold passed, each answering as it was written (Tail), a Head behind a list's seed at two sizes, with a text and a range beside it (Unplaced, Listed), an adopt and then a write naming nothing, of a text and a list (Tail), Convex's real timeout text through a settle's narrowing (Settled), a first write's digest (Shown), an open naming a replica's insert by either spelling (Seeded), and what the row and a feed show while a settle has not passed a shown row (Wedged), from `bench/walker/fieldseed.ts` a device silent past 10 and 100 rewrites of a list and one racing 100 and 1,000 hosted appends, each behind the list's seed, what a live write and a racing push read at both sizes, and the row and every device agreed once they return (Listed), and a deferred row whose push spans hosted rows and the seed moving past them, which retries above the seed and merges (Stamped), and from `bench/walker/fieldload.ts` loads 17 to 20 beside plain Convex on
+each cost at n and 10n, from `bench/walker/fieldheads.ts` a fold on a snapshot under a record that left its row as it found it (Shown), three Heads in one push whose first reads its writer's rows a quiet fold passed, at the `seq` the next two log at, beside another writer's shown row: each answers `head` and the row and its log agree (Tail), a Head re-reading the row its push deferred and a nested call after it, the row, a fresh feed and the writer agreeing with no two rows under one dot (Tail), the documents and queries a Head's push and a rendering record's push read over their writer's rows a quiet fold passed, each answering as it was written (Tail), a Head behind a list's seed at two sizes, with a text and a range beside it (Unplaced, Listed), an adopt and then a write naming nothing, of a text and a list (Tail), Convex's real timeout text through a settle's narrowing (Settled), a first write's digest (Shown), an open naming a replica's insert by either spelling (Seeded), and what the row and a feed show while a settle has not passed a shown row (Wedged), from `bench/walker/fieldseed.ts` a device silent past 10 and 100 rewrites of a list and one racing 100 and 1,000 hosted appends, each behind the list's seed, what a live write and a racing push read at both sizes, and the row and every device agreed once they return (Listed), and a deferred row whose push spans hosted rows and the seed moving past them, which retries above the seed and merges (Stamped), and from `bench/walker/fieldload.ts` loads 17 to 20, typed into a plain text (`notes.plain`, an `e.text` the chunked store holds) and again into a rich text (`notes.body`, an `e.rich` the sequenced path folds: `load 17 rich` to `load 20 rich`), beside plain Convex on
 the same backend: settles per write and an application's job delay, a hot row's retried settles by
 table and writer, push exhaustions at 1, 2, 3 and 10 writers, and the job documents a keystroke
 leaves. From `bench/walker/fieldborn.ts` a write after an insert and a nested one, hosted and
@@ -239,30 +239,17 @@ functions read from the function log, and a row that differs from its state fail
 sequential editing traces (`automerge-paper`, MIT, from automerge-perf; `seph-blog1`, `rustcode` and
 `sveltecomponent`, CC BY 4.0), fetched once at a pinned commit of `josephg/editing-traces`, verified
 by sha256 and kept decompressed in `target/bench/traces` (`--traces` names some), are replayed
-one transaction per patch through our engine, the v2 engine (`v2`: `crates/sequence`'s v2 text
-driven by `crates/bench`, each patch a record resolved at the head and placed there as the sequencer
-places a record whose base is the head, its update the record's resolved edits) and through Diamond
+one transaction per patch through ours, the device's held text (`ours`: `storage::held::Chars`
+driven by `crates/bench`, each patch a local record keyed and folded into the head as a device
+folds one it is its own folder for, its update the row its push would carry) and through Diamond
 Types, Loro, Yjs and Automerge, natively (`crates/bench/src/merge/race.rs`, yrs for Yjs, memory
-counted by the allocator) and then in each of `--browsers` (Chromium by default; ours as a
-`release-wasm` module of `crates/bench`, which takes its jumprope's entropy from the page, theirs as
-their npm builds, each engine in a worker of its own, memory as Chromium's
+counted by the allocator) and then theirs in each of `--browsers` (Chromium by default, as their
+npm builds, each engine in a worker of its own, memory as Chromium's
 `measureUserAgentSpecificMemory`), unless `--host node`. Each host writes `merge.<host>.json`, shown
 as a table of µs per op, µs per op with each update encoded, wire bytes per op, resident MiB, and
-save and load. In the browsers its TypeScript port (`src/sequence/v2`, the deployment's) races
-beside it as `v2-ts`. Eg-walker's concurrent traces (`C1`, `C2`, `A1`, `A2` from
-`josephg/egwalker-paper`, fetched and verified the same way) are not raced, since their transactions
-stand on branches no record the deployment sequences stands on; the engine parity types them as
-records. Between the hosts the v2 engine's ports (Rust natively and under Node's WASI, and
-TypeScript, `crates/bench/src/merge/parity.rs` and `bench/walker.ts`) are held to one output
-(`bench/runner/merge.ts`): each types every trace and 40 generated histories (`parity generate`) as
-records of several devices with some in flight, and any digest they part on fails the bench; the
-configurations, and each configuration's three ports, run as processes beside one another. The
-composite cases (`walker/composite.ts`, `v2 kinds3`) type every schema of the kinds parity but the
-text-bearing `text` and `rich` (which the component's text-free path refuses) through the
-component's path, 14 histories each, and replay the histories that once parted a device from the
-head; a device that parts fails the bench. Beside them `v2 handed` cuts a call after a text's
-record and a later record of another field, whose `since` is past a record the text's base lacks:
-the fold cursor the cut writes must hold that record and the head converge. `walker parts` types a
+save and load. Eg-walker's concurrent traces (`C1`, `C2`, `A1`, `A2` from
+`josephg/egwalker-paper`) are not raced, since their transactions stand on branches no record the
+deployment sequences stands on. `walker parts` types a
 text and a rich text by one and three writers, and a text one writer types backward and deletes,
 2,000 rows each with some refused, folds every four, and at each cut reads the text's seed in parts of
 one page from the component's pages at the root's state, writing and folding rows between parts,
@@ -678,6 +665,43 @@ each of them in a search of their term, 16, then 160, rows (docs/spec/search/con
 Staged, `crates/bench/src/scale/search.rs`); and `scale refs` "reach by hosted id", the rows of an
 index on an id field a read by the hosted id of a row adopted from its minted id misses, 16, then
 160, referencing rows (docs/spec/storage/ids.md, Settled, `crates/bench/src/scale/refs.rs`).
+
+The engine's cost laws (`--race scale`) count one operation of the engine the product runs at n and
+10n, in the allocator's blocks and bytes and the engine's own work, each a `gate` line red past its
+bound (flat is at most 2x). `chunk laws` (`bench merge chunk laws`, `crates/bench/src/merge/chunk/laws.rs`)
+holds the chunk core, which plain kinds run on the device (`storage::held`) and the deployment: the
+write law's diff of a one-field write against a map of n fields (Q7), one more member against a set
+of n (Q8) and one more value at a list's end (Q17), flat; a node placed in a tree of n past its diff
+(Q15), flat; a record moving k items of a list another writer dropped since, folded after that
+writer's, linear in k (Q9); a value appended to a list of 100 and 8,192 and a node moved with a
+1- and a 1,000-node subtree, the documents its fold flushes flat and their bytes at most that many
+of the largest (G19, G20); texts typed to 10k and 100k and deleted back to 1k, the chunks, router
+entries, pieces and bytes they hold and a keystroke's steps within 2x of a text typed to 1k afresh
+(G21); a keystroke into a text of 100k and 1M installed from the deployment's chunks and held as
+its seed, flat (20); remote inserts scattered over a 100k and a 3M text landing as one jump, per
+insert, flat (S1, S3); and a value of n and 10n bytes written by a set add, a map assign, a list
+insert and a tree node, its bytes and peak within a fixed number of copies of the encoding's growth
+in equal allocations (Q10). `fold laws` (`bench merge fold laws`, `crates/bench/src/merge/fold/laws.rs`)
+holds the old fold (`sequence::fold`), which rich text and lists and trees of objects run: a
+keystroke beside n mark keys (12) and the write law's compile of a keystroke into a rich text of n
+(13), flat; one item's change in a list of n maps, placed and settled, flat (19); a keystroke after
+a chain of n deleted runs, flat (G9); n overlapping stretches under n keys assigned one record
+each, and that text decoded and typed into inside every stretch, within n log n (M1, M2); a mark of
+n and 10n bytes (Q10); and a map appended to a list of 99 and 8,191 maps, flat (G19)
+(docs/spec/principles.yaml, Cost).
+
+Known red, each a bug its own lane fixes, never a bound to loosen: in `chunk laws` the diff's
+allocations grow with what the field holds, about 5 a field of a map (Q7, 523 to 5,026), 3 a
+member of a set (Q8) and 2 a value of a list (Q17); a tree's placement past its diff, one
+allocation and about 500 bytes a node (Q15); a settle superlinear in k (Q9, 27x allocations and 33x
+bytes at 10k); a tree move, one allocation and about 21 bytes written a node of the moved subtree,
+its document rewritten whole (G20); a churned text's chunk bytes, 1.6x and 2.8x a fresh one's (G21);
+a keystroke into a text held as its seed, about 0.14 bytes allocated a char it holds (20, seeded);
+and a set add, a map assign and a list insert allocating 5, 2 and 4 copies of their value's
+encoding (Q10). In `fold laws`: overlapping stretches, 82x allocations and 93x work at 10n, as the
+fold keeps a map of keys for each scalar a mark covers (`Text::marks`, n stretches of n scalars;
+M1), and their reopened text, 80x allocations (M2); a mark allocating 13 copies of its value's
+encoding (Q10); and an append to a list of maps, its bytes allocated 16x for 82x the list (G19).
 
 ### Shapes
 

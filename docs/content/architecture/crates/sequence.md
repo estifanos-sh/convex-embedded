@@ -3,12 +3,24 @@ title: sequence
 description: The merge engine for collaborative fields, its write law, ids and wire forms, shared by the device and the deployment.
 ---
 
-`crates/sequence` is the engine behind collaborative fields, apart from any store. It holds the
-v2 engine (one persistent state per field: an order tree and a view tree per container, placement
-from the left origin, branches, and every collaborative kind), the write law that turns a plain
-value written with `ctx.db.patch` into edits (`diff`), ids and keys, the wire forms of records,
-the digest grammar, and a record's claim. Pages are read and written through a port, `v2::Nodes`,
-which the device's store and the deployment's component each implement.
+`crates/sequence` is the engine behind collaborative fields, apart from any store. It holds two
+engines, each for the kinds the product runs on it, and what both share:
+
+- the **chunk core** (`chunk`): text, set, count, and lists and trees of plain values. A
+  container is a router of chunks, each an incarnation's live chars (or items, or keyed entries)
+  in key order with their marks, kept by a fold that applies records' ops in commit order and
+  re-keys a chunk past its bound. The device holds it through `storage::held`, the deployment
+  through `component/chunked`.
+- the **order-free fold** (`fold`): rich text, and lists or trees of objects with declared
+  fields. A field is the rows its writers logged; the fold of a set of rows is one value in every
+  causal order they arrive in (`docs/spec/fields/merge.yaml`, Fold), and a view at a frontier is
+  that fold filtered to the rows the frontier names. The device keeps it in its field log
+  (`storage::fields`), the deployment in `component/sequenced`.
+- the **write law** (`diff`): the edits a plain value written with `ctx.db.patch` authors against
+  the base it was written on, for every kind, so the device's record and the deployment's compile
+  compare as bytes (`docs/spec/fields/kinds.yaml`, Diff).
+- ids, writers and Convex's index sort key, Convex's bounds (`Fits`), and the codec the fold's
+  rows spell their ids in (`codec`).
 
 `packages/embedded/src/sequence` is the same engine in TypeScript, for the deployment. The merge
 race (`node packages/embedded/bench/run.ts --race merge`) holds the two ports to one output; a
@@ -17,36 +29,13 @@ change to one is a change to both.
 ## The idea
 
 Two devices edit the same text offline; each inserts at "position 10". Positions are not stable
-across replicas, so the engine never stores one. Every inserted item gets a unique id, and an
-insert records the item it was typed after, its **left origin**. Placing an insert means finding
-its origin and stepping past the items that belong between them, and two inserts into the same
-gap are ordered by the sequence the deployment's log gave their records, so every replica that
-applies the same records reaches the same order. Deletes leave the item in place, marked, so a
-later insert can still find its origin (`docs/spec/fields/conflicts.yaml`, Tombstone).
-
-Placement follows [FugueMax, from Weidner and Kleppmann's "The Art of the Fugue"](https://arxiv.org/abs/2305.00583): the scan from the
-item after the left origin passes every item the record could not have known that stands in the
-origin's subtree, and stops at the first item it knew or one outside that subtree, which keeps two
-writers' concurrent runs from interleaving character by character (`v2/integrate.rs`). What we
-changed: FugueMax names a left and a right origin and breaks ties between replicas by their ids;
-here the deployment's log is the one sequencer, so a record names only its left origin (the item
-its author saw after it is implied by the record's base), and a tie goes to the earlier sequence.
-
-Merging by replay comes from [Gentle and Kleppmann's Eg-walker](https://arxiv.org/abs/2409.14252): rather than keeping a merge
-structure for all history, a version is merged by replaying the edits since a common version onto
-the current state. Here that history is linear, since the deployment orders every record, so there
-is no event graph to walk: a device folds its pending records onto the canonical version in counter
-order, and a writer's branch replays from the lowest base its records reach (`v2/frame.rs`;
-`docs/spec/storage/fields/cost.md`, Reopen). The engine was first built as Eg-walker's replay with FugueMax
-placement and kept both ideas as the v2 engine replaced it.
-
-That order is kept in a **counted [B+ tree](https://doi.org/10.1145/356770.356776)** of runs: each node knows how many items and visible
-scalars lie beneath each child, so a position is one descent and an insert touches one path. The
-visible text beside it is a **[rope](https://doi.org/10.1002/spe.4380251203)**, the same tree over chunks of text, so an edit splices a
-chunk instead of copying the string. A third structure, the **view tree**, holds what renders in
-pages whose boundaries are decided by the content (a key's hash decides where a page closes), so
-the same value always has the same pages and the same digest, and an edit rewrites only the pages
-it touched.
+across replicas, so neither engine stores one. The chunk core gives every char a key that sorts
+between the two neighbours its author saw (`chunk::mint`: a run and an offset, after LogootSplit and
+LSEQ), so a fold places a row's chars by key whatever
+else landed in the gap since. The fold names each insert by both its origins and a side at its
+author's view, after [FugueMax](https://arxiv.org/abs/2305.00583), and orders a gap by origin, side
+and id, so the same rows fold to one order in any arrival order
+(`docs/spec/fields/conflicts.yaml`, Origins).
 
 What decides a conflict is not this machinery but the deployment's run of the same mutation:
 [the CAS model](/architecture/cas) (`docs/spec/fields/merge.yaml`, Merged, Head).
@@ -54,87 +43,47 @@ What decides a conflict is not this machinery but the deployment's run of the sa
 ## Where it sits
 
 - **Depends on:** `value`, `rustc-hash`.
-- **Used by:** `storage` (the device's field store), `remote` (records, writers, kinds), `bench`.
+- **Used by:** `storage` (the device's field log and held fields), `remote` (records, writers,
+  kinds), `bench`.
 
 ## Main types
 
-| Type                                     | Role                                                                                                   |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `v2::Field`                              | one field's state: `open`, `lazy`, `place`, `resolve`, `apply`, `persist`, `root`, `value`, collection |
-| `v2::Nodes`                              | the page port: `read`, `write`, `retire`, and optional lookup hints                                    |
-| `Integrate`                              | placement of a record's inserts from their left origins                                                |
-| `Order`, `View`                          | the two trees: the canonical order of items, and the visible value in content-defined pages            |
-| `Frame`, `Held`                          | a writer's branch: the shared order plus that writer's overrides                                       |
-| `Text`, `List`, `Map`, `Set`, `MarkEdit` | the kinds                                                                                              |
-| `Diff`, `Base`                           | the write law: the edits between the base a write was made on and the value written                    |
-| `Id`, `Writer`, `Key`                    | 25-byte ids, 17-byte writers, Convex's index sort key                                                  |
-| `Record`, `Edit`, `Change`               | the wire forms                                                                                         |
-| `Fits`                                   | Convex's bounds, checked before work grows with a value                                                |
-| `Claim`, `Digest`                        | a record's claim and the visible digest grammar                                                        |
-| `Tree`                                   | a counted B+ tree of runs, with lazy tags and stubs: the order tree, the rope and the marks            |
-| `v2::rope` (`Chunk`)                     | a text's visible scalars in chunks, beside its order; unread subtrees stay holes                       |
-| `Marks`                                  | a rich text's mark view: stretches ordered by start, each item knowing how far its stretches reach     |
-
-## How a write becomes a merge
-
-A collaborative field is written as a plain value. The device's store computes, with `Diff`, the
-edits between the base `B` the handler read and the value it wrote, and records them. On the
-deployment the sequencer compiles the same write against `B` with the TypeScript port and merges,
-Heads or settles the record `none` as [the CAS model](/architecture/cas) says. Placement then
-integrates each insert from its left origin, ordering two writes into one gap by the log's sequence,
-so every replica converges on one order.
-
-## Adapting pages
-
-| Store        | Implementation                                                  | Pages live in                                       |
-| ------------ | --------------------------------------------------------------- | --------------------------------------------------- |
-| Device       | `Paged` in `crates/storage/src/fields/paged.rs`                 | the store's field-order and field-view keyspaces    |
-| Deployment   | `Store` in `packages/embedded/src/component/sequenced/store.ts` | the component's `orderPages` and `viewPages` tables |
-| Small fields | `Inline` (`v2/inline.rs`)                                       | the container's directory entry                     |
-| Memory       | `Memory`                                                        | a map, for measurement and tests of the engine      |
-
-A deployment page not yet fetched raises a miss; the caller fetches it and runs again.
+| Type                              | Role                                                                                   |
+| --------------------------------- | -------------------------------------------------------------------------------------- |
+| `chunk::fold::Fold`               | the chunk core's fold of records' ops over a container's chunks, and its view and diff |
+| `chunk::router::Router`           | a container's incarnations in order                                                    |
+| `chunk::key::Key`, `chunk::mint`  | keys, runs and authors, and the mint between two neighbours                            |
+| `chunk::op::Op`, `chunk::op::Row` | a record's ops and the row a push carries them in                                      |
+| `fold::Fold`                      | the order-free fold of a field's rows: `write`, `settle`, `apply`, `value`, `encode`   |
+| `fold::Row`, `fold::Frontier`     | a logged row and the rows it stands on                                                 |
+| `Diff`, `Base`                    | the write law: the edits between the base a write was made on and the value written    |
+| `Edit`, `Change`, `Path`, `Step`  | the write law's edits, each a change at a container's path                             |
+| `Id`, `Writer`, `Key`             | 25-byte ids, 17-byte writers, Convex's index sort key                                  |
+| `Fits`                            | Convex's bounds, checked before work grows with a value                                |
+| `Tree`                            | a counted B+ tree of runs: the fold's positions and the device's held view             |
 
 ## Invariants
 
-- **Positions**: placement from the left origin; placement never reads a later item's origins (`docs/spec/fields/conflicts.yaml`, Commutes).
-- **Branches, placements, marks, keyed slots**: Conflicts (`docs/spec/fields/conflicts.yaml`).
+- **Positions**: `docs/spec/fields/conflicts.yaml`.
 - **The write law and model A**: Kinds and Merge (`docs/spec/fields/kinds.yaml`, `docs/spec/fields/merge.yaml`). A record past the
   protocol's command bound is refused `limitExceeded` and writes nothing.
 - **Ids and widths**: Ids (`docs/spec/fields/ids.yaml`, Owner),
   Fields limits (`docs/spec/runtime/limits/fields.yaml`).
-- **Claim**: Admission (`docs/spec/mutations/admission.yaml`, Claim).
-- **Drops, purges, expiry and reclaim aliases**: `docs/spec/fields/drops.yaml`, `docs/spec/sync/reclaim.yaml`.
+- **The field log**: `docs/spec/fields/log.yaml`.
 
 ## Where the cost lives
 
-- **Order tree:** a counted B+ tree, 32 children a node and 32 runs a leaf. A position is one
-  descent; a range delete is a lazy tag on O(log n) nodes.
-- **View tree:** content-defined pages; an edit re-chunks only the pages it touched, and digests
-  are computed when a root is read.
-- **Marks:** the mark view is an interval tree its pages persist. A keystroke stabs it once,
-  descending only into items whose stretches reach the position, so it costs O(log M + stretches
-  met) mark pages and reads no order page to rank a mark. At 20 and 200 keys a keystroke reads 8
-  order pages both times (it read 128 and 1,208 when it searched every key).
-- **Copy on write:** shared directories and chunks clone by reference count; a write copies a
+- **Chunks:** a write touches the chunks its keys route to and the router; a chunk past its
+  bound is re-keyed, so no chunk grows with the field.
+- **Tree:** a counted B+ tree, 32 children a node; a position is one descent and an insert
+  touches one path.
+- **Copy on write:** a tree's slots clone by reference count (`shared`); a write copies a
   logarithmic path.
-- **Persistence:** only nodes changed since the last write are written, once per batch, feed page
-  or snapshot, with sibling leaves grouped up to 24 KiB.
-- **Lazy open:** a field opens at its tops. A plain or rich text's order, view and mark view are
-  read only where a walk or an edit's offsets step; the rope holds unread subtrees as holes and a
-  slice fills only the leaves it reaches. A list's records past its kept overlay are placed in one
-  walk from one copy (`Field::reach_each`). In the rich feed gate, 100k to 1M characters, a
-  keystroke's allocations went from 117,259 → 882,775 (whole open) to 45,266 → 59,720 once marks,
-  rope and checkpoints were lazy.
-- **Checkpoints:** a logged step weighs its own bytes and the page bytes its replay reads, and the
-  next checkpoint is written once the steps weigh what the last one wrote, so the log never grows
-  with the whole value (`docs/spec/storage/fields/overlay.md`, Steps).
-- **What grows:** tombstones until a drop or purge, each writer's overrides, and reclaim aliases.
+- **Gates:** `bench merge chunk laws` and `bench merge fold laws` count each engine's paths at N
+  and 10N (`packages/embedded/bench/SPEC.md`).
 
 ## Further reading
 
-- [The Art of the Fugue](https://arxiv.org/abs/2305.00583), Weidner and Kleppmann, IEEE TPDS 2025: FugueMax, the placement rule.
-- [Eg-walker](https://arxiv.org/abs/2409.14252), Gentle and Kleppmann, EuroSys 2025: merging by replay.
-- [The Ubiquitous B-Tree](https://doi.org/10.1145/356770.356776), Comer, ACM Computing Surveys 1979: the tree the order, rope and marks are built on.
-- [Ropes: an Alternative to Strings](https://doi.org/10.1002/spe.4380251203), Boehm, Atkinson and Plass, Software: Practice and Experience 1995.
+- [The Art of the Fugue](https://arxiv.org/abs/2305.00583), Weidner and Kleppmann, IEEE TPDS 2025: FugueMax, the fold's placement rule.
+- [The Ubiquitous B-Tree](https://doi.org/10.1145/356770.356776), Comer, ACM Computing Surveys 1979: the tree the fold's positions and the held view are built on.
 - [Collaborative fields](/features/collaborative-fields) for how an application uses them.

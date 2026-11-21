@@ -3,8 +3,8 @@ use std::cmp::Ordering;
 use rustc_hash::FxHashMap;
 use value::{Reader, Refusal, Writer as Bytes};
 
+use crate::codec::Writers;
 use crate::id::{SAFE, WRITER, Writer};
-use crate::v2::codec::Writers;
 
 use super::Work;
 use super::row::Frontier;

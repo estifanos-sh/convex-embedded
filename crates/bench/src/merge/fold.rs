@@ -13,6 +13,7 @@
 //!   its roots, whether every device ends on the head, and the work counted per op;
 //! - `fold typing <n>` counts typing at a text's and a list's end and front at `n` and `10n`;
 //! - `fold write <bytes>...` counts one keystroke's `Fold::write` allocations in a text of `bytes`;
+//! - `fold laws` counts the engine's cost laws at `n` and `10n` as `gate` lines (`fold/laws.rs`);
 //! - `fold dependents [out.json]` replaces a held row under each form of what stands on it, and
 //!   compares the device with a fold that held the replacement from the start;
 //! - `fold unwritten [out.json]` walks each nested field from unwritten through reached and emptied,
@@ -41,7 +42,9 @@ use value::{Limits, Object, Value};
 
 use super::apps::mutate;
 use super::kinds::named;
-use super::sim::short;
+use super::kinds::short;
+
+mod laws;
 
 type Fail = Box<dyn std::error::Error>;
 
@@ -7107,6 +7110,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         Some((command, _)) if command == "deepest" => deepest(),
         Some((command, rest)) if command == "typing" => typing(rest),
         Some((command, rest)) if command == "write" => writes(rest),
+        Some((command, _)) if command == "laws" => laws::run(),
         Some((command, rest)) if command == "dependents" => dependents(rest.first()),
         Some((command, rest)) if command == "unwritten" => unwritten(rest.first()),
         Some((command, rest)) if command == "cleared" => cleared(rest.first()),
@@ -7125,7 +7129,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(agreed)
         }),
-        _ => Err("usage: bench merge fold gate <steps> <writers>... | deepest | typing <n> | write <bytes>... | dependents [out.json] | unwritten [out.json] | cleared [out.json] | emptied [out.json] | enclosed [out.json] | inverted [out.json] | crossed [out.json] | outnamed [out.json] | sweep <writers> <seed> <form>... [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | seed <writers>... | snapshot <n> | lag <writers>... | replay <trace.json>...".into()),
+        _ => Err("usage: bench merge fold gate <steps> <writers>... | deepest | typing <n> | write <bytes>... | laws | dependents [out.json] | unwritten [out.json] | cleared [out.json] | emptied [out.json] | enclosed [out.json] | inverted [out.json] | crossed [out.json] | outnamed [out.json] | sweep <writers> <seed> <form>... [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | seed <writers>... | snapshot <n> | lag <writers>... | replay <trace.json>...".into()),
     };
     match result {
         Ok(true) => Ok(()),

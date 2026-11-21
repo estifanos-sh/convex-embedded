@@ -5,10 +5,10 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 use value::{Object, Reader, Refusal, Value, Writer as Bytes};
 
+use crate::codec::Writers;
 use crate::error::Error;
 use crate::id::{Id, SAFE, Writer};
-use crate::v2::Rendered;
-use crate::v2::codec::Writers;
+use crate::marks::Rendered;
 use crate::values::Values;
 
 use super::Work;

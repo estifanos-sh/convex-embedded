@@ -4,8 +4,8 @@ use std::collections::{BinaryHeap, VecDeque};
 use rustc_hash::{FxHashMap, FxHashSet};
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
+use crate::codec::Writers;
 use crate::id::Id;
-use crate::v2::codec::Writers;
 
 use super::Work;
 use super::positions::{Positions, ROOT, Shifts};

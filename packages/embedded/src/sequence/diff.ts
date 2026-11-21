@@ -17,8 +17,8 @@ import { type Change, child, type Edit, minted, type Path } from "./op";
 import { type Kind, Schema } from "./schema";
 import { advance, scalars, type Text } from "./text/delta";
 import { Values } from "./values";
-import { Members } from "./v2/keyed";
-import type { Leaf } from "./v2/view";
+import { Member } from "./leaf";
+import type { Leaf } from "./leaf";
 import type { Diff as DiffLaw, Omitted, Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Removed } from "../../../../docs/spec/fields/log.yaml";
 
@@ -30,7 +30,7 @@ export interface Prose {
 
 /**
  * What the write law reads of the base a write stands on, a container at a time by its path: a
- * field's own containers (`v2/field.ts`). An absent container reads as its kind's empty value.
+ * field's own containers (`fold/view.ts`). An absent container reads as its kind's empty value.
  * `crates/sequence/src/diff.rs` `Base` is the same.
  */
 export interface Base {
@@ -696,7 +696,7 @@ export class Diff {
   }
 
   /**
-   * A rich text's write against its base on the v2 engine ({@link DiffLaw}): the text's hunk,
+   * A rich text's write against its base ({@link DiffLaw}): the text's hunk,
    * then per key in key order each maximal run of the written text's scalars whose written mark
    * differs from what renders there after the hunk (the base's marks on the scalars it keeps, none
    * on those it inserts): a mark of the written value, absent where it retracts. `base` is the
@@ -901,7 +901,7 @@ export class Diff {
         found = wanted[next];
       }
       if (found === undefined || Values.bytes(found.key, leaf.key) !== 0)
-        this.#push(path, { kind: "remove", value: Members.decode(leaf) });
+        this.#push(path, { kind: "remove", value: Member.decode(leaf) });
     }
     let at = 0;
     for (const { key, value } of wanted) {

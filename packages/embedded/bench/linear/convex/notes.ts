@@ -76,6 +76,15 @@ export const setRun = replicated.mutation({
   },
 });
 
+/** `write` with the row's `run` patched too: a rich text's row-writing record. */
+export const writeRun = replicated.mutation({
+  args: { id: v.id("notes"), body: e.rich(), run: v.string() },
+  handler: async (ctx, { id, body, run }) => {
+    await ctx.db.patch(id, { body, run });
+    return null;
+  },
+});
+
 /** One keystroke: `text` typed at the end of the note's rich text, or its plain text. */
 export const type = replicated.mutation({
   args: { id: v.id("notes"), text: v.string(), plain: v.optional(v.boolean()) },

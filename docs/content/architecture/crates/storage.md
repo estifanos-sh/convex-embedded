@@ -77,8 +77,10 @@ The run of a mutation is the one long-held view: `store.run().start` holds the s
 - `keyspace/`: one file per keyspace (documents, search, fields, content, schedules, mappings,
   memberships, results, remote, replicas, revisions, ledger and others), plus the key and record
   codecs and `records.txt`.
-- `fields/`: the field store on the `sequence` v2 engine: page rows, steps, pending records,
-  composite kinds and text.
+- `fields/`: the device's field log on the `sequence` fold (`docs/spec/fields/log.yaml`): the
+  rows a field knows, folded on demand, its kinds, names and renames.
+- `held/`: a field held on the `sequence` chunk core: the head the deployment last answered, in
+  chunks under a router, and the device's pending records over it.
 - `query/`: the filter expression. `types/`: the public data shapes. `json.rs`: the Convex JSON
   codec. `opfs.rs`: the browser's files, over the worker's OPFS handles.
 

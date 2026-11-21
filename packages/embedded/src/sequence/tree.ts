@@ -1,26 +1,20 @@
 /**
- * A counted B+tree of runs: the v2 order tree ({@link Positions}) is this tree over
- * its own run (`Kind`). Every item is in document order, as runs of items in leaves; nodes keep
+ * A counted B+tree of runs: a field's positions ({@link Positions}) are this tree over
+ * their own run (`Kind`). Every item is in document order, as runs of items in leaves; nodes keep
  * each child's summary, so each position asked for is one descent, and runs are indexed by their
  * first key, so an item named by its key is one ordered lookup, a scan of one leaf and a walk up
  * the parents.
  *
  * A run is items `key..` placed together, each continuing the one before, sharing one state. A
- * node also keeps a tag pending over each child (the v2 order's lazy delete, retract and `named`
- * tags), so a range write tags the O(log n) nodes covering it and pushes a
+ * node also keeps a tag pending over each child (a lazy delete, retract or `named`
+ * tag), so a range write tags the O(log n) nodes covering it and pushes a
  * tag down only along the paths it walks. Leaves and nodes are slots linked by handle to their
  * parent; each records whether it changed since its owner last wrote it out. A clone shares every
  * slot and the index with the tree it was cloned from, and a write copies only the slots it
  * changes while the other may still read them (`shared.rs`'s `Shared` layout).
- *
- * A slot can stand unloaded: its parent already holds its sum and tag, so every count is right
- * without it, and a read or write that steps into it throws `EmbeddedUnloadedError` with what its
- * owner gave to name it. Loading fills it and changes no answer; like a write it copies a slot a
- * clone shares first, since the children a node's load takes are this tree's slots alone.
  * `crates/sequence/src/tree.rs` is the same tree.
  */
-import { EmbeddedUnloadedError } from "../lib/error";
-import { Slots } from "./v2/slots";
+import { Slots } from "./slots";
 import type { Positions } from "../../../../docs/spec/fields/conflicts.yaml";
 
 const NODE_CHILDREN = 32;
@@ -95,8 +89,6 @@ class Leaf<U> {
     public parent: number,
     public dirty: boolean,
     readonly owner: Owner,
-    /** What names it while it stands unloaded. */
-    public need: object | undefined,
   ) {}
 }
 
@@ -110,7 +102,6 @@ class Node<S, T> {
     public leaves: boolean,
     public dirty: boolean,
     readonly owner: Owner,
-    public need: object | undefined,
   ) {}
 }
 
@@ -211,31 +202,10 @@ export class Tree<U, S, T, K> {
     this.#zero = kind.zero();
     this.#total = kind.zero();
     this.#none = kind.none();
-    this.#leaves.push(new Leaf<U>([], 0, true, this.#owner, undefined));
-    this.#nodes.push(
-      new Node([0], [kind.zero()], [kind.none()], NIL, true, true, this.#owner, undefined),
-    );
+    this.#leaves.push(new Leaf<U>([], 0, true, this.#owner));
+    this.#nodes.push(new Node([0], [kind.zero()], [kind.none()], NIL, true, true, this.#owner));
     this.#tag = kind.none();
     this.#index = kind.index();
-  }
-
-  /**
-   * A tree whose root node stands unloaded, named by `need`, with `tag` pending over it and
-   * `height` levels, its leaves one.
-   */
-  static unloaded<U, S, T, K>(
-    kind: Kind<U, S, T, K>,
-    need: object,
-    tag: T,
-    height: number,
-  ): Tree<U, S, T, K> {
-    const tree = new Tree(kind);
-    tree.#leaves = new Slots();
-    tree.#nodes = new Slots();
-    tree.#nodes.push(new Node([], [], [], NIL, height === 2, false, tree.#owner, need));
-    tree.#tag = tag;
-    tree.#height = height;
-    return tree;
   }
 
   /**
@@ -258,64 +228,9 @@ export class Tree<U, S, T, K> {
     return out;
   }
 
-  /** Whether a slot holds its content. */
-  loaded(slot: Slot): boolean {
-    return (
-      (slot.leaf ? this.#leaves.peek(slot.handle) : this.#nodes.peek(slot.handle))?.need ===
-      undefined
-    );
-  }
-
-  /** Fill unloaded leaf `leaf` with its runs, filing each. Nothing it answers changes. */
-  fill(leaf: number, units: U[]): void {
-    const held = this.#leaves.get(leaf);
-    if (held.need === undefined) return;
-    this.#leaves.set(leaf, new Leaf(units, held.parent, held.dirty, this.#owner, undefined));
-    for (const unit of units) this.#index.set(this.kind.key(unit), leaf);
-  }
-
-  /**
-   * Fill unloaded node `node` with its children's sums and tags (leaves when `leaves`): each child
-   * an unloaded slot named by its `needs` entry. Answers the children's handles.
-   */
-  fillNode(
-    node: number,
-    sums: S[],
-    tags: T[],
-    leaves: boolean,
-    needs: readonly object[],
-  ): number[] {
-    const held = this.#nodes.get(node);
-    if (held.need === undefined) return held.children;
-    const children = needs.map((need) =>
-      leaves
-        ? this.#allocLeaf(new Leaf<U>([], node, false, this.#owner, need))
-        : this.#allocNode(new Node<S, T>([], [], [], node, false, false, this.#owner, need)),
-    );
-    this.#nodes.set(
-      node,
-      new Node(children, sums, tags, held.parent, leaves, held.dirty, this.#owner, undefined),
-    );
-    return children;
-  }
-
-  /** Leaf `leaf`, loaded. */
-  #leaf(leaf: number): Leaf<U> {
-    const held = this.#leaves.get(leaf);
-    if (held.need !== undefined) throw new EmbeddedUnloadedError(held.need);
-    return held;
-  }
-
-  /** Node `node`, loaded. */
-  #node(node: number): Node<S, T> {
-    const held = this.#nodes.get(node);
-    if (held.need !== undefined) throw new EmbeddedUnloadedError(held.need);
-    return held;
-  }
-
   /** Leaf `leaf` to change: copied first when a clone may still read it. */
   #leafMut(leaf: number): Leaf<U> {
-    const held = this.#leaf(leaf);
+    const held = this.#leaves.get(leaf);
     if (held.owner === this.#owner) return held;
     const kind = this.kind;
     const own = new Leaf(
@@ -323,7 +238,6 @@ export class Tree<U, S, T, K> {
       held.parent,
       held.dirty,
       this.#owner,
-      undefined,
     );
     this.#leaves.set(leaf, own);
     return own;
@@ -331,7 +245,7 @@ export class Tree<U, S, T, K> {
 
   /** Node `node` to change: copied first when a clone may still read it. */
   #nodeMut(node: number): Node<S, T> {
-    const held = this.#node(node);
+    const held = this.#nodes.get(node);
     if (held.owner === this.#owner) return held;
     const kind = this.kind;
     const own = new Node(
@@ -342,7 +256,6 @@ export class Tree<U, S, T, K> {
       held.leaves,
       held.dirty,
       this.#owner,
-      undefined,
     );
     this.#nodes.set(node, own);
     return own;
@@ -379,7 +292,7 @@ export class Tree<U, S, T, K> {
   #sumInto(into: S, node: number): void {
     const kind = this.kind;
     kind.assign(into, this.#zero);
-    const sums = this.#node(node).sums;
+    const sums = this.#nodes.get(node).sums;
     for (let at = 0; at < sums.length; at++) kind.add(into, sums[at] as S);
   }
 
@@ -388,7 +301,7 @@ export class Tree<U, S, T, K> {
     const kind = this.kind;
     kind.assign(into, this.#zero);
     const scratch = this.#scratch;
-    const units = this.#leaf(leaf).units;
+    const units = this.#leaves.get(leaf).units;
     for (let at = 0; at < units.length; at++) {
       kind.load(scratch, units[at] as U);
       kind.add(into, scratch);
@@ -464,7 +377,7 @@ export class Tree<U, S, T, K> {
     let node = start;
     const sum = this.#before;
     for (;;) {
-      const parent = this.#node(node).parent;
+      const parent = this.#nodes.get(node).parent;
       if (parent === NIL) return;
       const held = this.#nodeMut(parent);
       this.#sumInto(sum, node);
@@ -479,7 +392,7 @@ export class Tree<U, S, T, K> {
     const kind = this.kind;
     this.#leafMut(leaf).dirty = true;
     let child = leaf;
-    let node = this.#leaf(leaf).parent;
+    let node = this.#leaves.get(leaf).parent;
     while (node !== NIL) {
       const held = this.#nodeMut(node);
       const at = held.children.indexOf(child);
@@ -493,16 +406,16 @@ export class Tree<U, S, T, K> {
   }
 
   span(at: At): U {
-    return this.#leaf(at.leaf).units[at.span] as U;
+    return this.#leaves.get(at.leaf).units[at.span] as U;
   }
 
   /** The leftmost leaf under node `node`. */
   #first(node: number): number {
-    let held = this.#node(node);
+    let held = this.#nodes.get(node);
     for (;;) {
       const child = held.children[0] as number;
       if (held.leaves) return child;
-      held = this.#node(child);
+      held = this.#nodes.get(child);
     }
   }
 
@@ -513,9 +426,9 @@ export class Tree<U, S, T, K> {
   /** The leaf after `leaf` in order, when there is one. */
   #next(leaf: number): number | undefined {
     let child = leaf;
-    let node = this.#leaf(leaf).parent;
+    let node = this.#leaves.get(leaf).parent;
     while (node !== NIL) {
-      const held = this.#node(node);
+      const held = this.#nodes.get(node);
       const at = held.children.indexOf(child) + 1;
       if (at < held.children.length) {
         const next = held.children[at] as number;
@@ -531,7 +444,7 @@ export class Tree<U, S, T, K> {
   item(start: At): At | undefined {
     let at = start;
     for (;;) {
-      if (at.span < this.#leaf(at.leaf).units.length) return at;
+      if (at.span < this.#leaves.get(at.leaf).units.length) return at;
       const next = this.#next(at.leaf);
       if (next === undefined) return undefined;
       at = { leaf: next, span: 0, item: 0 };
@@ -563,7 +476,7 @@ export class Tree<U, S, T, K> {
     kind.assign(before, this.#zero);
     for (;;) {
       this.#steps += 1;
-      const held = this.#node(node);
+      const held = this.#nodes.get(node);
       const sums = held.sums;
       let at = 0;
       for (; at < sums.length; at++) {
@@ -582,7 +495,7 @@ export class Tree<U, S, T, K> {
       }
       this.#steps += 1;
       const bare = kind.empty(tag);
-      const units = this.#leaf(child).units;
+      const units = this.#leaves.get(child).units;
       for (let span = 0; span < units.length; span++) {
         const seen = this.#unit(tag, units[span] as U, bare);
         const here = measure(seen);
@@ -602,7 +515,7 @@ export class Tree<U, S, T, K> {
   prefix(at: At): Found<S, T> {
     const kind = this.kind;
     this.#steps += 1;
-    const leaf = this.#leaf(at.leaf);
+    const leaf = this.#leaves.get(at.leaf);
     const sum = this.#before;
     kind.assign(sum, this.#zero);
     const upto = Math.min(at.span, leaf.units.length);
@@ -613,7 +526,7 @@ export class Tree<U, S, T, K> {
     let node = leaf.parent;
     while (node !== NIL) {
       this.#steps += 1;
-      const held = this.#node(node);
+      const held = this.#nodes.get(node);
       const index = held.children.indexOf(child);
       const own = held.tags[index] as T;
       if (!kind.empty(own)) {
@@ -642,12 +555,12 @@ export class Tree<U, S, T, K> {
     return found;
   }
 
-  /** The item `key`, when a leaf the tree holds loaded holds it. */
+  /** The item `key`, when a leaf the tree holds holds it. */
   find(key: K): At | undefined {
     const leaf = this.#index.floor(key);
     if (leaf === undefined) return undefined;
     const held = this.#leaves.peek(leaf);
-    if (held === undefined || held.need !== undefined) return undefined;
+    if (held === undefined) return undefined;
     const kind = this.kind;
     const units = held.units;
     for (let span = 0; span < units.length; span++) {
@@ -676,7 +589,7 @@ export class Tree<U, S, T, K> {
   /** Split the run at `at` before item `at.item`; answers the place of that item. */
   protected cut(place: At): At {
     const at = this.#cutIn(place);
-    if (this.#leaf(at.leaf).units.length > this.kind.cap) return this.#splitLeaf(at.leaf, at);
+    if (this.#leaves.get(at.leaf).units.length > this.kind.cap) return this.#splitLeaf(at.leaf, at);
     return at;
   }
 
@@ -688,10 +601,10 @@ export class Tree<U, S, T, K> {
     if (this.#bare(leaf)) return;
     const kind = this.kind;
     const path: number[] = [];
-    let node = this.#leaf(leaf).parent;
+    let node = this.#leaves.get(leaf).parent;
     while (node !== NIL) {
       path.push(node);
-      node = this.#node(node).parent;
+      node = this.#nodes.get(node).parent;
     }
     if (!kind.empty(this.#tag)) {
       const tag = this.#tag;
@@ -700,7 +613,7 @@ export class Tree<U, S, T, K> {
     }
     for (let depth = path.length - 1; depth >= 0; depth--) {
       const child = depth === 0 ? leafSlot(leaf) : nodeSlot(path[depth - 1] as number);
-      const read = this.#node(path[depth] as number);
+      const read = this.#nodes.get(path[depth] as number);
       if (kind.empty(read.tags[read.children.indexOf(child.handle)] as T)) continue;
       const held = this.#nodeMut(path[depth] as number);
       const at = held.children.indexOf(child.handle);
@@ -717,9 +630,9 @@ export class Tree<U, S, T, K> {
     if (!kind.tagged) return true;
     if (!kind.empty(this.#tag)) return false;
     let child = leaf;
-    let node = this.#leaf(leaf).parent;
+    let node = this.#leaves.get(leaf).parent;
     while (node !== NIL) {
-      const held = this.#node(node);
+      const held = this.#nodes.get(node);
       if (!kind.empty(held.tags[held.children.indexOf(child)] as T)) return false;
       child = node;
       node = held.parent;
@@ -764,7 +677,7 @@ export class Tree<U, S, T, K> {
     if (!this.#bare(at.leaf)) {
       // Pushing tags down may join runs of the leaf: the place is kept by its item.
       let item = at.item;
-      const units = this.#leaf(at.leaf).units;
+      const units = this.#leaves.get(at.leaf).units;
       for (let span = 0; span < at.span; span++) item += kind.len(units[span] as U);
       this.#unfold(at.leaf);
       at = this.#placeOf(at.leaf, item);
@@ -822,7 +735,7 @@ export class Tree<U, S, T, K> {
     const units = held.units.splice(half);
     const parent = held.parent;
     held.dirty = true;
-    const fresh = this.#allocLeaf(new Leaf(units, parent, true, this.#owner, undefined));
+    const fresh = this.#allocLeaf(new Leaf(units, parent, true, this.#owner));
     const kind = this.kind;
     for (const unit of units) this.#index.refile(kind.key(unit), kind.last(unit), fresh);
     this.#adopt(parent, leaf, fresh);
@@ -850,7 +763,7 @@ export class Tree<U, S, T, K> {
     const leaves = held.leaves;
     const parent = held.parent;
     const split = this.#allocNode(
-      new Node(children, sums, tags, parent, leaves, true, this.#owner, undefined),
+      new Node(children, sums, tags, parent, leaves, true, this.#owner),
     );
     for (const moved of children) {
       const slot = leaves ? this.#leafMut(moved) : this.#nodeMut(moved);
@@ -871,7 +784,6 @@ export class Tree<U, S, T, K> {
           false,
           true,
           this.#owner,
-          undefined,
         ),
       );
       this.#nodeMut(node).parent = root;
@@ -895,14 +807,14 @@ export class Tree<U, S, T, K> {
   #gather(slot: Slot, tag: T, out: U[]): void {
     const kind = this.kind;
     if (slot.leaf) {
-      for (const unit of this.#leaf(slot.handle).units) {
+      for (const unit of this.#leaves.get(slot.handle).units) {
         const copy = kind.copy(unit);
         kind.apply(tag, copy);
         out.push(copy);
       }
       return;
     }
-    const held = this.#node(slot.handle);
+    const held = this.#nodes.get(slot.handle);
     for (let at = 0; at < held.children.length; at++) {
       const inner = this.#within(held.tags[at] as T, tag);
       const child = held.children[at] as number;
@@ -962,7 +874,7 @@ export class Tree<U, S, T, K> {
     this.#steps += 1;
     const last = toward === "last";
     if (!slot.leaf) {
-      const held = this.#node(slot.handle);
+      const held = this.#nodes.get(slot.handle);
       const count = held.children.length;
       let at = start;
       if (last) for (const sum of held.sums) at += kind.items(sum);
@@ -992,7 +904,7 @@ export class Tree<U, S, T, K> {
       return undefined;
     }
     const empty = kind.empty(tag);
-    const units = this.#leaf(slot.handle).units;
+    const units = this.#leaves.get(slot.handle).units;
     const count = units.length;
     let at = start;
     if (last) for (const unit of units) at += kind.len(unit);
@@ -1043,7 +955,7 @@ export class Tree<U, S, T, K> {
       if (node !== undefined) short.push(node);
     }
     for (const leaf of grown)
-      if (this.#leaf(leaf).units.length > kind.cap)
+      if (this.#leaves.get(leaf).units.length > kind.cap)
         this.#splitLeaf(leaf, { leaf, span: 0, item: 0 });
     for (const leaf of thin) {
       const node = this.#mend(leaf);
@@ -1064,13 +976,13 @@ export class Tree<U, S, T, K> {
    */
   #mend(leaf: number): number | undefined {
     const cap = this.kind.cap;
-    const held = this.#leaf(leaf);
+    const held = this.#leaves.get(leaf);
     if (held.parent === NIL || held.units.length >= cap >> 2) return undefined;
     const node = held.parent;
-    const children = this.#node(node).children;
+    const children = this.#nodes.get(node).children;
     const at = children.indexOf(leaf);
     const fits = (a: number, b: number) =>
-      this.#leaf(a).units.length + this.#leaf(b).units.length <= cap >> 1;
+      this.#leaves.get(a).units.length + this.#leaves.get(b).units.length <= cap >> 1;
     let left: number;
     if (at + 1 < children.length && fits(leaf, children[at + 1] as number)) left = at;
     else if (at > 0 && fits(children[at - 1] as number, leaf)) left = at - 1;
@@ -1085,7 +997,7 @@ export class Tree<U, S, T, K> {
    */
   #join(node: number, at: number): void {
     const kind = this.kind;
-    const read = this.#node(node);
+    const read = this.#nodes.get(node);
     const left = read.children[at] as number;
     const right = read.children[at + 1] as number;
     for (const [index, leaf] of [
@@ -1128,7 +1040,7 @@ export class Tree<U, S, T, K> {
   #mendNode(start: number): void {
     let node = start;
     for (;;) {
-      const held = this.#node(node);
+      const held = this.#nodes.get(node);
       if (
         node === this.#root ||
         held.children.length === 0 ||
@@ -1136,10 +1048,11 @@ export class Tree<U, S, T, K> {
       )
         return;
       const parent = held.parent;
-      const siblings = this.#node(parent).children;
+      const siblings = this.#nodes.get(parent).children;
       const at = siblings.indexOf(node);
       const fits = (a: number, b: number) =>
-        this.#node(a).children.length + this.#node(b).children.length <= NODE_CHILDREN >> 1;
+        this.#nodes.get(a).children.length + this.#nodes.get(b).children.length <=
+        NODE_CHILDREN >> 1;
       let left: number;
       if (at + 1 < siblings.length && fits(node, siblings[at + 1] as number)) left = at;
       else if (at > 0 && fits(siblings[at - 1] as number, node)) left = at - 1;
@@ -1155,7 +1068,7 @@ export class Tree<U, S, T, K> {
    */
   #adjoin(node: number, at: number): void {
     const kind = this.kind;
-    const read = this.#node(node);
+    const read = this.#nodes.get(node);
     const left = read.children[at] as number;
     const right = read.children[at + 1] as number;
     for (const [index, child] of [
@@ -1271,7 +1184,7 @@ export class Tree<U, S, T, K> {
   /** The insertion point before item `item` of `leaf`, counted from the leaf's start. */
   #placeOf(leaf: number, item: number): At {
     const kind = this.kind;
-    const units = this.#leaf(leaf).units;
+    const units = this.#leaves.get(leaf).units;
     let start = 0;
     for (let span = 0; span < units.length; span++) {
       const len = kind.len(units[span] as U);
@@ -1283,9 +1196,9 @@ export class Tree<U, S, T, K> {
 
   /** Whether `leaf` is the tree's only leaf: every node above it holds only it. */
   #alone(leaf: number): boolean {
-    let node = this.#leaf(leaf).parent;
+    let node = this.#leaves.get(leaf).parent;
     while (node !== NIL) {
-      const held = this.#node(node);
+      const held = this.#nodes.get(node);
       if (held.children.length !== 1) return false;
       node = held.parent;
     }
@@ -1300,7 +1213,7 @@ export class Tree<U, S, T, K> {
     if (this.#alone(leaf)) return undefined;
     this.#freed.push(leafSlot(leaf));
     let child = leaf;
-    let node = this.#leaf(leaf).parent;
+    let node = this.#leaves.get(leaf).parent;
     while (node !== NIL) {
       const branch = this.#nodeMut(node);
       const at = branch.children.indexOf(child);
@@ -1324,7 +1237,7 @@ export class Tree<U, S, T, K> {
   #shrink(): void {
     const kind = this.kind;
     for (;;) {
-      const held = this.#node(this.#root);
+      const held = this.#nodes.get(this.#root);
       if (held.leaves || held.children.length !== 1) return;
       const child = held.children[0] as number;
       const tag = kind.copyTag(held.tags[0] as T);
@@ -1351,23 +1264,23 @@ export class Tree<U, S, T, K> {
 
   /** A node's children, their sums and their tags. */
   node(node: number): Branch<S, T> {
-    return this.#node(node);
+    return this.#nodes.get(node);
   }
 
   leaf(leaf: number): readonly U[] {
-    return this.#leaf(leaf).units;
+    return this.#leaves.get(leaf).units;
   }
 
-  /** The node a loaded slot hangs from; none for the root. */
+  /** The node a slot hangs from; none for the root. */
   parent(slot: Slot): number | undefined {
     const held = slot.leaf ? this.#leaves.peek(slot.handle) : this.#nodes.peek(slot.handle);
     return held === undefined || held.parent === NIL ? undefined : held.parent;
   }
 
-  /** Whether a slot changed since its owner last wrote it out; an unloaded one never did. */
+  /** Whether a slot changed since its owner last wrote it out. */
   dirty(slot: Slot): boolean {
     const held = slot.leaf ? this.#leaves.peek(slot.handle) : this.#nodes.peek(slot.handle);
-    return held !== undefined && held.need === undefined && held.dirty;
+    return held !== undefined && held.dirty;
   }
 
   /** Record that a slot's owner has written it out. */

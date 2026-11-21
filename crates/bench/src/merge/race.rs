@@ -685,41 +685,87 @@ impl Subject for Sequenced {
     }
 }
 
-/// Ours, the v2 engine (`bench::V2`): each patch a record resolved and placed at the head.
+/// Ours, the device's held text (`storage::held::Chars`): each patch a local record, keyed and
+/// folded into the head as the device folds one it is its own folder for, its update the row its
+/// push would carry.
 struct Ours {
-    field: bench::V2,
+    field: storage::held::Chars,
+}
+
+impl Ours {
+    /// The patch's records: its delete, then its insert.
+    fn write(&mut self, patch: &Patch) -> Vec<i64> {
+        let wide = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
+        let at = wide(patch.index);
+        let mut counters = Vec::with_capacity(2);
+        if patch.remove > 0 {
+            match self.field.delete(at, wide(patch.remove)) {
+                Ok(counter) => counters.push(counter),
+                Err(error) => panic!("the held text refused a delete: {error}"),
+            }
+        }
+        if !patch.insert.is_empty() {
+            match self.field.insert(at, &patch.insert) {
+                Ok(counter) => counters.push(counter),
+                Err(error) => panic!("the held text refused an insert: {error}"),
+            }
+        }
+        counters
+    }
+
+    fn fold(&mut self, counters: &[i64]) {
+        for counter in counters {
+            if let Err(error) = self.field.fold(*counter) {
+                panic!("the held text cannot fold its record: {error}");
+            }
+        }
+    }
 }
 
 impl Subject for Ours {
-    const NAME: &'static str = "v2";
+    const NAME: &'static str = "ours";
 
     fn new() -> Self {
-        Self {
-            field: bench::V2::new(),
-        }
+        Self::load(&[])
     }
 
     fn apply(&mut self, patch: &Patch) {
-        self.field.apply(patch.index, patch.remove, &patch.insert);
+        let counters = self.write(patch);
+        self.fold(&counters);
     }
 
     fn update(&mut self, patch: &Patch) -> usize {
-        self.field.apply(patch.index, patch.remove, &patch.insert)
+        let counters = self.write(patch);
+        if let Err(error) = self.field.mint(counters.len()) {
+            panic!("the held text cannot key its records: {error}");
+        }
+        let mut bytes = 0;
+        for (_, ops) in self.field.send(counters.len()) {
+            match (sequence::chunk::op::Row { ops }).encode(sequence::chunk::op::Row::OWN) {
+                Ok(row) => bytes += row.len(),
+                Err(error) => panic!("the held text cannot encode its row: {error}"),
+            }
+        }
+        self.fold(&counters);
+        bytes
     }
 
     fn save(&self) -> Vec<u8> {
-        self.field.save()
+        self.field.render().into_bytes()
     }
 
     fn load(saved: &[u8]) -> Self {
-        let Some(field) = bench::V2::load(saved) else {
-            panic!("v2's save is not UTF-8");
+        let Ok(text) = std::str::from_utf8(saved) else {
+            panic!("the held text's save is not UTF-8");
         };
-        Self { field }
+        match storage::held::Chars::seed(text) {
+            Ok(field) => Self { field },
+            Err(error) => panic!("the held text cannot seed its save: {error}"),
+        }
     }
 
     fn text(&self) -> String {
-        self.field.text()
+        self.field.render()
     }
 }
 

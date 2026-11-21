@@ -2,19 +2,8 @@
  * The TypeScript half of the engines' parity harness, run on Node by `run.ts --race merge`
  * (`bench/walker.config.ts` bundles it):
  *
- * - `v2 <writers> <k> <trace.json>...` replays each trace through the v2 engine's text, as
- *   `crates/bench/src/merge/parity.rs v2` does: writers typing records in turn, `k` in flight
- *   each (`walker/v2.ts`), one JSON line per trace whose digests must match; `v2 rich <writers> <k>
- *   <trace.json>...` replays them into a rich text, marking spans as it goes; `v2 void <limit>
- *   <writers> <k> <trace.json>...` voids a record whose placement exceeds `limit` fragments;
- * - `v2 origin <append|own|mixed> <k,...>` runs the same-origin generator at each `k` (spike S2);
- * - `v2 scale <dir>` runs the quadratics audit's gates, each at `n` and `10n`, over the traces
- *   `crates/bench/src/merge/parity.rs scale <dir>` wrote (`walker/scale.ts`);
- * - `v2 chains` counts the nodes a read through a dropped chain and a `named` raise over it walk, at
- *   chains of 0 to 10⁴ runs, as `crates/bench/src/scale/chains.rs` does (G9,
- *   `walker/chains.ts`);
- * - `kinds run <script.json>...` runs each kinds history through model A on the v2 field, as
- *   `crates/bench/src/merge/kinds.rs run` does (`walker/kinds.ts`): every line must match;
+ * - `scale` runs the quadratics audit's TypeScript gates, each at `n` and `10n`
+ *   (`walker/scale.ts`);
  * - `chunk search <seeds> [control]`, `chunk marks <seeds> [untranslated|positional|reverse]`,
  *   `chunk hostile`, `chunk codec` and `chunk lists <seeds> [key]` run the chunk core's
  *   adversarial search, with and without marks, its hostile span, its codec fixtures and the
@@ -68,17 +57,9 @@
  *   `n` and `10n` items, as `walker/cuts.ts` does;
  * - `block <dir>` writes the inputs `Block.encode` packs, which `crates/bench/src/scale/block.rs`
  *   unpacks as a device does (`walker/block.ts`);
- * - `frames` prints the wire fixtures, as `crates/bench/src/derive/frames.rs` does;
- * - `wasi <bench.wasm> <argument>...` runs the Rust half (`bench merge parity <argument>...`) built
- *   for `wasm32-wasip1`, so the walker compiled for a 32-bit WebAssembly target is held to the same
- *   digests as the native build.
+ * - `frames` prints the wire fixtures, as `crates/bench/src/derive/frames.rs` does.
  */
-import { readFileSync } from "node:fs";
-import { dirname } from "node:path";
-import { WASI } from "node:wasi";
-
 import { frames } from "./walker/frames";
-import { Kinds } from "./walker/kinds";
 import { FenceGate } from "./walker/fence";
 import { FieldLog } from "./walker/fieldlog";
 import { FoldReplay } from "./walker/fold";
@@ -87,8 +68,6 @@ import { ComponentGate } from "./walker/component";
 import { ChunkLoad } from "./walker/chunkload";
 import { decodeNamed } from "./linear/chunkkinds";
 import { EmbeddedInvariantError } from "../src/lib/error";
-import { Chains } from "./walker/chains";
-import { Race } from "./walker/v2";
 import { PublishCost } from "./walker/publish";
 import { ShellCost } from "./walker/shells";
 import { RunsCost } from "./walker/runs";
@@ -120,36 +99,10 @@ import { UnplacedRun } from "./walker/unplaced";
 import { NamedSpell } from "./walker/named";
 
 const [command, ...rest] = process.argv.slice(2);
-if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
-  const { lines, flat } = await Scale.run(rest[1]);
+if (command === "scale") {
+  const { lines, flat } = await Scale.run();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
-} else if (command === "v2" && rest[0] === "chains") {
-  for (const line of Chains.lines()) process.stdout.write(`${line}\n`);
-} else if (command === "v2" && rest[0] === "origin" && rest.length > 2) {
-  const [, kind = "append", ks = "1"] = rest;
-  for (const line of Race.origin(ks.split(",").map(Number), kind))
-    process.stdout.write(`${JSON.stringify(line)}\n`);
-} else if (command === "v2" && rest[0] === "void" && rest.length > 4) {
-  const [, limit = "0", writers = "10", k = "8", ...paths] = rest;
-  for (const path of paths)
-    process.stdout.write(
-      `${JSON.stringify(Race.replay(path, Number(writers), Number(k), false, 0, Number(limit)))}\n`,
-    );
-} else if (command === "v2" && rest[0] === "rich" && rest.length > 3) {
-  const [, writers = "10", k = "8", ...paths] = rest;
-  for (const path of paths)
-    process.stdout.write(
-      `${JSON.stringify(Race.replay(path, Number(writers), Number(k), true))}\n`,
-    );
-} else if (command === "v2" && rest.length > 2) {
-  const [writers = "10", k = "8", ...paths] = rest;
-  for (const path of paths)
-    process.stdout.write(
-      `${JSON.stringify(Race.replay(path, Number(writers), Number(k), false))}\n`,
-    );
-} else if (command === "kinds" && rest[0] === "run") {
-  if (!Kinds.run(rest.slice(1))) process.exitCode = 1;
 } else if (command === "chunk") {
   if (!ChunkParity.run(rest)) process.exitCode = 1;
 } else if (command === "component") {
@@ -283,26 +236,9 @@ if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
   BlockCases.write(rest[0]);
 } else if (command === "frames") {
   for (const line of await frames()) process.stdout.write(`${line}\n`);
-} else if (command === "wasi" && rest[0] !== undefined) {
-  const [module, ...args] = rest;
-  // Each trace's directory is preopened under its own path, so the module opens the paths it is
-  // handed as the native build does.
-  const preopens = Object.fromEntries(
-    args.filter((arg) => arg.startsWith("/")).map((arg) => [dirname(arg), dirname(arg)]),
-  );
-  const wasi = new WASI({
-    version: "preview1",
-    args: ["bench", "merge", "parity", ...args],
-    preopens,
-  });
-  const compiled = await WebAssembly.compile(readFileSync(module));
-  const instance = await WebAssembly.instantiate(compiled, {
-    wasi_snapshot_preview1: wasi.wasiImport,
-  });
-  process.exitCode = wasi.start(instance);
 } else {
   process.stderr.write(
-    "usage: walker v2 … | walker kinds run <script.json>... | walker frames | walker wasi <bench.wasm> <argument>...\n",
+    "usage: walker scale | walker chunk … | walker fold replay <trace.json>... | walker frames\n",
   );
   process.exitCode = 1;
 }

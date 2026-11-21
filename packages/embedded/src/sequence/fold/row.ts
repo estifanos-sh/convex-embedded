@@ -5,7 +5,7 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { type Id, WRITER, Writer } from "../id";
 import { type Path, readPath, writePath } from "../op";
-import { Codec, Writers } from "../v2/codec";
+import { Codec, Writers } from "../codec";
 import { Values } from "../values";
 import type {
   Floor,

@@ -2,7 +2,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import { WRITER, Writer } from "../id";
-import { Codec, type Writers } from "../v2/codec";
+import { Codec, type Writers } from "../codec";
 import { Frontier } from "./row";
 import type { Work } from "./work";
 import type {

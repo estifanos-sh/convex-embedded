@@ -23,20 +23,11 @@ ignores:
   - packages/embedded/src/sequence/chunk/map.ts # KeyMaps
   - packages/embedded/src/sequence/chunk/op.ts # Answer
   - packages/embedded/src/sequence/chunk/text.ts # Seg, Text
-  - packages/embedded/src/sequence/digest.ts # Digest
   - packages/embedded/src/sequence/fold/keyed.ts # Mapping, Members, Count
   - packages/embedded/src/sequence/fold/row.ts # Ops, Row
   - packages/embedded/src/sequence/fold/rows.ts # Rows
   - packages/embedded/src/sequence/id.ts # Id
-  - packages/embedded/src/sequence/v2/codec.ts # Codec
-  - packages/embedded/src/sequence/v2/keyed.ts # Members
-  - packages/embedded/src/sequence/v2/list.ts # Miss, Sibling, List
-  - packages/embedded/src/sequence/v2/ops.ts # MarkOp, Edit, Op
-  - packages/embedded/src/sequence/v2/order.ts # Child, Spot, Ids, Order
-  - packages/embedded/src/sequence/v2/run.ts # Run
-  - packages/embedded/src/sequence/v2/store.ts # Key, Need, Pages, Memory
-  - packages/embedded/src/sequence/v2/summary.ts # Lazy
-  - packages/embedded/src/sequence/v2/view.ts # Item, ViewPage, Hashes, View
+  - packages/embedded/src/sequence/codec.ts # Codec
   - packages/embedded/src/server/device/define.ts # Module
   - packages/embedded/src/worker/identity.ts # RuntimeIdentityMismatchError
 rule:

@@ -1,0 +1,497 @@
+//! The engine's cost laws on the old fold (`sequence::fold`), which runs rich text and lists and
+//! trees of objects with declared fields: each operation counted at `n` and `10n` in the
+//! allocator's blocks and bytes and the fold's own work (`Work`, every counter summed), and
+//! printed as the `gate` lines `run.ts --race scale` reads.
+//!
+//! - `keys` (12): a keystroke into a rich text 20,000 long holding a stretch of five under each of
+//!   `n` keys, typed where no stretch meets it: flat.
+//! - `rich` (13): the write law's compile of a keystroke into a rich text `n` long holding 100
+//!   marks over three keys, a character in the middle and every mark past it moved along: flat in
+//!   allocations, as no mark map is built a character.
+//! - `scans` (19): a list of `n` maps each holding a count, one item's count changed: the record's
+//!   placement and its settle, each flat. The same change written as the whole value is a report,
+//!   the write law's floor (docs/spec/fields/kinds.yaml, Diff).
+//! - `chains` (G9): a text 1,000 long with a chain of 1,000 and 10,000 deleted runs after one
+//!   char, each placed and deleted by a record of its own: a keystroke placed after that char,
+//!   flat in the chain's length.
+//! - `overlaps` (M1): `n` stretches under `n` keys over a rich text `2n` long, each overlapping
+//!   every other, assigned one record each: within `n log n`.
+//! - `reopened` (M2): that text encoded, decoded and typed into at rank `n`, inside every stretch:
+//!   within `n log n`.
+//! - `mark` (Q10): a mark whose value is `n` and `10n` bytes: what its record allocates and peaks
+//!   at more for the larger value is at most twice the encoding's growth, in as many allocations.
+//! - `appends` (G19): one map placed at the end of a list of 99 and of 8,191 maps each holding a
+//!   count: flat.
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "a measurement harness: its ranks, sizes and counts stay far below 2^32"
+)]
+
+use sequence::fold::{Fold, Op, Work};
+use sequence::{Change, Edit, Id, Kind, Step, Writer};
+use serde_json::json;
+use value::{Object, Value};
+
+use super::{Fail, counters, less, shifted};
+use crate::HEAP;
+
+/// What an operation cost: the allocator's blocks and bytes, its peak, and the fold's work.
+#[derive(Clone, Copy, Default)]
+struct Cost {
+    blocks: u64,
+    bytes: u64,
+    peak: u64,
+    work: u64,
+}
+
+impl Cost {
+    fn add(&mut self, usage: &heap::Usage, before: &Work, after: &Work) {
+        self.blocks += usage.blocks;
+        self.bytes += usage.allocated;
+        self.peak = self.peak.max(usage.peak);
+        self.work += counters(&less(after, before)).iter().sum::<u64>();
+    }
+
+    const fn per(self, ops: u64) -> Self {
+        let ops = if ops == 0 { 1 } else { ops };
+        Self {
+            blocks: self.blocks / ops,
+            bytes: self.bytes / ops,
+            peak: self.peak,
+            work: self.work / ops,
+        }
+    }
+}
+
+/// One writer's records on one fold, each settled as the sequencer settles it.
+struct Typist {
+    fold: Fold,
+    writer: Writer,
+    counter: u64,
+    clock: u64,
+}
+
+impl Typist {
+    fn new(kind: Kind) -> Self {
+        Self {
+            fold: Fold::new(kind, Fold::TOP),
+            writer: Writer::replica("fold laws"),
+            counter: 0,
+            clock: 0,
+        }
+    }
+
+    /// The id the writer's next minted scalar or item takes, `at` past it.
+    const fn next(&self, at: u64) -> Id {
+        Id {
+            writer: self.writer,
+            clock: self.clock + at,
+        }
+    }
+
+    /// One record of `edits`, placed and settled: what each cost.
+    fn record(&mut self, edits: &[Edit]) -> Result<(Cost, Cost), Fail> {
+        self.counter += 1;
+        let (writer, counter, clock) = (self.writer, self.counter, self.clock);
+        let (mut placed, mut settled) = (Cost::default(), Cost::default());
+        let start = self.fold.work;
+        let (usage, ops) = HEAP.measure(|| {
+            self.fold
+                .author(None, (&writer, counter), (&writer, clock), edits)
+        });
+        let ops = ops.map_err(|error| error.to_string())?;
+        placed.add(&usage, &start, &self.fold.work);
+        self.clock += ops.iter().map(Op::minted).sum::<u64>();
+        let start = self.fold.work;
+        let (usage, done) = HEAP.measure(|| self.fold.settle(&writer, counter, counter));
+        done.map_err(|error| error.to_string())?;
+        settled.add(&usage, &start, &self.fold.work);
+        Ok((placed, settled))
+    }
+
+    /// One record of `edits`, its placement and settle summed.
+    fn put(&mut self, edits: &[Edit]) -> Result<Cost, Fail> {
+        let (mut placed, settled) = self.record(edits)?;
+        placed.blocks += settled.blocks;
+        placed.bytes += settled.bytes;
+        placed.peak = placed.peak.max(settled.peak);
+        placed.work += settled.work;
+        Ok(placed)
+    }
+}
+
+fn root(change: Change) -> Vec<Edit> {
+    vec![Edit {
+        path: Vec::new(),
+        change,
+    }]
+}
+
+fn insert(rank: u64, text: &str) -> Vec<Edit> {
+    root(Change::Insert {
+        rank: rank as u32,
+        text: text.to_owned(),
+    })
+}
+
+fn mark(from: u64, to: u64, key: &str, value: Value) -> Vec<Edit> {
+    root(Change::Mark {
+        from: from as u32,
+        to: to as u32,
+        key: key.to_owned(),
+        value: Some(value),
+        covers: Vec::new(),
+    })
+}
+
+/// A rich text of `size` characters, one record.
+fn rich_text(size: u64) -> Result<Typist, Fail> {
+    let mut typist = Typist::new(Kind::Rich);
+    typist.put(&insert(0, &"a".repeat(size as usize)))?;
+    Ok(typist)
+}
+
+/// The mean of 200 keystrokes over the second half of a rich text 20,000 long holding a stretch
+/// of five under each of `n` keys over its first half.
+fn keys(n: u64) -> Result<Cost, Fail> {
+    const SIZE: u64 = 20_000;
+    let mut typist = rich_text(SIZE)?;
+    for key in 0..n {
+        let from = (key * 7_919) % (SIZE / 2 - 5);
+        typist.put(&mark(
+            from,
+            from + 5,
+            &format!("k{key}"),
+            Value::Boolean(true),
+        ))?;
+    }
+    let mut total = Cost::default();
+    for at in 0..200u64 {
+        let cost = typist.put(&insert(SIZE / 2 + (at * 104_729) % (SIZE / 2), "k"))?;
+        total.blocks += cost.blocks;
+        total.bytes += cost.bytes;
+        total.work += cost.work;
+    }
+    Ok(total.per(200))
+}
+
+/// The compile and placement of one character written in the middle of a rich text `n` long
+/// holding 100 marks over three keys.
+fn rich(n: u64) -> Result<Cost, Fail> {
+    let mut typist = rich_text(n)?;
+    for at in 0..100u64 {
+        let from = (at * 7_919) % (n - 5);
+        let key = ["b", "i", "u"][(at % 3) as usize];
+        typist.put(&mark(from, from + 3, key, Value::Boolean(true)))?;
+    }
+    let held = typist.fold.value(None).map_err(|error| error.to_string())?;
+    let caret = (n / 2) as usize;
+    let mut text: Vec<char> = n_chars(&held);
+    text.insert(caret, 'k');
+    let mut written = Object::with_capacity(2);
+    let marks = held
+        .get("marks")
+        .cloned()
+        .unwrap_or(Value::Array(Vec::new()));
+    written.insert("marks", shifted(&marks, caret));
+    written.insert("text", Value::String(text.into_iter().collect()));
+    let written = Value::Object(written);
+    typist.counter += 1;
+    let (writer, counter, clock) = (typist.writer, typist.counter, typist.clock);
+    let start = typist.fold.work;
+    let (usage, ops) = HEAP.measure(|| {
+        typist
+            .fold
+            .write(None, (&writer, counter), (&writer, clock), &written)
+    });
+    ops.map_err(|error| error.to_string())?;
+    let mut cost = Cost::default();
+    cost.add(&usage, &start, &typist.fold.work);
+    Ok(cost)
+}
+
+fn n_chars(held: &Value) -> Vec<char> {
+    match held.get("text") {
+        Some(Value::String(text)) => text.chars().collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn counted(at: u64) -> Value {
+    Value::Object(Object::from([("n", Value::Float64(at as f64))]))
+}
+
+fn counts() -> Kind {
+    Kind::List(Box::new(Kind::Map(vec![("n".to_owned(), Kind::Count)])))
+}
+
+/// A list of `n` maps each holding a count, each placed by a record of its own, then one item's
+/// count changed by a record: its placement, its settle, and the same change written whole.
+fn scans(n: u64) -> Result<(Cost, Cost, Cost), Fail> {
+    let mut typist = Typist::new(counts());
+    let mut ids = Vec::with_capacity(n as usize);
+    for at in 0..n {
+        ids.push(typist.next(0));
+        typist.put(&root(Change::Place {
+            parent: None,
+            rank: at as u32,
+            values: vec![counted(1)],
+        }))?;
+    }
+    let item = ids.get((n / 2) as usize).copied().ok_or("an item")?;
+    let (placed, settled) = typist.record(&[Edit {
+        path: vec![Step::Item(item), Step::Key("n".to_owned())],
+        change: Change::Count { delta: 1 },
+    }])?;
+    let mut written = typist.fold.value(None).map_err(|error| error.to_string())?;
+    if let Value::Array(items) = &mut written
+        && let Some(slot) = items.get_mut((n / 2) as usize)
+    {
+        *slot = counted(3);
+    }
+    typist.counter += 1;
+    let (writer, counter, clock) = (typist.writer, typist.counter, typist.clock);
+    let start = typist.fold.work;
+    let (usage, ops) = HEAP.measure(|| {
+        typist
+            .fold
+            .write(None, (&writer, counter), (&writer, clock), &written)
+    });
+    ops.map_err(|error| error.to_string())?;
+    let mut whole = Cost::default();
+    whole.add(&usage, &start, &typist.fold.work);
+    Ok((placed, settled, whole))
+}
+
+/// A text 1,000 long with `len` runs after its 500th char, each placed and then deleted by a
+/// record of its own: a keystroke placed after that char.
+fn chains(len: u64) -> Result<Cost, Fail> {
+    let mut typist = Typist::new(Kind::Text);
+    typist.put(&insert(0, &"a".repeat(1_000)))?;
+    for _ in 0..len {
+        typist.put(&insert(500, "x"))?;
+        typist.put(&root(Change::Delete { rank: 500, len: 1 }))?;
+    }
+    typist.put(&insert(500, "k"))
+}
+
+/// A rich text `2n` long with the stretch of key `k` over ranks `k..k + n`.
+fn overlapping(n: u64) -> Result<(Typist, Cost), Fail> {
+    let mut typist = rich_text(2 * n)?;
+    let mut total = Cost::default();
+    for key in 0..n {
+        let cost = typist.put(&mark(
+            key,
+            key + n,
+            &format!("k{key}"),
+            Value::Boolean(true),
+        ))?;
+        total.blocks += cost.blocks;
+        total.bytes += cost.bytes;
+        total.work += cost.work;
+        total.peak = total.peak.max(cost.peak);
+    }
+    Ok((typist, total))
+}
+
+fn overlaps(n: u64) -> Result<Cost, Fail> {
+    Ok(overlapping(n)?.1)
+}
+
+/// `overlaps`' text encoded, decoded and typed into at rank `n`, inside every stretch.
+fn reopened(n: u64) -> Result<Cost, Fail> {
+    let (typist, _) = overlapping(n)?;
+    let seed = typist.fold.encode().map_err(|error| error.to_string())?;
+    let (usage, opened) = HEAP.measure(|| Fold::decode(Kind::Rich, Fold::TOP, &seed));
+    let fold = opened.map_err(|error| error.to_string())?;
+    let mut cost = Cost::default();
+    cost.add(&usage, &fold.work, &fold.work);
+    let mut opened = Typist { fold, ..typist };
+    let typed = opened.put(&insert(n, "k"))?;
+    cost.blocks += typed.blocks;
+    cost.bytes += typed.bytes;
+    cost.peak = cost.peak.max(typed.peak);
+    cost.work += typed.work;
+    Ok(cost)
+}
+
+/// A mark over a rich text 100 long whose value is `n` bytes: its record's cost, and the
+/// encoding's size.
+fn marked(n: u64) -> Result<(Cost, u64), Fail> {
+    let value = Value::Bytes(vec![7; n as usize]);
+    let size = value.encode().len() as u64;
+    let mut typist = rich_text(100)?;
+    Ok((typist.put(&mark(10, 20, "k", value))?, size))
+}
+
+/// One map placed at the end of a list of `n` maps each holding a count.
+fn appends(n: u64) -> Result<Cost, Fail> {
+    let mut typist = Typist::new(counts());
+    typist.put(&root(Change::Place {
+        parent: None,
+        rank: 0,
+        values: (0..n).map(counted).collect(),
+    }))?;
+    typist.put(&root(Change::Place {
+        parent: None,
+        rank: n as u32,
+        values: vec![counted(n)],
+    }))
+}
+
+/// A gate's lines: one for each of `units` counted, each within `times` its count at `n` at `m`.
+fn lines(
+    item: &str,
+    name: &str,
+    units: &[&str],
+    (n, m): (u64, u64),
+    (small, large): (Cost, Cost),
+    times: u64,
+) -> Vec<String> {
+    [
+        ("allocations", small.blocks, large.blocks),
+        ("bytes allocated", small.bytes, large.bytes),
+        ("fold work", small.work, large.work),
+    ]
+    .into_iter()
+    .filter(|(unit, at, at_m)| units.contains(unit) && (*at > 0 || *at_m > 0))
+    .map(|(unit, at, at_m)| {
+        crate::scale::gate(
+            item,
+            name,
+            unit,
+            (n, m),
+            (at, at_m),
+            &format!("<= {times}x"),
+            at_m <= times * at.max(1),
+        )
+    })
+    .collect()
+}
+
+fn mark_lines(n: u64) -> Result<Vec<String>, Fail> {
+    let ((small, small_size), (large, large_size)) = (marked(n)?, marked(10 * n)?);
+    let grown = large_size.saturating_sub(small_size);
+    let bound = "<= 2x the encoding's growth";
+    Ok(vec![
+        crate::scale::gate(
+            "Q10",
+            "fold mark",
+            "bytes allocated",
+            (n, 10 * n),
+            (small.bytes, large.bytes),
+            bound,
+            large.bytes.saturating_sub(small.bytes) <= 2 * grown,
+        ),
+        crate::scale::gate(
+            "Q10",
+            "fold mark",
+            "peak bytes",
+            (n, 10 * n),
+            (small.peak, large.peak),
+            bound,
+            large.peak.saturating_sub(small.peak) <= 2 * grown,
+        ),
+        crate::scale::gate(
+            "Q10",
+            "fold mark",
+            "allocations",
+            (n, 10 * n),
+            (small.blocks, large.blocks),
+            "equal",
+            small.blocks == large.blocks,
+        ),
+    ])
+}
+
+const COUNTED: &[&str] = &["allocations", "fold work"];
+const ALL: &[&str] = &["allocations", "bytes allocated", "fold work"];
+
+pub(super) fn run() -> Result<bool, Fail> {
+    let ((placed, settled, whole), (placed_m, settled_m, whole_m)) = (scans(600)?, scans(6_000)?);
+    println!(
+        "{}",
+        json!({
+            "report": "fold scans whole write",
+            "n": 600,
+            "m": 6_000,
+            "allocations": [whole.blocks, whole_m.blocks],
+            "bytes allocated": [whole.bytes, whole_m.bytes],
+            "fold work": [whole.work, whole_m.work],
+        })
+    );
+    let out = [
+        lines(
+            "12",
+            "fold keys",
+            COUNTED,
+            (20, 200),
+            (keys(20)?, keys(200)?),
+            2,
+        ),
+        lines(
+            "13",
+            "fold rich",
+            &["allocations"],
+            (20_000, 200_000),
+            (rich(20_000)?, rich(200_000)?),
+            2,
+        ),
+        lines(
+            "19",
+            "fold scans placed",
+            COUNTED,
+            (600, 6_000),
+            (placed, placed_m),
+            2,
+        ),
+        lines(
+            "19",
+            "fold scans settled",
+            COUNTED,
+            (600, 6_000),
+            (settled, settled_m),
+            2,
+        ),
+        lines(
+            "G9",
+            "fold chains",
+            COUNTED,
+            (1_000, 10_000),
+            (chains(1_000)?, chains(10_000)?),
+            2,
+        ),
+        lines(
+            "M1",
+            "fold overlaps",
+            COUNTED,
+            (50, 500),
+            (overlaps(50)?, overlaps(500)?),
+            20,
+        ),
+        lines(
+            "M2",
+            "fold reopened",
+            COUNTED,
+            (50, 500),
+            (reopened(50)?, reopened(500)?),
+            20,
+        ),
+        mark_lines(1_000)?,
+        lines(
+            "G19",
+            "fold appends",
+            ALL,
+            (100, 8_192),
+            (appends(99)?, appends(8_191)?),
+            2,
+        ),
+    ]
+    .concat();
+    let pass = out.iter().all(|line| line.ends_with("\"pass\":true}"));
+    for line in out {
+        println!("{line}");
+    }
+    Ok(pass)
+}

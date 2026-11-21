@@ -61,6 +61,22 @@ const lagging = makeFunctionReference<"mutation">("fieldlog:lagging");
 
 const TABLE = "notes";
 const FIELD = "plain";
+
+/**
+ * The notes' collaborative fields a load types into, each with its kind and the mutations that
+ * write it whole: `plain`, an `e.text` the chunked store holds, and `body`, an `e.rich` the
+ * sequenced store holds. Each mutation's argument is named as its field.
+ */
+const TYPED = {
+  plain: { kind: { kind: "text" }, set: "notes:set", run: "notes:setRun" },
+  body: { kind: { kind: "rich" }, set: "notes:write", run: "notes:writeRun" },
+} as const satisfies { [field: string]: { kind: Kind; set: string; run: string } };
+
+export type Typed = keyof typeof TYPED;
+
+function decodeTyped(field: string): Typed | undefined {
+  return field === "plain" || field === "body" ? field : undefined;
+}
 const RUNTIME = { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID };
 const SEED_STEP = 64;
 const RECORD_COMMANDS = 256;
@@ -238,9 +254,26 @@ export class Author {
     }
   }
 
+  get value(): Value {
+    return this.fold.value(undefined);
+  }
+
+  /** The text's scalars, a rich text's without its marks. */
   get text(): string {
-    const value = this.fold.value(undefined);
-    return typeof value === "string" ? value : "";
+    const value = this.value;
+    if (typeof value === "string") return value;
+    const text = record(value)?.text;
+    return typeof text === "string" ? text : "";
+  }
+
+  /** The note mutation that writes this author's field whole, and its arguments. */
+  #note(run: string | undefined): readonly [string, Record<string, unknown>] {
+    const typed = decodeTyped(this.field);
+    if (typed === undefined) throw new Error(`no note mutation writes ${this.field}`);
+    const { set, run: setRun } = TYPED[typed];
+    return run === undefined
+      ? [set, { id: this.id, [typed]: this.value }]
+      : [setRun, { id: this.id, [typed]: this.value, run }];
   }
 
   record(
@@ -292,19 +325,21 @@ export class Author {
     );
   }
 
+  /** `written` as the field's whole value: a rich text's with no marks. */
   whole(written: string, run?: string): Record<string, unknown> {
+    const value: Value = this.kind.kind === "rich" ? { text: written, marks: [] } : written;
     return this.record(
-      run === undefined ? "notes:set" : "notes:setRun",
-      () => ({ id: this.id, plain: written, ...(run === undefined ? {} : { run }) }),
+      this.#note(run)[0],
+      () => this.#note(run)[1],
       (frontier, counter, clock) =>
-        this.fold.write(frontier, [this.writer, counter], [this.writer, clock], written),
+        this.fold.write(frontier, [this.writer, counter], [this.writer, clock], value),
     );
   }
 
   edits(edits: readonly Edit[], run?: string): Record<string, unknown> {
     return this.record(
-      run === undefined ? "notes:set" : "notes:setRun",
-      (written) => ({ id: this.id, plain: written, ...(run === undefined ? {} : { run }) }),
+      this.#note(run)[0],
+      () => this.#note(run)[1],
       (frontier, counter, clock) =>
         this.fold.author(frontier, [this.writer, counter], [this.writer, clock], edits),
     );
@@ -424,6 +459,16 @@ export class FieldLog {
       ["load 18: a fold against a hot row", () => new FieldLoad(gate).hot()],
       ["load 19: exhaustions by rep against plain", () => new FieldLoad(gate).exhaustions()],
       ["load 20: job documents per keystroke", () => new FieldLoad(gate).jobs()],
+      [
+        "load 17 rich: many rich texts beside an application's jobs",
+        () => new FieldLoad(gate, "body").many(),
+      ],
+      ["load 18 rich: a fold against a hot row", () => new FieldLoad(gate, "body").hot()],
+      [
+        "load 19 rich: exhaustions by rep against plain",
+        () => new FieldLoad(gate, "body").exhaustions(),
+      ],
+      ["load 20 rich: job documents per keystroke", () => new FieldLoad(gate, "body").jobs()],
       ...FieldReview.sections(gate),
       ...FieldGates.sections(gate),
       ...FieldHeads.sections(gate),
@@ -493,9 +538,10 @@ export class FieldLog {
       string,
       unknown
     > | null;
+    const shown = held?.[author.field];
     this.check(
-      held?.[author.field] === whole.text,
-      `${label}: the row holds ${String(held?.[author.field]).length} scalars, the whole log folds to ${whole.text.length}`,
+      shown !== undefined && canonicalJson(shown) === canonicalJson(whole.value),
+      `${label}: the row holds ${canonicalJson(shown ?? null).length} bytes, the whole log folds to ${canonicalJson(whole.value).length}`,
     );
   }
 
@@ -623,7 +669,11 @@ export class FieldLog {
     return ids;
   }
 
-  async #open(run: string, count: number): Promise<{ caps: Map<string, string>; spent: number }> {
+  async #open(
+    run: string,
+    count: number,
+    typed: Typed = FIELD,
+  ): Promise<{ caps: Map<string, string>; spent: number }> {
     const caps = new Map<string, string>();
     let spent = 0;
     const map = await this.spent(async () => {
@@ -638,7 +688,7 @@ export class FieldLog {
       for (const page of answer.pages)
         for (const change of page.changes ?? [])
           for (const { field, cap } of change.caps ?? [])
-            if (field === FIELD) caps.set(change.rowId, cap);
+            if (field === typed) caps.set(change.rowId, cap);
     });
     spent = FieldLog.reads(map);
     return { caps, spent };
@@ -698,12 +748,12 @@ export class FieldLog {
     return { spent, bytes };
   }
 
-  async note(): Promise<Author> {
+  async note(field: Typed = FIELD): Promise<Author> {
     const run = this.#run("note");
     const [id] = await this.#notes(1, run);
     if (id === undefined) throw new Error("no note seeded");
-    const { caps } = await this.#open(run, 1);
-    const author = new Author(this, id, caps.get(id));
+    const { caps } = await this.#open(run, 1, field);
+    const author = new Author(this, id, caps.get(id), TABLE, field, TYPED[field].kind);
     author.run = run;
     await author.catchUp();
     return author;

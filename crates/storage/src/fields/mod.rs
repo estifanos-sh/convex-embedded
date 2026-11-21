@@ -36,12 +36,5 @@ pub(crate) fn engine(error: sequence::Error) -> crate::error::StorageError {
         sequence::Error::Mismatch(what) | sequence::Error::Missing(what) => {
             StorageError::Invariant(what)
         }
-        sequence::Error::Store(source) => match source.downcast::<StorageError>() {
-            Ok(error) => *error,
-            Err(other) => StorageError::Invariant(other.to_string()),
-        },
-        unreached @ sequence::Error::Unreached(..) => {
-            StorageError::Invariant(unreached.to_string())
-        }
     }
 }

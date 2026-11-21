@@ -2,11 +2,11 @@
  * The one mint walk ({@link Resolved}): a record mints from its clock in one walk, its fields in
  * record order, each field's edits in order, and in each edit its inserted scalars, placed items
  * and move placements in order. The `k`-th minted id is `writer ‖ (clock + k)`.
- * `crates/sequence/src/v2/mint.rs` is the same.
+ * `crates/sequence/src/mint.rs` is the same.
  */
-import { Id, type Writer } from "../id";
-import type { Edit } from "../op";
-import type { Resolved } from "../../../../../docs/spec/fields/merge.yaml";
+import { Id, type Writer } from "./id";
+import type { Edit } from "./op";
+import type { Resolved } from "../../../../docs/spec/fields/merge.yaml";
 
 export class Mint {
   constructor(

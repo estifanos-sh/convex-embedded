@@ -6,17 +6,13 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use crate::id::{ID, Id, SAFE, WRITER, Writer};
 
-use super::resolve::{Interval, Range};
-
 /// The writers one message names (a record's field, an entry, a step, a text's lists), which its
 /// ids are spelled against, each against the ones before it: `u64(slot) [writer] i64(clock)`, its writer's slot among the writers
 /// the message named before it, one past them naming a new writer spelled whole there, and its
 /// clock less the last the message spelled of that writer (0 for a new one). A writer alone is its
 /// slot. Every message starts its own, so each reads alone, with no table outside it, and keeps
 /// every id its author assigned: only the spelling is shorter.
-/// A writer the message names twice reads as the same ids; nothing compares the bytes it reads,
-/// since a claim and model A's compare encode the decoded edits again.
-/// `packages/embedded/src/sequence/v2/codec.ts` writes the same bytes.
+/// `packages/embedded/src/sequence/codec.ts` writes the same bytes.
 ///
 /// A message's first two writers, most often its author and the one writer its edit stands next
 /// to, are held in place, so such a message allocates nothing to spell or read its ids.
@@ -167,34 +163,4 @@ pub fn opt_value(out: &mut Bytes, value: Option<&Value>) {
 
 pub fn read_opt_value(reader: &mut Reader<'_>) -> Result<Option<Value>, Refusal> {
     reader.option(&mut |reader| Value::read(reader))
-}
-
-impl Range {
-    pub fn write(&self, out: &mut Bytes, ids: &mut Writers) {
-        ids.id(out, &self.first);
-        ids.id(out, &self.last);
-        out.u64(u64::from(self.frame));
-    }
-
-    pub fn read(reader: &mut Reader<'_>, ids: &mut Writers) -> Result<Self, Refusal> {
-        let first = ids.read_id(reader)?;
-        let last = ids.read_id(reader)?;
-        let at = reader.at();
-        let frame = u32::try_from(reader.u64()?).map_err(|_| reader.refusal_at(at, "a frame"))?;
-        Ok(Self { first, last, frame })
-    }
-}
-
-impl Interval {
-    pub fn write(&self, out: &mut Bytes, ids: &mut Writers) {
-        ids.id(out, &self.first);
-        ids.id(out, &self.last);
-    }
-
-    pub fn read(reader: &mut Reader<'_>, ids: &mut Writers) -> Result<Self, Refusal> {
-        Ok(Self {
-            first: ids.read_id(reader)?,
-            last: ids.read_id(reader)?,
-        })
-    }
 }

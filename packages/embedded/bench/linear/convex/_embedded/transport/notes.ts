@@ -34,6 +34,7 @@ const $transports = Transport.of($app, "notes", [
   "typeAll",
   "whole",
   "write",
+  "writeRun",
 ]);
 
 export const {
@@ -65,6 +66,7 @@ export const {
   typeAll,
   whole,
   write,
+  writeRun,
 } = $transports;
 
 export const embeddedRun = Runs.of($app, "notes");

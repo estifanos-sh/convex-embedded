@@ -2,7 +2,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { getTimerTime, getWallTime } from "../../src/lib/time";
-import { Author, FieldLog, type Spent } from "./fieldlog";
+import { Author, FieldLog, type Spent, type Typed } from "./fieldlog";
 import { FOLDS, Settles } from "./settles";
 import type {
   Control,
@@ -42,7 +42,8 @@ interface Pressure {
 
 /**
  * Gates 17-20 of `review162/report.md`, on the wire a device speaks and beside plain Convex on the
- * same backend: many fields' settles against an application's scheduled jobs, a hot row's settle
+ * same backend, typed into a note's `e.text` (`plain`, which the chunked store holds) and again into
+ * its `e.rich` (`body`, which the sequenced store holds): many fields' settles against an application's scheduled jobs, a hot row's settle
  * against records that render in their own transaction ({@link Deferred}, {@link Settled}), push
  * exhaustions by rep against plain at 1-3 writers and at 10, and the job documents a keystroke
  * leaves for Convex's retention. Counts are reported; a lost write fails, and so do a field left
@@ -52,7 +53,16 @@ interface Pressure {
  * {@link Cursor}, {@link Slice}).
  */
 export class FieldLoad {
-  constructor(private readonly gate: FieldLog) {}
+  constructor(
+    private readonly gate: FieldLog,
+    /** The note field typed into: `plain`, chunked, or `body`, sequenced. */
+    private readonly field: Typed = "plain",
+  ) {}
+
+  /** Load `n`'s label, naming the field typed into. */
+  #load(n: number): string {
+    return `load ${n} ${this.field}`;
+  }
 
   #client(): ConvexHttpClient {
     return new ConvexHttpClient(this.gate.url);
@@ -63,6 +73,9 @@ export class FieldLoad {
       { hosted: this.#client(), url: this.gate.url, epoch: this.gate.epoch },
       from.id,
       from.cap,
+      from.table,
+      from.field,
+      from.kind,
     );
   }
 
@@ -106,7 +119,7 @@ export class FieldLoad {
   async many(): Promise<void> {
     const COUNT = 1_000;
     const authors: Author[] = [];
-    for (let at = 0; at < COUNT; at += 1) authors.push(await this.gate.note());
+    for (let at = 0; at < COUNT; at += 1) authors.push(await this.gate.note(this.field));
     const plain = (await this.gate.hosted.mutation(seedPlain, {
       run: `many-${getWallTime()}`,
       count: COUNT,
@@ -145,7 +158,7 @@ export class FieldLoad {
       await Promise.all(
         authors
           .slice(at, at + 16)
-          .map((author, n) => this.gate.converged(author, `load 17 field ${at + n}`)),
+          .map((author, n) => this.gate.converged(author, `${this.#load(17)} field ${at + n}`)),
       );
     await rounds("plain", (at) =>
       this.gate.hosted.mutation(setPlain, { id: plain[at] ?? "", body: "x" }),
@@ -154,7 +167,7 @@ export class FieldLoad {
 
   async hot(): Promise<void> {
     const WRITERS = 10;
-    const first = await this.gate.note();
+    const first = await this.gate.note(this.field);
     const authors = [first, ...Array.from({ length: WRITERS - 1 }, () => this.#author(first))];
     await Promise.all(authors.slice(1).map((author) => author.catchUp()));
     let from = 0;
@@ -212,19 +225,19 @@ export class FieldLoad {
       );
       this.gate.check(
         tail.behind <= FOLDS,
-        `load 18 ${label}: a push read a row logged before the last ${tail.behind} folds it saw began, past ${FOLDS}`,
+        `${this.#load(18)} ${label}: a push read a row logged before the last ${tail.behind} folds it saw began, past ${FOLDS}`,
       );
       this.gate.check(
         retried.fieldLog.length === 0,
-        `load 18 ${label}: ${retried.fieldLog.length} working folds retried on fieldLog`,
+        `${this.#load(18)} ${label}: ${retried.fieldLog.length} working folds retried on fieldLog`,
       );
       this.gate.check(
         render === 0,
-        `load 18 ${label}: ${render} working folds retried on a push's render path`,
+        `${this.#load(18)} ${label}: ${render} working folds retried on a push's render path`,
       );
       FieldLog.table(spent);
       await this.gate.idle();
-      await this.gate.converged(first, `load 18 ${label}`);
+      await this.gate.converged(first, `${this.#load(18)} ${label}`);
     };
     await window("the N window", 20);
     await window("the 10N window", 20 * GROWN);
@@ -240,7 +253,7 @@ export class FieldLoad {
   }
 
   async #ours(writers: number, keystrokes: number): Promise<Pressure> {
-    const first = await this.gate.note();
+    const first = await this.gate.note(this.field);
     const authors = [first, ...Array.from({ length: writers - 1 }, () => this.#author(first))];
     await Promise.all(authors.slice(1).map((author) => author.catchUp()));
     let failed = 0;
@@ -268,7 +281,10 @@ export class FieldLoad {
       );
     });
     const ms = getTimerTime() - started;
-    await this.gate.converged(first, `load 19 ${writers} writers ${keystrokes} keystrokes`);
+    await this.gate.converged(
+      first,
+      `${this.#load(19)} ${writers} writers ${keystrokes} keystrokes`,
+    );
     return {
       ms,
       failed,
@@ -337,12 +353,12 @@ export class FieldLoad {
         );
         this.gate.check(
           retried.fieldLog.length === 0,
-          `load 19 ${writers} writers rep ${rep}: ${retried.fieldLog.length} working folds retried on fieldLog (${FieldLoad.docs(retried.fieldLog)} docs each)`,
+          `${this.#load(19)} ${writers} writers rep ${rep}: ${retried.fieldLog.length} working folds retried on fieldLog (${FieldLoad.docs(retried.fieldLog)} docs each)`,
         );
         for (const id of [PUSH, SETTLE])
           this.gate.check(
             cost(ours, id) <= bound * cost(small, id),
-            `load 19 ${writers} writers rep ${rep}: ${id} reads ${cost(small, id).toFixed(2)} documents per keystroke at ${small.pushes} and ${cost(ours, id).toFixed(2)} at ${ours.pushes}, past the log factor ${bound.toFixed(2)}`,
+            `${this.#load(19)} ${writers} writers rep ${rep}: ${id} reads ${cost(small, id).toFixed(2)} documents per keystroke at ${small.pushes} and ${cost(ours, id).toFixed(2)} at ${ours.pushes}, past the log factor ${bound.toFixed(2)}`,
           );
       }
       FieldLog.print(
@@ -353,7 +369,7 @@ export class FieldLoad {
 
   async jobs(): Promise<void> {
     const KEYSTROKES = 500;
-    const author = await this.gate.note();
+    const author = await this.gate.note(this.field);
     const read = async () => {
       const held = { count: 0, bytes: 0 };
       for (let cursor: string | null = null; ;) {
@@ -381,7 +397,7 @@ export class FieldLoad {
     });
     const settles = spent.get(SETTLE)?.runs ?? 0;
     const after = await read();
-    await this.gate.converged(author, "load 20");
+    await this.gate.converged(author, this.#load(20));
     const count = after.count - before.count;
     const bytes = after.bytes - before.bytes;
     FieldLog.print(

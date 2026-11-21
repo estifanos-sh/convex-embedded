@@ -27,7 +27,7 @@
 
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
-use crate::v2::codec::{opt_value, read_opt_value};
+use crate::codec::{opt_value, read_opt_value};
 
 use super::codec::{self, Names};
 use super::fold::Edited;

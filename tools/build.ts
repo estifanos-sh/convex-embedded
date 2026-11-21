@@ -599,8 +599,8 @@ const clippyWasm = async (): Promise<void> => {
 };
 
 /**
- * The browser benches' module (`crates/bench`: the merge race's replay and the log-structured
- * engine's C ABI), through the shipped browser module's pipeline.
+ * The browser benches' module (`crates/bench`: the log-structured engine's C ABI), through the
+ * shipped browser module's pipeline.
  */
 const bench = (): string => {
   const name = "release-wasm";
@@ -1563,7 +1563,7 @@ const built = (artifact: string): void => {
 const USAGE = `usage: node tools/build.ts <artifact>
   wasm [--names|--heap]  the browser module into dist/wasm (--names, --heap: target/names, target/heap; never packed)
   native [--heap]        the Node addon into dist/native/<target> (--heap: target/heap/native)
-  bench                  the browser benches' module (merge replay, LSM engine), into dist/bench
+  bench                  the browser benches' module (the LSM engine), into dist/bench
   hosts                  type-check the Swift and Kotlin libraries (swiftc, gradle compileDebugKotlin)
   mobile <ios|android|eas|verify|verify:ios|verify:android> [--prepare] [--dry-run]
          [--release <version> <dir>]

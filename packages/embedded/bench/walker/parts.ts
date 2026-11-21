@@ -17,7 +17,7 @@ import { Fold } from "../../src/sequence/fold/field";
 import type { Side } from "../../src/sequence/fold/row";
 import { type Id, Writer } from "../../src/sequence/id";
 import { writePath } from "../../src/sequence/op";
-import { Writers } from "../../src/sequence/v2/codec";
+import { Writers } from "../../src/sequence/codec";
 import { Values } from "../../src/sequence/values";
 import { type Scene, Typing } from "./sown";
 import type { Paged, Root, Sown as SownLaw } from "../../../../docs/spec/fields/log.yaml";

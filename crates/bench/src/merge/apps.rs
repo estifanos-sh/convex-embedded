@@ -82,18 +82,6 @@ pub(crate) fn mutate(kind: &str, value: &Value, params: [u32; 4]) -> Value {
     }
 }
 
-/// The handler a divergent push runs on the deployment: the same mutation with other arguments,
-/// so its write differs from the device's and the record settles as Head.
-#[must_use]
-pub(crate) const fn diverge(params: [u32; 4]) -> [u32; 4] {
-    [
-        params[0],
-        params[1] ^ 1,
-        params[2].wrapping_add(1),
-        params[3],
-    ]
-}
-
 fn set(value: &Value, key: &str, to: Value) -> Value {
     let mut out = value.clone();
     if let Value::Object(fields) = &mut out {

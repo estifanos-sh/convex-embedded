@@ -1,0 +1,641 @@
+//! The engine's cost laws on the chunk core the product runs for plain
+//! kinds: the device's held field (`storage::held::{Chars, Containers}`) and the deployment's fold
+//! of its records, each counted at `n` and `10n` and printed as the `gate` lines `run.ts --race
+//! scale` reads. A row is flat when its count at `10n` is at most twice its count at `n`.
+//!
+//! - `assigns` (Q7), `members` (Q8), `plain appends` (Q17): the write law's diff of a one-field
+//!   write against a map of `n` plain fields, one more member against a set of `n` and one value
+//!   appended to a list of `n` plain values, in allocations.
+//! - `tree place` (Q15): a node added to a tree of `n` plain nodes, the write's fold apart from
+//!   its diff (the whole-value write floor), in allocations and bytes.
+//! - `settle` (Q9): a record moving `k` items of a list of plain values, each dropped since by
+//!   another writer, folded by the deployment after that writer's: linear in `k`.
+//! - `list append` (G19): a value appended to a list of 100 and of 8,192 plain values, folded and
+//!   flushed: the documents written flat, and their bytes at most that many of the largest.
+//! - `tree move` (G20): a node with a 1-node and with a 1,000-node subtree moved under another
+//!   root: the fold's allocations and the documents and bytes its flush writes, within 2x.
+//! - `churn` (G21): texts typed to 10k and 100k chars at random places, then deleted back to 1k,
+//!   each record folded as the device folds its own: the chunks, router entries, pieces and bytes
+//!   it holds after, and a keystroke's steps, within 2x of a text typed to 1k afresh.
+//! - `keystroke` and `seeded keystroke` (20): a keystroke into a text `n` long that the device
+//!   installed from the deployment's bounded chunks, and into one it holds as its seed, in bytes
+//!   allocated.
+//! - `scatter` (S1) and `paged` (S3): `n` remote inserts scattered over a 100,000- and a
+//!   3,000,000-char text, folded in one call and landing on the device as one jump: per insert,
+//!   the view's steps and the allocations.
+//! - `leaves` (Q10): a value of `n` and `10n` bytes written by a set add, a map assign, a list
+//!   insert and a tree node's placement: the bytes allocated and the peak grow by at most the
+//!   original copies of the encoding's growth, and the allocations stay equal.
+
+use sequence::Kind;
+use sequence::chunk::fold::Bound;
+use sequence::chunk::key::{Author, Key, Who};
+use sequence::chunk::mint::mint;
+use sequence::chunk::op::Op;
+use sequence::chunk::text::Span;
+use storage::held::{Chars, Containers, Flush, Mutation};
+use value::{Object, Value};
+
+use super::heldkinds::Hosted;
+use super::replica::Deployment;
+use super::world::{Out, Random, fault, writer};
+use crate::HEAP;
+use crate::scale::gate;
+
+const BOUND: Bound = Bound {
+    bytes: 4096,
+    chars: usize::MAX,
+    runs: Bound::RUNS,
+};
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "a harness: every store error becomes its report"
+)]
+fn held(error: storage::StorageError) -> String {
+    error.to_string()
+}
+
+fn int(at: usize) -> Value {
+    Value::Int64(i64::try_from(at).unwrap_or(i64::MAX))
+}
+
+fn wide(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
+}
+
+/// A field of `kind` seeded with `value`, its view folded and its seed's documents flushed, so a
+/// count after it is the write's alone.
+fn seeded(kind: Kind, value: &Value) -> Out<Containers> {
+    let mut field = Containers::seed(kind, value).map_err(held)?;
+    field.freshen().map_err(held)?;
+    field.read().map_err(held)?;
+    field.flush().map_err(held)?;
+    Ok(field)
+}
+
+/// The documents a flush writes and their bytes, the largest apart; its records aside.
+fn written(flush: &Flush) -> (u64, u64, u64) {
+    let sizes: Vec<u64> = flush
+        .docs
+        .iter()
+        .map(|(_, _, _, bytes)| wide(bytes.as_ref().map_or_default(Vec::len)))
+        .collect();
+    (
+        wide(sizes.len()),
+        sizes.iter().sum(),
+        sizes.iter().copied().max().unwrap_or(0),
+    )
+}
+
+/// Every unit of a flat gate, `<= 2x`.
+fn flat(item: &str, name: &str, (n, m): (u64, u64), units: &[(&str, u64, u64)]) -> Vec<String> {
+    units
+        .iter()
+        .filter(|(_, at, at_m)| *at > 0 || *at_m > 0)
+        .map(|(unit, at, at_m)| {
+            gate(
+                item,
+                name,
+                unit,
+                (n, m),
+                (*at, *at_m),
+                "<= 2x",
+                *at_m <= 2 * (*at).max(1),
+            )
+        })
+        .collect()
+}
+
+/// The allocations the diff of `written` makes against a field of `kind` holding `value`.
+fn diffed(kind: Kind, value: &Value, written: &Value) -> Out<u64> {
+    let mut field = seeded(kind, value)?;
+    let version = field.sequence;
+    let (usage, edits) = HEAP.measure(|| field.diffed(written, version, 0));
+    if edits
+        .map_err(held)?
+        .iter()
+        .all(|edited| edited.ops.is_empty())
+    {
+        return Err("the write authors nothing".to_owned());
+    }
+    Ok(usage.blocks)
+}
+
+fn assigns(n: usize) -> Out<u64> {
+    let name = |at: usize| format!("k{at:08}");
+    let mut fields = Object::with_capacity(n);
+    for at in 0..n {
+        fields.insert(name(at).as_str(), Value::String(format!("value {at}")));
+    }
+    let held = Value::Object(fields.clone());
+    fields.insert(name(n / 2).as_str(), Value::String("anew".to_owned()));
+    diffed(Kind::Map(Vec::new()), &held, &Value::Object(fields))
+}
+
+fn members(n: usize) -> Out<u64> {
+    let member = |at: usize| Value::String(format!("member {at:08}"));
+    let held: Vec<Value> = (0..n).map(member).collect();
+    let mut written = held.clone();
+    written.push(Value::String("member another".to_owned()));
+    diffed(Kind::Set, &Value::Array(held), &Value::Array(written))
+}
+
+fn appends(n: usize) -> Out<u64> {
+    let held: Vec<Value> = (0..n).map(int).collect();
+    let written = Value::Array(held.iter().cloned().chain([int(n)]).collect());
+    diffed(
+        Kind::List(Box::new(Kind::Value)),
+        &Value::Array(held),
+        &written,
+    )
+}
+
+fn tree() -> Kind {
+    Kind::Tree(Box::new(Kind::Map(Vec::new())))
+}
+
+fn node(v: usize, children: Vec<Value>) -> Value {
+    let mut node = Object::with_capacity(2);
+    node.insert("children", Value::Array(children));
+    node.insert("v", int(v));
+    Value::Object(node)
+}
+
+fn roots(value: Value) -> Out<Vec<Value>> {
+    match value {
+        Value::Array(roots) => Ok(roots),
+        _ => Err("a tree that reads as no array".to_owned()),
+    }
+}
+
+/// What writing `written` to `field` costs past its diff: the fold's allocations and bytes, and
+/// the documents and bytes its record's own fold then flushes.
+struct Placed {
+    blocks: u64,
+    bytes: u64,
+    docs: u64,
+    written: u64,
+    largest: u64,
+}
+
+fn placed(field: &mut Containers, written: &Value) -> Out<Placed> {
+    let version = field.sequence;
+    let (diff, edits) = HEAP.measure(|| field.diffed(written, version, 0));
+    edits.map_err(held)?;
+    let (usage, wrote) = HEAP.measure(|| field.write(written, version, 0, Mutation::default()));
+    let counter = wrote.map_err(held)?.ok_or("the write authors nothing")?;
+    field.fold(counter).map_err(held)?;
+    let (docs, bytes, largest) = written_by(field)?;
+    Ok(Placed {
+        blocks: usage.blocks.saturating_sub(diff.blocks),
+        bytes: usage.allocated.saturating_sub(diff.allocated),
+        docs,
+        written: bytes,
+        largest,
+    })
+}
+
+fn written_by(field: &mut Containers) -> Out<(u64, u64, u64)> {
+    Ok(written(&field.flush().map_err(held)?))
+}
+
+fn places(n: usize) -> Out<Placed> {
+    let mut field = seeded(
+        tree(),
+        &Value::Array((0..n).map(|at| node(at, Vec::new())).collect()),
+    )?;
+    let mut roots = roots(field.read().map_err(held)?)?;
+    roots.insert(n / 2, node(n, Vec::new()));
+    placed(&mut field, &Value::Array(roots))
+}
+
+/// A list of `2k` plain values; another writer drops its first `k`, then a record authored before
+/// that drop reverses them. Answers the allocations and bytes of the second record's fold.
+fn settle(k: usize) -> Out<(u64, u64)> {
+    let base: Vec<Value> = (0..2 * k).map(int).collect();
+    let kind = Kind::List(Box::new(Kind::Value));
+    let mut author = seeded(kind.clone(), &Value::Array(base.clone()))?;
+    let mut other = seeded(kind, &Value::Array(base.clone()))?;
+    let mut hosted = Hosted::new(&author);
+    let sent = |field: &mut Containers, written: Vec<Value>| -> Out<(i64, Vec<_>)> {
+        let version = field.sequence;
+        field
+            .write(&Value::Array(written), version, 0, Mutation::default())
+            .map_err(held)?
+            .ok_or("the write authors nothing")?;
+        field.mint(1);
+        field.send(1).pop().ok_or_else(|| "nothing sent".to_owned())
+    };
+    let (dropping, drops) = sent(&mut other, base.get(k..).unwrap_or_default().to_vec())?;
+    let mut reversed = base;
+    if let Some(head) = reversed.get_mut(..k) {
+        head.reverse();
+    }
+    let (reversing, moves) = sent(&mut author, reversed)?;
+    hosted.fold(&[(2, dropping, drops)])?;
+    let (usage, folded) = HEAP.measure(|| hosted.fold(&[(1, reversing, moves)]));
+    folded?;
+    Ok((usage.blocks, usage.allocated))
+}
+
+/// A value appended to a list of `n` plain values: the documents its fold flushes, their bytes
+/// and the largest.
+fn appended(n: usize) -> Out<(u64, u64, u64)> {
+    let held: Vec<Value> = (0..n).map(int).collect();
+    let mut field = seeded(
+        Kind::List(Box::new(Kind::Value)),
+        &Value::Array(held.clone()),
+    )?;
+    let written = Value::Array(held.into_iter().chain([int(n)]).collect());
+    let placed = placed(&mut field, &written)?;
+    Ok((placed.docs, placed.written, placed.largest))
+}
+
+/// Two roots, the first holding `subtree` children: the first moved under the second.
+fn moved(subtree: usize) -> Out<Placed> {
+    let children = (0..subtree).map(|at| node(at + 2, Vec::new())).collect();
+    let value = Value::Array(vec![node(0, children), node(1, Vec::new())]);
+    let mut field = seeded(tree(), &value)?;
+    let mut roots = roots(field.read().map_err(held)?)?;
+    let first = roots.remove(0);
+    let Some(Value::Object(second)) = roots.first_mut() else {
+        return Err("a second root".to_owned());
+    };
+    second.insert("children", Value::Array(vec![first]));
+    placed(&mut field, &Value::Array(roots))
+}
+
+/// A text the device folds its own keystrokes into: typed to `peak` chars at random places, then
+/// deleted at random places back to `kept`.
+fn churned(peak: usize, kept: usize) -> Out<Chars> {
+    let mut random = Random::new(29);
+    let mut field = Chars::seed("").map_err(held)?;
+    let shown = |field: &Chars| usize::try_from(field.view.total().shown).unwrap_or(0);
+    while shown(&field) < peak {
+        let at = wide(random.below(shown(&field) + 1));
+        let counter = field.insert(at, "x").map_err(held)?;
+        field.fold(counter).map_err(held)?;
+    }
+    while shown(&field) > kept {
+        let at = wide(random.below(shown(&field)));
+        let counter = field.delete(at, 1).map_err(held)?;
+        field.fold(counter).map_err(held)?;
+    }
+    Ok(field)
+}
+
+/// What a churned text holds: its chunks, router entries, pieces and chunk bytes, and the steps
+/// of 100 keystrokes at random places after.
+fn holds(mut field: Chars) -> Out<[u64; 5]> {
+    let flush = field.flush().map_err(held)?;
+    let (docs, bytes, _) = written(&flush);
+    let entries = wide(field.view.router.entries().len());
+    let pieces = wide(field.view.tree.units());
+    let mut random = Random::new(31);
+    let steps = field.view.tree.steps();
+    for _ in 0..100 {
+        let n = usize::try_from(field.view.total().shown).unwrap_or(0);
+        field.insert(wide(random.below(n + 1)), "y").map_err(held)?;
+    }
+    Ok([
+        docs,
+        entries,
+        pieces,
+        bytes,
+        field.view.tree.steps() - steps,
+    ])
+}
+
+fn churn() -> Out<Vec<String>> {
+    let fresh = holds(churned(1_000, 1_000)?)?;
+    let small = holds(churned(10_000, 1_000)?)?;
+    let large = holds(churned(100_000, 1_000)?)?;
+    let units = [
+        "chunks",
+        "router entries",
+        "pieces",
+        "chunk bytes",
+        "steps of 100 keystrokes",
+    ];
+    Ok(units
+        .iter()
+        .zip(fresh.iter().zip(small.iter().zip(large.iter())))
+        .map(|(unit, (fresh, (at, at_m)))| {
+            gate(
+                "G21",
+                "churn",
+                unit,
+                (10_000, 100_000),
+                (*at, *at_m),
+                &format!("<= 2x a text typed to 1k afresh ({fresh})"),
+                *at <= 2 * (*fresh).max(1) && *at_m <= 2 * (*fresh).max(1),
+            )
+        })
+        .collect())
+}
+
+/// One insert of `len` chars at `at` of the deployment's head, minted as `counter`'s writer would.
+fn inserted(deployment: &Deployment, at: usize, counter: &mut i64) -> Out<Vec<Op>> {
+    let head = deployment.field.head().text;
+    let left = at.checked_sub(1).and_then(|index| head.at(index));
+    let right = head.at(at);
+    let left = left.as_ref().map(|span| Key::char(&span.run, span.off));
+    let right = right.as_ref().map(|span| Key::char(&span.run, span.off));
+    let minted = mint(
+        left.as_ref(),
+        right.as_ref(),
+        1,
+        Author::device(Who::OWN),
+        counter,
+        &deployment.field.router,
+    )
+    .map_err(fault)?;
+    Ok(vec![Op::Insert {
+        spans: vec![Span {
+            run: minted.run,
+            off: minted.off,
+            len: 1,
+        }],
+        text: "k".to_owned(),
+    }])
+}
+
+/// A text `long` chars long on the deployment and on a device, one insert of another writer's
+/// folded and landed so the seed's chunk is cut under the bound; then `n` more at ranks spread
+/// over it in an order that scatters them, folded in one call: what that landing cost the device,
+/// per insert: its view's steps, and the allocations.
+fn landed(long: usize, n: usize) -> Out<(u64, u64)> {
+    let seed = ".".repeat(long);
+    let mut field = Chars::seed(&seed).map_err(held)?;
+    let mut deployment = Deployment::new(&seed, BOUND);
+    let other = writer(2);
+    let mut counter = 0i64;
+    let ops = inserted(&deployment, long / 2, &mut counter)?;
+    deployment.queue(other, counter, ops);
+    let folded = deployment.fold()?;
+    field
+        .jump(folded.router, &folded.chunks, folded.made, None, &[])
+        .map_err(held)?;
+    let gap = long / n;
+    for at in 0..n {
+        let ops = inserted(&deployment, (at * 7_919) % n * gap, &mut counter)?;
+        deployment.queue(other, counter, ops);
+    }
+    let folded = deployment.fold()?;
+    let steps = field.view.tree.steps();
+    let (usage, jumped) =
+        HEAP.measure(|| field.jump(folded.router, &folded.chunks, folded.made, None, &[]));
+    jumped.map_err(held)?;
+    if field.render() != deployment.field.head().text.render() {
+        return Err(format!(
+            "{long} chars, {n} inserts: the device's view is not the head"
+        ));
+    }
+    let n = wide(n);
+    Ok((
+        (field.view.tree.steps() - steps).div_ceil(n),
+        usage.blocks.div_ceil(n),
+    ))
+}
+
+/// A text `long` chars long the device installed from the deployment's chunks under the bound,
+/// or, `seeded`, holds as its seed: the mean allocations and bytes of 20 keystrokes at random
+/// places.
+fn keystrokes(long: usize, seeded: bool) -> Out<(u64, u64)> {
+    let seed = ".".repeat(long);
+    let mut field = Chars::seed(&seed).map_err(held)?;
+    if !seeded {
+        let mut deployment = Deployment::new(&seed, BOUND);
+        let mut counter = 0i64;
+        let ops = inserted(&deployment, long / 2, &mut counter)?;
+        deployment.queue(writer(2), counter, ops);
+        let folded = deployment.fold()?;
+        field
+            .jump(folded.router, &folded.chunks, folded.made, None, &[])
+            .map_err(held)?;
+    }
+    let mut random = Random::new(37);
+    let (mut blocks, mut bytes) = (0, 0);
+    for _ in 0..20 {
+        let at = wide(random.below(long));
+        let (usage, typed) = HEAP.measure(|| field.insert(at, "x"));
+        typed.map_err(held)?;
+        blocks += usage.blocks;
+        bytes += usage.allocated;
+    }
+    Ok((blocks.div_ceil(20), bytes.div_ceil(20)))
+}
+
+/// What a write of a value of `n` bytes allocates into an empty field of each kind, and the
+/// value's encoding's size.
+fn leaves(n: usize) -> Out<Vec<(&'static str, heap::Usage, u64)>> {
+    let value = Value::Bytes(vec![7; n]);
+    let size = wide(value.encode().len());
+    let mut map = Object::with_capacity(1);
+    map.insert("k", value.clone());
+    let mut tree_node = Object::with_capacity(1);
+    tree_node.insert("v", value.clone());
+    let mut out = Vec::new();
+    for (name, kind, written) in [
+        ("set add", Kind::Set, Value::Array(vec![value.clone()])),
+        ("map assign", Kind::Map(Vec::new()), Value::Object(map)),
+        (
+            "list insert",
+            Kind::List(Box::new(Kind::Value)),
+            Value::Array(vec![value]),
+        ),
+        (
+            "tree node",
+            tree(),
+            Value::Array(vec![Value::Object(tree_node)]),
+        ),
+    ] {
+        let mut field = Containers::empty(kind).map_err(held)?;
+        field.freshen().map_err(held)?;
+        let version = field.sequence;
+        let (usage, wrote) =
+            HEAP.measure(|| field.write(&written, version, 0, Mutation::default()));
+        wrote.map_err(held)?.ok_or("the write authors nothing")?;
+        out.push((name, usage, size));
+    }
+    Ok(out)
+}
+
+fn leaf_lines(n: usize) -> Out<Vec<String>> {
+    let (small, large) = (leaves(n)?, leaves(10 * n)?);
+    let mut out = Vec::new();
+    for ((name, small, small_size), (_, large, large_size)) in small.into_iter().zip(large) {
+        let copies = match name {
+            "map assign" => 1,
+            "tree node" => 3,
+            _ => 2,
+        };
+        let grown = large_size.saturating_sub(small_size);
+        let bound = format!("<= {copies}x the encoding's growth");
+        let sizes = (wide(n), wide(10 * n));
+        for (unit, at, at_m) in [
+            ("bytes allocated", small.allocated, large.allocated),
+            ("peak bytes", small.peak, large.peak),
+        ] {
+            out.push(gate(
+                "Q10",
+                name,
+                unit,
+                sizes,
+                (at, at_m),
+                &bound,
+                at_m.saturating_sub(at) <= copies * grown,
+            ));
+        }
+        out.push(gate(
+            "Q10",
+            name,
+            "allocations",
+            sizes,
+            (small.blocks, large.blocks),
+            "equal",
+            small.blocks == large.blocks,
+        ));
+    }
+    Ok(out)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the laws in the order they print, each at its two sizes"
+)]
+fn lines() -> Out<Vec<String>> {
+    let mut out = Vec::new();
+    out.extend(flat(
+        "Q7",
+        "assigns",
+        (100, 1_000),
+        &[("allocations", assigns(100)?, assigns(1_000)?)],
+    ));
+    out.extend(flat(
+        "Q8",
+        "members",
+        (500, 5_000),
+        &[("allocations", members(500)?, members(5_000)?)],
+    ));
+    out.extend(flat(
+        "Q17",
+        "plain appends",
+        (800, 8_000),
+        &[("allocations", appends(800)?, appends(8_000)?)],
+    ));
+    let (small, large) = (places(600)?, places(6_000)?);
+    out.extend(flat(
+        "Q15",
+        "tree place",
+        (600, 6_000),
+        &[
+            ("allocations", small.blocks, large.blocks),
+            ("bytes allocated", small.bytes, large.bytes),
+        ],
+    ));
+    let (small, large) = (settle(1_000)?, settle(10_000)?);
+    for (unit, at, at_m) in [
+        ("allocations", small.0, large.0),
+        ("bytes allocated", small.1, large.1),
+    ] {
+        out.push(gate(
+            "Q9",
+            "settle",
+            unit,
+            (1_000, 10_000),
+            (at, at_m),
+            "<= 20x",
+            at_m <= 20 * at.max(1),
+        ));
+    }
+    let (small, large) = (appended(100)?, appended(8_192)?);
+    out.extend(flat(
+        "G19",
+        "list append",
+        (100, 8_192),
+        &[("documents written", small.0, large.0)],
+    ));
+    out.push(gate(
+        "G19",
+        "list append",
+        "bytes written",
+        (100, 8_192),
+        (small.1, large.1),
+        "<= documents x the largest",
+        small.1 <= small.0 * small.2 && large.1 <= large.0 * large.2,
+    ));
+    let (small, large) = (moved(1)?, moved(1_000)?);
+    out.extend(flat(
+        "G20",
+        "tree move",
+        (1, 1_000),
+        &[
+            ("allocations", small.blocks, large.blocks),
+            ("bytes allocated", small.bytes, large.bytes),
+            ("documents written", small.docs, large.docs),
+            ("bytes written", small.written, large.written),
+        ],
+    ));
+    out.extend(churn()?);
+    let (small, large) = (keystrokes(100_000, false)?, keystrokes(1_000_000, false)?);
+    out.extend(flat(
+        "20",
+        "keystroke",
+        (100_000, 1_000_000),
+        &[
+            ("allocations", small.0, large.0),
+            ("bytes allocated", small.1, large.1),
+        ],
+    ));
+    let (small, large) = (keystrokes(100_000, true)?, keystrokes(1_000_000, true)?);
+    out.extend(flat(
+        "20",
+        "seeded keystroke",
+        (100_000, 1_000_000),
+        &[
+            ("allocations", small.0, large.0),
+            ("bytes allocated", small.1, large.1),
+        ],
+    ));
+    let (small, large) = (landed(100_000, 18)?, landed(100_000, 180)?);
+    out.extend(flat(
+        "S1",
+        "scatter",
+        (18, 180),
+        &[
+            ("view steps", small.0, large.0),
+            ("allocations", small.1, large.1),
+        ],
+    ));
+    let (small, large) = (landed(3_000_000, 10)?, landed(3_000_000, 100)?);
+    out.extend(flat(
+        "S3",
+        "paged",
+        (10, 100),
+        &[
+            ("view steps", small.0, large.0),
+            ("allocations", small.1, large.1),
+        ],
+    ));
+    out.extend(leaf_lines(1_000)?);
+    Ok(out)
+}
+
+/// Prints every law's lines; red when any is.
+pub(super) fn run() -> Out<()> {
+    let lines = lines()?;
+    let red: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.ends_with("\"pass\":false}"))
+        .collect();
+    for line in &lines {
+        println!("{line}");
+    }
+    if red.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("chunk laws: {} red", red.len()))
+    }
+}

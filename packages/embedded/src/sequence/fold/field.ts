@@ -12,8 +12,8 @@ import { type Edit, type Path, type Step, child, readPath, writePath } from "../
 import { type Kind, Schema } from "../schema";
 import { Sorted } from "../sorted";
 import { Values } from "../values";
-import { Writers } from "../v2/codec";
-import { Mint } from "../v2/mint";
+import { Writers } from "../codec";
+import { Mint } from "../mint";
 import { Jobs, type Standing } from "./jobs";
 import { Count, Mapping, Members, Register } from "./keyed";
 import { List } from "./list";

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 
-import { type Json, load, record, records, text } from "./json.ts";
+import { type Json, load, records, text } from "./json.ts";
 import { Table } from "./table.ts";
 
 const SEQUENTIAL =
@@ -134,347 +134,6 @@ export const mergeTable = (path: string): Table | undefined => {
   );
 };
 
-const PORTS = ["native", "wasm", "ts"] as const;
-const KEYS = [
-  "records",
-  "ops",
-  "digest",
-  "edits",
-  "text",
-  "root",
-  "roots",
-  "rootsRead",
-  "pages",
-  "parted",
-  "dropped",
-  "purged",
-  "ordinals",
-  "opsDigest",
-  "voided",
-  "cuts",
-  "overlays",
-  "indexed",
-  "framed",
-  "visits",
-  "visitsMost",
-  "scanned",
-  "scannedMost",
-  "ownMost",
-] as const;
-/** The spike S2 checks (ARCHITECTURE.md §5 a, b, d, e, g) a line fails on when any parted. */
-const CHECKS = [
-  "cutsParted",
-  "forksParted",
-  "overlaysParted",
-  "dropsParted",
-  "indexParted",
-] as const;
-/** What the same-origin generator's lines must agree on across the ports. */
-const ORIGIN = [
-  "origin",
-  "k",
-  "records",
-  "text",
-  "root",
-  "indexed",
-  "indexParted",
-  "framed",
-  "visits",
-  "visitsMost",
-  "scanned",
-  "scannedMost",
-  "ownMost",
-  "summaries",
-  "indexBytes",
-  "parted",
-  "converged",
-] as const;
-
-const lines = (output: string): Json[] =>
-  output
-    .split("\n")
-    .filter((line) => line.trim() !== "")
-    .flatMap((line) => {
-      const parsed: unknown = JSON.parse(line);
-      return record(parsed) ? [parsed] : [];
-    });
-
-/**
- * The v2 engine's ports driving the same traces, one JSON line per trace each: Rust native and
- * for `wasm32-wasip1` under Node's WASI (`crates/bench/src/merge/parity.rs v2`) and TypeScript
- * (`bench/walker.ts v2`). A trace agrees when every port placed the same canonical ops and
- * reached the same text and roots, no device parted from the head, every device converged, and
- * the TypeScript head reopened from its pages parted on nothing (`lazy`).
- */
-export class Engine {
-  readonly config: string;
-  readonly traces: readonly (readonly Json[])[];
-
-  constructor(config: string, outputs: readonly string[]) {
-    const ports = outputs.map(lines);
-    const count = Math.max(...ports.map((port) => port.length));
-    if (ports.some((port) => port.length !== count)) {
-      throw new Error(
-        `the v2 engine's ports printed ${ports.map((port) => port.length).join("/")} lines`,
-      );
-    }
-    this.config = config;
-    this.traces = Array.from({ length: count }, (_, index) =>
-      ports.map((port) => port[index]).filter((line): line is Json => line !== undefined),
-    );
-  }
-
-  static agrees(traces: readonly Json[]): boolean {
-    const [first] = traces;
-    if (first === undefined) return false;
-    const converged = `${text(first.writers)}/${text(first.writers)}`;
-    return traces.every(
-      (line) =>
-        KEYS.every((key) => JSON.stringify(line[key]) === JSON.stringify(first[key])) &&
-        line.parted === 0 &&
-        line.rootsParted === 0 &&
-        CHECKS.every((key) => (line[key] ?? 0) === 0) &&
-        (line.lazy ?? 0) === 0 &&
-        line.converged === converged,
-    );
-  }
-
-  /** The traces the ports part on, or on which a device parted or did not converge. */
-  get failures(): string[] {
-    return this.traces.filter((each) => !Engine.agrees(each)).map((each) => text(each[0]?.trace));
-  }
-
-  table(generated: string): Table {
-    const row = (name: string, traces: readonly (readonly Json[])[]): string[] => {
-      const agree = traces.filter((each) => Engine.agrees(each)).length;
-      const converged = traces.filter(
-        (each) => each[0]?.converged === `${text(each[0]?.writers)}/${text(each[0]?.writers)}`,
-      ).length;
-      const sum = (read: (each: readonly Json[]) => number): string =>
-        Table.number(traces.reduce((total, each) => total + read(each), 0));
-      return [
-        name,
-        sum((each) => Number(each[0]?.records)),
-        sum((each) => Number(each[0]?.ops)),
-        `${agree}/${traces.length}`,
-        `${converged}/${traces.length}`,
-        ...PORTS.map((_, port) => sum((each) => Number(each[port]?.ms))),
-      ];
-    };
-    const histories = this.traces.filter((each) => text(each[0]?.trace).includes(generated));
-    const rows = this.traces
-      .filter((each) => !text(each[0]?.trace).includes(generated))
-      .map((each) => row(basename(text(each[0]?.trace), ".json"), [each]));
-    if (histories.length > 0) rows.push(row(`${histories.length} generated histories`, histories));
-    return new Table(
-      ["trace", "records", "ops", "agree", "converged", ...PORTS.map((port) => `${port} ms`)],
-      rows,
-      `v2 engine parity, ${this.config}: Rust native and wasm and TypeScript`,
-      [1, 2, 5, 6, 7],
-    );
-  }
-}
-
-/**
- * The same-origin generator run by each port: `k` devices' records at one left origin. A line
- * agrees when every port printed it alike, the order's descents placed as the scan at every insert
- * and the devices converged. A placement's visits are a fixed number of root-to-leaf descents, so
- * what may grow with `k` is their depth: the most visits past those at `k = 2` stay within
- * `2 log2 k + 2` less its value at 2, where the scan's comparisons grow as `k`.
- */
-export class Origin {
-  readonly lines: readonly (readonly Json[])[];
-
-  constructor(outputs: readonly string[]) {
-    const ports = outputs.map(lines);
-    const count = Math.max(...ports.map((port) => port.length));
-    this.lines = Array.from({ length: count }, (_, index) =>
-      ports.map((port) => port[index]).filter((line): line is Json => line !== undefined),
-    );
-  }
-
-  /** The most visits of `kind`'s line at `k = 2`, from which a line's growth is counted. */
-  #floor(kind: unknown): number {
-    const line = this.lines.find((each) => each[0]?.origin === kind && each[0]?.k === 2);
-    return Number(line?.[0]?.visitsMost ?? 0);
-  }
-
-  #grown(first: Json): number {
-    return Number(first.visitsMost) - this.#floor(first.origin);
-  }
-
-  agrees(lines: readonly Json[]): boolean {
-    const [first] = lines;
-    if (first === undefined || lines.length !== PORTS.length) return false;
-    return (
-      lines.every((line) =>
-        ORIGIN.every((key) => JSON.stringify(line[key]) === JSON.stringify(first[key])),
-      ) &&
-      first.indexParted === 0 &&
-      first.parted === 0 &&
-      first.converged === `${text(first.k)}/${text(first.k)}` &&
-      (Number(first.k) < 2 || this.#grown(first) <= Number(first.bound) - 4)
-    );
-  }
-
-  get failures(): string[] {
-    return this.lines
-      .filter((each) => !this.agrees(each))
-      .map((each) => `origin ${text(each[0]?.origin)} k=${text(each[0]?.k)}`);
-  }
-
-  table(): Table {
-    const rows = this.lines.map((each) => {
-      const [first] = each;
-      return [
-        text(first?.origin),
-        text(first?.k),
-        text(first?.scanned),
-        text(first?.scannedMost),
-        text(first?.visitsMost),
-        first === undefined || Number(first.k) < 2 ? "" : text(this.#grown(first)),
-        text(first?.bound),
-        text(first?.ownMost),
-        text(first?.summaries),
-        text(first?.indexBytes),
-        this.agrees(each) ? "yes" : "no",
-      ];
-    });
-    return new Table(
-      [
-        "origin",
-        "k",
-        "scanned",
-        "most scanned",
-        "most visits",
-        "past k=2",
-        "2 log2 k + 2",
-        "most own",
-        "summaries",
-        "earliest bytes",
-        "agree",
-      ],
-      rows,
-      "same-origin placement: the scan's comparisons beside the order's descents",
-      [1, 2, 3, 4, 5, 6, 7, 8, 9],
-    );
-  }
-}
-
-/**
- * Model A on the v2 field ported twice (`crates/bench/src/merge/kinds.rs`, `bench/walker.ts
- * kinds`), run over the same concurrent histories. Each prints one line per event of a history
- * and ends with whether every device converged and how many checks failed. A history agrees
- * when both ports printed the same lines, it converged, no check failed and every reopen matched.
- */
-export class Kinds {
-  static readonly SCHEMAS = [
-    "count",
-    "cell",
-    "set",
-    "map",
-    "text",
-    "rich",
-    "list",
-    "tree",
-    "cycle",
-    "doc",
-    "ids",
-    "optional",
-  ] as const;
-  /** Histories per schema: (seed, steps, writers), two to eight writers. */
-  static readonly HISTORIES = Array.from({ length: 14 }, (_, index) => {
-    const seed = index + 2;
-    return [seed, 250, (seed % 7) + 2] as const;
-  });
-
-  readonly histories: readonly [string, readonly string[], readonly string[]][];
-
-  constructor(rust: string, typescript: string) {
-    this.histories = Kinds.paired(rust, typescript);
-  }
-
-  /** Each path's lines from both ports, `<path> <line>` per line of their outputs. */
-  static paired(
-    rust: string,
-    typescript: string,
-  ): readonly [string, readonly string[], readonly string[]][] {
-    const [rusts, scripts] = [rust, typescript].map((output) => {
-      const found = new Map<string, string[]>();
-      for (const line of output.split("\n")) {
-        const space = line.indexOf(" ");
-        if (space < 0 || space === line.length - 1) continue;
-        const path = line.slice(0, space);
-        const held = found.get(path);
-        if (held === undefined) found.set(path, [line.slice(space + 1)]);
-        else held.push(line.slice(space + 1));
-      }
-      return found;
-    });
-    const paths = [...new Set([...(rusts?.keys() ?? []), ...(scripts?.keys() ?? [])])].sort();
-    return paths.map((path) => [path, rusts?.get(path) ?? [], scripts?.get(path) ?? []]);
-  }
-
-  static fields(rust: readonly string[]): Map<string, string> {
-    const last = rust.at(-1) ?? "";
-    return new Map(
-      last
-        .split(" ")
-        .slice(1)
-        .map((field) => {
-          const equals = field.indexOf("=");
-          return equals < 0 ? [field, ""] : [field.slice(0, equals), field.slice(equals + 1)];
-        }),
-    );
-  }
-
-  static agrees(rust: readonly string[], typescript: readonly string[]): boolean {
-    if (rust.length === 0 || rust.length !== typescript.length) return false;
-    if (rust.some((line, index) => line !== typescript[index])) return false;
-    if (!(rust.at(-1) ?? "").startsWith("end ")) return false;
-    const fields = Kinds.fields(rust);
-    const [reopened, reopens] = (fields.get("reopens") ?? "0/1").split("/");
-    return (
-      fields.get("converged") === "true" && fields.get("errors") === "0" && reopened === reopens
-    );
-  }
-
-  get failures(): string[] {
-    return this.histories
-      .filter(([, rust, script]) => !Kinds.agrees(rust, script))
-      .map(([path]) => path);
-  }
-
-  table(): Table {
-    const outcomes = ["merge", "head", "archived", "drops", "purges"];
-    const rows = Kinds.SCHEMAS.flatMap((schema) => {
-      const mine = this.histories.filter(([path]) => basename(path).startsWith(`${schema}-`));
-      if (mine.length === 0) return [];
-      const agree = mine.filter(([, rust, script]) => Kinds.agrees(rust, script)).length;
-      const totals = new Map<string, number>();
-      for (const [, rust] of mine) {
-        for (const [name, value] of Kinds.fields(rust)) {
-          if (/^\d+$/.test(value)) totals.set(name, (totals.get(name) ?? 0) + Number(value));
-        }
-      }
-      return [
-        [
-          schema,
-          `${agree}/${mine.length}`,
-          Table.number(mine.reduce((sum, [, rust]) => sum + rust.length, 0)),
-          ...outcomes.map((name) => Table.number(totals.get(name) ?? 0)),
-        ],
-      ];
-    });
-    return new Table(
-      ["schema", "agree", "lines", ...outcomes],
-      rows,
-      "Kinds parity: Rust and TypeScript, model A on the v2 field, 2-8 writers",
-      [1, 2, 3, 4, 5, 6, 7],
-    );
-  }
-}
-
 /**
  * The order-independent fold ported twice (`crates/bench/src/merge/fold.rs replay`, `bench/walker.ts
  * fold replay`), run over the same traces of rows, held rows, authored records, settlements,
@@ -496,7 +155,28 @@ export class Folds {
   readonly traces: readonly [string, readonly string[], readonly string[]][];
 
   constructor(rust: string, typescript: string) {
-    this.traces = Kinds.paired(rust, typescript);
+    this.traces = Folds.paired(rust, typescript);
+  }
+
+  /** Each path's lines from both ports, `<path> <line>` per line of their outputs. */
+  static paired(
+    rust: string,
+    typescript: string,
+  ): readonly [string, readonly string[], readonly string[]][] {
+    const [rusts, scripts] = [rust, typescript].map((output) => {
+      const found = new Map<string, string[]>();
+      for (const line of output.split("\n")) {
+        const space = line.indexOf(" ");
+        if (space < 0 || space === line.length - 1) continue;
+        const path = line.slice(0, space);
+        const held = found.get(path);
+        if (held === undefined) found.set(path, [line.slice(space + 1)]);
+        else held.push(line.slice(space + 1));
+      }
+      return found;
+    });
+    const paths = [...new Set([...(rusts?.keys() ?? []), ...(scripts?.keys() ?? [])])].sort();
+    return paths.map((path) => [path, rusts?.get(path) ?? [], scripts?.get(path) ?? []]);
   }
 
   static agrees(rust: readonly string[], typescript: readonly string[]): boolean {

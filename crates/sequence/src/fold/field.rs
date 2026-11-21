@@ -5,14 +5,14 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHasher};
 use value::{Limits, Object, Reader, Value, Writer as Bytes};
 
+use crate::codec::Writers;
 use crate::diff::Diff;
 use crate::error::Error;
 use crate::id::{Id, SAFE, Writer};
 use crate::key::Key;
+use crate::mint::Mint;
 use crate::op::{Change, Edit, Path, Step};
 use crate::schema::Kind;
-use crate::v2::Mint;
-use crate::v2::codec::Writers;
 use crate::values::Values;
 
 use super::Work;
@@ -2652,7 +2652,7 @@ impl Fold {
             out.u64(counter);
         };
         for (path, container) in containers.iter() {
-            Step::write(path, &mut out, &mut crate::v2::codec::Writers::default());
+            Step::write(path, &mut out, &mut crate::codec::Writers::default());
             let piece = Self::piece(rows, container, &dot);
             out.bytes(&piece);
         }
