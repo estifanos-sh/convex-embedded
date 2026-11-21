@@ -1,7 +1,7 @@
 //! The push lane (docs/spec/sync/push.yaml, Serial): the replica's queued mutations, each with the
 //! rows it logged, sent as one `embedded:push` batch call, and each answer settled in counter order.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use sequence::Writer;
@@ -142,6 +142,8 @@ struct Ready {
 struct Minting {
     entries: Vec<(String, i64)>,
     fence: bool,
+    /// Each field's last mint of the call: its counter and how many unsent records it minted.
+    cursors: BTreeMap<String, (i64, usize)>,
 }
 
 impl Minting {
@@ -159,11 +161,15 @@ impl Minting {
             if let Some(hosted) = hosted_id_of(store, &entry.table, &entry.row_id)? {
                 entry.row_id = hosted;
             }
+            let mut at = self.cursors.get(&entry.held).copied();
             let (ops, pair, fence) = fields.minted(&entry.held, |holds| {
-                held.minted(&mut holds.fields, &entry.held, entry.counter)
+                held.minted(&mut holds.fields, &entry.held, entry.counter, &mut at)
                     .map_err(|error| storage::StorageError::Invariant(error.to_string()))
             })?;
             self.fence |= fence;
+            if let Some(at) = at {
+                self.cursors.insert(entry.held.clone(), at);
+            }
             let mut rows = Vec::with_capacity(ops.len());
             for edited in ops {
                 let row = sequence::chunk::op::Row { ops: edited.ops }

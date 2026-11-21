@@ -706,23 +706,33 @@ impl Held {
     /// before it under this writer, the pair it keyed against, and whether this mint fences the
     /// call. The product's push lane sizes its calls by Convex's argument bound and its records
     /// bound and halves on a failure (docs/spec/sync/push.yaml, Untyped), so it mints a record's
-    /// held rows as it chooses the record, and [`Self::fly`] puts them on the wire.
+    /// held rows as it chooses the record, and [`Self::fly`] puts them on the wire. `cursor` is
+    /// the field's last mint of the call being sized, its counter and how many unsent records it
+    /// minted through: a call takes the unsent records in counter order, so the next is the one
+    /// after.
     pub fn minted(
         &mut self,
         fields: &mut Fields,
         name: &str,
         counter: i64,
+        cursor: &mut Option<(i64, usize)>,
     ) -> Out<(Vec<Edited>, Pair, bool)> {
         self.hold(name);
         let held = field(fields, name)?;
-        let mut walked = 0;
-        let limit = held
-            .recorded()
-            .inspect(|_| walked += 1)
-            .filter(|record| record.phase != Phase::Sent)
-            .take_while(|record| record.counter <= counter)
-            .count();
-        self.counts.walked += walked;
+        let limit = if let Some((_, limit)) = cursor.filter(|(last, _)| *last < counter) {
+            limit + 1
+        } else {
+            let mut walked = 0;
+            let limit = held
+                .recorded()
+                .inspect(|_| walked += 1)
+                .filter(|record| record.phase != Phase::Sent)
+                .take_while(|record| record.counter <= counter)
+                .count();
+            self.counts.walked += walked;
+            limit
+        };
+        *cursor = Some((counter, limit));
         let pair = self.holding(name)?.pair();
         let minted = held.mint(limit, self.writer, pair)?;
         let pair = held
