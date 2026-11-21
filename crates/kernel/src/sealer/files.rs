@@ -2,6 +2,8 @@
 //! sealed at the first call naming it in a sealed argument, its bytes replaced by its envelope,
 //! and a URL of it read opened, one chunk at a time.
 
+use std::collections::BTreeSet;
+
 use binding::Failure;
 use seal::{Bound, Entropy, HANDLE, Key, Stream};
 use storage::{CHUNK_ROOM, EmbeddedStore, FileMetadata, IdMappingContent, SEALED, StorageError};
@@ -166,6 +168,15 @@ fn header(bytes: &[u8]) -> Option<(u32, [u8; HANDLE])> {
 }
 
 impl Sealer {
+    /// The tables holding a sealed file field.
+    pub(crate) fn filed(&self) -> BTreeSet<String> {
+        self.fields
+            .iter()
+            .filter(|(_, fields)| fields.iter().any(|field| field.file))
+            .map(|(table, _)| table.clone())
+            .collect()
+    }
+
     /// Whether the schema seals a file field, so a file stored through an upload URL waits for
     /// the call naming it (docs/spec/fields/sealed.yaml, Attached).
     pub(crate) fn filing(&self) -> bool {

@@ -582,7 +582,11 @@ impl Watches {
             .watched
             .get_mut(&watch)
             .and_then(|entry| entry.kept.take())
-            .filter(|_| !self.queued.contains(&watch) && (!written || self.whole(watch)));
+            .filter(|kept| {
+                !self.queued.contains(&watch)
+                    && !kept.reads.set.reaches(&self.sealing)
+                    && (!written || self.whole(watch))
+            });
         let Some(kept) = kept else {
             #[cfg(feature = "bench")]
             self.because(watch, super::Queued::Landed);

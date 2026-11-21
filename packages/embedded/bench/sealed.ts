@@ -19,6 +19,7 @@ import type { Call, Delivered, File, Pending, Served } from "../../../docs/spec/
 import type { Added, Held } from "../../../docs/spec/sync/keys.yaml";
 
 const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
+const refresh = makeFunctionReference<"mutation">("accounts:refreshSession");
 const create = makeFunctionReference<"mutation">("vaults:create");
 const add = makeFunctionReference<"mutation">("vaults:add");
 const addAfterRead = makeFunctionReference<"mutation">("vaults:addAfterRead");
@@ -53,6 +54,8 @@ type Filed = {
   size: number | null;
   contentType: string | null;
 };
+/** What a device-local URL serves. */
+type Resolved = { type: string; bytes: ArrayBuffer };
 type Usage = {
   calls: number;
   read: number;
@@ -61,14 +64,40 @@ type Usage = {
   writtenBytes: number;
 };
 
-/** One Convex Auth user the check plays: its token, its user id and its device. */
+/**
+ * One Convex Auth user the check plays: its session's tokens, its user id and its device. Convex
+ * Auth's access token lives 60 s, so a provider's first read answers the token held and each later
+ * one rotates it, as Convex Auth's client refreshes.
+ */
 class Member {
   constructor(
+    private readonly hosted: ConvexHttpClient,
     readonly name: string,
     readonly user: string,
-    readonly token: string,
+    private access: string,
+    private refreshToken: string,
     public device: Replica,
   ) {}
+
+  /** A token provider for one `setAuth`. */
+  provider(): () => Promise<string> {
+    let read = 0;
+    return async () => (read++ === 0 ? this.access : await this.rotate());
+  }
+
+  async rotate(): Promise<string> {
+    const rotated = record(
+      await this.hosted.mutation(refresh, { refreshToken: this.refreshToken }),
+    );
+    const tokens = rotated?.kind === "rotated" ? record(rotated.tokens) : undefined;
+    const access = text(tokens?.accessToken);
+    const refreshToken = text(tokens?.refreshToken);
+    if (access === undefined || refreshToken === undefined)
+      throw new Error(`refreshSession answered ${JSON.stringify(rotated)}`);
+    this.access = access;
+    this.refreshToken = refreshToken;
+    return access;
+  }
 }
 
 /**
@@ -150,20 +179,20 @@ export class SealedCheck {
       const tokens = record(record(answer)?.tokens);
       const unsigned = (): never => verdict.fail(`a sign-up answered ${JSON.stringify(answer)}`);
       const token = text(tokens?.accessToken) ?? unsigned();
+      const refreshToken = text(tokens?.refreshToken) ?? unsigned();
       const user = text(tokens?.userId) ?? unsigned();
       const device = new Replica(join(stores, `sealed-${run}-${name}`, "store.db"), url);
       await device.open(true);
-      const admitted = new Promise<boolean>((resolve) =>
-        device.auth(() => Promise.resolve(token), resolve),
-      );
+      const member = new Member(hosted, name, user, token, refreshToken, device);
+      const admitted = new Promise<boolean>((resolve) => device.auth(member.provider(), resolve));
       if (!(await bounded(admitted))) verdict.fail(`${name} was not admitted`);
-      members.push(new Member(name, user, token, device));
+      members.push(member);
     }
     const [a, b, c, d] = members;
     if (a === undefined || b === undefined || c === undefined || d === undefined)
       verdict.fail("too few members");
     const watcher = new ConvexClient(url);
-    watcher.setAuth(() => Promise.resolve(a.token));
+    watcher.setAuth(a.provider());
     const rooted = (args: Record<string, unknown>): Promise<void> =>
       bounded(
         new Promise<void>((resolve) => {
@@ -206,12 +235,12 @@ export class SealedCheck {
     const appends = (usage: Record<string, Usage>): number =>
       usage["_embedded/keyrings:append"]?.calls ?? 0;
     const roster_ = new ConvexHttpClient(url);
-    roster_.setAuth(a.token);
     const rootOf = async (user: string): Promise<string> =>
       text(((await roster_.query(find, { user })) as unknown[])[0]) ??
       verdict.fail(`no account root of ${user}`);
     /** How many `Add` entries of `user`'s account the vault's keyring holds, as A reads it. */
     const addsOf = async (vault: string, user: string): Promise<number> => {
+      roster_.setAuth(await a.rotate());
       const roots = (await roster_.query(find, {
         name: { table: "vaults", row: vault },
       })) as unknown[];
@@ -231,6 +260,7 @@ export class SealedCheck {
     };
     /** How many `Remove` entries of `user`'s account, and how many `Key` entries, the vault's keyring holds. */
     const removalsOf = async (user: string): Promise<{ removes: number; keys: number }> => {
+      roster_.setAuth(await a.rotate());
       const roots = (await roster_.query(find, {
         name: { table: "vaults", row: vault },
       })) as unknown[];
@@ -250,8 +280,9 @@ export class SealedCheck {
     };
     /** Whether the deployment holds `member`'s wrap of the vault's newest generation. */
     const wrapped = async (vault: string, member: Member): Promise<boolean> => {
+      roster_.setAuth(await a.rotate());
       const own = new ConvexHttpClient(url);
-      own.setAuth(member.token);
+      own.setAuth(await member.rotate());
       const roots = (await roster_.query(find, {
         name: { table: "vaults", row: vault },
       })) as unknown[];
@@ -269,12 +300,13 @@ export class SealedCheck {
       member: Member,
       from: string | null = null,
     ): Promise<void> => {
+      roster_.setAuth(await a.rotate());
       const roots = (await roster_.query(find, {
         name: { table: "vaults", row: vault },
       })) as unknown[];
       const root = text(roots[0]) ?? verdict.fail("the vault has no keyring");
       const own = new ConvexClient(url);
-      own.setAuth(() => Promise.resolve(member.token));
+      own.setAuth(member.provider());
       const args = { root, member: await rootOf(member.user) };
       await bounded(
         new Promise<void>((resolve) => {
@@ -295,7 +327,8 @@ export class SealedCheck {
     /** The key of `member`'s wrap of the vault's newest generation the deployment holds. */
     const keyOf = async (vault: string, member: Member): Promise<string | null> => {
       const own = new ConvexHttpClient(url);
-      own.setAuth(member.token);
+      roster_.setAuth(await a.rotate());
+      own.setAuth(await member.rotate());
       const roots = (await roster_.query(find, {
         name: { table: "vaults", row: vault },
       })) as unknown[];
@@ -348,7 +381,7 @@ export class SealedCheck {
     // the deployment's to decide; the deployment refuses it EMBEDDED_PENDING, writing no row, so
     // no deployment run chooses whom a device wraps (docs/spec/sync/keys.yaml, Added).
     const rosters = new ConvexHttpClient(url);
-    rosters.setAuth(a.token);
+    rosters.setAuth(await a.rotate());
     let unheld = "";
     const refusedAdd = await measure(async () => {
       try {
@@ -443,6 +476,7 @@ export class SealedCheck {
     stage = "unread";
     // A run that reads a row the device does not hold and then inserts a membership refuses
     // EMBEDDED_PENDING, on the device or on the deployment it was forwarded to, writing nothing.
+    rosters.setAuth(await a.rotate());
     const other =
       text(await rosters.mutation(create, { run: `${run}-other` })) ??
       verdict.fail("the deployment made no other vault");
@@ -456,6 +490,7 @@ export class SealedCheck {
       }
       await bounded(a.device.idle());
     });
+    rosters.setAuth(await a.rotate());
     const unreadRows = (await rosters.query(roster, { vault })) as Array<{ user: string }>;
     const unreadAdds = await addsOf(vault, d.user);
     if (unread !== "EMBEDDED_PENDING")
@@ -489,9 +524,7 @@ export class SealedCheck {
     const restartedUsage = await measure(async () => {
       if (
         !(await bounded(
-          new Promise<boolean>((resolve) =>
-            reopenedWriter.auth(() => Promise.resolve(a.token), resolve),
-          ),
+          new Promise<boolean>((resolve) => reopenedWriter.auth(a.provider(), resolve)),
         ))
       )
         verdict.fail("a was not admitted again");
@@ -517,6 +550,7 @@ export class SealedCheck {
       }
       await bounded(a.device.idle());
     });
+    rosters.setAuth(await a.rotate());
     const kept = (await rosters.query(roster, { vault })) as Array<{ user: string }>;
     const forwarded = {
       answered: unheldRemove,
@@ -635,7 +669,7 @@ export class SealedCheck {
 
     stage = "stored";
     const holder = new ConvexHttpClient(url);
-    holder.setAuth(a.token);
+    holder.setAuth(await a.rotate());
     const stored = (await holder.query(list, { vault })) as Secret[];
     const leaked = stored.filter((row) => {
       if (!(row.pay instanceof ArrayBuffer)) return true;
@@ -687,18 +721,19 @@ export class SealedCheck {
     if (uploaded.contentType !== "application/octet-stream")
       failures.push(`file: the deployment stores it as ${uploaded.contentType}`);
     /**
-     * The device's watch of the vault's file rows, until it answers a URL the device minted or a
-     * refusal; a member's `EMBEDDED_PENDING` is counted and waited past. Each answer it gave is
-     * kept in `trail`, and half the settle bound ends the wait with the last one.
+     * The device's watch of the vault's file rows, until it answers a URL the device minted, read
+     * while the watch holds it (files/reads.yaml, Local: a URL given up is removed), or a refusal;
+     * a member's `EMBEDDED_PENDING` is counted and waited past. Each answer it gave is kept in
+     * `trail`, and half the settle bound ends the wait with the last one.
      */
     const fileAnswer = (
       device: Replica,
       member: boolean,
-    ): Promise<{ row?: Filed; error?: string; trail: string[] }> =>
+    ): Promise<{ row?: Filed; served?: Resolved; error?: string; trail: string[] }> =>
       new Promise((resolve) => {
         const trail: string[] = [];
         let last: Filed | undefined;
-        const end = (answer: { row?: Filed; error?: string }) => {
+        const end = (answer: { row?: Filed; served?: Resolved; error?: string }) => {
           clearTimeout(bound);
           stop();
           resolve({ ...answer, trail });
@@ -711,7 +746,9 @@ export class SealedCheck {
             const row = rows[0];
             trail.push(`url ${String(row?.url).slice(0, 40)}`);
             last = row;
-            if (row?.url?.startsWith("blob:") === true) end({ row });
+            const url = row?.url;
+            if (url?.startsWith("blob:") === true)
+              void device.resolve(url).then((served) => end({ row, served }));
           },
           (error: unknown) => {
             trail.push(`refused ${code(error)}`);
@@ -724,10 +761,7 @@ export class SealedCheck {
         );
       });
     const downloaded = await fileAnswer(b.device, true);
-    const served =
-      downloaded.row?.url === undefined || downloaded.row.url === null
-        ? undefined
-        : await b.device.resolve(downloaded.row.url);
+    const { served } = downloaded;
     if (served === undefined)
       failures.push(`file: the member's device answered ${downloaded.error ?? "no URL it serves"}`);
     else if (!Buffer.from(served.bytes).equals(plaintext) || served.type !== fileType)
@@ -750,13 +784,16 @@ export class SealedCheck {
     };
 
     stage = "reopened";
+    seen = "closing";
     await b.device.close();
+    seen = "closed";
     const reopened = new Replica(join(stores, `sealed-${run}-b`, "store.db"), url);
     await reopened.open(true);
+    seen = "opened";
     await reopened.online(false);
-    await bounded(
-      new Promise<boolean>((resolve) => reopened.auth(() => Promise.resolve(b.token), resolve)),
-    );
+    seen = "offline, authenticating";
+    await bounded(new Promise<boolean>((resolve) => reopened.auth(b.provider(), resolve)));
+    seen = "authenticated, querying";
     const offline = (await bounded(
       reopened.query(list, { vault }).then(
         (rows) => ({ rows: rows as Secret[] }),
@@ -777,11 +814,7 @@ export class SealedCheck {
     const offlineWriter = new Replica(join(folder, "store.db"), url);
     await offlineWriter.open(true);
     await offlineWriter.online(false);
-    await bounded(
-      new Promise<boolean>((resolve) =>
-        offlineWriter.auth(() => Promise.resolve(a.token), resolve),
-      ),
-    );
+    await bounded(new Promise<boolean>((resolve) => offlineWriter.auth(a.provider(), resolve)));
     const held = await answered(offlineWriter, true);
     if (held.rows === undefined)
       failures.push(`outbox: the writer's store offline answered ${held.error ?? "no rows"}`);

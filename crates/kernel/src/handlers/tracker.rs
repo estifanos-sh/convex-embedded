@@ -40,6 +40,14 @@ impl ReadSet {
         }
     }
 
+    /// Whether it reads any of `tables`, by id, by point or by range.
+    pub(crate) fn reaches(&self, tables: &BTreeSet<String>) -> bool {
+        self.whole.iter().any(|table| tables.contains(table))
+            || self.docs.iter().any(|read| tables.contains(&read.table))
+            || self.points.iter().any(|read| tables.contains(&read.table))
+            || self.windows.iter().any(|read| tables.contains(&read.table))
+    }
+
     pub(crate) fn join(&mut self, copied: Copied) {
         let mut tables: BTreeMap<String, Vec<Arc<str>>> = BTreeMap::new();
         for ((table, id), fields) in copied.rows {

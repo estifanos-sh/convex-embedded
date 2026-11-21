@@ -63,6 +63,9 @@ pub(crate) struct Watches {
     /// The watches that owe a run.
     queued: BTreeSet<Watch>,
     hosts: Hosts,
+    /// The tables holding a sealed file field, whose URL only the device's run serves opened
+    /// (docs/spec/fields/sealed.yaml, Served).
+    sealing: BTreeSet<String>,
     /// The runs taken so far, which the scale gates count.
     runs: u64,
     #[cfg(feature = "bench")]
@@ -103,6 +106,7 @@ impl Watches {
             heard: Heard::default(),
             queued: BTreeSet::new(),
             hosts: Hosts::default(),
+            sealing: BTreeSet::new(),
             runs: 0,
             #[cfg(feature = "bench")]
             kept_visits: 0,
@@ -187,6 +191,11 @@ impl Watches {
             self.again(*watch);
         }
         rereads.len() as u64
+    }
+
+    /// The tables holding a sealed file field, as the installed pack declares them.
+    pub(crate) fn seal(&mut self, tables: BTreeSet<String>) {
+        self.sealing = tables;
     }
 
     /// Carries on the commit sequence of the watches of an instance that ended, so no answer of

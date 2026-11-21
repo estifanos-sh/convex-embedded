@@ -2141,6 +2141,7 @@ impl Core {
                 self.handlers = Some(handlers);
                 self.outbox.sealer =
                     sealer::Sealer::new(handlers::pack_schema(root).ok().flatten().as_ref());
+                self.watches.seal(self.outbox.sealer.filed());
                 let mut active = Ok(None);
                 let read = self
                     .store
