@@ -66,6 +66,9 @@ struct Ring {
     /// The length the deployment last answered past this log's, read to before this device signs
     /// on it.
     behind: u64,
+    /// The stored entries the store holds or is handed: a verified prefix (docs/spec/sync/keys.yaml,
+    /// Held).
+    kept: usize,
 }
 
 /// Entries this device appended to a log, by the append carrying them, and the memberships they
@@ -144,6 +147,44 @@ impl Ring {
         }
         self.log = Some(Log::verify(&self.entries, held)?);
         Ok(())
+    }
+
+    /// The entries of the verified prefix of `length` not yet handed to the store, handed.
+    fn keep(&mut self, root: Digest, length: u64, unkept: &mut KeyringsHeld) {
+        let length = usize::try_from(length)
+            .unwrap_or(usize::MAX)
+            .min(self.stored.len());
+        if let Some(fresh) = self.stored.get(self.kept..length)
+            && !fresh.is_empty()
+        {
+            unkept.logs.push((root, fresh.to_vec()));
+        }
+        self.kept = self.kept.max(length);
+    }
+
+    /// Drops the entries past the verified tip, which a refused answer left
+    /// (docs/spec/sync/keys.yaml, Split).
+    fn refused(&mut self, length: u64) {
+        let length = usize::try_from(length).unwrap_or(usize::MAX);
+        if self.stored.len() <= length {
+            return;
+        }
+        let mut stored = std::mem::take(&mut self.stored);
+        stored.truncate(length);
+        let mut rebuilt = Self {
+            log: self.log.take(),
+            proposed: self.proposed.take(),
+            behind: self.behind,
+            kept: self.kept.min(length),
+            ..Self::default()
+        };
+        for entry in stored {
+            if rebuilt.push(entry).is_err() {
+                break;
+            }
+        }
+        rebuilt.filed.clear();
+        *self = rebuilt;
     }
 
     /// Drops every entry of a log no answer has rooted yet, its pending append kept.
@@ -428,6 +469,7 @@ impl Keys {
                     break;
                 }
             }
+            ring.kept = ring.stored.len();
             match ring.name() {
                 Some(Name::Account { .. }) => {
                     keys.rings.insert(root, ring);
@@ -502,8 +544,16 @@ impl Keys {
                     ring.length()
                 }),
             };
+            let refused = verified.is_err();
             if let Ok(verified) = verified {
                 self.counted.verified += verified;
+            }
+            let length = self.holdings.accounts.get(root).map_or_default(Log::length);
+            if let Some(ring) = self.rings.get_mut(root) {
+                if refused {
+                    ring.refused(length);
+                }
+                ring.keep(*root, length, &mut self.unkept);
             }
         }
     }
@@ -575,7 +625,14 @@ impl Keys {
         match audience.ring.verify(&self.holdings) {
             Ok(()) => self.counted.verified += audience.ring.length() - before,
             Err(seal::SealError::Split) => audience.split = true,
-            Err(_) => {}
+            Err(_) => {
+                let length = audience.ring.log.as_ref().map_or_default(Log::length);
+                audience.ring.refused(length);
+            }
+        }
+        if let (Some(root), Some(log)) = (audience.ring.root(), &audience.ring.log) {
+            let length = log.length();
+            audience.ring.keep(root, length, &mut self.unkept);
         }
     }
 
@@ -1007,6 +1064,7 @@ impl Keys {
         self.holdings
             .accounts
             .insert(root, Log::verify(&ring.entries, &Holdings::default())?);
+        ring.kept = ring.stored.len();
         self.rings.insert(root, ring);
         self.unkept.logs.push((root, stored));
         self.unkept.wraps.push(KeyringWrap {
@@ -1321,6 +1379,7 @@ impl Keys {
         self.roots.insert(root, name.clone());
         audience.wrapped = true;
         audience.opened.insert(0, (key.clone(), holder));
+        audience.ring.kept = audience.ring.stored.len();
         self.unkept.logs.push((root, stored));
         self.unkept.wraps.extend(own_wrap);
         self.verify_audience(name);
@@ -1600,7 +1659,6 @@ impl Keys {
                     return false;
                 }
             }
-            self.unkept.logs.push((root, proposed.entries));
             self.touched.insert(root);
             return true;
         }
@@ -1623,7 +1681,7 @@ impl Keys {
             None => self.rings.entry(root).or_default(),
         };
         let rooted = !ring.entries.is_empty();
-        let mut kept = Vec::new();
+        let mut kept = 0_usize;
         for entry in entries {
             if number(entry.get("at")) != Some(ring.length()) {
                 continue;
@@ -1648,10 +1706,10 @@ impl Keys {
                 bytes: bytes.to_vec(),
                 recipients,
             };
-            if ring.push(held.clone()).is_err() {
+            if ring.push(held).is_err() {
                 break;
             }
-            kept.push(held);
+            kept += 1;
         }
         if ring.root() != Some(root) {
             // docs/spec/sync/keys.yaml, Rooted: an answer of another log under this root's read.
@@ -1660,11 +1718,7 @@ impl Keys {
             }
             return false;
         }
-        let moved = !kept.is_empty();
-        if moved {
-            self.unkept.logs.push((root, kept));
-        }
-        moved
+        kept > 0
     }
 
     fn wrap_answered(&mut self, root: Digest, value: &Value) -> bool {
