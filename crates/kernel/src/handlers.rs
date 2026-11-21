@@ -790,9 +790,11 @@ impl Handlers {
             }
         }
         // A replay, a scheduled job and the runtime's own call carry the envelopes the original
-        // call sealed (docs/spec/fields/sealed.yaml, Call).
-        let original =
-            call.options.replay.is_none() && call.options.job.is_none() && !call.options.internal;
+        // call sealed; an action's `runMutation` records a push of its own, its arguments the
+        // action's plaintext (docs/spec/fields/sealed.yaml, Call).
+        let original = call.options.replay.is_none()
+            && call.options.job.is_none()
+            && (!call.options.internal || call.options.push.is_some());
         if seals && original && !declared.sealed.is_empty() {
             cx.sealer
                 .seal(store, cx.sealing, &declared.sealed, &mut args)
