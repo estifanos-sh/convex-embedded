@@ -138,6 +138,24 @@ pub struct Log {
     /// The log an audience succeeds, at the length and tip its creator verified it to
     /// (docs/spec/sync/keys.yaml, Succeeded).
     succeeds: Option<(Digest, u32, Digest)>,
+    /// An account's current link, and each device's label of itself.
+    coded: Option<Coded>,
+    labels: BTreeMap<[u8; 32], Labeled>,
+}
+
+/// An account's `Linked` entry, at the generation newest at its place.
+pub struct Coded {
+    pub generation: u32,
+    pub key: [u8; 32],
+    pub nonce: [u8; 12],
+    pub sealed: [u8; 32],
+}
+
+/// A device's `Labeled` entry, at the generation newest at its place.
+pub struct Labeled {
+    pub generation: u32,
+    pub nonce: [u8; 12],
+    pub sealed: Vec<u8>,
 }
 
 impl Log {
@@ -189,6 +207,8 @@ impl Log {
             admissions: BTreeMap::new(),
             removals: BTreeMap::new(),
             succeeds: None,
+            coded: None,
+            labels: BTreeMap::new(),
         };
         for entry in rest {
             log.append(entry, held)?;
@@ -235,8 +255,9 @@ impl Log {
     }
 
     /// An account's entry: signed by a current device, its link member's one `Add` of a device,
-    /// or its recovery member's `Reset` and own removal; a recovery member is added only while the
-    /// log holds none (docs/spec/sync/keys.yaml, Keyring).
+    /// or its recovery member's `Reset` and own removal; a link member is added only by a device's
+    /// `Linked` and a recovery member by its `Add`, each only while the log holds none, and each
+    /// device labels itself once (docs/spec/sync/keys.yaml, Keyring, Linked, Labeled).
     fn own(&mut self, entry: &Entry) -> Result<(), SealError> {
         let signer = entry.body.signer;
         let refused = || SealError::unadmitted("an account entry");
@@ -248,11 +269,36 @@ impl Log {
                     recipient: None,
                 },
                 Kind::Device,
-            ) if matches!(member.kind, Kind::Device | Kind::Link)
-                || (member.kind == Kind::Recovery
-                    && !self.members.values().any(|kind| *kind == Kind::Recovery)) =>
+            ) if member.kind == Kind::Device
+                || (member.kind == Kind::Recovery && !self.holds(Kind::Recovery)) =>
             {
                 self.add(member)?;
+            }
+            (Op::Linked { key, nonce, sealed }, Kind::Device)
+                if !self.holds(Kind::Link) && !self.generations.is_empty() =>
+            {
+                self.add(&Member {
+                    kind: Kind::Link,
+                    key: *key,
+                })?;
+                self.coded = Some(Coded {
+                    generation: self.newest().unwrap_or_default(),
+                    key: *key,
+                    nonce: *nonce,
+                    sealed: *sealed,
+                });
+            }
+            (Op::Labeled { nonce, sealed }, Kind::Device)
+                if !self.labels.contains_key(&signer) && !self.generations.is_empty() =>
+            {
+                self.labels.insert(
+                    signer,
+                    Labeled {
+                        generation: self.newest().unwrap_or_default(),
+                        nonce: *nonce,
+                        sealed: sealed.clone(),
+                    },
+                );
             }
             (
                 Op::Add {
@@ -279,6 +325,7 @@ impl Log {
                     return Err(SealError::unadmitted("a reset's kept device"));
                 }
                 self.members = BTreeMap::from([(signer, Kind::Recovery), (*keep, Kind::Device)]);
+                self.coded = None;
                 if let Some(generation) = self.generations.last_mut() {
                     generation.signers.insert(*keep, self.root);
                 }
@@ -291,36 +338,46 @@ impl Log {
                     prev,
                 },
                 Kind::Device,
-            ) => {
-                self.linked(prev.as_ref())?;
-                self.fresh(id, recipient)?;
-                let mut commitment = Hasher::new(Domain::SEAL_MEMBERS);
-                let mut generation = Generation::new(*id, *recipient, prev.clone());
-                for (key, kind) in &self.members {
-                    if *kind == Kind::Device {
-                        generation.signers.insert(*key, self.root);
-                    }
-                    commit(
-                        &mut commitment,
-                        &Recipient {
-                            member: Member {
-                                kind: *kind,
-                                key: *key,
-                            },
-                            recipient: agreement(key)?,
-                        },
-                    );
-                }
-                if commitment.finish() != *members {
-                    return Err(SealError::forged("a key's members"));
-                }
-                self.push(generation);
-            }
+            ) => self.rotate(id, recipient, members, prev.as_ref())?,
             (Op::Pin { root }, Kind::Device) => {
                 self.pins.insert(*root);
             }
             _ => return Err(refused()),
         }
+        Ok(())
+    }
+
+    /// An account's `Key`: a fresh generation committing to every member its place holds.
+    fn rotate(
+        &mut self,
+        id: &[u8; KEY_ID],
+        recipient: &[u8; 32],
+        members: &Digest,
+        prev: Option<&Link>,
+    ) -> Result<(), SealError> {
+        self.linked(prev)?;
+        self.fresh(id, recipient)?;
+        let mut commitment = Hasher::new(Domain::SEAL_MEMBERS);
+        let mut generation = Generation::new(*id, *recipient, prev.cloned());
+        for (key, kind) in &self.members {
+            if *kind == Kind::Device {
+                generation.signers.insert(*key, self.root);
+            }
+            commit(
+                &mut commitment,
+                &Recipient {
+                    member: Member {
+                        kind: *kind,
+                        key: *key,
+                    },
+                    recipient: agreement(key)?,
+                },
+            );
+        }
+        if commitment.finish() != *members {
+            return Err(SealError::forged("a key's members"));
+        }
+        self.push(generation);
         Ok(())
     }
 
@@ -490,7 +547,31 @@ impl Log {
             return Err(SealError::unadmitted("a removal of no member"));
         }
         self.members.remove(&member.key);
+        if self
+            .coded
+            .as_ref()
+            .is_some_and(|coded| coded.key == member.key)
+        {
+            self.coded = None;
+        }
         Ok(())
+    }
+
+    fn holds(&self, kind: Kind) -> bool {
+        self.members.values().any(|each| *each == kind)
+    }
+
+    /// The account's current link: its member and its sealed code, and the generation it is
+    /// sealed under (docs/spec/sync/keys.yaml, Linked).
+    #[must_use]
+    pub const fn coded(&self) -> Option<&Coded> {
+        self.coded.as_ref()
+    }
+
+    /// The label `device` signed of itself (docs/spec/sync/keys.yaml, Labeled).
+    #[must_use]
+    pub fn label(&self, device: &[u8; 32]) -> Option<&Labeled> {
+        self.labels.get(device)
     }
 
     fn linked(&self, prev: Option<&Link>) -> Result<(), SealError> {

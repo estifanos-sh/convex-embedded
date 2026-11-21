@@ -12,7 +12,9 @@
 use std::collections::BTreeMap;
 
 use seal::layout::{Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
-use seal::{Bound, Device, Entropy, HANDLE, Held, KEY_ID, Key, Log, Place, Recipient, SealError};
+use seal::{
+    Bound, Code, Device, Entropy, HANDLE, Held, KEY_ID, Key, Log, Place, Recipient, SealError,
+};
 use value::{Digest, Value};
 
 const BODY: usize = 300;
@@ -20,6 +22,7 @@ const BODY: usize = 300;
 #[derive(Clone, Copy, Default)]
 struct Count {
     bytes: u64,
+    appends: u64,
     scalar: u64,
     sign: u64,
     verify: u64,
@@ -111,21 +114,43 @@ impl Acts {
         Ok((key, op))
     }
 
-    /// A seed sealed under an account's key, as a link member's is so every device shows its code.
-    fn seed(&mut self, root: &Digest, key: &Key) -> Result<(), SealError> {
-        let mut out = Vec::new();
-        let seed = self.entropy.draw();
-        Bound::new(root, "_embedded", "link")?.seal(
-            &mut self.entropy,
-            &Place::Value(None),
-            0,
-            key,
-            &seed,
-            &mut out,
-        )?;
+    /// A fresh link code and its member, its `Linked` entry signed by `device` and sealed under
+    /// `key`, the account's newest generation (docs/spec/sync/keys.yaml, Linked).
+    fn code(
+        &mut self,
+        device: &Device,
+        log: &mut Vec<Entry>,
+        root: &Digest,
+        key: &Key,
+    ) -> Result<(Code, Device), SealError> {
+        let code = Code::fresh(&mut self.entropy);
+        let link = code.member(root, Kind::Link)?;
+        let (nonce, sealed) = code.seal(&mut self.entropy, root, key, &link.key())?;
         self.count.aead += 1;
-        self.count.bytes(out.len());
-        Ok(())
+        self.entry(
+            device,
+            log,
+            Op::Linked {
+                key: link.key(),
+                nonce,
+                sealed,
+            },
+        )?;
+        Ok((code, link))
+    }
+
+    /// `device`'s `Labeled` entry of itself, sealed under `key` (docs/spec/sync/keys.yaml,
+    /// Labeled).
+    fn label(
+        &mut self,
+        device: &Device,
+        log: &mut Vec<Entry>,
+        root: &Digest,
+        key: &Key,
+    ) -> Result<(), SealError> {
+        let (nonce, sealed) = seal::label(&mut self.entropy, root, key, &device.key(), LABEL)?;
+        self.count.aead += 1;
+        self.entry(device, log, Op::Labeled { nonce, sealed })
     }
 
     fn sender(
@@ -145,11 +170,17 @@ impl Acts {
     }
 }
 
-/// An account: its devices, its link and recovery members, its log, and its newest key.
+/// A host's label of a device, as long as the longest the four hosts give ("Chrome on macOS").
+const LABEL: &str = "Chrome on macOS";
+
+/// An account: its devices, its link and recovery members and their codes, its log, and its
+/// newest key.
 struct Account {
     devices: Vec<Device>,
     link: Device,
+    code: Code,
     recovery: Device,
+    recovering: Code,
     log: Vec<Entry>,
     key: Key,
     public: [u8; 32],
@@ -165,15 +196,17 @@ impl Account {
             .digest()
     }
 
+    /// The members a `Key` commits to: its devices and its recovery member. Its link member joins
+    /// after the `Key` it is sealed under, so no commitment covers it.
     fn members(&self) -> Vec<Recipient> {
-        Self::recipients(&self.devices, &self.link, &self.recovery)
+        Self::recipients(&self.devices, &self.recovery)
     }
 
-    fn recipients(devices: &[Device], link: &Device, recovery: &Device) -> Vec<Recipient> {
+    fn recipients(devices: &[Device], recovery: &Device) -> Vec<Recipient> {
         let mut members: Vec<Recipient> = devices
             .iter()
             .map(|device| (Kind::Device, device))
-            .chain([(Kind::Link, link), (Kind::Recovery, recovery)])
+            .chain([(Kind::Recovery, recovery)])
             .map(|(kind, device)| Recipient {
                 member: Member {
                     kind,
@@ -186,12 +219,28 @@ impl Account {
         members
     }
 
-    /// An account's first device trusted on first use, its link and recovery members, its first
-    /// key wrapped to the three, and every further device linked by the code.
+    /// Wraps the newest key to every member its `Key` committed to and to the link member.
+    fn wrapped(&mut self, acts: &mut Acts) -> Result<(), SealError> {
+        let root = self.root()?;
+        self.wraps.clear();
+        let link = *self.link.holder().public();
+        for (key, recipient) in self
+            .members()
+            .into_iter()
+            .map(|each| (each.member.key, each.recipient))
+            .chain([(self.link.key(), link)])
+        {
+            let wrap = acts.wrap(&root, &recipient, &self.key)?;
+            self.wraps.insert(key, wrap);
+        }
+        Ok(())
+    }
+
+    /// An account's first record, one append: its first device's root, its recovery member's
+    /// `Add`, its first key, its link and the device's label, the key wrapped to the three
+    /// members; every further device linked by the code.
     fn new(acts: &mut Acts, user: &str, devices: usize) -> Result<Self, SealError> {
         let first = acts.device()?;
-        let link = acts.device()?;
-        let recovery = acts.device()?;
         let mut log = Vec::new();
         acts.entry(
             &first,
@@ -206,53 +255,50 @@ impl Account {
                 },
             },
         )?;
-        for (kind, member) in [(Kind::Link, &link), (Kind::Recovery, &recovery)] {
-            acts.entry(
-                &first,
-                &mut log,
-                Op::Add {
-                    member: Member {
-                        kind,
-                        key: member.key(),
-                    },
-                    recipient: None,
-                },
-            )?;
-        }
         let root = log[0].digest()?;
-        let devices_held = vec![first];
-        let (key, op) = acts.key(
-            &root,
-            None,
-            &Self::recipients(&devices_held, &link, &recovery),
+        let recovering = Code::fresh(&mut acts.entropy);
+        let recovery = recovering.member(&root, Kind::Recovery)?;
+        acts.entry(
+            &first,
+            &mut log,
+            Op::Add {
+                member: Member {
+                    kind: Kind::Recovery,
+                    key: recovery.key(),
+                },
+                recipient: None,
+            },
         )?;
+        let devices_held = vec![first];
+        let (key, op) = acts.key(&root, None, &Self::recipients(&devices_held, &recovery))?;
         acts.entry(&devices_held[0], &mut log, op)?;
+        let (code, link) = acts.code(&devices_held[0], &mut log, &root, &key)?;
+        acts.label(&devices_held[0], &mut log, &root, &key)?;
+        acts.count.appends += 1;
         let mut account = Self {
             public: *key.holder()?.public(),
             key,
             devices: devices_held,
             link,
+            code,
             recovery,
+            recovering,
             log,
             wraps: BTreeMap::new(),
         };
-        for member in account.members() {
-            let wrap = acts.wrap(&root, &member.recipient, &account.key)?;
-            account.wraps.insert(member.member.key, wrap);
-        }
+        account.wrapped(acts)?;
         for _ in 1..devices {
             account.linked(acts)?;
         }
         Ok(account)
     }
 
-    /// A device linked by the code: the link member signs its `Add`, and the new device removes
-    /// the spent link and adds the next one; the account key wrapped to both, the next link's seed
-    /// sealed under it.
+    /// A device linked by the code, one append: the link member signs its `Add`, and the new
+    /// device removes the spent link, seals the next one under the newest key and labels itself;
+    /// the key wrapped to it and to the next link.
     fn linked(&mut self, acts: &mut Acts) -> Result<(), SealError> {
         let root = self.root()?;
         let device = acts.device()?;
-        let next = acts.device()?;
         acts.entry(
             &self.link,
             &mut self.log,
@@ -274,37 +320,89 @@ impl Account {
                 },
             },
         )?;
-        acts.entry(
-            &device,
-            &mut self.log,
-            Op::Add {
-                member: Member {
-                    kind: Kind::Link,
-                    key: next.key(),
-                },
-                recipient: None,
-            },
-        )?;
+        let (code, next) = acts.code(&device, &mut self.log, &root, &self.key)?;
+        acts.label(&device, &mut self.log, &root, &self.key)?;
+        acts.count.appends += 1;
         for member in [&device, &next] {
             let wrap = acts.wrap(&root, member.holder().public(), &self.key)?;
             self.wraps.insert(member.key(), wrap);
         }
-        acts.seed(&root, &self.key)?;
         self.wraps.remove(&self.link.key());
         self.link = next;
+        self.code = code;
         self.devices.push(device);
         Ok(())
     }
 
-    /// Removes the account's last device and rotates its key: the removal, the link replaced, a new
-    /// key wrapped to every remaining member; answers the removed device.
+    /// A new phone recovered by the code, one append: the recovery member resets the account to
+    /// it and removes itself, and the phone adds the next recovery member, rotates the key,
+    /// seals the next link and labels itself; the key wrapped to it and the two new members.
+    fn recover(&mut self, acts: &mut Acts) -> Result<(), SealError> {
+        let root = self.root()?;
+        let phone = acts.device()?;
+        acts.entry(
+            &self.recovery,
+            &mut self.log,
+            Op::Reset { keep: phone.key() },
+        )?;
+        acts.entry(
+            &self.recovery,
+            &mut self.log,
+            Op::Remove {
+                member: Member {
+                    kind: Kind::Recovery,
+                    key: self.recovery.key(),
+                },
+            },
+        )?;
+        let held = Log::verify(&self.log, &Holdings::default())?;
+        acts.count.verifies(self.log.len());
+        let (older, _) = held.unwrap(
+            self.recovery.holder(),
+            self.wraps
+                .get(&self.recovery.key())
+                .ok_or_else(|| SealError::malformed("the recovery member's wrap"))?,
+        )?;
+        acts.count.scalar += 2;
+        acts.count.aead += 1;
+        let recovering = Code::fresh(&mut acts.entropy);
+        let recovery = recovering.member(&root, Kind::Recovery)?;
+        acts.entry(
+            &phone,
+            &mut self.log,
+            Op::Add {
+                member: Member {
+                    kind: Kind::Recovery,
+                    key: recovery.key(),
+                },
+                recipient: None,
+            },
+        )?;
+        self.devices = vec![phone];
+        self.recovery = recovery;
+        self.recovering = recovering;
+        let (key, op) = acts.key(&root, Some(&older), &self.members())?;
+        acts.entry(&self.devices[0], &mut self.log, op)?;
+        let (code, link) = acts.code(&self.devices[0], &mut self.log, &root, &key)?;
+        acts.label(&self.devices[0], &mut self.log, &root, &key)?;
+        acts.count.appends += 1;
+        self.public = *key.holder()?.public();
+        self.key = key;
+        self.link = link;
+        self.code = code;
+        self.wrapped(acts)
+    }
+
+    /// Removes the account's last device and rotates its key, one append: the removal, the
+    /// link it knew removed before the new key so no wrap of that key reaches it, then the next
+    /// link sealed under the new key; answers the removed device (docs/spec/sync/keys.yaml,
+    /// Linked).
     fn revoke(&mut self, acts: &mut Acts) -> Result<Device, SealError> {
         let root = self.root()?;
         let gone = self
             .devices
             .pop()
             .ok_or_else(|| SealError::malformed("an account with no device to remove"))?;
-        let next = acts.device()?;
         for op in [
             Op::Remove {
                 member: Member {
@@ -318,27 +416,18 @@ impl Account {
                     key: self.link.key(),
                 },
             },
-            Op::Add {
-                member: Member {
-                    kind: Kind::Link,
-                    key: next.key(),
-                },
-                recipient: None,
-            },
         ] {
             acts.entry(&self.devices[0], &mut self.log, op)?;
         }
-        self.link = next;
         let (key, op) = acts.key(&root, Some(&self.key), &self.members())?;
         acts.entry(&self.devices[0], &mut self.log, op)?;
+        let (code, link) = acts.code(&self.devices[0], &mut self.log, &root, &key)?;
+        acts.count.appends += 1;
         self.public = *key.holder()?.public();
         self.key = key;
-        self.wraps.clear();
-        for member in self.members() {
-            let wrap = acts.wrap(&root, &member.recipient, &self.key)?;
-            self.wraps.insert(member.member.key, wrap);
-        }
-        acts.seed(&root, &self.key)?;
+        self.link = link;
+        self.code = code;
+        self.wrapped(acts)?;
         Ok(gone)
     }
 }
@@ -441,6 +530,7 @@ impl Audience {
         let recipients = Self::recipients(members)?;
         let (key, op) = acts.key(&root, Some(&self.key), &recipients)?;
         acts.entry(signer, &mut self.log, op)?;
+        acts.count.appends += 1;
         self.wraps.clear();
         for each in &recipients {
             self.wraps
@@ -623,6 +713,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         },
     )?;
     acts.wrap(&root, &joiner.public, &team.key)?;
+    acts.count.appends += 1;
     out.push(("add a member", acts.count));
     let verified = Log::verify(&joiner.log, &Holdings::default())?;
     held.accounts.insert(*verified.root(), verified);
@@ -642,14 +733,9 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     )?;
     let bare = Log::verify(&bare, &held);
 
-    let mut linking = Account::new(
-        &mut Acts {
-            entropy: Entropy::new(acts.entropy.draw()),
-            count: Count::default(),
-        },
-        &format!("user{:0>27}", "linking"),
-        1,
-    )?;
+    acts.count = Count::default();
+    let mut linking = Account::new(&mut acts, &format!("user{:0>27}", "linking"), 1)?;
+    out.push(("first device", acts.count));
     acts.count = Count::default();
     linking.linked(&mut acts)?;
     out.push(("link a device", acts.count));
@@ -1002,11 +1088,185 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         "an entry of a device linked after the audience's key, kept and afresh",
         kept.extend(&team.log, &held).is_ok() && Log::verify(&team.log, &held).is_ok(),
     ));
+
+    acts.count = Count::default();
+    accounts[2].recover(&mut acts)?;
+    let everyone: Vec<&Account> = accounts.iter().collect();
+    team.rekey(&mut acts, &accounts[2].devices[0], &everyone)?;
+    out.push(("recover on a new phone", acts.count));
+    held.accounts
+        .get_mut(&accounts[2].root()?)
+        .ok_or_else(|| SealError::malformed("a recovered account's log"))?
+        .extend(&accounts[2].log, &Holdings::default())?;
+    held.recipients
+        .insert(*team.key.id(), team.recipients.clone());
+    refusals.push((
+        "a team re-keyed by a recovered phone, kept",
+        kept.extend(&team.log, &held).is_ok(),
+    ));
+    acts.count = Count::default();
+    let shown = &accounts[2].recovering;
+    let confirmed = shown.bytes() == Code::new(*shown.bytes()).bytes();
+    out.push(("confirm recovery", acts.count));
+    refusals.push((
+        "a recovery code confirmed only as shown",
+        confirmed && shown.bytes() != Code::fresh(&mut acts.entropy).bytes(),
+    ));
+    acts.count = Count::default();
+    let leaving = &mut accounts[3];
+    let current = leaving
+        .devices
+        .pop()
+        .ok_or_else(|| SealError::malformed("an account with no device"))?;
+    acts.entry(
+        &current,
+        &mut leaving.log,
+        Op::Remove {
+            member: Member {
+                kind: Kind::Device,
+                key: current.key(),
+            },
+        },
+    )?;
+    acts.count.appends += 1;
+    out.push(("remove the current device", acts.count));
+    Log::verify(&leaving.log, &Holdings::default())?;
+    refusals.extend(codes(&mut acts)?);
     Ok(Sized {
         acts: out,
         refusals,
         retained,
     })
+}
+
+/// What an account's codes and labels refuse (docs/spec/sync/keys.yaml, Codes, Linked, Labeled):
+/// each a log or an opening a rule must refuse, beside the controls it must admit.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one refusal after another, as the gates read them"
+)]
+fn codes(acts: &mut Acts) -> Result<Vec<(&'static str, bool)>, SealError> {
+    let mut refusals = Vec::new();
+    let mut account = Account::new(acts, &format!("user{:0>27}", "coded"), 1)?;
+    let root = account.root()?;
+    let spent = Code::new(*account.code.bytes());
+    account.linked(acts)?;
+    let log = Log::verify(&account.log, &Holdings::default())?;
+    let first = &account.devices[0];
+    let second = &account.devices[1];
+    let unadmitted = |entries: &[Entry]| {
+        matches!(
+            Log::verify(entries, &Holdings::default()),
+            Err(SealError::Unadmitted(_))
+        )
+    };
+
+    let mut thief = account.log.clone();
+    let stolen = acts.device()?;
+    acts.entry(
+        second,
+        &mut thief,
+        Op::Add {
+            member: Member {
+                kind: Kind::Recovery,
+                key: stolen.key(),
+            },
+            recipient: None,
+        },
+    )?;
+    refusals.push(("a thief's second recovery member", unadmitted(&thief)));
+
+    let mut used = account.log.clone();
+    let joining = acts.device()?;
+    acts.entry(
+        &spent.member(&root, Kind::Link)?,
+        &mut used,
+        Op::Add {
+            member: Member {
+                kind: Kind::Device,
+                key: joining.key(),
+            },
+            recipient: None,
+        },
+    )?;
+    refusals.push(("a used link code's add of a device", unadmitted(&used)));
+
+    let mut added = account.log.clone();
+    let extra = acts.device()?.key();
+    acts.entry(
+        first,
+        &mut added,
+        Op::Add {
+            member: Member {
+                kind: Kind::Link,
+                key: extra,
+            },
+            recipient: None,
+        },
+    )?;
+    refusals.push(("a link member added but by `Linked`", unadmitted(&added)));
+
+    let mut second_link = account.log.clone();
+    acts.code(first, &mut second_link, &root, &account.key)?;
+    refusals.push(("a second link while one is held", unadmitted(&second_link)));
+
+    let mut early = account.log[..2].to_vec();
+    acts.code(first, &mut early, &root, &account.key)?;
+    refusals.push(("a link before the account's first key", unadmitted(&early)));
+
+    let mut relabeled = account.log.clone();
+    acts.label(first, &mut relabeled, &root, &account.key)?;
+    refusals.push(("a device's second label", unadmitted(&relabeled)));
+
+    let label = log
+        .label(&first.key())
+        .ok_or_else(|| SealError::malformed("the first device's label"))?;
+    refusals.push((
+        "a device's label opened as its own, and as another device's refused",
+        seal::unlabel(
+            &root,
+            &account.key,
+            &first.key(),
+            &label.nonce,
+            &label.sealed,
+        )
+        .is_ok_and(|text| text == LABEL)
+            && matches!(
+                seal::unlabel(
+                    &root,
+                    &account.key,
+                    &second.key(),
+                    &label.nonce,
+                    &label.sealed
+                ),
+                Err(SealError::Forged(_))
+            ),
+    ));
+
+    let coded = log
+        .coded()
+        .ok_or_else(|| SealError::malformed("the account's link"))?;
+    let shown = Code::open(&root, &account.key, &coded.key, &coded.nonce, &coded.sealed)?;
+    refusals.push((
+        "the account's link shown from its log, deriving its member",
+        shown.bytes() == account.code.bytes() && coded.key == account.link.key(),
+    ));
+    let other = acts.device()?.key();
+    let (nonce, sealed) = account
+        .code
+        .seal(&mut acts.entropy, &root, &account.key, &other)?;
+    refusals.push((
+        "a sealed code deriving another link member",
+        matches!(
+            Code::open(&root, &account.key, &other, &nonce, &sealed),
+            Err(SealError::Forged(_))
+        ),
+    ));
+    refusals.push((
+        "a code deriving no member of another account",
+        account.code.member(&acts.entropy.draw(), Kind::Link)?.key() != account.link.key(),
+    ));
+    Ok(refusals)
 }
 
 /// Relay: two organisations of `devices` shared devices, `exchanges` exchanges between them, and
@@ -1314,6 +1574,16 @@ fn envelope_lines(envelopes: &Envelopes, lines: &mut Vec<String>) -> bool {
     pass
 }
 
+/// The acts the design holds fixed at any team size.
+const FLAT: [&str; 6] = [
+    "seal a value",
+    "add a member",
+    "link a device",
+    "first device",
+    "confirm recovery",
+    "remove the current device",
+];
+
 /// Every act's counters at `n` and `10n` as gate lines, then each act's absolute counts: an act the
 /// design holds fixed (sealing, linking, adding) is held flat, the rest linear.
 pub(crate) fn run() -> Result<Vec<String>, String> {
@@ -1330,9 +1600,10 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         .chain(&small_relay.acts)
         .zip(large.acts.iter().chain(&large_relay.acts))
     {
-        let flat = matches!(*name, "seal a value" | "add a member" | "link a device");
+        let flat = FLAT.contains(name);
         for (unit, n, m) in [
             ("bytes", at.bytes, at_m.bytes),
+            ("appends", at.appends, at_m.appends),
             ("scalar", at.scalar, at_m.scalar),
             ("sign", at.sign, at_m.sign),
             ("verify", at.verify, at_m.verify),
@@ -1351,13 +1622,15 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
             ));
         }
         lines.push(format!(
-            "seal: {name}: n bytes {} scalar {} sign {} verify {} aead {}; 10n bytes {} scalar {} sign {} verify {} aead {}",
+            "seal: {name}: n bytes {} appends {} scalar {} sign {} verify {} aead {}; 10n bytes {} appends {} scalar {} sign {} verify {} aead {}",
             at.bytes,
+            at.appends,
             at.scalar,
             at.sign,
             at.verify,
             at.aead,
             at_m.bytes,
+            at_m.appends,
             at_m.scalar,
             at_m.sign,
             at_m.verify,

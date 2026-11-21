@@ -5,14 +5,17 @@ Keyring:
   rule: >-
     A keyring is a hash-chain log of entries, each `prev ‖ signer ‖ op` signed by a member's device,
     over the ops `Root{name, member}`, `Add{member, recipient}`, `Remove`, `Key{id, recipient, members, prev}`,
-    `Pin{root}`, `Reset{keep}` and `Named{row}`, each member tagged `device`, `link`, `recovery`,
+    `Pin{root}`, `Reset{keep}`, `Named{row}`, `Linked{key, nonce, sealed}`, `Labeled{nonce, sealed}`
+    and `Succeeds{root, length, tip}`, each member tagged `device`, `link`, `recovery`,
     `account` or `sealer`; a `Key` names a new X25519 generation by an id committing to its secret,
     its public half, a commitment to the (member, recipient) pairs it is wrapped to and, past the
     first, the previous generation's secret sealed under it, so one wrap of the newest opens the
     whole history. An account's entries are signed by its devices, by its link member once, for the
     `Add` of a device, and by its recovery member only for `Reset`, which keeps a device other than
-    itself, and its own removal. An account's `Add` of a recovery member is admitted only while its
-    log holds none, so a device adds the one recovery member an account has and no device a second.
+    itself, and its own removal. An account holds at most one link member, added only by a device's
+    `Linked` while it holds none, and at most one recovery member, added by a device's `Add` only
+    while it holds none, so a device adds the one recovery member an account has and no device a
+    second.
     A `Key` naming an id or a public half an earlier generation of its log named is refused.
     `Named` is in the layout and no device writes it: a verifier refuses it, and so does the
     component's append.
@@ -61,7 +64,8 @@ Trusted:
 Separated:
   rule: >-
     A key's 32-byte secret is never used directly: its X25519 scalar, its AEAD key and its id input
-    are each expanded from it with HKDF under their own label.
+    are each expanded from it with HKDF under their own label, and a code's member seed is expanded
+    from the code under its kind's label, salted by its account's root (Codes).
   from: [Keyring]
   source:
     - name: HMAC-based Extract-and-Expand Key Derivation Function (RFC 5869)
@@ -145,6 +149,47 @@ Succeeded:
     newest; until one is adopted, a seal to the row waits online and refuses `EMBEDDED_PENDING`
     offline (fields/sealed.yaml, Pending).
   from: [Split, Trusted, Rooted, Appended]
+
+Codes:
+  rule: >-
+    A link or recovery code is 16 bytes drawn from the sealing stream, and its member's key is the
+    Ed25519 seed HKDF-SHA256 expands from it, salted by its account's root, under its kind's label
+    (`convex-embedded/seal/link-code\0`, `convex-embedded/seal/recovery-code\0`), so a code derives
+    a member of one account alone and its text says nothing of its kind. A locked device's
+    `unlock(code)` derives both against the verified log its deployment serves and joins by the
+    current link member it finds, unspent, or resets by the current recovery member; one finding
+    neither is refused `EMBEDDED_INVALID_ARGUMENT`, never quoting the code.
+  from: [Keyring, Separated, principles.Authorization, principles.Typed]
+  source:
+    - name: HMAC-based Extract-and-Expand Key Derivation Function (RFC 5869)
+      what: a code extracted under its account's root as salt, then expanded under its kind's label
+      url: https://www.rfc-editor.org/rfc/rfc5869
+
+Linked:
+  rule: >-
+    An account's link code lives in its own log: a `Linked{key, nonce, sealed}` entry names the link
+    member's key and seals its code, AES-256-GCM-SIV under the generation newest at its place, the
+    nonce drawn, the additional data its label `convex-embedded/seal/coded\0`, the root, that
+    generation's id and `key`; one before the log's first `Key` is refused. A device of the account
+    shows the code only once it opens and derives `key`, and a device holding its account's newest
+    generation and no link it can show owes the `Remove` of the link held and a `Linked` of a fresh
+    one. Linking a device is one append, the link member's `Add` of it, then that device's `Remove`
+    of the link, its `Linked` of the next and its `Labeled`, wrapping the newest generation to itself
+    and the next link; and every `Key` of an account past its first is appended after the `Remove`
+    of the link it held and before the `Linked` of the next, so no code a removed device read opens
+    a generation sealed after its removal.
+  from: [Codes, Ordered, Split, principles.OnePath, principles.NoLoss]
+
+Labeled:
+  rule: >-
+    A device names itself once, in the append that adds it or roots its account: a
+    `Labeled{nonce, sealed}` it signs, its host's label as a codec string, Padmé-padded and sealed
+    AES-256-GCM-SIV under the generation newest at its place, the additional data its label
+    `convex-embedded/seal/labeled\0`, the root, that generation's id and the signer; a second is
+    refused, and so is one before the log's first `Key`. `client.device` names a device by its
+    label opened, the empty string while its log holds none, and the label is that device's own
+    claim; it is sealed because any signed-in user reads an account's log (Appended).
+  from: [Keyring, Appended, fields/sealed.Padded, principles.Authorization]
 
 Entropy:
   rule: >-
@@ -348,7 +393,8 @@ Retained:
     earlier one through `prev` (Keyring), so no member needs a superseded wrap. What a `Key`'s
     members commitment covers, each (member, recipient) its call wrapped, stays on its entry, for
     a device verifying the log from its root, 65 bytes a member a generation, and only wraps to
-    members the log holds at the `Key`'s place are filed there or kept; a `Remove` deletes the
-    removed member's wrap. Sender records are kept for every generation, each opening the values
+    members the log holds at the `Key`'s place are filed there, never one a later `Add` or `Linked`
+    of the call joins, and only wraps to members the log holds after the call are kept; a `Remove`
+    deletes the removed member's wrap. Sender records are kept for every generation, each opening the values
     sealed under its sender key.
   from: [Keyring, Appended, principles.Cost]

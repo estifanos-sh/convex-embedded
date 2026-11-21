@@ -8,6 +8,7 @@
 //! call reads the OS. Every layout is generated (`layout`, from
 //! `packages/embedded/src/contract/seal.ts`) and frozen.
 
+mod code;
 mod entropy;
 mod envelope;
 mod error;
@@ -19,6 +20,7 @@ mod message;
 mod seed;
 mod wrap;
 
+pub use code::{CODE, Code, label, unlabel};
 pub use entropy::Entropy;
 pub use envelope::{
     Bound, HANDLE, NONCE, OVERHEAD, Place, TAG, VERSION, generation, link, sealed_under, unlink,
@@ -26,7 +28,7 @@ pub use envelope::{
 pub use error::SealError;
 pub use file::Stream;
 pub use key::{Device, Holder, KEY_ID, Key, agreement};
-pub use log::{Held, Log, Recipient, committed};
+pub use log::{Coded, Held, Labeled, Log, Recipient, committed};
 use message::Message;
 pub use seed::Seed;
 pub use wrap::{unwrap, wrap};

@@ -92,11 +92,16 @@ export class Keyrings {
         throw refused(`an entry whose prev is not the head of keyring ${head.root}`);
       const { op } = entry.body;
       if (op.op === "named") throw refused("a `Named` entry, which no device writes");
-      if (op.op === "linked" || op.op === "labeled")
-        throw refused(`a \`${op.op}\` entry, which this version admits no device to write`);
+      if ((op.op === "linked" || op.op === "labeled") && head.user === undefined)
+        throw refused(`a \`${op.op}\` entry in an audience, which only an account's log holds`);
       if (op.op === "succeeds" && length !== 1)
         throw refused("a `Succeeds` entry that is not its keyring's second");
-      const member = op.op === "root" || op.op === "add" || op.op === "remove";
+      const member =
+        op.op === "root" || op.op === "add" || op.op === "remove"
+          ? op.member.key
+          : op.op === "linked"
+            ? op.key
+            : undefined;
       const generation = op.op === "key" ? Hex.encode(op.id) : undefined;
       if (generation !== undefined && key !== undefined) superseded.add(key);
       if (op.op === "remove" && key !== undefined)
@@ -105,7 +110,7 @@ export class Keyrings {
         keyring: head._id,
         at: length,
         bytes,
-        ...(member ? { member: Hex.encode(op.member.key), joined: op.op !== "remove" } : {}),
+        ...(member === undefined ? {} : { member: Hex.encode(member), joined: op.op !== "remove" }),
         ...(generation === undefined
           ? {}
           : {
