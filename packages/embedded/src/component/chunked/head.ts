@@ -7,7 +7,7 @@
  * Deployment }` at the admission row's counter, at kept anchors. The deployment never takes a base
  * from the device (wbase.md §1): `S` is its own.
  */
-import type { Value } from "convex/values";
+import { ConvexError, type Value } from "convex/values";
 
 import type { Edited } from "../../sequence/chunk/fold";
 import { Author, Runs } from "../../sequence/chunk/key";
@@ -66,8 +66,9 @@ export class Head {
     this.#counter = Math.max(this.#counter, counter);
   }
 
-  /** `S` before the call's first record: adopted, then the writer's own unfolded rows, or the
-   * state its last call kept of them ({@link Applied}). */
+  /** `S` before the call's first record: adopted, then the writer's own unfolded rows; or, given
+   * `kept`, a state the call kept of it ({@link Applied}), standing as that left it, rolled back
+   * whole when a document it moved is neither read nor answered at `S`'s control version. */
   static async open(
     this: void,
     snap: Snap,
@@ -75,6 +76,7 @@ export class Head {
     kind: Kind,
     value: Value,
     further?: Further,
+    kept?: Pick<Kept, "docs" | "bytes">,
   ): Promise<Head> {
     const reads = new Snapshot(snap);
     const admission = await reads.admission(asked.writer);
@@ -84,11 +86,16 @@ export class Head {
     const field = stored ?? Field.seeded(reads, place, kind, value);
     const named = await reads.name(asked.field, asked.writer);
     const own = named?.index ?? PENDING;
-    const adopted = (await field.adopted(value)).length > 0 ? await field.render() : value;
-    const held = reads.kept ? await reads.applied(asked.field, asked.writer) : null;
-    if (reads.kept && held === null)
-      throw new EmbeddedInvariantError("chunked: a kept state its check read unheld");
-    await new Own(reads).apply(field, asked.writer, own, held ?? undefined);
+    let adopted = value;
+    if (kept !== undefined) {
+      if (!(await field.stand(kept, further))) throw new ConvexError({ embeddedUnread: true });
+    } else {
+      if ((await field.adopted(value)).length > 0) adopted = await field.render();
+      const held = reads.kept ? await reads.applied(asked.field, asked.writer) : null;
+      if (reads.kept && held === null)
+        throw new EmbeddedInvariantError("chunked: a kept state its check read unheld");
+      await new Own(reads).apply(field, asked.writer, own, held ?? undefined);
+    }
     return new Head(
       field,
       stored !== undefined,

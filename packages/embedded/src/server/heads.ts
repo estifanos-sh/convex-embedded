@@ -10,6 +10,7 @@ import { ConvexError, type Value } from "convex/values";
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
 
 import { Addressed } from "../component/chunked/addressed";
+import type { Kept } from "../component/chunked/applied";
 import type { Further } from "../component/chunked/further";
 import { Head } from "../component/chunked/head";
 import { type Logged, Records } from "../component/chunked/records";
@@ -26,7 +27,7 @@ import type { Landed } from "./batch";
 import { type Checked, Folds, type Place, type Wake } from "./folds";
 import { Transport } from "./transport";
 import type { Installation } from "./installation";
-import type { Behind, Holding, Unlanded } from "../../../../docs/spec/fields/log.yaml";
+import type { Applied, Behind, Holding, Unlanded } from "../../../../docs/spec/fields/log.yaml";
 import type { Holds, Turn } from "../../../../docs/spec/fields/merge.yaml";
 import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
 
@@ -72,6 +73,10 @@ interface Held {
   /** The capability the call's record carried for the field, under which its push answers the
    * field's chunks. */
   grant?: { readonly upTo: bigint; readonly cap: string };
+  /** `S` as it stood when the call had logged `logged` of its records and held none pending, which
+   * a rebuild stands on in place of every record before them ({@link Applied}): none once an
+   * outside write's adoption moved `S`. */
+  base?: { readonly kept: Pick<Kept, "docs" | "bytes">; readonly logged: number };
 }
 
 const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
@@ -218,9 +223,10 @@ export class Heads {
   }
 
   /** `S` again from the call's snapshot with the records the call logged so far, then those of
-   * `kept`: a record that did not run left its ops in `S`. */
+   * `kept`: a record that did not run left its ops in `S`. A base the call kept stands for every
+   * record logged before it, so a rebuild applies only the records since. */
   async #rebuild(holding: Held, kept: Held["pending"] = []): Promise<void> {
-    const { checked, place, kind } = holding;
+    const { checked, place, kind, base } = holding;
     const asked = {
       field: place.field,
       kind,
@@ -228,10 +234,19 @@ export class Heads {
       digest: digest(checked.value),
       ops: [],
     };
-    const head = await Head.open(checked.snap, asked, kind, checked.value, await this.#further());
+    const head = await Head.open(
+      checked.snap,
+      asked,
+      kind,
+      checked.value,
+      await this.#further(),
+      base?.kept,
+    );
     head.carry(holding.head.counter);
     const again = [
-      ...holding.logged.map((logged) => [...logged.ops, ...(logged.correction ?? [])]),
+      ...holding.logged
+        .slice(base?.logged ?? 0)
+        .map((logged) => [...logged.ops, ...(logged.correction ?? [])]),
       ...kept.map((pending) => pending.ops),
     ];
     for (const ops of again) {
@@ -310,6 +325,7 @@ export class Heads {
       }
       if (holding.head.restored(held.pair, holding.checked.entry))
         return await this.#refuse(record, touched, "EMBEDDED_REJECTED", "restored");
+      if (holding.pending.length === 0) Heads.#base(holding);
       const read = holding.shown ?? (await Heads.#render(holding));
       touched.push(holding);
       if (!(await holding.head.reached(edits))) throw new ConvexError({ embeddedUnread: true });
@@ -335,6 +351,14 @@ export class Heads {
     }
     for (const [holding, prepared] of pending) holding.pending.push(prepared);
     return { kind: "ready", held: out };
+  }
+
+  /** {@link Held.base}: `S` kept where the call holds no record pending. */
+  static #base(this: void, holding: Held): void {
+    const field = holding.head.field;
+    holding.base = field.adopting
+      ? undefined
+      : { kept: { docs: field.moved, bytes: field.bytes }, logged: holding.logged.length };
   }
 
   static async #render(holding: Held): Promise<Value> {

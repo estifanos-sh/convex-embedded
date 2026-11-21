@@ -38,7 +38,10 @@
  *   the settled value is commit order's and the push folds its own row, running again past the
  *   call where order can tell (Last);
  * - `unfolded`: a push's check past 100 and 1,000 own unfolded rows, of an unstarted field and a
- *   started one: the state the writer's last call kept, never a document a row (Applied).
+ *   started one: the state the writer's last call kept, never a document a row (Applied);
+ * - `replaced`: a call of 40 and 400 records, 8 prepared at a time and each replaced: its rebuilds
+ *   stand on the state it kept where it held none pending, never on every record it logged
+ *   (Applied).
  */
 import { CommitTsPlaceholder, type GenericId } from "convex/values";
 
@@ -63,6 +66,9 @@ import type { Value } from "convex/values";
 import { Addressed } from "../../src/component/chunked/addressed";
 import { componentsGeneric, getFunctionName } from "convex/server";
 import { Row } from "../../src/sequence/chunk/op";
+import { Chunk } from "../../src/sequence/chunk/codec";
+import { Ids } from "../../src/sequence/chunk/items";
+import { Slots } from "../../src/sequence/chunk/slots";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
 import { e } from "../../src/schema/values";
 import { Heads } from "../../src/server/heads";
@@ -1927,12 +1933,11 @@ const unfolded = async (rows: number, started: boolean): Promise<Line> => {
   };
 };
 
-/** mutations/replay.yaml, Runs; fields/merge.yaml, Turn: a push call's held field over `records`
- * records of one device typing a char each, formed into runs as the push forms them (every
- * record left prepared, the first `short` run, the rest unrun) over the call's `S` (`Heads`). Counts
- * the ops a record's `S` applies (`Field.apply`), and checks each record's `expected` is the
- * text every record up to it typed. */
-const heads = async (records: number, short: number): Promise<Line> => {
+/** `records` records of one device typing a char each on note `h`, every one its own record of
+ * the field, and the push's `Heads` over them, its check reading `S` on the model. */
+const typing = async (
+  records: number,
+): Promise<{ held: Heads; pushed: Record0[]; typed: string[] }> => {
   const app = new App(21);
   app.note("h", "");
   const device = new Device(0, app);
@@ -1999,6 +2004,16 @@ const heads = async (records: number, short: number): Promise<Line> => {
     [{ field: "h", table: "notes", rowId: "h", name: "body" }],
     pushed.map((record) => record.held ?? []),
   );
+  return { held, pushed, typed };
+};
+
+/** mutations/replay.yaml, Runs; fields/merge.yaml, Turn: a push call's held field over `records`
+ * records of one device typing a char each, formed into runs as the push forms them (every
+ * record left prepared, the first `short` run, the rest unrun) over the call's `S` (`Heads`). Counts
+ * the ops a record's `S` applies (`Field.apply`), and checks each record's `expected` is the
+ * text every record up to it typed. */
+const heads = async (records: number, short: number): Promise<Line> => {
+  const { held, pushed, typed } = await typing(records);
   const apply = Field.prototype.apply;
   let applied = 0;
   let wrong = 0;
@@ -2034,6 +2049,97 @@ const heads = async (records: number, short: number): Promise<Line> => {
     runs,
     "applies a record": Math.round((applied / records) * 100) / 100,
     "expected wrong": wrong,
+    pass: wrong === 0,
+  };
+};
+
+/** mutations/replay.yaml, Runs; fields/log.yaml, Applied: a push call's held field over `records`
+ * records of one device typing a char each, `ahead` prepared at a time and the first of them
+ * replaced, the handler writing a char past what the record expected (`Heads.judge`): a replaced
+ * record with records pending rebuilds `S` from the base the call kept where it held none, never
+ * from every record it logged. Counts the ops `S` applies a record, and checks each record reads
+ * what the one before it wrote. */
+const replaced = async (records: number, ahead: number): Promise<Line> => {
+  const { held, pushed } = await typing(records);
+  const apply = Field.prototype.apply;
+  const moved = Object.getOwnPropertyDescriptor(Field.prototype, "moved");
+  const encode = {
+    chunk: Chunk.prototype.encode,
+    ids: Ids.prototype.encode,
+    slots: Slots.prototype.encode,
+  };
+  let applied = 0;
+  let wrong = 0;
+  let based = false;
+  let encoded = 0;
+  let bytes = 0;
+  const counted = <T extends object>(on: T, was: (this: T) => Uint8Array): void => {
+    Reflect.set(on, "encode", function (this: T) {
+      const out = Reflect.apply(was, this, []);
+      if (based) {
+        encoded += 1;
+        bytes += out.length;
+      }
+      return out;
+    });
+  };
+  counted(Chunk.prototype, encode.chunk);
+  counted(Ids.prototype, encode.ids);
+  counted(Slots.prototype, encode.slots);
+  if (moved?.get !== undefined) {
+    const get = moved.get;
+    Object.defineProperty(Field.prototype, "moved", {
+      ...moved,
+      get(this: Field) {
+        based = true;
+        try {
+          return Reflect.apply(get, this, []);
+        } finally {
+          based = false;
+        }
+      },
+    });
+  }
+  Field.prototype.apply = async function (this: Field, ...args) {
+    applied += 1;
+    return await Reflect.apply(apply, this, args);
+  };
+  try {
+    let last: string | undefined;
+    for (let at = 0; at < records; at++) {
+      let first: Value | undefined;
+      let expected: Value | undefined;
+      for (const record of pushed.slice(at, at + ahead)) {
+        const preparing = await held.prepare(record, async () => undefined);
+        if (preparing.kind !== "ready") throw new EmbeddedInvariantError("gate: a record refused");
+        if (first === undefined) {
+          first = preparing.held[0]?.read ?? null;
+          expected = preparing.held[0]?.expected ?? null;
+        }
+      }
+      if (last !== undefined && textual(first ?? null) !== last) wrong += 1;
+      const record = pushed[at];
+      if (record === undefined) break;
+      const wrote = `${textual(expected ?? null)}!`;
+      await held.judge(record, () => wrote);
+      held.unrun();
+      last = wrote;
+    }
+  } finally {
+    Field.prototype.apply = apply;
+    if (moved !== undefined) Object.defineProperty(Field.prototype, "moved", moved);
+    Chunk.prototype.encode = encode.chunk;
+    Ids.prototype.encode = encode.ids;
+    Slots.prototype.encode = encode.slots;
+  }
+  return {
+    gate: "replaced",
+    records,
+    "prepared ahead": ahead,
+    "applies a record": Math.round((applied / records) * 100) / 100,
+    "documents the base encodes a record": Math.round((encoded / records) * 100) / 100,
+    "bytes the base encodes a record": Math.round(bytes / records),
+    "read wrong": wrong,
     pass: wrong === 0,
   };
 };
@@ -2899,6 +3005,11 @@ export class ComponentGate {
           Number(large["documents a check reads"]) / Number(small["documents a check reads"]);
         lines.push(small, { ...large, ratio, pass: large.pass && ratio <= 2 });
       }
+    if (want("replaced")) {
+      const [small, large] = [await replaced(40, 8), await replaced(400, 8)];
+      const ratio = Number(large["applies a record"]) / Number(small["applies a record"]);
+      lines.push(small, { ...large, ratio, pass: large.pass && ratio <= 2 });
+    }
     if (want("heads")) {
       const [small, large] = [await heads(40, 8), await heads(400, 8)];
       const ratio = Number(large["applies a record"]) / Number(small["applies a record"]);
