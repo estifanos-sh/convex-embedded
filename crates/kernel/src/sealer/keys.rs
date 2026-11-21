@@ -72,6 +72,9 @@ struct Ring {
     /// docs/spec/sync/keys.yaml, Split: an answer held another entry at the kept tip's place, so
     /// the log stays as kept and nothing more is signed on it or sealed under it.
     split: bool,
+    /// The signers of the entries an answer held in the place of kept ones, whom a successor drops
+    /// (docs/spec/sync/keys.yaml, Succeeded).
+    apart: BTreeSet<[u8; 32]>,
 }
 
 /// Entries this device appended to a log, by the append carrying them, and the memberships they
@@ -190,6 +193,14 @@ impl Ring {
         }
     }
 
+    /// The root an audience log's second entry names it the successor of.
+    fn succeeds(&self) -> Option<Digest> {
+        match &self.entries.get(1)?.body.op {
+            Op::Succeeds { root, .. } => Some(*root),
+            _ => None,
+        }
+    }
+
     /// Verifies the whole log once, or extends a verified one by the entries past its tip.
     fn verify(&mut self, held: &Holdings) -> Result<(), seal::SealError> {
         if let Some(log) = &mut self.log {
@@ -296,6 +307,12 @@ struct Audience {
     missing: BTreeMap<u32, BTreeSet<[u8; HANDLE]>>,
     /// A read of this keyring the deployment refused: what it waited on is not coming.
     failed: bool,
+    /// docs/spec/sync/keys.yaml, Succeeded: the successor the deployment named, read and verified
+    /// until this device adopts it; the log this one succeeded, whose values keep opening; and the
+    /// ordinal among the row's generations of this log's first.
+    next: Option<Box<Self>>,
+    prior: Option<Box<Self>>,
+    base: u32,
 }
 
 impl Audience {
@@ -313,6 +330,50 @@ impl Audience {
             exhausted: BTreeSet::new(),
             missing: BTreeMap::new(),
             failed: false,
+            next: None,
+            prior: None,
+            base: 0,
+        }
+    }
+
+    /// This audience, its successor or a log it succeeded, whichever `root` roots.
+    fn chained(&mut self, root: &Digest) -> Option<&mut Self> {
+        if self.root() == Some(*root) {
+            return Some(self);
+        }
+        if self
+            .next
+            .as_ref()
+            .is_some_and(|next| next.root() == Some(*root))
+        {
+            return self.next.as_deref_mut();
+        }
+        self.prior
+            .as_deref_mut()
+            .and_then(|prior| prior.chained(root))
+    }
+
+    /// The log of the row's generation `at`, an envelope's ordinal, and that generation's ordinal
+    /// in it (docs/spec/sync/keys.yaml, Succeeded).
+    fn era(&mut self, at: u32) -> Option<(&mut Self, u32)> {
+        match at.checked_sub(self.base) {
+            Some(local) => Some((self, local)),
+            None => self.prior.as_deref_mut().and_then(|prior| prior.era(at)),
+        }
+    }
+
+    /// The `depth`th log of the chain this audience ends: itself, then each it succeeded.
+    fn nth(&mut self, depth: usize) -> Option<&mut Self> {
+        match depth.checked_sub(1) {
+            None => Some(self),
+            Some(depth) => self.prior.as_deref_mut()?.nth(depth),
+        }
+    }
+
+    fn era_of(&self, at: u32) -> Option<(&Self, u32)> {
+        match at.checked_sub(self.base) {
+            Some(local) => Some((self, local)),
+            None => self.prior.as_deref().and_then(|prior| prior.era_of(at)),
         }
     }
 
@@ -431,6 +492,7 @@ pub(crate) struct Counted {
     pub(crate) opened: u64,
     pub(crate) sealed: u64,
     pub(crate) wrapped: u64,
+    pub(crate) succeeded: u64,
 }
 
 const fn kind_byte(kind: Kind) -> u8 {
@@ -626,19 +688,14 @@ impl Keys {
         keys.touched = keys.rings.keys().copied().collect();
         keys.verify_accounts();
         keys.adopt(&wraps);
-        for ((table, row), root, ring) in audiences {
-            let mut audience = Audience::new();
-            audience.ring = ring;
-            audience.found = Found::Rooted(root);
-            keys.roots.insert(root, (table.clone(), row.clone()));
-            keys.audiences.insert((table, row), audience);
+        let mut chains: BTreeMap<(String, String), Vec<(Digest, Ring)>> = BTreeMap::new();
+        for (name, root, ring) in audiences {
+            keys.roots.insert(root, name.clone());
+            chains.entry(name).or_default().push((root, ring));
         }
-        let named: Vec<(String, String)> = keys.audiences.keys().cloned().collect();
-        for name in &named {
-            keys.verify_audience(name);
-            if let Some(audience) = keys.audiences.get_mut(name) {
-                audience.newest(&wraps);
-            }
+        let named: Vec<(String, String)> = chains.keys().cloned().collect();
+        for (name, logs) in chains {
+            keys.chain(&name, logs, &wraps);
         }
         keys.pin_held();
         keys.anchor();
@@ -673,6 +730,56 @@ impl Keys {
         keys.unkept.owed.clear();
         keys.resend(held.unsent);
         Ok(keys)
+    }
+
+    /// docs/spec/sync/keys.yaml, Succeeded: the store's logs of the row `name` from the one
+    /// succeeding none it holds, each successor read beside the log before it and adopted as it
+    /// was.
+    fn chain(
+        &mut self,
+        name: &(String, String),
+        logs: Vec<(Digest, Ring)>,
+        wraps: &BTreeMap<Digest, Vec<KeyringWrap>>,
+    ) {
+        let mut logs: BTreeMap<Option<Digest>, (Digest, Ring)> = logs
+            .into_iter()
+            .map(|(root, ring)| (ring.succeeds(), (root, ring)))
+            .collect();
+        let held: BTreeSet<Digest> = logs.values().map(|(root, _)| *root).collect();
+        let first = logs
+            .keys()
+            .find(|succeeds| succeeds.is_none_or(|succeeds| !held.contains(&succeeds)))
+            .copied();
+        let mut next = first.and_then(|first| logs.remove(&first));
+        let mut current = true;
+        while let Some((root, ring)) = next.take() {
+            let mut audience = Audience::new();
+            audience.ring = ring;
+            audience.found = Found::Rooted(root);
+            if current {
+                self.audiences.insert(name.clone(), audience);
+            } else if let Some(held) = self.audiences.get_mut(name) {
+                held.next = Some(Box::new(audience));
+            }
+            self.verify_audience(name);
+            let adopted = self
+                .audiences
+                .get(name)
+                .is_some_and(|held| held.root() == Some(root));
+            if !adopted {
+                break;
+            }
+            current = false;
+            next = logs.remove(&Some(root));
+        }
+        if let Some(audience) = self.audiences.get_mut(name) {
+            audience.newest(wraps);
+            let mut prior = audience.prior.as_deref_mut();
+            while let Some(each) = prior {
+                each.newest(wraps);
+                prior = each.prior.as_deref_mut();
+            }
+        }
     }
 
     /// docs/spec/sync/keys.yaml, Appended: pins each other user the store holds no pin for to the
@@ -815,7 +922,7 @@ impl Keys {
     /// The audience `root` roots.
     fn audience(&mut self, root: &Digest) -> Option<&mut Audience> {
         let name = self.roots.get(root)?;
-        self.audiences.get_mut(name)
+        self.audiences.get_mut(name)?.chained(root)
     }
 
     /// Takes this user's own account: the first held, verified log naming it of which this device
@@ -937,8 +1044,22 @@ impl Keys {
     }
 
     /// Verifies the audience `name` once every account it names is held, its recipients filed.
+    /// Verifies the audience's log and the successor it reads, adopting that successor once it
+    /// verifies (docs/spec/sync/keys.yaml, Succeeded).
     fn verify_audience(&mut self, name: &(String, String)) {
-        let Some(audience) = self.audiences.get_mut(name) else {
+        self.verify_ring(name, false);
+        self.verify_ring(name, true);
+        self.succeed(name);
+    }
+
+    fn verify_ring(&mut self, name: &(String, String), successor: bool) {
+        let Some(audience) = self.audiences.get_mut(name).and_then(|audience| {
+            if successor {
+                audience.next.as_deref_mut()
+            } else {
+                Some(audience)
+            }
+        }) else {
             return;
         };
         if audience.ring.entries.is_empty() || audience.ring.split {
@@ -999,6 +1120,78 @@ impl Keys {
                     }
                 }
             }
+            if !successor {
+                audience.ring.keep(root, length, &mut self.unkept);
+            }
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Succeeded: adopts the audience's verified successor when its
+    /// `Succeeds` names the log this device verified at its length and tip, its creator is a member
+    /// there whom this device trusts, and each account its entries before its first `Key` add is
+    /// a member there; the log it succeeds is kept, its values opening as before.
+    fn succeed(&mut self, name: &(String, String)) {
+        let Some(audience) = self.audiences.get(name) else {
+            return;
+        };
+        let (Some(log), Some(next)) = (audience.ring.log.as_ref(), audience.next.as_deref()) else {
+            return;
+        };
+        let Some(successor) = next.ring.log.as_ref().filter(|log| log.newest().is_some()) else {
+            return;
+        };
+        let Some((root, length, tip)) = successor.succeeds() else {
+            return;
+        };
+        if root != log.root() || u64::from(*length) != log.length() || tip != log.tip() {
+            return;
+        }
+        let member = |key: &Digest| {
+            log.members()
+                .any(|member| member.kind == Kind::Account && member.key == *key)
+        };
+        let Some(Op::Root {
+            member: creator, ..
+        }) = next.ring.entries.first().map(|entry| &entry.body.op)
+        else {
+            return;
+        };
+        let own = self.account.as_ref().map(|account| account.root);
+        let resolve: Resolve<'_> = &|_, row| Some(row.to_owned());
+        if !member(&creator.key)
+            || (own != Some(creator.key) && !self.trusted(name, log, &creator.key, resolve))
+        {
+            return;
+        }
+        let added = next
+            .ring
+            .entries
+            .iter()
+            .take_while(|entry| !matches!(entry.body.op, Op::Key { .. }))
+            .all(|entry| match &entry.body.op {
+                Op::Add { member: added, .. } => member(&added.key),
+                _ => true,
+            });
+        let generations = log
+            .newest()
+            .map_or_default(|newest| newest.saturating_add(1));
+        let Some(base) = audience.base.checked_add(generations).filter(|_| added) else {
+            return;
+        };
+        let Some(audience) = self.audiences.get_mut(name) else {
+            return;
+        };
+        let Some(next) = audience.next.take() else {
+            return;
+        };
+        let prior = std::mem::replace(audience, *next);
+        audience.base = base;
+        audience.prior = Some(Box::new(prior));
+        self.counted.succeeded += 1;
+        if let (Some(root), Some(length)) = (
+            audience.ring.root(),
+            audience.ring.log.as_ref().map(Log::length),
+        ) {
             audience.ring.keep(root, length, &mut self.unkept);
         }
     }
@@ -1006,9 +1199,25 @@ impl Keys {
     /// Opens the audience's newest generation under the generation of the account key it is
     /// wrapped to, once.
     fn open_audience(&mut self, name: &(String, String)) {
+        let mut depth = 0;
+        while self
+            .audiences
+            .get_mut(name)
+            .and_then(|audience| audience.nth(depth))
+            .is_some()
+        {
+            self.open_era(name, depth);
+            depth += 1;
+        }
+    }
+
+    /// Opens the newest generation of the `depth`th log of the audience's chain, the current one
+    /// first, then each it succeeded (docs/spec/sync/keys.yaml, Succeeded).
+    fn open_era(&mut self, name: &(String, String), depth: usize) {
         let Some(recipient) = self
             .audiences
-            .get(name)
+            .get_mut(name)
+            .and_then(|audience| audience.nth(depth))
             .and_then(|audience| audience.wrap.as_ref())
             .map(|wrap| wrap.recipient)
         else {
@@ -1026,7 +1235,11 @@ impl Keys {
             },
             None => return,
         };
-        let Some(audience) = self.audiences.get_mut(name) else {
+        let Some(audience) = self
+            .audiences
+            .get_mut(name)
+            .and_then(|audience| audience.nth(depth))
+        else {
             return;
         };
         let Some(log) = &audience.ring.log else {
@@ -1150,7 +1363,11 @@ impl Keys {
             .ok_or(Unopened::Pending("verified keyring"))?;
         let bound = Bound::new(&root, place.0, place.1)
             .map_err(|_| Unopened::Pending("sealed value within a document's bound"))?;
-        Ok((bound, newest, sender))
+        let at = held
+            .base
+            .checked_add(newest)
+            .ok_or(Unopened::Pending("generation within an ordinal"))?;
+        Ok((bound, at, sender))
     }
 
     /// The audience whose sender key of the generation `at` this device drew under `handle`: its
@@ -1162,6 +1379,9 @@ impl Keys {
         self.audiences
             .iter()
             .find(|(_, audience)| {
+                let Some((audience, at)) = audience.era_of(at) else {
+                    return false;
+                };
                 audience
                     .records
                     .get(&at)
@@ -1230,10 +1450,14 @@ impl Keys {
                 },
             );
         };
+        // docs/spec/sync/keys.yaml, Succeeded: a split log waits for the successor its own append
+        // or the deployment's answer brings.
         if held.ring.split {
-            return Err(Unopened::Pending(
-                "keyring the deployment's log agrees with",
-            ));
+            return Err(if held.next.is_some() || !held.refused {
+                wait("keyring the deployment's log agrees with")
+            } else {
+                Unopened::Pending("keyring the deployment's log agrees with")
+            });
         }
         if log.rooted(&named, &account).is_err() {
             return Err(if held.ring.settled(log.length()) && !owes(false) {
@@ -1470,7 +1694,10 @@ impl Keys {
                 wait("account key of this device")
             });
         }
-        let held = self.audiences.entry(name).or_insert_with(Audience::new);
+        let row = self.audiences.entry(name).or_insert_with(Audience::new);
+        let Some((held, at)) = row.era(at) else {
+            return Err(Unopened::Forged);
+        };
         if held.failed && held.opened.is_empty() {
             return Err(Unopened::Pending("keyring"));
         }
@@ -1827,10 +2054,26 @@ impl Keys {
             });
             return Ok(());
         };
-        let audience = self
+        let held = self
             .audiences
             .entry(name.clone())
             .or_insert_with(Audience::new);
+        // docs/spec/sync/keys.yaml, Succeeded: a successor of the log held is read beside it.
+        let audience = if held.ring.root().is_some_and(|held| held != root) {
+            if held
+                .next
+                .as_ref()
+                .is_none_or(|next| next.root() != Some(root))
+            {
+                held.next = Some(Box::new(Audience::new()));
+            }
+            match held.next.as_deref_mut() {
+                Some(next) => next,
+                None => return Ok(()),
+            }
+        } else {
+            held
+        };
         // A read of the log may have answered it before the append did: its entries are these.
         if audience.ring.entries.is_empty() {
             for entry in &entries {
@@ -1975,7 +2218,7 @@ impl Keys {
         }
         for (name, members) in rooting {
             let (members, owed): (Vec<Joining>, Vec<Owed>) = members.into_iter().unzip();
-            self.root_audience(entropy, &name, account, &members, owed)?;
+            self.root_audience(entropy, &name, account, &members, owed, None)?;
             moved = true;
         }
         Ok(moved)
@@ -2434,6 +2677,76 @@ impl Keys {
         Ok(true)
     }
 
+    /// docs/spec/sync/keys.yaml, Succeeded: a successor of each split audience this account is a
+    /// member of and no device of whose answer split it, unless one is named or was refused: a
+    /// root of the row, its `Succeeds` of the kept tip, an `Add` of each account member there but
+    /// those whose devices signed the entries held apart, and a `Key` wrapped to them.
+    fn reroot(&mut self, entropy: &mut Entropy) -> Result<bool, seal::SealError> {
+        let Some(own) = self.account.as_ref().map(|account| account.root) else {
+            return Ok(false);
+        };
+        let mut successors = Vec::new();
+        for (name, audience) in &self.audiences {
+            let Some(log) = audience.ring.log.as_ref() else {
+                continue;
+            };
+            let rooting = self
+                .rootings
+                .values()
+                .any(|rooting| rooting.name.as_ref() == Some(name));
+            if !audience.ring.split || audience.next.is_some() || audience.refused || rooting {
+                continue;
+            }
+            let apart: BTreeSet<Digest> = audience
+                .ring
+                .apart
+                .iter()
+                .filter_map(|signer| log.signs_for(&self.holdings, signer))
+                .collect();
+            if apart.contains(&own)
+                || log
+                    .rooted(
+                        &Name::Audience {
+                            table: name.0.clone(),
+                            row: name.1.clone(),
+                        },
+                        &own,
+                    )
+                    .is_err()
+            {
+                continue;
+            }
+            let members: Vec<Joining> = log
+                .members()
+                .filter(|member| {
+                    member.kind == Kind::Account
+                        && member.key != own
+                        && !apart.contains(&member.key)
+                })
+                .filter_map(|member| {
+                    let (_, public) = self.holdings.accounts.get(&member.key)?.key()?;
+                    Some((member.key, *public))
+                })
+                .collect();
+            let length = u32::try_from(log.length())
+                .map_err(|_| seal::SealError::Malformed("a log past an ordinal"))?;
+            successors.push((
+                name.clone(),
+                members,
+                Op::Succeeds {
+                    root: *log.root(),
+                    length,
+                    tip: *log.tip(),
+                },
+            ));
+        }
+        let moved = !successors.is_empty();
+        for (name, members, succeeds) in successors {
+            self.root_audience(entropy, &name, own, &members, Vec::new(), Some(succeeds))?;
+        }
+        Ok(moved)
+    }
+
     /// Roots the audience `name` with this account and `members`, its first key wrapped to each.
     #[expect(
         clippy::too_many_lines,
@@ -2446,6 +2759,7 @@ impl Keys {
         account: Digest,
         members: &[(Digest, [u8; 32])],
         owed: Vec<Owed>,
+        succeeds: Option<Op>,
     ) -> Result<(), seal::SealError> {
         let Some((own_public, own)) = self
             .holdings
@@ -2470,6 +2784,7 @@ impl Keys {
                 key: own,
             },
         }];
+        ops.extend(succeeds);
         for root in joined.keys().filter(|root| **root != own) {
             ops.push(Op::Add {
                 member: Member {
@@ -2573,10 +2888,6 @@ impl Keys {
     /// The reads this device holds: its own account roots, each audience's root, entries, its
     /// wrap and the sender records a value waits on, each member account's log through the
     /// audience naming it, and each user's directory row a membership waits on.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "each read a keyring holds, by what it waits on"
-    )]
     pub(crate) fn reads(&self) -> BTreeMap<String, remote::KeyringRead> {
         let mut reads = BTreeMap::new();
         reads.insert("find".to_owned(), read(FIND, Object::new()));
@@ -2625,7 +2936,7 @@ impl Keys {
             );
         }
         for ((table, row), audience) in &self.audiences {
-            let Some(root) = audience.root() else {
+            if audience.root().is_none() {
                 let mut name = Object::with_capacity(2);
                 name.insert("table", text(table));
                 name.insert("row", text(row));
@@ -2634,83 +2945,15 @@ impl Keys {
                     read(FIND, args(&[("name", Value::Object(name))])),
                 );
                 continue;
-            };
-            let hex = Hex::encode(&root);
-            reads.insert(
-                format!("entries:{hex}"),
-                read(
-                    ENTRIES,
-                    args(&[
-                        ("root", text(&hex)),
-                        ("from", float(audience.ring.from())),
-                        ("count", float(PAGE.unsigned_abs())),
-                    ]),
-                ),
-            );
-            if let Some(account) = &self.account {
-                reads.insert(
-                    format!("wrap:{hex}"),
-                    read(
-                        WRAP,
-                        args(&[
-                            ("root", text(&hex)),
-                            ("member", text(&Hex::encode(&account.root))),
-                        ]),
-                    ),
-                );
             }
-            for member in &audience.ring.named {
-                let held = self.rings.get(member).map_or_default(Ring::from);
-                let account = Hex::encode(member);
-                reads.insert(
-                    format!("entries:{account}"),
-                    read(
-                        ENTRIES,
-                        args(&[
-                            ("root", text(&account)),
-                            ("from", float(held)),
-                            ("count", float(PAGE.unsigned_abs())),
-                            ("via", text(&hex)),
-                        ]),
-                    ),
-                );
+            self.read_audience(audience, true, &mut reads);
+            if let Some(next) = &audience.next {
+                self.read_audience(next, true, &mut reads);
             }
-            // docs/spec/sync/keys.yaml, Sender: a handle's read pages the records its handle
-            // prefixes, in id order from the prefix, so a record filed after the last one held
-            // under a lower id is read all the same.
-            for (at, handles) in &audience.missing {
-                let Some((id, _)) = audience
-                    .ring
-                    .log
-                    .as_ref()
-                    .and_then(|log| log.generation(*at))
-                else {
-                    continue;
-                };
-                let id = Hex::encode(id);
-                for handle in handles {
-                    let (mut lower, mut upper) = ([0; KEY_ID], [u8::MAX; KEY_ID]);
-                    lower[..HANDLE].copy_from_slice(handle);
-                    upper[..HANDLE].copy_from_slice(handle);
-                    let prefix = Hex::encode(handle);
-                    let after = audience
-                        .records
-                        .get(at)
-                        .and_then(|records| records.range(lower..=upper).next_back())
-                        .map_or_else(|| prefix.clone(), |(last, _)| Hex::encode(last));
-                    reads.insert(
-                        format!("senders:{hex}:{id}:{prefix}"),
-                        read(
-                            SENDERS,
-                            args(&[
-                                ("root", text(&hex)),
-                                ("key", text(&id)),
-                                ("after", Value::String(after)),
-                                ("count", float(PAGE.unsigned_abs())),
-                            ]),
-                        ),
-                    );
-                }
+            let mut prior = audience.prior.as_deref();
+            while let Some(each) = prior {
+                self.read_audience(each, false, &mut reads);
+                prior = each.prior.as_deref();
             }
         }
         for (user, roots) in &self.users {
@@ -2740,6 +2983,108 @@ impl Keys {
             }
         }
         reads
+    }
+
+    /// An audience log's entries, this account's wrap of it and its members' account logs.
+    fn read_log(
+        &self,
+        audience: &Audience,
+        hex: &str,
+        reads: &mut BTreeMap<String, remote::KeyringRead>,
+    ) {
+        reads.insert(
+            format!("entries:{hex}"),
+            read(
+                ENTRIES,
+                args(&[
+                    ("root", text(hex)),
+                    ("from", float(audience.ring.from())),
+                    ("count", float(PAGE.unsigned_abs())),
+                ]),
+            ),
+        );
+        if let Some(account) = &self.account {
+            reads.insert(
+                format!("wrap:{hex}"),
+                read(
+                    WRAP,
+                    args(&[
+                        ("root", text(hex)),
+                        ("member", text(&Hex::encode(&account.root))),
+                    ]),
+                ),
+            );
+        }
+        for member in &audience.ring.named {
+            let held = self.rings.get(member).map_or_default(Ring::from);
+            let account = Hex::encode(member);
+            reads.insert(
+                format!("entries:{account}"),
+                read(
+                    ENTRIES,
+                    args(&[
+                        ("root", text(&account)),
+                        ("from", float(held)),
+                        ("count", float(PAGE.unsigned_abs())),
+                        ("via", text(hex)),
+                    ]),
+                ),
+            );
+        }
+    }
+
+    /// The reads of one audience log `audience`: with `whole`, its entries, this account's wrap and
+    /// its members' account logs; always the sender records a value waits on.
+    fn read_audience(
+        &self,
+        audience: &Audience,
+        whole: bool,
+        reads: &mut BTreeMap<String, remote::KeyringRead>,
+    ) {
+        let Some(root) = audience.root() else {
+            return;
+        };
+        let hex = Hex::encode(&root);
+        if whole {
+            self.read_log(audience, &hex, reads);
+        }
+        // docs/spec/sync/keys.yaml, Sender: a handle's read pages the records its handle
+        // prefixes, in id order from the prefix, so a record filed after the last one held
+        // under a lower id is read all the same.
+        for (at, handles) in &audience.missing {
+            let Some((id, _)) = audience
+                .ring
+                .log
+                .as_ref()
+                .and_then(|log| log.generation(*at))
+            else {
+                continue;
+            };
+            let id = Hex::encode(id);
+            for handle in handles {
+                let (mut lower, mut upper) = ([0; KEY_ID], [u8::MAX; KEY_ID]);
+                lower[..HANDLE].copy_from_slice(handle);
+                upper[..HANDLE].copy_from_slice(handle);
+                let prefix = Hex::encode(handle);
+                let after = audience
+                    .records
+                    .get(at)
+                    .and_then(|records| records.range(lower..=upper).next_back())
+                    .map_or_else(|| prefix.clone(), |(last, _)| Hex::encode(last));
+                reads.insert(
+                    format!("senders:{hex}:{id}:{prefix}"),
+                    read(
+                        SENDERS,
+                        args(&[
+                            ("root", text(&hex)),
+                            ("key", text(&id)),
+                            ("after", Value::String(after)),
+                            ("count", float(PAGE.unsigned_abs())),
+                        ]),
+                    ),
+                );
+            }
+        }
     }
 
     pub(crate) fn appends(&mut self) -> Vec<remote::KeyringAppend> {
@@ -3082,7 +3427,11 @@ impl Keys {
             return false;
         };
         let ring = match self.roots.get(&root) {
-            Some(name) => match self.audiences.get_mut(name) {
+            Some(name) => match self
+                .audiences
+                .get_mut(name)
+                .and_then(|audience| audience.chained(&root))
+            {
                 Some(audience) => &mut audience.ring,
                 None => return false,
             },
@@ -3132,10 +3481,19 @@ impl Keys {
             return false;
         };
         self.touched.insert(root);
+        let successor = value
+            .get("successor")
+            .and_then(Value::as_str)
+            .and_then(fixed::<32>);
+        let named = successor.is_some_and(|successor| self.successor(&root, successor));
         let ring = match self.roots.get(&root) {
-            Some(name) => match self.audiences.get_mut(name) {
+            Some(name) => match self
+                .audiences
+                .get_mut(name)
+                .and_then(|audience| audience.chained(&root))
+            {
                 Some(audience) => &mut audience.ring,
-                None => return false,
+                None => return named,
             },
             None => self.rings.entry(root).or_default(),
         };
@@ -3150,9 +3508,15 @@ impl Keys {
             };
             if at < ring.length() {
                 let held = usize::try_from(at).ok().and_then(|at| ring.stored.get(at));
-                if held.is_some_and(|held| held.bytes != bytes) && !ring.split {
-                    ring.split = true;
-                    kept += 1;
+                if held.is_some_and(|held| held.bytes != bytes) {
+                    let mut input = Reader::new(bytes);
+                    if let Ok(apart) = Entry::decode(&mut input) {
+                        ring.apart.insert(apart.body.signer);
+                    }
+                    if !ring.split {
+                        ring.split = true;
+                        kept += 1;
+                    }
                 }
                 continue;
             }
@@ -3186,7 +3550,7 @@ impl Keys {
             if !rooted {
                 ring.clear();
             }
-            return false;
+            return named;
         }
         // docs/spec/sync/keys.yaml, Ordered: a read's length bounds what an append's answer
         // claimed, so neither an error nor an inflated length stops signing on the log for good.
@@ -3195,7 +3559,32 @@ impl Keys {
         if let Some(read) = read {
             ring.behind = ring.behind.min(read.max(ring.length()));
         }
-        kept > 0 || (stalled && ring.behind <= ring.length())
+        named || kept > 0 || (stalled && ring.behind <= ring.length())
+    }
+
+    /// docs/spec/sync/keys.yaml, Succeeded: the successor the deployment names of the audience
+    /// log `root`, read from now on beside it.
+    fn successor(&mut self, root: &Digest, successor: Digest) -> bool {
+        let Some(name) = self.roots.get(root).cloned() else {
+            return false;
+        };
+        let Some(audience) = self.audiences.get_mut(&name) else {
+            return false;
+        };
+        if audience.root() != Some(*root)
+            || successor == *root
+            || audience
+                .next
+                .as_ref()
+                .is_some_and(|next| next.root() == Some(successor))
+        {
+            return false;
+        }
+        let mut next = Audience::new();
+        next.found = Found::Rooted(successor);
+        audience.next = Some(Box::new(next));
+        self.roots.insert(successor, name);
+        true
     }
 
     fn wrap_answered(&mut self, root: Digest, value: &Value) -> bool {
@@ -3263,7 +3652,11 @@ impl Keys {
         let Some(name) = self.roots.get(&root) else {
             return false;
         };
-        let Some(audience) = self.audiences.get_mut(name) else {
+        let Some(audience) = self
+            .audiences
+            .get_mut(name)
+            .and_then(|audience| audience.chained(&root))
+        else {
             return false;
         };
         let Some(at) = audience.ring.log.as_ref().and_then(|log| ordinal(log, &id)) else {
@@ -3347,6 +3740,7 @@ impl Keys {
         }
         moved |= self.add(store, entropy).unwrap_or(false);
         moved |= self.rekey_stale(entropy).unwrap_or(false);
+        moved |= self.reroot(entropy).unwrap_or(false);
         self.keep(store)?;
         Ok(moved)
     }
@@ -3659,6 +4053,28 @@ impl Bench {
         self.keys
             .rekey_stale(&mut self.entropy)
             .map_err(|error| error.to_string())
+    }
+
+    /// Appends a successor of each split audience, as a turn does (docs/spec/sync/keys.yaml,
+    /// Succeeded).
+    ///
+    /// # Errors
+    /// A successor the keys could not sign.
+    pub fn reroot(&mut self) -> Result<bool, String> {
+        self.keys
+            .reroot(&mut self.entropy)
+            .map_err(|error| error.to_string())
+    }
+
+    /// The root of the log the keys seal to the audience row `row` under, and how many successors
+    /// they adopted.
+    #[must_use]
+    pub fn sealing_root(&self, audience: (&str, &str)) -> (Option<[u8; 32]>, u64) {
+        let name = (audience.0.to_owned(), audience.1.to_owned());
+        (
+            self.keys.audiences.get(&name).and_then(Audience::root),
+            self.keys.counted.succeeded,
+        )
     }
 
     /// The memberships the keys owe.

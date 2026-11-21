@@ -9,7 +9,7 @@ import { v } from "convex/values";
 import type { ComponentApi } from "../component/_generated/component";
 import {
   appendedValidator,
-  entryValidator,
+  entriesValidator,
   headValidator,
   recipientValidator,
 } from "../component/keyring";
@@ -39,7 +39,7 @@ export class Keyrings {
   /** {@link Appended} */
   readonly entries = queryGeneric({
     args: { root: v.string(), from: v.number(), count: v.number(), via: v.optional(v.string()) },
-    returns: v.object({ length: v.number(), entries: v.array(entryValidator) }),
+    returns: entriesValidator,
     handler: async (ctx, read) =>
       ctx.runQuery(this.component.keyrings.entries, {
         ...read,

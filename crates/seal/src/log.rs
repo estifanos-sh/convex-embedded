@@ -135,6 +135,9 @@ pub struct Log {
     admissions: BTreeMap<Digest, (Digest, u64)>,
     /// Each member an audience removed, last: the `Remove`'s place.
     removals: BTreeMap<Digest, u64>,
+    /// The log an audience succeeds, at the length and tip its creator verified it to
+    /// (docs/spec/sync/keys.yaml, Succeeded).
+    succeeds: Option<(Digest, u32, Digest)>,
 }
 
 impl Log {
@@ -185,6 +188,7 @@ impl Log {
             joining,
             admissions: BTreeMap::new(),
             removals: BTreeMap::new(),
+            succeeds: None,
         };
         for entry in rest {
             log.append(entry, held)?;
@@ -406,6 +410,13 @@ impl Log {
                 }
                 self.push(generation);
             }
+            // docs/spec/sync/keys.yaml, Succeeded: only an audience's second entry, signed by its
+            // root's signer.
+            Op::Succeeds { root, length, tip }
+                if self.length == 1 && self.pending.first() == Some(&signer) =>
+            {
+                self.succeeds = Some((*root, *length, *tip));
+            }
             // docs/spec/sync/keys.yaml, Keyring: no device writes `Named`, so none is admitted.
             _ => return Err(SealError::unadmitted("an audience entry")),
         }
@@ -500,6 +511,19 @@ impl Log {
     #[must_use]
     pub fn admitted(&self, account: &Digest) -> Option<(&Digest, u64)> {
         self.admissions.get(account).map(|(by, at)| (by, *at))
+    }
+
+    /// The log this audience succeeds, and the length and tip of it its creator verified
+    /// (docs/spec/sync/keys.yaml, Succeeded).
+    #[must_use]
+    pub const fn succeeds(&self) -> Option<&(Digest, u32, Digest)> {
+        self.succeeds.as_ref()
+    }
+
+    /// The member account the device `signer` signs for under the newest generation.
+    #[must_use]
+    pub fn signs_for(&self, held: &dyn Held, signer: &[u8; 32]) -> Option<Digest> {
+        self.generations.last()?.account(held, signer)
     }
 
     /// The place of this audience's last `Remove` of `member`.

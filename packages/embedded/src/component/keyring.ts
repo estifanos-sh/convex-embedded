@@ -6,7 +6,12 @@ import { EmbeddedError, hostedError } from "../lib/error";
 import { Reader } from "../lib/reader";
 import { type Entry, readEntry, readSender, readWrap } from "../lib/sealed";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
-import type { Appended, Keyring as Log, Retained } from "../../../../docs/spec/sync/keys.yaml";
+import type {
+  Appended,
+  Keyring as Log,
+  Retained,
+  Succeeded,
+} from "../../../../docs/spec/sync/keys.yaml";
 
 /** One (member, recipient) a generation is wrapped to, as a `Key`'s members commitment covers it. */
 export const recipientValidator = v.object({
@@ -41,6 +46,12 @@ export const entryValidator = v.object({
   bytes: v.bytes(),
   recipients: v.optional(v.array(recipientValidator)),
 });
+/** A read of a keyring's entries: its length, the entries read, and the root succeeding it. */
+export const entriesValidator = v.object({
+  length: v.number(),
+  entries: v.array(entryValidator),
+  successor: v.optional(v.string()),
+});
 
 type Append = Infer<typeof appendValidator>;
 type Head = Doc<"keyrings">;
@@ -60,10 +71,14 @@ export class Keyrings {
   async append(ctx: MutationCtx, call: Append): Promise<Infer<typeof headValidator>> {
     const entries = call.entries.map((bytes) => Keyrings.#entry(bytes));
     const first = entries[0];
-    const head =
-      first?.entry.body.op.op === "root"
-        ? await this.#root(ctx, call, first.entry, first.digest)
-        : await this.#member(call.principal, call.root);
+    const rooting = first?.entry.body.op.op === "root";
+    const head = rooting
+      ? await this.#root(ctx, call, first.entry, first.digest)
+      : await this.#member(call.principal, call.root);
+    if (rooting && head.root !== first.digest)
+      return { root: head.root, head: head.head, length: head.length };
+    if (!rooting && head.successor !== undefined && entries.length > 0)
+      throw refused(`keyring ${head.root} is succeeded by ${head.successor}`);
     if (
       first?.entry.body.op.op === "add" &&
       (await this.#added(head, first.entry.body.op.member.key))
@@ -77,6 +92,10 @@ export class Keyrings {
         throw refused(`an entry whose prev is not the head of keyring ${head.root}`);
       const { op } = entry.body;
       if (op.op === "named") throw refused("a `Named` entry, which no device writes");
+      if (op.op === "linked" || op.op === "labeled")
+        throw refused(`a \`${op.op}\` entry, which this version admits no device to write`);
+      if (op.op === "succeeds" && length !== 1)
+        throw refused("a `Succeeds` entry that is not its keyring's second");
       const member = op.op === "root" || op.op === "add" || op.op === "remove";
       const generation = op.op === "key" ? Hex.encode(op.id) : undefined;
       if (generation !== undefined && key !== undefined) superseded.add(key);
@@ -160,7 +179,7 @@ export class Keyrings {
     from: number,
     count: number,
     via: string | undefined,
-  ): Promise<{ length: number; entries: Array<Infer<typeof entryValidator>> }> {
+  ): Promise<Infer<typeof entriesValidator>> {
     const head = await this.#reader(principal, root, via);
     const rows = await this.ctx.db
       .query("entries")
@@ -168,6 +187,7 @@ export class Keyrings {
       .take(count);
     return {
       length: head.length,
+      ...(head.successor === undefined ? {} : { successor: head.successor }),
       entries: rows.map(({ at, bytes, recipients }) => ({
         at,
         bytes,
@@ -215,8 +235,8 @@ export class Keyrings {
   }
 
   /**
-   * The roots naming the caller's own account or, as a directory, `user`'s, or the audience root
-   * naming a row (its id or the one its `Named` adopts), disclosed only to a member.
+   * The roots naming the caller's own account or, as a directory, `user`'s, or the newest audience
+   * root naming a row ({@link Succeeded}), disclosed only to a member.
    */
   async find(
     principal: string,
@@ -231,14 +251,24 @@ export class Keyrings {
         roots.push(head.root);
       return roots;
     }
-    const head = await this.ctx.db
-      .query("keyrings")
-      .withIndex("by_table_and_row", (q) => q.eq("table", name.table).eq("row", name.row))
-      .unique();
+    const head = await this.#newest(this.ctx, name.table, name.row);
     return head !== null && (await this.#joined(principal, head)) ? [head.root] : [];
   }
 
-  /** A root entry's keyring, new: an account's by the user it names, an audience's by a member. */
+  /** {@link Succeeded}: the audience root naming a row that no other succeeds. */
+  async #newest(ctx: QueryCtx, table: string, row: string): Promise<Head | null> {
+    for await (const head of ctx.db
+      .query("keyrings")
+      .withIndex("by_table_and_row", (q) => q.eq("table", table).eq("row", row)))
+      if (head.successor === undefined) return head;
+    return null;
+  }
+
+  /**
+   * A root entry's keyring, new: an account's by the user it names, an audience's by a member, a
+   * row's second only as the successor of its newest; a successor of one already succeeded
+   * answers the newest, written nothing ({@link Succeeded}).
+   */
   async #root(ctx: MutationCtx, call: Append, entry: Entry, digest: string): Promise<Head> {
     const { op, prev } = entry.body;
     if (op.op !== "root" || Hex.encode(prev) !== ZERO) throw refused("a root after another entry");
@@ -252,11 +282,22 @@ export class Keyrings {
     } else {
       if (member.kind !== "account" || !(await this.#owns(call.principal, Hex.encode(member.key))))
         throw refused("an audience root naming no account of the caller");
-      const taken = await ctx.db
-        .query("keyrings")
-        .withIndex("by_table_and_row", (q) => q.eq("table", name.table).eq("row", name.row))
-        .first();
-      if (taken !== null) throw refused(`row ${name.row} of ${name.table} has a keyring`);
+      const newest = await this.#newest(ctx, name.table, name.row);
+      if (newest !== null) {
+        const succeeds = call.entries[1];
+        const op = succeeds === undefined ? undefined : Keyrings.#entry(succeeds).entry.body.op;
+        if (op?.op !== "succeeds") throw refused(`row ${name.row} of ${name.table} has a keyring`);
+        const named = Hex.encode(op.root);
+        if (named !== newest.root) {
+          const succeeded = await this.#head(named);
+          if (succeeded?.table !== name.table || succeeded.row !== name.row)
+            throw refused(`a successor of ${named}, which names another row`);
+          return newest;
+        }
+        if (!(await this.#joined(call.principal, newest)))
+          throw refused(`keyring ${newest.root} does not name the caller a member`);
+        await ctx.db.patch("keyrings", newest._id, { successor: root });
+      }
     }
     const id = await ctx.db.insert("keyrings", {
       root,

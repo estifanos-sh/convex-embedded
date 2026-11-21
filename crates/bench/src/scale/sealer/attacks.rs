@@ -81,18 +81,18 @@ impl Attacked {
     }
 }
 
-struct Vault {
-    entropy: Entropy,
-    owner: Account,
-    others: Vec<Account>,
-    held: KeyringsHeld,
-    deployment: Deployment,
-    key: Key,
+pub(super) struct Vault {
+    pub(super) entropy: Entropy,
+    pub(super) owner: Account,
+    pub(super) others: Vec<Account>,
+    pub(super) held: KeyringsHeld,
+    pub(super) deployment: Deployment,
+    pub(super) key: Key,
 }
 
 /// An audience `row` the owner rooted with `n` members, as the owner's store and the deployment
 /// hold it.
-fn vault(seed: Digest, row: &str, n: usize) -> Result<Vault, String> {
+pub(super) fn vault(seed: Digest, row: &str, n: usize) -> Result<Vault, String> {
     let mut entropy = Entropy::new(seed);
     let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
     let others: Vec<Account> = (0..n)
@@ -128,7 +128,7 @@ fn vault(seed: Digest, row: &str, n: usize) -> Result<Vault, String> {
 }
 
 /// Whether an online seal to `row` waits for an answer still to come.
-fn waits(device: &mut Sealing, row: &str) -> bool {
+pub(super) fn waits(device: &mut Sealing, row: &str) -> bool {
     device
         .seal_online((TABLE, row), FIELD, &Value::Null.encode())
         .is_err_and(|error| error == "loading")
@@ -141,7 +141,7 @@ fn refuses(device: &mut Sealing, row: &str) -> bool {
         .is_err_and(|error| error != "loading")
 }
 
-fn sealed(device: &mut Sealing, row: &str) -> Option<u32> {
+pub(super) fn sealed(device: &mut Sealing, row: &str) -> Option<u32> {
     device
         .seal((TABLE, row), FIELD, &Value::Null.encode())
         .ok()

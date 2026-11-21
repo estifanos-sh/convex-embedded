@@ -130,6 +130,22 @@ Split:
     a member, a generation or the tip.
   from: [Keyring, sync/peers.Chain]
 
+Succeeded:
+  rule: >-
+    A split audience ends in a successor, never in a wait: a device of a current member, holding a
+    log split (Split), appends a new root naming the same row, then `Succeeds` naming the old root
+    at its kept, verified length and tip, an `Add` of each account member at that length but those
+    whose devices signed the entries the answer held in their place, and a `Key` wrapped to them,
+    in one append. The deployment answers the old log's reads naming its successor, and a device
+    holding the old log adopts it only when its `Succeeds` names that log at the length and tip
+    this device verified it to, its creator is a member there whom this device trusts (Trusted),
+    and every account its entries before its first `Key` add is a member there; a successor
+    without that entry is never adopted. Values sealed under the old log keep opening from its
+    generations, whose ordinals the successor's follow, and new ones seal under the successor's
+    newest; until one is adopted, a seal to the row waits online and refuses `EMBEDDED_PENDING`
+    offline (fields/sealed.yaml, Pending).
+  from: [Split, Trusted, Rooted, Appended]
+
 Entropy:
   rule: >-
     Every key, nonce and HPKE ephemeral is drawn from the sealing stream, one draw of the core's
@@ -211,8 +227,10 @@ Appended:
     one whose `prev` names any other entry `EMBEDDED_INVALID_ARGUMENT`, writing nothing of its call,
     a refusal no application sees: the device reads the log in its place (Ordered).
     A root is appended only by its principal: an account's by the user it names, and an audience's
-    by a user one of whose account roots it names as its member, and only one audience root names
-    a row. Every other entry, wrap and sender record is appended only by a user one of whose
+    by a user one of whose account roots it names as its member, and a row's audience roots form
+    a chain: a second is admitted only when its second entry `Succeeds` the row's newest root and
+    its caller is a member of it, the first answered winning and a later one answered the newest
+    head, writing nothing (Succeeded); a root succeeded admits no further entry. Every other entry, wrap and sender record is appended only by a user one of whose
     account roots the log names a current member, read from the log's own `Add` and `Remove`
     entries as the deployment decodes them with the generated layout, or, for an account's log, by
     the user it names. A member reads its keyring's entries, its own wrap and the sender records of

@@ -21,7 +21,10 @@ export type Op =
   | { op: "key"; id: Uint8Array; recipient: Uint8Array; members: Uint8Array; prev?: Link }
   | { op: "pin"; root: Uint8Array }
   | { op: "reset"; keep: Uint8Array }
-  | { op: "named"; row: string };
+  | { op: "named"; row: string }
+  | { op: "linked"; key: Uint8Array; nonce: Uint8Array; sealed: Uint8Array }
+  | { op: "labeled"; nonce: Uint8Array; sealed: Uint8Array }
+  | { op: "succeeds"; root: Uint8Array; length: number; tip: Uint8Array };
 export interface Body {
   prev: Uint8Array;
   signer: Uint8Array;
@@ -178,10 +181,27 @@ export function writeOp(out: Writer, value: Op): void {
       out.u32(6);
       out.str(value.row);
       return;
+    case "linked":
+      out.u32(7);
+      out.raw(value.key);
+      out.raw(value.nonce);
+      out.raw(value.sealed);
+      return;
+    case "labeled":
+      out.u32(8);
+      out.raw(value.nonce);
+      out.bytes(value.sealed);
+      return;
+    case "succeeds":
+      out.u32(9);
+      out.raw(value.root);
+      out.u32(value.length);
+      out.raw(value.tip);
+      return;
   }
 }
 export function readOp(input: Reader): Op {
-  switch (input.tag(7)) {
+  switch (input.tag(10)) {
     case 0: {
       const $name = readName(input);
       const $member = readMember(input);
@@ -224,9 +244,43 @@ export function readOp(input: Reader): Op {
       const result: Extract<Op, { op: "reset" }> = { op: "reset", keep: $keep };
       return result;
     }
-    default: {
+    case 6: {
       const $row = input.str();
       const result: Extract<Op, { op: "named" }> = { op: "named", row: $row };
+      return result;
+    }
+    case 7: {
+      const $key = input.take(32);
+      const $nonce = input.take(12);
+      const $sealed = input.take(32);
+      const result: Extract<Op, { op: "linked" }> = {
+        op: "linked",
+        key: $key,
+        nonce: $nonce,
+        sealed: $sealed,
+      };
+      return result;
+    }
+    case 8: {
+      const $nonce = input.take(12);
+      const $sealed = input.bytes();
+      const result: Extract<Op, { op: "labeled" }> = {
+        op: "labeled",
+        nonce: $nonce,
+        sealed: $sealed,
+      };
+      return result;
+    }
+    default: {
+      const $root = input.take(32);
+      const $length = input.u32();
+      const $tip = input.take(32);
+      const result: Extract<Op, { op: "succeeds" }> = {
+        op: "succeeds",
+        root: $root,
+        length: $length,
+        tip: $tip,
+      };
       return result;
     }
   }

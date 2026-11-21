@@ -28,6 +28,7 @@ use storage::{
 use value::{Digest, Hex, Value, Writer};
 
 mod attacks;
+mod succession;
 
 const TABLE: &str = "vaults";
 const FIELD: (&str, &str) = ("secrets", "salary");
@@ -199,16 +200,28 @@ impl Account {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one audience as the owner's store holds it: log, wrap and sender record"
-)]
 /// An audience `owner` roots with `members`, its first key wrapped to each, as the store of the
 /// owner's device holds it: its log, the owner's wrap, and the owner device's sender record.
 fn audience(
     entropy: &mut Entropy,
     row: &str,
     owner: &Account,
+    members: &[&Account],
+    held: &mut KeyringsHeld,
+) -> Result<(Vec<Entry>, Key), SealError> {
+    audience_with(entropy, row, (owner, None), members, held)
+}
+
+/// [`audience`], its root followed by `succeeds` when one is given (docs/spec/sync/keys.yaml,
+/// Succeeded).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one audience as the owner's store holds it: log, wrap and sender record"
+)]
+fn audience_with(
+    entropy: &mut Entropy,
+    row: &str,
+    (owner, succeeds): (&Account, Option<Op>),
     members: &[&Account],
     held: &mut KeyringsHeld,
 ) -> Result<(Vec<Entry>, Key), SealError> {
@@ -223,6 +236,7 @@ fn audience(
             key: own,
         },
     }];
+    ops.extend(succeeds);
     let mut recipients = vec![Recipient {
         member: Member {
             kind: Kind::Account,
@@ -1595,6 +1609,21 @@ fn writer(
     owner: &KeyringsHeld,
     audience: (Digest, &Key),
 ) -> Result<Sealing, String> {
+    let held = member(entropy, account, Some(inviter), accounts, owner, audience)?;
+    Sealing::load(&account.seed, user, held)
+}
+
+/// What the store of a member device as [`writer`] makes it holds, trusting `inviter` only when
+/// one is given.
+fn member(
+    entropy: &mut Entropy,
+    account: &Account,
+    inviter: Option<&Account>,
+    accounts: &[&Account],
+    owner: &KeyringsHeld,
+    audience: (Digest, &Key),
+) -> Result<KeyringsHeld, String> {
+    let user = account_user(account)?;
     let mut held = KeyringsHeld::default();
     let own = account.root().map_err(fail)?;
     for each in accounts {
@@ -1608,14 +1637,16 @@ fn writer(
             .filter(|(root, _)| *root == audience.0)
             .map(|(root, entries)| (*root, entries.clone())),
     );
-    self::audience(
-        entropy,
-        &format!("{user}-own"),
-        account,
-        &[inviter],
-        &mut held,
-    )
-    .map_err(fail)?;
+    if let Some(inviter) = inviter {
+        self::audience(
+            entropy,
+            &format!("{user}-own"),
+            account,
+            &[inviter],
+            &mut held,
+        )
+        .map_err(fail)?;
+    }
     let wrap = seal::wrap(entropy, &audience.0, &account.public, audience.1).map_err(fail)?;
     held.wraps.push(KeyringWrap {
         root: audience.0,
@@ -1624,7 +1655,18 @@ fn writer(
         recipient: account.public,
         bytes: encoded(&wrap, Wrap::encode),
     });
-    Sealing::load(&account.seed, user, held)
+    Ok(held)
+}
+
+/// The user an account's root names.
+fn account_user(account: &Account) -> Result<String, String> {
+    match account.log.first().map(|root| &root.body.op) {
+        Some(Op::Root {
+            name: Name::Account { user },
+            ..
+        }) => Ok(user.clone()),
+        _ => Err("an account whose root names no user".to_owned()),
+    }
 }
 
 /// The sender records `device`'s appends carry, as a read of them answers them.
@@ -2555,6 +2597,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     pass &= pins(&mut lines)?;
     pass &= rotations(&mut lines)?;
     pass &= attacks::run(&mut lines)?;
+    pass &= succession::run(&mut lines)?;
     for (name, unit, n, m, flat) in rows {
         let held = if flat { n == m } else { m <= 11 * n.max(1) };
         pass &= held;

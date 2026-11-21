@@ -146,6 +146,20 @@ pub enum Op {
     Named {
         row: String,
     },
+    Linked {
+        key: [u8; 32],
+        nonce: [u8; 12],
+        sealed: [u8; 32],
+    },
+    Labeled {
+        nonce: [u8; 12],
+        sealed: Vec<u8>,
+    },
+    Succeeds {
+        root: [u8; 32],
+        length: u32,
+        tip: [u8; 32],
+    },
 }
 
 impl Op {
@@ -193,11 +207,28 @@ impl Op {
                 out.u64(6);
                 out.str(row);
             }
+            Self::Linked { key, nonce, sealed } => {
+                out.u64(7);
+                out.raw(key);
+                out.raw(nonce);
+                out.raw(sealed);
+            }
+            Self::Labeled { nonce, sealed } => {
+                out.u64(8);
+                out.raw(nonce);
+                out.bytes(sealed);
+            }
+            Self::Succeeds { root, length, tip } => {
+                out.u64(9);
+                out.raw(root);
+                out.u32(*length);
+                out.raw(tip);
+            }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(7)? {
+        Ok(match input.tag(10)? {
             0 => Self::Root {
                 name: Name::decode(input)?,
                 member: Member::decode(input)?,
@@ -221,7 +252,21 @@ impl Op {
             5 => Self::Reset {
                 keep: input.array::<32>()?,
             },
-            _ => Self::Named { row: input.str()? },
+            6 => Self::Named { row: input.str()? },
+            7 => Self::Linked {
+                key: input.array::<32>()?,
+                nonce: input.array::<12>()?,
+                sealed: input.array::<32>()?,
+            },
+            8 => Self::Labeled {
+                nonce: input.array::<12>()?,
+                sealed: input.bytes()?,
+            },
+            _ => Self::Succeeds {
+                root: input.array::<32>()?,
+                length: input.u32()?,
+                tip: input.array::<32>()?,
+            },
         })
     }
 }

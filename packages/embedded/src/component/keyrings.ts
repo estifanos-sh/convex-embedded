@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import {
   Keyrings,
   appendValidator,
-  entryValidator,
+  entriesValidator,
   headValidator,
   recipientValidator,
 } from "./keyring";
@@ -26,7 +26,7 @@ export const entries = query({
     count: v.number(),
     via: v.optional(v.string()),
   },
-  returns: v.object({ length: v.number(), entries: v.array(entryValidator) }),
+  returns: entriesValidator,
   handler: async (ctx, { principal, root, from, count, via }) =>
     new Keyrings(ctx).entries(principal, root, from, count, via),
 });

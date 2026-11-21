@@ -32,11 +32,11 @@ import type {
   Whole,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
-import type { Appended, Retained } from "../../../../docs/spec/sync/keys.yaml";
+import type { Appended, Retained, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 import { recipientValidator } from "./keyring";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained}, {@link Members}, {@link Retired} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained}, {@link Succeeded}, {@link Members}, {@link Retired} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -422,8 +422,8 @@ export default defineSchema({
   /**
    * A keyring's head ({@link Appended}): its root entry's digest, the name the root gives it (an
    * account's user, an audience's table and row), its tip's digest and length, and its newest
-   * generation's id, the one its wraps are held for ({@link Retained}). Digests and ids are
-   * lowercase hex.
+   * generation's id, the one its wraps are held for ({@link Retained}), and the audience root
+   * that succeeds it ({@link Succeeded}). Digests and ids are lowercase hex.
    */
   keyrings: defineTable({
     root: v.string(),
@@ -433,6 +433,7 @@ export default defineSchema({
     head: v.string(),
     length: v.number(),
     key: v.optional(v.string()),
+    successor: v.optional(v.string()),
   })
     .index("by_root", ["root"])
     .index("by_user", ["user"])
