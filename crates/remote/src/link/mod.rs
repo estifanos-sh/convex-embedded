@@ -14,7 +14,8 @@
 //! - each frame carries a barrier, what precedes it that the far end is not known to hold, and
 //!   the far end places it once it holds them; frames queued for a link that does not
 //!   take bytes coalesce, each only under the end's own later frame with the same barrier;
-//! - a record to push crosses a link only by need, in format (a);
+//! - a record to push crosses a link only by need, or by custody while its author's lane is
+//!   down, in format (a);
 //! - a record waits to be pushed for its insert dependencies, until each is admitted, or its
 //!   record arrives and is admitted, or a note names its author and its author leaves the link
 //!   set.
@@ -239,6 +240,8 @@ struct Link {
     buffer: Vec<u8>,
     /// Records this end sent it to push.
     carried: BTreeSet<(u32, u64)>,
+    /// The far end takes records to push for this member while its lane is down, as it last told.
+    carrier: bool,
 }
 
 /// Where this end takes an author's frames from (docs/spec/sync/peers.yaml, Link).
@@ -303,6 +306,12 @@ pub struct Links {
     admitted: BTreeMap<u32, u64>,
     records: BTreeMap<(u32, u64), Record>,
     pushing: BTreeSet<(u32, u64)>,
+    /// This end's host pushes the records a member hands it (docs/spec/sync/peers.yaml, Carried).
+    carrier: bool,
+    /// This member's records a neighbour pushes for it, by counter, each with its link.
+    handed: BTreeMap<u64, u32>,
+    /// The records a member handed this end by custody, each with the link it came over.
+    kept: BTreeMap<(u32, u64), u32>,
     /// Admissions this end heard since it last told its links, each author's greatest, and the
     /// link that told it, which hears none of them back: one message a link for every admission
     /// the effects since the last drain carry.
@@ -351,6 +360,9 @@ impl Links {
             admitted: BTreeMap::new(),
             records: BTreeMap::new(),
             pushing: BTreeSet::new(),
+            carrier: false,
+            handed: BTreeMap::new(),
+            kept: BTreeMap::new(),
             told: BTreeMap::new(),
             verdicts: BTreeMap::new(),
             via: BTreeMap::new(),
@@ -422,6 +434,7 @@ impl Links {
                 writable: true,
                 buffer: Vec::new(),
                 carried: BTreeSet::new(),
+                carrier: false,
             },
         );
         let hello = Message::Hello {
@@ -431,6 +444,9 @@ impl Links {
         let bytes = hello.encode();
         self.counts.hello_bytes += bytes.len() as u64;
         self.send(link, bytes);
+        if self.takes() {
+            self.send(link, Message::Lane(true).encode());
+        }
         let held: Vec<Vec<u8>> = self
             .notes
             .values()
@@ -512,7 +528,12 @@ impl Links {
         self.stranded.extend(gone.waiting);
         self.upstreams.retain(|_, up| up.link() != link);
         self.note(store, gone.peer, false)?;
-        self.retree(store)
+        self.handed.retain(|_, to| *to != link);
+        self.unkeep(Some(link));
+        self.retree(store)?;
+        self.custody();
+        self.push();
+        Ok(())
     }
 
     /// A link takes bytes again.
@@ -523,10 +544,54 @@ impl Links {
         self.flush(store, link)
     }
 
-    /// The lane to the deployment rose or fell.
+    /// The lane to the deployment rose or fell: down, this end takes no record to push, and
+    /// those handed it it has not pushed go back to their authors.
     pub fn lane(&mut self, up: bool) {
+        let took = self.takes();
         self.lane = up;
+        if !up {
+            self.unkeep(None);
+        }
+        self.lanes(took);
+        self.custody();
         self.push();
+    }
+
+    /// This end's host pushes the records a member hands it (docs/spec/sync/peers.yaml,
+    /// Carried): its links hear it takes them while its lane is up.
+    pub fn carries(&mut self) {
+        let took = self.takes();
+        self.carrier = true;
+        self.lanes(took);
+    }
+
+    const fn takes(&self) -> bool {
+        self.lane && self.carrier
+    }
+
+    /// Tells every link whether this end takes records to push, when that moved from `took`.
+    fn lanes(&mut self, took: bool) {
+        let takes = self.takes();
+        if takes == took {
+            return;
+        }
+        let bytes = Message::Lane(takes).encode();
+        for link in self.opened_links() {
+            self.send(link, bytes.clone());
+        }
+    }
+
+    /// Drops the records handed this end by custody, over `from` or every link, that it has not
+    /// released to push: their author takes them back on the same event.
+    fn unkeep(&mut self, from: Option<u32>) {
+        let kept = std::mem::take(&mut self.kept);
+        for (key, link) in kept {
+            if from.is_some_and(|from| from != link) {
+                self.kept.insert(key, link);
+            } else if !self.pushing.contains(&key) {
+                self.records.remove(&key);
+            }
+        }
     }
 
     /// This member queued its record `counter`, `push` as its outbox holds it: its frame takes
@@ -547,6 +612,7 @@ impl Links {
         self.forward(store, &frame, None)?;
         self.records
             .insert((self.me, counter), Record { frame, push });
+        self.custody();
         self.push();
         Ok(())
     }
@@ -731,6 +797,17 @@ impl Links {
                 self.carried(link, to, frame, *push);
                 Ok(())
             }
+            Message::Lane(takes) => {
+                if let Some(open) = self.ends.get_mut(&link) {
+                    open.carrier = takes;
+                }
+                if !takes {
+                    self.handed.retain(|_, to| *to != link);
+                }
+                self.custody();
+                self.push();
+                Ok(())
+            }
             Message::Admitted(admitted) => {
                 for (author, counter) in admitted {
                     if self.admit(author, counter) {
@@ -765,6 +842,7 @@ impl Links {
             self.counts.verdicts += 1;
             self.send(link, bytes);
         }
+        self.custody();
         self.push();
         self.rechoose();
         Ok(())
@@ -1000,12 +1078,12 @@ impl Links {
             {
                 continue;
             }
-            self.carry(link, (need.author, need.counter), frame.author);
+            self.carry(link, (need.author, need.counter), Some(frame.author));
         }
     }
 
     /// Sends the record `key` over `link`, once.
-    fn carry(&mut self, link: u32, key: (u32, u64), to: u32) {
+    fn carry(&mut self, link: u32, key: (u32, u64), to: Option<u32>) {
         let Some(record) = self.records.get(&key) else {
             return;
         };
@@ -1028,7 +1106,7 @@ impl Links {
 
     /// A record to push reached this end: it is held, never placed, since its frame reaches
     /// the end by the stream in its causal place (docs/spec/sync/peers.yaml, Carried).
-    fn carried(&mut self, link: u32, to: u32, frame: Frame, push: Push) {
+    fn carried(&mut self, link: u32, to: Option<u32>, frame: Frame, push: Push) {
         let key = (frame.author, frame.counter);
         if let Some(open) = self.ends.get_mut(&link) {
             open.carried.insert(key);
@@ -1042,13 +1120,57 @@ impl Links {
             return;
         }
         self.records.entry(key).or_insert(Record { frame, push });
-        if to != self.me
-            && let Some(&toward) = self.via.get(&to)
-            && toward != link
-        {
-            self.carry(toward, key, to);
+        match to {
+            Some(to) => {
+                if to != self.me
+                    && let Some(&toward) = self.via.get(&to)
+                    && toward != link
+                {
+                    self.carry(toward, key, Some(to));
+                }
+            }
+            None => {
+                self.kept.insert(key, link);
+            }
         }
         self.push();
+    }
+
+    /// docs/spec/sync/peers.yaml, Carried (custody): with this member's lane down, each of its
+    /// records it has not released to push goes to one linked neighbour that takes records, the
+    /// one it already hands them to or else the least key, which pushes them in its run; its
+    /// own lane's rise hands no more, and a record handed comes back when the neighbour's link
+    /// ends or it takes no more.
+    fn custody(&mut self) {
+        if self.lane {
+            return;
+        }
+        let taking = |open: &Link| open.hello && open.carrier;
+        let Some(carrier) = self
+            .handed
+            .values()
+            .copied()
+            .find(|link| self.ends.get(link).is_some_and(taking))
+            .or_else(|| {
+                self.ends
+                    .iter()
+                    .filter(|(_, open)| taking(open))
+                    .min_by_key(|(_, open)| open.peer)
+                    .map(|(link, _)| *link)
+            })
+        else {
+            return;
+        };
+        let keys: Vec<(u32, u64)> = self
+            .records
+            .range((self.me, 0)..=(self.me, u64::MAX))
+            .map(|(key, _)| *key)
+            .filter(|key| !self.pushing.contains(key) && !self.handed.contains_key(&key.1))
+            .collect();
+        for key in keys {
+            self.handed.insert(key.1, carrier);
+            self.carry(carrier, key, None);
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Return: with the lane up, each record this member holds that
@@ -1056,10 +1178,12 @@ impl Links {
     /// or their authors left the link set with no record of them here; an author is known by a
     /// note or by its frames the session holds, and every member the link set reaches is named
     /// by its own note, so a known author no note maps into the set has left; one neither names
-    /// has not, so its dependants wait for the note. An author's records go as one run in
+    /// has not, so its dependants wait for the note; another author's record a need carried here
+    /// is pushed only once that author left, which else pushes it itself. An author's records go as one run in
     /// counter order from the one after the last the deployment admitted, as one batch is
-    /// admitted in order: a record that waits holds back every later one of its author, and a
-    /// custodian holding a later one than the run reaches waits for the one before it.
+    /// admitted in order: a record that waits holds back every later one of its author, as one
+    /// a neighbour pushes for this member does, and a custodian holding a later one than the
+    /// run reaches waits for the one before it.
     fn push(&mut self) {
         if !self.lane {
             return;
@@ -1088,23 +1212,24 @@ impl Links {
                 next.insert(key.0, Some(key.1 + 1));
                 continue;
             }
+            if key.0 == self.me && self.handed.contains_key(&key.1) {
+                next.insert(key.0, None);
+                continue;
+            }
             let Some(record) = self.records.get(&key) else {
                 continue;
             };
-            let waits = record.frame.needs.iter().any(|need| {
-                let admitted = self
-                    .admitted
-                    .get(&need.author)
-                    .is_some_and(|through| *through >= need.counter);
-                let known =
-                    self.framed.contains(&need.author) || self.authors.contains_key(&need.author);
-                let left = known
-                    && self
-                        .authors
+            let carried = key.0 != self.me && !self.kept.contains_key(&key) && !self.left(key.0);
+            let waits = carried
+                || record.frame.needs.iter().any(|need| {
+                    let admitted = self
+                        .admitted
                         .get(&need.author)
-                        .is_none_or(|key| !self.reached.contains(key));
-                !admitted && (!left || self.records.contains_key(&(need.author, need.counter)))
-            });
+                        .is_some_and(|through| *through >= need.counter);
+                    !admitted
+                        && (!self.left(need.author)
+                            || self.records.contains_key(&(need.author, need.counter)))
+                });
             if waits {
                 next.insert(key.0, None);
                 continue;
@@ -1119,6 +1244,16 @@ impl Links {
         }
     }
 
+    /// Whether `author` left the link set: known by a note or by its frames the session holds,
+    /// and no note maps it into the set.
+    fn left(&self, author: u32) -> bool {
+        (self.framed.contains(&author) || self.authors.contains_key(&author))
+            && self
+                .authors
+                .get(&author)
+                .is_none_or(|key| !self.reached.contains(key))
+    }
+
     fn admit(&mut self, author: u32, counter: u64) -> bool {
         let through = self.admitted.entry(author).or_default();
         if *through >= counter {
@@ -1129,6 +1264,11 @@ impl Links {
             .retain(|(of, at), _| *of != author || *at > counter);
         self.pushing
             .retain(|(of, at)| *of != author || *at > counter);
+        self.kept
+            .retain(|(of, at), _| *of != author || *at > counter);
+        if author == self.me {
+            self.handed.retain(|at, _| *at > counter);
+        }
         true
     }
 

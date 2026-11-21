@@ -10,10 +10,11 @@
 //! - `heal`: one hot document every member edits, member 0 partitioned: what the heal sends,
 //!   frames and bytes, beside the records it lacked, and what coalescing dropped;
 //! - `carry`: text, everyone online, 2, 4 and 8 members: the link's bytes a keystroke beside the
-//!   push, which no carried record joins;
-//! - `lanes`: member 0's lane down, then every lane down, until they rise: no member carries
-//!   another's record for its lane, each author pushing its own once its lane rises, every record
-//!   admitted once, in counter order and after the inserts it read;
+//!   push, which no carried record joins; and member 0's lane down: its neighbour pushes its
+//!   records, the bytes each carried record costs;
+//! - `lanes`: a cycle of 8 with member 0's lane down throughout, down until a third of the way
+//!   in (mid-carry), and every lane down until they rise: every record admitted once, none
+//!   pushed twice, in counter order and after the inserts it read;
 //! - `restart`: every lane down, member 0 leaves for good with its records unpushed, then every
 //!   other member restarts (its links' memory gone, its store kept) until the lanes rise: every
 //!   other member's record admitted, though no note names member 0 any more;
@@ -134,7 +135,10 @@ const REMOVED: usize = 3;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lanes {
     Up,
+    /// Member 0's lane stays down: its neighbours push its records.
     AuthorDown,
+    /// Member 0's lane falls at the start and rises a third of the way in, mid-carry.
+    AuthorBack,
     AllDown,
 }
 
@@ -403,10 +407,11 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         member.store.session().open(member.me).map_err(fail)?;
         let lane = match config.lanes {
             Lanes::Up => true,
-            Lanes::AuthorDown => me != 0,
+            Lanes::AuthorDown | Lanes::AuthorBack => me != 0,
             Lanes::AllDown => false,
         };
         let mut links = Links::open(&member.store, member.me, key(me), lane).map_err(fail)?;
+        links.carries();
         floors(&mut links, config.members);
         peers.push(Peer { member, links });
     }
@@ -448,7 +453,8 @@ fn run(config: &Run) -> Out<serde_json::Value> {
     let mut looping: BTreeMap<(usize, usize), u64> = BTreeMap::new();
     let lane = |me: usize, round: usize| match config.lanes {
         Lanes::Up => true,
-        Lanes::AuthorDown => me != 0 || round >= rises,
+        Lanes::AuthorDown => me != 0,
+        Lanes::AuthorBack => me != 0 || round >= third,
         Lanes::AllDown => round >= rises,
     };
     let mut removed_at: BTreeMap<usize, u64> = BTreeMap::new();
@@ -489,6 +495,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
             let store = &peer.member.store;
             peer.links =
                 Links::open(store, peer.member.me, key(*who), lane(*who, round)).map_err(fail)?;
+            peer.links.carries();
             let ready = deployment
                 .ready
                 .get(&peer.member.me)
@@ -511,6 +518,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
             for (me, peer) in peers.iter_mut().enumerate().skip(1) {
                 let store = &peer.member.store;
                 peer.links = Links::open(store, peer.member.me, key(me), false).map_err(fail)?;
+                peer.links.carries();
                 floors(&mut peer.links, config.members);
                 let ready = deployment
                     .ready
@@ -591,11 +599,14 @@ fn run(config: &Run) -> Out<serde_json::Value> {
                     .map_err(fail)?;
             }
         }
-        if config.lanes != Lanes::Up && round == rises {
-            for (me, peer) in peers.iter_mut().enumerate() {
-                if config.lanes == Lanes::AllDown || me == 0 {
-                    peer.links.lane(true);
-                }
+        for (me, peer) in peers.iter_mut().enumerate() {
+            let rose = match config.lanes {
+                Lanes::AuthorBack => me == 0 && round == third,
+                Lanes::AllDown => round == rises,
+                Lanes::Up | Lanes::AuthorDown => false,
+            };
+            if rose {
+                peer.links.lane(true);
             }
         }
         let mut delivered = 0_u64;
@@ -871,7 +882,11 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         } else {
             0
         };
-        let settled = config.lanes == Lanes::Up || round > rises;
+        let settled = match config.lanes {
+            Lanes::Up | Lanes::AuthorDown => true,
+            Lanes::AuthorBack => round > third,
+            Lanes::AllDown => round > rises,
+        };
         if quiet > 2 && settled && pipes.values().all(VecDeque::is_empty) {
             break;
         }
@@ -1020,7 +1035,12 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         "members": config.members,
         "records": tally.records,
         "partition": config.partition,
-        "lanes": match config.lanes { Lanes::Up => "up", Lanes::AuthorDown => "authorDown", Lanes::AllDown => "allDown" },
+        "lanes": match config.lanes {
+            Lanes::Up => "up",
+            Lanes::AuthorDown => "authorDown",
+            Lanes::AuthorBack => "authorBack",
+            Lanes::AllDown => "allDown",
+        },
         "churn": match config.churn {
             Churn::None => "none",
             Churn::Restart => "restart",
@@ -1129,19 +1149,22 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
                 }
             }
             "carry" => {
-                for members in [2, 4, 8] {
-                    for records in [1000, 10_000] {
-                        runs.push(Run {
-                            members,
-                            records,
-                            workload: Workload::Text,
-                            ..base
-                        });
+                for lanes in [Lanes::Up, Lanes::AuthorDown] {
+                    for members in [2, 4, 8] {
+                        for records in [1000, 10_000] {
+                            runs.push(Run {
+                                members,
+                                records,
+                                workload: Workload::Text,
+                                lanes,
+                                ..base
+                            });
+                        }
                     }
                 }
             }
             "lanes" => {
-                for lanes in [Lanes::AuthorDown, Lanes::AllDown] {
+                for lanes in [Lanes::AuthorDown, Lanes::AuthorBack, Lanes::AllDown] {
                     for records in [1000, 10_000] {
                         runs.push(Run {
                             members: 8,
@@ -1224,12 +1247,15 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
                     || line["views"] != 1
                     || line["causalViolations"] != 0
             }
-            "lanes" => {
+            _ if line["lanes"] != "up" => {
                 line["deployment"]["unadmitted"] != 0
+                    || line["deployment"]["again"] != 0
                     || line["deployment"]["gaps"] != 0
                     || line["deployment"]["early"] != 0
+                    || line["lostFrames"] != 0
                     || line["views"] != 1
                     || line["causalViolations"] != 0
+                    || (line["lanes"] != "allDown" && line["carried"] == 0)
             }
             _ => {
                 line["views"] != 1
@@ -1333,7 +1359,7 @@ fn pushed(links: &mut Links, key: (u32, u64)) -> u64 {
 }
 
 /// docs/spec/sync/peers.yaml, Return: member 1 carries its record, which read a row member 2
-/// inserted, to member 0, whose need names it, before any note names member 2. Member 0 holds it while member 2 is
+/// inserted, to member 0 before any note names member 2. Member 0 holds it while member 2 is
 /// unknown, and pushes it once a note names member 2 and its links leave it unreached.
 fn early() -> Out<serde_json::Value> {
     let (dir, member) = one("early")?;
@@ -1358,7 +1384,7 @@ fn early() -> Out<serde_json::Value> {
     let carried = [
         remote::link::wire::Message::Hello { vector: Vec::new() },
         remote::link::wire::Message::Carried {
-            to: 0,
+            to: None,
             frame: frame.clone(),
             push: Box::new(record(&frame)),
         },
@@ -1952,6 +1978,7 @@ const fn kind(message: &remote::link::wire::Message) -> &'static str {
         Message::Hello { .. } => "hello",
         Message::Frame { .. } => "frame",
         Message::Verdict(_) => "verdict",
+        Message::Lane(_) => "lane",
         Message::Note(_) => "note",
         Message::Carried { .. } => "carried",
         Message::Admitted(_) => "admitted",

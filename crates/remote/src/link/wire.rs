@@ -54,12 +54,15 @@ pub enum Message {
         past: Vec<(u32, u64)>,
     },
     Verdict(Verdict),
+    /// docs/spec/sync/peers.yaml, Carried: whether the end takes records to push for a member
+    /// whose lane is down, told on the link's open when it does and again on each change.
+    Lane(bool),
     Note(Note),
     /// docs/spec/sync/peers.yaml, Carried: a record to push, in format (a), the push record whose
     /// ops are the effects: the frame's inserts and field rows are the record's, never sent
-    /// twice. `to` names the member whose need sends it.
+    /// twice. `to` names the member whose need sends it; custody names none.
     Carried {
-        to: u32,
+        to: Option<u32>,
         frame: Frame,
         push: Box<Push>,
     },
@@ -165,34 +168,38 @@ impl Message {
                     out.id(hosted);
                 });
             }
-            Self::Note(entry) => {
+            Self::Lane(takes) => {
                 out.u64(3);
+                out.bool(*takes);
+            }
+            Self::Note(entry) => {
+                out.u64(4);
                 note(out, entry);
             }
             Self::Carried { to, frame, push } => {
-                out.u64(4);
-                out.u32(*to);
+                out.u64(5);
+                out.option(to.as_ref(), &mut |out, to| out.u32(*to));
                 header(out, frame);
                 push.encode(out);
             }
             Self::Admitted(admitted) => {
-                out.u64(5);
+                out.u64(6);
                 pairs(out, admitted);
             }
             Self::Take(take) => {
-                out.u64(6);
+                out.u64(7);
                 pairs(out, take);
             }
             Self::Leave(authors) => {
-                out.u64(7);
+                out.u64(8);
                 out.list(authors, &mut |out, author| out.u32(*author));
             }
             Self::Left(left) => {
-                out.u64(8);
+                out.u64(9);
                 pairs(out, left);
             }
             Self::Holds(holds) => {
-                out.u64(9);
+                out.u64(10);
                 pairs(out, holds);
             }
         }
@@ -201,7 +208,7 @@ impl Message {
     /// Decodes one message's body.
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut input = Reader::new(bytes);
-        let message = match input.tag(10)? {
+        let message = match input.tag(11)? {
             0 => Self::Hello {
                 vector: decode_entries(&mut input)?,
             },
@@ -226,9 +233,10 @@ impl Message {
                 rejected: input.bool()?,
                 inserts: input.list(&mut |input| Ok((input.str()?, input.id()?, input.id()?)))?,
             }),
-            3 => Self::Note(decode_note(&mut input)?),
-            4 => {
-                let to = input.u32()?;
+            3 => Self::Lane(input.bool()?),
+            4 => Self::Note(decode_note(&mut input)?),
+            5 => {
+                let to = input.option(&mut |input| input.u32())?;
                 let author = input.u32()?;
                 let counter = input.u64()?;
                 let stamp = input.u64()?;
@@ -254,10 +262,10 @@ impl Message {
                     push: Box::new(push),
                 }
             }
-            5 => Self::Admitted(decode_pairs(&mut input)?),
-            6 => Self::Take(decode_pairs(&mut input)?),
-            7 => Self::Leave(input.list(&mut |input| input.u32())?),
-            8 => Self::Left(decode_pairs(&mut input)?),
+            6 => Self::Admitted(decode_pairs(&mut input)?),
+            7 => Self::Take(decode_pairs(&mut input)?),
+            8 => Self::Leave(input.list(&mut |input| input.u32())?),
+            9 => Self::Left(decode_pairs(&mut input)?),
             _ => Self::Holds(decode_pairs(&mut input)?),
         };
         input.finish()?;

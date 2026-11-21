@@ -386,12 +386,15 @@ Return:
   rule: >-
     The deployment is one more end of the link rule: its vector is its admission rows (`readyThrough` a
     replica) and a member's pull names the fingerprints it holds; a member with its lane up pushes
-    what the deployment lacks of the records it holds, its own and those a need carried to it
-    (Carried), in causal order, each carried record as another replica of the member's own principal
-    (mutations/admission.yaml, Carried), a creator's batch answered before the batch that read its
-    row, and an author's records as one run in counter order from the one after the last the
-    deployment admitted, which admits a batch in its order: the member's own go in the batches its
-    driver pushes with no session, held back from the first that waits. A record that stands on
+    what the deployment lacks of the records it holds, its own, those a member handed it by custody
+    over one hop while that member's lane is down, from its close or error to its reopen, and those
+    a need carried to it once their author left the link set (Carried), in causal order, each
+    carried record as another replica of the member's own principal (mutations/admission.yaml,
+    Carried), a creator's batch answered before the batch that read its row, and an author's records
+    as one run in counter order from the one after the last the deployment admitted, which admits a
+    batch in its order: the member's own go in the batches its driver pushes with no session, held
+    back from the first that waits, and one a neighbour pushes for it holds back every later one
+    until the neighbour's admission is heard, so no record is pushed twice. A record that stands on
     another member's record, its run having read a row that record inserted or its field rows
     standing on a field-log row that record's frame placed here and the deployment has not answered,
     is pushed once that record is admitted, or once its author has left the link set with no record
@@ -407,14 +410,20 @@ Return:
 
 Carried:
   rule: >-
-    A record to carry crosses a link only by need, toward an end that must push it: the far end
-    holding a record whose run read a row this record inserts, named by the insert key on its
-    frame. A member whose lane is down pushes its own records once its lane rises, as it would with
-    no session, its outbox keeping them (principles.NoLoss); no member carries them for it, which
-    would cost the deployment a call and the link the record that the plain path does not, so with
-    no such read no record crosses a link. An end holds a carried record only to push it and never
-    places it, since a record crosses outside the stream: its frame reaches the end by the stream,
-    in its causal place (Link).
+    A record to carry crosses a link toward an end that must push it, by custody or by need. By
+    custody only while its author's lane is down, from its close or error to its reopen: each
+    record of the author's it has not released to push goes, whole and once, to one linked
+    neighbour that takes records to carry, the one it already hands them to or else the least key;
+    an end takes them while its own lane is up and its host pushes carried batches, telling each
+    link so (`lane`) at its open and on each change. The author's reopen hands no more and pushes
+    the rest itself after the neighbour's admissions; a handed record the neighbour has not
+    released goes back to its author when their link ends or the neighbour takes no more, its lane
+    down, which drops it there. With every lane up no record crosses by custody, so a session costs
+    the deployment what the plain path does. By need: the far end holds a record whose run read a
+    row this record inserts, named by the insert key on its frame; it pushes it only once its author
+    left the link set, the author else pushing it itself. An end holds a carried record only to
+    push it and never places it, since a record crosses outside the stream: its frame reaches the
+    end by the stream, in its causal place (Link).
   from: [Return, Link, principles.Cost, principles.Events, principles.NoLoss]
 
 Held:

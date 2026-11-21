@@ -34,8 +34,9 @@ const SEQUENCE_WIRE = new Set([
   "Id",
   "Writer",
 ]);
-// The remote crate's request and answer shapes, and the bounds it enforces on them.
-const REMOTE_WIRE = new Set(["push", "pull", "upload"]);
+// The remote crate's request and answer shapes, and the bounds it enforces on them, and the link
+// machine's messages, every byte after `hello` (docs/spec/sync/peers.yaml, Frozen).
+const REMOTE_WIRE = new Set(["push", "pull", "upload", "link"]);
 /**
  * The crates whose API is each boundary; whether private items count (the host crate, its ABIs
  * included, is the bridge itself); and, for a crate only part of whose API crosses, the root items that do.
