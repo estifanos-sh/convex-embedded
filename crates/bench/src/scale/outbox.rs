@@ -3,9 +3,10 @@
 //! - `torn tail`: `n` and `10n` unsynced calls a power cut kept after a lost one, then a call
 //!   written over the lost one's place: a reopen reads none of them live (`Cut`).
 //! - `grown`: `n` and `10n` round trips of a replicated write (its call, then its `settled`), a
-//!   host's step after each: the writes that grow a file stay under one in a hundred round trips,
-//!   the appends landing in the zeros a step wrote ahead of them and compaction waiting for a
-//!   reserve's worth of dead bytes (`Reserve`, `Compact`). Its truncates are printed beside them,
+//!   host's step after each: the writes that grow a file stay within one per reserve's worth of
+//!   frame bytes appended and one per compaction, the appends landing in the zeros a step wrote
+//!   ahead of them and compaction waiting for a reserve's worth of dead bytes (`Reserve`,
+//!   `Compact`). Its truncates are printed beside them,
 //!   and the times a file was asked its size, which no write makes: the count of a write that
 //!   grows a file keeps the size its writes left.
 //! - `fence`: one fence after a commit that wrote a row and a call, and one after an arena's
@@ -35,7 +36,15 @@
 //!   one after it torn, a flipped header copy's tag no file; the bytes a record spans and the
 //!   AEAD calls a write and a replay make, printed. F32: a format 7 outbox of `n` and `10n` calls
 //!   and kept rows, its plaintext found before the open and none after its sync, every call and
-//!   row read back, then by a reopen (`Key`); alone as `sealed`.
+//!   row read back, then by a reopen (`Key`); two such outboxes' ids apart, neither zeros; once a
+//!   power cut kept its format 7 files beside the new ones, no plaintext after the next open's
+//!   sync. F33: `n` and `10n` answered calls whose settlements a power cut tore under format 7:
+//!   an open queues none again (`Stale`). F34: a move of `n` and `10n` kept rows failing at a
+//!   read loses none (`Compact`). F35: a format 7 run whose second row rotted, its checksum or
+//!   its length: every other row reads after the upgrade, no plaintext (`Damaged`). F36: an
+//!   upgrade failing at each of its writes in turn refuses the open `EMBEDDED_STORAGE`, and the
+//!   retry opens with nothing lost (`Key`). F37: two lays of one epoch a power cut mixed: no
+//!   settled call read live (`Current`). All alone as `sealed`.
 //! - `corrupt`: a store found corrupt serves again after one emptied open (`corrupt.rs`).
 use std::process::ExitCode;
 
@@ -44,9 +53,10 @@ use super::store::{
     cut as probe_cut, cut_held as probe_cut_held, cut_sent as probe_cut_sent,
     doubled as probe_doubled, doubled_full as probe_doubled_full, elsewhere as probe_elsewhere,
     emptied as probe_emptied, filed as probe_filed, foreign as probe_foreign,
-    retyping as probe_retyping, revived as probe_revived, rotted as probe_rotted, stale as probe,
-    stranded as probe_stranded, uncarried as probe_uncarried, unkept as probe_unkept,
-    unplaced as probe_unplaced, unsettled as probe_unsettled, wiped as probe_wiped,
+    retyping as probe_retyping, revived as probe_revived, rotted as probe_rotted,
+    settled_torn as probe_settled_torn, stale as probe, stranded as probe_stranded,
+    uncarried as probe_uncarried, unkept as probe_unkept, unplaced as probe_unplaced,
+    unsettled as probe_unsettled, wiped as probe_wiped,
 };
 
 fn grown(n: usize) -> Result<bool, String> {
@@ -55,16 +65,28 @@ fn grown(n: usize) -> Result<bool, String> {
         storage::grown(10 * n).map_err(|error| error.to_string())?,
     );
     let rounds = (n as u64, 10 * n as u64);
-    let pass = 100 * small.0 < rounds.0 && 100 * large.0 < rounds.1;
+    let law =
+        |grown: &storage::Grown| grown.appended / storage::RESERVE as u64 + grown.compactions + 1;
+    let pass = small.extends <= law(&small) && large.extends <= law(&large);
     println!(
         "{}",
         super::gate(
             "F2",
-            "outbox extends",
+            &format!(
+                "outbox extends ({} and {} KiB appended, {} and {} compactions)",
+                small.appended / 1024,
+                large.appended / 1024,
+                small.compactions,
+                large.compactions
+            ),
             "writes past the end",
             rounds,
-            (small.0, large.0),
-            "< 1 per 100 round trips",
+            (small.extends, large.extends),
+            &format!(
+                "<= 1 per 64 KiB appended + 1 per compaction + 1 ({} and {})",
+                law(&small),
+                law(&large)
+            ),
             pass
         )
     );
@@ -75,7 +97,7 @@ fn grown(n: usize) -> Result<bool, String> {
             "outbox truncates",
             "truncates",
             rounds,
-            (small.1, large.1),
+            (small.truncates, large.truncates),
             "printed",
             true
         )
@@ -85,8 +107,8 @@ fn grown(n: usize) -> Result<bool, String> {
         "outbox file size asks",
         "asks",
         rounds.0,
-        small.2,
-        large.2,
+        small.sizes,
+        large.sizes,
     ) && pass)
 }
 
@@ -1633,7 +1655,17 @@ fn sealed(n: usize) -> Result<bool, String> {
         size,
         both(&|at| at.opens),
     );
-    Ok(pass && upgraded(n)?)
+    for gate in [
+        upgraded(n)?,
+        settled_torn(n)?,
+        unmoved(n)?,
+        rotted7(n)?,
+        reupgraded()?,
+        mixed()?,
+    ] {
+        pass &= gate;
+    }
+    Ok(pass)
 }
 
 fn upgraded(n: usize) -> Result<bool, String> {
@@ -1696,6 +1728,30 @@ fn upgraded(n: usize) -> Result<bool, String> {
         )
     );
     pass &= held;
+    pass &= super::none(
+        "F32",
+        "upgraded: two outboxes written again from one format 7 image sharing an id",
+        "outboxes",
+        size,
+        small.shared,
+        large.shared,
+    );
+    pass &= super::none(
+        "F32",
+        "upgraded: ids of zeros",
+        "ids",
+        size,
+        small.unnamed,
+        large.unnamed,
+    );
+    pass &= super::none(
+        "F32",
+        "upgraded: plaintext after a reopen finds the format 7 files a power cut kept, synced",
+        "marks",
+        size,
+        small.lingered,
+        large.lingered,
+    );
     printed(
         "F32",
         "upgraded: bytes of the file of calls, format 7",
@@ -1713,10 +1769,207 @@ fn upgraded(n: usize) -> Result<bool, String> {
     Ok(pass)
 }
 
+fn settled_torn(n: usize) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        probe_settled_torn(&dir, n).map_err(fail)?,
+        probe_settled_torn(&dir, 10 * n).map_err(fail)?,
+    );
+    let size = n as u64;
+    printed(
+        "F33",
+        "settled torn: settlements a power cut tore under format 7",
+        "frames",
+        size,
+        (small.0, large.0),
+    );
+    Ok(small.0 > 0
+        && large.0 > 0
+        && super::none(
+            "F33",
+            "settled torn: answered calls an open of the format 7 file queues again",
+            "calls",
+            size,
+            small.1,
+            large.1,
+        ))
+}
+
+fn unmoved(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        storage::unmoved(n).map_err(fail)?,
+        storage::unmoved(10 * n).map_err(fail)?,
+    );
+    let ran = small.1 && large.1;
+    println!(
+        "{}",
+        super::gate(
+            "F34",
+            "unmoved: moves that reached their failing read",
+            "moves",
+            (1, 1),
+            (u64::from(small.1), u64::from(large.1)),
+            "= 1",
+            ran
+        )
+    );
+    Ok(ran
+        && super::none(
+            "F34",
+            "unmoved: kept rows a move failing at a read loses",
+            "rows",
+            n as u64,
+            small.0,
+            large.0,
+        ))
+}
+
+fn rotted7(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let size = n as u64;
+    let mut pass = true;
+    for (length, name) in [(false, "checksum"), (true, "length")] {
+        let (small, large) = (
+            storage::rotted7(n, length).map_err(fail)?,
+            storage::rotted7(10 * n, length).map_err(fail)?,
+        );
+        let both = |at: &dyn Fn(&storage::Rotted7) -> u64| (at(&small), at(&large));
+        let expected = if length {
+            (1, 1)
+        } else {
+            (size - 1, 10 * size - 1)
+        };
+        let bound = if length { "= 1" } else { "= n - 1" };
+        for (row, counted) in [
+            ("rows the upgrade reads", both(&|at| at.read)),
+            ("rows a reopen reads", both(&|at| at.reopened)),
+        ] {
+            let held = counted == expected;
+            println!(
+                "{}",
+                super::gate(
+                    "F35",
+                    &format!("rotted7 {name}: {row}"),
+                    "rows",
+                    (size, 10 * size),
+                    counted,
+                    bound,
+                    held
+                )
+            );
+            pass &= held;
+        }
+        printed(
+            "F35",
+            &format!("rotted7 {name}: damaged items passed"),
+            "items",
+            size,
+            both(&|at| at.damaged),
+        );
+        pass &= super::none(
+            "F35",
+            &format!("rotted7 {name}: plaintext after the upgrade"),
+            "marks",
+            size,
+            small.plain,
+            large.plain,
+        );
+    }
+    Ok(pass)
+}
+
+fn reupgraded() -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        storage::reupgraded(10).map_err(fail)?,
+        storage::reupgraded(100).map_err(fail)?,
+    );
+    let size = 10;
+    printed(
+        "F36",
+        &format!(
+            "reupgraded: opens refused, one per write of the upgrade ({} and {}; {} and {} \
+             absorbed)",
+            small.codes.join(" "),
+            large.codes.join(" "),
+            small.absorbed,
+            large.absorbed
+        ),
+        "opens",
+        size,
+        (small.points, large.points),
+    );
+    let typed = |report: &storage::Reupgraded| {
+        report
+            .codes
+            .iter()
+            .filter(|code| **code != "EMBEDDED_STORAGE")
+            .count() as u64
+    };
+    let mut pass = super::none(
+        "F36",
+        "reupgraded: refusals answered with another code than EMBEDDED_STORAGE",
+        "codes",
+        size,
+        typed(&small),
+        typed(&large),
+    );
+    let opened = small.opened == small.points && large.opened == large.points && small.points > 0;
+    println!(
+        "{}",
+        super::gate(
+            "F36",
+            "reupgraded: retries that opened",
+            "opens",
+            (small.points, large.points),
+            (small.opened, large.opened),
+            "= refused",
+            opened
+        )
+    );
+    pass &= opened;
+    pass &= super::none(
+        "F36",
+        "reupgraded: calls and kept rows the retries lost",
+        "items",
+        size,
+        small.lost,
+        large.lost,
+    );
+    Ok(pass)
+}
+
+fn mixed() -> Result<bool, String> {
+    let (revived, lost) = storage::mixed().map_err(|error| error.to_string())?;
+    let pass = super::none(
+        "F37",
+        "mixed: settled calls read live from two lays of one epoch a power cut mixed",
+        "calls",
+        1,
+        revived,
+        revived,
+    );
+    Ok(super::none(
+        "F37",
+        "mixed: live calls the mixed lays lack",
+        "calls",
+        1,
+        lost,
+        lost,
+    ) && pass)
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let n = 1;
-    if args.first().map(String::as_str) == Some("sealed") {
-        return match sealed(100) {
+    let alone = match args.first().map(String::as_str) {
+        Some("sealed") => Some(sealed(100)),
+        Some("grown") => Some(grown(1_000)),
+        _ => None,
+    };
+    if let Some(alone) = alone {
+        return match alone {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::FAILURE,
             Err(error) => {

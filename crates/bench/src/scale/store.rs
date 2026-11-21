@@ -1622,6 +1622,45 @@ fn epoch(path: &str) -> Result<u64, StorageError> {
         .map_or_default(u64::from_be_bytes))
 }
 
+/// docs/spec/storage/outbox.md, Stale and Key: `held` calls answered, then the outbox written again
+/// as format 7 with every `settled` frame torn, as a build before this one leaves it when a power
+/// cut keeps the store's log and loses the outbox's settlements. Answers the calls that file holds
+/// live and those an open queues again.
+pub(super) fn settled_torn(dir: &Path, held: usize) -> Result<(u64, u64), StorageError> {
+    let path = fresh(dir, &format!("scale-settled-torn-{held}"));
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let open = || {
+        EmbeddedStore::open(
+            &path,
+            "selector",
+            "identity",
+            inputs.entropy,
+            crate::KEY,
+            inputs.now,
+        )
+    };
+    let store = open()?;
+    store.migration().prepare(&notes())?;
+    store.outbox().carried()?;
+    for at in 0..held {
+        let mutation = format!("held{at}");
+        let seq = put(&store, &mutation, at)?;
+        applied(&store, &mutation, seq)?;
+    }
+    store.wal().fence_write()?;
+    store.close()?;
+    drop(store);
+    let torn = storage::unsettled(&path, crate::KEY)?;
+    let store = open()?;
+    let carried = store.outbox().carry()?;
+    store.close()?;
+    let again = carried
+        .iter()
+        .filter(|call| call.id.starts_with("held"))
+        .count() as u64;
+    Ok((torn, again))
+}
+
 /// docs/spec/storage/outbox.md, Stale: the held calls an open, and an open emptied first, queue
 /// again after `damage` to the newer file, each settled after a compaction left it in the older.
 pub(super) fn stale(dir: &Path, held: usize, damage: Damage) -> Result<(u64, u64), StorageError> {

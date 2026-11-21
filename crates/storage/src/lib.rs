@@ -34,7 +34,7 @@ pub use contract::{
     WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_REASON_CHARS, WIRE_RECORD_TAG,
 };
 #[cfg(feature = "bench")]
-pub use driver::{Cuts, Filled, cuts, fenced, filled, withdrawn};
+pub use driver::{Cuts, Filled, cuts, fenced, filled, unsettled, withdrawn};
 pub use error::{StorageError, panic_message};
 #[cfg(feature = "bench")]
 pub use fields::Kinds;
@@ -54,9 +54,10 @@ pub use lsm::STEP;
 pub use objects::{Document, Objects};
 #[cfg(feature = "bench")]
 pub use outbox::{
-    Appends, COPY, Extents, FRAMES, Rotted, Sealed, Typed, Unlaid, Upgraded, appended, compacted,
-    extents, grown, moved, rebased, rebound, refused, reopened, resynced, rewritten, rotted,
-    sealed, torn, typed, unemptied, unkept_moved, unlaid, unread_page, upgraded, withdrawn_pinned,
+    Appends, COPY, Extents, FRAMES, Grown, RESERVE, Reupgraded, Rotted, Rotted7, Sealed, Typed,
+    Unlaid, Upgraded, appended, compacted, extents, grown, mixed, moved, rebased, rebound, refused,
+    reopened, resynced, reupgraded, rewritten, rotted, rotted7, sealed, torn, typed, unemptied,
+    unkept_moved, unlaid, unmoved, unread_page, upgraded, withdrawn_pinned,
 };
 pub use outbox::{Carried, Restored};
 /// docs/spec/storage/outbox.md, Restored

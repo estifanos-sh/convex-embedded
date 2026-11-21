@@ -38,7 +38,9 @@ the count of messages the open drew added into its last eight bytes. A manifest 
 record store theirs before their ciphertext. Both are rewritten in place: a slot at every second
 publish, and an arena offset once a torn append's dead bytes or a truncated arena are written over.
 A counted nonce is new at every write, so a rewrite never repeats one. It costs 12 bytes a publish,
-and 12 bytes a 1 MiB chunk.
+and 12 bytes a 1 MiB chunk. The outbox's cipher of the open counts its own from 2^63, its id, each
+header copy and each frame one draw (storage/outbox.md, Frame), so its range [2^63, 2^63 + n) and
+the engine's [0, m) stay apart while either count stays below 2^63.
 
 **Salted.** A salt, drawn from the open's next count as the block cipher over that counted nonce
 with block counter 0, with the unit's position added into its last eight bytes. GCM takes counters

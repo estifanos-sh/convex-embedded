@@ -234,22 +234,22 @@ impl EmbeddedStore {
     /// caches.
     fn admitted(&self, selector_key: &str) -> Result<(), StorageError> {
         self.lock().validate_layout()?;
-        if self.layout()? == Layout::Bootstrapped {
-            self.driver.outbox_trust()?;
-            if let Some(state) =
+        let bootstrapped = self.layout()? == Layout::Bootstrapped;
+        self.driver.outbox_trust(bootstrapped)?;
+        if bootstrapped
+            && let Some(state) =
                 self.read(|txn| txn.read_meta_for_identity(selector_key, IDENTITY_STATE_META))?
-            {
-                let state = IdentityState::decode(&state).map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "the cached identity state is corrupt: {error}"
-                    ))
-                })?;
-                self.identity().write(
-                    &state.identity_key,
-                    state.identity.as_ref(),
-                    state.user.as_deref(),
-                )?;
-            }
+        {
+            let state = IdentityState::decode(&state).map_err(|error| {
+                StorageError::IncompatibleStore(format!(
+                    "the cached identity state is corrupt: {error}"
+                ))
+            })?;
+            self.identity().write(
+                &state.identity_key,
+                state.identity.as_ref(),
+                state.user.as_deref(),
+            )?;
         }
         Ok(())
     }

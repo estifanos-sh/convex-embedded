@@ -22,10 +22,15 @@ longer holds therefore holds no file: the store beside it is foreign under that 
 it grows. The key never returns, since the slot that lost it is filled before the open reads a
 byte, so a store whose key is lost loses its unsent writes with it, as a wiped device does, the one
 loss of a write by design; keeping them sealed would hold bytes no key opens in the four files the
-new outbox writes. A file of format 6 or 7 an open finds current is synced, then written again as
-format 8 by a compaction that first moves every kept run, sealed, to the other kept file; once a
-sync makes that durable, the file of format 7 and the kept file it named are emptied, so no
-plaintext outlives the first open of a version that writes 8.
+new outbox writes. A file of format 6 or 7 an open finds current is read as it lies until the store
+has compared the position the open read with the one it recorded (Stale); it is then synced and
+written again as format 8, under a newly drawn id, by a compaction that first moves every kept run,
+sealed, to the other kept file, and leaves out each call Stale settles; once a sync makes that
+durable, the files of format 6 or 7 and the kept file it named are emptied and synced, and an open
+that finds a file of calls of format 6 or 7 beside a current one of format 8 empties it so at its
+first sync, so no plaintext outlives the first open of a version that writes 8. An upgrade that
+fails refuses the open `EMBEDDED_STORAGE`, every byte of the earlier format left, and the next open
+writes it again.
 
 ## Call
 
@@ -55,15 +60,16 @@ flash or of a 16 KiB kernel's cache holds both.
 | Bytes | Header field                                                       |
 | ----- | ------------------------------------------------------------------ |
 | 0–7   | `CEOUTBOX`                                                         |
-| 8     | the version, `0x07`                                                |
+| 8     | the version, `0x07` (`0x08` in format 8)                           |
 | 9–11  | zero                                                               |
 | 12–19 | the file's epoch, `u64`                                            |
 | 20–27 | the region's length in bytes, `u64`: the frames a compaction wrote |
 | 28–31 | the region's checksum, `u32`                                       |
 | 32–35 | the checksum of bytes 0–31, `u32`                                  |
 
-Format 8 is 7 with each header copy 80 bytes, frames from byte 16464, bytes 28–31 zero (each
-frame's tag holds the region), and every frame sealed:
+Format 8 is 7 with byte 8 `0x08` and bytes 9–11 zero, each header copy 80 bytes, frames from byte
+16464, the region's checksum taken over its frames as they read, each payload opened, so no two
+lays of one epoch mix, and every frame sealed:
 
 | Bytes | Header field                                                                                          |
 | ----- | ----------------------------------------------------------------------------------------------------- |
@@ -80,10 +86,12 @@ A frame is its payload's length (`u32`, never 0), the payload's checksum (`u32`)
 In format 8 a frame is its payload's length (`u32`, never 0), a 12-byte nonce, the payload sealed,
 and its 16-byte tag; its additional data is the kind 6, the outbox's id, then 1, the file's epoch
 (`u64`) and the frame's offset (`u64`) in a file of calls, or 2, the kept file (one byte) and the
-frame's offset in a kept file. A nonce is the open's salt with 2^63 plus the count of the outbox's
-messages added into its last eight bytes (storage/cipher.md, Nonce: Counted), so no outbox nonce
-meets one of the engine's. A move seals each frame that reads again at its new place, and carries
-one that does not as it lies (Damaged), so a move never makes damage read. In a file of calls the
+frame's offset in a kept file, or 3, the kept file and the offset for a frame a move carried there
+from a file of format 6 or 7 that does not read (Damaged). A nonce is the open's salt with 2^63
+plus the count of the outbox's draws, its messages and its id, added into its last eight bytes
+(storage/cipher.md, Nonce: Counted), so no outbox nonce meets one of the engine's. A move re-seals
+each frame that reads, and copies a damaged frame as it lies, or from format 6 or 7 its payload
+sealed under 3 at its length (Damaged), so a move never makes damage read. In a file of calls the
 payload is one UTF-8 JSON object of one kind:
 
 | Payload                                                                                                                           | Holds                                                                                                        |
@@ -121,9 +129,13 @@ partition, a file's chunks fail or do not make its size, or the read of it fails
 length, or with the rest of its run when its length cannot be trusted, and never stops what reads:
 every other item restores, every later write lands. A rewrite carries the rest of a run unread, and a
 frame inside it may be a row newer than a copy the rewrite moved past it, read by no later open
-either; the format holds what a scan past the damage would need, each frame's length and checksum
-and an item's payload, and no version scans. Its bytes stay named, a compaction and a copy carrying them as they lie, and
-each restore of the partition reports them, `EMBEDDED_STORE_INCOMPATIBLE`, on the core's trace.
+either; no version scans past damage. A sealed frame a move copies as it lies opens nowhere, its
+additional data naming the place it left, which nothing records; a frame of format 6 or 7 a move
+carries is sealed under 3 at its new place, its payload kept for a scan, and the rest of a run of
+format 6 or 7 whose length cannot be trusted is carried so too, in frames of at most 64 KiB that
+each read as one damaged item. A read that fails fails a move, which leaves the runs where they
+lie (Compact). Its bytes stay named, a compaction and a copy carrying them, and each restore of the
+partition reports them, `EMBEDDED_STORE_INCOMPATIBLE`, on the core's trace.
 
 ## Args
 
@@ -192,9 +204,10 @@ successor.
 
 ## Reserve
 
-The current file holds zeros past its last frame, 64 KiB ahead, written by the store's maintenance
-step and with each header and region, so an append grows no file (storage/maintenance.md, Growth); a zero
-length ends the reading (Tail).
+The current file holds zeros past its last frame, at least 64 KiB ahead, so an append grows no file
+(storage/maintenance.md, Growth): the store's maintenance step writes 64 KiB once fewer lie ahead,
+and a header or a region 128 KiB, so the first append after it calls for no step; a zero length ends
+the reading (Tail).
 
 ## Live
 
@@ -274,7 +287,7 @@ position: its current file's epoch and the end of its frames; so does each commi
 `settled` frame, in the commit itself, at the end of its frames, since a NORMAL commit's log can
 outlive the outbox frames written before it. An open that reads the outbox behind
 that position (an older file, the newer one's header or region damaged, or frames ending before
-the recorded end, one damaged in the middle) settles each live call whose push the store does not
+the recorded end, one damaged in the middle), where its reading ended before it writes (Key), settles each live call whose push the store does not
 hold (a push a migration cut is not held), since the sync that made the position durable made that call's commit or settlement durable
 too; only a partition whose carry has run holds its calls, the store recording that in its bootstrap table once the carry's replays commit, so any other partition's calls are left to its carry; a store emptied (Recovery) records none, so a store emptied while its outbox reads behind
 replays what the older file holds live (Twice). A clear, whose partition's live calls the store then

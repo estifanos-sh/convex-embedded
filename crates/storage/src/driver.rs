@@ -540,10 +540,33 @@ impl Driver {
         Ok(())
     }
 
-    /// docs/spec/storage/outbox.md, Stale.
-    pub(crate) fn outbox_trust(&self) -> Result<(), StorageError> {
-        let Some(recorded) = self.keys(&mut |keys| keys.bootstrap_read(OUTBOX_KEY))? else {
+    /// docs/spec/storage/outbox.md, Stale and Key: settles each call the open read behind the
+    /// position a `bootstrapped` store recorded, then writes an outbox of an earlier format
+    /// again in this one, those calls left out.
+    pub(crate) fn outbox_trust(&self, bootstrapped: bool) -> Result<(), StorageError> {
+        let settled = if bootstrapped {
+            self.outbox_stale()?
+        } else {
+            None
+        };
+        let upgraded = self
+            .outbox
+            .lock()
+            .upgrade(settled.as_deref().unwrap_or_default())?;
+        let Some(settled) = settled else {
             return Ok(());
+        };
+        if !upgraded && !settled.is_empty() {
+            self.outbox_write(&[Frame::Settled(settled)], false, &mut Unplaced)?;
+        }
+        self.fence(false)
+    }
+
+    /// docs/spec/storage/outbox.md, Stale: the live calls to settle once the open read the outbox
+    /// behind the position the store recorded; `None` when it did not.
+    fn outbox_stale(&self) -> Result<Option<Vec<String>>, StorageError> {
+        let Some(recorded) = self.keys(&mut |keys| keys.bootstrap_read(OUTBOX_KEY))? else {
+            return Ok(None);
         };
         let recorded = Synced::decode(&recorded).ok_or_else(|| {
             StorageError::IncompatibleStore("the outbox's synced position is corrupt".to_owned())
@@ -551,10 +574,10 @@ impl Driver {
         *self.synced.lock() = recorded;
         let (epoch, end) = self.outbox.lock().position();
         if (Synced { epoch, end }) >= recorded {
-            return Ok(());
+            return Ok(None);
         }
         let calls = self.outbox.lock().calls()?;
-        let settled = self.keys(&mut |keys| {
+        self.keys(&mut |keys| {
             let mut settled = Vec::new();
             for (id, identity) in &calls {
                 if keys.bootstrap_read(&carried_key(identity))?.is_some()
@@ -567,12 +590,8 @@ impl Driver {
                     settled.push(id.clone());
                 }
             }
-            Ok(settled)
-        })?;
-        if !settled.is_empty() {
-            self.outbox_write(&[Frame::Settled(settled)], false, &mut Unplaced)?;
-        }
-        self.fence(false)
+            Ok(Some(settled))
+        })
     }
 
     fn live(&self) -> Result<(), StorageError> {
@@ -1303,6 +1322,14 @@ pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
         .filter(|id| outbox.holds(id).unwrap_or(false))
         .count();
     Ok((live, ended))
+}
+
+/// docs/spec/storage/outbox.md, Stale: writes the outbox beside the store at `path`, sealed under
+/// `key`, again as format 7 with every `settled` frame torn; answers the frames dropped.
+#[cfg(feature = "bench")]
+pub fn unsettled(path: &str, key: [u8; 32]) -> Result<u64, StorageError> {
+    let cipher = Arc::new(lsm::Cipher::beside(&lsm::Key::new(key, [0; 32])));
+    crate::outbox::unsettle(Driver::outbox_files(path, false)?, cipher)
 }
 
 #[cfg(feature = "bench")]
